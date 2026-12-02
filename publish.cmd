@@ -41,7 +41,7 @@ set "NOTES=%~3"
 if "%NOTES%"=="" set /p "NOTES=What's new, in one line (Enter to skip): "
 
 echo.
-echo [1/3] Building Sharecrab-Setup.exe ...
+echo [1/4] Building Sharecrab-Setup.exe ...
 if defined PUBLISH_DRY_RUN (
   echo [would run] make-release
 ) else (
@@ -51,7 +51,32 @@ if not exist "dist\Sharecrab-Setup.exe.sha256" (echo The build left no fingerpri
 set /p HASH=<"dist\Sharecrab-Setup.exe.sha256"
 
 echo.
-echo [2/3] Uploading the code to github.com/%REPO% ...
+echo [2/4] Signing in to GitHub ...
+rem GitHub CLI makes the release, and its sign-in is also used for uploading the code, so both
+rem work with one browser sign-in (the first time only).
+set "GH="
+where gh >nul 2>nul && set "GH=gh"
+if not defined GH if exist "%ProgramFiles%\GitHub CLI\gh.exe" set "GH=%ProgramFiles%\GitHub CLI\gh.exe"
+if not defined GH (
+  echo GitHub CLI isn't installed; it uploads and makes the release from here.
+  choice /m "Install it now (winget, from GitHub)"
+  if errorlevel 2 (echo Without it the code is uploaded with Git's own sign-in and the release page opens to finish by hand.) else (%RUN% winget install --id GitHub.cli -e --source winget --accept-source-agreements --accept-package-agreements)
+)
+if not defined GH if exist "%ProgramFiles%\GitHub CLI\gh.exe" set "GH=%ProgramFiles%\GitHub CLI\gh.exe"
+if defined GH (
+  "%GH%" auth status >nul 2>nul
+  if errorlevel 1 (
+    echo Sign in to GitHub once: a code is shown here, and a browser opens to enter it.
+    %RUN% "%GH%" auth login --web --git-protocol https --hostname github.com
+  )
+  "%GH%" auth status >nul 2>nul && %RUN% "%GH%" auth setup-git --hostname github.com >nul 2>nul
+  "%GH%" auth status >nul 2>nul || echo Not signed in to GitHub CLI; the release page will open to finish by hand.
+) else (
+  echo Signed in with Git's own sign-in ^(a window may ask^).
+)
+
+echo.
+echo [3/4] Uploading the code to github.com/%REPO% ...
 %RUN% git add -A || exit /b 1
 git diff --cached --quiet
 if errorlevel 1 (
@@ -61,10 +86,16 @@ if errorlevel 1 (
 )
 rem Changes made on GitHub itself (an edited README...) come in first, or the push is refused.
 %RUN% git pull --rebase --quiet || (echo Changes on GitHub clash with these; nothing was released. Run "git status" to see where. & exit /b 1)
-%RUN% git push || (echo The upload failed; nothing was released. & exit /b 1)
+%RUN% git push
+if errorlevel 1 (
+  echo.
+  echo The upload didn't go through ^(Git's message above says why; usually the sign-in^).
+  echo Nothing was released. Run publish again with the same tag: it carries on from here.
+  exit /b 1
+)
 
 echo.
-echo [3/3] Making release %TAG% ...
+echo [4/4] Making release %TAG% ...
 rem The changelog: your own commits since the previous release (each linked; "(#12)" in a
 rem squash-merged pull request's title links to it on GitHub), then the fingerprint.
 git fetch --tags --quiet >nul 2>nul
@@ -110,23 +141,8 @@ echo Release notes ^(dist\notes.txt^):
 type "dist\notes.txt"
 echo.
 
-set "GH="
-where gh >nul 2>nul && set "GH=gh"
-if not defined GH if exist "%ProgramFiles%\GitHub CLI\gh.exe" set "GH=%ProgramFiles%\GitHub CLI\gh.exe"
-if not defined GH (
-  echo GitHub CLI isn't installed; it's what makes the release from here.
-  choice /m "Install it now (winget, from GitHub)"
-  if errorlevel 2 goto manual
-  %RUN% winget install --id GitHub.cli -e --source winget
-)
-if not defined GH if exist "%ProgramFiles%\GitHub CLI\gh.exe" set "GH=%ProgramFiles%\GitHub CLI\gh.exe"
 if not defined GH goto manual
-
-"%GH%" auth status >nul 2>nul
-if errorlevel 1 (
-  echo Sign in to GitHub once ^(a browser opens^):
-  %RUN% "%GH%" auth login --web --git-protocol https --hostname github.com || goto manual
-)
+"%GH%" auth status >nul 2>nul || goto manual
 %RUN% "%GH%" release create "%TAG%" "dist\Sharecrab-Setup.exe" "dist\Sharecrab-Setup.exe.sha256" --repo "%REPO%" --title "Sharecrab %TAG%" --notes-file "dist\notes.txt" %PRE% || goto manual
 rem What's new goes with this release; the next one starts empty.
 if exist "%NEXT%" if not defined PUBLISH_DRY_RUN (

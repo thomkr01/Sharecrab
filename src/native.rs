@@ -929,7 +929,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         Action::ScrollingCapture => {
             let screen = capture::virtual_screen();
             if let Some(full) = screen_picture(screen, false) {
-                let skip = [main as isize, HOST_HWND.load(Ordering::SeqCst)];
+                let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 if let Some(sel) = select_region(&full, screen, capture::visible_windows(&skip)) {
                     match scrolling_capture(&shared, sel, ScrollStart::default()) {
                         Some(img) => {
@@ -944,7 +944,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         Action::AnalyzeImage | Action::PinRegion => {
             let screen = capture::virtual_screen();
             if let Some(full) = screen_picture(screen, false) {
-                let skip = [main as isize, HOST_HWND.load(Ordering::SeqCst)];
+                let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 if let Some(sel) = select_region(&full, screen, capture::visible_windows(&skip)) {
                     let crop = image::imageops::crop_imm(&full, (sel.x - screen.x) as u32, (sel.y - screen.y) as u32, sel.w as u32, sel.h as u32).to_image();
                     if action == Action::PinRegion {
@@ -968,13 +968,13 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             }
         }
         Action::CustomRegion => {
-            if let Some(r) = fixed_region(&shared, main) {
+            if let Some(r) = fixed_region(&shared) {
                 let info = NameInfo { width: r.w as u32, height: r.h as u32, ..Default::default() };
                 finish(&shared, screen_picture(r, cursor), info, false, "Fixed region");
             }
         }
         Action::RecordCustomRegion | Action::RecordGifCustomRegion => {
-            if let Some(r) = fixed_region(&shared, main) {
+            if let Some(r) = fixed_region(&shared) {
                 begin_recording(&shared, &settings, r, action == Action::RecordGifCustomRegion);
             }
         }
@@ -985,7 +985,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         Action::Region | Action::LastRegion => {
             let screen = capture::virtual_screen();
             if let Some(full) = screen_picture(screen, false) {
-                let skip = [main as isize, HOST_HWND.load(Ordering::SeqCst)];
+                let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 let windows = capture::visible_windows(&skip);
                 // Turning the wheel while dragging starts a scrolling capture of the area.
                 SCROLL_OK.with(|c| c.set(true));
@@ -1022,7 +1022,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         Action::RegionLive => {
             // Picked on the live screen; the picture is taken once the layer is gone.
             let screen = capture::virtual_screen();
-            let skip = [main as isize, HOST_HWND.load(Ordering::SeqCst)];
+            let skip = [HOST_HWND.load(Ordering::SeqCst)];
             if let Some(sel) = crate::livepick::pick(screen, capture::visible_windows(&skip)) {
                 if let Ok(mut s) = shared.settings.lock() {
                     s.last_region = Some([sel.x, sel.y, sel.w, sel.h]);
@@ -1056,7 +1056,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         Action::QrScan => {
             let screen = capture::virtual_screen();
             if let Some(full) = screen_picture(screen, false) {
-                let skip = [main as isize, HOST_HWND.load(Ordering::SeqCst)];
+                let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 let windows = capture::visible_windows(&skip);
                 if let Some(sel) = select_region(&full, screen, windows) {
                     let crop = image::imageops::crop_imm(&full, (sel.x - screen.x) as u32, (sel.y - screen.y) as u32, sel.w as u32, sel.h as u32).to_image();
@@ -1068,7 +1068,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             // Pick an area of the frozen screen, then read its text (nothing is saved).
             let screen = capture::virtual_screen();
             if let Some(full) = screen_picture(screen, false) {
-                let skip = [main as isize, HOST_HWND.load(Ordering::SeqCst)];
+                let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 let windows = capture::visible_windows(&skip);
                 if let Some(sel) = select_region(&full, screen, windows) {
                     let crop = image::imageops::crop_imm(
@@ -1087,7 +1087,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             let gif = action == Action::RecordGif;
             let screen = capture::virtual_screen();
             if let Some(full) = capture::grab(screen, false) {
-                let skip = [main as isize, HOST_HWND.load(Ordering::SeqCst)];
+                let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 let windows = capture::visible_windows(&skip);
                 if let Some(sel) = select_region(&full, screen, windows) {
                     begin_recording(&shared, &settings, sel, gif);
@@ -1474,13 +1474,13 @@ unsafe fn begin_recording(shared: &Arc<Shared>, settings: &crate::settings::Sett
 
 /// The fixed region from the settings (kept on the screens there are now). Without one yet, it's
 /// picked once on screen and kept.
-unsafe fn fixed_region(shared: &Arc<Shared>, main: HWND) -> Option<Rect> {
+unsafe fn fixed_region(shared: &Arc<Shared>) -> Option<Rect> {
     let screen = capture::virtual_screen();
     if let Some([x, y, w, h]) = shared.settings().custom_region {
         return Rect { x, y, w, h }.intersect(&screen).filter(|r| r.w > 1 && r.h > 1);
     }
     let full = screen_picture(screen, false)?;
-    let skip = [main as isize, HOST_HWND.load(Ordering::SeqCst)];
+    let skip = [HOST_HWND.load(Ordering::SeqCst)];
     let sel = select_region(&full, screen, capture::visible_windows(&skip))?;
     if let Ok(mut s) = shared.settings.lock() {
         s.custom_region = Some([sel.x, sel.y, sel.w, sel.h]);

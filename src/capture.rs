@@ -319,6 +319,23 @@ mod win {
         }
     }
 
+    /// Whether a visible window can be picked in region selection. Click-through overlays (a
+    /// screen dimmer, a game or GPU overlay spread over everything) are left out, so they don't
+    /// hide the windows under them; small floating tool windows with a title (palettes, players,
+    /// sticky notes) count, while untitled helper windows (shadows, tooltips) don't.
+    pub fn snappable(ex: u32, titled: bool, w: i32, h: i32) -> bool {
+        if w <= 4 || h <= 4 {
+            return false;
+        }
+        if ex & WS_EX_TRANSPARENT != 0 && ex & WS_EX_LAYERED != 0 {
+            return false;
+        }
+        if ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_APPWINDOW == 0 {
+            return titled && w >= 40 && h >= 40;
+        }
+        true
+    }
+
     /// Visible top-level windows, topmost first, for click-to-pick in region selection.
     pub fn visible_windows(skip: &[isize]) -> Vec<Rect> {
         struct Ctx {
@@ -344,11 +361,9 @@ mod win {
                 return 1;
             }
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            if ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_APPWINDOW == 0 {
-                return 1;
-            }
+            let titled = GetWindowTextLengthW(hwnd) > 0;
             if let Some(r) = window_rect(hwnd) {
-                if r.w > 4 && r.h > 4 {
+                if snappable(ex, titled, r.w, r.h) {
                     ctx.out.push(r);
                 }
             }
@@ -421,6 +436,21 @@ mod win {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    /// Which windows region selection can snap to.
+    #[test]
+    fn snappable_windows() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT};
+        assert!(snappable(0, true, 1280, 1392), "an ordinary window");
+        assert!(snappable(0, false, 600, 400), "untitled ordinary windows too");
+        assert!(!snappable(WS_EX_LAYERED | WS_EX_TRANSPARENT, false, 2560, 1440), "a click-through overlay over everything");
+        assert!(snappable(WS_EX_LAYERED, true, 800, 600), "a see-through window that takes clicks");
+        assert!(snappable(WS_EX_TOOLWINDOW, true, 300, 200), "a floating tool window with a title");
+        assert!(!snappable(WS_EX_TOOLWINDOW, false, 300, 200), "an untitled helper (a shadow)");
+        assert!(!snappable(WS_EX_TOOLWINDOW, true, 16, 16), "a tiny message window");
+        assert!(snappable(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW, false, 300, 200));
+        assert!(!snappable(0, true, 3, 300));
+    }
 
     #[test]
     fn grabs_the_screen() {
