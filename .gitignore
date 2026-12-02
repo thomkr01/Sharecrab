@@ -3,3 +3,5 @@
 /shots
 # Craft Anything's comparison sheet, not part of the program.
 /mechanics.json
+# Your own publishing script: stays on this PC.
+/publish.cmd
