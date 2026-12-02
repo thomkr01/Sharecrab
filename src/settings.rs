@@ -532,6 +532,12 @@ pub struct Settings {
     /// Updates, as ShareX: checked on GitHub at start and every day (AutoCheckUpdate on).
     pub auto_check_update: bool,
     pub check_prerelease: bool,
+    /// Download new versions in the background and install them at the next start (RustyFiles'
+    /// "Download updates automatically").
+    pub auto_download_update: bool,
+    /// Where the window was when "Update now" restarted Sharecrab (x, y, width, height in points,
+    /// 1 when maximised): the updated Sharecrab opens there, then this is cleared.
+    pub after_update_window: Option<Vec<f32>>,
     /// owner/name of the GitHub repository releases come from (empty: the one it was built from).
     pub update_repo: String,
     /// The local log (Documents\\Sharecrab\\Logs) switched off.
@@ -800,6 +806,8 @@ impl Default for Settings {
             pushbullet_token: String::new(),
             auto_check_update: true,
             check_prerelease: false,
+            auto_download_update: true,
+            after_update_window: None,
             update_repo: String::new(),
             disable_logging: false,
             window_transparent: false,

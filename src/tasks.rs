@@ -32,6 +32,10 @@ pub enum Event {
     AfterCaptureWindow(Box<(RgbaImage, crate::editor::Pending)>),
     /// A newer Sharecrab is on GitHub.
     UpdateAvailable(Box<crate::updates::Release>),
+    /// A newer Sharecrab is downloaded and is installed at the next start (its version).
+    UpdateReady(String),
+    /// What the update check found, in words ("up to date", "couldn't check").
+    UpdateStatus(String),
     /// The after-upload window: the file and its link.
     AfterUpload(Box<(Item, String)>),
     /// Ask before uploading this file (and whether to delete it after).

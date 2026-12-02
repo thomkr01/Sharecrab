@@ -46,6 +46,13 @@ pub struct Options {
     pub print_screen: bool,
 }
 
+impl Options {
+    /// The choices as they are now (for a quiet update, which changes none of them).
+    pub fn current(p: &Places) -> Options {
+        Options { desktop: p.desktop.exists(), autostart: crate::autostart::installed_is_enabled(), print_screen: crate::autostart::print_screen_is_free() }
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Options { desktop: false, autostart: true, print_screen: true }
@@ -199,9 +206,9 @@ fn shortcut(lnk: &Path, target: &Path, description: &str) -> Result<(), String> 
 pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> {
     use crate::autostart::reg;
     let exe = p.exe();
-    // Running copies are asked to close first (the installed one is replaced, and only one
-    // Sharecrab runs at a time).
-    close_running(None, std::time::Duration::from_secs(10));
+    // The installed copy, if running, is asked to close first (it's replaced). Other copies
+    // (the builder's SharecrabDev) are left alone.
+    close_running(Some(&exe), std::time::Duration::from_secs(10));
     std::fs::create_dir_all(&p.dir).map_err(|e| format!("Couldn't make {}: {e}", p.dir.display()))?;
     if !same_path(from, &exe) {
         let mut tries = 0;
@@ -266,9 +273,9 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
 pub fn uninstall(p: &Places, remove_data: bool) -> Vec<String> {
     use crate::autostart::reg;
     let mut done = Vec::new();
-    close_running(None, std::time::Duration::from_secs(10));
-    if crate::autostart::is_listed() || reg::get_string(r"Software\Microsoft\Windows\CurrentVersion\Run", "Sharecrab").is_some() {
-        crate::autostart::remove();
+    close_running(Some(&p.exe()), std::time::Duration::from_secs(10));
+    if reg::get_string(r"Software\Microsoft\Windows\CurrentVersion\Run", "Sharecrab").is_some() {
+        crate::autostart::remove_installed();
         done.push("Taken off Startup apps".into());
     }
     crate::autostart::give_print_screen_back();
@@ -362,14 +369,22 @@ pub struct Wizard {
     result: std::sync::Arc<std::sync::Mutex<Option<Result<Vec<String>, String>>>>,
     shot: Option<(PathBuf, u32)>,
     installed: Option<PathBuf>,
+    /// The version installed before (an update), read when the window opened.
+    had: Option<String>,
 }
 
 impl Wizard {
     pub fn new(mode: Mode, shot: Option<PathBuf>) -> Wizard {
+        let places = Places::standard();
+        let had = if matches!(mode, Mode::Install) { installed_version(&places) } else { None };
+        let options = if had.is_some() { Options::current(&places) } else { Options::default() };
         Wizard {
+            had,
             mode,
-            places: Places::standard(),
-            options: Options::default(),
+            places,
+            // Over an installed copy, the ticks start as that copy has them (its desktop shortcut,
+            // starting with Windows, Print Screen), so updating changes none of them.
+            options,
             remove_data: false,
             stage: Stage::Ask,
             result: Default::default(),
@@ -406,97 +421,150 @@ impl eframe::App for Wizard {
             self.stage = Stage::Done(r);
         }
         let accent = egui::Color32::from_rgb(0x4F, 0xC3, 0xF7);
+        let weak = ui.visuals().weak_text_color();
         ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
-        egui::Frame::new().inner_margin(egui::Margin::same(22)).show(ui, |ui| {
-            let install = matches!(self.mode, Mode::Install);
-            ui.heading(if install { "Install Sharecrab" } else { "Uninstall Sharecrab" });
-            ui.add_space(6.0);
-            match &self.stage {
-                Stage::Ask if install => {
-                    let had = installed_version(&self.places);
-                    ui.label(match &had {
-                        Some(v) if !v.is_empty() => format!("Sharecrab {v} is installed; this puts version {} in its place. Your settings and pictures stay.", env!("CARGO_PKG_VERSION")),
-                        _ => format!("Version {} for this Windows user. No administrator needed.", env!("CARGO_PKG_VERSION")),
-                    });
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new(format!("Into {}", self.places.dir.display())).small().weak());
-                    ui.add_space(10.0);
-                    ui.checkbox(&mut self.options.autostart, "Start with Windows (quietly, in the tray)");
-                    ui.checkbox(&mut self.options.print_screen, "Use the Print Screen key for Sharecrab (instead of Windows' Snipping Tool)");
-                    ui.checkbox(&mut self.options.desktop, "Shortcut on the desktop (one in the Start menu is always made)");
-                    ui.add_space(14.0);
-                    ui.horizontal(|ui| {
-                        if ui.add_sized([120.0, 30.0], egui::Button::new(egui::RichText::new("Install").strong()).fill(accent.gamma_multiply(0.55))).clicked() {
-                            self.start(&ctx);
-                        }
-                        if ui.add_sized([150.0, 30.0], egui::Button::new("Just run it")).on_hover_text("Run Sharecrab from here without installing").clicked() {
-                            if let Ok(me) = std::env::current_exe() {
-                                let _ = std::process::Command::new(me).arg("--no-install").spawn();
-                            }
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if ui.add_sized([90.0, 30.0], egui::Button::new("Cancel")).clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    });
-                }
-                Stage::Ask => {
-                    ui.label("This takes Sharecrab off this PC and puts back what it changed in Windows:");
-                    ui.add_space(4.0);
-                    for line in [
-                        "\u{2022} It's taken off Startup apps",
-                        "\u{2022} The Print Screen key goes back to Windows (as it was before, or Windows' default)",
-                        "\u{2022} Sign-ins it saved in Credential Manager are removed",
-                        "\u{2022} Its shortcuts and its entry in Settings \u{203A} Apps go",
-                    ] {
-                        ui.label(line);
+        let install = matches!(self.mode, Mode::Install);
+        let had = self.had.clone();
+        let updating = had.as_deref().is_some_and(|v| !v.is_empty() && v != env!("CARGO_PKG_VERSION"));
+        // Buttons side by side in the middle of the window.
+        fn buttons(ui: &mut egui::Ui, list: &[(&str, f32, Option<egui::Color32>)]) -> Option<usize> {
+            let gap = 10.0;
+            let total: f32 = list.iter().map(|b| b.1).sum::<f32>() + gap * (list.len().saturating_sub(1)) as f32;
+            let mut hit = None;
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+                ui.spacing_mut().item_spacing.x = gap;
+                for (i, (label, w, fill)) in list.iter().enumerate() {
+                    let mut b = egui::Button::new(egui::RichText::new(*label).size(15.0).strong());
+                    if let Some(f) = fill {
+                        b = b.fill(*f);
                     }
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(format!("Your pictures and recordings are never deleted ({}).", crate::settings::data_dir().display())).small().weak());
-                    ui.checkbox(&mut self.remove_data, "Also remove Sharecrab's settings and history");
-                    ui.add_space(14.0);
-                    ui.horizontal(|ui| {
-                        if ui.add_sized([120.0, 30.0], egui::Button::new(egui::RichText::new("Uninstall").strong()).fill(egui::Color32::from_rgb(0x8E, 0x3A, 0x3A))).clicked() {
-                            self.start(&ctx);
-                        }
-                        if ui.add_sized([90.0, 30.0], egui::Button::new("Cancel")).clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    });
+                    if ui.add_sized([*w, 34.0], b).clicked() {
+                        hit = Some(i);
+                    }
                 }
-                Stage::Working => {
-                    ui.horizontal(|ui| {
+            });
+            hit
+        }
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(36, 26)).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                let (glyph, colour) = match &self.stage {
+                    Stage::Done(Ok(_)) => ("\u{E73E}", egui::Color32::from_rgb(0x6C, 0xCB, 0x5F)),
+                    Stage::Done(Err(_)) => ("\u{E783}", egui::Color32::from_rgb(0xE5, 0x73, 0x73)),
+                    _ => ("\u{E722}", accent),
+                };
+                ui.label(egui::RichText::new(glyph).family(egui::FontFamily::Name(crate::ui::ICONS.into())).size(44.0).color(colour));
+                ui.add_space(6.0);
+                let title = match (&self.stage, install, updating) {
+                    (Stage::Done(Ok(_)), true, true) => "Sharecrab is updated",
+                    (Stage::Done(Ok(_)), true, false) => "Sharecrab is installed",
+                    (Stage::Done(Ok(_)), false, _) => "Sharecrab is uninstalled",
+                    (Stage::Done(Err(_)), _, _) => "Something went wrong",
+                    (_, true, true) => "Update Sharecrab",
+                    (_, true, false) => "Install Sharecrab",
+                    (_, false, _) => "Uninstall Sharecrab",
+                };
+                ui.label(egui::RichText::new(title).size(24.0).strong());
+                ui.add_space(4.0);
+                match &self.stage {
+                    Stage::Ask if install => {
+                        ui.label(match &had {
+                            Some(v) if crate::updates::newer(v, env!("CARGO_PKG_VERSION")) => format!("Newer version {v} is installed. This replaces it with version {}.", env!("CARGO_PKG_VERSION")),
+                            Some(v) if !v.is_empty() && v != env!("CARGO_PKG_VERSION") => format!("Version {v} is installed. This updates it to version {}.", env!("CARGO_PKG_VERSION")),
+                            Some(_) => format!("Version {} is already installed. This installs it again.", env!("CARGO_PKG_VERSION")),
+                            None => format!("Version {}", env!("CARGO_PKG_VERSION")),
+                        });
+                        ui.label(egui::RichText::new("Screenshots, screen recordings and sharing.").color(weak));
+                        ui.add_space(18.0);
+                        // The choices, left-aligned in a column in the middle.
+                        let col = 300.0;
+                        ui.horizontal(|ui| {
+                            ui.add_space(((ui.available_width() - col) / 2.0).max(0.0));
+                            ui.vertical(|ui| {
+                                ui.set_width(col);
+                                ui.spacing_mut().item_spacing.y = 10.0;
+                                ui.checkbox(&mut self.options.autostart, "Start Sharecrab when Windows starts");
+                                ui.checkbox(&mut self.options.print_screen, "Use the Print Screen key for Sharecrab");
+                                ui.checkbox(&mut self.options.desktop, "Add a shortcut to the desktop");
+                            });
+                        });
+                        ui.add_space(22.0);
+                        let label = if updating { "Update" } else { "Install" };
+                        match buttons(ui, &[(label, 140.0, Some(accent.gamma_multiply(0.55))), ("Cancel", 110.0, None)]) {
+                            Some(0) => self.start(&ctx),
+                            Some(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                            None => {}
+                        }
+                        ui.add_space(14.0);
+                        ui.label(egui::RichText::new(if had.is_some() { "Your settings and pictures are kept." } else { "Only for you on this PC. No administrator rights needed." }).small().color(weak));
+                    }
+                    Stage::Ask => {
+                        ui.label("Sharecrab will be removed from this PC.");
+                        ui.label(egui::RichText::new("Windows settings it changed, like the Print Screen key, are put back.").color(weak));
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("Your pictures and recordings are kept.").strong());
+                        ui.add_space(14.0);
+                        ui.checkbox(&mut self.remove_data, "Also delete my Sharecrab settings and history");
+                        ui.add_space(22.0);
+                        match buttons(ui, &[("Uninstall", 140.0, Some(egui::Color32::from_rgb(0x8E, 0x3A, 0x3A))), ("Cancel", 110.0, None)]) {
+                            Some(0) => self.start(&ctx),
+                            Some(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                            None => {}
+                        }
+                    }
+                    Stage::Working => {
+                        ui.add_space(30.0);
                         ui.spinner();
-                        ui.label(if install { "Installing\u{2026}" } else { "Uninstalling\u{2026}" });
-                    });
-                }
-                Stage::Done(r) => {
-                    match r {
-                        Ok(lines) => {
-                            ui.label(egui::RichText::new(if install { "Sharecrab is installed." } else { "Sharecrab is uninstalled." }).strong());
-                            ui.add_space(4.0);
-                            for l in lines {
-                                ui.label(egui::RichText::new(format!("\u{2022} {l}")).small());
+                        ui.add_space(8.0);
+                        ui.label(if install {
+                            if updating {
+                                "Updating\u{2026}"
+                            } else {
+                                "Installing\u{2026}"
                             }
-                        }
-                        Err(e) => {
-                            ui.colored_label(egui::Color32::from_rgb(0xE5, 0x73, 0x73), e);
-                        }
+                        } else {
+                            "Uninstalling\u{2026}"
+                        });
                     }
-                    ui.add_space(14.0);
-                    ui.horizontal(|ui| {
-                        if let Some(exe) = self.installed.clone() {
-                            if ui.add_sized([150.0, 30.0], egui::Button::new(egui::RichText::new("Start Sharecrab").strong()).fill(accent.gamma_multiply(0.55))).clicked() {
-                                let _ = std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn();
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    Stage::Done(r) => {
+                        let r = r.clone();
+                        match &r {
+                            Ok(_) if install => {
+                                ui.label("Open it from the Start menu, or from its icon by the clock.");
+                            }
+                            Ok(_) => {
+                                ui.label("Your pictures and recordings are still in your Documents folder.");
+                            }
+                            Err(e) => {
+                                ui.label(egui::RichText::new(e).color(egui::Color32::from_rgb(0xE5, 0x73, 0x73)));
                             }
                         }
-                        if ui.add_sized([90.0, 30.0], egui::Button::new("Close")).clicked() {
+                        ui.add_space(22.0);
+                        let exe = self.installed.clone();
+                        let pick = if exe.is_some() {
+                            buttons(ui, &[("Open Sharecrab", 160.0, Some(accent.gamma_multiply(0.55))), ("Close", 110.0, None)])
+                        } else {
+                            buttons(ui, &[("Close", 110.0, None)]).map(|_| 1)
+                        };
+                        if pick == Some(0) {
+                            if let Some(exe) = exe {
+                                let _ = std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn();
+                            }
+                        }
+                        if pick.is_some() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                    });
+                        if let Ok(lines) = &r {
+                            ui.add_space(12.0);
+                            egui::CollapsingHeader::new(egui::RichText::new("Details").small().color(weak)).show(ui, |ui| {
+                                for l in lines {
+                                    ui.label(egui::RichText::new(l).small().color(weak));
+                                }
+                            });
+                        }
+                    }
                 }
-            }
+            });
         });
         // Pictures of the window for checking (never shown on screen).
         if let Some((path, frames)) = self.shot.as_mut() {
@@ -548,6 +616,8 @@ mod tests {
         assert!(reg::set_string(&p.uninstall_key, "DisplayVersion", "9.9"));
         assert!(p.start_menu.is_file() && p.desktop.is_file() && exe.is_file());
         assert_eq!(installed_version(&p).as_deref(), Some("9.9"));
+        // Installing again over it starts from what's there: the desktop shortcut stays ticked.
+        assert!(Options::current(&p).desktop);
         // Taking off: the same steps as uninstall() for these parts.
         for lnk in [&p.start_menu, &p.desktop] {
             std::fs::remove_file(lnk).unwrap();

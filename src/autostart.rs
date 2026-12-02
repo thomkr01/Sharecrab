@@ -4,7 +4,10 @@
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const NAME: &str = "Sharecrab";
+// The test build lists itself as "SharecrabDev", so it never changes the installed Sharecrab's entry.
+const NAME: &str = crate::APP_NAME;
+/// The installed Sharecrab's entry (the installer and uninstaller always mean that one).
+const INSTALLED: &str = "Sharecrab";
 
 #[cfg(windows)]
 pub(crate) mod reg {
@@ -85,16 +88,21 @@ pub fn command() -> String {
     format!("\"{exe}\" --minimized")
 }
 
-/// Listed in Task Manager's Startup apps at all.
-#[cfg(windows)]
-pub fn is_listed() -> bool {
-    reg::get_string(RUN, NAME).is_some()
-}
-
 /// Listed and switched on (Task Manager's switch included).
 #[cfg(windows)]
 pub fn is_enabled() -> bool {
-    is_listed() && reg::get_binary(APPROVED, NAME).map(|b| b.first().map(|x| x % 2 == 0).unwrap_or(true)).unwrap_or(true)
+    enabled_as(NAME)
+}
+
+/// The installed Sharecrab starts with Windows.
+#[cfg(windows)]
+pub fn installed_is_enabled() -> bool {
+    enabled_as(INSTALLED)
+}
+
+#[cfg(windows)]
+fn enabled_as(name: &str) -> bool {
+    reg::get_string(RUN, name).is_some() && reg::get_binary(APPROVED, name).map(|b| b.first().map(|x| x % 2 == 0).unwrap_or(true)).unwrap_or(true)
 }
 
 /// Switch starting with Windows on or off. Off keeps Sharecrab in Task Manager's list, shown
@@ -118,17 +126,17 @@ pub fn set_enabled(on: bool) {
 /// Put `exe` in the startup list, on or off (the installer, for the installed copy).
 #[cfg(windows)]
 pub fn set_enabled_for(exe: &std::path::Path, on: bool) {
-    reg::set_string(RUN, NAME, &format!("\"{}\" --minimized", exe.display()));
+    reg::set_string(RUN, INSTALLED, &format!("\"{}\" --minimized", exe.display()));
     let mut flag = vec![0u8; 12];
     flag[0] = if on { 2 } else { 3 };
-    reg::set_binary(APPROVED, NAME, &flag);
+    reg::set_binary(APPROVED, INSTALLED, &flag);
 }
 
-/// Take Sharecrab out of the startup list completely.
+/// Take the installed Sharecrab out of the startup list (the uninstaller).
 #[cfg(windows)]
-pub fn remove() {
-    reg::delete(RUN, NAME);
-    reg::delete(APPROVED, NAME);
+pub fn remove_installed() {
+    reg::delete(RUN, INSTALLED);
+    reg::delete(APPROVED, INSTALLED);
 }
 
 /// At every start: the first time, add Sharecrab to the startup list (switched on); later,
@@ -215,10 +223,6 @@ pub fn set_print_screen_free(_free: bool) -> bool {
     true
 }
 
-#[cfg(not(windows))]
-pub fn is_listed() -> bool {
-    false
-}
 #[cfg(not(windows))]
 pub fn is_enabled() -> bool {
     false

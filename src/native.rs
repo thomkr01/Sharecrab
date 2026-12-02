@@ -57,7 +57,8 @@ pub fn auto_capture_on() -> bool {
     AUTO_ON.load(Ordering::SeqCst)
 }
 const WM_TRAY: u32 = WM_APP + 100;
-const HOST_CLASS: &str = "SharecrabHost";
+// The test build has its own, so it runs beside the installed Sharecrab without waking or closing it.
+const HOST_CLASS: &str = if cfg!(debug_assertions) { "SharecrabDevHost" } else { "SharecrabHost" };
 const REGION_CLASS: &str = "SharecrabRegion";
 
 static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -109,10 +110,20 @@ pub fn running() -> bool {
     HOST_HWND.load(Ordering::SeqCst) != 0
 }
 
+/// The test build (SharecrabDev) is running beside the installed Sharecrab, which then keeps the
+/// hotkeys: the test build doesn't ask to take them over.
+pub fn yields_hotkeys() -> bool {
+    if !cfg!(debug_assertions) {
+        return false;
+    }
+    let class = wide("SharecrabHost");
+    unsafe { !FindWindowW(class.as_ptr(), null()).is_null() }
+}
+
 /// When another copy is already running, wake it up and return true.
 pub fn signal_existing_instance() -> bool {
     unsafe {
-        let name = wide("Local\\SharecrabSingleInstance");
+        let name = wide(if cfg!(debug_assertions) { "Local\\SharecrabDevSingleInstance" } else { "Local\\SharecrabSingleInstance" });
         let m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 1, name.as_ptr());
         if !m.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             let class = wide(HOST_CLASS);
@@ -200,7 +211,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
     });
     HOST_HWND.store(hwnd as isize, Ordering::SeqCst);
     match_windows_menu_theme();
-    add_tray(hwnd, icon, "Sharecrab");
+    add_tray(hwnd, icon, crate::APP_NAME);
     start_key_watch();
     crate::trace("tray icon added");
     register_hotkeys(hwnd);
@@ -1161,7 +1172,7 @@ unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: b
                             host.recording = Some(rec);
                         }
                     });
-                    set_tray_tip("Sharecrab \u{2014} recording the game (press the hotkey again to stop)");
+                    set_tray_tip(&format!("{} \u{2014} recording the game (press the hotkey again to stop)", crate::APP_NAME));
                     shared.send(Event::Recording(true));
                     // No bar over a fullscreen game.
                     recording_begins(settings, None);
@@ -1486,7 +1497,7 @@ unsafe fn start_recording(shared: &Arc<Shared>, area: Rect, gif: bool) {
                     host.recording = Some(rec);
                 }
             });
-            set_tray_tip("Sharecrab \u{2014} recording (click tray menu to stop)");
+            set_tray_tip(&format!("{} \u{2014} recording (click tray menu to stop)", crate::APP_NAME));
             shared.send(Event::Recording(true));
             recording_begins(&shared.settings(), Some(area));
         }
@@ -1509,7 +1520,7 @@ unsafe fn recording_begins(s: &crate::settings::Settings, area: Option<Rect>) {
 unsafe fn recording_over() {
     KillTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, REC_TIMER);
     crate::recbar::hide();
-    set_tray_tip("Sharecrab");
+    set_tray_tip(crate::APP_NAME);
 }
 
 /// A recording counting down is called off.
@@ -1568,11 +1579,11 @@ unsafe fn pause_recording(shared: &Arc<Shared>) {
     let now = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.recording.as_ref().map(|r| r.toggle_pause())));
     match now {
         Some(Some(true)) => {
-            set_tray_tip("Sharecrab \u{2014} recording paused");
+            set_tray_tip(&format!("{} \u{2014} recording paused", crate::APP_NAME));
             shared.send(Event::Status("Recording paused. The same hotkey or button goes on.".into()));
         }
         Some(Some(false)) => {
-            set_tray_tip("Sharecrab \u{2014} recording (click tray menu to stop)");
+            set_tray_tip(&format!("{} \u{2014} recording (click tray menu to stop)", crate::APP_NAME));
             shared.send(Event::Status("Recording again.".into()));
         }
         Some(None) => shared.send(Event::Failed("This recording runs through ffmpeg, which can't pause.".into())),

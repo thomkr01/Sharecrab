@@ -1,10 +1,14 @@
 //! Checking for a newer Sharecrab the way ShareX does (ShareX.HelpersLib GitHubUpdateChecker):
-//! ask GitHub's public API for the project's latest release (api.github.com/repos/<owner>/<repo>/
-//! releases/latest, or the list when test versions are wanted), compare its version, and offer the
-//! release's Sharecrab-Setup.exe. Only that request is made: GitHub sees an ordinary visit from this
+//! ask GitHub's public API for the project's releases (api.github.com/repos/<owner>/<repo>/releases)
+//! and offer the most recently published one (pre-releases are test versions, only taken with "Take
+//! test versions too") when it isn't this program: its Sharecrab-Setup.exe fingerprint differs from
+//! this program's own and it was published after this program was built. Only that request is made: GitHub sees an ordinary visit from this
 //! PC with "Sharecrab/<version>" as the program name, nothing else is sent. Downloading happens only
-//! when the person says so; the setup then updates Sharecrab (settings and pictures stay).
+//! when the person says so, or by itself with "Download updates automatically" on (as RustyFiles
+//! does): the setup is downloaded in the background, checked against the release's SHA-256, and
+//! installed quietly the next time Sharecrab starts (settings and pictures stay).
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +21,31 @@ pub struct Release {
     pub checksum: Option<String>,
     pub notes: String,
     pub prerelease: bool,
+    /// When it was published ("2026-12-02T20:38:58Z"; such times sort as text).
+    pub published: String,
+    /// Its setup's SHA-256, read from the release's .sha256 file when checking.
+    pub sha256: Option<String>,
+}
+
+/// When this program was built (UTC, the same form as GitHub's times).
+pub const BUILT_AT: &str = match option_env!("SHARECRAB_BUILT_AT") {
+    Some(t) => t,
+    None => "",
+};
+
+/// This program's own SHA-256 (an installed copy is a byte-for-byte copy of its setup).
+pub fn own_sha256() -> &'static str {
+    static OWN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OWN.get_or_init(|| std::env::current_exe().ok().and_then(|p| std::fs::read(p).ok()).map(|b| sha256_hex(&b)).unwrap_or_default())
+}
+
+/// `r` is a newer Sharecrab than this one: it isn't this very program (by fingerprint) and was
+/// published after this program was built.
+pub fn is_newer(r: &Release, own_sha: &str, built_at: &str) -> bool {
+    if r.sha256.as_deref().is_some_and(|s| s == own_sha) {
+        return false;
+    }
+    r.published.as_str() > built_at
 }
 
 /// The repository releases come from: the setting, else the one the GitHub build named, else the
@@ -33,7 +62,38 @@ fn numbers(v: &str) -> Vec<u64> {
     v.trim().trim_start_matches(['v', 'V']).split(['.', '-', '+']).map_while(|p| p.parse::<u64>().ok()).collect()
 }
 
-/// `a` is newer than `b`.
+/// The test-version part of a version: "0.2.0-beta3" → "beta3", "1.0" → "".
+fn pre_part(v: &str) -> String {
+    v.trim().trim_start_matches(['v', 'V']).split_once('-').map(|(_, p)| p.split('+').next().unwrap_or("").to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// "beta12.3" → [Text("beta"), Num(12), Num(3)], to put test versions in order (alpha < beta < rc,
+/// beta2 < beta10).
+fn pre_tokens(p: &str) -> Vec<Result<u64, String>> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let flush = |cur: &mut String, out: &mut Vec<Result<u64, String>>| {
+        if !cur.is_empty() {
+            out.push(cur.parse::<u64>().map_err(|_| cur.clone()));
+            cur.clear();
+        }
+    };
+    for c in p.chars() {
+        if !c.is_ascii_alphanumeric() {
+            flush(&mut cur, &mut out);
+        } else if cur.chars().last().is_some_and(|l| l.is_ascii_digit() != c.is_ascii_digit()) {
+            flush(&mut cur, &mut out);
+            cur.push(c);
+        } else {
+            cur.push(c);
+        }
+    }
+    flush(&mut cur, &mut out);
+    out
+}
+
+/// `a` is newer than `b`: the numbers first; with the same numbers a release is newer than its
+/// test versions, and test versions are in order (0.2.0-beta1 < 0.2.0-beta2 < 0.2.0-rc1 < 0.2.0).
 pub fn newer(a: &str, b: &str) -> bool {
     let (x, y) = (numbers(a), numbers(b));
     for i in 0..x.len().max(y.len()) {
@@ -42,7 +102,42 @@ pub fn newer(a: &str, b: &str) -> bool {
             return p > q;
         }
     }
-    false
+    let (pa, pb) = (pre_part(a), pre_part(b));
+    match (pa.is_empty(), pb.is_empty()) {
+        (true, true) => false,
+        (true, false) => true,
+        (false, true) => false,
+        (false, false) => {
+            let (ta, tb) = (pre_tokens(&pa), pre_tokens(&pb));
+            for i in 0..ta.len().max(tb.len()) {
+                let ord = match (ta.get(i), tb.get(i)) {
+                    (Some(Ok(m)), Some(Ok(n))) => m.cmp(n),
+                    (Some(Err(m)), Some(Err(n))) => m.cmp(n),
+                    (Some(Ok(_)), Some(Err(_))) => std::cmp::Ordering::Less,
+                    (Some(Err(_)), Some(Ok(_))) => std::cmp::Ordering::Greater,
+                    (Some(_), None) => std::cmp::Ordering::Greater,
+                    (None, Some(_)) => std::cmp::Ordering::Less,
+                    (None, None) => std::cmp::Ordering::Equal,
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord == std::cmp::Ordering::Greater;
+                }
+            }
+            false
+        }
+    }
+}
+
+/// The setup for this PC (and its .sha256) among a release's files: (lower-case name, address).
+fn pick_setup(assets: &[(String, String)]) -> (Option<String>, Option<String>) {
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    let pick = |end: &str| assets.iter().find(|(n, _)| n.ends_with(end)).map(|(_, u)| u.clone());
+    let setup = pick(&format!("setup-{arch}.exe")).or_else(|| pick("setup.exe"));
+    let checksum = setup.as_ref().and_then(|u| {
+        let name = u.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+        pick(&format!("{name}.sha256"))
+    });
+    (setup, checksum)
 }
 
 fn release_from(v: &serde_json::Value) -> Option<Release> {
@@ -54,12 +149,8 @@ fn release_from(v: &serde_json::Value) -> Option<Release> {
         .as_array()
         .map(|list| list.iter().filter_map(|a| Some((a["name"].as_str()?.to_ascii_lowercase(), a["browser_download_url"].as_str()?.to_string()))).collect())
         .unwrap_or_default();
-    let pick = |end: &str| assets.iter().find(|(n, _)| n.ends_with(end)).map(|(_, u)| u.clone());
-    let setup = pick(&format!("setup-{arch}.exe")).or_else(|| pick("setup.exe"));
-    let checksum = setup.as_ref().and_then(|u| {
-        let name = u.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
-        pick(&format!("{name}.sha256"))
-    });
+    let _ = arch;
+    let (setup, checksum) = pick_setup(&assets);
     Some(Release {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
         page: v["html_url"].as_str().unwrap_or("").to_string(),
@@ -67,29 +158,247 @@ fn release_from(v: &serde_json::Value) -> Option<Release> {
         checksum,
         notes: v["body"].as_str().unwrap_or("").chars().take(4000).collect(),
         prerelease: v["prerelease"].as_bool().unwrap_or(false),
+        published: v["published_at"].as_str().or(v["created_at"].as_str()).unwrap_or("").to_string(),
+        sha256: None,
     })
 }
 
-/// The newest release of `repo` (test versions too when `pre`).
-pub fn latest(repo: &str, pre: bool) -> Result<Release, String> {
-    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().new_agent();
-    let url = if pre { format!("https://api.github.com/repos/{repo}/releases?per_page=10") } else { format!("https://api.github.com/repos/{repo}/releases/latest") };
-    let mut resp = agent
-        .get(&url)
-        .header("User-Agent", &format!("Sharecrab/{}", env!("CARGO_PKG_VERSION")))
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| e.to_string())?;
-    let v: serde_json::Value = serde_json::from_str(&resp.body_mut().read_to_string().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let r = if pre { v.as_array().and_then(|a| a.iter().find(|r| !r["draft"].as_bool().unwrap_or(false))).and_then(release_from) } else { release_from(&v) };
-    r.ok_or_else(|| "no release found".into())
+/// What a check found.
+#[derive(Debug)]
+pub enum Found {
+    /// A newer Sharecrab.
+    Newer(Release),
+    /// Nothing newer: `newest` is the most recent release looked at (its tag), and whether
+    /// it is this very program.
+    UpToDate { newest: String, this_one: bool },
+    /// No release (only test versions, or nothing): `newer_test` is a test version newer than
+    /// this program, which "Take test versions too" would get.
+    NoRelease { newer_test: Option<String> },
 }
 
-/// A newer release than this program, if there is one.
-pub fn check(s: &crate::settings::Settings) -> Result<Option<Release>, String> {
+impl Found {
+    /// What it means, in words, for the About page (which version this is shows on the card above).
+    pub fn note(&self) -> String {
+        match self {
+            Found::Newer(r) => format!("Version {} is available.", r.version),
+            Found::NoRelease { newer_test: Some(v) } => format!("There are no new releases on GitHub. Test version {v} is newer: switch on \"Take test versions too\" to get it."),
+            Found::UpToDate { .. } | Found::NoRelease { newer_test: None } => "There are no new releases on GitHub.".into(),
+        }
+    }
+}
+
+/// The most recent release of `repo` (test versions too when `pre`), with its setup's SHA-256.
+/// None: there is none yet.
+pub fn latest(repo: &str, pre: bool) -> Result<Option<Release>, String> {
+    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build().new_agent();
+    let found = match from_api(&agent, repo, pre) {
+        Ok(r) => r,
+        Err(Api::NotFound) => return Err(format!("the GitHub repository {repo} wasn't found (is it public?)")),
+        // GitHub allows 60 API questions an hour from one internet connection: when they're used
+        // up (or the API fails), the public release pages answer the same question.
+        Err(Api::Other(e)) => {
+            crate::applog::line(&format!("GitHub API: {e}; reading the release pages instead."));
+            from_pages(&agent, repo, pre).map_err(|p| format!("{e}, and the release pages couldn't be read ({p})"))?
+        }
+    };
+    let Some(mut r) = found else { return Ok(None) };
+    if let Some(u) = r.checksum.clone() {
+        if let Ok(text) = get_text(&agent, &u) {
+            r.sha256 = expected_sha256(&text);
+        }
+    }
+    Ok(Some(r))
+}
+
+enum Api {
+    NotFound,
+    Other(String),
+}
+
+fn agent_name() -> String {
+    format!("Sharecrab/{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// A page as text (200 only).
+fn get_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    let mut resp = agent.get(url).header("User-Agent", &agent_name()).call().map_err(|e| e.to_string())?;
+    match resp.status().as_u16() {
+        200 => resp.body_mut().with_config().limit(8 * 1024 * 1024).read_to_string().map_err(|e| e.to_string()),
+        s => Err(format!("{url} answered {s}")),
+    }
+}
+
+/// The API's last answer is kept with its ETag: asking again with it costs nothing from the hourly
+/// allowance when nothing changed (GitHub answers 304).
+fn api_cache() -> PathBuf {
+    folder().parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir).join("releases-cache.json")
+}
+
+fn from_api(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Release>, Api> {
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
+    let cache: serde_json::Value = std::fs::read_to_string(api_cache()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let cached = (cache["url"].as_str() == Some(url.as_str())).then(|| (cache["etag"].as_str().unwrap_or(""), cache["body"].as_str().unwrap_or("")));
+    let mut req = agent.get(&url).header("User-Agent", &agent_name()).header("Accept", "application/vnd.github+json");
+    if let Some((etag, _)) = cached.filter(|(e, b)| !e.is_empty() && !b.is_empty()) {
+        req = req.header("If-None-Match", etag);
+    }
+    let mut resp = req.call().map_err(|e| Api::Other(e.to_string()))?;
+    let status = resp.status().as_u16();
+    let header = |n: &str| resp.headers().get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let body = match status {
+        304 => cached.map(|(_, b)| b.to_string()).ok_or_else(|| Api::Other("GitHub answered 304 without a kept answer".into()))?,
+        200 => {
+            let etag = header("etag").unwrap_or_default();
+            let body = resp.body_mut().with_config().limit(8 * 1024 * 1024).read_to_string().map_err(|e| Api::Other(e.to_string()))?;
+            let _ = std::fs::create_dir_all(api_cache().parent().unwrap_or(Path::new(".")));
+            let _ = std::fs::write(api_cache(), serde_json::json!({"url": url, "etag": etag, "body": body}).to_string());
+            body
+        }
+        404 => return Err(Api::NotFound),
+        403 | 429 if header("x-ratelimit-remaining").as_deref() == Some("0") || status == 429 => {
+            return Err(Api::Other("GitHub's limit of 60 checks an hour from this internet connection is used up".into()))
+        }
+        s => return Err(Api::Other(format!("GitHub answered {s}"))),
+    };
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| Api::Other(e.to_string()))?;
+    Ok(newest_of(&v, pre))
+}
+
+/// "&lt;p&gt;Hi&lt;br&gt;there" → "Hi\nthere": the HTML of a feed entry as plain text.
+fn html_text(s: &str) -> String {
+    let s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    // GitHub writes a line break as "<br>" plus the newline itself: one line break.
+    let s = s.replace("\r\n", "\n").replace("<br>\n", "\n").replace("<br>", "\n").replace("<br/>", "\n").replace("</p>", "\n");
+    let mut out = String::new();
+    let mut inside = false;
+    for c in s.chars() {
+        match c {
+            '<' => inside = true,
+            '>' => inside = false,
+            _ if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+fn between<'a>(s: &'a str, a: &str, b: &str) -> Option<&'a str> {
+    let i = s.find(a)? + a.len();
+    let j = s[i..].find(b)? + i;
+    Some(&s[i..j])
+}
+
+/// The releases in GitHub's releases.atom feed: (tag, when, notes), newest first.
+fn feed_entries(feed: &str) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = feed
+        .split("<entry>")
+        .skip(1)
+        .filter_map(|e| {
+            let tag = between(e, "<id>", "</id>")?.rsplit('/').next()?.to_string();
+            let when = between(e, "<updated>", "</updated>").unwrap_or("").to_string();
+            let notes = e.find("<content").and_then(|i| between(&e[i..], ">", "</content>")).map(html_text).unwrap_or_default();
+            Some((tag, when, notes))
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
+/// The files of a release, from its expanded_assets page: (lower-case name, download address).
+fn page_assets(html: &str, repo: &str, tag: &str) -> Vec<(String, String)> {
+    let mark = format!("/{repo}/releases/download/{tag}/");
+    let mut out: Vec<(String, String)> = Vec::new();
+    for part in html.split(&mark).skip(1) {
+        let name: String = part.chars().take_while(|c| !matches!(c, '"' | '\'' | '<' | '>' | ' ')).collect();
+        if !name.is_empty() && !out.iter().any(|(n, _)| *n == name.to_ascii_lowercase()) {
+            out.push((name.to_ascii_lowercase(), format!("https://github.com{mark}{name}")));
+        }
+    }
+    out
+}
+
+/// The same answer from GitHub's public pages (no hourly limit): the feed for the releases and
+/// their times, each release's page for whether it's a pre-release, and its file list.
+fn from_pages(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Release>, String> {
+    let feed = get_text(agent, &format!("https://github.com/{repo}/releases.atom"))?;
+    for (tag, when, notes) in feed_entries(&feed).into_iter().take(10) {
+        let page_url = format!("https://github.com/{repo}/releases/tag/{tag}");
+        let page = get_text(agent, &page_url)?;
+        let prerelease = page.contains(">Pre-release</span>");
+        if prerelease && !pre {
+            continue;
+        }
+        let files = get_text(agent, &format!("https://github.com/{repo}/releases/expanded_assets/{tag}")).unwrap_or_default();
+        let (setup, checksum) = pick_setup(&page_assets(&files, repo, &tag));
+        return Ok(Some(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), page: page_url, setup, checksum, notes, prerelease, published: when, sha256: None }));
+    }
+    Ok(None)
+}
+
+/// The most recently published release of a list: drafts left out, pre-releases (test versions)
+/// only when `pre`.
+fn newest_of(list: &serde_json::Value, pre: bool) -> Option<Release> {
+    list.as_array()?
+        .iter()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
+        .filter_map(release_from)
+        .filter(|r| pre || !r.prerelease)
+        .reduce(|best, r| if r.published > best.published { r } else { best })
+}
+
+/// Is there a newer release than this program?
+pub fn check(s: &crate::settings::Settings) -> Result<Found, String> {
     let repo = repository(s).ok_or("no GitHub repository set (Application settings \u{203A} Updates)")?;
-    let r = latest(&repo, s.check_prerelease)?;
-    Ok(newer(&r.version, env!("CARGO_PKG_VERSION")).then_some(r))
+    let own = own_sha256();
+    Ok(match latest(&repo, s.check_prerelease)? {
+        Some(r) if is_newer(&r, own, BUILT_AT) => Found::Newer(r),
+        Some(r) => Found::UpToDate { this_one: r.sha256.as_deref() == Some(own), newest: r.version },
+        None => {
+            let t = if s.check_prerelease { None } else { latest(&repo, true)? };
+            Found::NoRelease { newer_test: t.filter(|r| is_newer(r, own, BUILT_AT)).map(|r| r.version) }
+        }
+    })
+}
+
+/// This copy can update itself: it's the installed release build (the builder's SharecrabDev and
+/// copies run from elsewhere only say that there's a new version).
+pub fn can_self_update() -> bool {
+    !cfg!(debug_assertions) && crate::install::is_installed_copy()
+}
+
+/// Look for a newer release and say what was found; with automatic updates on, download it to be
+/// installed at the next start.
+pub fn look(shared: &crate::tasks::Shared) {
+    use crate::tasks::Event;
+    let s = shared.settings();
+    match check(&s) {
+        Ok(Found::Newer(r)) => {
+            crate::applog::line(&format!("Update available: {} ({})", r.version, r.page));
+            if s.auto_download_update && can_self_update() && r.setup.is_some() {
+                match download(&r, &folder()) {
+                    Ok(f) => {
+                        crate::applog::line(&format!("Update {} downloaded: {}", r.version, f.display()));
+                        shared.send(Event::UpdateReady(r.version.clone()));
+                        return;
+                    }
+                    Err(e) => crate::applog::line(&format!("Update {} not downloaded: {e}", r.version)),
+                }
+            }
+            shared.send(Event::UpdateAvailable(Box::new(r)));
+        }
+        Ok(found) => {
+            if let Found::UpToDate { newest, this_one: true, .. } = &found {
+                remember_release(own_sha256(), newest);
+            }
+            let note = found.note();
+            crate::applog::line(&format!("Update check: {note}"));
+            shared.send(Event::UpdateStatus(note));
+        }
+        Err(e) => {
+            crate::applog::line(&format!("Update check failed: {e}"));
+            shared.send(Event::UpdateStatus(format!("Couldn't check for updates: {e}")));
+        }
+    }
 }
 
 /// Check at start (after a minute, so starting stays quick) and then every 24 hours, as ShareX
@@ -99,19 +408,111 @@ pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
         std::thread::sleep(Duration::from_secs(60));
         loop {
             let s = shared.settings();
-            if s.auto_check_update && repository(&s).is_some() {
-                match check(&s) {
-                    Ok(Some(r)) => {
-                        crate::applog::line(&format!("Update available: {} ({})", r.version, r.page));
-                        shared.send(crate::tasks::Event::UpdateAvailable(Box::new(r)));
-                    }
-                    Ok(None) => crate::applog::line("Update check: Sharecrab is up to date."),
-                    Err(e) => crate::applog::line(&format!("Update check failed: {e}")),
-                }
+            if (s.auto_check_update || s.auto_download_update) && repository(&s).is_some() {
+                look(&shared);
             }
             std::thread::sleep(Duration::from_secs(24 * 3600));
         }
     });
+}
+
+/// Which GitHub release this program is, once known: "<sha256> <tag>" in
+/// %LOCALAPPDATA%\Sharecrab\release.txt, written when an update installs (its file is named after
+/// the tag) or when a check finds the newest release is this very program.
+fn release_file() -> PathBuf {
+    folder().parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir).join("release.txt")
+}
+
+/// Remember that the program with fingerprint `sha` is release `tag`.
+pub fn remember_release(sha: &str, tag: &str) {
+    let f = release_file();
+    if let Some(d) = f.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::write(f, format!("{sha} {tag}"));
+}
+
+/// The release in a "<sha256> <tag>" note, when it's about the program with fingerprint `own`.
+fn release_in(note: &str, own: &str) -> Option<String> {
+    let (sha, tag) = note.trim().split_once(' ')?;
+    (sha.eq_ignore_ascii_case(own) && !tag.trim().is_empty()).then(|| tag.trim().to_string())
+}
+
+/// The version to show: this program's GitHub release when known ("0.1-beta3"), else the
+/// version it was built as.
+pub fn shown_version() -> String {
+    std::fs::read_to_string(release_file()).ok().and_then(|n| release_in(&n, own_sha256())).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// The release a setup file is, from its name ("Sharecrab-Setup-0.1-beta3.exe" → "0.1-beta3").
+pub fn release_of_setup(p: &Path) -> Option<String> {
+    version_of(&p.file_name()?.to_string_lossy())
+}
+
+/// Where downloaded updates wait for the next start: %LOCALAPPDATA%\Sharecrab\Updates.
+pub fn folder() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Sharecrab").join("Updates")
+}
+
+/// "Sharecrab-Setup-0.1-beta2.exe" → "0.1-beta2".
+fn version_of(name: &str) -> Option<String> {
+    let v = name.strip_prefix("Sharecrab-Setup-")?.strip_suffix(".exe")?;
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+/// The downloaded update waiting to be installed, if there is one: intact (checked again against
+/// the fingerprint saved with it; a changed file is thrown away) and not this very program. The
+/// latest download wins.
+pub fn pending_in(dir: &Path, own_sha: &str) -> Option<(String, PathBuf)> {
+    let mut best: Option<(String, PathBuf, std::time::SystemTime)> = None;
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(v) = version_of(&name) else { continue };
+        let f = e.path();
+        let sum = std::fs::read_to_string(dir.join(format!("{name}.sha256"))).ok().and_then(|t| expected_sha256(&t));
+        let got = std::fs::read(&f).ok().map(|b| sha256_hex(&b));
+        if got.is_none() || got != sum {
+            let _ = std::fs::remove_file(&f);
+            continue;
+        }
+        if got.as_deref() == Some(own_sha) {
+            continue;
+        }
+        let when = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|b| when > b.2) {
+            best = Some((v, f, when));
+        }
+    }
+    best.map(|(v, f, _)| (v, f))
+}
+
+pub fn pending() -> Option<String> {
+    can_self_update().then(|| pending_in(&folder(), own_sha256()).map(|(v, _)| v)).flatten()
+}
+
+/// Empty the updates folder (after an update ran, whether it worked or not).
+pub fn clear() {
+    if let Ok(list) = std::fs::read_dir(folder()) {
+        for e in list.flatten() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Start the waiting update: it installs quietly (closing this copy) and starts Sharecrab again.
+pub fn apply_pending(minimized: bool) -> bool {
+    if !can_self_update() {
+        return false;
+    }
+    let Some((v, f)) = pending_in(&folder(), own_sha256()) else { return false };
+    let mut cmd = std::process::Command::new(&f);
+    cmd.arg("--update");
+    if minimized {
+        cmd.arg("--minimized");
+    }
+    let ok = cmd.spawn().is_ok();
+    crate::applog::line(&format!("Update {v}: {}", if ok { "installing" } else { "couldn't start its setup" }));
+    ok
 }
 
 /// The fingerprint in a .sha256 file: the first 64 hex digits ("HASH" or "HASH  name"), small letters.
@@ -127,8 +528,23 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Download the release's setup into the temp folder and start it (it shows its install window).
 pub fn download_and_run(r: &Release) -> Result<(), String> {
+    let to = download(r, &std::env::temp_dir())?;
+    std::process::Command::new(&to).spawn().map_err(|e| e.to_string())?;
+    crate::applog::line(&format!("Update {} downloaded and started: {}", r.version, to.display()));
+    Ok(())
+}
+
+/// Download the release's setup into `dir` as Sharecrab-Setup-<version>.exe, checked against the
+/// release's SHA-256, with that fingerprint saved beside it. Already there and intact: kept.
+pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
     let url = r.setup.as_ref().ok_or("this release has no Sharecrab-Setup.exe")?;
-    let to = std::env::temp_dir().join(format!("Sharecrab-Setup-{}.exe", r.version));
+    let to = dir.join(format!("Sharecrab-Setup-{}.exe", r.version));
+    let sum_file = dir.join(format!("Sharecrab-Setup-{}.exe.sha256", r.version));
+    if let (Ok(b), Some(want)) = (std::fs::read(&to), std::fs::read_to_string(&sum_file).ok().and_then(|t| expected_sha256(&t))) {
+        if sha256_hex(&b) == want {
+            return Ok(to);
+        }
+    }
     let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(300))).build().new_agent();
     let mut resp = agent.get(url).header("User-Agent", &format!("Sharecrab/{}", env!("CARGO_PKG_VERSION"))).call().map_err(|e| e.to_string())?;
     let bytes = resp.body_mut().with_config().limit(500 * 1024 * 1024).read_to_vec().map_err(|e| e.to_string())?;
@@ -147,15 +563,82 @@ pub fn download_and_run(r: &Release) -> Result<(), String> {
         }
         crate::applog::line(&format!("Update {} SHA-256 checked: {got}", r.version));
     }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     std::fs::write(&to, &bytes).map_err(|e| e.to_string())?;
-    std::process::Command::new(&to).spawn().map_err(|e| e.to_string())?;
-    crate::applog::line(&format!("Update {} downloaded and started: {}", r.version, to.display()));
-    Ok(())
+    std::fs::write(&sum_file, sha256_hex(&bytes)).map_err(|e| e.to_string())?;
+    Ok(to)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_versions() {
+        assert!(newer("0.2.0-beta2", "0.2.0-beta1"));
+        assert!(newer("0.2.0-beta10", "0.2.0-beta9"));
+        assert!(newer("0.2.0-rc1", "0.2.0-beta3"));
+        assert!(newer("0.2.0", "0.2.0-rc1"));
+        assert!(!newer("0.2.0-beta1", "0.2.0"));
+        assert!(!newer("v0.1-beta2", "0.1.0"), "a test of 0.1 comes before 0.1.0");
+        assert!(newer("v0.2-beta1", "0.1.0"));
+        assert!(!newer("0.2.0-beta1", "0.2.0-beta1"));
+    }
+
+    /// The person's repository has only pre-releases (test versions): they count only with "Take
+    /// test versions too", and the most recently published one is taken.
+    #[test]
+    fn only_test_versions() {
+        let list = serde_json::json!([
+            {"tag_name": "v0.1-beta1", "prerelease": true, "draft": false, "html_url": "x", "body": "", "published_at": "2026-12-02T15:57:16Z", "assets": []},
+            {"tag_name": "v0.1-beta2", "prerelease": true, "draft": false, "html_url": "x", "body": "", "published_at": "2026-12-02T20:38:58Z", "assets": [
+                {"name": "Sharecrab-Setup.exe", "browser_download_url": "https://e/v0.1-beta2/Sharecrab-Setup.exe"},
+                {"name": "Sharecrab-Setup.exe.sha256", "browser_download_url": "https://e/v0.1-beta2/Sharecrab-Setup.exe.sha256"}]},
+            {"tag_name": "v9.0.0", "prerelease": false, "draft": true, "html_url": "x", "body": "", "published_at": "2027-01-01T00:00:00Z", "assets": []}
+        ]);
+        assert_eq!(newest_of(&list, false), None, "no release, drafts don't count");
+        let r = newest_of(&list, true).unwrap();
+        assert_eq!(r.version, "0.1-beta2", "the most recent one");
+        assert!(r.checksum.is_some_and(|c| c.ends_with(".sha256")));
+    }
+
+    /// Newer means published after this program was built, unless it's this very program.
+    #[test]
+    fn newer_by_date() {
+        let mut r = Release { version: "0.1-beta3".into(), page: String::new(), setup: None, checksum: None, notes: String::new(), prerelease: true, published: "2026-12-03T10:00:00Z".into(), sha256: Some("aa".into()) };
+        assert!(is_newer(&r, "bb", "2026-12-02T21:00:00Z"), "published after this was built");
+        assert!(!is_newer(&r, "aa", "2026-12-02T21:00:00Z"), "the same program (installed from this release)");
+        assert!(!is_newer(&r, "bb", "2026-12-03T11:00:00Z"), "this was built after it");
+        r.sha256 = None;
+        assert!(is_newer(&r, "bb", "2026-12-02T21:00:00Z"), "no fingerprint: by date");
+        assert!(BUILT_AT.len() == 20 && BUILT_AT.ends_with('Z'), "{BUILT_AT}");
+    }
+
+    /// What the About page says.
+    #[test]
+    fn notes() {
+        for f in [Found::UpToDate { newest: "0.1-beta2".into(), this_one: true }, Found::UpToDate { newest: "0.1-beta2".into(), this_one: false }] {
+            assert_eq!(f.note(), "There are no new releases on GitHub.");
+        }
+        let tip = Found::NoRelease { newer_test: Some("0.1-beta3".into()) }.note();
+        assert!(tip.contains("switch on"), "{tip}");
+        assert!(!Found::NoRelease { newer_test: None }.note().contains("switch on"));
+    }
+
+    /// The project's own repository answers without an error (it had only test versions when
+    /// this was written, which GitHub's "latest" reported as not found).
+    /// Asks GitHub's API, which allows 60 questions an hour from one connection (shared with the
+    /// person's own Sharecrab): run on purpose with --ignored.
+    #[test]
+    #[ignore]
+    fn reads_the_project_repository() {
+        let repo = repository(&crate::settings::Settings::default()).unwrap();
+        match (latest(&repo, false), latest(&repo, true)) {
+            (Ok(rel), Ok(any)) => eprintln!("{repo}: release {:?}, with test versions {:?}", rel.map(|r| r.version), any.map(|r| r.version)),
+            (a, b) if format!("{a:?}{b:?}").contains("wasn't found") => panic!("{a:?} {b:?}"),
+            (a, b) => eprintln!("GitHub not reachable: {a:?} {b:?}"),
+        }
+    }
 
     #[test]
     fn versions() {
@@ -176,6 +659,68 @@ mod tests {
         assert_eq!(expected_sha256("not a hash"), None);
     }
 
+    /// A downloaded update waits only while it's intact and isn't this very program.
+    #[test]
+    fn pending_updates() {
+        let d = std::env::temp_dir().join(format!("sharecrab-upd-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&d).unwrap();
+        let put = |v: &str, body: &[u8], sum: &str| {
+            std::fs::write(d.join(format!("Sharecrab-Setup-{v}.exe")), body).unwrap();
+            std::fs::write(d.join(format!("Sharecrab-Setup-{v}.exe.sha256")), sum).unwrap();
+        };
+        let me = b"MZ this program";
+        put("0.1-beta2", me, &sha256_hex(me));
+        assert_eq!(pending_in(&d, &sha256_hex(me)), None, "already this program");
+        put("0.1-beta3", b"MZ other", "0000000000000000000000000000000000000000000000000000000000000000");
+        assert_eq!(pending_in(&d, &sha256_hex(me)), None, "fingerprint doesn't match");
+        assert!(!d.join("Sharecrab-Setup-0.1-beta3.exe").exists(), "a changed file is thrown away");
+        put("0.1-beta4", b"MZ newer", &sha256_hex(b"MZ newer"));
+        assert_eq!(pending_in(&d, &sha256_hex(me)).map(|(v, _)| v).as_deref(), Some("0.1-beta4"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn release_notes_name_this_program() {
+        assert_eq!(release_in("ABC 0.1-beta3\r\n", "abc").as_deref(), Some("0.1-beta3"));
+        assert_eq!(release_in("abc 0.1-beta3", "def"), None, "another program");
+        assert_eq!(release_of_setup(Path::new(r"C:\x\Sharecrab-Setup-0.1-beta3.exe")).as_deref(), Some("0.1-beta3"));
+        assert_eq!(release_of_setup(Path::new(r"C:\x\Sharecrab-Setup.exe")), None);
+    }
+
+    /// The release pages, read as when the API's hourly limit is used up (as the person met it).
+    #[test]
+    fn reads_release_pages() {
+        let feed = r#"<feed><entry>
+    <id>tag:github.com,2008:Repository/1480657312/v0.1-beta3</id>
+    <updated>2026-12-02T22:13:52Z</updated>
+    <content type="html">&lt;p&gt;Font change.&lt;br&gt;
+SHA256: B06F&lt;/p&gt;</content></entry><entry>
+    <id>tag:github.com,2008:Repository/1480657312/v0.1-beta4</id>
+    <updated>2026-12-02T22:28:02Z</updated>
+    <content type="html">&lt;p&gt;Updater changes.&lt;/p&gt;</content></entry></feed>"#;
+        let e = feed_entries(feed);
+        assert_eq!(e[0].0, "v0.1-beta4", "newest first");
+        assert_eq!(e[1].2, "Font change.\nSHA256: B06F");
+        let html = r#"<a href="/thomkr01/Sharecrab/releases/download/v0.1-beta4/Sharecrab-Setup.exe" rel="nofollow"><a href="/thomkr01/Sharecrab/releases/download/v0.1-beta4/Sharecrab-Setup.exe.sha256">"#;
+        let (setup, sum) = pick_setup(&page_assets(html, "thomkr01/Sharecrab", "v0.1-beta4"));
+        assert_eq!(setup.as_deref(), Some("https://github.com/thomkr01/Sharecrab/releases/download/v0.1-beta4/Sharecrab-Setup.exe"));
+        assert!(sum.is_some_and(|s| s.ends_with(".exe.sha256")));
+    }
+
+    /// The real pages of the project (github.com, not the rate-limited API).
+    #[test]
+    fn reads_the_project_release_pages() {
+        let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build().new_agent();
+        match from_pages(&agent, "thomkr01/Sharecrab", true) {
+            Ok(Some(r)) => {
+                eprintln!("from the pages: {} pre-release {} published {} setup {:?}", r.version, r.prerelease, r.published, r.setup);
+                assert!(r.setup.is_some() && r.checksum.is_some(), "{r:?}");
+            }
+            Ok(None) => eprintln!("no releases on the pages"),
+            Err(e) => eprintln!("github.com not reachable: {e}"),
+        }
+    }
+
     #[test]
     fn repository_names() {
         let mut s = crate::settings::Settings::default();
@@ -190,9 +735,12 @@ mod tests {
     /// The same request ShareX makes, against ShareX's own public repository: its latest
     /// release is read, with a version and its setup program.
     #[test]
+    #[ignore]
     fn reads_a_real_release() {
         match latest("ShareX/ShareX", false) {
-            Ok(r) => {
+            Ok(None) => panic!("ShareX has releases"),
+            Ok(Some(r)) => {
+                assert!(r.published.starts_with("20"), "{r:?}");
                 eprintln!("ShareX's latest release: {} {:?} {}", r.version, r.setup, r.page);
                 assert!(!numbers(&r.version).is_empty(), "{r:?}");
                 assert!(r.setup.is_some_and(|u| u.to_ascii_lowercase().contains("setup") && u.to_ascii_lowercase().ends_with(".exe")));

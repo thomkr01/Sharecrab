@@ -75,20 +75,55 @@ fn ico_bytes(sizes: &[u32]) -> Vec<u8> {
     out
 }
 
+/// Days since 1970-01-01 → (year, month, day) (Howard Hinnant's civil_from_days).
+fn civil(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
 fn main() {
     // The GitHub repository updates come from (set by the GitHub build).
     println!("cargo:rerun-if-env-changed=SHARECRAB_REPO");
     println!("cargo:rerun-if-changed=build.rs");
+    // The About page's "Version: 0.1.0 · 1a2b3c4 · 02.12.2026": the last commit, and the day built
+    // (taken again whenever the code changes).
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=.git/HEAD");
+    let commit = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    println!("cargo:rustc-env=SHARECRAB_COMMIT={commit}");
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86400).unwrap_or(0) as i64;
+    let (y, m, d) = civil(days);
+    println!("cargo:rustc-env=SHARECRAB_BUILT={d:02}.{m:02}.{y}");
+    // The moment it was built, as GitHub writes times: a release published after it is newer.
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (hh, mm, ss) = (secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    println!("cargo:rustc-env=SHARECRAB_BUILT_AT={y}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let ico = out.join("sharecrab.ico");
     std::fs::write(&ico, ico_bytes(&[16, 20, 24, 32, 40, 48, 64, 128, 256])).unwrap();
+    // The test build ("dev" profile) is named SharecrabDev; the release build, which the installer
+    // installs, stays Sharecrab.
+    let name = if std::env::var("PROFILE").as_deref() == Ok("release") { "Sharecrab" } else { "SharecrabDev" };
     let mut res = winresource::WindowsResource::new();
     res.set_icon(ico.to_str().unwrap())
-        .set("FileDescription", "Sharecrab")
-        .set("ProductName", "Sharecrab")
+        .set("FileDescription", name)
+        .set("ProductName", name)
         .set("CompanyName", "Sharecrab")
         .set("LegalCopyright", "Sharecrab")
         .set("OriginalFilename", "sharecrab.exe");

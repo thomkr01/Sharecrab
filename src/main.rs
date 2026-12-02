@@ -90,6 +90,10 @@ pub fn trace(step: &str) {
 /// Start-up timing run for the ShareX comparison: hidden, no tray or hotkeys, closes after the
 /// first frame.
 /// When this process started (for the log's start-up time).
+/// The name this copy shows: "SharecrabDev" for the builder's test build, so it can be told apart
+/// from the installed Sharecrab (which is the release build, and keeps the plain name).
+pub const APP_NAME: &str = if cfg!(debug_assertions) { "SharecrabDev" } else { "Sharecrab" };
+
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 pub static BENCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -151,6 +155,16 @@ fn main() -> eframe::Result<()> {
     if shot.is_none() && !bench && native::signal_existing_instance() {
         return Ok(());
     }
+    // A new version downloaded earlier is installed now (it starts Sharecrab again when done);
+    // started again by it, the downloads are cleared whether it worked or not.
+    #[cfg(windows)]
+    if shot.is_none() && !bench {
+        if args.iter().any(|a| a == "--after-update") {
+            updates::clear();
+        } else if settings::Settings::load().auto_download_update && updates::apply_pending(minimized) {
+            return Ok(());
+        }
+    }
 
     let icon_size = 64;
     #[cfg(windows)]
@@ -159,7 +173,7 @@ fn main() -> eframe::Result<()> {
     let icon_rgba = vec![0u8; (icon_size * icon_size * 4) as usize];
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Sharecrab")
+        .with_title(APP_NAME)
         .with_inner_size([895.0, 705.0])
         .with_min_inner_size([560.0, 380.0])
         .with_icon(egui::IconData { rgba: icon_rgba, width: icon_size, height: icon_size })
@@ -178,6 +192,13 @@ fn main() -> eframe::Result<()> {
     } else if minimized {
         viewport = viewport.with_visible(false);
         START_HIDDEN.store(true, std::sync::atomic::Ordering::SeqCst);
+    } else if args.iter().any(|a| a == "--after-update") {
+        // Restarted by "Update now": open where the window was, at the same size.
+        let mut s = settings::Settings::load();
+        if let Some(p) = s.after_update_window.take().filter(|p| p.len() >= 5 && p[2] >= 200.0 && p[3] >= 150.0) {
+            viewport = viewport.with_position([p[0], p[1]]).with_inner_size([p[2], p[3]]).with_maximized(p[4] > 0.5);
+            s.save();
+        }
     }
     let options = eframe::NativeOptions {
         viewport,
@@ -227,7 +248,7 @@ fn main() -> eframe::Result<()> {
     }
     trace("opening the window");
     eframe::run_native(
-        "Sharecrab",
+        APP_NAME,
         options,
         Box::new(move |cc| {
             trace("window and graphics ready");
@@ -268,6 +289,30 @@ fn install_or_uninstall(args: &[String]) -> Option<eframe::Result<()>> {
             install::remove_self_later();
             return Some(r);
         }
+        // A downloaded update installing itself quietly, then starting Sharecrab again.
+        _ if has("--update") && !install::is_installed_copy() => {
+            let places = install::Places::standard();
+            let me = std::env::current_exe().ok()?;
+            let r = install::install(&places, &install::Options::current(&places), &me);
+            // The installed program is this file: remember which release it is.
+            if let (Ok(_), Some(tag)) = (&r, updates::release_of_setup(&me)) {
+                updates::remember_release(updates::own_sha256(), &tag);
+                autostart::reg::set_string(install::UNINSTALL_KEY, "DisplayVersion", &tag);
+            }
+            applog::set_enabled(!settings::Settings::load().disable_logging);
+            applog::line(&match &r {
+                Ok(_) => format!("Updated to {}.", updates::release_of_setup(&me).unwrap_or_else(|| env!("CARGO_PKG_VERSION").into())),
+                Err(e) => format!("Update to {} failed: {e}", env!("CARGO_PKG_VERSION")),
+            });
+            let exe = places.exe();
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.arg("--after-update");
+            if has("--minimized") {
+                cmd.arg("--minimized");
+            }
+            let _ = cmd.current_dir(exe.parent().unwrap_or(std::path::Path::new("."))).spawn();
+            return Some(Ok(()));
+        }
         _ if !has("--no-install") && install::offers_install(args) => {
             if quiet {
                 let me = std::env::current_exe().ok()?;
@@ -290,18 +335,19 @@ fn wizard(mode: install::Mode, shot: Option<PathBuf>) -> eframe::Result<()> {
     };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title)
-        .with_inner_size([600.0, 360.0])
+        .with_inner_size([520.0, 440.0])
         .with_resizable(false)
         .with_icon(egui::IconData { rgba: native::icon_rgba(icon_size), width: icon_size, height: icon_size });
     if shot.is_some() {
         viewport = viewport.with_active(false).with_window_level(egui::WindowLevel::AlwaysOnBottom);
     }
-    let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
+    let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, centered: true, ..Default::default() };
     let dark = settings::Settings::load().dark_theme;
     eframe::run_native(
         title,
         options,
         Box::new(move |cc| {
+            ui::apply_fonts(&cc.egui_ctx);
             ui::apply_theme(&cc.egui_ctx, dark);
             Ok(Box::new(install::Wizard::new(mode, shot)))
         }),

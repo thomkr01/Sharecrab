@@ -134,6 +134,12 @@ pub struct App {
     /// A newer release (and whether its window was put away).
     update: Option<crate::updates::Release>,
     update_hidden: bool,
+    /// What the last update check said (About page).
+    update_note: Option<String>,
+    /// A downloaded version waiting for the next start.
+    update_ready: Option<String>,
+    update_checking: bool,
+    update_downloading: bool,
     toasts_pending: Vec<String>,
     before_view: Option<BeforeView>,
     editor: Option<crate::editor::Editor>,
@@ -226,6 +232,10 @@ impl App {
             after_upload: None,
             update: None,
             update_hidden: false,
+            update_note: None,
+            update_ready: crate::updates::pending(),
+            update_checking: false,
+            update_downloading: false,
             toasts_pending: Vec::new(),
             before_view: None,
             editor: None,
@@ -386,7 +396,10 @@ impl App {
                     }
                     self.toast(format!("Uploaded — link copied: {url}"), false);
                 }
-                Event::Failed(m) => self.toast(m, true),
+                Event::Failed(m) => {
+                    self.update_downloading = false;
+                    self.toast(m, true)
+                }
                 Event::Status(m) => self.toast(m, false),
                 Event::Recording(r) => {
                     self.recording = r;
@@ -489,11 +502,26 @@ impl App {
                     self.after_view = Some(AfterView { img, pending, tex: None });
                     self.bring_to_front(ctx);
                 }
+                Event::UpdateReady(v) => {
+                    self.update_checking = false;
+                    if self.update_ready.as_deref() != Some(v.as_str()) {
+                        #[cfg(windows)]
+                        crate::native::message(&format!("Sharecrab {v} is ready"), "It's installed the next time Sharecrab starts.");
+                    }
+                    self.update_ready = Some(v);
+                }
+                Event::UpdateStatus(note) => {
+                    self.update_checking = false;
+                    self.update_note = Some(note);
+                }
                 Event::UpdateAvailable(r) => {
+                    self.update_checking = false;
+                    self.update_note = Some(format!("Version {} is available.", r.version));
                     self.update = Some(*r);
-                    self.update_hidden = false;
+                    // Asked from the About page, its button says "Update now"; otherwise a window tells.
+                    self.update_hidden = self.page == Page::About;
                     #[cfg(windows)]
-                    if self.main_hwnd != 0 {
+                    if self.main_hwnd != 0 && self.page != Page::About {
                         crate::native::message("A new Sharecrab", "Open Sharecrab to download and install it.");
                     }
                 }
@@ -546,7 +574,11 @@ impl App {
                     self.toast(if on { format!("Auto capture on: every {secs} s. Same hotkey or menu to stop.") } else { "Auto capture off.".to_string() }, false);
                 }
                 Event::HotkeyProblems(p) => {
-                    if p.is_empty() {
+                    #[cfg(windows)]
+                    let yields = crate::native::yields_hotkeys();
+                    #[cfg(not(windows))]
+                    let yields = false;
+                    if p.is_empty() || yields {
                         if self.takeover.is_some() {
                             self.toast("All hotkeys are Sharecrab's now.", false);
                         }
@@ -622,7 +654,7 @@ pub fn style_title_bar(hwnd: isize, dark: bool) {
     let _ = (hwnd, dark);
 }
 
-/// Use Windows' own Segoe UI for text and Segoe MDL2 Assets for menu icons when present.
+/// Arial for text (Segoe UI without it) and Segoe MDL2 Assets for menu icons when present.
 pub fn apply_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontDefinitions, FontFamily};
     let mut defs = FontDefinitions::default();
@@ -632,7 +664,9 @@ pub fn apply_fonts(ctx: &egui::Context) {
     let load = |name: &str| std::fs::read(fonts_dir.join(name)).ok();
     let defaults = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let mut prop: Vec<String> = Vec::new();
-    if let Some(b) = load("segoeui.ttf") {
+    // Arial: plain and easy to read, small text included (the person chose it over Segoe UI);
+    // Segoe UI when it's missing.
+    if let Some(b) = load("arial.ttf").or_else(|| load("segoeui.ttf")) {
         defs.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(b)));
         prop.push("segoe".into());
     }
@@ -674,6 +708,7 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         s.spacing.button_padding = egui::vec2(10.0, 4.0);
         s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
         s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
+        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.5));
     });
 }
 
@@ -2004,22 +2039,122 @@ impl App {
             Page::Compare => self.compare_page(ui, pal),
             Page::Tools => self.tool_page.show(ui, s),
             Page::Editor => self.editor_page(ui, s, pal),
-            Page::About => {
-                ui.add_space(20.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("\u{E722}").family(egui::FontFamily::Name(ICONS.into())).size(48.0).color(pal.accent));
-                    ui.label(egui::RichText::new("Sharecrab").size(26.0).strong());
-                    ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-                    ui.add_space(6.0);
-                    ui.label("Screen capture and sharing in one small Rust program.");
-                    let size = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
-                    ui.label(egui::RichText::new(format!("Program size: {}", human_size(size))).color(pal.weak));
-                    ui.label(egui::RichText::new(format!("Data folder: {}", settings::data_dir().display())).color(pal.weak));
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(format!("Free software under the GNU GPL, version 3 or later ({}). Built with 206 open-source parts under MIT, Apache-2.0, BSD, Zlib and similar licences.", env!("CARGO_PKG_LICENSE"))).small().color(pal.weak));
-                });
-            }
+            Page::About => self.about_page(ui, s, pal),
         }
+    }
+
+    /// About, as RustyFiles has it: the program and its version, updates, and GitHub.
+    fn about_page(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("\u{E722}").family(egui::FontFamily::Name(ICONS.into())).size(34.0).color(pal.accent));
+                ui.label(egui::RichText::new(crate::APP_NAME).size(28.0).strong());
+            });
+            ui.add_space(10.0);
+            let version = format!(
+                "Version: {}{}{}",
+                crate::updates::shown_version(),
+                option_env!("SHARECRAB_COMMIT").filter(|c| !c.is_empty()).map(|c| format!(" \u{B7} {c}")).unwrap_or_default(),
+                option_env!("SHARECRAB_BUILT").filter(|c| !c.is_empty()).map(|c| format!(" \u{B7} {c}")).unwrap_or_default(),
+            );
+            let size = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
+            if about_card(ui, pal, "\u{E8B7}", crate::APP_NAME, &format!("{version} \u{B7} {}", human_size(size)), |ui| ui.button("Copy").clicked()) {
+                tasks::copy_text(&format!("{} {version}", crate::APP_NAME));
+                self.toast("Version copied.", false);
+            }
+            // Updates.
+            let status = if self.update_downloading {
+                "Downloading the update\u{2026} Sharecrab restarts by itself when it's ready.".to_string()
+            } else if self.update_checking {
+                "Checking\u{2026}".to_string()
+            } else if let Some(v) = &self.update_ready {
+                format!("Version {v} is ready. Update now restarts Sharecrab with it; otherwise it's installed the next time Sharecrab starts.")
+            } else if let Some(r) = self.update.as_ref().filter(|r| r.setup.is_some()) {
+                format!("Version {} is available.", r.version)
+            } else {
+                self.update_note.clone().unwrap_or_else(|| "Checked on GitHub once a day.".to_string())
+            };
+            let ready = self.update_ready.is_some();
+            let available = self.update.as_ref().filter(|r| r.setup.is_some()).cloned();
+            let busy = self.update_checking || self.update_downloading;
+            let clicked = about_card(ui, pal, "\u{E895}", "Updates", &status, |ui| {
+                if ready || available.is_some() {
+                    // Filled blue, like the other main buttons.
+                    let b = egui::Button::new(egui::RichText::new("Update now").strong().color(Color32::WHITE)).fill(ui.visuals().selection.bg_fill);
+                    ui.add_enabled(!busy, b).clicked()
+                } else {
+                    ui.add_enabled(!busy, egui::Button::new("Check for updates")).clicked()
+                }
+            });
+            if clicked {
+                if ready || available.is_some() {
+                    // The updated Sharecrab opens where this window is now, at the same size.
+                    let (outer, inner, maxed) = ui.ctx().input(|i| (i.viewport().outer_rect, i.viewport().inner_rect, i.viewport().maximized.unwrap_or(false)));
+                    if let (Some(o), Some(n)) = (outer, inner) {
+                        s.after_update_window = Some(vec![o.min.x, o.min.y, n.width(), n.height(), if maxed { 1.0 } else { 0.0 }]);
+                        s.save();
+                    }
+                }
+                if ready {
+                    #[cfg(windows)]
+                    if crate::updates::apply_pending(false) {
+                        crate::native::ask_to_exit();
+                    }
+                } else if let Some(r) = available {
+                    if crate::updates::can_self_update() {
+                        // Download, then the same quiet update as at a start.
+                        self.update_downloading = true;
+                        let shared = self.shared.clone();
+                        std::thread::spawn(move || match crate::updates::download(&r, &crate::updates::folder()) {
+                            Ok(_) => {
+                                #[cfg(windows)]
+                                if crate::updates::apply_pending(false) {
+                                    crate::native::ask_to_exit();
+                                    return;
+                                }
+                                shared.send(tasks::Event::Failed("Couldn't start the update.".into()));
+                            }
+                            Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
+                        });
+                    } else {
+                        self.update_hidden = false;
+                        self.update = Some(r);
+                    }
+                } else {
+                    self.update_checking = true;
+                    let shared = self.shared.clone();
+                    std::thread::spawn(move || crate::updates::look(&shared));
+                }
+            }
+            let mut auto = s.auto_download_update;
+            about_card(ui, pal, "\u{E896}", "Download updates automatically", "Checked and downloaded in the background; installed the next time Sharecrab starts.", |ui| {
+                switch(ui, pal, &mut auto);
+            });
+            s.auto_download_update = auto;
+            let mut beta = s.check_prerelease;
+            about_card(ui, pal, "\u{E945}", "Take test versions too", "Versions tried out before a release: new things arrive early, and so may bugs. With this off, only releases are downloaded.", |ui| {
+                switch(ui, pal, &mut beta);
+            });
+            s.check_prerelease = beta;
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new("GitHub").size(16.0).strong());
+            ui.add_space(4.0);
+            let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
+            for (icon, title, sub, url) in [
+                ("\u{E734}", "Star it on GitHub", "If Sharecrab is useful to you, it helps others find it.".to_string(), repo.to_string()),
+                ("\u{EBE8}", "Report a problem or ask for something", "Tell what happened or what you'd like; it's read and answered there.".to_string(), format!("{repo}/issues")),
+                ("\u{E8F1}", "Releases and what's new", "Every version with its download and notes.".to_string(), format!("{repo}/releases")),
+                ("\u{E7C3}", "Code and licence", format!("Free software under the GNU GPL, version 3 or later ({}). Built with 206 open-source parts under MIT, Apache-2.0, BSD, Zlib and similar licences.", env!("CARGO_PKG_LICENSE")), repo.to_string()),
+            ] {
+                if about_link_card(ui, pal, icon, title, &sub) {
+                    tasks::open_url(&url);
+                }
+            }
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new(format!("Data folder: {}", settings::data_dir().display())).small().color(pal.weak));
+            ui.add_space(10.0);
+        });
     }
 
     /// Measure ShareX and Sharecrab side by side on this PC and show who does better where.
@@ -2292,24 +2427,16 @@ impl App {
     fn app_settings_body(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
             ui.heading("Updates");
             ui.checkbox(&mut s.auto_check_update, "Check for updates (on GitHub, at start and once a day)");
-            ui.checkbox(&mut s.check_prerelease, "Include test versions");
+            ui.checkbox(&mut s.auto_download_update, "Download updates automatically (installed at the next start)");
+            ui.checkbox(&mut s.check_prerelease, "Take test versions too");
             ui.horizontal(|ui| {
                 ui.label("GitHub repository");
                 ui.add(egui::TextEdit::singleline(&mut s.update_repo).hint_text(crate::updates::repository(&Default::default()).unwrap_or_else(|| "owner/name".into())).desired_width(220.0));
                 if ui.button("Check now").clicked() {
-                    let (shared, settings) = (self.shared.clone(), s.clone());
+                    self.update_checking = true;
                     self.toast("Checking for updates\u{2026}", false);
-                    std::thread::spawn(move || {
-                        let note = match crate::updates::check(&settings) {
-                            Ok(Some(r)) => {
-                                shared.send(tasks::Event::UpdateAvailable(Box::new(r.clone())));
-                                format!("Sharecrab {} is available.", r.version)
-                            }
-                            Ok(None) => "Sharecrab is up to date.".into(),
-                            Err(e) => format!("Couldn't check: {e}"),
-                        };
-                        shared.send(tasks::Event::Status(note));
-                    });
+                    let shared = self.shared.clone();
+                    std::thread::spawn(move || crate::updates::look(&shared));
                 }
             });
             ui.label(egui::RichText::new("Like ShareX, only GitHub's public release list is asked; nothing about you or this PC is sent.").small().color(pal.weak));
@@ -4235,6 +4362,66 @@ fn page_row(ui: &mut egui::Ui, pal: Palette, icon: &str, label: &str, current: b
         );
     }
     row(ui, pal, icon, label.trim_end_matches("..."), false)
+}
+
+/// A card of the About page: an icon, a title with a line under it, and something on the right.
+fn about_card<R>(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: &str, right: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let mut out = None;
+    egui::Frame::new()
+        .fill(pal.tile)
+        .stroke(Stroke::new(1.0, pal.sep))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.add_sized([24.0, 24.0], egui::Label::new(egui::RichText::new(icon).family(egui::FontFamily::Name(ICONS.into())).size(17.0).color(pal.text)));
+                ui.add_space(8.0);
+                let right_w = 190.0;
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - right_w).max(120.0));
+                    ui.label(egui::RichText::new(title).size(14.5));
+                    ui.add(egui::Label::new(egui::RichText::new(sub).small().color(pal.weak)).wrap());
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    out = Some(right(ui));
+                });
+            });
+        });
+    ui.add_space(6.0);
+    out.expect("the card's right side is drawn")
+}
+
+/// A card that opens something when clicked (the arrow on the right says so).
+fn about_link_card(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: &str) -> bool {
+    let before = ui.cursor().min;
+    about_card(ui, pal, icon, title, sub, |ui| {
+        ui.label(egui::RichText::new("\u{E8A7}").family(egui::FontFamily::Name(ICONS.into())).size(14.0).color(pal.weak));
+    });
+    let rect = egui::Rect::from_min_max(before, egui::pos2(ui.max_rect().right(), ui.cursor().min.y - 6.0));
+    let resp = ui.interact(rect, ui.scope_id().with(("about-link", title)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() {
+        ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, pal.accent.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+    }
+    resp.clicked()
+}
+
+/// An On/Off switch, as Windows settings have.
+fn switch(ui: &mut egui::Ui, pal: Palette, on: &mut bool) -> egui::Response {
+    let size = egui::vec2(40.0, 20.0);
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+    let r = rect.height() / 2.0;
+    let fill = if *on { pal.accent } else { Color32::TRANSPARENT };
+    ui.painter().rect(rect, CornerRadius::same(r as u8), fill, Stroke::new(1.0, if *on { pal.accent } else { pal.weak }), egui::StrokeKind::Inside);
+    let x = egui::lerp((rect.left() + r)..=(rect.right() - r), t);
+    ui.painter().circle_filled(egui::pos2(x, rect.center().y), r * 0.6, if *on { pal.bg } else { pal.weak });
+    ui.label(if *on { "On" } else { "Off" });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn row(ui: &mut egui::Ui, pal: Palette, icon: &str, label: &str, chevron: bool) -> egui::Response {
