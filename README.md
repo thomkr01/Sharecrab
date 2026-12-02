@@ -63,13 +63,13 @@ update.
 
 ## Privacy
 
-Sharecrab sends nothing about you. Like ShareX, it asks GitHub's public release list for a newer
+Sharecrab sends nothing about you. It asks GitHub's public release list for a newer
 version (once a day; can be turned off in Application settings › Updates) and keeps a local log in
 Documents\Sharecrab\Logs. Uploads go only where you choose.
 
 ## Licence
 
 Sharecrab is free software under the GNU General Public License, version 3 or later
-([LICENSE](LICENSE)), the same licence as ShareX: anyone may use, change and share it, and shared
+([LICENSE](LICENSE)): anyone may use, change and share it, and shared
 changes stay open too. It's built with open-source Rust crates under MIT, Apache-2.0,
 BSD, Zlib and similar licences (each is listed with its licence in `Cargo.lock` and on crates.io).
