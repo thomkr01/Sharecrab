@@ -560,9 +560,15 @@ impl Ctx {
     }
 }
 
-/// Measure every value of the sheet (`sheet`: mechanics.json; the app's own copy when None).
+/// Measure every value of the sheet (`sheet`: mechanics.json; when None, the one in the current
+/// folder, else the one beside the source). The sheet is a local comparison file, not part of the
+/// program, so it's read when the check runs instead of being built in.
 pub fn run(sheet: Option<&Path>) -> Report {
-    let sheet_text = sheet.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_else(|| include_str!("../mechanics.json").to_string());
+    let candidates: Vec<PathBuf> = match sheet {
+        Some(p) => vec![p.to_path_buf()],
+        None => vec![PathBuf::from("mechanics.json"), Path::new(env!("CARGO_MANIFEST_DIR")).join("mechanics.json")],
+    };
+    let sheet_text = candidates.iter().find_map(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     let sheet: serde_json::Value = serde_json::from_str(&sheet_text).unwrap_or_default();
     let temp = std::env::temp_dir().join(format!("sharecrab-mech-{}", crate::naming::random_u64()));
     let _ = std::fs::create_dir_all(&temp);
