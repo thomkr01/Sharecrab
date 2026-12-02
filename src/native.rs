@@ -377,12 +377,23 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_TRAY => {
             let event = (lp as u32) & 0xFFFF;
             match event {
-                WM_LBUTTONUP => show_main(),
+                WM_LBUTTONUP => {
+                    show_main();
+                    // With an update waiting (the dot on the icon), straight to it.
+                    if UPDATE_BADGE.load(Ordering::SeqCst) {
+                        open_about();
+                    }
+                }
                 WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(hwnd),
                 NIN_BALLOONUSERCLICK => {
-                    let f = ANNOUNCED.lock().ok().and_then(|f| f.clone());
-                    if let Some(f) = f {
-                        tasks::open_path(&f);
+                    if UPDATE_NOTICE.swap(false, Ordering::SeqCst) {
+                        show_main();
+                        open_about();
+                    } else {
+                        let f = ANNOUNCED.lock().ok().and_then(|f| f.clone());
+                        if let Some(f) = f {
+                            tasks::open_path(&f);
+                        }
                     }
                 }
                 _ => {}
@@ -624,8 +635,11 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
 }
 
 unsafe fn make_icon() -> HICON {
-    let size = GetSystemMetrics(SM_CXSMICON).max(16) as u32;
-    let rgba = icon_rgba(size);
+    icon_from_rgba(&tray_rgba(false))
+}
+
+unsafe fn icon_from_rgba((size, rgba): &(u32, Vec<u8>)) -> HICON {
+    let size = *size;
     let mut bmi: BITMAPINFO = std::mem::zeroed();
     bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
     bmi.bmiHeader.biWidth = size as i32;
@@ -1862,6 +1876,78 @@ pub fn announce(title: &str, path: &str) {
 }
 
 static ANNOUNCED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+/// The last notification was about an update: clicking it opens About.
+static UPDATE_NOTICE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The tray icon shows the update dot.
+static UPDATE_BADGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+unsafe fn open_about() {
+    if let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) {
+        shared.send(Event::OpenAbout);
+    }
+}
+
+/// Tell about a new version even while Sharecrab sits hidden in the tray (it starts that way
+/// with Windows): a Windows notification that opens About when clicked, and a dot on the tray
+/// icon (seen wherever the icon is, the hidden-icons pop-up included) until it's installed.
+/// `ready`: downloaded and waiting for "Update now" (else only found).
+pub fn update_notice(version: &str, ready: bool) {
+    if HOST_HWND.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    if let Ok(mut f) = ANNOUNCED.lock() {
+        *f = None;
+    }
+    UPDATE_NOTICE.store(true, Ordering::SeqCst);
+    let name = crate::APP_NAME;
+    unsafe {
+        if ready {
+            notify(&format!("{name} {version} is ready"), "Click to update now. Otherwise it's installed the next time Sharecrab starts.");
+        } else {
+            notify(&format!("A new {name}: {version}"), "Click to see it and update.");
+        }
+        set_badge(true, &format!("{name} \u{2014} update {version} {}", if ready { "ready" } else { "available" }));
+    }
+}
+
+/// The tray icon with or without the update dot.
+unsafe fn set_badge(on: bool, tip: &str) {
+    UPDATE_BADGE.store(on, Ordering::SeqCst);
+    let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
+    let mut nid = tray_data(h);
+    nid.uFlags = NIF_ICON | NIF_TIP;
+    nid.hIcon = icon_from_rgba(&tray_rgba(on));
+    copy_wide(&mut nid.szTip, tip);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+/// The tray icon's picture, with an amber dot in the lower right corner for a waiting update.
+fn tray_rgba(badge: bool) -> (u32, Vec<u8>) {
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+    let mut px = icon_rgba(size);
+    if badge {
+        let s = size as f32;
+        let (cx, cy, r) = (s * 0.76, s * 0.76, s * 0.25);
+        for y in 0..size {
+            for x in 0..size {
+                let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                let i = ((y * size + x) * 4) as usize;
+                // A dark ring keeps the dot apart from the icon, then the dot itself.
+                let ring = (r + 1.0 - d).clamp(0.0, 1.0);
+                let dot = (r - 0.5 - d).clamp(0.0, 1.0);
+                if ring > 0.0 {
+                    let (cr, cg, cb) = if dot > 0.0 { (0xFF, 0xA8, 0x00) } else { (0x20, 0x20, 0x20) };
+                    let a = ring.max(dot);
+                    px[i] = cr;
+                    px[i + 1] = cg;
+                    px[i + 2] = cb;
+                    px[i + 3] = (px[i + 3] as f32).max(a * 255.0) as u8;
+                }
+            }
+        }
+    }
+    (size, px)
+}
 
 /// A plain tray message.
 pub fn message(title: &str, text: &str) {

@@ -23,6 +23,12 @@ pub struct Palette {
     pub sep: Color32,
     pub hover: Color32,
     pub accent: Color32,
+    /// The page beside the menu (a shade lighter than the menu, as ShareX 22.5).
+    pub panel: Color32,
+    /// The thin dark line between the menu and the page, and around the gallery tiles.
+    pub edge: Color32,
+    /// The menu's icons.
+    pub icon: Color32,
 }
 
 const DARK: Palette = Palette {
@@ -31,9 +37,12 @@ const DARK: Palette = Palette {
     weak: Color32::from_rgb(0xA0, 0xA0, 0xA0),
     tile: Color32::from_rgb(0x2E, 0x2E, 0x2E),
     tile_hover: Color32::from_rgb(0x38, 0x38, 0x38),
-    sep: Color32::from_rgb(0x3A, 0x3A, 0x3A),
+    sep: Color32::from_rgb(0x33, 0x33, 0x33),
     hover: Color32::from_rgb(0x30, 0x30, 0x30),
     accent: Color32::from_rgb(0x4F, 0xC3, 0xF7),
+    panel: Color32::from_rgb(0x27, 0x27, 0x27),
+    edge: Color32::from_rgb(0x1F, 0x1F, 0x1F),
+    icon: Color32::from_rgb(0x1E, 0xA5, 0xF0),
 };
 
 const LIGHT: Palette = Palette {
@@ -45,6 +54,9 @@ const LIGHT: Palette = Palette {
     sep: Color32::from_rgb(0xD4, 0xD4, 0xD4),
     hover: Color32::from_rgb(0xE4, 0xE4, 0xE4),
     accent: Color32::from_rgb(0x00, 0x78, 0xD4),
+    panel: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    edge: Color32::from_rgb(0xDA, 0xDA, 0xDA),
+    icon: Color32::from_rgb(0x00, 0x78, 0xD4),
 };
 
 pub const MENU_WIDTH: f32 = 205.0;
@@ -291,6 +303,10 @@ impl App {
             }
             Ok("compare") => app.page = Page::Compare,
             Ok("about") => app.page = Page::About,
+            Ok("about-downloading") => {
+                app.page = Page::About;
+                crate::updates::preview_progress(0.7);
+            }
             Ok("after-upload") => {
                 let it = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).cloned();
                 if let Some(item) = it {
@@ -506,9 +522,15 @@ impl App {
                     self.update_checking = false;
                     if self.update_ready.as_deref() != Some(v.as_str()) {
                         #[cfg(windows)]
-                        crate::native::message(&format!("Sharecrab {v} is ready"), "It's installed the next time Sharecrab starts.");
+                        crate::native::update_notice(&v, true);
                     }
                     self.update_ready = Some(v);
+                }
+                Event::OpenAbout => {
+                    // The About page's update card says the rest (no extra window on top).
+                    self.update_hidden = true;
+                    self.go(Page::About);
+                    self.bring_to_front(ctx);
                 }
                 Event::UpdateStatus(note) => {
                     self.update_checking = false;
@@ -517,13 +539,13 @@ impl App {
                 Event::UpdateAvailable(r) => {
                     self.update_checking = false;
                     self.update_note = Some(format!("Version {} is available.", r.version));
+                    #[cfg(windows)]
+                    if self.page != Page::About {
+                        crate::native::update_notice(&r.version, false);
+                    }
                     self.update = Some(*r);
                     // Asked from the About page, its button says "Update now"; otherwise a window tells.
                     self.update_hidden = self.page == Page::About;
-                    #[cfg(windows)]
-                    if self.main_hwnd != 0 && self.page != Page::About {
-                        crate::native::message("A new Sharecrab", "Open Sharecrab to download and install it.");
-                    }
                 }
                 Event::AfterUpload(b) => {
                     let (item, url) = *b;
@@ -777,12 +799,21 @@ impl eframe::App for App {
             .show_separator_line(false)
             .frame(Frame::NONE.fill(pal.bg).inner_margin(Margin { left: 6, right: 2, top: 8, bottom: 8 }))
             .show(ui, |ui| self.menu(ui, &mut s, pal));
+        // ShareX 22.5's dividers: a 1 px dark line between the menu and the page, and a lighter one
+        // under the title bar.
+        {
+            let m = menu.response.rect;
+            ui.painter().line_segment([Pos2::new(m.right() - 0.5, m.top()), Pos2::new(m.right() - 0.5, m.bottom())], Stroke::new(1.0, pal.edge));
+        }
         // As laid out (in pixels), for the values check (mechanics).
         MENU_SHOWN_PX.store((menu.response.rect.width() * ctx.pixels_per_point()).round() as u32, std::sync::atomic::Ordering::Relaxed);
 
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(pal.bg).inner_margin(Margin { left: 8, right: 4, top: 8, bottom: 4 }))
+            .frame(Frame::NONE.fill(pal.panel).inner_margin(Margin { left: 8, right: 4, top: 8, bottom: 4 }))
             .show(ui, |ui| self.central(ui, &mut s, pal));
+        let top = ctx.content_rect();
+        ui.painter()
+            .line_segment([Pos2::new(top.left(), top.top() + 0.5), Pos2::new(top.right(), top.top() + 0.5)], Stroke::new(1.0, pal.sep));
 
         self.windows(&ctx, &mut s, pal);
         self.draw_toasts(&ctx, pal);
@@ -1625,6 +1656,8 @@ impl App {
         painter.rect_filled(rect, CornerRadius::same(4), if hovered { pal.tile_hover } else { pal.tile });
         if selected {
             painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(2.0, pal.accent), StrokeKind::Inside);
+        } else {
+            painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, pal.edge), StrokeKind::Inside);
         }
         let title_h = 26.0;
         let name = it.file_name();
@@ -2064,7 +2097,13 @@ impl App {
                 self.toast("Version copied.", false);
             }
             // Updates.
-            let status = if self.update_downloading {
+            let downloading = crate::updates::progress();
+            let status = if let Some((v, frac)) = &downloading {
+                match frac {
+                    Some(f) => format!("Downloading: {v} \u{B7} {}%", (f * 100.0).round() as u32),
+                    None => format!("Downloading: {v}\u{2026}"),
+                }
+            } else if self.update_downloading {
                 "Downloading the update\u{2026} Sharecrab restarts by itself when it's ready.".to_string()
             } else if self.update_checking {
                 "Checking\u{2026}".to_string()
@@ -2077,8 +2116,14 @@ impl App {
             };
             let ready = self.update_ready.is_some();
             let available = self.update.as_ref().filter(|r| r.setup.is_some()).cloned();
-            let busy = self.update_checking || self.update_downloading;
-            let clicked = about_card(ui, pal, "\u{E895}", "Updates", &status, |ui| {
+            let busy = self.update_checking || self.update_downloading || downloading.is_some();
+            // The card fills from the left as the download goes, gliding to each new amount.
+            let fill = downloading.as_ref().map(|(_, f)| f.unwrap_or(0.0));
+            if downloading.is_some() {
+                ui.ctx().request_repaint_after(Duration::from_millis(30));
+            }
+            let shown = ui.ctx().animate_value_with_time(ui.scope_id().with("update-progress"), fill.unwrap_or(0.0), 0.4);
+            let clicked = about_card_filled(ui, pal, if downloading.is_some() { "\u{E896}" } else { "\u{E895}" }, "Updates", &status, fill.map(|_| shown), |ui| {
                 if ready || available.is_some() {
                     // Filled blue, like the other main buttons.
                     let b = egui::Button::new(egui::RichText::new("Update now").strong().color(Color32::WHITE)).fill(ui.visuals().selection.bg_fill);
@@ -4366,17 +4411,25 @@ fn page_row(ui: &mut egui::Ui, pal: Palette, icon: &str, label: &str, current: b
 
 /// A card of the About page: an icon, a title with a line under it, and something on the right.
 fn about_card<R>(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: &str, right: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    about_card_filled(ui, pal, icon, title, sub, None, right)
+}
+
+/// A card whose background fills from the left up to `filled` (0..1), as a download goes.
+fn about_card_filled<R>(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: &str, filled: Option<f32>, right: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let mut out = None;
-    egui::Frame::new()
+    let mut under = None;
+    let card = egui::Frame::new()
         .fill(pal.tile)
         .stroke(Stroke::new(1.0, pal.sep))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
+            // A place under the text for the filling bar, drawn once the card's size is known.
+            under = Some(ui.painter().add(egui::Shape::Noop));
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.add_sized([24.0, 24.0], egui::Label::new(egui::RichText::new(icon).family(egui::FontFamily::Name(ICONS.into())).size(17.0).color(pal.text)));
-                ui.add_space(8.0);
+            let row = ui.horizontal(|ui| {
+                // Room for the icon; it's drawn once the card's height is known, in its middle.
+                ui.add_space(40.0);
                 let right_w = 190.0;
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - right_w).max(120.0));
@@ -4387,7 +4440,15 @@ fn about_card<R>(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: 
                     out = Some(right(ui));
                 });
             });
+            let r = row.response.rect;
+            crate::icons::draw(ui.painter(), egui::pos2(r.left() + 12.0, r.center().y), icon, FontId::new(17.0, egui::FontFamily::Name(ICONS.into())), pal.text);
         });
+    if let (Some(f), Some(idx)) = (filled, under) {
+        let r = card.response.rect.shrink(1.0);
+        let bar = egui::Rect::from_min_max(r.min, egui::pos2(r.left() + r.width() * f.clamp(0.0, 1.0), r.bottom()));
+        let round = CornerRadius { nw: 5, sw: 5, ne: if f >= 0.995 { 5 } else { 0 }, se: if f >= 0.995 { 5 } else { 0 } };
+        ui.painter().set(idx, egui::Shape::rect_filled(bar, round, pal.accent.linear_multiply(0.22)));
+    }
     ui.add_space(6.0);
     out.expect("the card's right side is drawn")
 }
@@ -4436,7 +4497,7 @@ fn row(ui: &mut egui::Ui, pal: Palette, icon: &str, label: &str, chevron: bool) 
         rect.left() + 18.0,
         rect.left() + 36.0,
         rect.center().y,
-        (icon, FontId::new(16.0, egui::FontFamily::Name(ICONS.into())), pal.text),
+        (icon, FontId::new(16.0, egui::FontFamily::Name(ICONS.into())), pal.icon),
         (label, FontId::proportional(14.0), pal.text),
     );
     if chevron {
@@ -4452,7 +4513,7 @@ fn separator(ui: &mut egui::Ui, pal: Palette) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 11.0), Sense::hover());
     ui.painter().line_segment(
-        [Pos2::new(rect.left() + 4.0, rect.center().y), Pos2::new(rect.right() - 4.0, rect.center().y)],
+        [Pos2::new(rect.left() + 6.0, rect.center().y), Pos2::new(rect.right() - 8.0, rect.center().y)],
         Stroke::new(1.0, pal.sep),
     );
 }

@@ -526,6 +526,46 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The download under way, for the About page's filling bar: its version, bytes so far and the
+/// whole size (0 when GitHub doesn't say).
+static DOWNLOADING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static DOWNLOAD_DONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DOWNLOAD_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The update being downloaded and how far along it is (0..1; None while the size is unknown).
+pub fn progress() -> Option<(String, Option<f32>)> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let v = DOWNLOADING.lock().ok()?.clone()?;
+    let (done, total) = (DOWNLOAD_DONE.load(Relaxed), DOWNLOAD_TOTAL.load(Relaxed));
+    Some((v, (total > 0).then(|| (done as f64 / total as f64).clamp(0.0, 1.0) as f32)))
+}
+
+/// A download 70% along, for an off-screen picture of the About page (the check's previews).
+pub fn preview_progress(f: f32) {
+    std::mem::forget(Downloading::start("0.1-beta8", 1000));
+    DOWNLOAD_DONE.store((f * 1000.0) as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Clears the download's progress however the download ends.
+struct Downloading;
+impl Downloading {
+    fn start(version: &str, total: u64) -> Downloading {
+        DOWNLOAD_DONE.store(0, std::sync::atomic::Ordering::Relaxed);
+        DOWNLOAD_TOTAL.store(total, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut g) = DOWNLOADING.lock() {
+            *g = Some(version.to_string());
+        }
+        Downloading
+    }
+}
+impl Drop for Downloading {
+    fn drop(&mut self) {
+        if let Ok(mut g) = DOWNLOADING.lock() {
+            *g = None;
+        }
+    }
+}
+
 /// Download the release's setup into the temp folder and start it (it shows its install window).
 pub fn download_and_run(r: &Release) -> Result<(), String> {
     let to = download(r, &std::env::temp_dir())?;
@@ -547,7 +587,23 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
     }
     let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(300))).build().new_agent();
     let mut resp = agent.get(url).header("User-Agent", &format!("Sharecrab/{}", env!("CARGO_PKG_VERSION"))).call().map_err(|e| e.to_string())?;
-    let bytes = resp.body_mut().with_config().limit(500 * 1024 * 1024).read_to_vec().map_err(|e| e.to_string())?;
+    // Read in pieces, so the About page can show how far it is.
+    let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let _shown = Downloading::start(&r.version, total);
+    let mut bytes: Vec<u8> = Vec::with_capacity(total.min(500 * 1024 * 1024) as usize);
+    {
+        use std::io::Read;
+        let mut reader = resp.body_mut().with_config().limit(500 * 1024 * 1024).reader();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buf[..n]);
+            DOWNLOAD_DONE.store(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     if bytes.len() < 4096 || &bytes[..2] != b"MZ" {
         return Err("the download isn't a Windows program".into());
     }

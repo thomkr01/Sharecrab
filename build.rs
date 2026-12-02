@@ -95,7 +95,12 @@ fn main() {
     // The About page's "Version: 0.1.0 · 1a2b3c4 · 02.12.2026": the last commit, and the day built
     // (taken again whenever the code changes).
     println!("cargo:rerun-if-changed=src");
+    // A new commit changes the branch's ref (HEAD itself only names the branch).
     println!("cargo:rerun-if-changed=.git/HEAD");
+    println!("cargo:rerun-if-changed=.git/packed-refs");
+    if let Some(r) = std::fs::read_to_string(".git/HEAD").ok().and_then(|h| h.trim().strip_prefix("ref: ").map(str::to_string)) {
+        println!("cargo:rerun-if-changed=.git/{r}");
+    }
     let commit = std::process::Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .output()

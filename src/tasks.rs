@@ -34,6 +34,8 @@ pub enum Event {
     UpdateAvailable(Box<crate::updates::Release>),
     /// A newer Sharecrab is downloaded and is installed at the next start (its version).
     UpdateReady(String),
+    /// Show the About page (its update card): the update notification or the tray icon was clicked.
+    OpenAbout,
     /// What the update check found, in words ("up to date", "couldn't check").
     UpdateStatus(String),
     /// The after-upload window: the file and its link.

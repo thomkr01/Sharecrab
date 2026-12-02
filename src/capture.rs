@@ -319,21 +319,20 @@ mod win {
         }
     }
 
-    /// Whether a visible window can be picked in region selection. Click-through overlays (a
-    /// screen dimmer, a game or GPU overlay spread over everything) are left out, so they don't
-    /// hide the windows under them; small floating tool windows with a title (palettes, players,
-    /// sticky notes) count, while untitled helper windows (shadows, tooltips) don't.
-    pub fn snappable(ex: u32, titled: bool, w: i32, h: i32) -> bool {
-        if w <= 4 || h <= 4 {
+    /// Whether a visible window can be picked in region selection, as ShareX decides
+    /// (ScreenCaptureLib WindowsRectangleList.CheckHandle): every visible, uncloaked window except
+    /// tool windows that never take focus (shadows, tooltips: WS_EX_TOOLWINDOW together with
+    /// WS_EX_NOACTIVATE) and NVIDIA's overlay (class CEF-OSC-WIDGET). So pop-ups such as the
+    /// taskbar's hidden-icons window count. Click-through overlays spread over everything are also
+    /// left out, so they don't hide the windows under them.
+    pub fn snappable(ex: u32, class: &str, w: i32, h: i32) -> bool {
+        if w <= 4 || h <= 4 || class == "CEF-OSC-WIDGET" {
             return false;
         }
         if ex & WS_EX_TRANSPARENT != 0 && ex & WS_EX_LAYERED != 0 {
             return false;
         }
-        if ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_APPWINDOW == 0 {
-            return titled && w >= 40 && h >= 40;
-        }
-        true
+        !(ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_NOACTIVATE != 0)
     }
 
     /// Visible top-level windows, topmost first, for click-to-pick in region selection.
@@ -361,9 +360,11 @@ mod win {
                 return 1;
             }
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            let titled = GetWindowTextLengthW(hwnd) > 0;
+            let mut cls = [0u16; 64];
+            let n = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+            let class = String::from_utf16_lossy(&cls[..n]);
             if let Some(r) = window_rect(hwnd) {
-                if snappable(ex, titled, r.w, r.h) {
+                if snappable(ex, &class, r.w, r.h) {
                     ctx.out.push(r);
                 }
             }
@@ -440,16 +441,15 @@ mod tests {
     /// Which windows region selection can snap to.
     #[test]
     fn snappable_windows() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT};
-        assert!(snappable(0, true, 1280, 1392), "an ordinary window");
-        assert!(snappable(0, false, 600, 400), "untitled ordinary windows too");
-        assert!(!snappable(WS_EX_LAYERED | WS_EX_TRANSPARENT, false, 2560, 1440), "a click-through overlay over everything");
-        assert!(snappable(WS_EX_LAYERED, true, 800, 600), "a see-through window that takes clicks");
-        assert!(snappable(WS_EX_TOOLWINDOW, true, 300, 200), "a floating tool window with a title");
-        assert!(!snappable(WS_EX_TOOLWINDOW, false, 300, 200), "an untitled helper (a shadow)");
-        assert!(!snappable(WS_EX_TOOLWINDOW, true, 16, 16), "a tiny message window");
-        assert!(snappable(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW, false, 300, 200));
-        assert!(!snappable(0, true, 3, 300));
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT};
+        assert!(snappable(0, "Window Class", 1280, 1392), "an ordinary window");
+        assert!(!snappable(WS_EX_LAYERED | WS_EX_TRANSPARENT, "Overlay", 2560, 1440), "a click-through overlay over everything");
+        assert!(snappable(WS_EX_LAYERED, "x", 800, 600), "a see-through window that takes clicks");
+        assert!(snappable(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, "TopLevelWindowForOverflowXamlIsland", 220, 120), "the taskbar's hidden-icons pop-up");
+        assert!(snappable(WS_EX_TOOLWINDOW, "", 300, 200), "a floating tool window, titled or not");
+        assert!(!snappable(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, "", 300, 200), "a helper that never takes focus (a shadow)");
+        assert!(!snappable(0, "CEF-OSC-WIDGET", 2560, 1440), "NVIDIA's overlay");
+        assert!(!snappable(0, "x", 3, 300));
     }
 
     #[test]
