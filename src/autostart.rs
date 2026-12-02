@@ -1,0 +1,229 @@
+//! Starting with Windows, through the same list Task Manager shows under "Startup apps":
+//! a value in HKCU\...\Run, and Task Manager's own Enable/Disable switch in
+//! HKCU\...\Explorer\StartupApproved\Run (first byte 02 = enabled, 03 = disabled).
+
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const NAME: &str = "Sharecrab";
+
+#[cfg(windows)]
+pub(crate) mod reg {
+    use windows_sys::Win32::System::Registry::*;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn get_string(key: &str, name: &str) -> Option<String> {
+        let (k, n) = (wide(key), wide(name));
+        let mut buf = vec![0u16; 2048];
+        let mut size = (buf.len() * 2) as u32;
+        let ok = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as _, &mut size)
+        } == 0;
+        ok.then(|| String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]))
+    }
+
+    pub fn get_binary(key: &str, name: &str) -> Option<Vec<u8>> {
+        let (k, n) = (wide(key), wide(name));
+        let mut buf = vec![0u8; 64];
+        let mut size = buf.len() as u32;
+        let ok = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), RRF_RT_REG_BINARY, std::ptr::null_mut(), buf.as_mut_ptr() as _, &mut size)
+        } == 0;
+        ok.then(|| {
+            buf.truncate(size as usize);
+            buf
+        })
+    }
+
+    pub fn set_string(key: &str, name: &str, value: &str) -> bool {
+        let (k, n, v) = (wide(key), wide(name), wide(value));
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), REG_SZ, v.as_ptr() as _, (v.len() * 2) as u32) == 0 }
+    }
+
+    pub fn set_binary(key: &str, name: &str, value: &[u8]) -> bool {
+        let (k, n) = (wide(key), wide(name));
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), REG_BINARY, value.as_ptr() as _, value.len() as u32) == 0 }
+    }
+
+    pub fn get_dword(key: &str, name: &str) -> Option<u32> {
+        let (k, n) = (wide(key), wide(name));
+        let mut v = 0u32;
+        let mut size = 4u32;
+        let ok = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut v as *mut u32 as _, &mut size)
+        } == 0;
+        ok.then_some(v)
+    }
+
+    pub fn set_dword(key: &str, name: &str, value: u32) -> bool {
+        let (k, n) = (wide(key), wide(name));
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), REG_DWORD, &value as *const u32 as _, 4) == 0 }
+    }
+
+    /// Remove a key with everything under it.
+    pub fn delete_tree(key: &str) {
+        let k = wide(key);
+        unsafe {
+            RegDeleteTreeW(HKEY_CURRENT_USER, k.as_ptr());
+            RegDeleteKeyW(HKEY_CURRENT_USER, k.as_ptr());
+        }
+    }
+
+    pub fn delete(key: &str, name: &str) {
+        let (k, n) = (wide(key), wide(name));
+        unsafe {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr());
+        }
+    }
+}
+
+/// The command Windows runs at sign-in: this program, starting quietly in the tray.
+pub fn command() -> String {
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    format!("\"{exe}\" --minimized")
+}
+
+/// Listed in Task Manager's Startup apps at all.
+#[cfg(windows)]
+pub fn is_listed() -> bool {
+    reg::get_string(RUN, NAME).is_some()
+}
+
+/// Listed and switched on (Task Manager's switch included).
+#[cfg(windows)]
+pub fn is_enabled() -> bool {
+    is_listed() && reg::get_binary(APPROVED, NAME).map(|b| b.first().map(|x| x % 2 == 0).unwrap_or(true)).unwrap_or(true)
+}
+
+/// Switch starting with Windows on or off. Off keeps Sharecrab in Task Manager's list, shown
+/// as Disabled, exactly like switching it off there.
+#[cfg(windows)]
+pub fn set_enabled(on: bool) {
+    reg::set_string(RUN, NAME, &command());
+    let mut flag = vec![0u8; 12];
+    flag[0] = if on { 2 } else { 3 };
+    if !on {
+        // Task Manager stores when it was disabled (a FILETIME); do the same.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64 / 100 + 116_444_736_000_000_000)
+            .unwrap_or(0);
+        flag[4..12].copy_from_slice(&now.to_le_bytes());
+    }
+    reg::set_binary(APPROVED, NAME, &flag);
+}
+
+/// Put `exe` in the startup list, on or off (the installer, for the installed copy).
+#[cfg(windows)]
+pub fn set_enabled_for(exe: &std::path::Path, on: bool) {
+    reg::set_string(RUN, NAME, &format!("\"{}\" --minimized", exe.display()));
+    let mut flag = vec![0u8; 12];
+    flag[0] = if on { 2 } else { 3 };
+    reg::set_binary(APPROVED, NAME, &flag);
+}
+
+/// Take Sharecrab out of the startup list completely.
+#[cfg(windows)]
+pub fn remove() {
+    reg::delete(RUN, NAME);
+    reg::delete(APPROVED, NAME);
+}
+
+/// At every start: the first time, add Sharecrab to the startup list (switched on); later,
+/// keep the program path current if it was moved, without touching the on/off switch.
+#[cfg(windows)]
+pub fn ensure_listed(first_time: bool) {
+    match reg::get_string(RUN, NAME) {
+        None if first_time => set_enabled(true),
+        Some(cmd) if cmd != command() => {
+            reg::set_string(RUN, NAME, &command());
+        }
+        _ => {}
+    }
+}
+
+/// Windows' "Choose your app mode" is Dark (Settings > Personalization > Colors).
+#[cfg(windows)]
+pub fn windows_apps_dark() -> bool {
+    reg::get_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme") == Some(0)
+}
+#[cfg(not(windows))]
+pub fn windows_apps_dark() -> bool {
+    false
+}
+
+/// Windows 11's switch "Use the Print screen key to open screen capture" (Accessibility >
+/// Keyboard): HKCU\Control Panel\Keyboard, PrintScreenKeyForSnippingEnabled. Missing or 1 means
+/// the Snipping Tool takes the key; 0 leaves it to other programs. Per user, no admin needed.
+const KEYBOARD: &str = r"Control Panel\Keyboard";
+const SNIPPING: &str = "PrintScreenKeyForSnippingEnabled";
+
+/// Print Screen is left to programs like Sharecrab (the Snipping Tool doesn't take it).
+#[cfg(windows)]
+pub fn print_screen_is_free() -> bool {
+    reg::get_dword(KEYBOARD, SNIPPING) == Some(0)
+}
+
+/// Give Print Screen to Sharecrab (`free`) or back to the Snipping Tool, exactly as the switch
+/// in Windows Settings does, and tell running programs the keyboard settings changed.
+#[cfg(windows)]
+pub fn set_print_screen_free(free: bool) -> bool {
+    // The first time Sharecrab takes the key: note how it was, to give it back as it was.
+    if free && reg::get_dword(crate::install::OWN_KEY, "PrintScreenNoted").is_none() {
+        match reg::get_dword(KEYBOARD, SNIPPING) {
+            Some(v) => reg::set_dword(crate::install::OWN_KEY, "PrintScreenBefore", v),
+            None => true,
+        };
+        reg::set_dword(crate::install::OWN_KEY, "PrintScreenNoted", 1);
+    }
+    let ok = reg::set_dword(KEYBOARD, SNIPPING, if free { 0 } else { 1 });
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE};
+        let area: Vec<u16> = "Keyboard".encode_utf16().chain(std::iter::once(0)).collect();
+        let mut result = 0usize;
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, area.as_ptr() as isize, SMTO_ABORTIFHUNG, 2000, &mut result);
+    }
+    ok
+}
+
+/// Give Print Screen back to Windows: as it was before Sharecrab took it, or Windows' default
+/// (the setting removed, so the Snipping Tool has the key) when that wasn't noted.
+#[cfg(windows)]
+pub fn give_print_screen_back() {
+    match reg::get_dword(crate::install::OWN_KEY, "PrintScreenBefore") {
+        Some(v) => {
+            reg::set_dword(KEYBOARD, SNIPPING, v);
+        }
+        None => reg::delete(KEYBOARD, SNIPPING),
+    }
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE};
+        let area: Vec<u16> = "Keyboard".encode_utf16().chain(std::iter::once(0)).collect();
+        let mut result = 0usize;
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, area.as_ptr() as isize, SMTO_ABORTIFHUNG, 2000, &mut result);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn print_screen_is_free() -> bool {
+    true
+}
+#[cfg(not(windows))]
+pub fn set_print_screen_free(_free: bool) -> bool {
+    true
+}
+
+#[cfg(not(windows))]
+pub fn is_listed() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn is_enabled() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn set_enabled(_on: bool) {}
+#[cfg(not(windows))]
+pub fn ensure_listed(_first_time: bool) {}

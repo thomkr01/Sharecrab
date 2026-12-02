@@ -1,0 +1,227 @@
+//! History: one compact JSON line per item, newest at the end of the file.
+
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Image,
+    Video,
+    Gif,
+    File,
+}
+
+/// One line per item. Kept small: the shown time is made from `unix` when the line is read,
+/// and empty or zero fields aren't written.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Item {
+    pub id: u64,
+    pub kind: Kind,
+    pub path: String,
+    #[serde(default, skip_serializing)]
+    pub time: String,
+    pub unix: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "is_zero32")]
+    pub width: u32,
+    #[serde(default, skip_serializing_if = "is_zero32")]
+    pub height: u32,
+    #[serde(default, skip_serializing_if = "is_zero64")]
+    pub bytes: u64,
+}
+
+fn is_zero32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero64(v: &u64) -> bool {
+    *v == 0
+}
+
+impl Item {
+    pub fn file_name(&self) -> String {
+        std::path::Path::new(&self.path)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.clone())
+    }
+
+    pub fn exists(&self) -> bool {
+        std::path::Path::new(&self.path).exists()
+    }
+}
+
+pub fn path() -> PathBuf {
+    crate::settings::data_dir().join("history.jsonl")
+}
+
+/// Loads every item; later lines with the same id replace earlier ones,
+/// and a line with an empty path removes the item.
+pub fn load() -> Vec<Item> {
+    let Ok(text) = std::fs::read_to_string(path()) else {
+        return Vec::new();
+    };
+    let mut items: Vec<Item> = Vec::new();
+    for line in text.lines() {
+        if let Ok(mut item) = serde_json::from_str::<Item>(line) {
+            if item.unix > 0 {
+                item.time = local_time_text(std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.unix));
+            }
+            if let Some(pos) = items.iter().position(|i| i.id == item.id) {
+                if item.path.is_empty() {
+                    items.remove(pos);
+                } else {
+                    items[pos] = item;
+                }
+            } else if !item.path.is_empty() {
+                items.push(item);
+            }
+        }
+    }
+    // A file written before lines were kept small: write it again in the small form once.
+    // Later lines replace earlier ones; tidy the file when many have piled up.
+    if text.lines().count() > items.len() + 50 && !items.is_empty() || text.contains("\"time\":") && !items.is_empty() {
+        rewrite(&items);
+    }
+    items
+}
+
+pub fn append(item: &Item) {
+    let p = path();
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        if let Ok(line) = serde_json::to_string(item) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+/// Rewrite the whole file (used after deletes, keeps it compact).
+pub fn rewrite(items: &[Item]) {
+    let p = path();
+    // Keep the previous history (and a weekly copy) in Backup\ before it's rewritten.
+    crate::backup::before_save(&p, None);
+    let tmp = p.with_extension("jsonl.tmp");
+    let mut text = String::new();
+    for item in items {
+        if let Ok(line) = serde_json::to_string(item) {
+            text += &line;
+            text.push('\n');
+        }
+    }
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, &p);
+    }
+}
+
+/// First start: list captures made earlier with ShareX (Documents\ShareX\Screenshots, or its
+/// custom folder) so switching over keeps them. Files are only listed, never moved.
+pub fn import_previous() -> Vec<Item> {
+    let Some(home) = std::env::var_os("USERPROFILE") else {
+        return Vec::new();
+    };
+    let base = PathBuf::from(home).join("Documents").join("ShareX");
+    let mut root = base.join("Screenshots");
+    if let Ok(text) = std::fs::read_to_string(base.join("ApplicationConfig.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) {
+            let custom = v.get("UseCustomScreenshotsPath").and_then(|b| b.as_bool()).unwrap_or(false);
+            if let Some(p) = v.get("CustomScreenshotsPath").and_then(|p| p.as_str()) {
+                if custom && !p.is_empty() {
+                    root = PathBuf::from(p);
+                }
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect(&root, 0, &mut files);
+    let mut items: Vec<Item> = files
+        .into_iter()
+        .filter_map(|(p, len, modified)| {
+            let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+            let kind = match ext.as_str() {
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" => Kind::Image,
+                "gif" => Kind::Gif,
+                "mp4" | "webm" | "mkv" => Kind::Video,
+                _ => return None,
+            };
+            let unix = modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            Some(Item {
+                id: (unix << 20) | (crate::naming::random_u64() & 0xFFFFF),
+                kind,
+                path: p.to_string_lossy().into_owned(),
+                time: local_time_text(modified),
+                unix,
+                url: String::new(),
+                source: "Imported".into(),
+                width: 0,
+                height: 0,
+                bytes: len,
+            })
+        })
+        .collect();
+    items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+    items.truncate(5000);
+    items
+}
+
+fn collect(dir: &std::path::Path, depth: u32, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) {
+    if depth > 3 || out.len() > 20000 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let Ok(md) = e.metadata() else {
+            continue;
+        };
+        if md.is_dir() {
+            collect(&e.path(), depth + 1, out);
+        } else if md.is_file() {
+            out.push((e.path(), md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH)));
+        }
+    }
+}
+
+/// Approximate local time text for an imported file (uses the current UTC offset).
+pub fn local_time_text(t: std::time::SystemTime) -> String {
+    let now_local = crate::naming::now();
+    let now_unix = crate::naming::unix_time() as i64;
+    let file_unix = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    // Offset between local clock and UTC, rounded to 15 minutes.
+    let local_secs_today = (now_local.hour * 3600 + now_local.minute * 60 + now_local.second) as i64;
+    let mut off = local_secs_today - now_unix.rem_euclid(86400);
+    if off > 43200 {
+        off -= 86400;
+    } else if off < -43200 {
+        off += 86400;
+    }
+    off = (off as f64 / 900.0).round() as i64 * 900;
+    let secs = file_unix + off;
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
+}
+
+pub fn new_id() -> u64 {
+    (crate::naming::unix_time() << 20) | (crate::naming::random_u64() & 0xFFFFF)
+}

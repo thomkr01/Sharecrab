@@ -1,0 +1,1276 @@
+//! Bring a ShareX setup over: settings, folders, hotkeys, online destinations and history.
+//! Reads ShareX's own files (ApplicationConfig.json, HotkeysConfig.json, UploadersConfig.json,
+//! History.db) from this PC's ShareX folder, a ShareX folder copied from another PC, or a
+//! ShareX backup file (.sxb, a zip of those files). Nothing in the ShareX folder is changed.
+
+use crate::history::{Item, Kind};
+use crate::settings::{Action, Hotkey, ImageFormat, Service, Settings};
+use serde_json::Value;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+/// What was found in one ShareX setup.
+#[derive(Default, Clone)]
+pub struct Found {
+    pub label: String,
+    /// The ShareX folder (for a backup file: the folder it came from is unknown).
+    pub folder: Option<PathBuf>,
+    pub app: Option<Value>,
+    pub hotkeys: Option<Value>,
+    pub uploaders: Option<Value>,
+    pub history_db: Option<Vec<u8>>,
+    /// Every folder on this PC where ShareX kept saved files.
+    pub locations: Vec<Location>,
+}
+
+/// One place on this PC where ShareX saved files.
+#[derive(Clone, Debug)]
+pub struct Location {
+    pub path: PathBuf,
+    /// Why it's listed: "ShareX screenshots folder", "custom folder", "hotkey folder", "from history".
+    pub why: String,
+    pub files: usize,
+    pub bytes: u64,
+}
+
+const MEDIA: [&str; 10] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "mp4", "webm", "mkv", "tif"];
+
+fn is_media(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| MEDIA.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// Media files under a folder (a few levels deep).
+fn media_files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    fn walk(d: &Path, depth: u32, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) {
+        if depth > 4 || out.len() > 50_000 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let Ok(md) = e.metadata() else { continue };
+            let p = e.path();
+            if md.is_dir() {
+                walk(&p, depth + 1, out);
+            } else if md.is_file() && is_media(&p) {
+                out.push((p, md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH)));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, 0, &mut out);
+    out
+}
+
+/// Find every folder ShareX stored files in: its screenshots folder, the custom folders from
+/// its settings, per-hotkey folders, and the folders of files listed in its history.
+pub fn find_locations(found: &Found) -> Vec<Location> {
+    let mut roots: Vec<(PathBuf, String)> = Vec::new();
+    let push = |p: PathBuf, why: &str, roots: &mut Vec<(PathBuf, String)>| {
+        if p.is_dir() && !roots.iter().any(|(r, _)| same_path(r, &p)) {
+            roots.push((p, why.to_string()));
+        }
+    };
+    if let Some(dir) = &found.folder {
+        push(dir.join("Screenshots"), "ShareX screenshots folder", &mut roots);
+    }
+    if let Some(app) = &found.app {
+        for key in ["CustomScreenshotsPath", "CustomScreenshotsPath2"] {
+            if let Some(p) = text(app, &[key]).filter(|p| !p.trim().is_empty()) {
+                push(PathBuf::from(expand_env(&p)), "custom screenshots folder", &mut roots);
+            }
+        }
+    }
+    if let Some(hk) = &found.hotkeys {
+        for h in s(hk, &["Hotkeys"]).and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            let on = s(&h, &["TaskSettings", "OverrideScreenshotsFolder"]).and_then(|x| x.as_bool()).unwrap_or(false);
+            if let Some(p) = text(&h, &["TaskSettings", "ScreenshotsFolder"]).filter(|p| on && !p.trim().is_empty()) {
+                push(PathBuf::from(expand_env(&p)), "hotkey folder", &mut roots);
+            }
+        }
+    }
+    // Folders of files in the history that aren't inside one of the folders above.
+    if let Some(db) = &found.history_db {
+        if let Ok(rows) = read_history(db) {
+            for r in rows {
+                let p = PathBuf::from(&r.path);
+                if !p.is_file() {
+                    continue;
+                }
+                if roots.iter().any(|(root, _)| p.starts_with(root)) {
+                    continue;
+                }
+                if let Some(parent) = p.parent() {
+                    push(parent.to_path_buf(), "from history", &mut roots);
+                }
+            }
+        }
+    }
+    // A place that already leads into Sharecrab's folder (a link left by an earlier move) is
+    // Sharecrab's own, not ShareX's.
+    let own = std::fs::canonicalize(crate::settings::data_dir()).ok();
+    roots
+        .into_iter()
+        .filter(|(p, _)| match (&own, std::fs::canonicalize(p)) {
+            (Some(o), Ok(c)) => !c.starts_with(o),
+            _ => true,
+        })
+        .map(|(path, why)| {
+            let files = media_files(&path);
+            Location { files: files.len(), bytes: files.iter().map(|f| f.1).sum(), path, why }
+        })
+        .filter(|l| l.files > 0)
+        .collect()
+}
+
+/// Move a folder's pictures and videos into another, renaming whole subfolders when the target
+/// doesn't have them yet. Records (old, new) for every media file moved; returns failures.
+fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> usize {
+    let _ = std::fs::create_dir_all(dst);
+    let mut failed = 0;
+    let Ok(rd) = std::fs::read_dir(src) else { return 0 };
+    for e in rd.flatten() {
+        let p = e.path();
+        let target = dst.join(e.file_name());
+        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            if !target.exists() {
+                let inside = media_files(&p);
+                if std::fs::rename(&p, &target).is_ok() {
+                    for (f, _, _) in inside {
+                        let rel = f.strip_prefix(&p).unwrap_or(&f).to_path_buf();
+                        moved.push((f, target.join(rel)));
+                    }
+                    continue;
+                }
+            }
+            failed += move_tree(&p, &target, moved);
+        } else if is_media(&p) {
+            let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+            let mut to = target.clone();
+            if to.exists() {
+                if std::fs::metadata(&to).map(|m| m.len() == len).unwrap_or(false) {
+                    // Already there (same size): drop the duplicate.
+                    if std::fs::remove_file(&p).is_ok() {
+                        moved.push((p, to));
+                    } else {
+                        failed += 1;
+                    }
+                    continue;
+                }
+                let stem = to.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let ext = to.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut k = 1;
+                while to.exists() {
+                    to = target.with_file_name(format!("{stem} ({k}).{ext}"));
+                    k += 1;
+                }
+            }
+            // Same drive: an instant rename. Another drive: copy, then remove the original.
+            if std::fs::rename(&p, &to).is_ok() || (std::fs::copy(&p, &to).is_ok() && std::fs::remove_file(&p).is_ok()) {
+                moved.push((p, to));
+            } else {
+                failed += 1;
+            }
+        }
+    }
+    failed
+}
+
+/// Leave a folder link (junction) at `from` that opens `to`. Needs no admin rights.
+fn make_junction(from: &Path, to: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(from)
+            .arg(to)
+            .creation_flags(0x08000000)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+            && from.exists()
+    }
+    #[cfg(not(windows))]
+    {
+        std::os::unix::fs::symlink(to, from).is_ok()
+    }
+}
+
+/// After moving files out, remove the folders left empty (never folders with anything in them).
+fn remove_empty_dirs(dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                remove_empty_dirs(&e.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(dir); // fails harmlessly when not empty
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'))
+}
+
+impl Found {
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if self.app.is_some() {
+            parts.push("settings & folders");
+        }
+        if self.hotkeys.is_some() {
+            parts.push("hotkeys");
+        }
+        if self.uploaders.is_some() {
+            parts.push("online destinations");
+        }
+        if self.history_db.is_some() {
+            parts.push("history");
+        }
+        parts.join(", ")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.app.is_none() && self.hotkeys.is_none() && self.uploaders.is_none() && self.history_db.is_none()
+    }
+}
+
+#[derive(Clone)]
+pub struct Choices {
+    pub settings: bool,
+    pub hotkeys: bool,
+    pub destinations: bool,
+    pub history: bool,
+    /// Keep saving new captures into ShareX's screenshots folder.
+    pub use_folder: bool,
+    /// File locations to copy or move into Sharecrab (places not listed are left where they are).
+    pub transfer: Vec<(PathBuf, FileAction)>,
+    /// Sharecrab's own screenshots folder (where a moved ShareX screenshots folder goes).
+    pub own_folder: PathBuf,
+    /// After a move, leave a link at the old place so pins, shortcuts and ShareX keep working.
+    pub leave_link: bool,
+    /// Where transferred files go (normally transfer_root()).
+    pub dest: PathBuf,
+}
+
+impl Default for Choices {
+    fn default() -> Self {
+        Choices {
+            settings: true,
+            hotkeys: true,
+            destinations: true,
+            history: true,
+            use_folder: true,
+            transfer: Vec::new(),
+            own_folder: crate::settings::data_dir().join("Screenshots"),
+            leave_link: true,
+            dest: transfer_root(),
+        }
+    }
+}
+
+/// What to do with one place where ShareX kept files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileAction {
+    /// Leave the files where they are; history points at them there.
+    Leave,
+    /// Copy into Sharecrab; the originals stay for ShareX.
+    Copy,
+    /// Move into Sharecrab (a rename on the same drive: instant, no extra space). ShareX's own
+    /// history will no longer find them.
+    Move,
+}
+
+impl FileAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            FileAction::Leave => "Leave it there",
+            FileAction::Copy => "Copy into Sharecrab",
+            FileAction::Move => "Move into Sharecrab",
+        }
+    }
+}
+
+/// Where transferred files go: Sharecrab\Screenshots\From ShareX\<folder name>.
+pub fn transfer_root() -> PathBuf {
+    crate::settings::data_dir().join("Screenshots").join("From ShareX")
+}
+
+pub struct Outcome {
+    pub settings: Settings,
+    pub items: Vec<Item>,
+    pub done: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+fn json_file(path: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// ShareX's personal folder on this PC: PersonalPath.cfg beside ShareX, portable mode, or
+/// Documents\ShareX.
+pub fn find_local() -> Option<PathBuf> {
+    let mut installs = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(v) = std::env::var_os(var) {
+            let base = PathBuf::from(v);
+            installs.push(base.join("ShareX"));
+            installs.push(base.join("Programs").join("ShareX"));
+        }
+    }
+    for dir in &installs {
+        if let Ok(cfg) = std::fs::read_to_string(dir.join("PersonalPath.cfg")) {
+            let line = cfg.lines().next().unwrap_or("").trim().trim_start_matches('\u{feff}').to_string();
+            if !line.is_empty() {
+                let expanded = expand_env(&line);
+                let p = if Path::new(&expanded).is_absolute() { PathBuf::from(expanded) } else { dir.join(expanded) };
+                if p.join("ApplicationConfig.json").is_file() {
+                    return Some(p);
+                }
+            }
+        }
+        if dir.join("Portable").exists() && dir.join("ShareX").join("ApplicationConfig.json").is_file() {
+            return Some(dir.join("ShareX"));
+        }
+    }
+    let home = std::env::var_os("USERPROFILE")?;
+    let p = PathBuf::from(home).join("Documents").join("ShareX");
+    p.join("ApplicationConfig.json").is_file().then_some(p)
+}
+
+/// Replace %NAME% with environment values (unknown names stay as they are).
+fn expand_env(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(a) = rest.find('%') {
+        out += &rest[..a];
+        let after = &rest[a + 1..];
+        match after.find('%') {
+            Some(b) => {
+                let name = &after[..b];
+                match std::env::var(name) {
+                    Ok(v) if !name.is_empty() => out += &v,
+                    _ => {
+                        out.push('%');
+                        out += name;
+                        out.push('%');
+                    }
+                }
+                rest = &after[b + 1..];
+            }
+            None => {
+                out += &rest[a..];
+                rest = "";
+            }
+        }
+    }
+    out + rest
+}
+
+pub fn read_folder(dir: &Path) -> Result<Found, String> {
+    let mut f = Found {
+        label: dir.display().to_string(),
+        folder: Some(dir.to_path_buf()),
+        app: json_file(&dir.join("ApplicationConfig.json")),
+        hotkeys: json_file(&dir.join("HotkeysConfig.json")),
+        uploaders: json_file(&dir.join("UploadersConfig.json")),
+        history_db: std::fs::read(dir.join("History.db")).ok(),
+        locations: Vec::new(),
+    };
+    if f.is_empty() {
+        return Err("no ShareX settings were found in that folder".into());
+    }
+    f.locations = find_locations(&f);
+    Ok(f)
+}
+
+/// A ShareX backup (.sxb) is a zip holding the same files.
+pub fn read_backup(file: &Path) -> Result<Found, String> {
+    let reader = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(reader).map_err(|e| format!("not a ShareX backup: {e}"))?;
+    let mut found = Found { label: file.display().to_string(), ..Default::default() };
+    for i in 0..zip.len() {
+        let Ok(mut entry) = zip.by_index(i) else { continue };
+        let Ok(name) = entry.name().map(|n| n.replace('\\', "/")) else { continue };
+        let base = name.rsplit('/').next().unwrap_or("").to_string();
+        if entry.size() > 256 * 1024 * 1024 {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if entry.read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        let as_json = || serde_json::from_slice::<Value>(strip_bom(&bytes)).ok();
+        match base.as_str() {
+            "ApplicationConfig.json" => found.app = as_json(),
+            "HotkeysConfig.json" => found.hotkeys = as_json(),
+            "UploadersConfig.json" => found.uploaders = as_json(),
+            "History.db" => found.history_db = Some(bytes),
+            _ => {}
+        }
+    }
+    if found.is_empty() {
+        return Err("the backup holds no ShareX settings".into());
+    }
+    // Files from the history that also exist on this PC.
+    found.locations = find_locations(&found);
+    Ok(found)
+}
+
+fn strip_bom(b: &[u8]) -> &[u8] {
+    b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)
+}
+
+fn s<'a>(v: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    let mut cur = v;
+    for p in path {
+        cur = cur.get(*p)?;
+    }
+    (!cur.is_null()).then_some(cur)
+}
+
+fn text(v: &Value, path: &[&str]) -> Option<String> {
+    s(v, path).and_then(|x| x.as_str()).map(String::from)
+}
+
+fn flag_set(v: &Value, path: &[&str]) -> Option<Vec<String>> {
+    text(v, path).map(|t| t.split(',').map(|x| x.trim().to_string()).collect())
+}
+
+/// Apply the chosen parts to a copy of the settings and history.
+pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -> Outcome {
+    let mut st = current.clone();
+    let mut done = Vec::new();
+    let mut skipped = Vec::new();
+    let mut items: Vec<Item> = history.to_vec();
+
+    if let (true, Some(app)) = (ch.settings, &found.app) {
+        let t = s(app, &["DefaultTaskSettings"]).cloned().unwrap_or(Value::Null);
+        if let Some(job) = flag_set(&t, &["AfterCaptureJob"]) {
+            let has = |n: &str| job.iter().any(|j| j == n);
+            st.copy_image = has("CopyImageToClipboard");
+            st.save_image = has("SaveImageToFile");
+            st.upload_image = has("UploadImageToHost");
+            st.copy_file_path = has("CopyFilePathToClipboard");
+            st.open_folder = has("ShowInExplorer");
+            st.save_thumbnail = has("SaveThumbnailImageToFile");
+            st.save_as_dialog = has("SaveImageToFileWithDialog");
+            st.copy_file = has("CopyFileToClipboard");
+            st.open_editor = has("AnnotateImage") || has("OpenInPhotoEditor");
+            st.pin_to_screen = has("PinToScreen");
+            st.quick_task_menu = has("ShowQuickTaskMenu");
+            st.after_capture_window = has("ShowAfterCaptureWindow");
+            st.beautify_image = has("BeautifyImage");
+            st.add_effects = has("AddImageEffects");
+            st.print_image = has("SendImageToPrinter");
+            st.run_actions = has("PerformActions");
+            st.copy_folder_path = has("CopyFolderPathToClipboard");
+            st.analyze_image = has("AnalyzeImage");
+            st.scan_qr = has("ScanQRCode");
+            st.do_ocr = has("DoOCR");
+            st.before_upload_window = has("ShowBeforeUploadWindow");
+            st.delete_after_upload = has("DeleteFile");
+            if let Some(w) = s(&t, &["ImageSettings", "ThumbnailWidth"]).and_then(|v| v.as_u64()).filter(|w| *w > 0) {
+                st.thumbnail_width = w as u32;
+            }
+            // ShareX's actions (other programs run on a capture).
+            if let Some(list) = s(&t, &["ExternalPrograms"]).and_then(|v| v.as_array()) {
+                let actions: Vec<crate::settings::ExternalAction> = list
+                    .iter()
+                    .filter_map(|a| {
+                        let name = a.get("Name")?.as_str()?.to_string();
+                        let program = a.get("Path")?.as_str()?.to_string();
+                        let args = a.get("Args").and_then(|x| x.as_str()).unwrap_or("\"%input\"").to_string();
+                        let enabled = a.get("IsActive").and_then(|x| x.as_bool()).unwrap_or(false);
+                        let hidden = a.get("HiddenWindow").and_then(|x| x.as_bool()).unwrap_or(false);
+                        Some(crate::settings::ExternalAction { name, program, args, enabled, hidden })
+                    })
+                    .collect();
+                if !actions.is_empty() {
+                    st.actions = actions;
+                }
+            }
+        }
+        if let Some(job) = flag_set(&t, &["AfterUploadJob"]) {
+            st.copy_url = job.iter().any(|j| j == "CopyURLToClipboard");
+            st.open_url = job.iter().any(|j| j == "OpenURL");
+            st.shorten_url = job.iter().any(|j| j == "UseURLShortener");
+            st.show_qr = job.iter().any(|j| j == "ShowQRCode");
+            st.after_upload_window = job.iter().any(|j| j == "ShowAfterUploadWindow");
+            st.share_url = job.iter().any(|j| j == "ShareURL");
+        }
+        if let Some(svc) = text(&t, &["URLSharingServiceDestination"]).and_then(|n| crate::settings::ShareService::from_sharex(&n)) {
+            st.share_service = svc;
+        }
+        if let Some(fmt) = text(&t, &["ImageSettings", "ImageFormat"]) {
+            st.image_format = match fmt.to_ascii_uppercase().as_str() {
+                "JPEG" => ImageFormat::Jpeg,
+                "WEBP" => ImageFormat::WebP,
+                "PNG" => ImageFormat::Png,
+                other => {
+                    skipped.push(format!("image format {other} (kept PNG)"));
+                    ImageFormat::Png
+                }
+            };
+        }
+        let num = |p: &[&str]| s(&t, p).and_then(|x| x.as_f64());
+        let flag = |p: &[&str]| s(&t, p).and_then(|x| x.as_bool());
+        if let Some(q) = num(&["ImageSettings", "ImageJPEGQuality"]) {
+            st.jpeg_quality = q.clamp(1.0, 100.0) as u8;
+        }
+        // ShareX has this on by default, so nearly every setup carries it; Sharecrab keeps
+        // screenshots lossless, so an import may switch it off but never on.
+        if let Some(b) = flag(&["ImageSettings", "ImageAutoUseJPEG"]) {
+            st.auto_jpeg &= b;
+        }
+        if let Some(k) = num(&["ImageSettings", "ImageAutoUseJPEGSize"]) {
+            st.auto_jpeg_kb = k.max(1.0) as u32;
+        }
+        if let Some(b) = flag(&["ImageSettings", "ImageAutoJPEGQuality"]) {
+            st.auto_jpeg_quality = b;
+        }
+        if let Some(b) = flag(&["CaptureSettings", "ShowCursor"]) {
+            st.show_cursor = b;
+        }
+        if let Some(d) = num(&["CaptureSettings", "ScreenshotDelay"]) {
+            st.capture_delay_secs = d.clamp(0.0, 60.0) as f32;
+        }
+        if let Some(f) = num(&["CaptureSettings", "ScreenRecordFPS"]) {
+            st.record_fps = f.clamp(1.0, 120.0) as u32;
+        }
+        if let Some(f) = num(&["CaptureSettings", "GIFFPS"]) {
+            st.gif_fps = f.clamp(1.0, 60.0) as u32;
+        }
+        if let Some(b) = flag(&["CaptureSettings", "ScreenRecordShowCursor"]) {
+            st.record_cursor = b;
+        }
+        if let (Some(a), Some(b)) = (flag(&["CaptureSettings", "CaptureTransparent"]), flag(&["CaptureSettings", "CaptureShadow"])) {
+            st.window_transparent = a && b;
+        }
+        if let Some(b) = flag(&["CaptureSettings", "ScreenRecordShowBar"]) {
+            st.record_bar = b;
+        }
+        for (name, to) in [("ScreenRecordSystemAudioGain", &mut st.desktop_volume), ("ScreenRecordMicrophoneGain", &mut st.mic_volume)] {
+            if let Some(g) = num(&["CaptureSettings", name]) {
+                *to = (g.clamp(0.0, 4.0) * 100.0).round() as u32;
+            }
+        }
+        if let Some(b) = flag(&["CaptureSettings", "ScreenRecordCamera"]) {
+            st.webcam = b;
+        }
+        if let Some(w) = num(&["CaptureSettings", "ScreenRecordCameraWidthPercent"]) {
+            st.webcam_width = w.clamp(5.0, 100.0) as u32;
+        }
+        if let Some(m) = num(&["CaptureSettings", "ScreenRecordCameraMargin"]) {
+            st.webcam_margin = m.clamp(0.0, 500.0) as u32;
+        }
+        if flag(&["CaptureSettings", "ScreenRecordStartDelayEnabled"]) == Some(true) {
+            if let Some(d) = num(&["CaptureSettings", "ScreenRecordStartDelay"]) {
+                st.record_delay_secs = d.clamp(0.0, 60.0).round() as u32;
+            }
+        }
+        if flag(&["CaptureSettings", "ScreenRecordFixedDuration"]) == Some(true) {
+            if let Some(d) = num(&["CaptureSettings", "ScreenRecordDuration"]) {
+                st.record_length_secs = d.clamp(0.0, 86_400.0).round() as u32;
+            }
+        }
+        let ff = s(&t, &["CaptureSettings", "FFmpegOptions"]).cloned().unwrap_or(Value::Null);
+        if let Some(c) = text(&ff, &["VideoCodec"]) {
+            let c = c.replace("libvpx_vp9", "libvpx-vp9");
+            if crate::record::VIDEO_CODECS.iter().any(|(x, _)| *x == c) {
+                st.video_codec = c;
+            } else {
+                skipped.push(format!("video encoder {c} (kept H.264)"));
+            }
+        }
+        if let Some(p) = text(&ff, &["x264_Preset"]) {
+            st.record_preset = p;
+        }
+        if let Some(v) = s(&ff, &["x264_CRF"]).and_then(|x| x.as_u64()) {
+            st.record_crf = v.min(51) as u32;
+        }
+        if let Some(b) = s(&ff, &["x264_Use_Bitrate"]).and_then(|x| x.as_bool()) {
+            st.record_use_bitrate = b;
+        }
+        if let Some(v) = s(&ff, &["x264_Bitrate"]).and_then(|x| x.as_u64()) {
+            st.record_bitrate_kbps = v as u32;
+        }
+        if let Some(v) = text(&ff, &["GIFStatsMode"]) {
+            st.gif_stats_mode = v;
+        }
+        if let Some(v) = text(&ff, &["GIFDither"]) {
+            st.gif_dither = v;
+        }
+        if let Some(v) = s(&ff, &["GIFBayerScale"]).and_then(|x| x.as_u64()) {
+            st.gif_bayer_scale = v.min(5) as u32;
+        }
+        let overridden = s(&ff, &["OverrideCLIPath"]).and_then(|x| x.as_bool()).unwrap_or(false);
+        if let Some(p) = text(&ff, &["CLIPath"]).filter(|p| overridden && Path::new(p).is_file()) {
+            st.ffmpeg_path = p;
+        }
+        let ocr = s(&t, &["CaptureSettings", "OCROptions"]).cloned().unwrap_or(Value::Null);
+        if let Some(l) = text(&ocr, &["Language"]) {
+            st.ocr_language = l;
+        }
+        if let Some(v) = s(&ocr, &["ScaleFactor"]).and_then(|x| x.as_f64()) {
+            st.ocr_scale = v.clamp(1.0, 4.0) as f32;
+        }
+        if let Some(b) = s(&ocr, &["SingleLine"]).and_then(|x| x.as_bool()) {
+            st.ocr_single_line = b;
+        }
+        if let Some(b) = s(&ocr, &["AutoCopy"]).and_then(|x| x.as_bool()) {
+            st.ocr_auto_copy = b;
+        }
+        if let Some(p) = text(&t, &["UploadSettings", "NameFormatPattern"]) {
+            st.name_pattern = p;
+        }
+        if let Some(p) = text(&t, &["UploadSettings", "NameFormatPatternActiveWindow"]) {
+            st.name_pattern_window = p;
+        }
+        if let Some(p) = text(app, &["SaveImageSubFolderPattern"]) {
+            st.subfolder_pattern = p;
+        }
+        done.push("capture, image, naming, recording and text-reading settings".to_string());
+
+        if ch.use_folder {
+            let custom = s(app, &["UseCustomScreenshotsPath"]).and_then(|x| x.as_bool()).unwrap_or(false);
+            let folder = if custom {
+                text(app, &["CustomScreenshotsPath"]).filter(|p| !p.trim().is_empty()).map(|p| PathBuf::from(expand_env(&p)))
+            } else {
+                found.folder.as_ref().map(|f| f.join("Screenshots"))
+            };
+            match folder {
+                Some(f) => {
+                    st.screenshots_folder = f.display().to_string();
+                    done.push(format!("new captures will be saved in {}", f.display()));
+                }
+                None => skipped.push("screenshots folder (unknown for a backup from another PC)".into()),
+            }
+        }
+    }
+
+    if let (true, Some(hk)) = (ch.hotkeys, &found.hotkeys) {
+        let mut list = Vec::new();
+        for h in s(hk, &["Hotkeys"]).and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            let job = text(&h, &["TaskSettings", "Job"]).unwrap_or_default();
+            let keys = text(&h, &["HotkeyInfo", "Hotkey"]).unwrap_or_default();
+            let win = s(&h, &["HotkeyInfo", "Win"]).and_then(|x| x.as_bool()).unwrap_or(false);
+            let Some(action) = map_job(&job) else {
+                skipped.push(format!("hotkey for \"{job}\" (not in Sharecrab yet)"));
+                continue;
+            };
+            match parse_keys(&keys) {
+                Some((key, ctrl, alt, shift)) => list.push(Hotkey { action, ctrl, alt, shift, win, key }),
+                None if keys == "None" || keys.is_empty() => list.push(Hotkey { action, ctrl: false, alt: false, shift: false, win, key: 0 }),
+                None => skipped.push(format!("hotkey \"{keys}\" for {job} (key not supported)")),
+            }
+        }
+        if !list.is_empty() {
+            done.push(format!("{} hotkeys", list.len()));
+            st.hotkeys = list;
+        }
+    }
+
+    if ch.destinations && (found.uploaders.is_some() || found.app.is_some()) {
+        let empty = Value::Null;
+        let up = found.uploaders.as_ref().unwrap_or(&empty);
+        let customs: Vec<crate::settings::Uploader> = s(up, &["CustomUploadersList"])
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|c| crate::upload::import_sxcu(&c.to_string()).ok())
+            .collect();
+        if !customs.is_empty() {
+            let sel = s(up, &["CustomImageUploaderSelected"]).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+            st.uploader = customs.get(sel).cloned().unwrap_or_else(|| customs[0].clone());
+            done.push(format!("{} custom uploader(s)", customs.len()));
+            st.custom_uploaders = customs;
+        }
+        if let Some(k) = text(up, &["VgymeUserKey"]).filter(|k| !k.is_empty()) {
+            st.vgyme_user_key = k;
+            done.push("vgy.me key".into());
+        }
+        if let Some(app) = &found.app {
+            let image_dest = text(app, &["DefaultTaskSettings", "ImageDestination"]).unwrap_or_default();
+            let file_dest = text(app, &["DefaultTaskSettings", "ImageFileDestination"]).unwrap_or_default();
+            let chosen = match image_dest.as_str() {
+                "Imgur" => Some(Service::Imgur),
+                "Vgyme" => Some(Service::Vgyme),
+                "Dropbox" => Some(Service::Dropbox),
+                "OneDrive" => Some(Service::OneDrive),
+                "GoogleDrive" => Some(Service::GoogleDrive),
+                "CustomImageUploader" => Some(Service::Custom),
+                "FileUploader" => match file_dest.as_str() {
+                    "Uguu" => Some(Service::Uguu),
+                    "CustomFileUploader" => Some(Service::Custom),
+                    other => {
+                        skipped.push(format!("online destination {other} (not in Sharecrab yet; kept {})", st.service.short()));
+                        None
+                    }
+                },
+                other => {
+                    skipped.push(format!("online destination {other} (not in Sharecrab yet; kept {})", st.service.short()));
+                    None
+                }
+            };
+            if let Some(c) = chosen {
+                if c == Service::Custom && st.uploader.request_url.is_empty() {
+                    skipped.push("custom uploader destination (no uploader was set up in ShareX)".into());
+                } else {
+                    st.service = c;
+                    done.push(format!("uploads go to {}", c.short()));
+                    if c == Service::Imgur && st.imgur_client_id.is_empty() {
+                        skipped.push("Imgur sign-in (ShareX's own Imgur key can't be reused: paste a free Client ID in Destination settings)".into());
+                    }
+                }
+            }
+        }
+    }
+
+    if ch.history {
+        if let Some(db) = &found.history_db {
+            match read_history(db) {
+                Ok(rows) => {
+                    let (mut added, mut linked) = (0, 0);
+                    for r in rows {
+                        if let Some(existing) = items.iter_mut().find(|i| i.path.eq_ignore_ascii_case(&r.path)) {
+                            if existing.url.is_empty() && !r.url.is_empty() {
+                                existing.url = r.url.clone();
+                                linked += 1;
+                            }
+                        } else {
+                            items.push(r);
+                            added += 1;
+                        }
+                    }
+                    done.push(format!("history: {added} added, {linked} online links filled in"));
+                }
+                Err(e) => skipped.push(format!("history ({e})")),
+            }
+        }
+    }
+
+    // Copy every saved file from the checked locations, keeping their subfolders; history
+    // entries follow the copies, and files missing from the history are added. Originals stay.
+    let target_root = ch.dest.clone();
+    let sharex_shots = found.folder.as_ref().map(|f| f.join("Screenshots"));
+    let mut used: Vec<String> = Vec::new();
+    let mut moved_to: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (loc, action) in &ch.transfer {
+        let moving = *action == FileAction::Move;
+        // Moving ShareX's own screenshots folder is like renaming it: its month folders go
+        // straight into Sharecrab's screenshots folder. Everything else goes under "From ShareX".
+        let dest_base = if moving && sharex_shots.as_ref().is_some_and(|s| same_path(s, loc)) {
+            ch.own_folder.clone()
+        } else {
+            let mut name = crate::naming::sanitize_input(&loc.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Files".into()));
+            if name.is_empty() {
+                name = "Files".into();
+            }
+            // Two different locations with the same folder name get separate folders.
+            let mut unique = name.clone();
+            let mut n = 2;
+            while used.iter().any(|u| u.eq_ignore_ascii_case(&unique)) {
+                unique = format!("{name} ({n})");
+                n += 1;
+            }
+            used.push(unique.clone());
+            target_root.join(&unique)
+        };
+        let listed = media_files(loc);
+        let mut pairs: Vec<(PathBuf, PathBuf, u64, std::time::SystemTime)> = Vec::new();
+        let mut failed = 0usize;
+        let mut renamed_whole = false;
+        if moving {
+            // Rename folders rather than making new ones: the whole folder when the new place
+            // is free, otherwise folder by folder, and file by file only where both have it.
+            let info: std::collections::HashMap<PathBuf, (u64, std::time::SystemTime)> =
+                listed.iter().map(|(p, l, m)| (p.clone(), (*l, *m))).collect();
+            let mut moved = Vec::new();
+            renamed_whole = !dest_base.exists() && {
+                if let Some(parent) = dest_base.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::rename(loc, &dest_base).is_ok()
+            };
+            if renamed_whole {
+                for (src, _, _) in &listed {
+                    let rel = src.strip_prefix(loc).unwrap_or(src);
+                    moved.push((src.clone(), dest_base.join(rel)));
+                }
+            } else {
+                failed += move_tree(loc, &dest_base, &mut moved);
+            }
+            for (src, dst) in moved {
+                if let Some((len, modified)) = info.get(&src) {
+                    pairs.push((src, dst, *len, *modified));
+                }
+            }
+        } else {
+            for (src, len, modified) in &listed {
+                let rel = src.strip_prefix(loc).map(|r| r.to_path_buf()).unwrap_or_else(|_| PathBuf::from(src.file_name().unwrap_or_default()));
+                let dst = dest_base.join(&rel);
+                if let Some(d) = dst.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let same_there = dst.is_file() && std::fs::metadata(&dst).map(|m| m.len() == *len).unwrap_or(false);
+                if same_there || std::fs::copy(src, &dst).is_ok() {
+                    pairs.push((src.clone(), dst, *len, *modified));
+                } else {
+                    failed += 1;
+                }
+            }
+        }
+        let (mut copied, mut added) = (0usize, 0usize);
+        for (src, dst, len, modified) in pairs {
+            copied += 1;
+            let src_s = src.to_string_lossy().into_owned();
+            let dst_s = dst.to_string_lossy().into_owned();
+            if let Some(it) = items.iter_mut().find(|i| i.path.eq_ignore_ascii_case(&src_s) || i.path.eq_ignore_ascii_case(&dst_s)) {
+                it.path = dst_s;
+            } else if ch.history {
+                let unix = modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let ext = dst.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                items.push(Item {
+                    id: (unix << 20) | (crate::naming::random_u64() & 0xFFFFF),
+                    kind: match ext.as_str() {
+                        "gif" => Kind::Gif,
+                        "mp4" | "webm" | "mkv" => Kind::Video,
+                        _ => Kind::Image,
+                    },
+                    path: dst_s,
+                    time: crate::history::local_time_text(modified),
+                    unix,
+                    url: String::new(),
+                    source: "ShareX".into(),
+                    width: 0,
+                    height: 0,
+                    bytes: len,
+                });
+                added += 1;
+            }
+        }
+        let verb = if moving { "moved" } else { "copied" };
+        let mut line = format!("{copied} files {verb} from {} to {}", loc.display(), dest_base.display());
+        if added > 0 {
+            line += &format!(" ({added} weren't in the history and were added)");
+        }
+        done.push(line);
+        if failed > 0 {
+            skipped.push(format!("{failed} files from {} couldn't be {verb}", loc.display()));
+        }
+        if moving {
+            if renamed_whole {
+                done.push(format!("{} was renamed to {} (no new folder, no extra space)", loc.display(), dest_base.display()));
+            } else {
+                remove_empty_dirs(loc);
+            }
+            // A link at the old place keeps pinned folders, shortcuts and ShareX itself working.
+            if ch.leave_link {
+                if loc.exists() {
+                    skipped.push(format!(
+                        "link at {} (other files are still there, so the folder stays; pins to it still open it)",
+                        loc.display()
+                    ));
+                } else if make_junction(loc, &dest_base) {
+                    done.push(format!("{} now leads to {} (pins and shortcuts keep working)", loc.display(), dest_base.display()));
+                } else {
+                    skipped.push(format!("link at {} (couldn't be made; re-pin the new folder)", loc.display()));
+                }
+            }
+            moved_to.push((loc.clone(), dest_base.clone()));
+        }
+    }
+
+    // If new captures were set to go into a folder that has just been moved, follow it.
+    if let Some(cur) = (!st.screenshots_folder.is_empty()).then(|| PathBuf::from(&st.screenshots_folder)) {
+        if let Some((_, to)) = moved_to.iter().find(|(from, _)| same_path(from, &cur)) {
+            st.screenshots_folder = if same_path(to, &ch.own_folder) { String::new() } else { to.display().to_string() };
+            done.push(format!("new captures will be saved in {}", to.display()));
+        }
+    }
+
+    // A folder that only leads to Sharecrab's own (a link left at ShareX's old place): own path.
+    if !st.screenshots_folder.is_empty() && crate::settings::leads_to_own_screenshots(Path::new(&st.screenshots_folder)) {
+        st.screenshots_folder.clear();
+    }
+
+    st.sharex_import_asked = true;
+    items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+    Outcome { settings: st, items, done, skipped }
+}
+
+fn map_job(job: &str) -> Option<Action> {
+    Some(match job {
+        "RectangleRegion" => Action::Region,
+        "RectangleTransparent" => Action::RegionLive,
+        "CustomRegion" => Action::CustomRegion,
+        "PrintScreen" => Action::Fullscreen,
+        "ActiveWindow" | "CustomWindow" => Action::ActiveWindow,
+        "ActiveMonitor" => Action::ActiveMonitor,
+        "LastRegion" => Action::LastRegion,
+        "ScreenRecorder" | "StartScreenRecorder" => Action::RecordVideo,
+        "ScreenRecorderGIF" | "StartScreenRecorderGIF" => Action::RecordGif,
+        "ScreenRecorderActiveWindow" => Action::RecordActiveWindow,
+        "ScreenRecorderGIFActiveWindow" => Action::RecordGifActiveWindow,
+        "ScreenRecorderCustomRegion" => Action::RecordCustomRegion,
+        "ScreenRecorderGIFCustomRegion" => Action::RecordGifCustomRegion,
+        "UploadURL" => Action::UploadUrl,
+        "ToggleTrayMenu" => Action::TrayMenu,
+        "ScrollingCapture" => Action::ScrollingCapture,
+        "Ruler" => Action::Ruler,
+        "ClassicRuler" => Action::RulerBar,
+        "AnalyzeImage" => Action::AnalyzeImage,
+        "StopUploads" => Action::StopUploads,
+        "MonitorTest" => Action::MonitorTest,
+        "ToggleActionsToolbar" => Action::ActionsToolbar,
+        "PinToScreenFromScreen" => Action::PinRegion,
+        "MouseHighlighter" => Action::MouseHighlighter,
+        "StopScreenRecording" => Action::StopRecording,
+        "AbortScreenRecording" => Action::AbortRecording,
+        "PauseScreenRecording" => Action::PauseRecording,
+        "PinToScreenFromClipboard" => Action::PinClipboard,
+        "PinToScreenCloseAll" => Action::ClosePins,
+        "ActiveWindowTopMost" => Action::TopMost,
+        "ActiveWindowBorderless" => Action::Borderless,
+        "BorderlessWindow" => Action::BorderlessPicker,
+        "VideoConverter" => Action::VideoConverter,
+        "DisableHotkeys" => Action::DisableHotkeys,
+        "OpenHistory" => Action::OpenHistory,
+        "OpenImageHistory" => Action::OpenImageHistory,
+        "ImageEditor" => Action::OpenEditor,
+        "ImageResizer" | "ImageConverter" | "ImageCombiner" | "ImageSplitter" | "ImageWatermark" | "ImageThumbnailer" | "ImageEffects"
+        | "ImageBeautifier" | "ImageComparer" | "IconConverter" | "HashCheck" | "Metadata" | "StripMetadata" | "IndexFolder" => Action::OpenTools,
+        "ExitShareX" => Action::Exit,
+        "ClipboardUpload" => Action::UploadClipboard,
+        "ClipboardUploadWithContentViewer" => Action::ClipboardPreview,
+        "OpenMainWindow" => Action::OpenMainWindow,
+        "OpenScreenshotsFolder" => Action::OpenScreenshotsFolder,
+        "OCR" => Action::Ocr,
+        "ScreenColorPicker" => Action::ColorPicker,
+        "QRCodeDecodeFromScreen" | "QRCodeScanRegion" => Action::QrScan,
+        "AutoCapture" | "StartAutoCapture" | "StopAutoCapture" => Action::AutoCapture,
+        _ => return None,
+    })
+}
+
+/// Which Sharecrab action a ShareX action becomes (for the comparison's checks).
+#[cfg(test)]
+pub fn map_job_pub(job: &str) -> Option<Action> {
+    map_job(job)
+}
+
+/// The person's ShareX hotkeys: how many Sharecrab can do, how many there are, and the
+/// ShareX actions it can't do.
+pub fn hotkey_coverage(found: &Found) -> (usize, usize, Vec<String>) {
+    let Some(hk) = &found.hotkeys else {
+        return (0, 0, Vec::new());
+    };
+    let mut missing = Vec::new();
+    let mut total = 0;
+    for h in s(hk, &["Hotkeys"]).and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+        let job = text(&h, &["TaskSettings", "Job"]).unwrap_or_default();
+        if job.is_empty() || job == "None" {
+            continue;
+        }
+        total += 1;
+        if map_job(&job).is_none() {
+            missing.push(job);
+        }
+    }
+    (total - missing.len(), total, missing)
+}
+
+/// .NET Keys text such as "PrintScreen, Control" or "D5, Shift, Alt" → (virtual key, ctrl, alt, shift).
+pub fn parse_keys(s: &str) -> Option<(u32, bool, bool, bool)> {
+    let (mut key, mut ctrl, mut alt, mut shift) = (0u32, false, false, false);
+    for part in s.split(',').map(|p| p.trim()) {
+        match part {
+            "Control" => ctrl = true,
+            "Alt" => alt = true,
+            "Shift" => shift = true,
+            "None" | "" => {}
+            k => key = vk_of(k)?,
+        }
+    }
+    (key != 0).then_some((key, ctrl, alt, shift))
+}
+
+fn vk_of(name: &str) -> Option<u32> {
+    let b = name.as_bytes();
+    Some(match name {
+        "PrintScreen" | "Snapshot" => 0x2C,
+        "Pause" => 0x13,
+        "Scroll" => 0x91,
+        "Insert" => 0x2D,
+        "Delete" => 0x2E,
+        "Home" => 0x24,
+        "End" => 0x23,
+        "PageUp" | "Prior" => 0x21,
+        "PageDown" | "Next" => 0x22,
+        _ if b.len() == 1 && b[0].is_ascii_uppercase() => b[0] as u32,
+        _ if b.len() == 2 && b[0] == b'D' && b[1].is_ascii_digit() => b[1] as u32,
+        _ if b.len() >= 2 && b[0] == b'F' => {
+            let n: u32 = name[1..].parse().ok()?;
+            if (1..=24).contains(&n) {
+                0x6F + n
+            } else {
+                return None;
+            }
+        }
+        _ if name.starts_with("NumPad") => 0x60 + name[6..].parse::<u32>().ok().filter(|d| *d <= 9)?,
+        _ => return None,
+    })
+}
+
+/// The rows of ShareX's History table (FilePath, DateTime, Type, URL, ShortenedURL, Tags) in Id
+/// order, read by Sharecrab's own SQLite reader (plain Rust; ShareX's file is only read).
+pub(crate) fn history_rows(db: &[u8]) -> Result<Vec<[String; 6]>, String> {
+    let db = crate::sqlite_read::Db::open(db)?;
+    let t = db.table("History")?;
+    let col = |name: &str| t.columns.iter().position(|c| c.eq_ignore_ascii_case(name));
+    let want = ["FilePath", "DateTime", "Type", "URL", "ShortenedURL", "Tags"].map(col);
+    let id = col("Id");
+    let mut rows = db.read(&t)?;
+    // In Id order (the row order already, when Id is the row id).
+    if let Some(i) = id.filter(|i| Some(*i) != t.rowid_column) {
+        rows.sort_by_key(|r| match r.get(i) {
+            Some(crate::sqlite_read::Value::Int(v)) => *v,
+            _ => i64::MAX,
+        });
+    }
+    Ok(rows.into_iter().map(|r| want.map(|c| c.and_then(|c| r.get(c)).map(|v| v.text()).unwrap_or_default())).collect())
+}
+
+fn read_history(db: &[u8]) -> Result<Vec<Item>, String> {
+    let result = (|| -> Result<Vec<Item>, String> {
+        let mut out = Vec::new();
+        for [path, when, kind, url, short, _tags] in history_rows(db)? {
+            if path.is_empty() && url.is_empty() {
+                continue;
+            }
+            let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let kind = match (kind.as_str(), ext.as_str()) {
+                (_, "gif") => Kind::Gif,
+                (_, "mp4" | "webm" | "mkv") => Kind::Video,
+                ("Image", _) => Kind::Image,
+                _ => Kind::File,
+            };
+            let (time, unix) = parse_time(&when);
+            let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            out.push(Item {
+                id: (unix << 20) | (crate::naming::random_u64() & 0xFFFFF),
+                kind,
+                path,
+                time,
+                unix,
+                url: if short.is_empty() { url } else { short },
+                source: "ShareX".into(),
+                width: 0,
+                height: 0,
+                bytes,
+            });
+        }
+        Ok(out)
+    })();
+    result
+}
+
+/// "2026-10-23T12:18:00.9373230+02:00" → ("2026-10-23 12:18:00", unix seconds).
+fn parse_time(s: &str) -> (String, u64) {
+    let num = |a: usize, b: usize| s.get(a..b).and_then(|x| x.parse::<i64>().ok());
+    let (Some(y), Some(mo), Some(d)) = (num(0, 4), num(5, 7), num(8, 10)) else {
+        return (s.to_string(), 0);
+    };
+    let (h, mi, se) = (num(11, 13).unwrap_or(0), num(14, 16).unwrap_or(0), num(17, 19).unwrap_or(0));
+    let text = format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{se:02}");
+    // Offset at the end (+hh:mm / -hh:mm / Z).
+    let mut offset = 0i64;
+    if let Some(pos) = s.rfind(['+', '-']).filter(|p| *p > 18) {
+        let sign = if &s[pos..pos + 1] == "-" { -1 } else { 1 };
+        let oh = s.get(pos + 1..pos + 3).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+        let om = s.get(pos + 4..pos + 6).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+        offset = sign * (oh * 3600 + om * 60);
+    }
+    let days = days_from_civil(y, mo, d);
+    let unix = days * 86400 + h * 3600 + mi * 60 + se - offset;
+    (text, unix.max(0) as u64)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ShareX's own History.db on this PC (when there is one), read by Sharecrab's Rust reader
+    /// and by SQLite's C library: the same rows, and how long each takes.
+    #[test]
+    fn history_db_same_as_sqlite() {
+        let Some(dir) = find_local() else { return };
+        let Ok(bytes) = std::fs::read(dir.join("History.db")) else { return };
+        let t = std::time::Instant::now();
+        let ours = history_rows(&bytes).unwrap();
+        let rust_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let tmp = std::env::temp_dir().join(format!("sharecrab-hist-{}.db", crate::naming::random_u64()));
+        std::fs::write(&tmp, &bytes).unwrap();
+        let t = std::time::Instant::now();
+        let theirs: Vec<[String; 6]> = {
+            let c = rusqlite::Connection::open_with_flags(&tmp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let mut st = c.prepare("SELECT FilePath, DateTime, Type, URL, ShortenedURL, Tags FROM History ORDER BY Id").unwrap();
+            let v = st
+                .query_map([], |r| Ok([0, 1, 2, 3, 4, 5].map(|i| r.get::<_, Option<String>>(i).ok().flatten().unwrap_or_default())))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            v
+        };
+        let c_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!("History.db: {} rows, {} KB; Rust reader {rust_ms:.1} ms, SQLite (C) {c_ms:.1} ms", ours.len(), bytes.len() / 1024);
+        assert_eq!(ours, theirs);
+    }
+
+    #[test]
+    fn keys() {
+        assert_eq!(parse_keys("PrintScreen, Control"), Some((0x2C, true, false, false)));
+        assert_eq!(parse_keys("PrintScreen, Shift, Control"), Some((0x2C, true, false, true)));
+        assert_eq!(parse_keys("D5, Alt"), Some((0x35, false, true, false)));
+        assert_eq!(parse_keys("F12"), Some((0x7B, false, false, false)));
+        assert_eq!(parse_keys("None"), None);
+    }
+
+    #[test]
+    fn times() {
+        let (t, u) = parse_time("2026-10-23T12:18:00.9373230+02:00");
+        assert_eq!(t, "2026-10-23 12:18:00");
+        assert_eq!(u, 1792750680); // 2026-10-23 10:18:00 UTC
+    }
+
+    /// Reads this PC's real ShareX setup (if there is one); nothing is written.
+    #[test]
+    fn reads_local_sharex() {
+        let Some(dir) = find_local() else { return };
+        let found = read_folder(&dir).unwrap();
+        let out = apply(&found, Choices::default(), &Settings::default(), &[]);
+        assert!(!out.settings.hotkeys.is_empty());
+        if found.history_db.is_some() {
+            assert!(!out.items.is_empty(), "history rows: {:?}", out.skipped);
+            assert!(out.items.iter().all(|i| !i.time.is_empty()));
+        }
+        eprintln!("done: {:?}\nskipped: {:?}\nitems: {}", out.done, out.skipped, out.items.len());
+    }
+
+    /// Finds file places and copies a ticked one (in a throwaway folder).
+    #[test]
+    fn transfers_locations() {
+        let base = std::env::temp_dir().join(format!("sharecrab-test-{}", crate::naming::random_u64()));
+        let sx = base.join("ShareX");
+        let month = sx.join("Screenshots").join("2026-11");
+        let other = base.join("Elsewhere");
+        std::fs::create_dir_all(&month).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(month.join("a.png"), b"png-a").unwrap();
+        std::fs::write(month.join("b.mp4"), b"video").unwrap();
+        std::fs::write(month.join("notes.txt"), b"not media").unwrap();
+        std::fs::write(other.join("c.jpg"), b"jpg-c").unwrap();
+        let app = serde_json::json!({"UseCustomScreenshotsPath": false, "CustomScreenshotsPath2": other.display().to_string()});
+        let mut found = Found { folder: Some(sx.clone()), app: Some(app), ..Default::default() };
+        found.locations = find_locations(&found);
+        assert_eq!(found.locations.len(), 2);
+        let shots = found.locations.iter().find(|l| l.path.ends_with("Screenshots")).unwrap();
+        assert_eq!(shots.files, 2);
+        let mut ch = Choices::default();
+        ch.dest = base.join("Sharecrab");
+        ch.own_folder = base.join("OwnShots");
+        ch.transfer = vec![(sx.join("Screenshots"), FileAction::Copy)];
+        let out = apply(&found, ch, &Settings::default(), &[]);
+        assert!(base.join("Sharecrab").join("Screenshots").join("2026-11").join("a.png").is_file());
+        assert!(base.join("Sharecrab").join("Screenshots").join("2026-11").join("b.mp4").is_file());
+        assert!(!base.join("Sharecrab").join("Elsewhere").exists());
+        assert_eq!(out.items.len(), 2);
+        assert!(month.join("a.png").is_file(), "originals are kept");
+
+        // Moving ShareX's screenshots folder = renaming it into Sharecrab's own folder.
+        let mut ch = Choices::default();
+        ch.dest = base.join("Sharecrab");
+        ch.own_folder = base.join("OwnShots");
+        ch.transfer = vec![(sx.join("Screenshots"), FileAction::Move), (other.clone(), FileAction::Leave)];
+        let mut s0 = Settings::default();
+        s0.screenshots_folder = sx.join("Screenshots").display().to_string();
+        let out = apply(&found, ch, &s0, &out.items);
+        let own = base.join("OwnShots");
+        assert!(own.join("2026-11").join("a.png").is_file());
+        assert!(own.join("2026-11").join("notes.txt").is_file(), "a rename takes the whole folder");
+        assert!(other.join("c.jpg").is_file(), "left in place");
+        assert_eq!(out.settings.screenshots_folder, "", "new captures follow the moved folder");
+        assert!(out.items.iter().any(|i| i.path.contains("OwnShots") && i.path.ends_with("a.png")));
+        // The old place is now a link to the new one: pins and ShareX still open it.
+        let old = sx.join("Screenshots");
+        assert_eq!(std::fs::canonicalize(&old).unwrap(), std::fs::canonicalize(&own).unwrap());
+        assert!(month.join("a.png").is_file(), "reachable through the old path");
+        assert!(out.done.iter().any(|d| d.contains("renamed")), "{:?}", out.done);
+
+        // Merging into a Sharecrab folder that already has files: folder by folder, no link.
+        let sx2 = base.join("ShareX2");
+        std::fs::create_dir_all(sx2.join("Screenshots").join("2026-11")).unwrap();
+        std::fs::create_dir_all(sx2.join("Screenshots").join("2026-10")).unwrap();
+        std::fs::write(sx2.join("Screenshots").join("2026-11").join("d.png"), b"png-d").unwrap();
+        std::fs::write(sx2.join("Screenshots").join("2026-11").join("a.png"), b"different").unwrap();
+        std::fs::write(sx2.join("Screenshots").join("2026-10").join("e.png"), b"png-e").unwrap();
+        let found2 = Found { folder: Some(sx2.clone()), app: Some(serde_json::json!({})), ..Default::default() };
+        let mut ch = Choices::default();
+        ch.own_folder = own.clone();
+        ch.dest = base.join("Sharecrab");
+        ch.leave_link = false;
+        ch.transfer = vec![(sx2.join("Screenshots"), FileAction::Move)];
+        let out2 = apply(&found2, ch, &Settings::default(), &[]);
+        assert!(own.join("2026-11").join("d.png").is_file());
+        assert!(own.join("2026-11").join("a (1).png").is_file(), "same name, different file: both kept");
+        assert!(own.join("2026-10").join("e.png").is_file(), "a month folder that wasn't there is renamed over");
+        assert!(!sx2.join("Screenshots").exists(), "emptied folders are tidied away");
+        assert_eq!(out2.items.len(), 3);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn applies_sharex_files() {
+        let app: Value = serde_json::from_str(r#"{"UseCustomScreenshotsPath":false,"SaveImageSubFolderPattern":"%y/%mo",
+            "DefaultTaskSettings":{"AfterCaptureJob":"CopyImageToClipboard, SaveImageToFile, UploadImageToHost",
+            "AfterUploadJob":"CopyURLToClipboard, OpenURL","ImageDestination":"FileUploader","ImageFileDestination":"Uguu",
+            "ImageSettings":{"ImageFormat":"JPEG","ImageJPEGQuality":80},
+            "CaptureSettings":{"ShowCursor":false,"FFmpegOptions":{"x264_CRF":23,"GIFDither":"bayer"}},
+            "UploadSettings":{"NameFormatPattern":"%y-%mo-%d_%ra{5}"}}}"#).unwrap();
+        let hk: Value = serde_json::from_str(r#"{"Hotkeys":[
+            {"HotkeyInfo":{"Hotkey":"D1, Control","Win":false},"TaskSettings":{"Job":"RectangleRegion"}},
+            {"HotkeyInfo":{"Hotkey":"PrintScreen","Win":false},"TaskSettings":{"Job":"NetworkMonitor"}}]}"#).unwrap();
+        let found = Found { app: Some(app), hotkeys: Some(hk), folder: Some(PathBuf::from(r"C:\X\ShareX")), ..Default::default() };
+        let out = apply(&found, Choices::default(), &Settings::default(), &[]);
+        let st = out.settings;
+        assert!(st.upload_image && st.open_url && !st.show_cursor);
+        assert_eq!(st.service, Service::Uguu);
+        assert_eq!(st.image_format, ImageFormat::Jpeg);
+        assert_eq!(st.jpeg_quality, 80);
+        assert_eq!(st.record_crf, 23);
+        assert_eq!(st.gif_dither, "bayer");
+        assert_eq!(st.name_pattern, "%y-%mo-%d_%ra{5}");
+        assert_eq!(st.subfolder_pattern, "%y/%mo");
+        assert_eq!(st.screenshots_folder, r"C:\X\ShareX\Screenshots");
+        assert_eq!(st.hotkeys.len(), 1);
+        assert_eq!(st.hotkeys[0].key, 0x31);
+        assert!(out.skipped.iter().any(|s| s.contains("NetworkMonitor")));
+    }
+}

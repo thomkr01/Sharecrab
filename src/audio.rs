@@ -1,0 +1,718 @@
+//! Sound for recordings, with Windows' own audio system (WASAPI): the microphone and what the
+//! computer plays (desktop sound, read back from the speakers' output), each kept as its own
+//! track. Every source is turned into 48 kHz stereo 16-bit, the AAC encoder's input, and laid
+//! on one timeline with the video: when a source sends nothing (no sound playing, a microphone
+//! that's slow to start), silence fills the gap so the sound stays in step with the picture.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+use crate::clock::RecClock;
+
+/// The sound tracks' format: 48 kHz, stereo, 16 bit.
+pub const RATE: u32 = 48_000;
+
+/// What a recording takes sound from.
+#[derive(Clone, Debug)]
+pub struct AudioPlan {
+    /// The microphone: None for none, Some("") for Windows' default, else its name.
+    pub mic: Option<String>,
+    /// What the computer plays.
+    pub desktop: bool,
+    /// Also save each sound as its own .wav file beside the video.
+    pub wav_files: bool,
+    /// How loud each source is recorded (1.0 = as it is).
+    pub mic_volume: f32,
+    pub desktop_volume: f32,
+}
+
+impl Default for AudioPlan {
+    fn default() -> Self {
+        AudioPlan { mic: None, desktop: false, wav_files: false, mic_volume: 1.0, desktop_volume: 1.0 }
+    }
+}
+
+impl AudioPlan {
+    fn volume(&self, s: &Source) -> f32 {
+        match s {
+            Source::Desktop => self.desktop_volume,
+            Source::Microphone(_) => self.mic_volume,
+        }
+        .clamp(0.0, 4.0)
+    }
+
+    /// The tracks in order: desktop sound first, then the microphone.
+    pub fn sources(&self) -> Vec<Source> {
+        let mut v = Vec::new();
+        if self.desktop {
+            v.push(Source::Desktop);
+        }
+        if let Some(m) = &self.mic {
+            v.push(Source::Microphone(m.clone()));
+        }
+        v
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Source {
+    Desktop,
+    /// "" = Windows' default microphone.
+    Microphone(String),
+}
+
+impl Source {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Source::Desktop => "desktop sound",
+            Source::Microphone(_) => "microphone",
+        }
+    }
+}
+
+/// A piece of one track: interleaved stereo samples starting at `start` (in 48 kHz frames).
+pub struct Chunk {
+    pub track: usize,
+    pub start: u64,
+    pub samples: Vec<i16>,
+}
+
+/// The running sound capture (one thread per source). Stops when dropped or finished.
+pub struct AudioRec {
+    stop: Arc<AtomicBool>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl AudioRec {
+    /// Stop: each source fills its track up to now with what's left, then stops.
+    pub fn finish(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for AudioRec {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+fn wav_path(base: &std::path::Path, source: &Source) -> PathBuf {
+    base.with_file_name(format!("{} ({}).wav", base.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), source.label()))
+}
+
+/// The .wav files a recording with this plan makes.
+pub fn wav_paths(plan: &AudioPlan, base: &std::path::Path) -> Vec<PathBuf> {
+    if plan.wav_files { plan.sources().iter().map(|s| wav_path(base, s)).collect() } else { Vec::new() }
+}
+
+/// Start capturing every source of `plan`; chunks for track i (the order of `plan.sources()`)
+/// go to `tx`, timed on the recording's `clock`. `wav_base` names the .wav files when they're wanted
+/// (e.g. "C:\…\abc" → "abc (desktop sound).wav").
+pub fn start(plan: &AudioPlan, clock: Arc<RecClock>, tx: Sender<Chunk>, wav_base: Option<PathBuf>) -> AudioRec {
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut threads = Vec::new();
+    for (track, source) in plan.sources().into_iter().enumerate() {
+        let (stop, tx, clock) = (stop.clone(), tx.clone(), clock.clone());
+        let volume = plan.volume(&source);
+        let wav = wav_base.as_ref().filter(|_| plan.wav_files).map(|b| wav_path(b, &source));
+        if let Ok(t) = std::thread::Builder::new()
+            .name(format!("audio-{}", source.label()))
+            .spawn(move || capture(source, track, clock, volume, stop, tx, wav))
+        {
+            threads.push(t);
+        }
+    }
+    AudioRec { stop, threads }
+}
+
+/// Keeps one track on the timeline: real sound when it comes, silence where it doesn't.
+struct Track {
+    track: usize,
+    clock: Arc<RecClock>,
+    written: u64,
+    tx: Sender<Chunk>,
+    wav: Option<Wav>,
+}
+
+impl Track {
+    fn due(&self) -> u64 {
+        (self.clock.elapsed().as_secs_f64() * RATE as f64) as u64
+    }
+
+    fn send(&mut self, samples: &[f32]) {
+        if samples.is_empty() {
+            return;
+        }
+        if let Some(w) = self.wav.as_mut() {
+            w.write(samples);
+        }
+        let frames = samples.len() as u64 / 2;
+        // The video's AAC encoder takes 16 bits; the .wav file keeps 24.
+        let samples = samples.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16).collect();
+        let _ = self.tx.send(Chunk { track: self.track, start: self.written, samples });
+        self.written += frames;
+    }
+
+    /// Silence up to `behind` frames before now (a little is left for sound that's on its way).
+    fn fill_silence(&mut self, behind: u64) {
+        let due = self.due().saturating_sub(behind);
+        if due > self.written {
+            let n = (due - self.written) as usize;
+            self.send(&vec![0f32; n * 2]);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn capture(source: Source, track: usize, clock: Arc<RecClock>, volume: f32, stop: Arc<AtomicBool>, tx: Sender<Chunk>, wav: Option<PathBuf>) {
+    let mut t = Track { track, clock, written: 0, tx, wav: wav.and_then(|p| Wav::create(&p)) };
+    // A source that can't be opened still gives a silent track of the right length.
+    if let Err(e) = unsafe { capture_device(&source, &mut t, volume, &stop) } {
+        eprintln!("{} not recorded: {e}", source.label());
+        while !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(50));
+            t.fill_silence(0);
+        }
+    }
+    t.fill_silence(0);
+    if let Some(w) = t.wav.take() {
+        w.finish();
+    }
+}
+
+#[cfg(not(windows))]
+fn capture(_source: Source, track: usize, clock: Arc<RecClock>, _volume: f32, stop: Arc<AtomicBool>, tx: Sender<Chunk>, _wav: Option<PathBuf>) {
+    let mut t = Track { track, clock, written: 0, tx, wav: None };
+    while !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(50));
+        t.fill_silence(0);
+    }
+    t.fill_silence(0);
+}
+
+#[cfg(windows)]
+unsafe fn device(source: &Source) -> Result<windows::Win32::Media::Audio::IMMDevice, String> {
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+    match source {
+        Source::Desktop => en.GetDefaultAudioEndpoint(eRender, eConsole).map_err(|_| "no speakers or headphones".to_string()),
+        Source::Microphone(name) if name.is_empty() => en.GetDefaultAudioEndpoint(eCapture, eConsole).map_err(|_| "no microphone".to_string()),
+        Source::Microphone(name) => {
+            let list = en.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).map_err(|e| e.to_string())?;
+            for i in 0..list.GetCount().unwrap_or(0) {
+                if let Ok(d) = list.Item(i) {
+                    if friendly_name(&d).as_deref() == Some(name.as_str()) {
+                        return Ok(d);
+                    }
+                }
+            }
+            // Not plugged in now: the default one rather than nothing.
+            en.GetDefaultAudioEndpoint(eCapture, eConsole).map_err(|_| format!("\"{name}\" isn't connected"))
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe fn friendly_name(d: &windows::Win32::Media::Audio::IMMDevice) -> Option<String> {
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+    use windows::Win32::System::Com::{CoTaskMemFree, STGM_READ};
+    let store = d.OpenPropertyStore(STGM_READ).ok()?;
+    let v = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+    let p = PropVariantToStringAlloc(&v).ok()?;
+    let s = p.to_string().ok();
+    CoTaskMemFree(Some(p.0 as _));
+    s
+}
+
+/// The microphones Windows knows (connected ones), by name.
+pub fn microphones() -> Vec<String> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Media::Audio::*;
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return Vec::new() };
+        let Ok(list) = en.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else { return Vec::new() };
+        (0..list.GetCount().unwrap_or(0)).filter_map(|i| list.Item(i).ok()).filter_map(|d| friendly_name(&d)).collect()
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// The device's own sample format.
+#[derive(Clone, Copy)]
+enum Sample {
+    F32,
+    I16,
+    I24,
+    I32,
+}
+
+#[cfg(windows)]
+unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> Result<(), String> {
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
+    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let dev = device(source)?;
+    let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+    let fmt = client.GetMixFormat().map_err(|e| e.to_string())?;
+    let wf = std::ptr::read_unaligned(fmt);
+    let channels = wf.nChannels.max(1) as usize;
+    let rate = wf.nSamplesPerSec.max(1);
+    let bits = wf.wBitsPerSample;
+    // WAVE_FORMAT_EXTENSIBLE keeps the real kind in its sub-format (first 4 bytes at offset 24).
+    let tag = if wf.wFormatTag == 0xFFFE && wf.cbSize >= 22 {
+        std::ptr::read_unaligned((fmt as *const u8).add(24) as *const u32) as u16
+    } else {
+        wf.wFormatTag
+    };
+    // Which speaker each channel is for (only the extensible format says; the usual layout otherwise).
+    let mask = if wf.wFormatTag == 0xFFFE && wf.cbSize >= 22 { std::ptr::read_unaligned((fmt as *const u8).add(20) as *const u32) } else { 0 };
+    let mix = downmix(channels, mask);
+    let kind = match (tag, bits) {
+        (3, 32) => Sample::F32,
+        (1, 16) => Sample::I16,
+        (1, 24) => Sample::I24,
+        (1, 32) => Sample::I32,
+        _ => {
+            CoTaskMemFree(Some(fmt as _));
+            return Err(format!("sound format {tag}/{bits} bits isn't supported"));
+        }
+    };
+    let flags = if matches!(source, Source::Desktop) { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 };
+    let init = client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, fmt, None);
+    CoTaskMemFree(Some(fmt as _));
+    init.map_err(|e| e.to_string())?;
+    let cap: IAudioCaptureClient = client.GetService().map_err(|e| e.to_string())?;
+    client.Start().map_err(|e| e.to_string())?;
+    let mut rs = Resampler::new(rate);
+    let mut limit = Limiter::new();
+    let block = channels * bits as usize / 8;
+    while !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(10));
+        loop {
+            let n = match cap.GetNextPacketSize() {
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            if n == 0 {
+                break;
+            }
+            let mut data: *mut u8 = std::ptr::null_mut();
+            let mut frames = 0u32;
+            let mut fl = 0u32;
+            if cap.GetBuffer(&mut data, &mut frames, &mut fl, None, None).is_err() {
+                break;
+            }
+            let silent = fl & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data.is_null();
+            let bytes = if silent { &[][..] } else { std::slice::from_raw_parts(data, frames as usize * block) };
+            let stereo = to_stereo(bytes, frames as usize, channels, kind, silent, &mix);
+            let _ = cap.ReleaseBuffer(frames);
+            if t.clock.paused() {
+                continue; // paused: nothing is kept
+            }
+            // A source that started late, or paused: catch up with silence first.
+            t.fill_silence(RATE as u64 / 20);
+            let mut sound = rs.run(&stereo);
+            limit.run(&mut sound, volume);
+            t.send(&sound);
+        }
+        // Nothing playing (desktop sound sends nothing then): keep the track in step.
+        t.fill_silence(RATE as u64 / 10);
+    }
+    let _ = client.Stop();
+    Ok(())
+}
+
+/// How much of each device channel goes to the left and the right: stereo as it is, mono to both,
+/// surround folded down the standard way (ITU-R BS.775: centre and surrounds at -3 dB), so a
+/// film's voices (the centre speaker) aren't lost.
+fn downmix(channels: usize, mask: u32) -> Vec<[f32; 2]> {
+    if channels == 1 {
+        return vec![[1.0, 1.0]];
+    }
+    const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    // Windows' usual layouts where the device doesn't say.
+    let mask = match (mask, channels) {
+        (0, 2) => 0x3,
+        (0, 3) => 0x7,
+        (0, 4) => 0x33,
+        (0, 5) => 0x37,
+        (0, 6) => 0x3F,
+        (0, 8) => 0x63F,
+        (m, _) => m,
+    };
+    let mut bits = (0..32).filter(|b| mask & (1 << b) != 0);
+    (0..channels)
+        .map(|_| match bits.next() {
+            Some(0) => [1.0, 0.0],                          // front left
+            Some(1) => [0.0, 1.0],                          // front right
+            Some(2) => [H, H],                              // front centre
+            Some(3) => [0.0, 0.0],                          // subwoofer (left out, as the standard says)
+            Some(4) | Some(9) => [H, 0.0],                  // back / side left
+            Some(5) | Some(10) => [0.0, H],                 // back / side right
+            Some(6) => [1.0, H * 0.5],                      // front left of centre
+            Some(7) => [H * 0.5, 1.0],                      // front right of centre
+            Some(8) => [0.5, 0.5],                          // back centre
+            Some(12) | Some(15) => [H, 0.0],                // height, left
+            Some(14) | Some(17) => [0.0, H],                // height, right
+            Some(_) => [0.5, 0.5],
+            None => [0.0, 0.0],
+        })
+        .collect()
+}
+
+/// Any sound (float samples, any rate, any number of channels) to 48 kHz stereo 16-bit, a piece
+/// at a time, the way recorded sound is made: surround folded down, the same sinc resampler, and
+/// peaks held instead of cut off.
+pub struct Converter {
+    channels: usize,
+    mix: Vec<[f32; 2]>,
+    resampler: Resampler,
+    limiter: Limiter,
+}
+
+impl Converter {
+    pub fn new(rate: u32, channels: usize, mask: u32) -> Converter {
+        let channels = channels.max(1);
+        Converter { channels, mix: downmix(channels, mask), resampler: Resampler::new(rate.max(1)), limiter: Limiter::new() }
+    }
+
+    /// Interleaved samples in, interleaved 48 kHz stereo out.
+    pub fn run(&mut self, samples: &[f32]) -> Vec<i16> {
+        let frames = samples.len() / self.channels;
+        let mut stereo = vec![0f32; frames * 2];
+        for (f, o) in stereo.chunks_exact_mut(2).enumerate() {
+            for (c, m) in self.mix.iter().enumerate().take(self.channels) {
+                let v = samples[f * self.channels + c];
+                o[0] += v * m[0];
+                o[1] += v * m[1];
+            }
+        }
+        let mut out = self.resampler.run(&stereo);
+        self.limiter.run(&mut out, 1.0);
+        out.iter().map(|v| (v * 32767.0).round().clamp(-32768.0, 32767.0) as i16).collect()
+    }
+}
+
+/// Device samples to stereo floats.
+fn to_stereo(bytes: &[u8], frames: usize, channels: usize, kind: Sample, silent: bool, mix: &[[f32; 2]]) -> Vec<f32> {
+    let mut out = vec![0f32; frames * 2];
+    if silent {
+        return out;
+    }
+    let size = match kind {
+        Sample::F32 | Sample::I32 => 4,
+        Sample::I24 => 3,
+        Sample::I16 => 2,
+    };
+    let read = |i: usize| -> f32 {
+        let b = &bytes[i * size..i * size + size];
+        match kind {
+            Sample::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            Sample::I16 => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
+            Sample::I24 => (((b[2] as i32) << 24 | (b[1] as i32) << 16 | (b[0] as i32) << 8) >> 8) as f32 / 8_388_608.0,
+            Sample::I32 => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0,
+        }
+    };
+    for (f, o) in out.chunks_exact_mut(2).enumerate() {
+        for (c, m) in mix.iter().enumerate().take(channels) {
+            let v = read(f * channels + c);
+            o[0] += v * m[0];
+            o[1] += v * m[1];
+        }
+    }
+    out
+}
+
+/// The volume, with peaks held at full scale instead of cut off: sound that fits passes through
+/// unchanged (at 100 % exactly), too loud moments are turned down and come back within 0.2 s.
+struct Limiter {
+    gain: f32,
+}
+
+impl Limiter {
+    fn new() -> Limiter {
+        Limiter { gain: 1.0 }
+    }
+
+    fn run(&mut self, stereo: &mut [f32], volume: f32) {
+        let back = 1.0 / (RATE as f32 * 0.2);
+        for f in stereo.chunks_exact_mut(2) {
+            let (l, r) = (f[0] * volume, f[1] * volume);
+            let peak = l.abs().max(r.abs());
+            self.gain = (self.gain + back).min(1.0);
+            if peak * self.gain > 1.0 {
+                self.gain = 1.0 / peak;
+            }
+            f[0] = l * self.gain;
+            f[1] = r * self.gain;
+        }
+    }
+}
+
+/// Any device rate to 48 kHz with a windowed-sinc filter (Kaiser, about 100 dB of rejection), keeping its
+/// place between pieces. 48 kHz sound passes through untouched.
+struct Resampler {
+    /// 48 kHz positions advance by `num`/`den` device frames.
+    num: u64,
+    den: u64,
+    /// Filter reach to each side, in device frames.
+    half: usize,
+    /// One filter per position between two device frames.
+    phases: Vec<Vec<f32>>,
+    /// Device frames still needed (stereo), the first at `base`.
+    hist: Vec<f32>,
+    /// Next output's position: device frame index into `hist`, and the part of `den` after it.
+    at: usize,
+    part: u64,
+}
+
+impl Resampler {
+    fn new(rate: u32) -> Resampler {
+        let gcd = |mut a: u64, mut b: u64| {
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        };
+        let g = gcd(rate as u64, RATE as u64);
+        let (num, den) = (rate as u64 / g, RATE as u64 / g);
+        let step = num as f64 / den as f64;
+        // Downwards, the filter gets wider and cuts what 48 kHz can't hold.
+        let wide = step.max(1.0);
+        let half = (32.0 * wide).ceil() as usize;
+        let cut = 0.955 / wide;
+        let phases = if num == den {
+            Vec::new()
+        } else {
+            // Bessel I0, for the Kaiser window.
+            let i0 = |x: f64| {
+                let (mut sum, mut term, mut k) = (1.0, 1.0, 1.0);
+                while term > 1e-12 * sum {
+                    term *= (x / (2.0 * k)).powi(2);
+                    sum += term;
+                    k += 1.0;
+                }
+                sum
+            };
+            let beta = 10.0;
+            let table = den.min(2048);
+            (0..table)
+                .map(|p| {
+                    let frac = p as f64 / table as f64;
+                    let mut taps: Vec<f64> = (0..half * 2)
+                        .map(|i| {
+                            let x = i as f64 - (half as f64 - 1.0) - frac;
+                            let s = if x.abs() < 1e-9 { cut } else { (std::f64::consts::PI * x * cut).sin() / (std::f64::consts::PI * x) };
+                            let w = x / half as f64;
+                            s * i0(beta * (1.0 - w * w).max(0.0).sqrt()) / i0(beta)
+                        })
+                        .collect();
+                    let sum: f64 = taps.iter().sum();
+                    taps.iter_mut().for_each(|t| *t /= sum);
+                    taps.into_iter().map(|t| t as f32).collect()
+                })
+                .collect()
+        };
+        // Silence before the first frame, so the sound starts in its place.
+        Resampler { num, den, half, phases, hist: vec![0.0; (half - 1) * 2], at: half - 1, part: 0 }
+    }
+
+    fn run(&mut self, stereo: &[f32]) -> Vec<f32> {
+        if self.num == self.den {
+            return stereo.to_vec();
+        }
+        self.hist.extend_from_slice(stereo);
+        let frames = self.hist.len() / 2;
+        let mut out = Vec::with_capacity((stereo.len() as u64 * self.den / self.num) as usize + 4);
+        let table = self.phases.len() as u64;
+        while self.at + self.half < frames {
+            let taps = &self.phases[(self.part * table / self.den) as usize];
+            let first = self.at + 1 - self.half;
+            let src = &self.hist[first * 2..(first + taps.len()) * 2];
+            let (mut l, mut r) = (0f32, 0f32);
+            for (t, s) in taps.iter().zip(src.chunks_exact(2)) {
+                l += t * s[0];
+                r += t * s[1];
+            }
+            out.push(l);
+            out.push(r);
+            self.part += self.num;
+            self.at += (self.part / self.den) as usize;
+            self.part %= self.den;
+        }
+        // Drop what no later output reaches back to.
+        let drop = (self.at + 1 - self.half).min(frames);
+        self.hist.drain(..drop * 2);
+        self.at -= drop;
+        out
+    }
+}
+
+/// A plain .wav file (48 kHz stereo 24 bit) written as the sound comes in.
+struct Wav {
+    file: std::io::BufWriter<std::fs::File>,
+    bytes: u32,
+}
+
+impl Wav {
+    fn create(p: &std::path::Path) -> Option<Wav> {
+        use std::io::Write;
+        let mut file = std::io::BufWriter::new(std::fs::File::create(p).ok()?);
+        file.write_all(&header(0)).ok()?;
+        Some(Wav { file, bytes: 0 })
+    }
+
+    fn write(&mut self, samples: &[f32]) {
+        use std::io::Write;
+        let mut b = Vec::with_capacity(samples.len() * 3);
+        for s in samples {
+            let v = (s.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32;
+            b.extend_from_slice(&v.to_le_bytes()[..3]);
+        }
+        if self.file.write_all(&b).is_ok() {
+            self.bytes = self.bytes.saturating_add(b.len() as u32);
+        }
+    }
+
+    fn finish(mut self) {
+        use std::io::{Seek, SeekFrom, Write};
+        let _ = self.file.flush();
+        if let Ok(f) = self.file.get_mut().seek(SeekFrom::Start(0)).map(|_| ()) {
+            let _ = f;
+            let _ = self.file.get_mut().write_all(&header(self.bytes));
+        }
+    }
+}
+
+fn header(data: u32) -> Vec<u8> {
+    let mut h = Vec::with_capacity(44);
+    h.extend_from_slice(b"RIFF");
+    h.extend_from_slice(&(36 + data).to_le_bytes());
+    h.extend_from_slice(b"WAVEfmt ");
+    h.extend_from_slice(&16u32.to_le_bytes());
+    h.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    h.extend_from_slice(&2u16.to_le_bytes());
+    h.extend_from_slice(&RATE.to_le_bytes());
+    h.extend_from_slice(&(RATE * 6).to_le_bytes());
+    h.extend_from_slice(&6u16.to_le_bytes());
+    h.extend_from_slice(&24u16.to_le_bytes());
+    h.extend_from_slice(b"data");
+    h.extend_from_slice(&data.to_le_bytes());
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resampler_keeps_time() {
+        // One second at 44.1 kHz becomes about one second at 48 kHz.
+        let mut r = Resampler::new(44_100);
+        let mut total = 0;
+        for _ in 0..10 {
+            total += r.run(&vec![0.25f32; 4410 * 2]).len() / 2;
+        }
+        assert!((total as i64 - 48_000).abs() < 60, "{total} frames");
+        // 48 kHz passes straight through.
+        let mut same = Resampler::new(48_000);
+        assert_eq!(same.run(&[0.5, -0.5]), vec![0.5, -0.5]);
+    }
+
+    /// A pure tone stays pure through the rate change: everything that isn't the tone is at
+    /// least 90 dB below it (joining the dots with straight lines left about 45 dB).
+    #[test]
+    fn resampler_keeps_tones_pure() {
+        for (rate, hz) in [(44_100u32, 1000.0f64), (44_100, 10_000.0), (96_000, 5000.0), (16_000, 3000.0), (192_000, 15_000.0)] {
+            let tone: Vec<f32> = (0..rate as usize).flat_map(|i| {
+                let v = (i as f64 * hz * std::f64::consts::TAU / rate as f64).sin() as f32 * 0.8;
+                [v, v]
+            }).collect();
+            let mut r = Resampler::new(rate);
+            let mut out = Vec::new();
+            for piece in tone.chunks(882) {
+                out.extend(r.run(piece));
+            }
+            // Fit the tone (sine and cosine) to a middle stretch; what's left over is error.
+            let left: Vec<f64> = out.chunks_exact(2).skip(4800).take(38_400).map(|f| f[0] as f64).collect();
+            let w = hz * std::f64::consts::TAU / RATE as f64;
+            let n = left.len() as f64;
+            let s = left.iter().enumerate().map(|(i, v)| v * (w * i as f64).sin()).sum::<f64>() * 2.0 / n;
+            let c = left.iter().enumerate().map(|(i, v)| v * (w * i as f64).cos()).sum::<f64>() * 2.0 / n;
+            let err = left.iter().enumerate().map(|(i, v)| (v - s * (w * i as f64).sin() - c * (w * i as f64).cos()).powi(2)).sum::<f64>() / n;
+            let db = 10.0 * ((s * s + c * c) / 2.0 / err.max(1e-30)).log10();
+            eprintln!("{rate} Hz, {hz} Hz tone: {db:.0} dB clean, level {:.4}", (s * s + c * c).sqrt());
+            assert!(db > 90.0, "{rate} Hz: only {db:.0} dB");
+            assert!(((s * s + c * c).sqrt() - 0.8).abs() < 0.002);
+        }
+    }
+
+    #[test]
+    fn volume_and_peaks() {
+        let mut a = [0.25f32, -0.5, 0.1, 0.2];
+        let same = a;
+        Limiter::new().run(&mut a, 1.0);
+        assert_eq!(a, same, "100 % changes nothing");
+        let mut a = [0.25f32, -0.5];
+        Limiter::new().run(&mut a, 0.5);
+        assert_eq!(a, [0.125, -0.25]);
+        let mut loud: Vec<f32> = (0..9600).flat_map(|i| { let v = (i as f32 * 0.05).sin(); [v, v] }).collect();
+        Limiter::new().run(&mut loud, 2.0);
+        assert!(loud.iter().all(|v| v.abs() <= 1.0001), "never over full scale");
+        let mut mute = [0.5f32, 0.5];
+        Limiter::new().run(&mut mute, 0.0);
+        assert_eq!(mute, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn formats_become_stereo() {
+        let mono16: Vec<u8> = [1000i16, -1000].iter().flat_map(|s| s.to_le_bytes()).collect();
+        let s = to_stereo(&mono16, 2, 1, Sample::I16, false, &downmix(1, 0));
+        assert_eq!(s.len(), 4);
+        assert!((s[0] - s[1]).abs() < 1e-6 && s[0] > 0.0 && s[2] < 0.0);
+        let surround: Vec<u8> = (0..6).flat_map(|i| (i as f32 / 10.0).to_le_bytes()).collect();
+        // 5.1: front left 0.0, right 0.1, centre 0.2, subwoofer 0.3, back 0.4 and 0.5.
+        let s = to_stereo(&surround, 1, 6, Sample::F32, false, &downmix(6, 0x3F));
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((s[0] - 0.6 * h).abs() < 1e-6 && (s[1] - (0.1 + 0.7 * h)).abs() < 1e-6, "{s:?}");
+        let stereo: Vec<u8> = [0.3f32, -0.7].iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(to_stereo(&stereo, 1, 2, Sample::F32, false, &downmix(2, 0)), vec![0.3, -0.7]);
+    }
+
+    /// Records a moment of desktop sound and the default microphone; both tracks come out as
+    /// long as the recording, silence or not.
+    /// Uses the real microphone, so only when asked for (cargo test -- --ignored).
+    #[test]
+    #[ignore]
+    fn tracks_stay_in_step() {
+        let plan = AudioPlan { mic: Some(String::new()), desktop: true, ..Default::default() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let clock = Arc::new(RecClock::default());
+        clock.begin();
+        let rec = start(&plan, clock, tx, None);
+        std::thread::sleep(Duration::from_millis(600));
+        rec.finish();
+        let mut frames = [0u64; 2];
+        for c in rx.try_iter() {
+            assert_eq!(c.start, frames[c.track], "track {} has a gap or overlap", c.track);
+            frames[c.track] += c.samples.len() as u64 / 2;
+        }
+        eprintln!("frames per track: {frames:?}");
+        for f in frames {
+            assert!((25_000..40_000).contains(&f), "{f} frames for 0.6 s");
+        }
+    }
+}

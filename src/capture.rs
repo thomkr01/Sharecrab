@@ -1,0 +1,450 @@
+//! Reading pixels from the screen (Windows GDI) and facts about windows.
+
+use image::RgbaImage;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+
+    pub fn intersect(&self, o: &Rect) -> Option<Rect> {
+        let x1 = self.x.max(o.x);
+        let y1 = self.y.max(o.y);
+        let x2 = (self.x + self.w).min(o.x + o.w);
+        let y2 = (self.y + self.h).min(o.y + o.h);
+        (x2 > x1 && y2 > y1).then_some(Rect { x: x1, y: y1, w: x2 - x1, h: y2 - y1 })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WindowInfo {
+    pub process: String,
+    pub title: String,
+}
+
+#[cfg(windows)]
+pub use win::*;
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::*;
+    use windows_sys::Win32::Graphics::Dwm::*;
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::System::Threading::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    /// How the screen is copied (BitBlt): the screen's pixels plus layered windows (CAPTUREBLT).
+    pub const RASTER: u32 = SRCCOPY | CAPTUREBLT;
+
+    pub fn virtual_screen() -> Rect {
+        unsafe {
+            Rect {
+                x: GetSystemMetrics(SM_XVIRTUALSCREEN),
+                y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+                w: GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                h: GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            }
+        }
+    }
+
+    /// The monitor under the mouse pointer.
+    pub fn cursor_monitor() -> Rect {
+        unsafe {
+            let mut pt = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut pt);
+            let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut mi) != 0 {
+                let r = mi.rcMonitor;
+                return Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top };
+            }
+            virtual_screen()
+        }
+    }
+
+    /// Copy a part of the screen (screen coordinates, physical pixels).
+    pub fn grab(r: Rect, with_cursor: bool) -> Option<RgbaImage> {
+        let mut px = grab_raw(r, with_cursor)?;
+        for p in px.chunks_exact_mut(4) {
+            p.swap(0, 2);
+        }
+        RgbaImage::from_raw(r.w as u32, r.h as u32, px)
+    }
+
+    /// The screen as Windows keeps it: top-down rows of blue, green, red, 255. Used for
+    /// recording, where the encoder wants exactly this (no colour swap per frame).
+    pub fn grab_raw(r: Rect, with_cursor: bool) -> Option<Vec<u8>> {
+        if r.w <= 0 || r.h <= 0 {
+            return None;
+        }
+        unsafe {
+            let screen = GetDC(null_mut());
+            if screen.is_null() {
+                return None;
+            }
+            let mem = CreateCompatibleDC(screen);
+            let mut bmi: BITMAPINFO = std::mem::zeroed();
+            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = r.w;
+            bmi.bmiHeader.biHeight = -r.h;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB as _;
+            let mut bits: *mut c_void = null_mut();
+            let dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if dib.is_null() || bits.is_null() {
+                DeleteDC(mem);
+                ReleaseDC(null_mut(), screen);
+                return None;
+            }
+            let old = SelectObject(mem, dib as _);
+            BitBlt(mem, 0, 0, r.w, r.h, screen, r.x, r.y, RASTER);
+            // Screens showing HDR are read through the graphics card and turned into normal colours.
+            for (part, px) in crate::rec_native::hdr_parts(r, crate::gpu::HdrMode::Auto, false) {
+                GdiFlush();
+                let all = std::slice::from_raw_parts_mut(bits as *mut u8, (r.w * r.h * 4) as usize);
+                let (row, n) = (r.w as usize * 4, part.w as usize * 4);
+                for y in 0..part.h as usize {
+                    let at = ((part.y - r.y) as usize + y) * row + (part.x - r.x) as usize * 4;
+                    all[at..at + n].copy_from_slice(&px[y * n..][..n]);
+                }
+            }
+            if with_cursor {
+                draw_cursor(mem, r.x, r.y);
+            }
+            GdiFlush();
+            let len = (r.w * r.h * 4) as usize;
+            let src = std::slice::from_raw_parts(bits as *const u8, len);
+            let mut out = src.to_vec();
+            for p in out.chunks_exact_mut(4) {
+                p[3] = 255;
+            }
+            SelectObject(mem, old);
+            DeleteObject(dib as _);
+            DeleteDC(mem);
+            ReleaseDC(null_mut(), screen);
+            Some(out)
+        }
+    }
+
+    /// Copies the same screen area again and again into one buffer that's made once (for
+    /// recording: no new buffer per frame). Rows are top-down B,G,R,X.
+    pub struct GdiGrabber {
+        screen: HDC,
+        mem: HDC,
+        dib: HBITMAP,
+        old: HGDIOBJ,
+        bits: *mut u8,
+        w: i32,
+        h: i32,
+    }
+
+    // The handles are only used by the one thread that owns the grabber.
+    unsafe impl Send for GdiGrabber {}
+
+    impl GdiGrabber {
+        pub fn new(w: i32, h: i32) -> Option<GdiGrabber> {
+            if w <= 0 || h <= 0 {
+                return None;
+            }
+            unsafe {
+                let screen = GetDC(null_mut());
+                if screen.is_null() {
+                    return None;
+                }
+                let mem = CreateCompatibleDC(screen);
+                let mut bmi: BITMAPINFO = std::mem::zeroed();
+                bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                bmi.bmiHeader.biWidth = w;
+                bmi.bmiHeader.biHeight = -h;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB as _;
+                let mut bits: *mut c_void = null_mut();
+                let dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                if dib.is_null() || bits.is_null() {
+                    DeleteDC(mem);
+                    ReleaseDC(null_mut(), screen);
+                    return None;
+                }
+                let old = SelectObject(mem, dib as _);
+                Some(GdiGrabber { screen, mem, dib, old, bits: bits as *mut u8, w, h })
+            }
+        }
+
+        pub fn grab(&mut self, x: i32, y: i32, cursor: bool) -> &[u8] {
+            unsafe {
+                BitBlt(self.mem, 0, 0, self.w, self.h, self.screen, x, y, RASTER);
+                if cursor {
+                    draw_cursor(self.mem, x, y);
+                }
+                GdiFlush();
+                std::slice::from_raw_parts(self.bits, (self.w * self.h * 4) as usize)
+            }
+        }
+    }
+
+    impl GdiGrabber {
+        /// Like `grab`, but the pixels come from `fill` (the graphics card's copy of the same
+        /// area); the pointer is then drawn on top exactly as `grab` does.
+        pub fn compose(&mut self, x: i32, y: i32, cursor: bool, fill: impl FnOnce(&mut [u8])) -> &[u8] {
+            unsafe {
+                GdiFlush();
+                let len = (self.w * self.h * 4) as usize;
+                fill(std::slice::from_raw_parts_mut(self.bits, len));
+                if cursor {
+                    draw_cursor(self.mem, x, y);
+                }
+                GdiFlush();
+                std::slice::from_raw_parts(self.bits, len)
+            }
+        }
+    }
+
+    impl Drop for GdiGrabber {
+        fn drop(&mut self) {
+            unsafe {
+                SelectObject(self.mem, self.old);
+                DeleteObject(self.dib as _);
+                DeleteDC(self.mem);
+                ReleaseDC(null_mut(), self.screen);
+            }
+        }
+    }
+
+    /// Where the pointer's picture starts on the screen (its position minus its hot spot), when shown.
+    pub fn cursor_top_left() -> Option<(i32, i32)> {
+        unsafe {
+            let mut ci: CURSORINFO = std::mem::zeroed();
+            ci.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+            if GetCursorInfo(&mut ci) == 0 || ci.flags & CURSOR_SHOWING == 0 || ci.hCursor.is_null() {
+                return None;
+            }
+            let mut ii: ICONINFO = std::mem::zeroed();
+            if GetIconInfo(ci.hCursor as _, &mut ii) == 0 {
+                return None;
+            }
+            if !ii.hbmMask.is_null() {
+                DeleteObject(ii.hbmMask as _);
+            }
+            if !ii.hbmColor.is_null() {
+                DeleteObject(ii.hbmColor as _);
+            }
+            Some((ci.ptScreenPos.x - ii.xHotspot as i32, ci.ptScreenPos.y - ii.yHotspot as i32))
+        }
+    }
+
+    /// Draw the pointer into a device context whose top-left is screen point (ox, oy).
+    pub fn draw_cursor_on(dc: isize, ox: i32, oy: i32) {
+        unsafe { draw_cursor(dc as HDC, ox, oy) }
+    }
+
+    unsafe fn draw_cursor(dc: HDC, ox: i32, oy: i32) {
+        let mut ci: CURSORINFO = std::mem::zeroed();
+        ci.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+        if GetCursorInfo(&mut ci) == 0 || ci.flags & CURSOR_SHOWING == 0 || ci.hCursor.is_null() {
+            return;
+        }
+        let mut ii: ICONINFO = std::mem::zeroed();
+        if GetIconInfo(ci.hCursor as _, &mut ii) == 0 {
+            return;
+        }
+        let x = ci.ptScreenPos.x - ox - ii.xHotspot as i32;
+        let y = ci.ptScreenPos.y - oy - ii.yHotspot as i32;
+        DrawIconEx(dc, x, y, ci.hCursor as _, 0, 0, 0, null_mut(), DI_NORMAL);
+        if !ii.hbmMask.is_null() {
+            DeleteObject(ii.hbmMask as _);
+        }
+        if !ii.hbmColor.is_null() {
+            DeleteObject(ii.hbmColor as _);
+        }
+    }
+
+    pub fn foreground_window() -> HWND {
+        unsafe { GetForegroundWindow() }
+    }
+
+    /// The visible frame of a window (without the invisible resize borders).
+    pub fn window_rect(hwnd: HWND) -> Option<Rect> {
+        unsafe {
+            let mut rc: RECT = std::mem::zeroed();
+            let ok = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                &mut rc as *mut RECT as *mut c_void,
+                std::mem::size_of::<RECT>() as u32,
+            ) == 0;
+            if !ok && GetWindowRect(hwnd, &mut rc) == 0 {
+                return None;
+            }
+            let r = Rect { x: rc.left, y: rc.top, w: rc.right - rc.left, h: rc.bottom - rc.top };
+            r.intersect(&virtual_screen())
+        }
+    }
+
+    pub fn window_info(hwnd: HWND) -> WindowInfo {
+        unsafe {
+            let mut title = [0u16; 512];
+            let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+            let title = String::from_utf16_lossy(&title[..n.max(0) as usize]);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let mut process = String::new();
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if !h.is_null() {
+                let mut buf = [0u16; 1024];
+                let mut len = buf.len() as u32;
+                if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0 {
+                    let full = String::from_utf16_lossy(&buf[..len as usize]);
+                    process = std::path::Path::new(&full)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                }
+                CloseHandle(h);
+            }
+            WindowInfo { process, title }
+        }
+    }
+
+    /// Visible top-level windows, topmost first, for click-to-pick in region selection.
+    pub fn visible_windows(skip: &[isize]) -> Vec<Rect> {
+        struct Ctx {
+            out: Vec<Rect>,
+            skip: Vec<isize>,
+        }
+        unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
+            let ctx = &mut *(lp as *mut Ctx);
+            if ctx.skip.contains(&(hwnd as isize)) {
+                return 1;
+            }
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return 1;
+            }
+            let mut cloaked: u32 = 0;
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                &mut cloaked as *mut u32 as *mut c_void,
+                4,
+            );
+            if cloaked != 0 {
+                return 1;
+            }
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_APPWINDOW == 0 {
+                return 1;
+            }
+            if let Some(r) = window_rect(hwnd) {
+                if r.w > 4 && r.h > 4 {
+                    ctx.out.push(r);
+                }
+            }
+            1
+        }
+        let mut ctx = Ctx { out: Vec::new(), skip: skip.to_vec() };
+        unsafe {
+            EnumWindows(Some(cb), &mut ctx as *mut Ctx as LPARAM);
+        }
+        ctx.out
+    }
+
+    /// Windows that can be captured, front to back, with their titles (for the Capture menu).
+    pub fn window_list() -> Vec<(isize, String)> {
+        unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
+            let out = &mut *(lp as *mut Vec<(isize, String)>);
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut cloaked: u32 = 0;
+            DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as *mut c_void, 4);
+            if cloaked != 0 {
+                return 1;
+            }
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_APPWINDOW == 0 {
+                return 1;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == std::process::id() {
+                return 1;
+            }
+            let mut title = [0u16; 256];
+            let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+            if n <= 0 {
+                return 1;
+            }
+            let t = String::from_utf16_lossy(&title[..n as usize]);
+            if t == "Program Manager" {
+                return 1;
+            }
+            out.push((hwnd as isize, t));
+            1
+        }
+        let mut v: Vec<(isize, String)> = Vec::new();
+        unsafe {
+            EnumWindows(Some(cb), &mut v as *mut Vec<(isize, String)> as LPARAM);
+        }
+        v.truncate(40);
+        v
+    }
+
+    #[allow(dead_code)]
+    pub fn monitors() -> Vec<Rect> {
+        unsafe extern "system" fn cb(_m: HMONITOR, _dc: HDC, rc: *mut RECT, lp: LPARAM) -> windows_sys::core::BOOL {
+            let v = &mut *(lp as *mut Vec<Rect>);
+            let r = *rc;
+            v.push(Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top });
+            1
+        }
+        let mut v: Vec<Rect> = Vec::new();
+        unsafe {
+            EnumDisplayMonitors(null_mut(), null(), Some(cb), &mut v as *mut Vec<Rect> as LPARAM);
+        }
+        v
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grabs_the_screen() {
+        let v = virtual_screen();
+        assert!(v.w > 0 && v.h > 0);
+        let r = Rect { x: v.x, y: v.y, w: 64.min(v.w), h: 48.min(v.h) };
+        let img = grab(r, true).expect("screen pixels");
+        assert_eq!((img.width(), img.height()), (r.w as u32, r.h as u32));
+        let s = crate::settings::Settings::default();
+        let (bytes, ext) = crate::tasks::encode(&img, &s).unwrap();
+        assert_eq!(ext, "png");
+        assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+}
+
+#[cfg(not(windows))]
+mod other {
+    use super::*;
+    pub fn virtual_screen() -> Rect {
+        Rect { x: 0, y: 0, w: 0, h: 0 }
+    }
+    pub fn grab(_r: Rect, _c: bool) -> Option<RgbaImage> {
+        None
+    }
+}
+#[cfg(not(windows))]
+pub use other::*;

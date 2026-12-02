@@ -1,0 +1,1062 @@
+//! Settings, kept in one small JSON file. Defaults follow MECHANICS.md.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+    WebP,
+}
+
+impl ImageFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            ImageFormat::Png => "PNG",
+            ImageFormat::Jpeg => "JPEG",
+            ImageFormat::WebP => "WebP (lossless, smaller)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Action {
+    Region,
+    Fullscreen,
+    ActiveWindow,
+    ActiveMonitor,
+    LastRegion,
+    RecordVideo,
+    RecordGif,
+    StopRecording,
+    PauseRecording,
+    UploadClipboard,
+    OpenMainWindow,
+    OpenScreenshotsFolder,
+    Ocr,
+    ColorPicker,
+    QrScan,
+    AutoCapture,
+    AbortRecording,
+    PinClipboard,
+    ClosePins,
+    TopMost,
+    Borderless,
+    DisableHotkeys,
+    OpenHistory,
+    OpenImageHistory,
+    OpenEditor,
+    OpenTools,
+    Exit,
+    CustomRegion,
+    RecordCustomRegion,
+    RecordGifCustomRegion,
+    RecordActiveWindow,
+    RecordGifActiveWindow,
+    UploadUrl,
+    TrayMenu,
+    ScrollingCapture,
+    Ruler,
+    AnalyzeImage,
+    StopUploads,
+    MonitorTest,
+    ActionsToolbar,
+    PinRegion,
+    MouseHighlighter,
+    RegionLive,
+    RulerBar,
+    ClipboardPreview,
+    BorderlessPicker,
+    VideoConverter,
+}
+
+impl Action {
+    pub const ALL: [Action; 47] = [
+        Action::Region,
+        Action::Fullscreen,
+        Action::ActiveWindow,
+        Action::ActiveMonitor,
+        Action::LastRegion,
+        Action::RecordVideo,
+        Action::RecordGif,
+        Action::StopRecording,
+        Action::PauseRecording,
+        Action::UploadClipboard,
+        Action::OpenMainWindow,
+        Action::OpenScreenshotsFolder,
+        Action::Ocr,
+        Action::ColorPicker,
+        Action::QrScan,
+        Action::AutoCapture,
+        Action::AbortRecording,
+        Action::PinClipboard,
+        Action::ClosePins,
+        Action::TopMost,
+        Action::Borderless,
+        Action::DisableHotkeys,
+        Action::OpenHistory,
+        Action::OpenImageHistory,
+        Action::OpenEditor,
+        Action::OpenTools,
+        Action::Exit,
+        Action::CustomRegion,
+        Action::RecordCustomRegion,
+        Action::RecordGifCustomRegion,
+        Action::RecordActiveWindow,
+        Action::RecordGifActiveWindow,
+        Action::UploadUrl,
+        Action::TrayMenu,
+        Action::ScrollingCapture,
+        Action::Ruler,
+        Action::AnalyzeImage,
+        Action::StopUploads,
+        Action::MonitorTest,
+        Action::ActionsToolbar,
+        Action::PinRegion,
+        Action::MouseHighlighter,
+        Action::RegionLive,
+        Action::RulerBar,
+        Action::ClipboardPreview,
+        Action::BorderlessPicker,
+        Action::VideoConverter,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Region => "Capture region",
+            Action::Fullscreen => "Capture entire screen",
+            Action::ActiveWindow => "Capture active window",
+            Action::ActiveMonitor => "Capture active monitor",
+            Action::LastRegion => "Capture last region",
+            Action::RecordVideo => "Screen recording (MP4)",
+            Action::RecordGif => "Screen recording (GIF)",
+            Action::StopRecording => "Stop screen recording",
+            Action::PauseRecording => "Pause / resume screen recording",
+            Action::UploadClipboard => "Upload from clipboard",
+            Action::OpenMainWindow => "Open main window",
+            Action::OpenScreenshotsFolder => "Open screenshots folder",
+            Action::Ocr => "Capture text (OCR)",
+            Action::ColorPicker => "Screen colour picker",
+            Action::QrScan => "Read QR code from screen",
+            Action::AutoCapture => "Start / stop auto capture",
+            Action::AbortRecording => "Abort recording (throws the file away)",
+            Action::PinClipboard => "Pin the copied picture to the screen",
+            Action::ClosePins => "Close all pinned pictures",
+            Action::TopMost => "Keep the active window on top (on / off)",
+            Action::Borderless => "Make the active window borderless (on / off)",
+            Action::DisableHotkeys => "Switch all other hotkeys off / on",
+            Action::OpenHistory => "Open history",
+            Action::OpenImageHistory => "Open the gallery",
+            Action::OpenEditor => "Open the image editor",
+            Action::OpenTools => "Open image and file tools",
+            Action::Exit => "Exit Sharecrab",
+            Action::CustomRegion => "Capture the fixed region",
+            Action::RecordCustomRegion => "Record the fixed region (MP4)",
+            Action::RecordGifCustomRegion => "Record the fixed region (GIF)",
+            Action::RecordActiveWindow => "Record the active window (MP4)",
+            Action::RecordGifActiveWindow => "Record the active window (GIF)",
+            Action::UploadUrl => "Upload from the copied link",
+            Action::TrayMenu => "Show the tray menu",
+            Action::ScrollingCapture => "Scrolling capture (long pages)",
+            Action::Ruler => "Screen ruler",
+            Action::AnalyzeImage => "Analyse a part of the screen (AI)",
+            Action::StopUploads => "Stop all uploads",
+            Action::MonitorTest => "Monitor test",
+            Action::ActionsToolbar => "Show / hide the actions toolbar",
+            Action::PinRegion => "Pin a part of the screen",
+            Action::MouseHighlighter => "Pointer highlighter on / off",
+            Action::RegionLive => "Capture region on the live screen (see-through)",
+            Action::RulerBar => "Ruler bar on / off",
+            Action::ClipboardPreview => "Upload from clipboard, shown first",
+            Action::BorderlessPicker => "Choose windows to make borderless",
+            Action::VideoConverter => "Video converter",
+        }
+    }
+
+    pub fn id(self) -> usize {
+        Action::ALL.iter().position(|a| *a == self).unwrap_or(0)
+    }
+
+    pub fn from_id(id: usize) -> Option<Action> {
+        Action::ALL.get(id).copied()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hotkey {
+    pub action: Action,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    /// Windows virtual-key code (0 = not set).
+    pub key: u32,
+}
+
+pub const VK_SNAPSHOT: u32 = 0x2C;
+
+impl Hotkey {
+    fn new(action: Action, ctrl: bool, alt: bool, shift: bool, key: u32) -> Self {
+        Hotkey { action, ctrl, alt, shift, win: false, key }
+    }
+
+    /// The keys alone (modifiers + key), to spot two rows using the same shortcut.
+    pub fn combo(&self) -> (bool, bool, bool, bool, u32) {
+        (self.ctrl, self.alt, self.shift, self.win, self.key)
+    }
+
+    pub fn text(&self) -> String {
+        if self.key == 0 {
+            return "None".into();
+        }
+        let mut s = String::new();
+        if self.ctrl {
+            s += "Ctrl + ";
+        }
+        if self.alt {
+            s += "Alt + ";
+        }
+        if self.shift {
+            s += "Shift + ";
+        }
+        if self.win {
+            s += "Win + ";
+        }
+        s += &key_name(self.key);
+        s
+    }
+}
+
+pub fn key_name(vk: u32) -> String {
+    match vk {
+        0x2C => "Print Screen".into(),
+        0x13 => "Pause".into(),
+        0x91 => "Scroll Lock".into(),
+        0x2D => "Insert".into(),
+        0x24 => "Home".into(),
+        0x23 => "End".into(),
+        0x21 => "Page Up".into(),
+        0x22 => "Page Down".into(),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk).map(String::from).unwrap_or_default(),
+        _ => format!("Key {vk}"),
+    }
+}
+
+/// Where uploads go. The original's built-ins include Imgur (its default image host), vgy.me
+/// and Uguu (UploadersLib ImageDestination / FileDestination enums); Catbox and Litterbox are
+/// popular no-account hosts the original reaches through custom uploaders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Service {
+    #[default]
+    Catbox,
+    Litterbox,
+    Imgur,
+    Uguu,
+    Vgyme,
+    Custom,
+    Dropbox,
+    OneDrive,
+    GoogleDrive,
+}
+
+impl Service {
+    pub const ALL: [Service; 9] = [
+        Service::Catbox,
+        Service::Litterbox,
+        Service::Imgur,
+        Service::Uguu,
+        Service::Vgyme,
+        Service::Dropbox,
+        Service::OneDrive,
+        Service::GoogleDrive,
+        Service::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Service::Catbox => "Catbox (no account, kept)",
+            Service::Litterbox => "Litterbox (no account, temporary)",
+            Service::Imgur => "Imgur (needs a free Client ID)",
+            Service::Uguu => "Uguu (no account, 3 hours)",
+            Service::Vgyme => "vgy.me (pictures)",
+            Service::Custom => "Custom uploader",
+            Service::Dropbox => "Dropbox (your account)",
+            Service::OneDrive => "OneDrive (your account)",
+            Service::GoogleDrive => "Google Drive (your account)",
+        }
+    }
+
+    pub fn short(self) -> &'static str {
+        match self {
+            Service::Catbox => "Catbox",
+            Service::Litterbox => "Litterbox",
+            Service::Imgur => "Imgur",
+            Service::Uguu => "Uguu",
+            Service::Vgyme => "vgy.me",
+            Service::Custom => "Custom uploader",
+            Service::Dropbox => "Dropbox",
+            Service::OneDrive => "OneDrive",
+            Service::GoogleDrive => "Google Drive",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Uploader {
+    pub enabled: bool,
+    pub name: String,
+    pub request_url: String,
+    pub file_form_name: String,
+    pub headers: Vec<(String, String)>,
+    pub arguments: Vec<(String, String)>,
+    /// How to read the link from the answer: `{json:data.link}`, `{response}` or plain text.
+    pub url_template: String,
+}
+
+impl Default for Uploader {
+    fn default() -> Self {
+        Uploader {
+            enabled: false,
+            name: "My uploader".into(),
+            request_url: String::new(),
+            file_form_name: "file".into(),
+            headers: Vec::new(),
+            arguments: Vec::new(),
+            url_template: "{response}".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub dark_theme: bool,
+    pub close_to_tray: bool,
+    pub show_notification: bool,
+    pub screenshots_folder: String,
+    pub subfolder_pattern: String,
+    pub name_pattern: String,
+    pub name_pattern_window: String,
+    pub image_format: ImageFormat,
+    pub jpeg_quality: u8,
+    pub auto_jpeg: bool,
+    /// Save PNGs with less squeezing: the same pixels, about 10 % bigger, several times faster.
+    pub fast_png: bool,
+    /// The switch to "always lossless" (auto JPEG off) was made once for settings saved before it.
+    /// Missing from an older file means false (not the new-settings value).
+    #[serde(default)]
+    pub lossless_default_applied: bool,
+    pub auto_jpeg_kb: u32,
+    pub auto_jpeg_quality: bool,
+    pub show_cursor: bool,
+    pub capture_delay_secs: f32,
+    // After capture
+    pub copy_image: bool,
+    pub save_image: bool,
+    pub upload_image: bool,
+    pub copy_file_path: bool,
+    pub open_folder: bool,
+    /// More after-capture steps (ShareX AfterCaptureTasks): editor, pin, Save as, copy file, sound.
+    pub open_editor: bool,
+    pub pin_to_screen: bool,
+    pub save_as_dialog: bool,
+    pub copy_file: bool,
+    pub play_sound: bool,
+    // After upload
+    pub copy_url: bool,
+    pub open_url: bool,
+    pub shorten_url: bool,
+    pub show_qr: bool,
+    /// Auto capture: every N seconds, whole screen or the last region.
+    pub auto_capture_secs: u32,
+    pub auto_capture_last_region: bool,
+    /// Microphone recorded with videos (DirectShow name; empty = none).
+    /// Microphone for recordings: empty = none, DEFAULT_MIC = Windows' default, else its name.
+    pub record_mic: String,
+    /// Record what the computer plays (its own track).
+    pub record_desktop_audio: bool,
+    /// Also save each sound as its own .wav file beside the video.
+    pub audio_wav_files: bool,
+    /// How loud each sound is recorded, in percent.
+    pub mic_volume: u32,
+    pub desktop_volume: u32,
+    /// The webcam in recordings (empty device = the first camera).
+    pub webcam: bool,
+    pub webcam_device: String,
+    pub webcam_corner: crate::webcam::Corner,
+    pub webcam_round: bool,
+    pub webcam_width: u32,
+    pub webcam_margin: u32,
+    pub webcam_mirror: bool,
+    /// Also keep an exact copy (lossless animated WebP, every pixel as on screen) of recordings,
+    /// except of fullscreen games.
+    pub exact_copy: bool,
+    /// How an HDR screen's highlights are turned into a normal video's colours.
+    pub hdr_mode: crate::gpu::HdrMode,
+    /// The small bar with the time, pause and stop while recording (never in recordings).
+    pub record_bar: bool,
+    /// Wait this long before recording, and stop by itself after this long (0 = off).
+    pub record_delay_secs: u32,
+    pub record_length_secs: u32,
+    /// Captures page: picture width; 0 = as many as fit, below 0 = three side by side.
+    pub captures_size: f32,
+    /// Stats page: diagrams shown first (in this order), not shown, and columns (0 = as many as fit).
+    pub stats_pinned: Vec<String>,
+    pub stats_hidden: Vec<String>,
+    pub stats_columns: u32,
+    pub hotkeys: Vec<Hotkey>,
+    pub service: Service,
+    pub imgur_client_id: String,
+    /// How long Litterbox keeps files: 1h, 12h, 24h or 72h.
+    pub litterbox_time: String,
+    pub uploader: Uploader,
+    /// Every custom uploader brought over or imported; `uploader` is the one in use.
+    pub custom_uploaders: Vec<Uploader>,
+    pub vgyme_user_key: String,
+    /// The person's own registered apps for the sign-in services (keys, not passwords; the
+    /// sign-ins themselves are kept in Windows' Credential Manager).
+    pub dropbox_app_key: String,
+    pub onedrive_client_id: String,
+    pub gdrive_client_id: String,
+    pub gdrive_client_secret: String,
+    /// The "bring over your ShareX setup" question was answered.
+    pub sharex_import_asked: bool,
+    /// Remove old weekly backups, keeping the newest `backup_keep` (ShareX: off, 10).
+    pub backup_cleanup: bool,
+    pub backup_keep: u32,
+    /// With a fullscreen game in front: never open a picker or window (the game would drop out
+    /// of fullscreen); capture the game's screen through the graphics driver instead.
+    pub never_leave_fullscreen: bool,
+    /// Sharecrab was added to Windows' startup list once (so removing it there is respected).
+    pub autostart_listed: bool,
+    /// Print Screen was taken from the Snipping Tool once, at first start (so switching it back
+    /// in Windows Settings is respected afterwards).
+    pub print_screen_claimed: bool,
+    pub ffmpeg_path: String,
+    pub record_fps: u32,
+    pub gif_fps: u32,
+    /// GIF colour palette built from: full, diff or single (FFmpegPaletteGenStatsMode).
+    pub gif_stats_mode: String,
+    /// GIF dithering (FFmpegPaletteUseDither).
+    pub gif_dither: String,
+    /// Bayer pattern scale 0-5, used only with bayer dithering.
+    pub gif_bayer_scale: u32,
+    pub record_crf: u32,
+    pub record_preset: String,
+    /// Video encoder (FFmpegVideoCodec): libx264, libx265, libvpx-vp9, h264_nvenc, hevc_nvenc,
+    /// h264_amf, hevc_amf, h264_qsv, hevc_qsv.
+    pub video_codec: String,
+    /// Use a fixed bitrate instead of CRF quality (x264_Use_Bitrate).
+    pub record_use_bitrate: bool,
+    /// kbps; 3000 in every FFmpegOptions bitrate default.
+    pub record_bitrate_kbps: u32,
+    pub record_cursor: bool,
+    /// Record with Sharecrab's own recorder (Windows' H.264 encoder) instead of ffmpeg.
+    /// The original also records natively by default (ScreenRecordUseNative = true).
+    pub recorder_native: bool,
+    /// Built-in recorder bitrate (the original's ScreenRecordVideoBitrate: 10000 kbps).
+    pub native_bitrate_kbps: u32,
+    /// Pick the bitrate from the recording's size and frame rate (see auto_bitrate_kbps).
+    pub auto_bitrate: bool,
+    /// Recording quality with the automatic bitrate: 0 standard, 1 high, 2 highest.
+    pub video_quality: u8,
+    /// Keep the gallery's small pictures as big as they're shown (more disk space, sharper).
+    pub sharp_gallery: bool,
+    /// Make saved PNGs smaller in the background with oxipng (same pixels).
+    pub shrink_png: bool,
+    /// An earlier version moved 10,000 to 6,000 after measuring a still picture only; put back once.
+    #[serde(default)]
+    pub bitrate_restored: bool,
+    /// Text reading (OCROptions): language tag, enlargement before reading, one line, auto copy.
+    pub ocr_language: String,
+    pub ocr_scale: f32,
+    pub ocr_single_line: bool,
+    pub ocr_auto_copy: bool,
+    pub last_region: Option<[i32; 4]>,
+    /// The fixed region (x, y, width, height) for its own capture and recording hotkeys.
+    pub custom_region: Option<[i32; 4]>,
+    /// Picture analysis: an OpenAI-style chat address, the model and what to ask (the key is kept
+    /// in Windows' Credential Manager).
+    pub ai_endpoint: String,
+    pub ai_model: String,
+    pub ai_prompt: String,
+    /// The actions toolbar: its buttons, whether it's open, and where.
+    pub toolbar_actions: Vec<Action>,
+    pub toolbar_open: bool,
+    pub toolbar_place: Option<(i32, i32)>,
+    /// Background remover: the model file (ONNX) and whether the graphics card may run it.
+    pub bg_model: String,
+    pub bg_gpu: bool,
+    /// Active-window captures with see-through corners and the window's shadow.
+    pub window_transparent: bool,
+    /// A ring around the mouse pointer in recordings, brighter while a button is held.
+    pub record_highlight: bool,
+    /// Scrolling capture starts with the person scrolling (else Sharecrab scrolls; either can
+    /// switch while it runs).
+    pub scroll_yourself: bool,
+    /// After capture: also save a small copy beside the picture (ShareX's SaveThumbnailImageToFile:
+    /// 200 px wide, the height kept in proportion, "-thumbnail" added to the name).
+    pub save_thumbnail: bool,
+    pub thumbnail_width: u32,
+    /// The rest of ShareX's after-capture steps (AfterCaptureTasks), in its order.
+    pub quick_task_menu: bool,
+    pub after_capture_window: bool,
+    pub beautify_image: bool,
+    pub add_effects: bool,
+    pub print_image: bool,
+    pub run_actions: bool,
+    pub copy_folder_path: bool,
+    pub analyze_image: bool,
+    pub scan_qr: bool,
+    pub do_ocr: bool,
+    pub before_upload_window: bool,
+    pub delete_after_upload: bool,
+    /// Beautify: space around, corner radius, the two background colours.
+    pub beautify_pad: u32,
+    pub beautify_radius: f32,
+    pub beautify_colours: [[u8; 3]; 2],
+    /// Image effect (index in the effects list) and its strength.
+    pub effect: usize,
+    pub effect_strength: f32,
+    /// Other programs run on each capture (ShareX's actions).
+    pub actions: Vec<ExternalAction>,
+    /// After upload: ShareX's after-upload window and sharing the link.
+    pub after_upload_window: bool,
+    pub share_url: bool,
+    pub share_service: ShareService,
+    pub share_custom: String,
+    pub pushbullet_token: String,
+    /// Updates, as ShareX: checked on GitHub at start and every day (AutoCheckUpdate on).
+    pub auto_check_update: bool,
+    pub check_prerelease: bool,
+    /// owner/name of the GitHub repository releases come from (empty: the one it was built from).
+    pub update_repo: String,
+    /// The local log (Documents\\Sharecrab\\Logs) switched off.
+    pub disable_logging: bool,
+}
+
+/// ShareX's link-sharing services (URLSharingServices), in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ShareService {
+    #[default]
+    Email,
+    Facebook,
+    Reddit,
+    Pinterest,
+    Tumblr,
+    LinkedIn,
+    StumbleUpon,
+    Delicious,
+    VK,
+    Pushbullet,
+    GoogleImageSearch,
+    BingVisualSearch,
+    Custom,
+}
+
+impl ShareService {
+    pub const ALL: [ShareService; 13] = [
+        ShareService::Email,
+        ShareService::Facebook,
+        ShareService::Reddit,
+        ShareService::Pinterest,
+        ShareService::Tumblr,
+        ShareService::LinkedIn,
+        ShareService::StumbleUpon,
+        ShareService::Delicious,
+        ShareService::VK,
+        ShareService::Pushbullet,
+        ShareService::GoogleImageSearch,
+        ShareService::BingVisualSearch,
+        ShareService::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ShareService::Email => "E-mail",
+            ShareService::Facebook => "Facebook",
+            ShareService::Reddit => "Reddit",
+            ShareService::Pinterest => "Pinterest",
+            ShareService::Tumblr => "Tumblr",
+            ShareService::LinkedIn => "LinkedIn",
+            ShareService::StumbleUpon => "StumbleUpon (closed; goes to Mix)",
+            ShareService::Delicious => "Delicious (closed)",
+            ShareService::VK => "VK",
+            ShareService::Pushbullet => "Pushbullet (needs an access token)",
+            ShareService::GoogleImageSearch => "Google image search",
+            ShareService::BingVisualSearch => "Bing visual search",
+            ShareService::Custom => "Custom address",
+        }
+    }
+
+    /// ShareX's import name (URLSharingServiceDestination).
+    pub fn from_sharex(name: &str) -> Option<ShareService> {
+        ShareService::ALL.into_iter().find(|s| format!("{s:?}").eq_ignore_ascii_case(name))
+    }
+
+    /// The address that shares `url` (Pushbullet is sent instead: None).
+    pub fn address(self, url: &str, custom: &str) -> Option<String> {
+        let u = percent(url);
+        Some(match self {
+            ShareService::Email => format!("mailto:?body={u}"),
+            ShareService::Facebook => format!("https://www.facebook.com/sharer/sharer.php?u={u}"),
+            ShareService::Reddit => format!("https://www.reddit.com/submit?url={u}"),
+            ShareService::Pinterest => format!("https://pinterest.com/pin/create/button/?url={u}&media={u}"),
+            ShareService::Tumblr => format!("https://www.tumblr.com/widgets/share/tool?canonicalUrl={u}"),
+            ShareService::LinkedIn => format!("https://www.linkedin.com/sharing/share-offsite/?url={u}"),
+            ShareService::StumbleUpon => format!("https://www.stumbleupon.com/submit?url={u}"),
+            ShareService::Delicious => format!("https://del.icio.us/save?v=5&noui&jump=close&url={u}"),
+            ShareService::VK => format!("https://vk.com/share.php?url={u}"),
+            ShareService::GoogleImageSearch => format!("https://lens.google.com/uploadbyurl?url={u}"),
+            ShareService::BingVisualSearch => format!("https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:{u}"),
+            ShareService::Custom => custom.replace("{url}", &u).replace("$url$", &u),
+            ShareService::Pushbullet => return None,
+        })
+    }
+}
+
+/// Characters other than letters, digits and -._~ as %XX (for addresses).
+pub fn percent(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// A program run on a capture ("%input" in the arguments is the file).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExternalAction {
+    pub name: String,
+    pub program: String,
+    pub args: String,
+    pub enabled: bool,
+    /// Run without showing its window (ShareX's HiddenWindow).
+    pub hidden: bool,
+}
+
+impl Default for ExternalAction {
+    fn default() -> Self {
+        ExternalAction { name: "Paint".into(), program: r"%windir%\system32\mspaint.exe".into(), args: "\"%input\"".into(), enabled: false, hidden: false }
+    }
+}
+
+impl ExternalAction {
+    /// The program and its arguments for one file (environment names in the program expanded).
+    pub fn command(&self, file: &std::path::Path) -> (String, Vec<String>) {
+        let mut program = self.program.trim().to_string();
+        for (k, v) in std::env::vars() {
+            program = program.replace(&format!("%{k}%"), &v).replace(&format!("%{}%", k.to_ascii_lowercase()), &v);
+        }
+        let file = file.display().to_string();
+        let mut args = Vec::new();
+        let (mut cur, mut quoted) = (String::new(), false);
+        let raw = if self.args.trim().is_empty() { "\"%input\"".to_string() } else { self.args.clone() };
+        for c in raw.chars() {
+            match c {
+                '"' => quoted = !quoted,
+                ' ' if !quoted => {
+                    if !cur.is_empty() {
+                        args.push(std::mem::take(&mut cur));
+                    }
+                }
+                c => cur.push(c),
+            }
+        }
+        if !cur.is_empty() {
+            args.push(cur);
+        }
+        (program, args.into_iter().map(|a| a.replace("%input", &file)).collect())
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            dark_theme: true,
+            close_to_tray: true,
+            show_notification: true,
+            screenshots_folder: String::new(),
+            subfolder_pattern: "%y-%mo".into(),
+            name_pattern: "%ra{10}".into(),
+            name_pattern_window: "%pn_%ra{10}".into(),
+            image_format: ImageFormat::Png,
+            jpeg_quality: 90,
+            // ShareX switches big PNGs to JPEG (on, 2048 KB) to keep uploads small; Sharecrab keeps
+            // every screenshot lossless unless the person switches this on.
+            auto_jpeg: false,
+            fast_png: false,
+            lossless_default_applied: true,
+            auto_jpeg_kb: 2048,
+            auto_jpeg_quality: false,
+            show_cursor: true,
+            capture_delay_secs: 0.0,
+            copy_image: true,
+            save_image: true,
+            upload_image: false,
+            copy_file_path: false,
+            open_folder: false,
+            open_editor: false,
+            pin_to_screen: false,
+            save_as_dialog: false,
+            copy_file: false,
+            play_sound: true,
+            copy_url: true,
+            open_url: false,
+            shorten_url: false,
+            show_qr: false,
+            auto_capture_secs: 60,
+            auto_capture_last_region: false,
+            record_mic: String::new(),
+            record_desktop_audio: false,
+            audio_wav_files: false,
+            mic_volume: 100,
+            desktop_volume: 100,
+            webcam: false,
+            webcam_device: String::new(),
+            webcam_corner: crate::webcam::Corner::BottomRight,
+            webcam_round: false,
+            webcam_width: 20,
+            webcam_margin: 20,
+            webcam_mirror: false,
+            exact_copy: true,
+            hdr_mode: crate::gpu::HdrMode::Auto,
+            record_bar: true,
+            record_delay_secs: 0,
+            record_length_secs: 0,
+            captures_size: 0.0,
+            stats_pinned: Vec::new(),
+            stats_hidden: Vec::new(),
+            stats_columns: 0,
+            hotkeys: default_hotkeys(),
+            service: Service::Catbox,
+            imgur_client_id: String::new(),
+            litterbox_time: "24h".into(),
+            uploader: Uploader::default(),
+            custom_uploaders: Vec::new(),
+            vgyme_user_key: String::new(),
+            dropbox_app_key: String::new(),
+            onedrive_client_id: String::new(),
+            gdrive_client_id: String::new(),
+            gdrive_client_secret: String::new(),
+            sharex_import_asked: false,
+            backup_cleanup: false,
+            backup_keep: 10,
+            never_leave_fullscreen: true,
+            autostart_listed: false,
+            print_screen_claimed: false,
+            ffmpeg_path: String::new(),
+            record_fps: 30,
+            gif_fps: 15,
+            gif_stats_mode: "full".into(),
+            gif_dither: "sierra2_4a".into(),
+            gif_bayer_scale: 2,
+            record_crf: 28,
+            record_preset: "ultrafast".into(),
+            video_codec: "libx264".into(),
+            record_use_bitrate: false,
+            record_bitrate_kbps: 3000,
+            record_cursor: true,
+            recorder_native: true,
+            // ShareX's own recorder uses 10,000 kbps whatever the size; used when automatic is off.
+            native_bitrate_kbps: 10_000,
+            auto_bitrate: true,
+            video_quality: 0,
+            sharp_gallery: false,
+            shrink_png: true,
+            bitrate_restored: true,
+            ocr_language: "en".into(),
+            ocr_scale: 2.0,
+            ocr_single_line: false,
+            ocr_auto_copy: false,
+            last_region: None,
+            custom_region: None,
+            record_highlight: false,
+            scroll_yourself: false,
+            save_thumbnail: false,
+            thumbnail_width: 200,
+            quick_task_menu: false,
+            after_capture_window: false,
+            beautify_image: false,
+            add_effects: false,
+            print_image: false,
+            run_actions: false,
+            copy_folder_path: false,
+            analyze_image: false,
+            scan_qr: false,
+            do_ocr: false,
+            before_upload_window: false,
+            delete_after_upload: false,
+            beautify_pad: 60,
+            beautify_radius: 14.0,
+            beautify_colours: [[94, 60, 190], [40, 150, 210]],
+            effect: 0,
+            effect_strength: 30.0,
+            actions: vec![ExternalAction::default()],
+            after_upload_window: false,
+            share_url: false,
+            share_service: ShareService::Email,
+            share_custom: String::new(),
+            pushbullet_token: String::new(),
+            auto_check_update: true,
+            check_prerelease: false,
+            update_repo: String::new(),
+            disable_logging: false,
+            window_transparent: false,
+            ai_endpoint: "https://api.openai.com/v1/chat/completions".into(),
+            ai_model: "gpt-4o-mini".into(),
+            ai_prompt: "Describe this picture in detail.".into(),
+            toolbar_actions: vec![Action::Region, Action::Fullscreen, Action::ActiveWindow, Action::RecordVideo, Action::RecordGif, Action::Ocr, Action::ColorPicker, Action::OpenMainWindow],
+            toolbar_open: false,
+            toolbar_place: None,
+            bg_model: String::new(),
+            bg_gpu: true,
+        }
+    }
+}
+
+pub fn default_hotkeys() -> Vec<Hotkey> {
+    vec![
+        Hotkey::new(Action::Region, true, false, false, VK_SNAPSHOT),
+        Hotkey::new(Action::Fullscreen, false, false, false, VK_SNAPSHOT),
+        Hotkey::new(Action::ActiveWindow, false, true, false, VK_SNAPSHOT),
+        Hotkey::new(Action::RecordVideo, false, false, true, VK_SNAPSHOT),
+        Hotkey::new(Action::RecordGif, true, false, true, VK_SNAPSHOT),
+    ]
+}
+
+/// The app's own folder: Documents\Sharecrab.
+/// The folder is Sharecrab's own screenshots folder, or a link (junction) that leads there.
+pub fn leads_to_own_screenshots(p: &Path) -> bool {
+    let own = data_dir().join("Screenshots");
+    match (std::fs::canonicalize(p), std::fs::canonicalize(&own)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    let base = documents_dir().unwrap_or_else(|| std::env::temp_dir());
+    base.join("Sharecrab")
+}
+
+fn documents_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let docs = PathBuf::from(home).join("Documents");
+        if docs.is_dir() {
+            return Some(docs);
+        }
+    }
+    None
+}
+
+/// `record_mic` value meaning Windows' default microphone.
+pub const DEFAULT_MIC: &str = "Windows default microphone";
+
+/// The bitrate that fits a recording. No single number is right for everything: it has to grow
+/// with the pixels per second. Measured here (off screen, H.264, 1080p and 1440p at 30 and 60
+/// fps): 0.14 bits per pixel keeps hard, game-like motion at about 34.5 dB (0.055 gave 30.5, 0.2
+/// gave 36.5), and the encoder spends far less when it doesn't need it (scrolling text used a
+/// third of it, a still screen almost nothing). Never below ShareX's fixed 10,000, so no recording
+/// gets fewer bits than ShareX would give it.
+/// The quality levels for recordings: name, bits per pixel, most kbps, and what was measured
+/// (2560 x 1440 at 30 frames, off screen, brightness PSNR on game-like motion and scrolling text).
+pub const VIDEO_QUALITY: [(&str, f64, u32, &str); 3] = [
+    ("Standard", 0.14, 80_000, "game-like motion 35.1 dB, text 54.9 dB; about 14 Mbps on hard motion at 1440p"),
+    ("High", 0.4, 160_000, "42.9 dB and 66.0 dB; about 36 Mbps (270 MB a minute) on hard motion at 1440p"),
+    ("Highest", 0.7, 200_000, "45.0 dB and 67.9 dB, close to the original; about 49 Mbps (365 MB a minute) on hard motion at 1440p"),
+];
+
+/// The bitrate for a recording at a quality level (see VIDEO_QUALITY); still screens use far less.
+pub fn quality_bitrate_kbps(w: i32, h: i32, fps: u32, level: u8) -> u32 {
+    let (_, bpp, most, _) = VIDEO_QUALITY[(level as usize).min(2)];
+    ((w.max(1) as f64 * h.max(1) as f64 * fps.max(1) as f64 * bpp / 1000.0).round() as u32).clamp(10_000, most)
+}
+
+#[cfg(test)]
+pub fn auto_bitrate_kbps(w: i32, h: i32, fps: u32) -> u32 {
+    ((w.max(1) as f64 * h.max(1) as f64 * fps.max(1) as f64 * 0.14 / 1000.0).round() as u32).clamp(10_000, 80_000)
+}
+
+impl Settings {
+    /// The built-in recorder's bitrate for a recording of this size.
+    pub fn bitrate_for(&self, w: i32, h: i32, fps: u32) -> u32 {
+        if self.auto_bitrate { quality_bitrate_kbps(w, h, fps, self.video_quality) } else { self.native_bitrate_kbps }
+    }
+    /// The sound a recording should take, from these settings.
+    pub fn audio_plan(&self) -> crate::audio::AudioPlan {
+        let mic = match self.record_mic.trim() {
+            "" => None,
+            m if m == DEFAULT_MIC => Some(String::new()),
+            m => Some(m.to_string()),
+        };
+        crate::audio::AudioPlan {
+            mic,
+            desktop: self.record_desktop_audio,
+            wav_files: self.audio_wav_files,
+            mic_volume: self.mic_volume.min(400) as f32 / 100.0,
+            desktop_volume: self.desktop_volume.min(400) as f32 / 100.0,
+        }
+    }
+
+    /// How recordings show the webcam, when they do.
+    pub fn cam_plan(&self) -> Option<crate::webcam::CamPlan> {
+        self.webcam.then(|| crate::webcam::CamPlan {
+            device: self.webcam_device.clone(),
+            corner: self.webcam_corner,
+            round: self.webcam_round,
+            width: self.webcam_width,
+            margin: self.webcam_margin,
+            mirror: self.webcam_mirror,
+        })
+    }
+
+    pub fn path() -> PathBuf {
+        data_dir().join("settings.json")
+    }
+
+    pub fn load() -> Settings {
+        // Like ShareX: if the settings file is missing or damaged, use the last good copy.
+        let main = std::fs::read_to_string(Self::path()).ok();
+        let parsed = main.as_deref().and_then(|t| serde_json::from_str::<Settings>(t).ok().map(|s| (s, t.to_string())));
+        let Some((mut s, text)) = parsed.or_else(|| {
+            let t = crate::backup::last_good("settings.json")?;
+            serde_json::from_str::<Settings>(&t).ok().map(|s| (s, t))
+        }) else {
+            return Settings::default();
+        };
+        // Settings saved before services existed: keep a custom uploader that was set up.
+        if !text.contains("\"service\"") && !s.uploader.request_url.is_empty() {
+            s.service = Service::Custom;
+        }
+        // Two rows with the same keys can't both work (the second looked "taken by another
+        // program"): keep the first, leave the later one without a key to pick.
+        let mut changed = s.clear_duplicate_hotkeys();
+        // A screenshots folder that is only a link to Sharecrab's own (ShareX's old folder, left as
+        // a link when its files moved over): use Sharecrab's own path.
+        if !s.screenshots_folder.is_empty() && leads_to_own_screenshots(Path::new(s.screenshots_folder.trim())) {
+            s.screenshots_folder.clear();
+            changed = true;
+        }
+        // Settings saved while big screenshots became JPEGs by default: keep them lossless now,
+        // once (a later choice to switch it back on stays).
+        if !s.bitrate_restored {
+            if s.native_bitrate_kbps == 6_000 {
+                s.native_bitrate_kbps = 10_000;
+            }
+            s.bitrate_restored = true;
+            changed = true;
+        }
+        if !s.lossless_default_applied {
+            s.auto_jpeg = false;
+            s.lossless_default_applied = true;
+            changed = true;
+        }
+        if changed {
+            s.save();
+        }
+        s
+    }
+
+    /// Give later rows that repeat an earlier row's keys no key ("None"). True when any changed.
+    pub fn clear_duplicate_hotkeys(&mut self) -> bool {
+        let mut seen = Vec::new();
+        let mut changed = false;
+        for hk in &mut self.hotkeys {
+            if hk.key == 0 {
+                continue;
+            }
+            let combo = hk.combo();
+            if seen.contains(&combo) {
+                hk.key = 0;
+                changed = true;
+            } else {
+                seen.push(combo);
+            }
+        }
+        changed
+    }
+
+    pub fn save(&self) {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(self) {
+            if std::fs::read_to_string(&path).map(|old| old == text).unwrap_or(false) {
+                return; // nothing changed
+            }
+            // Keep the previous copy (and a weekly one) in Backup\, like ShareX.
+            crate::backup::before_save(&path, self.backup_cleanup.then_some(self.backup_keep as usize));
+            // Write to a temporary file first so a crash never leaves half a file.
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    pub fn screenshots_root(&self) -> PathBuf {
+        if self.screenshots_folder.trim().is_empty() {
+            data_dir().join("Screenshots")
+        } else {
+            PathBuf::from(self.screenshots_folder.trim())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_screenshots_folder_is_recognised() {
+        let own = data_dir().join("Screenshots");
+        std::fs::create_dir_all(&own).unwrap();
+        assert!(leads_to_own_screenshots(&own));
+        // Its parent spelled another way still leads there.
+        assert!(leads_to_own_screenshots(&data_dir().join(".").join("Screenshots")));
+        let other = std::env::temp_dir().join("sharecrab-not-own-screens");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(!leads_to_own_screenshots(&other));
+        assert!(!leads_to_own_screenshots(Path::new(r"Z:\does\not\exist")));
+        let _ = std::fs::remove_dir(&other);
+    }
+
+    #[test]
+    fn repeated_hotkeys_lose_their_keys() {
+        let mut s = Settings::default();
+        let first = s.hotkeys[0].clone();
+        s.hotkeys.push(Hotkey { action: Action::ActiveMonitor, ..first.clone() });
+        assert!(s.clear_duplicate_hotkeys());
+        assert_eq!(s.hotkeys[0], first);
+        assert_eq!(s.hotkeys.last().unwrap().key, 0);
+        assert!(!s.clear_duplicate_hotkeys());
+    }
+
+    #[test]
+    fn automatic_bitrate_follows_size_and_rate() {
+        assert_eq!(auto_bitrate_kbps(1920, 1080, 30), 10_000);
+        assert_eq!(auto_bitrate_kbps(1920, 1080, 60), 17_418);
+        assert!((15_000..16_000).contains(&auto_bitrate_kbps(2560, 1440, 30)));
+        assert_eq!(auto_bitrate_kbps(2560, 1440, 60), 2 * auto_bitrate_kbps(2560, 1440, 30));
+        assert_eq!(auto_bitrate_kbps(100, 100, 30), 10_000);
+        assert_eq!(quality_bitrate_kbps(2560, 1440, 30, 0), auto_bitrate_kbps(2560, 1440, 30));
+        assert_eq!(quality_bitrate_kbps(2560, 1440, 30, 1), 44_237);
+        assert_eq!(quality_bitrate_kbps(3840, 2160, 60, 2), 200_000);
+        assert_eq!(quality_bitrate_kbps(3840, 2160, 60, 9), 200_000);
+        let s = Settings::default();
+        assert_eq!(s.bitrate_for(1920, 1080, 30), 10_000);
+        // Settings saved by the version with 6,000: automatic now, and 10,000 again without it.
+        let old: Settings = serde_json::from_str(r#"{"native_bitrate_kbps": 6000}"#).unwrap();
+        assert!(old.auto_bitrate && !old.bitrate_restored);
+    }
+
+    #[test]
+    fn older_settings_become_lossless() {
+        let old: Settings = serde_json::from_str(r#"{"auto_jpeg": true}"#).unwrap();
+        assert!(!old.lossless_default_applied);
+        assert!(Settings::default().lossless_default_applied);
+        assert!(!Settings::default().auto_jpeg);
+    }
+}

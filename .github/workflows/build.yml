@@ -1,0 +1,30 @@
+# Builds Sharecrab on Windows for every push and keeps Sharecrab-Setup.exe as a download on the
+# run's page (Actions › the run › Artifacts). Putting it on a release is done by hand (see README).
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        # The program checks this repository's releases for updates.
+        env:
+          SHARECRAB_REPO: ${{ github.repository }}
+        run: cargo build --release --locked
+      - name: Make Sharecrab-Setup.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/sharecrab.exe dist/Sharecrab-Setup.exe
+          (Get-FileHash dist/Sharecrab-Setup.exe -Algorithm SHA256).Hash | Out-File -Encoding ascii dist/Sharecrab-Setup.exe.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sharecrab-Setup
+          path: dist/*

@@ -1,0 +1,450 @@
+//! Uploads to Dropbox, OneDrive and Google Drive, each into the person's own account.
+//!
+//! Signing in is the standard way for desktop programs (OAuth 2 with PKCE): the browser opens
+//! the service's own sign-in page, the service sends the answer back to this computer only
+//! (http://localhost:53682), and only a "refresh token" is kept, in Windows' Credential Manager
+//! (never in Sharecrab's files). The services want each program registered with them: the person
+//! registers a free app once and pastes its key (ShareX's own keys belong to ShareX).
+
+use crate::settings::{Service, Settings};
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+
+/// Where the services send the answer after signing in; registered with the app.
+pub const REDIRECT: &str = "http://localhost:53682/";
+const PORT: u16 = 53682;
+
+pub struct Kind {
+    pub name: &'static str,
+    authorize: &'static str,
+    token: &'static str,
+    scope: &'static str,
+    /// Where the person registers an app, and what to set there.
+    pub register: &'static str,
+    pub how: &'static str,
+}
+
+pub fn kind(s: Service) -> Option<Kind> {
+    Some(match s {
+        Service::Dropbox => Kind {
+            name: "Dropbox",
+            authorize: "https://www.dropbox.com/oauth2/authorize",
+            token: "https://api.dropboxapi.com/oauth2/token",
+            scope: "files.content.write sharing.write",
+            register: "https://www.dropbox.com/developers/apps/create",
+            how: "Create an app (Scoped access, App folder), add http://localhost:53682/ as a Redirect URI, tick files.content.write and sharing.write under Permissions, and paste its App key here.",
+        },
+        Service::OneDrive => Kind {
+            name: "OneDrive",
+            authorize: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            token: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            scope: "Files.ReadWrite.AppFolder offline_access",
+            register: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+            how: "Register an app (personal Microsoft accounts and work accounts), add the platform \"Mobile and desktop applications\" with the redirect http://localhost:53682/, and paste its Application (client) ID here.",
+        },
+        Service::GoogleDrive => Kind {
+            name: "Google Drive",
+            authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+            token: "https://oauth2.googleapis.com/token",
+            scope: "https://www.googleapis.com/auth/drive.file",
+            register: "https://console.cloud.google.com/apis/credentials",
+            how: "Turn on the Google Drive API, create an OAuth client ID of the type \"Desktop app\", and paste its Client ID and Client secret here (for desktop apps Google doesn't treat that secret as secret).",
+        },
+        _ => return None,
+    })
+}
+
+/// The app key the person pasted for a service, and Google's client secret.
+fn keys(s: &Settings, svc: Service) -> (String, String) {
+    match svc {
+        Service::Dropbox => (s.dropbox_app_key.trim().into(), String::new()),
+        Service::OneDrive => (s.onedrive_client_id.trim().into(), String::new()),
+        Service::GoogleDrive => (s.gdrive_client_id.trim().into(), s.gdrive_client_secret.trim().into()),
+        _ => (String::new(), String::new()),
+    }
+}
+
+// ---------------------------------------------------------------- small helpers
+
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+fn dec(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() + 0 && i + 2 <= b.len() - 1 {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn b64url(data: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for k in 0..c.len() + 1 {
+            out.push(A[(n >> (18 - 6 * k) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+fn random(n: usize) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+    (0..n).map(|_| A[(crate::naming::random_u64() % A.len() as u64) as usize] as char).collect()
+}
+
+/// A request's answer: status and text, whatever the status.
+fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, String), String> {
+    let mut r = r.map_err(|e| e.to_string())?;
+    let status = r.status().as_u16();
+    let text = r.body_mut().read_to_string().unwrap_or_default();
+    Ok((status, text))
+}
+
+fn json(text: &str) -> serde_json::Value {
+    serde_json::from_str(text).unwrap_or(serde_json::Value::Null)
+}
+
+fn field(v: &serde_json::Value, path: &[&str]) -> Option<String> {
+    let mut v = v;
+    for p in path {
+        v = v.get(p)?;
+    }
+    v.as_str().map(String::from)
+}
+
+fn ok(status: u16, text: &str, what: &str) -> Result<serde_json::Value, String> {
+    if (200..300).contains(&status) {
+        Ok(json(text))
+    } else {
+        let short: String = text.chars().take(300).collect();
+        Err(format!("{what}: the service answered {status} {short}"))
+    }
+}
+
+/// A file's bytes sent so that Stop uploads can end it mid-way.
+pub fn body(data: Vec<u8>) -> ureq::SendBody<'static> {
+    ureq::SendBody::from_owned_reader(crate::upload::Stoppable::new(data))
+}
+
+fn post(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+    ureq::post(url).config().http_status_as_error(false).build().header("User-Agent", "Sharecrab")
+}
+
+// ---------------------------------------------------------------- keeping the sign-in
+
+fn target(svc: Service) -> String {
+    kind(svc).map(|k| k.name).unwrap_or("?").to_string()
+}
+
+fn store(svc: Service, token: Option<&str>) -> Result<(), String> {
+    keep(&target(svc), token)
+}
+
+fn stored(svc: Service) -> Option<String> {
+    kept(&target(svc))
+}
+
+/// Keep (or with None forget) a secret in Windows' Credential Manager as "Sharecrab/<name>".
+#[cfg(windows)]
+pub fn keep(name: &str, token: Option<&str>) -> Result<(), String> {
+    use windows_sys::Win32::Security::Credentials::*;
+    let name: Vec<u16> = format!("Sharecrab/{name}").encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        match token {
+            None => {
+                CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0);
+                Ok(())
+            }
+            Some(t) => {
+                let user: Vec<u16> = "Sharecrab".encode_utf16().chain(Some(0)).collect();
+                let mut c: CREDENTIALW = std::mem::zeroed();
+                c.Type = CRED_TYPE_GENERIC;
+                c.TargetName = name.as_ptr() as _;
+                c.UserName = user.as_ptr() as _;
+                c.CredentialBlobSize = t.len() as u32;
+                c.CredentialBlob = t.as_ptr() as _;
+                c.Persist = CRED_PERSIST_LOCAL_MACHINE;
+                if CredWriteW(&c, 0) == 0 {
+                    return Err("Windows' Credential Manager didn't keep the sign-in".into());
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Forget every secret Sharecrab kept (when it's uninstalled). How many there were.
+#[cfg(windows)]
+pub fn forget_all() -> usize {
+    use windows_sys::Win32::Security::Credentials::*;
+    let filter: Vec<u16> = "Sharecrab/*".encode_utf16().chain(Some(0)).collect();
+    let mut names: Vec<Vec<u16>> = Vec::new();
+    unsafe {
+        let mut count = 0u32;
+        let mut list: *mut *mut CREDENTIALW = std::ptr::null_mut();
+        if CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut list) != 0 && !list.is_null() {
+            for i in 0..count as usize {
+                let c = &**list.add(i);
+                let n = (0..).take_while(|k| *c.TargetName.add(*k) != 0).count();
+                let mut name = std::slice::from_raw_parts(c.TargetName, n).to_vec();
+                name.push(0);
+                names.push(name);
+            }
+            CredFree(list as _);
+        }
+        for n in &names {
+            CredDeleteW(n.as_ptr(), CRED_TYPE_GENERIC, 0);
+        }
+    }
+    names.len()
+}
+
+/// A secret kept with `keep`.
+#[cfg(windows)]
+pub fn kept(name: &str) -> Option<String> {
+    use windows_sys::Win32::Security::Credentials::*;
+    let name: Vec<u16> = format!("Sharecrab/{name}").encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let mut p: *mut CREDENTIALW = std::ptr::null_mut();
+        if CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut p) == 0 || p.is_null() {
+            return None;
+        }
+        let c = &*p;
+        let t = String::from_utf8_lossy(std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize)).into_owned();
+        CredFree(p as _);
+        (!t.is_empty()).then_some(t)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn keep(_: &str, _: Option<&str>) -> Result<(), String> {
+    Err("Windows only".into())
+}
+
+#[cfg(not(windows))]
+pub fn kept(_: &str) -> Option<String> {
+    None
+}
+
+pub fn signed_in(svc: Service) -> bool {
+    stored(svc).is_some()
+}
+
+pub fn sign_out(svc: Service) {
+    let _ = store(svc, None);
+}
+
+// ---------------------------------------------------------------- signing in
+
+/// Open the service's sign-in page and wait (up to 3 minutes) for its answer on this computer.
+pub fn sign_in(s: &Settings, svc: Service) -> Result<(), String> {
+    let k = kind(svc).ok_or("not a sign-in service")?;
+    let (id, secret) = keys(s, svc);
+    if id.is_empty() {
+        return Err(format!("Paste the {} app key first.", k.name));
+    }
+    let listener = std::net::TcpListener::bind(("127.0.0.1", PORT)).map_err(|e| format!("port {PORT} on this computer is in use: {e}"))?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let verifier = random(64);
+    let challenge = {
+        use sha2::Digest;
+        b64url(&sha2::Sha256::digest(verifier.as_bytes()))
+    };
+    let state = random(24);
+    let mut url = format!(
+        "{}?response_type=code&client_id={}&redirect_uri={}&code_challenge={challenge}&code_challenge_method=S256&state={state}&scope={}",
+        k.authorize,
+        enc(&id),
+        enc(REDIRECT),
+        enc(k.scope)
+    );
+    url += match svc {
+        Service::Dropbox => "&token_access_type=offline",
+        Service::GoogleDrive => "&access_type=offline&prompt=consent",
+        _ => "",
+    };
+    crate::tasks::open_url(&url);
+    let started = std::time::Instant::now();
+    let code = loop {
+        if started.elapsed().as_secs() > 180 {
+            return Err("no answer from the sign-in page within 3 minutes".into());
+        }
+        let (stream, _) = match listener.accept() {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let _ = stream.set_nonblocking(false);
+        let mut line = String::new();
+        let mut reader = BufReader::new(&stream);
+        let _ = reader.read_line(&mut line);
+        let query = line.split_whitespace().nth(1).unwrap_or("").split_once('?').map(|q| q.1).unwrap_or("").to_string();
+        let get = |k: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(a, _)| *a == k).map(|(_, v)| dec(v));
+        let mut w = &stream;
+        let page = |msg: &str| format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style=\"font-family:Segoe UI;background:#222;color:#eee;padding:40px\"><h2>{msg}</h2><p>You can close this tab.</p></body></html>");
+        if get("state").as_deref() != Some(state.as_str()) {
+            let _ = w.write_all(page("Sharecrab: this answer wasn't meant for it.").as_bytes());
+            continue;
+        }
+        if let Some(c) = get("code") {
+            let _ = w.write_all(page(&format!("Sharecrab is signed in to {}.", k.name)).as_bytes());
+            break c;
+        }
+        let why = get("error_description").or(get("error")).unwrap_or_else(|| "no code".into());
+        let _ = w.write_all(page("Sharecrab wasn't signed in.").as_bytes());
+        return Err(format!("the sign-in was refused: {why}"));
+    };
+    let mut form = vec![("grant_type", "authorization_code".to_string()), ("code", code), ("redirect_uri", REDIRECT.into()), ("client_id", id), ("code_verifier", verifier)];
+    if !secret.is_empty() {
+        form.push(("client_secret", secret));
+    }
+    let (st, text) = answer(post(k.token).send_form(form.iter().map(|(a, b)| (*a, b.as_str()))))?;
+    let v = ok(st, &text, "signing in")?;
+    let refresh = field(&v, &["refresh_token"]).ok_or("the service gave no lasting sign-in (refresh token)")?;
+    store(svc, Some(&refresh))
+}
+
+/// A fresh access token from the kept sign-in.
+fn access(s: &Settings, svc: Service) -> Result<String, String> {
+    let k = kind(svc).ok_or("not a sign-in service")?;
+    let refresh = stored(svc).ok_or_else(|| format!("Not signed in to {} yet: Destination settings › Sign in.", k.name))?;
+    let (id, secret) = keys(s, svc);
+    let mut form = vec![("grant_type", "refresh_token".to_string()), ("refresh_token", refresh), ("client_id", id)];
+    if !secret.is_empty() {
+        form.push(("client_secret", secret));
+    }
+    let (st, text) = answer(post(k.token).send_form(form.iter().map(|(a, b)| (*a, b.as_str()))))?;
+    let v = ok(st, &text, "signing in again")?;
+    if let Some(r) = field(&v, &["refresh_token"]) {
+        let _ = store(svc, Some(&r)); // some services hand out a new one each time
+    }
+    field(&v, &["access_token"]).ok_or_else(|| "the service gave no access".into())
+}
+
+// ---------------------------------------------------------------- uploading
+
+/// Upload a file and get a link anyone with it can open.
+pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<String, String> {
+    let token = access(s, svc)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let auth = format!("Bearer {token}");
+    match svc {
+        Service::Dropbox => {
+            if data.len() > 150 * 1024 * 1024 {
+                return Err("Dropbox takes up to 150 MB in one go".into());
+            }
+            let arg = serde_json::json!({ "path": format!("/{name}"), "mode": "add", "autorename": true }).to_string();
+            let (st, text) = answer(
+                post("https://content.dropboxapi.com/2/files/upload")
+                    .header("Authorization", &auth)
+                    .header("Content-Type", "application/octet-stream")
+                    .header("Dropbox-API-Arg", &arg)
+                    .send(crate::cloud::body(data.clone())),
+            )?;
+            let v = ok(st, &text, "uploading")?;
+            let at = field(&v, &["path_lower"]).ok_or("Dropbox didn't say where the file went")?;
+            let body = serde_json::json!({ "path": at }).to_string();
+            let (st, text) = answer(post("https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings").header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
+            let v = json(&text);
+            if (200..300).contains(&st) {
+                return field(&v, &["url"]).ok_or_else(|| "Dropbox gave no link".into());
+            }
+            // There's a link already: use it.
+            field(&v, &["error", "shared_link_already_exists", "metadata", "url"]).ok_or_else(|| format!("making the link: Dropbox answered {st} {text}"))
+        }
+        Service::OneDrive => {
+            let base = "https://graph.microsoft.com/v1.0/me/drive/special/approot";
+            let id = if data.len() <= 4 * 1024 * 1024 {
+                let url = format!("{base}:/{}:/content?@microsoft.graph.conflictBehavior=rename", enc(&name));
+                let (st, text) = answer(ureq::put(&url).config().http_status_as_error(false).build().header("Authorization", &auth).send(crate::cloud::body(data.clone())))?;
+                field(&ok(st, &text, "uploading")?, &["id"])
+            } else {
+                // Bigger files go in pieces (multiples of 320 KiB).
+                let url = format!("{base}:/{}:/createUploadSession", enc(&name));
+                let body = serde_json::json!({ "item": { "@microsoft.graph.conflictBehavior": "rename" } }).to_string();
+                let (st, text) = answer(post(&url).header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
+                let to = field(&ok(st, &text, "starting the upload")?, &["uploadUrl"]).ok_or("OneDrive gave no upload address")?;
+                let piece = 32 * 320 * 1024;
+                let mut last = serde_json::Value::Null;
+                for (i, part) in data.chunks(piece).enumerate() {
+                    let from = i * piece;
+                    let (st, text) = answer(
+                        ureq::put(&to)
+                            .config()
+                            .http_status_as_error(false)
+                            .build()
+                            .header("Content-Range", &format!("bytes {from}-{}/{}", from + part.len() - 1, data.len()))
+                            .send(crate::cloud::body(part.to_vec())),
+                    )?;
+                    last = ok(st, &text, "uploading")?;
+                }
+                field(&last, &["id"])
+            }
+            .ok_or("OneDrive didn't say where the file went")?;
+            let body = serde_json::json!({ "type": "view", "scope": "anonymous" }).to_string();
+            let (st, text) = answer(post(&format!("https://graph.microsoft.com/v1.0/me/drive/items/{id}/createLink")).header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
+            field(&ok(st, &text, "making the link")?, &["link", "webUrl"]).ok_or_else(|| "OneDrive gave no link".into())
+        }
+        Service::GoogleDrive => {
+            let meta = serde_json::json!({ "name": name }).to_string();
+            let (st, text, place) = {
+                let mut r = post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable")
+                    .header("Authorization", &auth)
+                    .header("Content-Type", "application/json; charset=UTF-8")
+                    .send(meta)
+                    .map_err(|e| e.to_string())?;
+                let place = r.headers().get("location").and_then(|v| v.to_str().ok()).map(String::from);
+                (r.status().as_u16(), r.body_mut().read_to_string().unwrap_or_default(), place)
+            };
+            ok(st, &text, "starting the upload")?;
+            let place = place.ok_or("Google Drive gave no upload address")?;
+            let (st, text) = answer(ureq::put(&place).config().http_status_as_error(false).build().send(crate::cloud::body(data.clone())))?;
+            let id = field(&ok(st, &text, "uploading")?, &["id"]).ok_or("Google Drive didn't say where the file went")?;
+            let body = serde_json::json!({ "role": "reader", "type": "anyone" }).to_string();
+            let (st, text) = answer(post(&format!("https://www.googleapis.com/drive/v3/files/{id}/permissions")).header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
+            ok(st, &text, "sharing the file")?;
+            Ok(format!("https://drive.google.com/file/d/{id}/view"))
+        }
+        _ => Err("not a sign-in service".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces() {
+        // RFC 7636's example: this verifier has this challenge.
+        use sha2::Digest;
+        assert_eq!(b64url(&sha2::Sha256::digest(b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        assert_eq!(enc("http://localhost:53682/"), "http%3A%2F%2Flocalhost%3A53682%2F");
+        assert_eq!(dec("a%20b+c%2F"), "a b c/");
+        let v = random(64);
+        assert_eq!(v.len(), 64);
+        assert_ne!(v, random(64));
+        for s in [Service::Dropbox, Service::OneDrive, Service::GoogleDrive] {
+            assert!(kind(s).is_some());
+        }
+        assert!(kind(Service::Catbox).is_none());
+    }
+}

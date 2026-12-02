@@ -1,0 +1,2693 @@
+//! Our own screen recorder, without ffmpeg. Frames come from the screen (a reused GDI buffer, or
+//! the graphics driver for fullscreen games) on one thread and go through a small queue to an
+//! encoder thread, so a slow encoder drops a frame instead of stalling the capture:
+//! - MP4: Windows' own H.264 encoder (Media Foundation sink writer, on the graphics card when
+//!   it has one). The original records natively by default too: TaskSettingsCapture
+//!   (token 0x06001341) ScreenRecordUseNative = true at 10,000 kbps.
+//! - GIF: straight from the recorded pictures (no video in between), see gifrec.rs.
+
+use crate::capture::Rect;
+use crate::clock::RecClock;
+use crate::gifrec::GifRecorder;
+use crate::gpu::HdrMode;
+use crate::webcam::Camera;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Encode a still picture the way Sharecrab records a still screen, without showing anything:
+/// the picture, then a fresh copy every half second, for `secs` (as the recorder does when
+/// nothing changes).
+#[cfg(windows)]
+pub fn encode_still(img: &image::RgbaImage, out: &Path, secs: f64, fps: u32, kbps: u32) -> Result<(), String> {
+    let _s = mf::Session::start()?;
+    let (w, h) = (img.width() / 2 * 2, img.height() / 2 * 2);
+    let wr = mf::Writer::new(out, w, h, fps, kbps, 0)?;
+    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let p = img.get_pixel(x, y);
+            bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
+        }
+    }
+    let step = REFRESH_AT_LEAST.as_nanos() as i64 / 100;
+    let end = (secs * 10_000_000.0) as i64;
+    let mut t = 0i64;
+    while t < end {
+        wr.write(&bgra, t, step.min(end - t))?;
+        t += step;
+    }
+    wr.finish()
+}
+
+/// Encode given RGBA frames and look at the result: bytes, and the average brightness PSNR
+/// (brightness only, so no colour-standard guess is involved). `sharex`: ShareX's encoder set-up.
+#[cfg(windows)]
+pub fn encode_and_measure(frames: &[image::RgbaImage], fps: u32, kbps: u32, sharex: bool) -> Option<(u64, f64)> {
+    let (w, h) = frames.first()?.dimensions();
+    let out = std::env::temp_dir().join(format!("sharecrab-measure-{}.mp4", crate::naming::random_u64()));
+    let run = || -> Result<(u64, f64), String> {
+        let _s = mf::Session::start()?;
+        let wr = mf::Writer::set_up(&out, w, h, fps, kbps, 0, if sharex { mf::SHAREX } else { mf::OURS })?;
+        let d = 10_000_000 / fps as i64;
+        for (i, f) in frames.iter().enumerate() {
+            let px: Vec<u8> = f.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+            wr.write(&px, i as i64 * d, d)?;
+        }
+        wr.finish()?;
+        let size = std::fs::metadata(&out).map_err(|e| e.to_string())?.len();
+        let (mut k, mut sum) = (0usize, 0.0f64);
+        mf::decode(&out, |rgba, _, _, _| {
+            if let Some(f) = frames.get(k) {
+                let y = |p: &[u8]| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+                let (mut e, mut c) = (0f64, 0f64);
+                for (a, b) in rgba.chunks_exact(4).zip(f.as_raw().chunks_exact(4)).step_by(3) {
+                    e += (y(a) - y(b)).powi(2);
+                    c += 1.0;
+                }
+                sum += 10.0 * (65025.0 / (e / c).max(1e-9)).log10();
+            }
+            k += 1;
+        })?;
+        if k < frames.len() {
+            return Err(format!("{k} of {} frames came back", frames.len()));
+        }
+        Ok((size, sum / frames.len() as f64))
+    };
+    let r = run();
+    let _ = std::fs::remove_file(&out);
+    r.ok()
+}
+
+/// Write given B,G,R,X frames as a GIF with the recorder's own GIF encoder (for the comparison).
+pub fn encode_gif_frames(frames: &[Vec<u8>], w: u32, h: u32, fps: u32, out: &Path) -> Result<(), String> {
+    let mut rec = GifRecorder::new(w, h)?;
+    let d = 10_000_000 / fps as i64;
+    for (i, f) in frames.iter().enumerate() {
+        rec.push(f, i as i64 * d)?;
+    }
+    rec.finish(out, frames.len() as i64 * d, true).map(|_| ())
+}
+
+/// The last picture of a video (RGBA, width, height), to compare it with what was recorded.
+#[cfg(windows)]
+pub fn last_frame(path: &Path) -> Option<image::RgbaImage> {
+    let _s = mf::Session::start().ok()?;
+    let mut last = None;
+    mf::decode(path, |rgba, w, h, _| last = Some((rgba, w, h))).ok()?;
+    let (rgba, w, h) = last?;
+    image::RgbaImage::from_raw(w, h, rgba)
+}
+
+/// What a recording can have besides the screen.
+#[derive(Clone)]
+pub struct Extras {
+    pub camera: Option<Arc<Camera>>,
+    pub hdr: HdrMode,
+    /// Mix GIF colours with a fixed pattern where there are more than 255.
+    pub gif_dither: bool,
+    /// Also write an exact copy (lossless animated WebP) here.
+    pub exact: Option<PathBuf>,
+    /// A ring around the mouse pointer.
+    pub highlight: bool,
+}
+
+impl Default for Extras {
+    fn default() -> Self {
+        Extras { camera: None, hdr: HdrMode::default(), gif_dither: true, exact: None, highlight: false }
+    }
+}
+
+/// How many frames may wait for the encoder before new ones are dropped.
+const QUEUE: usize = 4;
+
+/// An exact copy that's still being written: how many pictures it lacks, or why there's none.
+pub type ExactJob = JoinHandle<Result<u64, String>>;
+type ExactSlot = Arc<std::sync::Mutex<Option<ExactJob>>>;
+
+/// The most an exact copy may need while recording (compressed, on disk).
+const EXACT_MOST: u64 = 12 << 30;
+
+/// Pictures on their way into an exact copy.
+struct Exact {
+    tx: Option<SyncSender<Frame>>,
+    free: Receiver<Vec<u8>>,
+    missed: Arc<AtomicU64>,
+    made: usize,
+}
+
+impl Exact {
+    /// The copy's own thread starts right away; its result ends up in `slot`.
+    fn start(out: PathBuf, w: u32, h: u32, slot: &ExactSlot, discard: Arc<AtomicBool>) -> Option<Exact> {
+        let mut rec = GifRecorder::for_exact(w, h).ok()?;
+        let (tx, rx) = sync_channel::<Frame>(6);
+        let (free_tx, free) = std::sync::mpsc::channel();
+        let missed = Arc::new(AtomicU64::new(0));
+        let missed2 = missed.clone();
+        let job = std::thread::Builder::new()
+            .name("exact-copy".into())
+            .spawn(move || {
+                let mut end = 0;
+                for f in rx {
+                    end = f.time;
+                    if f.px.is_empty() {
+                        break;
+                    }
+                    if rec.stored() > EXACT_MOST {
+                        return Err("too much changed to keep every pixel (over 12 GB)".to_string());
+                    }
+                    rec.push(&f.px, f.time)?;
+                    let _ = free_tx.send(f.px);
+                }
+                rec.finish_exact(&out, end, &discard)?;
+                Ok(missed2.load(Ordering::SeqCst))
+            })
+            .ok()?;
+        if let Ok(mut s) = slot.lock() {
+            *s = Some(job);
+        }
+        Some(Exact { tx: Some(tx), free, missed, made: 0 })
+    }
+
+    /// A buffer to fill; None when the copy can't keep up right now (that picture is left out of it).
+    fn buffer(&mut self, len: usize) -> Option<Vec<u8>> {
+        let b = match self.free.try_recv() {
+            Ok(b) => Some(b),
+            Err(_) if self.made < 8 => {
+                self.made += 1;
+                Some(vec![0u8; len])
+            }
+            Err(_) => None,
+        };
+        if b.is_none() && self.tx.is_some() {
+            self.missed.fetch_add(1, Ordering::SeqCst);
+        }
+        b
+    }
+
+    fn send(&mut self, px: Vec<u8>, time: i64) {
+        if let Some(tx) = &self.tx {
+            match tx.try_send(Frame { px, time }) {
+                Ok(()) => {}
+                Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                    self.made = self.made.saturating_sub(1);
+                    self.missed.fetch_add(1, Ordering::SeqCst);
+                }
+                // The copy gave up (no room): recording goes on without it.
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => self.tx = None,
+            }
+        }
+    }
+
+    fn end(&mut self, time: i64) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Frame { px: Vec::new(), time });
+        }
+    }
+}
+
+pub struct NativeRec {
+    exact: ExactSlot,
+    stop: Arc<AtomicBool>,
+    /// Throw the recording away: no time is spent on finishing it.
+    discard: Arc<AtomicBool>,
+    pub clock: Arc<RecClock>,
+    capture: Option<JoinHandle<()>>,
+    encoder: Option<JoinHandle<Result<u64, String>>>,
+    dropped: Arc<AtomicU64>,
+    unchanged: Arc<AtomicU64>,
+    /// Which encoder Windows picked, e.g. "NVIDIA H.264 Encoder MFT (graphics card)".
+    pub encoder_name: String,
+}
+
+/// What a finished recording reports.
+pub struct Done {
+    pub frames: u64,
+    pub dropped: u64,
+    /// Moments nothing in the area changed: no picture taken, nothing encoded.
+    pub unchanged: u64,
+}
+
+impl NativeRec {
+    /// Stop without finishing the file (it's thrown away).
+    pub fn discard(self) {
+        self.discard.store(true, Ordering::SeqCst);
+        let exact = self.exact.clone();
+        let _ = self.finish();
+        let job = exact.lock().ok().and_then(|mut e| e.take());
+        if let Some(j) = job {
+            let _ = j.join();
+        }
+    }
+
+    /// Where the exact copy's job will be (look after `finish`).
+    pub fn exact_job(&self) -> ExactSlot {
+        self.exact.clone()
+    }
+
+    /// Stop and wait for the file to be finished.
+    pub fn finish(mut self) -> Result<Done, String> {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(c) = self.capture.take() {
+            let _ = c.join();
+        }
+        let frames = match self.encoder.take() {
+            Some(h) => h.join().unwrap_or_else(|_| Err("the recorder stopped unexpectedly".into()))?,
+            None => 0,
+        };
+        Ok(Done { frames, dropped: self.dropped.load(Ordering::SeqCst), unchanged: self.unchanged.load(Ordering::SeqCst) })
+    }
+}
+
+/// A frame on its way to the encoder: top-down B,G,R,X rows and its time (100 ns units).
+struct Frame {
+    px: Vec<u8>,
+    time: i64,
+}
+
+/// Start recording `region` to an MP4 (or, with `gif`, straight to a GIF). Returns once the
+/// encoder is ready, or with the reason it couldn't start.
+#[cfg(windows)]
+pub fn start(region: Rect, fps: u32, cursor: bool, game: bool, out: PathBuf, bitrate_kbps: u32, gif: bool) -> Result<NativeRec, String> {
+    start_av(region, fps, cursor, game, out, bitrate_kbps, gif, crate::audio::AudioPlan::default())
+}
+
+/// Like `start`, with sound: the plan's sources become the MP4's sound tracks (GIFs have none).
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub fn start_av(region: Rect, fps: u32, cursor: bool, game: bool, out: PathBuf, bitrate_kbps: u32, gif: bool, audio: crate::audio::AudioPlan) -> Result<NativeRec, String> {
+    start_with(region, fps, cursor, game, out, bitrate_kbps, gif, audio, Extras::default())
+}
+
+/// The part of a wanted region that's recorded: H.264 needs even sizes; GIF is limited to 65535.
+pub fn recorded_area(region: Rect) -> Rect {
+    Rect { x: region.x, y: region.y, w: (region.w / 2 * 2).clamp(2, 65_534), h: (region.h / 2 * 2).clamp(2, 65_534) }
+}
+
+/// Everything a recording can have.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+pub fn start_with(
+    region: Rect,
+    fps: u32,
+    cursor: bool,
+    game: bool,
+    out: PathBuf,
+    bitrate_kbps: u32,
+    gif: bool,
+    audio: crate::audio::AudioPlan,
+    extras: Extras,
+) -> Result<NativeRec, String> {
+    let audio = if gif { crate::audio::AudioPlan::default() } else { audio };
+    let fps = fps.clamp(1, 120);
+    let area = recorded_area(region);
+    let (w, h) = (area.w, area.h);
+    // MP4: straight from the graphics card when it can; the processor path otherwise.
+    if !gif && std::env::var_os("SHARECRAB_NO_DIRECT").is_none() {
+        if let Ok(rec) = start_direct(area, fps, cursor, game, out.clone(), bitrate_kbps, audio.clone(), extras.clone()) {
+            return Ok(rec);
+        }
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let discard = Arc::new(AtomicBool::new(false));
+    let exact: ExactSlot = Default::default();
+    let clock = Arc::new(RecClock::default());
+    let dropped = Arc::new(AtomicU64::new(0));
+    let unchanged = Arc::new(AtomicU64::new(0));
+    let (frame_tx, frame_rx) = sync_channel::<Frame>(QUEUE);
+    let (free_tx, free_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+
+    let (clock2, discard2, dither, exact_out, exact2) = (clock.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone());
+    let encoder = std::thread::Builder::new()
+        .name("recorder-encoder".into())
+        .spawn(move || {
+            if gif {
+                encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, discard2, exact_out, exact2)
+            } else {
+                encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, frame_rx, free_tx, ready_tx, audio, clock2, exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2)))
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let encoder_name = match ready_rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(name)) => name,
+        Ok(Err(e)) => {
+            let _ = encoder.join();
+            return Err(e);
+        }
+        Err(_) => return Err("the Windows video encoder didn't start".into()),
+    };
+    let (stop2, dropped2, unchanged2, clock2) = (stop.clone(), dropped.clone(), unchanged.clone(), clock.clone());
+    let capture = std::thread::Builder::new()
+        .name("recorder-capture".into())
+        .spawn(move || capture_loop(area, fps, cursor, game, stop2, dropped2, unchanged2, frame_tx, free_rx, clock2, extras))
+        .map_err(|e| e.to_string())?;
+    Ok(NativeRec { exact, stop, discard, clock, capture: Some(capture), encoder: Some(encoder), dropped, unchanged, encoder_name })
+}
+
+#[cfg(not(windows))]
+pub fn start(_region: Rect, _fps: u32, _cursor: bool, _game: bool, _out: PathBuf, _bitrate_kbps: u32, _gif: bool) -> Result<NativeRec, String> {
+    Err("the built-in recorder works on Windows only".into())
+}
+
+#[cfg(windows)]
+pub(crate) mod mf {
+    use windows::core::{GUID, HSTRING};
+    use windows::Win32::Media::MediaFoundation::*;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    pub struct Session;
+
+    impl Session {
+        pub fn start() -> Result<Session, String> {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| format!("Windows video isn't available: {e}"))?;
+            }
+            Ok(Session)
+        }
+    }
+
+    impl Drop for Session {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = MFShutdown();
+            }
+        }
+    }
+
+    fn video_type(subtype: &GUID, w: u32, h: u32, fps: u32) -> windows::core::Result<IMFMediaType> {
+        unsafe {
+            let t = MFCreateMediaType()?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+            t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            t.SetUINT64(&MF_MT_FRAME_SIZE, ((w as u64) << 32) | h as u64)?;
+            t.SetUINT64(&MF_MT_FRAME_RATE, ((fps as u64) << 32) | 1)?;
+            t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
+            // Say which colours the video means (BT.709, 16-235), so every player shows the same
+            // ones instead of guessing.
+            t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+            t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+            t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            t.SetUINT32(&MF_MT_VIDEO_CHROMA_SITING, MFVideoChromaSubsampling_MPEG2.0 as u32)?;
+            Ok(t)
+        }
+    }
+
+    pub struct Writer {
+        writer: IMFSinkWriter,
+        stream: u32,
+        w: u32,
+        h: u32,
+        /// Sound tracks (AAC), in the order of the recording's sources.
+        audio: Vec<u32>,
+        /// The kind of video, in words.
+        name: &'static str,
+        /// Turns pictures from memory into video pictures on the graphics card.
+        feeder: Option<std::cell::RefCell<Feeder>>,
+        /// The graphics card handed to Windows' video pipeline (kept alive with it).
+        _gpu: Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, IMFDXGIDeviceManager)>,
+    }
+
+    /// Pictures from memory, converted on the graphics card.
+    pub struct Feeder {
+        painter: crate::gpu::Painter,
+        picture: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+        pool: Vec<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
+    }
+
+    impl Feeder {
+        fn new(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, w: u32, h: u32) -> Option<Feeder> {
+            let painter = crate::gpu::Painter::new(device).ok()?;
+            let picture = painter.picture_texture(w, h)?;
+            let first = painter.video_texture(w, h)?;
+            // Only if the card really can draw into video pictures.
+            painter.to_video(&picture, &first, w, h).then(|| Feeder { painter, picture, pool: vec![first] })
+        }
+
+        fn video(&mut self, px: &[u8], w: u32, h: u32) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D> {
+            let free = self.pool.iter().position(|t| super::holders(t) == 1);
+            let i = match free {
+                Some(i) => i,
+                None if self.pool.len() < super::GPU_POOL * 2 => {
+                    self.pool.push(self.painter.video_texture(w, h)?);
+                    self.pool.len() - 1
+                }
+                None => return None,
+            };
+            self.painter.upload(&self.picture, px, w);
+            let t = self.pool[i].clone();
+            self.painter.to_video(&self.picture, &t, w, h).then_some(t)
+        }
+    }
+
+    /// Which kind of video is written.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Codec {
+        /// H.264 (H.265 above 4096 pixels a side), MP4.
+        H264,
+        /// H.265 / HEVC, MP4.
+        Hevc,
+        /// Windows Media Video 9 with Windows Media Audio, WMV.
+        Wmv,
+    }
+
+    /// How the encoder is set up.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Setup {
+        /// 66 = Baseline, 77 = Main, 100 = High (H.264).
+        pub profile: u32,
+        pub low_latency: bool,
+        pub codec: Codec,
+        /// For files made without hurry (the converter): the encoder's best settings.
+        pub tuned: bool,
+    }
+
+    /// Sharecrab's own: Main profile. Measured on moving pictures, it beats Baseline (the encoder's
+    /// default) by about 0.5 dB or 6-15 % of the size, and is as good as High.
+    pub const OURS: Setup = Setup { profile: 77, low_latency: false, codec: Codec::H264, tuned: false };
+    /// ShareX 22.4's recorder (MediaFoundationWriter in ShareX.ScreenRecordingLib.dll): Main
+    /// profile and low latency, through the same Windows encoder.
+    pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false };
+
+    /// Encoder settings for files made without hurry; SHARECRAB_ENC ("qvs=100,b=2,rc=3,q=70,gop=60")
+    /// overrides them for measuring.
+    fn encoder_params() -> Option<IMFAttributes> {
+        let spec = std::env::var("SHARECRAB_ENC").unwrap_or_else(|_| TUNED.to_string());
+        unsafe {
+            let mut a: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut a, 6).ok()?;
+            let a = a?;
+            for kv in spec.split(',').filter(|s| !s.is_empty()) {
+                let Some((k, v)) = kv.split_once('=') else { continue };
+                let Ok(v) = v.trim().parse::<u32>() else { continue };
+                let key = match k.trim() {
+                    "qvs" => CODECAPI_AVEncCommonQualityVsSpeed,
+                    "b" => CODECAPI_AVEncMPVDefaultBPictureCount,
+                    "rc" => CODECAPI_AVEncCommonRateControlMode,
+                    "q" => CODECAPI_AVEncCommonQuality,
+                    "gop" => CODECAPI_AVEncMPVGOPSize,
+                    "qp" => CODECAPI_AVEncVideoEncodeQP,
+                    _ => continue,
+                };
+                if key == CODECAPI_AVEncVideoEncodeQP {
+                    let _ = a.SetUINT64(&key, v as u64);
+                } else {
+                    let _ = a.SetUINT32(&key, v);
+                }
+            }
+            Some(a)
+        }
+    }
+
+    /// The converter's encoder settings: best quality for the time and two B-pictures. Measured on
+    /// the converter test (PARITY.md): +0.05 dB at the same size on the graphics card's encoder;
+    /// a quality-based rate (rc=3) was worse.
+    const TUNED: &str = "qvs=100,b=2";
+
+    /// The best Windows Media Audio type the encoder offers for 48 kHz stereo.
+    fn wma_type(rate: u32) -> Result<IMFMediaType, String> {
+        use windows::core::Interface;
+        unsafe {
+            let list = MFTranscodeGetAudioOutputAvailableTypes(&MFAudioFormat_WMAudioV8, MFT_ENUM_FLAG_ALL.0 as u32, None).map_err(|e| format!("The Windows Media Audio encoder isn't available: {e}"))?;
+            let mut best: Option<(u32, IMFMediaType)> = None;
+            for i in 0..list.GetElementCount().unwrap_or(0) {
+                let Some(t) = list.GetElement(i).ok().and_then(|u| u.cast::<IMFMediaType>().ok()) else { continue };
+                let ok = t.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) == Ok(rate) && t.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) == Ok(2);
+                let bytes = t.GetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND).unwrap_or(0);
+                if ok && best.as_ref().is_none_or(|b| bytes > b.0) {
+                    best = Some((bytes, t));
+                }
+            }
+            best.map(|b| b.1).ok_or_else(|| "Windows Media Audio has no 48 kHz stereo setting here".into())
+        }
+    }
+
+    /// What `transcode` made.
+    pub struct Transcoded {
+        pub width: u32,
+        pub height: u32,
+        pub fps: u32,
+        pub kbps: u32,
+        /// 100 ns.
+        pub length: i64,
+        pub sound: bool,
+        pub encoder: String,
+    }
+
+    /// Encode the part of a video from `start` to `end` (100 ns; end <= start = to the end) again
+    /// as `codec`, at most `width` wide (0 = as it is), `bpp` bits per pixel, with its first sound
+    /// track (any rate or channels, made 48 kHz stereo) when `sound`. Pictures are cut exactly at
+    /// `start`, not at the key picture before it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn transcode(from: &std::path::Path, to: &std::path::Path, codec: Codec, bpp: f64, width: u32, start: i64, end: i64, sound: bool) -> Result<Transcoded, String> {
+        let e = |e: windows::core::Error| e.to_string();
+        unsafe {
+            let mut attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attrs, 1).map_err(e)?;
+            let attrs = attrs.ok_or("no attributes")?;
+            attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), &attrs).map_err(|x| format!("Couldn't open the video: {x}"))?;
+            let vs = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            let au = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+            let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
+            reader.SetStreamSelection(vs, true).map_err(|_| "no picture found in that file".to_string())?;
+            let vidx = reader_index(&reader, MFMediaType_Video);
+            let native = reader.GetNativeMediaType(vs, 0).map_err(e)?;
+            let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(30u64 << 32 | 1);
+            let fps = (((rate >> 32) as f64 / (rate & 0xFFFF_FFFF).max(1) as f64).round() as u32).clamp(1, 240);
+            let want = MFCreateMediaType().map_err(e)?;
+            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(e)?;
+            want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(e)?;
+            reader.SetCurrentMediaType(vs, None, &want).map_err(|x| format!("This video can't be read: {x}"))?;
+            let cur = reader.GetCurrentMediaType(vs).map_err(e)?;
+            let size = cur.GetUINT64(&MF_MT_FRAME_SIZE).map_err(e)?;
+            let (fw, fh) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
+            let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(fw as i32 * 4);
+            let area = shown_area(&reader, vs, &cur, fw, fh);
+            let (w, h) = (area.2, area.3);
+            // The sound as floats (or 16-bit) at whatever rate it has.
+            let mut audio: Option<(crate::audio::Converter, bool)> = None;
+            if sound && reader.SetStreamSelection(au, true).is_ok() {
+                for (sub, float) in [(MFAudioFormat_Float, true), (MFAudioFormat_PCM, false)] {
+                    let Ok(t) = MFCreateMediaType() else { continue };
+                    let _ = t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+                    let _ = t.SetGUID(&MF_MT_SUBTYPE, &sub);
+                    if !float {
+                        let _ = t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+                    }
+                    if reader.SetCurrentMediaType(au, None, &t).is_ok() {
+                        if let Ok(c) = reader.GetCurrentMediaType(au) {
+                            let bits = c.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(if float { 32 } else { 16 });
+                            if (float && bits == 32) || (!float && bits == 16) {
+                                let r = c.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(48_000);
+                                let ch = c.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2) as usize;
+                                let mask = c.GetUINT32(&MF_MT_AUDIO_CHANNEL_MASK).unwrap_or(0);
+                                audio = Some((crate::audio::Converter::new(r, ch, mask), float));
+                                break;
+                            }
+                        }
+                    }
+                }
+                if audio.is_none() {
+                    let _ = reader.SetStreamSelection(au, false);
+                }
+            }
+            // Even sizes (the encoders need them), never wider than asked.
+            let (mut ow, mut oh) = if width > 0 && width < w { (width, ((h as u64 * width as u64) / w as u64) as u32) } else { (w, h) };
+            ow = (ow & !1).max(2);
+            oh = (oh & !1).max(2);
+            let kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
+            let setup = Setup { codec, tuned: true, ..OURS };
+            let tracks = usize::from(audio.is_some());
+            let writer = if codec == Codec::Wmv { Writer::with(to, ow, oh, fps, kbps, None, tracks, setup)? } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup)? };
+            if start > 0 {
+                reader.SetCurrentPosition(&GUID::zeroed(), &position(start)).map_err(e)?;
+            }
+            let frame = 10_000_000 / fps as i64;
+            let mut base: Option<i64> = None;
+            let mut last = 0i64;
+            let mut at_sample: Option<u64> = None;
+            let mut open = 1 + tracks;
+            let mut held: Option<(Vec<u8>, i64)> = None;
+            while open > 0 {
+                let (mut idx, mut flags, mut time) = (0u32, 0u32, 0i64);
+                let mut sample: Option<IMFSample> = None;
+                reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(e)?;
+                let video = idx == vidx;
+                let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (end > start && time >= end);
+                if ended {
+                    let _ = reader.SetStreamSelection(idx, false);
+                    open = open.saturating_sub(1);
+                    continue;
+                }
+                let Some(s) = sample else { continue };
+                if video {
+                    // Pictures before the start (decoding begins at the key picture before it).
+                    if time + frame / 2 < start {
+                        continue;
+                    }
+                    let b = *base.get_or_insert(time);
+                    let mut px = cut(pixels(&s, fw, fh, stride)?, fw, area);
+                    if (ow, oh) != (w, h) {
+                        let img = image::RgbaImage::from_raw(w, h, px).ok_or("bad picture")?;
+                        px = image::imageops::resize(&img, ow, oh, image::imageops::FilterType::Lanczos3).into_raw();
+                    }
+                    for p in px.chunks_exact_mut(4) {
+                        p[3] = 255;
+                    }
+                    // Each picture lasts until the next one.
+                    if let Some((prev, pt)) = held.take() {
+                        writer.write(&prev, pt, (time - b - pt).max(1))?;
+                    }
+                    held = Some((px, time - b));
+                    last = last.max(time - b + s.GetSampleDuration().unwrap_or(frame).max(1));
+                } else if let (Some((conv, float)), Some(b)) = (audio.as_mut(), base) {
+                    if time < b {
+                        continue;
+                    }
+                    let buf = s.ConvertToContiguousBuffer().map_err(e)?;
+                    let mut p: *mut u8 = std::ptr::null_mut();
+                    let mut len = 0u32;
+                    buf.Lock(&mut p, None, Some(&mut len)).map_err(e)?;
+                    let bytes = std::slice::from_raw_parts(p, len as usize);
+                    let floats: Vec<f32> = if *float {
+                        bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+                    } else {
+                        bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect()
+                    };
+                    let _ = buf.Unlock();
+                    let out = conv.run(&floats);
+                    let first = *at_sample.get_or_insert(((time - b) as u64 * crate::audio::RATE as u64) / 10_000_000);
+                    writer.write_audio(0, first, &out)?;
+                    at_sample = Some(first + out.len() as u64 / 2);
+                }
+            }
+            if let Some((prev, pt)) = held.take() {
+                writer.write(&prev, pt, (last - pt).max(frame))?;
+            }
+            if base.is_none() {
+                drop(writer);
+                let _ = std::fs::remove_file(to);
+                return Err("no pictures in that part of the video".into());
+            }
+            let encoder = writer.encoder_name();
+            writer.finish()?;
+            Ok(Transcoded { width: ow, height: oh, fps, kbps, length: last, sound: tracks > 0, encoder })
+        }
+    }
+
+    /// The real index of a reader's first stream of a kind.
+    unsafe fn reader_index(reader: &IMFSourceReader, major: GUID) -> u32 {
+        let mut i = 0u32;
+        while let Ok(t) = reader.GetNativeMediaType(i, 0) {
+            if t.GetGUID(&MF_MT_MAJOR_TYPE).ok() == Some(major) {
+                return i;
+            }
+            i += 1;
+        }
+        0
+    }
+
+    /// A graphics-card device for the video pipeline, so Windows converts the frames' colours
+    /// (RGB to the encoder's NV12) on the graphics card instead of the processor.
+    fn gpu_manager() -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, IMFDXGIDeviceManager)> {
+        use windows::core::Interface;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+        use windows::Win32::Graphics::Direct3D11::*;
+        unsafe {
+            let mut device: Option<ID3D11Device> = None;
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None).ok()?;
+            let device = device?;
+            // The pipeline uses the device from several threads.
+            if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+                let _ = mt.SetMultithreadProtected(true);
+            }
+            let mgr = manager_for(&device).ok()?;
+            Some((device, mgr))
+        }
+    }
+
+    /// Windows' video pipeline gets this graphics-card device to work with.
+    pub fn manager_for(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> Result<IMFDXGIDeviceManager, String> {
+        unsafe {
+            let mut token = 0u32;
+            let mut mgr: Option<IMFDXGIDeviceManager> = None;
+            MFCreateDXGIDeviceManager(&mut token, &mut mgr).map_err(|e| e.to_string())?;
+            let mgr = mgr.ok_or("no device manager")?;
+            mgr.ResetDevice(device, token).map_err(|e| e.to_string())?;
+            Ok(mgr)
+        }
+    }
+
+    /// A frame that stays on the graphics card: the texture itself goes to the encoder.
+    pub fn texture_sample(tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, time: i64) -> Result<IMFSample, String> {
+        use windows::core::Interface;
+        unsafe {
+            let buf = MFCreateDXGISurfaceBuffer(&windows::Win32::Graphics::Direct3D11::ID3D11Texture2D::IID, tex, 0, false).map_err(|e| e.to_string())?;
+            if let Ok(b2) = buf.cast::<IMF2DBuffer>() {
+                if let Ok(len) = b2.GetContiguousLength() {
+                    let _ = buf.SetCurrentLength(len);
+                }
+            }
+            let s = MFCreateSample().map_err(|e| e.to_string())?;
+            s.AddBuffer(&buf).map_err(|e| e.to_string())?;
+            s.SetSampleTime(time).map_err(|e| e.to_string())?;
+            Ok(s)
+        }
+    }
+
+    impl Writer {
+        /// `audio`: how many sound tracks the file gets.
+        pub fn new(path: &std::path::Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize) -> Result<Writer, String> {
+            Self::set_up(path, w, h, fps, bitrate_kbps, audio, OURS)
+        }
+
+        /// Like `new`, with a chosen encoder set-up (the comparison reproduces ShareX's).
+        pub fn set_up(path: &std::path::Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize, setup: Setup) -> Result<Writer, String> {
+            // With the graphics card doing the colour conversion when possible; without it otherwise.
+            if let Some(gpu) = gpu_manager() {
+                if let Ok(wr) = Self::with(path, w, h, fps, bitrate_kbps, Some(gpu), audio, setup) {
+                    return Ok(wr);
+                }
+            }
+            Self::with(path, w, h, fps, bitrate_kbps, None, audio, setup)
+        }
+
+        /// Frames will come as graphics-card textures of `device`.
+        pub fn with_device(
+            path: &std::path::Path,
+            w: u32,
+            h: u32,
+            fps: u32,
+            bitrate_kbps: u32,
+            device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+            mgr: IMFDXGIDeviceManager,
+            audio: usize,
+        ) -> Result<Writer, String> {
+            Self::with(path, w, h, fps, bitrate_kbps, Some((device, mgr)), audio, OURS)
+        }
+
+        /// A piece of sound track `track`: interleaved 48 kHz stereo 16-bit samples starting at
+        /// frame `start` of the recording.
+        pub fn write_audio(&self, track: usize, start: u64, samples: &[i16]) -> Result<(), String> {
+            let Some(&stream) = self.audio.get(track) else { return Ok(()) };
+            if samples.is_empty() {
+                return Ok(());
+            }
+            let rate = crate::audio::RATE as u64;
+            let frames = samples.len() as u64 / 2;
+            unsafe {
+                let len = (samples.len() * 2) as u32;
+                let buf = MFCreateMemoryBuffer(len).map_err(|e| e.to_string())?;
+                let mut ptr: *mut u8 = std::ptr::null_mut();
+                buf.Lock(&mut ptr, None, None).map_err(|e| e.to_string())?;
+                std::ptr::copy_nonoverlapping(samples.as_ptr() as *const u8, ptr, len as usize);
+                buf.Unlock().map_err(|e| e.to_string())?;
+                buf.SetCurrentLength(len).map_err(|e| e.to_string())?;
+                let s = MFCreateSample().map_err(|e| e.to_string())?;
+                s.AddBuffer(&buf).map_err(|e| e.to_string())?;
+                s.SetSampleTime((start * 10_000_000 / rate) as i64).map_err(|e| e.to_string())?;
+                s.SetSampleDuration((frames * 10_000_000 / rate) as i64).map_err(|e| e.to_string())?;
+                self.writer.WriteSample(stream, &s).map_err(|e| e.to_string())
+            }
+        }
+
+        pub fn write_sample(&self, sample: &IMFSample, duration: i64) -> Result<(), String> {
+            unsafe {
+                sample.SetSampleDuration(duration).map_err(|e| e.to_string())?;
+                self.writer.WriteSample(self.stream, sample).map_err(|e| e.to_string())
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn with(
+            path: &std::path::Path,
+            w: u32,
+            h: u32,
+            fps: u32,
+            bitrate_kbps: u32,
+            gpu: Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, IMFDXGIDeviceManager)>,
+            audio_tracks: usize,
+            setup: Setup,
+        ) -> Result<Writer, String> {
+            unsafe {
+                let mut attrs: Option<IMFAttributes> = None;
+                MFCreateAttributes(&mut attrs, 4).map_err(|e| e.to_string())?;
+                let attrs = attrs.ok_or("no attributes")?;
+                // Use the graphics card's encoder when there is one.
+                let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+                if setup.low_latency {
+                    let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+                }
+                if let Some((_, mgr)) = &gpu {
+                    attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, mgr).map_err(|e| e.to_string())?;
+                }
+                let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs)
+                    .map_err(|e| format!("Couldn't create the video file: {e}"))?;
+                // H.264 ends at 4096 pixels a side; bigger recordings are H.265 (the same limits as ShareX's).
+                let big = w.max(h) > 4096 || w as u64 * h as u64 > 9_437_184;
+                let (kind, name, profile) = match setup.codec {
+                    Codec::Wmv => (&MFVideoFormat_WMV3, "WMV 9", None),
+                    Codec::Hevc => (&MFVideoFormat_HEVC, "H.265", Some(1)),
+                    Codec::H264 if big => (&MFVideoFormat_HEVC, "H.265", Some(1)),
+                    Codec::H264 => (&MFVideoFormat_H264, "H.264", Some(setup.profile)),
+                };
+                let out = video_type(kind, w, h, fps).map_err(|e| e.to_string())?;
+                out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps.clamp(100, 200_000) * 1000).map_err(|e| e.to_string())?;
+                if let Some(p) = profile {
+                    let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, p);
+                }
+                let stream = writer.AddStream(&out).map_err(|e| format!("The {name} encoder isn't available: {e}"))?;
+                // Frames come as finished video pictures (NV12): the conversion from the screen's
+                // colours is Sharecrab's own (gpu.rs). Windows' converter uses the old TV colours
+                // (BT.601) below 1280 x 720 whatever the file says, which shifted colours.
+                let input = video_type(&MFVideoFormat_NV12, w, h, fps).map_err(|e| e.to_string())?;
+                input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w).map_err(|e| e.to_string())?;
+                // Encoder settings (ICodecAPI values handed over by the sink writer).
+                let params = if setup.tuned { encoder_params() } else { None };
+                writer
+                    .SetInputMediaType(stream, &input, params.as_ref())
+                    .map_err(|e| format!("The encoder doesn't accept this size ({w}x{h}): {e}"))?;
+                // Sound tracks: AAC at 192 kbps from 48 kHz stereo 16-bit.
+                let mut audio = Vec::new();
+                for _ in 0..audio_tracks {
+                    let rate = crate::audio::RATE;
+                    let a = |sub: &GUID, avg: u32| -> windows::core::Result<IMFMediaType> {
+                        let t = MFCreateMediaType()?;
+                        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+                        t.SetGUID(&MF_MT_SUBTYPE, sub)?;
+                        t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
+                        t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                        t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                        t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, avg)?;
+                        Ok(t)
+                    };
+                    let out = if setup.codec == Codec::Wmv { wma_type(rate)? } else { a(&MFAudioFormat_AAC, 24_000).map_err(|e| e.to_string())? };
+                    let idx = writer.AddStream(&out).map_err(|e| format!("The sound encoder isn't available: {e}"))?;
+                    let input = a(&MFAudioFormat_PCM, rate * 4).map_err(|e| e.to_string())?;
+                    input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4).map_err(|e| e.to_string())?;
+                    input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1).map_err(|e| e.to_string())?;
+                    writer.SetInputMediaType(idx, &input, None).map_err(|e| format!("The sound encoder doesn't accept the sound: {e}"))?;
+                    audio.push(idx);
+                }
+                writer.BeginWriting().map_err(|e| e.to_string())?;
+                let feeder = gpu.as_ref().and_then(|(d, _)| Feeder::new(d, w, h)).map(std::cell::RefCell::new);
+                Ok(Writer { writer, stream, w, h, audio, name, feeder, _gpu: gpu })
+            }
+        }
+
+        /// One frame of top-down B,G,R,X rows; times in 100-nanosecond units.
+        pub fn write(&self, bgra: &[u8], time: i64, duration: i64) -> Result<(), String> {
+            let len = (self.w * self.h * 4) as usize;
+            if bgra.len() < len {
+                return Err("frame too small".into());
+            }
+            if let Some(f) = &self.feeder {
+                let t = f.borrow_mut().video(&bgra[..len], self.w, self.h);
+                if let Some(t) = t {
+                    return self.write_sample(&texture_sample(&t, time)?, duration);
+                }
+            }
+            let nv12 = crate::gpu::to_nv12(&bgra[..len], self.w as usize, self.h as usize);
+            let len = nv12.len();
+            unsafe {
+                let buf = MFCreateMemoryBuffer(len as u32).map_err(|e| e.to_string())?;
+                let mut ptr: *mut u8 = std::ptr::null_mut();
+                buf.Lock(&mut ptr, None, None).map_err(|e| e.to_string())?;
+                std::ptr::copy_nonoverlapping(nv12.as_ptr(), ptr, len);
+                buf.Unlock().map_err(|e| e.to_string())?;
+                buf.SetCurrentLength(len as u32).map_err(|e| e.to_string())?;
+                let sample = MFCreateSample().map_err(|e| e.to_string())?;
+                sample.AddBuffer(&buf).map_err(|e| e.to_string())?;
+                sample.SetSampleTime(time).map_err(|e| e.to_string())?;
+                sample.SetSampleDuration(duration).map_err(|e| e.to_string())?;
+                self.writer.WriteSample(self.stream, &sample).map_err(|e| e.to_string())
+            }
+        }
+
+        /// The encoder Windows chose, and whether it runs on the graphics card.
+        pub fn encoder_name(&self) -> String {
+            unsafe {
+                let Ok(ex) = windows::core::Interface::cast::<IMFSinkWriterEx>(&self.writer) else {
+                    return format!("Windows {} encoder", self.name);
+                };
+                for i in 0..8u32 {
+                    let mut cat = GUID::zeroed();
+                    let mut t: Option<IMFTransform> = None;
+                    if ex.GetTransformForStream(self.stream, i, Some(&mut cat), &mut t).is_err() {
+                        break;
+                    }
+                    if cat != MFT_CATEGORY_VIDEO_ENCODER {
+                        continue;
+                    }
+                    let Some(attrs) = t.and_then(|t| t.GetAttributes().ok()) else { continue };
+                    let mut p = windows::core::PWSTR::null();
+                    let mut n = 0u32;
+                    let name = if attrs.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut p, &mut n).is_ok() {
+                        let s = p.to_string().unwrap_or_default();
+                        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+                        s
+                    } else {
+                        format!("{} encoder", self.name)
+                    };
+                    let hardware = attrs.GetStringLength(&MFT_ENUM_HARDWARE_URL_Attribute).is_ok();
+                    return format!("{name} ({})", if hardware { "graphics card" } else { "software" });
+                }
+                format!("Windows {} encoder", self.name)
+            }
+        }
+
+        pub fn finish(self) -> Result<(), String> {
+            unsafe { self.writer.Finalize().map_err(|e| format!("Couldn't finish the video: {e}")) }
+        }
+    }
+
+    /// A decoded or camera sample's picture as top-down B,G,R,X rows without padding.
+    pub fn pixels(sample: &IMFSample, w: u32, h: u32, stride: i32) -> Result<Vec<u8>, String> {
+        unsafe {
+            // Decoders pad their rows (to 16 pixels and more): read the picture through its
+            // 2-D buffer, which gives the real row length, when it has one.
+            let row = (w * 4) as usize;
+            let first = sample.GetBufferByIndex(0).map_err(|e| e.to_string())?;
+            let two_d = {
+                use windows::core::Interface;
+                first.cast::<IMF2DBuffer>().ok()
+            };
+            let (ptr, pitch, len, locked_2d) = match &two_d {
+                Some(b2) => {
+                    let mut p0: *mut u8 = std::ptr::null_mut();
+                    let mut pitch = 0i32;
+                    b2.Lock2D(&mut p0, &mut pitch).map_err(|e| e.to_string())?;
+                    // Lock2D gives the top row and a negative pitch for bottom-up pictures.
+                    (p0 as *const u8, pitch as isize, 0usize, true)
+                }
+                None => {
+                    let mut p: *mut u8 = std::ptr::null_mut();
+                    let mut l = 0u32;
+                    first.Lock(&mut p, None, Some(&mut l)).map_err(|e| e.to_string())?;
+                    // Rows padded to 16, 32 or 64 pixels: the first row length that divides
+                    // the buffer evenly and fits every row.
+                    let l = l as usize;
+                    let pitch = [1usize, 16, 32, 64]
+                        .iter()
+                        .map(|a| (w as usize).div_ceil(*a) * a * 4)
+                        .find(|p| p * h as usize <= l && l % p == 0)
+                        .unwrap_or(stride.unsigned_abs() as usize);
+                    (p as *const u8, if stride < 0 { -(pitch as isize) } else { pitch as isize }, l, false)
+                }
+            };
+            let mut out = vec![0u8; row * h as usize];
+            for y in 0..h as usize {
+                let line = if locked_2d {
+                    ptr.offset(y as isize * pitch)
+                } else {
+                    // A negative stride means the rows are stored bottom-up.
+                    let p = pitch.unsigned_abs().max(row);
+                    let sy = if pitch < 0 { h as usize - 1 - y } else { y };
+                    if sy * p + row > len {
+                        break;
+                    }
+                    ptr.add(sy * p)
+                };
+                out[y * row..][..row].copy_from_slice(std::slice::from_raw_parts(line, row));
+            }
+            match &two_d {
+                Some(b2) => b2.Unlock2D().map_err(|e| e.to_string())?,
+                None => first.Unlock().map_err(|e| e.to_string())?,
+            }
+            Ok(out)
+        }
+    }
+
+    /// Decode a video into RGBA frames (the tests and the ShareX comparison use it), calling `each` with (rgba, width, height, time).
+    pub fn decode(path: &std::path::Path, mut each: impl FnMut(Vec<u8>, u32, u32, i64)) -> Result<(), String> {
+        decode_from(path, 0, |a, b, c, d| {
+            each(a, b, c, d);
+            true
+        })
+    }
+
+    /// A position for the source reader (100 ns units).
+    fn position(t: i64) -> windows::Win32::System::Com::StructuredStorage::PROPVARIANT {
+        let mut pv = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
+        unsafe {
+            let inner = &mut *pv.Anonymous.Anonymous;
+            inner.vt = windows::Win32::System::Variant::VT_I8;
+            inner.Anonymous.hVal = t;
+        }
+        pv
+    }
+
+    /// How long a video lasts (100 ns units), when it says.
+    pub fn duration(path: &std::path::Path) -> Option<i64> {
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).ok()?;
+            let pv = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION).ok()?;
+            Some(pv.Anonymous.Anonymous.Anonymous.uhVal as i64)
+        }
+    }
+
+    /// Copy the part of a video from `start` to `end` (100 ns) into a new MP4 without encoding
+    /// anything again: the picture and the first sound track are taken over as they are, so
+    /// nothing is lost. It starts at the key picture at or before `start`. The video's length.
+    pub fn remux(from: &std::path::Path, to: &std::path::Path, start: i64, end: i64) -> Result<i64, String> {
+        let e = |e: windows::core::Error| e.to_string();
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), None).map_err(e)?;
+            let writer = MFCreateSinkWriterFromURL(&HSTRING::from(to.as_os_str()), None, None).map_err(|e| format!("Couldn't create the file: {e}"))?;
+            // The first picture and the first sound stream, as they're stored.
+            let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
+            let mut streams: Vec<(u32, u32, bool)> = Vec::new();
+            let mut i = 0u32;
+            while let Ok(t) = reader.GetNativeMediaType(i, 0) {
+                let major = t.GetGUID(&MF_MT_MAJOR_TYPE).unwrap_or_default();
+                let video = major == MFMediaType_Video;
+                if (video || major == MFMediaType_Audio) && !streams.iter().any(|s| s.2 == video) {
+                    reader.SetStreamSelection(i, true).map_err(e)?;
+                    reader.SetCurrentMediaType(i, None, &t).map_err(e)?;
+                    let out = writer.AddStream(&t).map_err(|x| format!("this video can't be copied as it is: {x}"))?;
+                    writer.SetInputMediaType(out, &t, None).map_err(|x| format!("this video can't be copied as it is: {x}"))?;
+                    streams.push((i, out, video));
+                }
+                i += 1;
+            }
+            if !streams.iter().any(|s| s.2) {
+                return Err("no picture found in that file".into());
+            }
+            if start > 0 {
+                reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start)).map_err(e)?;
+            }
+            writer.BeginWriting().map_err(e)?;
+            let mut base: Option<i64> = None;
+            let mut last = 0i64;
+            let mut open = streams.len();
+            while open > 0 {
+                let (mut idx, mut flags, mut time) = (0u32, 0u32, 0i64);
+                let mut sample: Option<IMFSample> = None;
+                reader
+                    .ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample))
+                    .map_err(e)?;
+                let Some(&(_, out, video)) = streams.iter().find(|s| s.0 == idx) else { continue };
+                let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (time > end && end > start);
+                if ended {
+                    // That stream is done: no more of it.
+                    let _ = reader.SetStreamSelection(idx, false);
+                    open -= 1;
+                    continue;
+                }
+                let Some(s) = sample else { continue };
+                // Everything starts with the first picture.
+                if base.is_none() {
+                    if !video {
+                        continue;
+                    }
+                    base = Some(time);
+                }
+                let b = base.unwrap_or(0);
+                if time < b {
+                    continue;
+                }
+                s.SetSampleTime(time - b).map_err(e)?;
+                let d = s.GetSampleDuration().unwrap_or(0);
+                last = last.max(time - b + d);
+                writer.WriteSample(out, &s).map_err(e)?;
+            }
+            writer.Finalize().map_err(|x| format!("Couldn't finish the file: {x}"))?;
+            Ok(last)
+        }
+    }
+
+    /// The part of a decoded picture that is shown: decoders give whole blocks (H.265 pictures
+    /// of 90 rows come out as 96), and the file says which part is the picture. (x, y, w, h).
+    fn shown_area(reader: &IMFSourceReader, stream: u32, t: &IMFMediaType, w: u32, h: u32) -> (u32, u32, u32, u32) {
+        unsafe {
+            // The stored type says it (the decoded one often doesn't), else the decoded one.
+            let native = reader.GetNativeMediaType(stream, 0).ok();
+            for ty in native.iter().chain(std::iter::once(t)) {
+                let mut a = MFVideoArea::default();
+                let buf = std::slice::from_raw_parts_mut(&mut a as *mut MFVideoArea as *mut u8, std::mem::size_of::<MFVideoArea>());
+                if ty.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, buf, None).is_ok() {
+                    let (x, y) = (a.OffsetX.value.max(0) as u32, a.OffsetY.value.max(0) as u32);
+                    let (cw, ch) = (a.Area.cx.max(0) as u32, a.Area.cy.max(0) as u32);
+                    if cw > 0 && ch > 0 && x + cw <= w && y + ch <= h {
+                        return (x, y, cw, ch);
+                    }
+                }
+            }
+            (0, 0, w, h)
+        }
+    }
+
+    /// Cut 4-byte pixels to an area.
+    fn cut(px: Vec<u8>, w: u32, area: (u32, u32, u32, u32)) -> Vec<u8> {
+        let (x, y, cw, ch) = area;
+        if x == 0 && y == 0 && cw == w && px.len() == (cw * ch * 4) as usize {
+            return px;
+        }
+        let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+        for row in y..y + ch {
+            let at = ((row * w + x) * 4) as usize;
+            out.extend_from_slice(&px[at..at + (cw * 4) as usize]);
+        }
+        out
+    }
+
+    /// Like `decode`, from `start` (100 ns), for as long as `each` says so.
+
+    pub fn decode_from(path: &std::path::Path, start: i64, mut each: impl FnMut(Vec<u8>, u32, u32, i64) -> bool) -> Result<(), String> {
+        unsafe {
+            let mut attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attrs, 1).map_err(|e| e.to_string())?;
+            let attrs = attrs.ok_or("no attributes")?;
+            attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(|e| e.to_string())?;
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(|e| e.to_string())?;
+            let want = MFCreateMediaType().map_err(|e| e.to_string())?;
+            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| e.to_string())?;
+            want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(|e| e.to_string())?;
+            let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            reader.SetCurrentMediaType(stream, None, &want).map_err(|e| e.to_string())?;
+            let cur = reader.GetCurrentMediaType(stream).map_err(|e| e.to_string())?;
+            let size = cur.GetUINT64(&MF_MT_FRAME_SIZE).map_err(|e| e.to_string())?;
+            let (w, h) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
+            let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
+            let area = shown_area(&reader, stream, &cur, w, h);
+            if start > 0 {
+                reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start)).map_err(|e| e.to_string())?;
+            }
+            loop {
+                let mut flags = 0u32;
+                let mut time = 0i64;
+                let mut sample: Option<IMFSample> = None;
+                reader
+                    .ReadSample(stream, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))
+                    .map_err(|e| e.to_string())?;
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    break;
+                }
+                let Some(sample) = sample else { continue };
+                let mut rgba = cut(pixels(&sample, w, h, stride)?, w, area);
+                for p in rgba.chunks_exact_mut(4) {
+                    p.swap(0, 2);
+                    p[3] = 255;
+                }
+                if !each(rgba, area.2, area.3, time) {
+                    break;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// A camera sample's picture (top-down B,G,R,X rows).
+#[cfg(windows)]
+pub fn sample_pixels(sample: &windows::Win32::Media::MediaFoundation::IMFSample, w: u32, h: u32, stride: i32) -> Option<Vec<u8>> {
+    mf::pixels(sample, w, h, stride).ok()
+}
+
+/// Reads the recorded area straight from the graphics card (DXGI desktop duplication): the same
+/// picture Windows shows, without the slow screen copy (BitBlt) of the older way. The driver
+/// also says which parts of the screen changed and whether the pointer moved, so when nothing in
+/// the area changed no picture is taken and nothing is encoded: the previous frame simply lasts
+/// longer in the video, which shows exactly the same thing. Fullscreen games are recorded this
+/// way too (the older way gives black pictures for them).
+#[cfg(windows)]
+struct Duplicator {
+    dup: windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication,
+    output: windows::Win32::Graphics::Dxgi::IDXGIOutput1,
+    device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    ctx: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    /// The area's newest pixels, kept on the graphics card.
+    latest: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    /// Where latest is copied to be read by the processor (the older, non-direct path).
+    staging: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    /// The area's top-left corner on the screen.
+    origin: (i32, i32),
+    /// The recorded area, relative to its monitor.
+    area: Rect,
+    meta: Vec<u8>,
+    pointer: Option<(i32, i32)>,
+    /// `staging` holds a picture.
+    has_copy: bool,
+    hdr: HdrMode,
+    game: bool,
+    /// The screen's SDR white and peak in nits while it shows HDR.
+    screen_hdr: Option<(f32, f32)>,
+    /// Draws on the graphics card (HDR conversion, webcam); made when first needed.
+    painter: Option<crate::gpu::Painter>,
+}
+
+#[cfg(windows)]
+impl Duplicator {
+    /// For an area inside one unrotated monitor; None otherwise (the older way is used then).
+    /// `video`: a device Windows' video pipeline can use too (for the direct path).
+    fn new(area: Rect, video: bool) -> Option<Duplicator> {
+        use windows::core::Interface;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+        use windows::Win32::Graphics::Direct3D11::*;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::*;
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+            let mut ai = 0;
+            while let Ok(adapter) = factory.EnumAdapters1(ai) {
+                ai += 1;
+                let mut oi = 0;
+                while let Ok(output) = adapter.EnumOutputs(oi) {
+                    oi += 1;
+                    let Ok(desc) = output.GetDesc() else { continue };
+                    let r = desc.DesktopCoordinates;
+                    let mon = Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top };
+                    let inside = area.x >= mon.x && area.y >= mon.y && area.x + area.w <= mon.x + mon.w && area.y + area.h <= mon.y + mon.h;
+                    if !inside {
+                        continue;
+                    }
+                    if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
+                        return None;
+                    }
+                    let mut device: Option<ID3D11Device> = None;
+                    let mut ctx: Option<ID3D11DeviceContext> = None;
+                    let flags = if video { D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT } else { D3D11_CREATE_DEVICE_BGRA_SUPPORT };
+                    D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx)).ok()?;
+                    let (device, ctx) = (device?, ctx?);
+                    if video {
+                        // Windows' video pipeline uses the device from its own threads too.
+                        let mt: ID3D11Multithread = device.cast().ok()?;
+                        let _ = mt.SetMultithreadProtected(true);
+                    }
+                    let output1: IDXGIOutput1 = output.cast().ok()?;
+                    let (dup, screen_hdr) = open_screen(&output1, &device)?;
+                    let latest = gpu_texture(&device, area.w as u32, area.h as u32, false)?;
+                    let sd = D3D11_TEXTURE2D_DESC {
+                        Width: area.w as u32,
+                        Height: area.h as u32,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Usage: D3D11_USAGE_STAGING,
+                        BindFlags: 0,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                        MiscFlags: 0,
+                    };
+                    let mut staging: Option<ID3D11Texture2D> = None;
+                    device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()?;
+                    let rel = Rect { x: area.x - mon.x, y: area.y - mon.y, w: area.w, h: area.h };
+                    return Some(Duplicator { dup, output: output1, device, ctx, latest, staging: staging?, origin: (area.x, area.y), area: rel, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None });
+                }
+            }
+            None
+        }
+    }
+
+    /// Did anything in the area (or the pointer over it, when it's recorded) change since the
+    /// last call? A changed area is copied (on the graphics card) to be read with `read`.
+    /// None: duplication stopped working (screen mode change, secure desktop...).
+    fn poll(&mut self, cursor: bool) -> Option<bool> {
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Direct3D11::*;
+        use windows::Win32::Graphics::Dxgi::*;
+        unsafe {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut res: Option<IDXGIResource> = None;
+            match self.dup.AcquireNextFrame(0, &mut info, &mut res) {
+                Ok(()) => {}
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Some(false),
+                Err(_) => return None,
+            }
+            let mut hit = false;
+            if info.LastPresentTime != 0 {
+                hit = !self.has_copy || self.area_changed(info.TotalMetadataBufferSize as usize);
+                if hit {
+                    if let Some(tex) = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok()) {
+                        let a = self.area;
+                        let bx = D3D11_BOX { left: a.x as u32, top: a.y as u32, front: 0, right: (a.x + a.w) as u32, bottom: (a.y + a.h) as u32, back: 1 };
+                        let mut d = D3D11_TEXTURE2D_DESC::default();
+                        tex.GetDesc(&mut d);
+                        if d.Format == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT {
+                            let (white, peak) = self.screen_hdr.unwrap_or((200.0, 1000.0));
+                            let t = crate::gpu::Tone::new(self.hdr, self.game, white, peak);
+                            let latest = self.latest.clone();
+                            if let Some(p) = self.painter() {
+                                p.tone(&tex, &bx, &latest, t);
+                            }
+                        } else {
+                            self.ctx.CopySubresourceRegion(&self.latest, 0, 0, 0, 0, &tex, 0, Some(&bx));
+                        }
+                        self.has_copy = true;
+                    }
+                }
+            }
+            if cursor && info.LastMouseUpdateTime != 0 {
+                let p = info.PointerPosition;
+                let now = p.Visible.as_bool().then_some((p.Position.x, p.Position.y));
+                // The pointer drawn before or after this move overlaps the area (64 px covers
+                // the largest standard pointer).
+                let near = |q: Option<(i32, i32)>| q.is_some_and(|(x, y)| self.touches(x, y, 64, 64));
+                if now != self.pointer && (near(now) || near(self.pointer)) {
+                    hit = true;
+                }
+                self.pointer = now;
+            }
+            let _ = self.dup.ReleaseFrame();
+            Some(hit)
+        }
+    }
+
+    /// The driver's lists of moved and redrawn rectangles touch the area.
+    unsafe fn area_changed(&mut self, need: usize) -> bool {
+        use windows::Win32::Graphics::Dxgi::*;
+        if need == 0 {
+            return true; // a new picture without details: assume the area changed
+        }
+        if self.meta.len() < need {
+            self.meta.resize(need, 0);
+        }
+        let mut used = 0u32;
+        if self.dup.GetFrameMoveRects(need as u32, self.meta.as_mut_ptr() as *mut DXGI_OUTDUPL_MOVE_RECT, &mut used).is_err() {
+            return true;
+        }
+        let moves = std::slice::from_raw_parts(self.meta.as_ptr() as *const DXGI_OUTDUPL_MOVE_RECT, used as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>());
+        for m in moves {
+            let d = m.DestinationRect;
+            let (w, h) = (d.right - d.left, d.bottom - d.top);
+            if self.touches(d.left, d.top, w, h) || self.touches(m.SourcePoint.x, m.SourcePoint.y, w, h) {
+                return true;
+            }
+        }
+        used = 0;
+        if self.dup.GetFrameDirtyRects(need as u32, self.meta.as_mut_ptr() as *mut windows::Win32::Foundation::RECT, &mut used).is_err() {
+            return true;
+        }
+        let rects = std::slice::from_raw_parts(self.meta.as_ptr() as *const windows::Win32::Foundation::RECT, used as usize / std::mem::size_of::<windows::Win32::Foundation::RECT>());
+        rects.iter().any(|r| self.touches(r.left, r.top, r.right - r.left, r.bottom - r.top))
+    }
+
+    fn touches(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
+        let a = self.area;
+        x < a.x + a.w && y < a.y + a.h && x + w > a.x && y + h > a.y
+    }
+
+    /// Start reading again after the screen stopped being readable (a mode change, a
+    /// Windows security prompt...), on the same device. False while it still can't.
+    fn reopen(&mut self) -> bool {
+        match unsafe { open_screen(&self.output, &self.device) } {
+            Some((dup, hdr)) => {
+                self.dup = dup;
+                self.screen_hdr = hdr;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn painter(&mut self) -> Option<&mut crate::gpu::Painter> {
+        if self.painter.is_none() {
+            self.painter = crate::gpu::Painter::new(&self.device).ok();
+        }
+        self.painter.as_mut()
+    }
+
+    /// Copy the area's newest picture (top-down B,G,R,X rows) into `dst`.
+    fn read(&mut self, dst: &mut [u8]) -> bool {
+        if !self.has_copy {
+            return false;
+        }
+        let latest = self.latest.clone();
+        self.read_from(&latest, dst)
+    }
+
+    /// The same for any picture of the area's size on the card.
+    fn read_from(&mut self, from: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, dst: &mut [u8]) -> bool {
+        use windows::Win32::Graphics::Direct3D11::*;
+        unsafe {
+            self.ctx.CopyResource(&self.staging, from);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            if self.ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).is_err() {
+                return false;
+            }
+            let (w, h) = (self.area.w as usize, self.area.h as usize);
+            let row = w * 4;
+            let pitch = m.RowPitch as usize;
+            let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * (h - 1) + row);
+            for y in 0..h {
+                dst[y * row..][..row].copy_from_slice(&src[y * pitch..][..row]);
+            }
+            self.ctx.Unmap(&self.staging, 0);
+            true
+        }
+    }
+}
+/// The screens showing HDR that overlap `area`, as normal colours: where, and the picture (B,G,R,X
+/// rows). Screenshots use it, because the older screen copy has washed-out or cut-off colours
+/// there. Empty (and quick: the answer is kept for a few seconds) when no screen shows HDR.
+#[cfg(windows)]
+pub fn hdr_parts(area: Rect, mode: HdrMode, game: bool) -> Vec<(Rect, Vec<u8>)> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::*;
+    static KNOWN: std::sync::Mutex<Option<(Instant, Vec<Rect>)>> = std::sync::Mutex::new(None);
+    let mut known = match KNOWN.lock() {
+        Ok(k) => k,
+        Err(_) => return Vec::new(),
+    };
+    if known.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(5)) {
+        let mut v = Vec::new();
+        unsafe {
+            if let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() {
+                let mut ai = 0;
+                while let Ok(a) = f.EnumAdapters1(ai) {
+                    ai += 1;
+                    let mut oi = 0;
+                    while let Ok(o) = a.EnumOutputs(oi) {
+                        oi += 1;
+                        let (Ok(d), Ok(o1)) = (o.GetDesc(), o.cast::<IDXGIOutput1>()) else { continue };
+                        if crate::gpu::hdr_state(&o1).is_some() {
+                            let r = d.DesktopCoordinates;
+                            v.push(Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top });
+                        }
+                    }
+                }
+            }
+        }
+        *known = Some((Instant::now(), v));
+    }
+    let screens = known.as_ref().map(|(_, v)| v.clone()).unwrap_or_default();
+    drop(known);
+    let mut out = Vec::new();
+    for part in screens.iter().filter_map(|s| s.intersect(&area)) {
+        let Some(mut d) = Duplicator::new(part, false) else { continue };
+        d.hdr = mode;
+        d.game = game;
+        for _ in 0..25 {
+            if d.poll(false).is_none() || d.has_copy {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut px = vec![0u8; (part.w * part.h * 4) as usize];
+        if d.screen_hdr.is_some() && d.read(&mut px) {
+            out.push((part, px));
+        }
+    }
+    out
+}
+
+/// Start reading a screen. One that shows HDR is asked for its full-range picture (Windows' own
+/// conversion to normal colours would cut it down first); its SDR white and peak come along.
+#[cfg(windows)]
+unsafe fn open_screen(
+    output: &windows::Win32::Graphics::Dxgi::IDXGIOutput1,
+    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+) -> Option<(windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication, Option<(f32, f32)>)> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
+    if let Some(hdr) = crate::gpu::hdr_state(output) {
+        if let Ok(o5) = output.cast::<windows::Win32::Graphics::Dxgi::IDXGIOutput5>() {
+            if let Ok(d) = o5.DuplicateOutput1(device, 0, &[DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM]) {
+                return Some((d, Some(hdr)));
+            }
+        }
+    }
+    output.DuplicateOutput(device).ok().map(|d| (d, None))
+}
+
+/// A picture-sized texture on the graphics card: for the newest picture, the frames handed to the
+/// encoder, or (`gdi`) the small patch the pointer is drawn on.
+#[cfg(windows)]
+fn gpu_texture(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, w: u32, h: u32, gdi: bool) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D> {
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+    let d = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: if gdi { D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32 } else { 0 },
+    };
+    let mut t: Option<ID3D11Texture2D> = None;
+    unsafe { device.CreateTexture2D(&d, None, Some(&mut t)).ok()? };
+    t
+}
+
+/// How many holders a texture has right now (COM reference count). A pool texture only we
+/// hold has 1: the encoder is done with it and it can take the next picture.
+#[cfg(windows)]
+fn holders(tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D) -> u32 {
+    use windows::core::Interface;
+    unsafe {
+        let raw = tex.as_raw();
+        let vt = *(raw as *const *const windows::core::IUnknown_Vtbl);
+        let n = ((*vt).AddRef)(raw);
+        ((*vt).Release)(raw);
+        n.saturating_sub(1)
+    }
+}
+
+/// Where the pointer's ring goes in a recording of the area at `origin` (its top-left corner),
+/// and whether a button is held; None without a highlight.
+#[cfg(windows)]
+fn ring_place(on: bool, origin: (i32, i32)) -> Option<((i32, i32), bool)> {
+    if !on {
+        return None;
+    }
+    let ((x, y), held) = crate::webcam::pointer()?;
+    Some(((x - origin.0 - 24, y - origin.1 - 24), held))
+}
+
+/// Keeps a loop at its frame rate; when it falls far behind (or was paused) it starts over from
+/// now instead of catching up in a rush.
+struct Pace {
+    frame: Duration,
+    next: Instant,
+}
+
+impl Pace {
+    fn new(frame: Duration) -> Pace {
+        Pace { frame, next: Instant::now() }
+    }
+
+    fn wait(&mut self) {
+        let now = Instant::now();
+        if self.next > now {
+            std::thread::sleep(self.next - now);
+        } else if now - self.next > self.frame * 2 {
+            self.next = now;
+        }
+        self.next += self.frame;
+    }
+}
+
+/// Frames handed to the encoder at once (each a picture on the graphics card).
+const GPU_POOL: usize = 8;
+
+/// The direct path for MP4: the picture never leaves the graphics card. The driver's newest
+/// picture of the area is copied (on the card) into a frame texture, the pointer is drawn into a
+/// small patch of it, and the texture goes to Windows' encoder, which converts and encodes it on
+/// the card too. Unchanged moments still cost nothing. Returns once the encoder is ready, or with
+/// the reason this path can't be used (the processor path is used then).
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn start_direct(area: Rect, fps: u32, cursor: bool, game: bool, out: PathBuf, bitrate_kbps: u32, audio: crate::audio::AudioPlan, extras: Extras) -> Result<NativeRec, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let clock = Arc::new(RecClock::default());
+    let clock2 = clock.clone();
+    let discard = Arc::new(AtomicBool::new(false));
+    let exact: ExactSlot = Default::default();
+    let (discard2, exact2) = (discard.clone(), exact.clone());
+    let dropped = Arc::new(AtomicU64::new(0));
+    let unchanged = Arc::new(AtomicU64::new(0));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    let (stop2, dropped2, unchanged2) = (stop.clone(), dropped.clone(), unchanged.clone());
+    let handle = std::thread::Builder::new()
+        .name("recorder-direct".into())
+        .spawn(move || record_direct(area, fps, cursor, game, &out, bitrate_kbps, stop2, dropped2, unchanged2, ready_tx, audio, clock2, extras, exact2, discard2))
+        .map_err(|e| e.to_string())?;
+    match ready_rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(name)) => Ok(NativeRec { exact, stop, discard, clock, capture: None, encoder: Some(handle), dropped, unchanged, encoder_name: name }),
+        Ok(Err(e)) => {
+            let _ = handle.join();
+            Err(e)
+        }
+        Err(_) => {
+            stop.store(true, Ordering::SeqCst);
+            Err("the direct recorder didn't start".into())
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn record_direct(
+    area: Rect,
+    fps: u32,
+    cursor: bool,
+    game: bool,
+    out: &Path,
+    bitrate_kbps: u32,
+    stop: Arc<AtomicBool>,
+    dropped: Arc<AtomicU64>,
+    unchanged: Arc<AtomicU64>,
+    ready: std::sync::mpsc::Sender<Result<String, String>>,
+    audio: crate::audio::AudioPlan,
+    clock: Arc<RecClock>,
+    extras: Extras,
+    exact_slot: ExactSlot,
+    discard: Arc<AtomicBool>,
+) -> Result<u64, String> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::IDXGISurface1;
+    let fail = |e: String| {
+        let _ = ready.send(Err(e.clone()));
+        Err(e)
+    };
+    let _session = match mf::Session::start() {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let Some(mut d) = Duplicator::new(area, true) else {
+        return fail("the screen can't be read through the graphics card here".into());
+    };
+    d.hdr = extras.hdr;
+    d.game = game;
+    // The card turns the picture into a video picture (and draws the webcam); without that the
+    // processor does it.
+    if d.painter().is_none() {
+        return fail("the graphics card can't convert the picture here".into());
+    }
+    let mut cam_seq = 0u64;
+    let mut ring_was: Option<((i32, i32), bool)> = None;
+    let mut ring_held: Option<bool> = None;
+    let (w, h) = (area.w as u32, area.h as u32);
+    let pool: Vec<ID3D11Texture2D> = (0..GPU_POOL).filter_map(|_| d.painter().and_then(|p| p.video_texture(w, h))).collect();
+    // Where screen, webcam and pointer come together.
+    let whole = gpu_texture(&d.device, w, h, false);
+    const PATCH: u32 = 256;
+    let patch = gpu_texture(&d.device, PATCH, PATCH, true);
+    let Some(whole) = whole.filter(|_| pool.len() >= 3 && (!cursor || patch.is_some())) else {
+        return fail("not enough graphics memory for the direct path".into());
+    };
+    if !d.painter().is_some_and(|p| p.to_video(&whole, &pool[0], w, h)) {
+        return fail("the graphics card can't make video pictures here".into());
+    }
+    let writer = match mf::manager_for(&d.device).and_then(|m| mf::Writer::with_device(out, w, h, fps, bitrate_kbps, d.device.clone(), m, audio.sources().len())) {
+        Ok(wr) => wr,
+        Err(e) => return fail(e),
+    };
+    let _ = ready.send(Ok(format!("{} — direct from the graphics card", writer.encoder_name())));
+
+    let frame = Duration::from_nanos(1_000_000_000 / fps as u64);
+    // The exact copy gets each whole picture too.
+    let mut exact = extras.exact.clone().and_then(|p| Exact::start(p, w, h, &exact_slot, discard));
+    clock.begin();
+    // Sound on the same clock as the picture.
+    let (sound_tx, sound_rx) = std::sync::mpsc::channel::<crate::audio::Chunk>();
+    let sound = (!audio.sources().is_empty()).then(|| crate::audio::start(&audio, clock.clone(), sound_tx, Some(out.with_extension(""))));
+    let mut pace = Pace::new(frame);
+    let mut last_time: i64 = -1;
+    let mut last_taken: Option<Instant> = None;
+    let mut pending: Option<(windows::Win32::Media::MediaFoundation::IMFSample, i64)> = None;
+    let mut count = 0u64;
+    let mut result: Result<(), String> = Ok(());
+    while !stop.load(Ordering::SeqCst) && result.is_ok() {
+        pace.wait();
+        for c in sound_rx.try_iter() {
+            let _ = writer.write_audio(c.track, c.start, &c.samples);
+        }
+        if clock.paused() {
+            // Right after the pause a fresh picture is taken.
+            last_taken = None;
+            continue;
+        }
+        let Some(mut changed) = d.poll(cursor) else {
+            // Not readable for a moment (a Windows prompt, a mode change): the last picture
+            // simply lasts until it is again.
+            d.reopen();
+            unchanged.fetch_add(1, Ordering::Relaxed);
+            continue;
+        };
+        // A new webcam picture is a change too.
+        let cam_now = extras.camera.as_ref().map(|c| c.seq()).unwrap_or(0);
+        changed |= cam_now != cam_seq;
+        let ring_now = ring_place(extras.highlight, d.origin);
+        changed |= ring_now != ring_was;
+        let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
+        if !d.has_copy || (!changed && !refresh) {
+            unchanged.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        // A frame texture the encoder is done with.
+        let Some(tex) = pool.iter().find(|t| holders(t) == 1) else {
+            dropped.fetch_add(1, Ordering::Relaxed);
+            continue;
+        };
+        unsafe {
+            d.ctx.CopyResource(&whole, &d.latest);
+            if let Some(cam) = &extras.camera {
+                if let (Some(pic), Some(p)) = (cam.latest(), d.painter()) {
+                    if cam_now != cam_seq {
+                        p.set_overlay(&pic.px, pic.w, pic.h);
+                        cam_seq = cam_now;
+                    }
+                    let (x, y) = crate::webcam::place(&cam.plan, (pic.w, pic.h), (w, h));
+                    p.overlay(&whole, x, y);
+                }
+            }
+            if let (Some((at, held)), Some(p)) = (ring_now, d.painter()) {
+                if ring_held != Some(held) {
+                    let r = crate::webcam::ring(held);
+                    p.set_mark(&r.px, r.w, r.h);
+                    ring_held = Some(held);
+                }
+                p.mark(&whole, at.0, at.1);
+            }
+            ring_was = ring_now;
+            if cursor {
+                if let (Some(p), Some((cx, cy))) = (&patch, crate::capture::cursor_top_left()) {
+                    // The pointer's square, clipped to the area: copy it out, draw the pointer
+                    // with GDI exactly as the other path does, copy it back.
+                    let (px, py) = ((cx - d.origin.0).clamp(0, w as i32), (cy - d.origin.1).clamp(0, h as i32));
+                    let (pw, ph) = ((PATCH as i32).min(w as i32 - px), (PATCH as i32).min(h as i32 - py));
+                    if pw > 0 && ph > 0 && cx < d.origin.0 + w as i32 && cy < d.origin.1 + h as i32 && cx + PATCH as i32 > d.origin.0 && cy + PATCH as i32 > d.origin.1 {
+                        let bx = D3D11_BOX { left: px as u32, top: py as u32, front: 0, right: (px + pw) as u32, bottom: (py + ph) as u32, back: 1 };
+                        d.ctx.CopySubresourceRegion(p, 0, 0, 0, 0, &whole, 0, Some(&bx));
+                        if let Ok(s) = p.cast::<IDXGISurface1>() {
+                            if let Ok(dc) = s.GetDC(false) {
+                                crate::capture::draw_cursor_on(dc.0 as isize, d.origin.0 + px, d.origin.1 + py);
+                                let _ = s.ReleaseDC(None);
+                            }
+                        }
+                        let back = D3D11_BOX { left: 0, top: 0, front: 0, right: pw as u32, bottom: ph as u32, back: 1 };
+                        d.ctx.CopySubresourceRegion(&whole, 0, px as u32, py as u32, 0, p, 0, Some(&back));
+                    }
+                }
+            }
+        }
+        if !d.painter().is_some_and(|p| p.to_video(&whole, tex, w, h)) {
+            dropped.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        let t = clock.ticks().max(last_time + 1);
+        last_time = t;
+        last_taken = Some(Instant::now());
+        let sample = match mf::texture_sample(tex, t) {
+            Ok(s) => s,
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        };
+        if let Some(x) = exact.as_mut() {
+            if let Some(mut px) = x.buffer((w * h * 4) as usize) {
+                if d.read_from(&whole, &mut px) {
+                    x.send(px, t);
+                }
+            }
+        }
+        // Each picture is written once the next one arrives, lasting exactly until then.
+        if let Some((p, pt)) = pending.replace((sample, t)) {
+            result = writer.write_sample(&p, t - pt);
+            count += 1;
+        }
+    }
+    let end = clock.ticks().max(last_time + 1);
+    if let Some(x) = exact.as_mut() {
+        x.end(end);
+    }
+    if let Some(s) = sound {
+        s.finish();
+    }
+    for c in sound_rx.try_iter() {
+        let _ = writer.write_audio(c.track, c.start, &c.samples);
+    }
+    if let Some((p, pt)) = pending.take() {
+        if result.is_ok() {
+            result = writer.write_sample(&p, (end - pt).max(1));
+            count += 1;
+        }
+    }
+    result?;
+    writer.finish()?;
+    Ok(count)
+}
+
+/// However still the screen is, a fresh picture at least this often (in case a change wasn't
+/// reported, for example video drawn straight by the graphics card).
+const REFRESH_AT_LEAST: Duration = Duration::from_millis(500);
+
+/// Grabs frames at a steady rate and hands them to the encoder (dropping them when it's behind).
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn capture_loop(
+    area: Rect,
+    fps: u32,
+    cursor: bool,
+    game: bool,
+    stop: Arc<AtomicBool>,
+    dropped: Arc<AtomicU64>,
+    unchanged: Arc<AtomicU64>,
+    frames: SyncSender<Frame>,
+    free: Receiver<Vec<u8>>,
+    clock: Arc<RecClock>,
+    extras: Extras,
+) {
+    let (w, h) = (area.w as usize, area.h as usize);
+    let len = w * h * 4;
+    let mut cam_seq = 0u64;
+    let mut ring_was: Option<((i32, i32), bool)> = None;
+    let rings = [crate::webcam::ring(false), crate::webcam::ring(true)];
+    // Straight from the graphics card when the area is on one monitor; the older screen copy
+    // (GDI) otherwise, and as a fallback.
+    let mut dupe = Duplicator::new(area, false);
+    if let Some(d) = dupe.as_mut() {
+        d.hdr = extras.hdr;
+        d.game = game;
+    }
+    let mut gdi = crate::capture::GdiGrabber::new(area.w, area.h);
+    let mut last_taken: Option<Instant> = None;
+    let mut made = 0usize;
+    let frame = Duration::from_nanos(1_000_000_000 / fps as u64);
+    clock.begin();
+    let mut pace = Pace::new(frame);
+    let mut last_time: i64 = -1;
+    while !stop.load(Ordering::SeqCst) {
+        pace.wait();
+        if clock.paused() {
+            last_taken = None;
+            continue;
+        }
+        // What changed since the last tick, as the graphics driver reports it.
+        let report = match dupe.as_mut() {
+            Some(d) => match d.poll(cursor) {
+                Some(c) => Some(c),
+                None => {
+                    dupe = None;
+                    None
+                }
+            },
+            None => None,
+        };
+        // However still the screen is, a fresh picture now and then (in case a change wasn't
+        // reported); games are only ever read through the driver (the older way gives black).
+        let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
+        let cam_now = extras.camera.as_ref().map(|c| c.seq()).unwrap_or(0);
+        let ring_now = ring_place(extras.highlight, (area.x, area.y));
+        if report == Some(false) && !refresh && cam_now == cam_seq && ring_now == ring_was {
+            unchanged.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        // A buffer to fill: one the encoder handed back, or a new one while there are few.
+        let mut buf = match free.try_recv() {
+            Ok(b) => b,
+            Err(_) if made < QUEUE + 2 => {
+                made += 1;
+                vec![0u8; len]
+            }
+            Err(_) => {
+                dropped.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+        };
+        // An HDR screen is only read through the driver (the older way has other colours).
+        let hdr = dupe.as_ref().is_some_and(|d| d.screen_hdr.is_some());
+        let from_driver = report == Some(true) || ((game || hdr || cam_now != cam_seq) && report.is_some());
+        let mut filled = false;
+        if from_driver {
+            if let (Some(d), Some(g)) = (dupe.as_mut(), gdi.as_mut()) {
+                // Into the GDI picture first, so the pointer is drawn exactly as before.
+                let mut ok = false;
+                let px = g.compose(area.x, area.y, cursor, |bits| ok = d.read(bits));
+                if ok {
+                    buf.copy_from_slice(&px[..len]);
+                    filled = true;
+                }
+            } else if let Some(d) = dupe.as_mut() {
+                filled = d.read(&mut buf);
+            }
+        }
+        if !filled && !game {
+            if let Some(g) = gdi.as_mut() {
+                buf.copy_from_slice(&g.grab(area.x, area.y, cursor)[..len]);
+                filled = true;
+            }
+        }
+        if !filled && game {
+            // Nothing from the driver yet: try the older way once rather than nothing.
+            if let Some(g) = gdi.as_mut() {
+                buf.copy_from_slice(&g.grab(area.x, area.y, cursor)[..len]);
+                filled = true;
+            }
+        }
+        if !filled {
+            continue;
+        }
+        if let Some(cam) = &extras.camera {
+            if let Some(pic) = cam.latest() {
+                crate::webcam::blend(&mut buf, w, &pic, crate::webcam::place(&cam.plan, (pic.w, pic.h), (w as u32, h as u32)));
+            }
+            cam_seq = cam_now;
+        }
+        if let Some((at, held)) = ring_now {
+            crate::webcam::blend_clipped(&mut buf, w, h, &rings[held as usize], at);
+        }
+        ring_was = ring_now;
+        // Real time stamps keep the video at the right speed even when a frame is late.
+        let t = clock.ticks().max(last_time + 1);
+        last_time = t;
+        last_taken = Some(Instant::now());
+        match frames.try_send(Frame { px: buf, time: t }) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                dropped.fetch_add(1, Ordering::Relaxed);
+                made -= 1; // that buffer is gone; another may be made
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break,
+        }
+    }
+    // Where the video ends (the last picture lasts until then), then dropping `frames` tells
+    // the encoder to finish.
+    let end = clock.ticks().max(last_time + 1);
+    let _ = frames.send(Frame { px: Vec::new(), time: end });
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn encode_mp4(
+    out: &Path,
+    w: u32,
+    h: u32,
+    fps: u32,
+    bitrate_kbps: u32,
+    frames: Receiver<Frame>,
+    free: std::sync::mpsc::Sender<Vec<u8>>,
+    ready: std::sync::mpsc::Sender<Result<String, String>>,
+    audio: crate::audio::AudioPlan,
+    clock: Arc<RecClock>,
+    mut exact: Option<Exact>,
+) -> Result<u64, String> {
+    let _session = match mf::Session::start() {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = ready.send(Err(e.clone()));
+            return Err(e);
+        }
+    };
+    let writer = match mf::Writer::new(out, w, h, fps, bitrate_kbps, audio.sources().len()) {
+        Ok(wr) => wr,
+        Err(e) => {
+            let _ = ready.send(Err(e.clone()));
+            return Err(e);
+        }
+    };
+    clock.begin();
+    let _ = ready.send(Ok(writer.encoder_name()));
+    let duration = 10_000_000 / fps as i64;
+    let mut count = 0u64;
+    let mut result = Ok(());
+    // Each picture is written once the next one (or the end) arrives, lasting exactly until
+    // then: unchanged moments cost nothing and the video still shows them.
+    let mut pending: Option<Frame> = None;
+    // Sound starts with the picture (the capture thread starts right after this is ready).
+    let (sound_tx, sound_rx) = std::sync::mpsc::channel::<crate::audio::Chunk>();
+    let sound = (!audio.sources().is_empty()).then(|| crate::audio::start(&audio, clock.clone(), sound_tx, Some(out.with_extension(""))));
+    loop {
+        let f = match frames.recv_timeout(Duration::from_millis(20)) {
+            Ok(f) => f,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                for c in sound_rx.try_iter() {
+                    let _ = writer.write_audio(c.track, c.start, &c.samples);
+                }
+                continue;
+            }
+            Err(_) => break,
+        };
+        for c in sound_rx.try_iter() {
+            let _ = writer.write_audio(c.track, c.start, &c.samples);
+        }
+        if let Some(p) = pending.take() {
+            if result.is_ok() {
+                result = writer.write(&p.px, p.time, (f.time - p.time).max(1));
+                count += 1;
+            }
+            let _ = free.send(p.px);
+        }
+        if f.px.is_empty() {
+            if let Some(x) = exact.as_mut() {
+                x.end(f.time);
+            }
+            break; // the end
+        }
+        if let Some(x) = exact.as_mut() {
+            if let Some(mut px) = x.buffer(f.px.len()) {
+                px.copy_from_slice(&f.px);
+                x.send(px, f.time);
+            }
+        }
+        pending = Some(f);
+    }
+    if let Some(s) = sound {
+        s.finish();
+    }
+    for c in sound_rx.try_iter() {
+        let _ = writer.write_audio(c.track, c.start, &c.samples);
+    }
+    if let Some(p) = pending.take() {
+        if result.is_ok() {
+            result = writer.write(&p.px, p.time, duration);
+            count += 1;
+        }
+    }
+    result?;
+    writer.finish()?;
+    Ok(count)
+}
+
+/// Pictures for a GIF, kept as they come; the GIF is written once its colours are known.
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn encode_gif(
+    out: &Path,
+    w: u32,
+    h: u32,
+    frames: Receiver<Frame>,
+    free: std::sync::mpsc::Sender<Vec<u8>>,
+    ready: std::sync::mpsc::Sender<Result<String, String>>,
+    dither: bool,
+    discard: Arc<AtomicBool>,
+    exact: Option<PathBuf>,
+    slot: ExactSlot,
+) -> Result<u64, String> {
+    let mut rec = match GifRecorder::new(w, h) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = ready.send(Err(e.clone()));
+            return Err(e);
+        }
+    };
+    let _ = ready.send(Ok("built-in GIF encoder".into()));
+    let mut end = 0;
+    for f in frames {
+        end = f.time;
+        if f.px.is_empty() {
+            break;
+        }
+        rec.push(&f.px, f.time)?;
+        let _ = free.send(f.px);
+    }
+    if discard.load(Ordering::SeqCst) {
+        return Ok(0);
+    }
+    let n = rec.finish(out, end, dither)?;
+    if let (Some(to), Ok(mut s)) = (exact, slot.lock()) {
+        *s = std::thread::Builder::new().name("exact-copy".into()).spawn(move || rec.finish_exact(&to, end, &discard).map(|_| 0)).ok();
+    }
+    Ok(n)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// Encode a known pattern with the Windows encoder, decode it, and check it's the right way up.
+    #[test]
+    fn encodes_and_decodes_h264() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-rec-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mp4 = dir.join("t.mp4");
+        let (w, h, fps) = (320u32, 240u32, 15u32);
+        let name;
+        {
+            let _s = mf::Session::start().unwrap();
+            let wr = mf::Writer::new(&mp4, w, h, fps, 2000, 0).unwrap();
+            name = wr.encoder_name();
+            for i in 0..15i64 {
+                // Top half red, bottom half blue (B,G,R,X).
+                let mut px = vec![0u8; (w * h * 4) as usize];
+                for y in 0..h as usize {
+                    for x in 0..w as usize {
+                        let p = &mut px[(y * w as usize + x) * 4..][..4];
+                        p.copy_from_slice(if y < h as usize / 2 { &[0, 0, 255, 255] } else { &[255, 0, 0, 255] });
+                    }
+                }
+                wr.write(&px, i * 10_000_000 / fps as i64, 10_000_000 / fps as i64).unwrap();
+            }
+            wr.finish().unwrap();
+        }
+        eprintln!("encoder: {name}");
+        assert!(!name.is_empty());
+        assert!(std::fs::metadata(&mp4).unwrap().len() > 500);
+        let mut frames = Vec::new();
+        {
+            let _s = mf::Session::start().unwrap();
+            mf::decode(&mp4, |rgba, fw, fh, _| frames.push((rgba, fw, fh))).unwrap();
+        }
+        assert!(frames.len() >= 10, "decoded {} frames", frames.len());
+        let (rgba, fw, _) = &frames[5];
+        let px = |x: u32, y: u32| &rgba[((y * fw + x) * 4) as usize..][..3];
+        assert!(px(160, 40)[0] > 180 && px(160, 40)[2] < 80, "top should be red: {:?}", px(160, 40));
+        assert!(px(160, 200)[2] > 180 && px(160, 200)[0] < 80, "bottom should be blue: {:?}", px(160, 200));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The direct path's video shows what's on screen (H.264 is lossy, so close, not identical).
+    #[test]
+    fn direct_recording_shows_the_screen() {
+        let m = crate::capture::cursor_monitor();
+        // 200 × 120: not a multiple of 16, as most picked areas aren't.
+        let area = Rect { x: m.x + 16, y: m.y + 16, w: 200, h: 120 };
+        let out = std::env::temp_dir().join(format!("sharecrab-direct-{}.mp4", crate::naming::random_u64()));
+        let Ok(rec) = start_direct(area, 30, false, false, out.clone(), 20_000, crate::audio::AudioPlan::default(), Extras::default()) else {
+            eprintln!("direct path not available here");
+            return;
+        };
+        eprintln!("encoder: {}", rec.encoder_name);
+        std::thread::sleep(Duration::from_millis(1500));
+        let screen = crate::capture::grab(area, false).unwrap();
+        let done = rec.finish().unwrap();
+        eprintln!("{} encoded, {} unchanged, {} dropped", done.frames, done.unchanged, done.dropped);
+        let mut last = None;
+        {
+            let _s = mf::Session::start().unwrap();
+            mf::decode(&out, |rgba, w, h, _| last = Some((rgba, w, h))).unwrap();
+        }
+        let _ = std::fs::remove_file(&out);
+        let (rgba, w, h) = last.expect("no frames decoded");
+        assert_eq!((w, h), (200, 120));
+        let diff: u64 = rgba.chunks_exact(4).zip(screen.pixels()).map(|(a, b)| (0..3).map(|i| (a[i] as i32 - b[i] as i32).unsigned_abs() as u64).sum::<u64>()).sum();
+        let mean = diff as f64 / (w * h * 3) as f64;
+        eprintln!("mean difference from the screen: {mean:.2} of 255");
+        assert!(mean < 12.0, "video doesn't look like the screen (mean difference {mean:.1})");
+    }
+
+    /// Desktop sound and microphone each become their own track, and .wav files when asked.
+    /// Uses the real microphone, so only when asked for (cargo test -- --ignored).
+    #[test]
+    #[ignore]
+    fn sound_tracks_in_the_video() {
+        let m = crate::capture::cursor_monitor();
+        let area = Rect { x: m.x, y: m.y, w: 320, h: 240 };
+        let dir = std::env::temp_dir().join(format!("sharecrab-sound-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("clip.mp4");
+        let plan = crate::audio::AudioPlan { mic: Some(String::new()), desktop: true, wav_files: true, ..Default::default() };
+        let rec = start_av(area, 30, false, false, out.clone(), 4000, false, plan).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        rec.finish().unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        let count = |tag: &[u8]| bytes.windows(4).filter(|w| *w == tag).count();
+        // Each track has a handler box naming its kind: one picture, two sounds.
+        assert_eq!(count(b"vide"), 1, "one video track");
+        assert_eq!(count(b"soun"), 2, "two sound tracks");
+        for name in ["clip (desktop sound).wav", "clip (microphone).wav"] {
+            let w = std::fs::read(dir.join(name)).unwrap();
+            assert_eq!(&w[..4], b"RIFF");
+            let secs = (w.len() - 44) as f64 / (crate::audio::RATE * 6) as f64;
+            eprintln!("{name}: {secs:.2} s");
+            assert!((1.3..1.8).contains(&secs), "{name} lasts {secs:.2} s");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Bitrate measurements on moving pictures, all off screen (cargo test -- --ignored bitrates).
+    #[test]
+    #[ignore]
+    fn bitrates_on_moving_pictures() {
+        use image::{Rgba, RgbaImage};
+        for (w, h, fps) in [(1920u32, 1080u32, 30u32), (2560, 1440, 30)] {
+            // Scrolling text, and a game-like pan over detailed colour.
+            let mut pm = tiny_skia::Pixmap::new(w, h * 2).unwrap();
+            pm.fill(tiny_skia::Color::from_rgba8(30, 30, 34, 255));
+            for i in 0..(h * 2 / 24) {
+                let s = format!("{i:03}  The quick brown fox jumps over the lazy dog - settings, history, upload, region {}", i * 7919);
+                crate::editor::draw_text(&mut pm, eframe::egui::Pos2::new(20.0, (i * 24) as f32), &s, eframe::egui::Color32::from_rgb(220, 220, 220), 17.0, false);
+            }
+            let text = RgbaImage::from_raw(w, h * 2, pm.data().to_vec()).unwrap();
+            let hash = |x: u32, y: u32| ((x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177) >> 16) as u8;
+            let game = RgbaImage::from_fn(w + 400, h * 2, |x, y| {
+                let a = hash(x / 24, y / 24);
+                let b = hash(x / 5, y / 5) / 4;
+                let c = hash(x, y) / 16;
+                let v = |k: u8| (k / 2).saturating_add(b).saturating_add(c);
+                Rgba([v(a), v(a.wrapping_mul(3)), v(a.wrapping_mul(7)), 255])
+            });
+            for (name, src, dx, dy) in [("text scroll", &text, 0u32, 5u32), ("game pan", &game, 3, 3)] {
+                let n = 45u32;
+                let shots: Vec<RgbaImage> = (0..n).map(|i| image::imageops::crop_imm(src, dx * i, dy * i, w, h).to_image()).collect();
+                let bgra: Vec<Vec<u8>> = shots.iter().map(|f| f.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect()).collect();
+                for (bpp, setup) in std::env::var("SHARECRAB_BPP").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f64>().ok()).map(|b| (b, mf::OURS)).collect::<Vec<_>>()).unwrap_or_else(|| [0.0904f64, 0.14].iter().flat_map(|b| [mf::Setup { profile: 66, ..mf::OURS }, mf::SHAREX, mf::Setup { profile: 77, ..mf::OURS }, mf::OURS].map(|s| (*b, s))).collect()) {
+                    let kbps = (w as f64 * h as f64 * fps as f64 * bpp / 1000.0) as u32;
+                    let out = std::env::temp_dir().join(format!("sharecrab-br-{}.mp4", crate::naming::random_u64()));
+                    let _s = mf::Session::start().unwrap();
+                    let wr = mf::Writer::set_up(&out, w, h, fps, kbps, 0, setup).unwrap();
+                    let d = 10_000_000 / fps as i64;
+                    for (i, px) in bgra.iter().enumerate() {
+                        wr.write(px, i as i64 * d, d).unwrap();
+                    }
+                    wr.finish().unwrap();
+                    let size = std::fs::metadata(&out).unwrap().len();
+                    let (mut k, mut sum, mut low) = (0usize, 0.0f64, 999.0f64);
+                    mf::decode(&out, |rgba, _, _, _| {
+                        if k < shots.len() {
+                            // Brightness only: free of any colour-standard guess.
+                            let (mut e, mut c) = (0f64, 0f64);
+                            for (a, b) in rgba.chunks_exact(4).zip(shots[k].as_raw().chunks_exact(4)).step_by(3) {
+                                let y = |p: &[u8]| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+                                e += (y(a) - y(b)).powi(2);
+                                c += 1.0;
+                            }
+                            let p = 10.0 * (65025.0 / (e / c).max(1e-9)).log10();
+                            sum += p;
+                            low = low.min(p);
+                        }
+                        k += 1;
+                    })
+                    .unwrap();
+                    let real = size as f64 * 8.0 / (n as f64 / fps as f64) / 1000.0;
+                    eprintln!("{w}x{h}@{fps} {name} {setup:?}: {kbps} kbps asked, {real:.0} used, luma PSNR {:.1} (worst {low:.1}), {k} frames", sum / k.max(1) as f64);
+                    let _ = std::fs::remove_file(&out);
+                }
+            }
+        }
+    }
+
+    /// The graphics card's picture of an area is the same as the older screen copy's.
+    #[test]
+    fn driver_picture_matches_screen_copy() {
+        let m = crate::capture::cursor_monitor();
+        let area = Rect { x: m.x + 8, y: m.y + 8, w: 400, h: 300 };
+        let Some(mut d) = Duplicator::new(area, false) else { return };
+        let mut buf = vec![0u8; (area.w * area.h * 4) as usize];
+        let mut got = false;
+        for _ in 0..50 {
+            if d.poll(false).is_none() {
+                return;
+            }
+            if d.read(&mut buf) {
+                got = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(got, "no picture from the graphics card");
+        // Something on screen may change between the two pictures: compare a few times and
+        // keep the best (each try reads both as close together as possible).
+        let mut g = crate::capture::GdiGrabber::new(area.w, area.h).unwrap();
+        let mut share = 0.0f64;
+        for _ in 0..5 {
+            let _ = d.poll(false);
+            d.read(&mut buf);
+            let gdi = g.grab(area.x, area.y, false);
+            let same = buf.chunks_exact(4).zip(gdi.chunks_exact(4)).filter(|(a, b)| a[..3] == b[..3]).count();
+            share = share.max(same as f64 / (area.w * area.h) as f64);
+            if share > 0.999 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!("{:.2} % of pixels identical", share * 100.0);        assert!(share > 0.98, "only {:.1} % identical", share * 100.0);
+    }
+
+    /// Moments where nothing changed aren't encoded, yet the video still lasts the whole time.
+    #[test]
+    fn unchanged_moments_still_fill_the_video() {
+        let m = crate::capture::cursor_monitor();
+        let region = Rect { x: m.x, y: m.y, w: 320, h: 240 };
+        let out = std::env::temp_dir().join(format!("sharecrab-still-{}.mp4", crate::naming::random_u64()));
+        let rec = start(region, 30, false, false, out.clone(), 4000, false).unwrap();
+        std::thread::sleep(Duration::from_millis(2000));
+        let done = rec.finish().unwrap();
+        eprintln!("{} encoded, {} unchanged, {} dropped", done.frames, done.unchanged, done.dropped);
+        let mut last = 0i64;
+        let mut n = 0;
+        {
+            let _s = mf::Session::start().unwrap();
+            mf::decode(&out, |_, _, _, t| {
+                last = last.max(t);
+                n += 1;
+            })
+            .unwrap();
+        }
+        let _ = std::fs::remove_file(&out);
+        assert!(n >= 1);
+        // Pictures are taken at least every 0.5 s, so the last one starts after 1.4 s.
+        assert!(last >= 14_000_000, "video ends too early: last picture at {} ms", last / 10_000);
+        assert_eq!(done.frames + done.unchanged + done.dropped >= 50, true);
+    }
+
+    /// A GIF lasts as long as what was recorded, at any frame rate.
+    #[test]
+    fn gif_keeps_its_length() {
+        for fps in [15u32, 24, 30] {
+            let frames: Vec<Vec<u8>> = (0..fps * 2).map(|i| vec![(i * 4) as u8; 32 * 16 * 4]).collect();
+            let out = std::env::temp_dir().join(format!("sharecrab-len-{}.gif", crate::naming::random_u64()));
+            encode_gif_frames(&frames, 32, 16, fps, &out).unwrap();
+            let data = std::fs::read(&out).unwrap();
+            let mut dec = gif::DecodeOptions::new().read_info(&data[..]).unwrap();
+            let mut total = 0u32;
+            while let Some(f) = dec.read_next_frame().unwrap() {
+                total += f.delay as u32;
+            }
+            assert!((199..=201).contains(&total), "{fps} fps: {total} hundredths instead of 200");
+            let _ = std::fs::remove_file(&out);
+        }
+    }
+
+    /// A pause isn't in the video: one second, a pause, half a second more lasts 1.5 seconds.
+    #[test]
+    fn pauses_are_not_in_the_video() {
+        let m = crate::capture::cursor_monitor();
+        let region = Rect { x: m.x, y: m.y, w: 320, h: 240 };
+        for gif in [false, true] {
+            let out = std::env::temp_dir().join(format!("sharecrab-pause-{}.{}", crate::naming::random_u64(), if gif { "gif" } else { "mp4" }));
+            let rec = start(region, 30, false, false, out.clone(), 4000, gif).unwrap();
+            std::thread::sleep(Duration::from_millis(1000));
+            rec.clock.set_paused(true);
+            std::thread::sleep(Duration::from_millis(1200));
+            rec.clock.set_paused(false);
+            std::thread::sleep(Duration::from_millis(500));
+            let kept = rec.clock.elapsed().as_secs_f64();
+            rec.finish().unwrap();
+            assert!((1.2..1.8).contains(&kept), "{kept:.2} s on the clock");
+            if gif {
+                let data = std::fs::read(&out).unwrap();
+                let mut dec = gif::DecodeOptions::new().read_info(&data[..]).unwrap();
+                let mut total = 0u32;
+                while let Some(f) = dec.read_next_frame().unwrap() {
+                    total += f.delay as u32;
+                }
+                assert!((115..190).contains(&total), "GIF lasts {total} hundredths");
+            } else {
+                let mut last = 0i64;
+                let _s = mf::Session::start().unwrap();
+                mf::decode(&out, |_, _, _, t| last = last.max(t)).unwrap();
+                assert!((8_000_000..18_000_000).contains(&last), "last picture at {} ms", last / 10_000);
+            }
+            let _ = std::fs::remove_file(&out);
+        }
+    }
+
+    /// The webcam's picture (a made-up one here, no camera is used) is in the recording, on both
+    /// paths: from the graphics card and through memory.
+    #[test]
+    fn webcam_is_in_the_recording() {
+        use crate::webcam::{CamPlan, Camera, Corner};
+        let m = crate::capture::cursor_monitor();
+        let area = Rect { x: m.x, y: m.y, w: 640, h: 360 };
+        let plan = CamPlan { device: String::new(), corner: Corner::BottomRight, round: false, width: 25, margin: 20, mirror: false };
+        for direct in [true, false] {
+            // Green, as a camera would deliver it.
+            let cam = Camera::made_up(plan.clone(), (640, 360), |_| ([20u8, 200, 30, 255].repeat(320 * 180), 320, 180));
+            std::thread::sleep(Duration::from_millis(100));
+            let extras = Extras { camera: Some(Arc::new(cam)), ..Default::default() };
+            let out = std::env::temp_dir().join(format!("sharecrab-cam-{}.{}", crate::naming::random_u64(), if direct { "mp4" } else { "gif" }));
+            let rec = start_with(area, 30, true, false, out.clone(), 8000, !direct, Default::default(), extras).unwrap();
+            std::thread::sleep(Duration::from_millis(800));
+            rec.finish().unwrap();
+            let img = if direct {
+                last_frame(&out).unwrap()
+            } else {
+                let f = std::fs::File::open(&out).unwrap();
+                image::load(std::io::BufReader::new(f), image::ImageFormat::Gif).unwrap().to_rgba8()
+            };
+            let _ = std::fs::remove_file(&out);
+            // 160 × 90 at (460, 250).
+            for (x, y) in [(470, 260), (540, 295), (610, 330)] {
+                let p = img.get_pixel(x, y);
+                assert!((p[0] as i32 - 30).abs() < 25 && (p[1] as i32 - 200).abs() < 25 && (p[2] as i32 - 20).abs() < 25, "direct {direct}: {p:?} at {x},{y}");
+            }
+        }
+    }
+
+    /// Plain colours come back as they were (within what H.264 allows), at every size and on both
+    /// ways into the encoder: from memory and as graphics-card textures.
+    #[test]
+    fn video_colours_are_right() {
+        let colours = [[30u8, 200, 20], [200, 30, 40], [20, 40, 220], [240, 220, 30], [128, 128, 128], [255, 255, 255], [0, 0, 0], [255, 0, 255]];
+        let mut worst = 0;
+        for (w, h) in [(640u32, 360u32), (1280, 720), (1920, 1080), (2560, 1440)] {
+            for texture in [false, true] {
+                let px: Vec<u8> = (0..w * h).flat_map(|i| { let c = colours[((i % w) * 8 / w) as usize]; [c[2], c[1], c[0], 255] }).collect();
+                let out = std::env::temp_dir().join(format!("sharecrab-col-{}.mp4", crate::naming::random_u64()));
+                let _s = mf::Session::start().unwrap();
+                if texture {
+                    let m = crate::capture::cursor_monitor();
+                    let Some(mut d) = Duplicator::new(Rect { x: m.x, y: m.y, w: w as i32, h: h as i32 }, true) else { continue };
+                    let mgr = mf::manager_for(&d.device).unwrap();
+                    let wr = mf::Writer::with_device(&out, w, h, 30, 20_000, d.device.clone(), mgr, 0).unwrap();
+                    let p = d.painter().unwrap();
+                    let (pic, t) = (p.picture_texture(w, h).unwrap(), p.video_texture(w, h).unwrap());
+                    p.upload(&pic, &px, w);
+                    assert!(p.to_video(&pic, &t, w, h));
+                    for i in 0..5i64 {
+                        wr.write_sample(&mf::texture_sample(&t, i * 333_333).unwrap(), 333_333).unwrap();
+                    }
+                    wr.finish().unwrap();
+                } else {
+                    let wr = mf::Writer::new(&out, w, h, 30, 20_000, 0).unwrap();
+                    for i in 0..5i64 {
+                        wr.write(&px, i * 333_333, 333_333).unwrap();
+                    }
+                    wr.finish().unwrap();
+                }
+                let f = last_frame(&out).unwrap();
+                let _ = std::fs::remove_file(&out);
+                for (i, c) in colours.iter().enumerate() {
+                    let p = f.get_pixel(w * i as u32 / 8 + w / 16, h / 2);
+                    let e = (0..3).map(|k| (p[k] as i32 - c[k] as i32).abs()).max().unwrap();
+                    worst = worst.max(e);
+                    eprintln!("{w}x{h} texture {texture}: {c:?} became {:?} ({e})", &p.0[..3]);
+                }
+            }
+        }
+        assert!(worst <= 4, "a colour is off by {worst}");
+    }
+
+    /// The exact copy of a real recording: all its pictures together are what was on screen, and
+    /// it lasts as long as the video. (The area is small; nothing is kept.)
+    #[test]
+    fn recordings_get_an_exact_copy() {
+        use image::AnimationDecoder;
+        let m = crate::capture::cursor_monitor();
+        // A corner of the screen where nothing is moving right now.
+        let area = [(10, 10), (m.w - 330, 10), (10, m.h - 260), (m.w - 330, m.h - 260), (m.w / 2, m.h / 2)]
+            .map(|(x, y)| Rect { x: m.x + x, y: m.y + y, w: 320, h: 200 })
+            .into_iter()
+            .max_by_key(|a| {
+                let one = crate::capture::grab(*a, false).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                let two = crate::capture::grab(*a, false).unwrap();
+                one.pixels().zip(two.pixels()).filter(|(p, q)| p == q).count()
+            })
+            .unwrap();
+        for gif in [false, true] {
+            let id = crate::naming::random_u64();
+            let out = std::env::temp_dir().join(format!("sharecrab-ec-{id}.{}", if gif { "gif" } else { "mp4" }));
+            let exact = out.with_extension("webp");
+            // A made-up camera changes the picture all the time, so there are many frames.
+            let plan = crate::webcam::CamPlan { device: String::new(), corner: crate::webcam::Corner::TopLeft, round: true, width: 30, margin: 8, mirror: false };
+            let cam = crate::webcam::Camera::made_up(plan, (320, 200), |i| ([(i * 9) as u8, 200, 30, 255].repeat(160 * 90), 160, 90));
+            let extras = Extras { camera: Some(Arc::new(cam)), exact: Some(exact.clone()), ..Default::default() };
+            let rec = start_with(area, 30, false, false, out.clone(), 8000, gif, Default::default(), extras).unwrap();
+            // The screen is in use: pictures of several moments to compare with.
+            let screens: Vec<_> = (0..8)
+                .map(|_| {
+                    std::thread::sleep(Duration::from_millis(125));
+                    crate::capture::grab(area, false).unwrap()
+                })
+                .collect();
+            let job = rec.exact_job();
+            let done = rec.finish().unwrap();
+            let job = job.lock().unwrap().take().expect("no exact copy");
+            let missed = job.join().unwrap().unwrap();
+            assert_eq!(missed, 0);
+            let file = std::io::BufReader::new(std::fs::File::open(&exact).unwrap());
+            let shown = image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames().collect_frames().unwrap();
+            let secs: f64 = shown.iter().map(|f| { let (n, d) = f.delay().numer_denom_ms(); n as f64 / d as f64 / 1000.0 }).sum();
+            eprintln!("gif {gif}: {} frames in the recording, {} in the exact copy, {secs:.2} s", done.frames, shown.len());
+            assert!(shown.len() >= 15 && (0.85..1.2).contains(&secs));
+            // The part outside the camera against the screen itself, as Windows gives it.
+            let same = |a: &image::RgbaImage, b: &image::RgbaImage| (0..200u32).flat_map(|y| (150..320u32).map(move |x| (x, y))).filter(|(x, y)| a.get_pixel(*x, *y).0[..3] == b.get_pixel(*x, *y).0[..3]).count();
+            let best = screens.iter().flat_map(|s| shown.iter().map(move |f| (s, f))).map(|(s, f)| same(s, f.buffer())).max().unwrap();
+            eprintln!("{best} of {} pixels identical to the screen copy", 170 * 200);
+            // The made-up camera is plain in its middle: exactly its colour in every picture.
+            for f in &shown {
+                let p = f.buffer().get_pixel(8 + 48, 8 + 48).0;
+                assert!(p[0] == 30 && p[1] == 200, "{p:?}");
+            }
+            if screens.windows(2).all(|w| same(&w[0], &w[1]) == 170 * 200) {
+                assert_eq!(best, 170 * 200, "not identical to the screen");
+            } else {
+                eprintln!("something on screen kept moving there: not compared with it");
+            }
+            let _ = std::fs::remove_file(&out);
+            let _ = std::fs::remove_file(&exact);
+        }
+    }
+
+    /// The highest quality level's bitrate is accepted at the biggest usual size (4K, 60 frames).
+    #[test]
+    fn highest_quality_bitrate_is_accepted() {
+        let (w, h) = (3840u32, 2160u32);
+        let kbps = crate::settings::quality_bitrate_kbps(w as i32, h as i32, 60, 2);
+        let out = std::env::temp_dir().join(format!("sharecrab-hq-{}.mp4", crate::naming::random_u64()));
+        let _s = mf::Session::start().unwrap();
+        let wr = mf::Writer::new(&out, w, h, 60, kbps, 0).unwrap();
+        let px: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / w % 199) as u8, 60, 255]).collect();
+        for i in 0..4 {
+            wr.write(&px, i * 166_666, 166_666).unwrap();
+        }
+        wr.finish().unwrap();
+        assert!(std::fs::metadata(&out).unwrap().len() > 1000);
+        let _ = std::fs::remove_file(&out);
+    }
+
+    /// Above 4096 pixels the video is H.265, and it decodes back to what went in.
+    #[test]
+    fn very_big_recordings_are_h265() {
+        let (w, h) = (5120u32, 1440u32);
+        let out = std::env::temp_dir().join(format!("sharecrab-big-{}.mp4", crate::naming::random_u64()));
+        let _s = mf::Session::start().unwrap();
+        let wr = match mf::Writer::new(&out, w, h, 30, 40_000, 0) {
+            Ok(wr) => wr,
+            Err(e) => {
+                eprintln!("no H.265 encoder here: {e}");
+                return;
+            }
+        };
+        eprintln!("encoder: {}", wr.encoder_name());
+        let px: Vec<u8> = (0..w * h).flat_map(|i| [((i % w) / 20) as u8, ((i / w) / 8) as u8, 90, 255]).collect();
+        for i in 0..6 {
+            wr.write(&px, i * 333_333, 333_333).unwrap();
+        }
+        wr.finish().unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(bytes.windows(4).any(|b| b == b"hvc1" || b == b"hev1"), "not H.265");
+        match last_frame(&out) {
+            Some(f) => {
+                assert_eq!(f.dimensions(), (w, h));
+                let p = f.get_pixel(2560, 720);
+                assert!((p[2] as i32 - 128).abs() < 12 && (p[1] as i32 - 90).abs() < 12, "{p:?}");
+            }
+            None => eprintln!("no H.265 decoder here to look at it"),
+        }
+        let _ = std::fs::remove_file(&out);
+    }
+
+    /// GIFs the way they were (colours chosen per frame, changed rectangle) against now: how close
+    /// each frame is to the recording, size, and how much still pixels change (flicker).
+    #[test]
+    #[ignore]
+    fn gif_before_and_after() {
+        use image::{Rgba, RgbaImage};
+        let (w, h) = (960u32, 540u32);
+        let hash = |x: u32, y: u32| ((x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177) >> 16) as u8;
+        let mut pm = tiny_skia::Pixmap::new(w, h * 2).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(30, 30, 34, 255));
+        for i in 0..(h * 2 / 24) {
+            crate::editor::draw_text(&mut pm, eframe::egui::Pos2::new(20.0, (i * 24) as f32), &format!("{i:03}  The quick brown fox jumps over the lazy dog - {}", i * 7919), eframe::egui::Color32::from_rgb(220, 220, 220), 17.0, false);
+        }
+        let text = RgbaImage::from_raw(w, h * 2, pm.data().to_vec()).unwrap();
+        let game = RgbaImage::from_fn(w + 400, h * 2, |x, y| {
+            let a = hash(x / 24, y / 24);
+            let b = hash(x / 5, y / 5) / 4;
+            let c = hash(x, y) / 16;
+            let v = |k: u8| (k / 2).saturating_add(b).saturating_add(c);
+            Rgba([v(a), v(a.wrapping_mul(3)), v(a.wrapping_mul(7)), 255])
+        });
+        // A desktop: smooth wallpaper, with a small colourful thing moving across it.
+        let wall = |x: u32, y: u32| Rgba([(x * 200 / w) as u8 + 20, (y * 180 / h) as u8 + 30, 160 - (x * 100 / w) as u8, 255]);
+        let sets: Vec<(&str, Vec<RgbaImage>)> = vec![
+            ("text scroll", (0..30).map(|i| image::imageops::crop_imm(&text, 0, 5 * i, w, h).to_image()).collect()),
+            ("game pan", (0..30).map(|i| image::imageops::crop_imm(&game, 3 * i, 3 * i, w, h).to_image()).collect()),
+            (
+                "desktop",
+                (0..30u32)
+                    .map(|i| {
+                        RgbaImage::from_fn(w, h, |x, y| {
+                            let (dx, dy) = (x as i32 - 100 - i as i32 * 20, y as i32 - 270);
+                            if dx * dx + dy * dy < 80 * 80 { Rgba([hash(x / 8, y / 8), (128 + dx) as u8, (128 + dy) as u8, 255]) } else { wall(x, y) }
+                        })
+                    })
+                    .collect(),
+            ),
+        ];
+        let play = |data: &[u8]| -> Vec<Vec<u8>> {
+            let mut o = gif::DecodeOptions::new();
+            o.set_color_output(gif::ColorOutput::RGBA);
+            let mut dec = o.read_info(data).unwrap();
+            let mut canvas = vec![0u8; (w * h * 4) as usize];
+            let mut v = Vec::new();
+            while let Some(f) = dec.read_next_frame().unwrap() {
+                for y in 0..f.height as usize {
+                    for x in 0..f.width as usize {
+                        let s = &f.buffer[(y * f.width as usize + x) * 4..][..4];
+                        if s[3] > 0 {
+                            canvas[((y + f.top as usize) * w as usize + x + f.left as usize) * 4..][..4].copy_from_slice(s);
+                        }
+                    }
+                }
+                v.push(canvas.clone());
+            }
+            v
+        };
+        for (name, shots) in &sets {
+            let bgra: Vec<Vec<u8>> = shots.iter().map(|f| f.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect()).collect();
+            let out = std::env::temp_dir().join(format!("sharecrab-ba-{}.gif", crate::naming::random_u64()));
+            let before = {
+                let mut buf = Vec::new();
+                let mut enc = gif::Encoder::new(&mut buf, w as u16, h as u16, &[]).unwrap();
+                let mut shown = vec![0u8; bgra[0].len()];
+                for (i, px) in bgra.iter().enumerate() {
+                    let r = if i == 0 { Some(Rect { x: 0, y: 0, w: w as i32, h: h as i32 }) } else { crate::gifrec::changed_rect(px, &shown, w as usize, h as usize) };
+                    let Some(r) = r else { continue };
+                    let mut rgba = image::imageops::crop_imm(&shots[i], r.x as u32, r.y as u32, r.w as u32, r.h as u32).to_image().into_raw();
+                    let mut f = gif::Frame::from_rgba_speed(r.w as u16, r.h as u16, &mut rgba, 10);
+                    (f.left, f.top, f.delay, f.dispose) = (r.x as u16, r.y as u16, 7, gif::DisposalMethod::Keep);
+                    enc.write_frame(&f).unwrap();
+                    shown.copy_from_slice(px);
+                }
+                drop(enc);
+                buf
+            };
+            let t = Instant::now();
+            encode_gif_frames(&bgra, w, h, 15, &out).unwrap();
+            let took = t.elapsed().as_millis();
+            let after = std::fs::read(&out).unwrap();
+            let _ = std::fs::remove_file(&out);
+            let plain = {
+                let mut rec = GifRecorder::new(w, h).unwrap();
+                for (i, f) in bgra.iter().enumerate() {
+                    rec.push(f, i as i64 * 666_666).unwrap();
+                }
+                rec.finish(&out, 20_000_000, false).unwrap();
+                let b = std::fs::read(&out).unwrap();
+                let _ = std::fs::remove_file(&out);
+                b
+            };
+            for (what, data) in [("before", &before), ("now", &after), ("now, no pattern", &plain)] {
+                let v = play(data);
+                let (mut psnr, mut soft, mut flick, mut still) = (0.0, 0.0, 0u64, 0u64);
+                for (i, (a, b)) in v.iter().zip(shots).enumerate() {
+                    let b = b.as_raw();
+                    let mse = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).map(|(p, q)| (0..3).map(|c| (p[c] as f64 - q[c] as f64).powi(2)).sum::<f64>()).sum::<f64>() / (a.len() / 4 * 3) as f64;
+                    let db = |e: f64| 10.0 * (65025.0 / e.max(1e-3)).log10();
+                    psnr += db(mse(a, b));
+                    // As seen from a little further away (4 × 4 averages): what the eye makes of patterns.
+                    let small = |p: &[u8]| image::imageops::thumbnail(&RgbaImage::from_raw(w, h, p.to_vec()).unwrap(), w / 4, h / 4).into_raw();
+                    soft += db(mse(&small(a), &small(b)));
+                    if i > 0 {
+                        for ((a, p), (s, q)) in a.chunks_exact(4).zip(v[i - 1].chunks_exact(4)).zip(b.chunks_exact(4).zip(shots[i - 1].as_raw().chunks_exact(4))) {
+                            if s == q {
+                                still += 1;
+                                flick += (a != p) as u64;
+                            }
+                        }
+                    }
+                }
+                let n = v.len() as f64;
+                eprintln!("{name:12} {what:16} {:>6} KB  {:.1} dB, from further away {:.1} dB, still pixels that changed: {:.2} %", data.len() / 1000, psnr / n, soft / n, flick as f64 * 100.0 / still.max(1) as f64);
+            }
+            let t = Instant::now();
+            let mut rec = GifRecorder::for_exact(w, h).unwrap();
+            for (i, f) in bgra.iter().enumerate() {
+                rec.push(f, i as i64 * 666_666).unwrap();
+            }
+            let pushed = t.elapsed().as_millis();
+            rec.finish_exact(&out, 20_000_000, &Default::default()).unwrap();
+            eprintln!("{name}: GIF written in {took} ms; exact copy {} KB, kept in {pushed} ms, written in {} ms", std::fs::metadata(&out).unwrap().len() / 1000, t.elapsed().as_millis() - pushed);
+            let _ = std::fs::remove_file(&out);
+        }
+    }
+
+    /// Records the real screen to MP4 and to GIF for a moment.
+
+    #[test]
+    fn records_the_screen() {
+        let m = crate::capture::cursor_monitor();
+        let region = Rect { x: m.x, y: m.y, w: 640, h: 360 };
+        for gif in [false, true] {
+            let out = std::env::temp_dir().join(format!("sharecrab-screen-{}.{}", crate::naming::random_u64(), if gif { "gif" } else { "mp4" }));
+            let rec = start(region, if gif { 15 } else { 30 }, true, false, out.clone(), 4000, gif).unwrap();
+            eprintln!("encoder: {}", rec.encoder_name);
+            std::thread::sleep(Duration::from_millis(700));
+            let done = rec.finish().unwrap();
+            eprintln!("{} frames written, {} dropped", done.frames, done.dropped);
+            assert!(done.frames >= 1);
+            assert!(std::fs::metadata(&out).unwrap().len() > 500);
+            let _ = std::fs::remove_file(&out);
+        }
+    }
+}

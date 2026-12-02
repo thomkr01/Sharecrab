@@ -1,0 +1,633 @@
+//! Small drawing jobs on the graphics card for recordings: turning an HDR screen's picture into
+//! the normal colours a video has, and laying the webcam's picture over it.
+//!
+//! HDR screens hand over linear light (scRGB, 1.0 = 80 nits). Everything normal programs draw sits
+//! between black and the screen's "SDR white"; dividing by that and using the sRGB curve gives
+//! back exactly the colours the programs drew. Only highlights brighter than SDR white don't fit
+//! a normal video: they are either brought down to white keeping their hue (`Exact`), or the
+//! upper brightness range is rolled off so their detail stays visible (`Bright`).
+
+/// What to do with highlights brighter than a normal video can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum HdrMode {
+    /// `Bright` for fullscreen games, `Exact` for everything else.
+    #[default]
+    Auto,
+    /// Normal programs look exactly right; highlights become white (or the full colour).
+    Exact,
+    /// Highlight detail stays; bright whites get a little darker.
+    Bright,
+}
+
+impl HdrMode {
+    pub const ALL: [HdrMode; 3] = [HdrMode::Auto, HdrMode::Exact, HdrMode::Bright];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HdrMode::Auto => "Automatic (games: keep highlights, else exact colours)",
+            HdrMode::Exact => "Exact desktop colours",
+            HdrMode::Bright => "Keep bright highlights",
+        }
+    }
+}
+
+/// The numbers the conversion works with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct Tone {
+    /// scRGB value to "1.0 = SDR white".
+    pub scale: f32,
+    /// The brightest the screen shows, in SDR whites.
+    pub peak: f32,
+    /// Where the roll-off starts (1 = none).
+    pub knee: f32,
+    pub pad: f32,
+}
+
+impl Tone {
+    pub fn new(mode: HdrMode, game: bool, white_nits: f32, peak_nits: f32) -> Tone {
+        let white = white_nits.clamp(80.0, 1000.0);
+        let bright = mode == HdrMode::Bright || (mode == HdrMode::Auto && game);
+        let peak = (peak_nits / white).clamp(1.0, 125.0);
+        // Nothing can be brighter than SDR white: nothing to roll off.
+        Tone { scale: 80.0 / white, peak, knee: if bright && peak > 1.02 { 0.75 } else { 1.0 }, pad: 0.0 }
+    }
+
+    /// The conversion of one linear colour, as the graphics card does it (for checking it).
+    #[cfg(test)]
+    pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
+        let mut c = c.map(|v| (v * self.scale).max(0.0));
+        let m = c[0].max(c[1]).max(c[2]);
+        if self.knee < 1.0 {
+            if m > self.knee {
+                let s = 1.0 - self.knee;
+                let (u, p) = ((m - self.knee) / s, (self.peak - self.knee) / s);
+                let to = (self.knee + s * u * (1.0 + u / (p * p)) / (1.0 + u)).min(1.0);
+                c = c.map(|v| v * to / m);
+            }
+        } else if m > 1.0 {
+            c = c.map(|v| v / m);
+        }
+        c.map(|v| {
+            let v = v.min(1.0);
+            if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+        })
+    }
+}
+
+const SHADERS: &str = r#"
+Texture2D<float4> t : register(t0);
+cbuffer P : register(b0) { float a0; float a1; float a2; float a3; };
+float4 vs(uint id : SV_VertexID) : SV_Position {
+    float2 p = float2((id << 1) & 2, id & 2);
+    return float4(p * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 tone(float4 pos : SV_Position) : SV_Target {
+    float3 c = max(t.Load(int3(pos.xy, 0)).rgb * a0, 0);
+    float m = max(c.r, max(c.g, c.b));
+    if (a2 < 1) {
+        if (m > a2) {
+            float s = 1 - a2;
+            float u = (m - a2) / s;
+            float p = (a1 - a2) / s;
+            c *= min(a2 + s * u * (1 + u / (p * p)) / (1 + u), 1) / m;
+        }
+    } else if (m > 1) {
+        c /= m;
+    }
+    c = min(c, 1);
+    float3 hi = 1.055 * pow(max(c, 0.003), 1 / 2.4) - 0.055;
+    return float4(c <= 0.0031308 ? c * 12.92 : hi, 1);
+}
+// The video's colours: BT.709, 16-235, with half the colour detail (H.264's usual format). Colour
+// samples sit on the left of each pixel pair and between two rows, where players expect them.
+float4 luma(float4 pos : SV_Position) : SV_Target {
+    float y = dot(t.Load(int3(pos.xy, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+    return (16 + 219 * y) / 255;
+}
+float4 chroma(float4 pos : SV_Position) : SV_Target {
+    uint w, h;
+    t.GetDimensions(w, h);
+    int2 p = int2(pos.xy) * 2;
+    float3 c = 0;
+    for (int dy = 0; dy < 2; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            int2 q = clamp(p + int2(dx, dy), 0, int2(w, h) - 1);
+            c += t.Load(int3(q, 0)).rgb * (dx == 0 ? 0.25 : 0.125);
+        }
+    }
+    float y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    return float4(128 + 224 * (c.b - y) / 1.8556, 128 + 224 * (c.r - y) / 1.5748, 0, 0) / 255;
+}
+float4 over(float4 pos : SV_Position) : SV_Target {
+    return t.Load(int3(pos.xy - float2(a0, a1), 0));
+}
+"#;
+
+/// The same conversion by the processor (top-down B,G,R,X in, NV12 out), for PCs where the
+/// graphics card can't.
+pub fn to_nv12(px: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0u8; w * h + w * (h / 2)];
+    let (ys, uvs) = out.split_at_mut(w * h);
+    // 16.16 fixed point.
+    let f = |v: f64| (v * 65536.0).round() as i32;
+    let (yr, yg, yb) = (f(0.2126 * 219.0 / 255.0), f(0.7152 * 219.0 / 255.0), f(0.0722 * 219.0 / 255.0));
+    for (y, p) in ys.iter_mut().zip(px.chunks_exact(4)) {
+        *y = ((p[2] as i32 * yr + p[1] as i32 * yg + p[0] as i32 * yb + (16 << 16) + 32768) >> 16) as u8;
+    }
+    let c = 224.0 / 255.0 / 8.0;
+    let u = [f(-0.2126 / 1.8556 * c), f(-0.7152 / 1.8556 * c), f((1.0 - 0.0722) / 1.8556 * c)];
+    let v = [f((1.0 - 0.2126) / 1.5748 * c), f(-0.7152 / 1.5748 * c), f(-0.0722 / 1.5748 * c)];
+    for (j, line) in uvs.chunks_exact_mut(w).enumerate() {
+        let rows = [&px[j * 2 * w * 4..][..w * 4], &px[(j * 2 + 1).min(h - 1) * w * 4..][..w * 4]];
+        for (i, o) in line.chunks_exact_mut(2).enumerate() {
+            let x = i * 2;
+            let mut s = [0i32; 3];
+            for row in rows {
+                for (q, k) in [(x.saturating_sub(1), 1), (x, 2), (x + 1, 1)] {
+                    let p = &row[q * 4..][..3];
+                    s[0] += p[2] as i32 * k;
+                    s[1] += p[1] as i32 * k;
+                    s[2] += p[0] as i32 * k;
+                }
+            }
+            let m = |k: &[i32; 3]| ((s[0] * k[0] + s[1] * k[1] + s[2] * k[2] + (128 << 16) + 32768) >> 16).clamp(0, 255) as u8;
+            o[0] = m(&u);
+            o[1] = m(&v);
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+pub use win::*;
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use windows::core::{s, Interface, PCSTR};
+    use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+    use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+
+    pub struct Painter {
+        device: ID3D11Device,
+        ctx: ID3D11DeviceContext,
+        lock: Option<ID3D11Multithread>,
+        vs: ID3D11VertexShader,
+        tone: ID3D11PixelShader,
+        over: ID3D11PixelShader,
+        luma: ID3D11PixelShader,
+        chroma: ID3D11PixelShader,
+        params: ID3D11Buffer,
+        blend: ID3D11BlendState,
+        /// The HDR picture, copied from the screen's own (which may not be usable as an input).
+        hdr: Option<(ID3D11Texture2D, u32, u32)>,
+        /// Pictures laid over frames: the webcam's (0) and the pointer's ring (1).
+        cam: [Option<(ID3D11Texture2D, u32, u32)>; 2],
+    }
+
+    fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String> {
+        unsafe {
+            let mut code: Option<ID3DBlob> = None;
+            let mut err: Option<ID3DBlob> = None;
+            let r = D3DCompile(SHADERS.as_ptr() as _, SHADERS.len(), PCSTR::null(), None, None, entry, target, 1 << 15, 0, &mut code, Some(&mut err));
+            if let Err(e) = r {
+                let why = err.map(|b| String::from_utf8_lossy(std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize())).to_string());
+                return Err(why.unwrap_or_else(|| e.to_string()));
+            }
+            let b = code.ok_or("no shader")?;
+            Ok(std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()).to_vec())
+        }
+    }
+
+    impl Painter {
+        pub fn new(device: &ID3D11Device) -> Result<Painter, String> {
+            unsafe {
+                let e = |e: windows::core::Error| e.to_string();
+                let ctx = device.GetImmediateContext().map_err(e)?;
+                let (mut vs, mut tone, mut over, mut luma, mut chroma) = (None, None, None, None, None);
+                device.CreateVertexShader(&compile(s!("vs"), s!("vs_4_0"))?, None, Some(&mut vs)).map_err(e)?;
+                device.CreatePixelShader(&compile(s!("tone"), s!("ps_4_0"))?, None, Some(&mut tone)).map_err(e)?;
+                device.CreatePixelShader(&compile(s!("over"), s!("ps_4_0"))?, None, Some(&mut over)).map_err(e)?;
+                device.CreatePixelShader(&compile(s!("luma"), s!("ps_4_0"))?, None, Some(&mut luma)).map_err(e)?;
+                device.CreatePixelShader(&compile(s!("chroma"), s!("ps_4_0"))?, None, Some(&mut chroma)).map_err(e)?;
+                let mut params = None;
+                let bd = D3D11_BUFFER_DESC { ByteWidth: 16, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+                device.CreateBuffer(&bd, None, Some(&mut params)).map_err(e)?;
+                // The webcam's picture is premultiplied (its round edge fades out).
+                let mut b = D3D11_BLEND_DESC::default();
+                b.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                    BlendEnable: true.into(),
+                    SrcBlend: D3D11_BLEND_ONE,
+                    DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                    BlendOp: D3D11_BLEND_OP_ADD,
+                    SrcBlendAlpha: D3D11_BLEND_ONE,
+                    DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+                    BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                    RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+                };
+                let mut blend = None;
+                device.CreateBlendState(&b, Some(&mut blend)).map_err(e)?;
+                Ok(Painter {
+                    device: device.clone(),
+                    ctx,
+                    lock: device.cast().ok(),
+                    vs: vs.ok_or("no shader")?,
+                    tone: tone.ok_or("no shader")?,
+                    over: over.ok_or("no shader")?,
+                    luma: luma.ok_or("no shader")?,
+                    chroma: chroma.ok_or("no shader")?,
+                    params: params.ok_or("no buffer")?,
+                    blend: blend.ok_or("no blending")?,
+                    hdr: None,
+                    cam: [None, None],
+                })
+            }
+        }
+
+        fn texture(&self, w: u32, h: u32, format: DXGI_FORMAT) -> Option<ID3D11Texture2D> {
+            let d = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                ..Default::default()
+            };
+            let mut t = None;
+            unsafe { self.device.CreateTexture2D(&d, None, Some(&mut t)).ok()? };
+            t
+        }
+
+        /// One full draw; the video pipeline shares the card's state, so it's kept out meanwhile.
+        unsafe fn draw(&self, ps: &ID3D11PixelShader, src: &ID3D11Texture2D, dst: &ID3D11Texture2D, at: (i32, i32, u32, u32), p: [f32; 4], blend: bool) -> bool {
+            self.draw_to(ps, src, dst, DXGI_FORMAT_UNKNOWN, at, p, blend)
+        }
+
+        /// `plane`: one plane of a video picture (its format), or unknown for the whole texture.
+        #[allow(clippy::too_many_arguments)]
+        unsafe fn draw_to(&self, ps: &ID3D11PixelShader, src: &ID3D11Texture2D, dst: &ID3D11Texture2D, plane: DXGI_FORMAT, at: (i32, i32, u32, u32), p: [f32; 4], blend: bool) -> bool {
+            let (mut srv, mut rtv) = (None, None);
+            let desc = D3D11_RENDER_TARGET_VIEW_DESC {
+                Format: plane,
+                ViewDimension: D3D11_RTV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D11_RENDER_TARGET_VIEW_DESC_0 { Texture2D: D3D11_TEX2D_RTV { MipSlice: 0 } },
+            };
+            let desc = (plane != DXGI_FORMAT_UNKNOWN).then_some(&desc as *const _);
+            if self.device.CreateShaderResourceView(src, None, Some(&mut srv)).is_err() || self.device.CreateRenderTargetView(dst, desc, Some(&mut rtv)).is_err() {
+                return false;
+            }
+            if let Some(l) = &self.lock {
+                l.Enter();
+            }
+            let c = &self.ctx;
+            c.UpdateSubresource(&self.params, 0, None, p.as_ptr() as _, 0, 0);
+            c.IASetInputLayout(None);
+            c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            c.VSSetShader(&self.vs, None);
+            c.GSSetShader(None, None);
+            c.PSSetShader(ps, None);
+            c.PSSetConstantBuffers(0, Some(&[Some(self.params.clone())]));
+            c.PSSetShaderResources(0, Some(&[srv]));
+            c.RSSetState(None);
+            c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: at.0 as f32, TopLeftY: at.1 as f32, Width: at.2 as f32, Height: at.3 as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
+            c.OMSetDepthStencilState(None, 0);
+            if blend {
+                c.OMSetBlendState(&self.blend, None, u32::MAX);
+            } else {
+                c.OMSetBlendState(None, None, u32::MAX);
+            }
+            c.OMSetRenderTargets(Some(&[rtv]), None);
+            c.Draw(3, 0);
+            c.OMSetRenderTargets(Some(&[None]), None);
+            c.PSSetShaderResources(0, Some(&[None]));
+            if let Some(l) = &self.lock {
+                l.Leave();
+            }
+            true
+        }
+
+        /// Convert part (`bx`) of an HDR screen picture into `dst` (normal colours).
+        pub fn tone(&mut self, src: &ID3D11Texture2D, bx: &D3D11_BOX, dst: &ID3D11Texture2D, t: Tone) -> bool {
+            let (w, h) = (bx.right - bx.left, bx.bottom - bx.top);
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            unsafe { src.GetDesc(&mut d) };
+            if !matches!(&self.hdr, Some((_, a, b)) if (*a, *b) == (w, h)) {
+                self.hdr = self.texture(w, h, d.Format).map(|t| (t, w, h));
+            }
+            let Some((copy, _, _)) = self.hdr.clone() else { return false };
+            unsafe {
+                self.ctx.CopySubresourceRegion(&copy, 0, 0, 0, 0, src, 0, Some(bx));
+                self.draw(&self.tone, &copy, dst, (0, 0, w, h), [t.scale, t.peak, t.knee, 0.0], false)
+            }
+        }
+
+        /// A video picture (NV12) the encoder can take and the card can draw into.
+        pub fn video_texture(&self, w: u32, h: u32) -> Option<ID3D11Texture2D> {
+            let d = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                ..Default::default()
+            };
+            let mut t = None;
+            unsafe { self.device.CreateTexture2D(&d, None, Some(&mut t)).ok()? };
+            t
+        }
+
+        /// A picture for memory uploads (B,G,R,X).
+        pub fn picture_texture(&self, w: u32, h: u32) -> Option<ID3D11Texture2D> {
+            self.texture(w, h, DXGI_FORMAT_B8G8R8A8_UNORM)
+        }
+
+        pub fn upload(&self, t: &ID3D11Texture2D, px: &[u8], w: u32) {
+            unsafe { self.ctx.UpdateSubresource(t, 0, None, px.as_ptr() as _, w * 4, 0) };
+        }
+
+        /// Turn a screen picture into a video picture (BT.709, 16-235).
+        pub fn to_video(&self, src: &ID3D11Texture2D, dst: &ID3D11Texture2D, w: u32, h: u32) -> bool {
+            unsafe {
+                self.draw_to(&self.luma, src, dst, DXGI_FORMAT_R8_UNORM, (0, 0, w, h), [0.0; 4], false)
+                    && self.draw_to(&self.chroma, src, dst, DXGI_FORMAT_R8G8_UNORM, (0, 0, w / 2, h / 2), [0.0; 4], false)
+            }
+        }
+
+        /// A new webcam picture (premultiplied B,G,R,A).
+        pub fn set_overlay(&mut self, px: &[u8], w: u32, h: u32) {
+            self.set_picture(0, px, w, h);
+        }
+
+        /// The pointer's ring (premultiplied B,G,R,A).
+        pub fn set_mark(&mut self, px: &[u8], w: u32, h: u32) {
+            self.set_picture(1, px, w, h);
+        }
+
+        /// Lay the pointer's ring over `dst` at (x, y), which may be partly outside it.
+        pub fn mark(&self, dst: &ID3D11Texture2D, x: i32, y: i32) {
+            if let Some((t, w, h)) = &self.cam[1] {
+                unsafe { self.draw(&self.over, t, dst, (x, y, *w, *h), [x as f32, y as f32, 0.0, 0.0], true) };
+            }
+        }
+
+        fn set_picture(&mut self, slot: usize, px: &[u8], w: u32, h: u32) {
+            if !matches!(&self.cam[slot], Some((_, a, b)) if (*a, *b) == (w, h)) {
+                self.cam[slot] = self.texture(w, h, DXGI_FORMAT_B8G8R8A8_UNORM).map(|t| (t, w, h));
+            }
+            if let Some((t, _, _)) = &self.cam[slot] {
+                unsafe { self.ctx.UpdateSubresource(t, 0, None, px.as_ptr() as _, w * 4, 0) };
+            }
+        }
+
+        /// Lay the webcam's picture over `dst` at (x, y).
+        pub fn overlay(&self, dst: &ID3D11Texture2D, x: u32, y: u32) {
+            if let Some((t, w, h)) = &self.cam[0] {
+                unsafe { self.draw(&self.over, t, dst, (x as i32, y as i32, *w, *h), [x as f32, y as f32, 0.0, 0.0], true) };
+            }
+        }
+    }
+
+    /// The screen's HDR state: None when it shows normal colours, else (SDR white, peak) in nits.
+    pub fn hdr_state(output: &windows::Win32::Graphics::Dxgi::IDXGIOutput1) -> Option<(f32, f32)> {
+        use windows::Win32::Graphics::Dxgi::IDXGIOutput6;
+        let o6: IDXGIOutput6 = output.cast().ok()?;
+        let d = unsafe { o6.GetDesc1().ok()? };
+        if d.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 {
+            return None;
+        }
+        let peak = if d.MaxLuminance > 0.0 { d.MaxLuminance } else { 1000.0 };
+        Some((sdr_white(&d.DeviceName).unwrap_or(200.0), peak))
+    }
+
+    /// Windows' "SDR content brightness" of the screen, in nits.
+    fn sdr_white(device: &[u16; 32]) -> Option<f32> {
+        use windows::Win32::Devices::Display::*;
+        unsafe {
+            let (mut np, mut nm) = (0u32, 0u32);
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).0 != 0 {
+                return None;
+            }
+            let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+            if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None).0 != 0 {
+                return None;
+            }
+            for p in paths.iter().take(np as usize) {
+                let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+                name.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+                name.header.size = std::mem::size_of_val(&name) as u32;
+                name.header.adapterId = p.sourceInfo.adapterId;
+                name.header.id = p.sourceInfo.id;
+                if DisplayConfigGetDeviceInfo(&mut name.header) != 0 || name.viewGdiDeviceName != *device {
+                    continue;
+                }
+                let mut w = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
+                w.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+                w.header.size = std::mem::size_of_val(&w) as u32;
+                w.header.adapterId = p.targetInfo.adapterId;
+                w.header.id = p.targetInfo.id;
+                if DisplayConfigGetDeviceInfo(&mut w.header) == 0 {
+                    return Some(w.SDRWhiteLevel as f32 * 80.0 / 1000.0);
+                }
+            }
+            None
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::*;
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+
+    fn half(f: f32) -> u16 {
+        // Enough for this test's values (0 and 2^-14..65504), rounded to nearest.
+        if f == 0.0 {
+            return 0;
+        }
+        let s = if f < 0.0 { 0x8000 } else { 0 };
+        let f = f.abs();
+        let e = f.log2().floor() as i32;
+        if e < -14 {
+            return s | (f * 2f32.powi(24)).round() as u16;
+        }
+        let m = ((f / 2f32.powi(e) - 1.0) * 1024.0).round() as i32;
+        s | (((e + 15) << 10) + m) as u16
+    }
+
+    fn device() -> (ID3D11Device, ID3D11DeviceContext) {
+        let (mut d, mut c) = (None, None);
+        unsafe {
+            for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+                if D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d), None, Some(&mut c)).is_ok() {
+                    break;
+                }
+            }
+        }
+        (d.unwrap(), c.unwrap())
+    }
+
+    unsafe fn texture(d: &ID3D11Device, w: u32, h: u32, f: DXGI_FORMAT, bind: u32, data: Option<(&[u8], u32)>, staging: bool) -> ID3D11Texture2D {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: f,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: if staging { D3D11_USAGE_STAGING } else { D3D11_USAGE_DEFAULT },
+            BindFlags: bind,
+            CPUAccessFlags: if staging { D3D11_CPU_ACCESS_READ.0 as u32 } else { 0 },
+            MiscFlags: 0,
+        };
+        let init = data.map(|(b, pitch)| D3D11_SUBRESOURCE_DATA { pSysMem: b.as_ptr() as _, SysMemPitch: pitch, SysMemSlicePitch: 0 });
+        let mut t = None;
+        d.CreateTexture2D(&desc, init.as_ref().map(|i| i as *const _), Some(&mut t)).unwrap();
+        t.unwrap()
+    }
+
+    unsafe fn read(d: &ID3D11Device, c: &ID3D11DeviceContext, t: &ID3D11Texture2D, w: u32, h: u32) -> Vec<u8> {
+        let st = texture(d, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, 0, None, true);
+        c.CopyResource(&st, t);
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        c.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+        let mut v = Vec::new();
+        for y in 0..h as usize {
+            v.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w as usize * 4));
+        }
+        c.Unmap(&st, 0);
+        v
+    }
+
+    /// A made-up HDR screen: every normal colour comes back exactly as the program drew it, and
+    /// highlights do what the mode says. Off screen; no HDR screen needed.
+    #[test]
+    fn hdr_pictures_become_the_colours_programs_drew() {
+        let (d, c) = device();
+        let mut p = Painter::new(&d).unwrap();
+        let linear = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        for white in [80.0f32, 200.0, 280.0, 480.0] {
+            // 256 × 3 pixels: grey ramp, colours, and one row of highlights.
+            let (w, h) = (256u32, 3u32);
+            let mut want = Vec::new();
+            let mut fp = Vec::new();
+            let mut lin = Vec::new();
+            for y in 0..h {
+                for x in 0..w {
+                    let sdr = match y {
+                        0 => [x as u8; 3],
+                        1 => [x as u8, (x * 7) as u8, 255 - x as u8],
+                        _ => [0; 3],
+                    };
+                    let l = if y < 2 { sdr.map(|v| linear(v) * white / 80.0) } else { [x as f32 / 20.0, x as f32 / 40.0, 0.1] };
+                    want.push(sdr);
+                    lin.push(l);
+                    for v in [l[0], l[1], l[2], 1.0] {
+                        fp.extend_from_slice(&half(v).to_le_bytes());
+                    }
+                }
+            }
+            unsafe {
+                let src = texture(&d, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, Some((&fp, w * 8)), false);
+                let dst = texture(&d, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, None, false);
+                let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
+                let exact = Tone::new(HdrMode::Exact, false, white, 1000.0);
+                assert!(p.tone(&src, &bx, &dst, exact));
+                let got = read(&d, &c, &dst, w, h);
+                for (g, s) in got.chunks_exact(4).zip(&want).take(512) {
+                    assert_eq!([g[2], g[1], g[0]], *s, "white at {white} nits");
+                }
+                // Highlights keep their hue and never overflow; `Bright` still tells them apart.
+                let bright = Tone::new(HdrMode::Auto, true, white, 1000.0);
+                assert!(bright.knee < 1.0);
+                for t in [exact, bright] {
+                    assert!(p.tone(&src, &bx, &dst, t));
+                    let got = read(&d, &c, &dst, w, h);
+                    for (g, l) in got.chunks_exact(4).zip(&lin) {
+                        let a = t.apply(*l);
+                        for k in 0..3 {
+                            assert!((g[2 - k] as f32 - a[k] * 255.0).abs() < 1.3, "{t:?} {l:?}: {g:?} for {a:?}");
+                        }
+                    }
+                    if t == bright {
+                        // 2 and 4 SDR whites: both at full red when exact, different here.
+                        let (one, two) = (t.apply([white / 80.0 * 1.2; 3]), t.apply([white / 80.0 * 1.9; 3]));
+                        assert!(two[0] > one[0] + 0.005 && two[0] <= 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The processor's conversion gives what the formulas say.
+    #[test]
+    fn video_conversion_is_exact() {
+        for c in [[30u8, 200, 20], [255, 0, 255], [255, 255, 255], [0, 0, 0], [12, 99, 240]] {
+            let px = [c[2], c[1], c[0], 255].repeat(16);
+            let n = to_nv12(&px, 4, 4);
+            let [r, g, b] = c.map(|v| v as f64 / 255.0);
+            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let want = [16.0 + 219.0 * y, 128.0 + 224.0 * (b - y) / 1.8556, 128.0 + 224.0 * (r - y) / 1.5748];
+            for (got, w) in [n[5], n[16], n[17]].iter().zip(want) {
+                assert!((*got as f64 - w).abs() <= 0.51, "{c:?}: {got} for {w:.2}");
+            }
+        }
+    }
+
+    /// The webcam's picture lands where it should, solid inside and see-through outside.
+    #[test]
+    fn overlay_is_laid_over_exactly() {
+        let (d, c) = device();
+        let mut p = Painter::new(&d).unwrap();
+        let (w, h) = (64u32, 48u32);
+        let base = vec![100u8; (w * h * 4) as usize];
+        unsafe {
+            let dst = texture(&d, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32, Some((&base, w * 4)), false);
+            // 8 × 4: left half solid (10, 20, 30), next quarter half see-through, the rest nothing.
+            let px: Vec<u8> = (0..32).flat_map(|i| match i % 8 { 0..=3 => [10u8, 20, 30, 255], 4 | 5 => [64, 64, 64, 128], _ => [0; 4] }).collect();
+            p.set_overlay(&px, 8, 4);
+            p.overlay(&dst, 40, 30);
+            let got = read(&d, &c, &dst, w, h);
+            let at = |x: u32, y: u32| &got[((y * w + x) * 4) as usize..][..3];
+            assert_eq!(at(40, 30), [10, 20, 30]);
+            assert_eq!(at(43, 33), [10, 20, 30]);
+            assert!((at(44, 31)[0] as i32 - 114).abs() <= 1, "{:?}", at(44, 31));
+            assert_eq!(at(46, 31), [100, 100, 100]);
+            assert_eq!(at(39, 30), [100, 100, 100]);
+            assert_eq!(at(40, 34), [100, 100, 100]);
+            // The pointer's ring, partly over the top-left edge: drawn where it overlaps, nothing breaks.
+            let r = crate::webcam::ring(true);
+            p.set_mark(&r.px, r.w, r.h);
+            p.mark(&dst, -20, -20);
+            let got = read(&d, &c, &dst, w, h);
+            let at = |x: u32, y: u32| &got[((y * w + x) * 4) as usize..][..3];
+            let cpu = {
+                let mut f = base.clone();
+                crate::webcam::blend_clipped(&mut f, w as usize, h as usize, &r, (-20, -20));
+                f
+            };
+            for (x, y) in [(2u32, 2u32), (4, 1), (25, 4)] {
+                let c = &cpu[((y * w + x) * 4) as usize..][..3];
+                for k in 0..3 {
+                    assert!((at(x, y)[k] as i32 - c[k] as i32).abs() <= 1, "({x},{y}): {:?} against {c:?}", at(x, y));
+                }
+            }
+            assert_eq!(at(60, 40), [100, 100, 100]);
+        }
+    }
+}

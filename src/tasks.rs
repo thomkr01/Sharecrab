@@ -1,0 +1,1173 @@
+//! What happens after a capture: save, copy, upload, remember.
+
+use crate::history::{self, Item, Kind};
+use crate::naming::{self, NameInfo};
+use crate::settings::{ImageFormat, Settings};
+use image::RgbaImage;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+
+pub enum Event {
+    Captured(Item),
+    Uploaded { id: u64, url: String },
+    Failed(String),
+    Status(String),
+    Recording(bool),
+    ShowWindow,
+    Exit,
+    HotkeyProblems(Vec<String>),
+    /// Text read from a picture (or why it couldn't be read).
+    OcrText(Result<String, String>),
+    /// What the AI service said about a picture.
+    Analysis(Result<String, String>),
+    /// A ShareX setup was brought over.
+    ShareXImported(Box<crate::sharex_import::Outcome>),
+    /// A capture to finish in the editor first (after-capture step "Open in editor").
+    EditCapture(Box<(RgbaImage, crate::editor::Pending)>),
+    /// Show a picture pinned on top of everything.
+    Pin(Box<RgbaImage>),
+    /// The after-capture window: the capture and its steps, to change before they run.
+    AfterCaptureWindow(Box<(RgbaImage, crate::editor::Pending)>),
+    /// A newer Sharecrab is on GitHub.
+    UpdateAvailable(Box<crate::updates::Release>),
+    /// The after-upload window: the file and its link.
+    AfterUpload(Box<(Item, String)>),
+    /// Ask before uploading this file (and whether to delete it after).
+    BeforeUpload(Box<(Item, bool)>),
+    /// Show a link (or any text) as a QR code.
+    ShowQr(String),
+    /// QR codes read from the screen.
+    QrFound(Vec<String>),
+    /// A colour picked from the screen (#RRGGBB).
+    ColorPicked(String),
+    /// Show what's on the clipboard before uploading it (true: bring the window forward).
+    ClipboardPreview(bool),
+    /// Auto capture switched on or off.
+    AutoCapture(bool),
+    /// A saved PNG was made smaller in the background.
+    Shrunk { id: u64, bytes: u64 },
+    /// Open one of the window's pages (from a hotkey).
+    OpenPage(crate::settings::Action),
+    ClosePins,
+}
+
+/// Read text from a picture on a background thread and report it to the window.
+/// Ask the AI service about a picture; the answer comes as an event.
+pub fn start_analysis(shared: Arc<Shared>, img: RgbaImage) {
+    std::thread::spawn(move || {
+        shared.send(Event::Status("Asking about the picture\u{2026}".into()));
+        let s = shared.settings();
+        shared.send(Event::Analysis(crate::analyze::ask(&s, &img)));
+    });
+}
+
+pub fn start_ocr(shared: Arc<Shared>, img: RgbaImage) {
+    std::thread::spawn(move || {
+        let s = shared.settings();
+        shared.send(Event::Status("Reading the text…".into()));
+        let result = crate::ocr::read_text(&img, &s.ocr_language, s.ocr_scale, s.ocr_single_line);
+        if let Ok(text) = &result {
+            if s.ocr_auto_copy && !text.trim().is_empty() {
+                copy_text(text);
+            }
+        }
+        shared.send(Event::OcrText(result));
+    });
+}
+
+pub struct Shared {
+    pub settings: Mutex<Settings>,
+    pub tx: Mutex<Sender<Event>>,
+    /// The window's drawing context, once the window exists (the tray helper starts earlier;
+    /// events sent before then wait in the queue and are handled on the first frame).
+    pub ctx: std::sync::OnceLock<eframe::egui::Context>,
+}
+
+impl Shared {
+    pub fn send(&self, e: Event) {
+        // The local log keeps what happened (as ShareX's log does); nothing leaves this PC.
+        match &e {
+            Event::Failed(m) => crate::applog::line(&format!("Error: {m}")),
+            Event::Captured(it) => crate::applog::line(&format!("{} saved: {}", it.source, it.path)),
+            Event::Uploaded { url, .. } => crate::applog::line(&format!("Upload completed: {url}")),
+            Event::Recording(on) => crate::applog::line(if *on { "Screen recording started." } else { "Screen recording stopped." }),
+            _ => {}
+        }
+        if let Ok(tx) = self.tx.lock() {
+            let _ = tx.send(e);
+        }
+        if let Some(ctx) = self.ctx.get() {
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+}
+
+/// Encode with the chosen format. Rule from TaskHelpers.PrepareImage (token 0x0600119f): when
+/// "auto use JPEG" is on and the format isn't JPEG, a result bigger than size_kb * 1000 bytes is
+/// re-saved as JPEG — at the set quality, or (auto quality) starting at 100 and stepping down by
+/// 2 until it fits or reaches 70 (SkiaImageHelpers.SaveJPEGAutoQuality, token 0x060005a5).
+pub fn encode(img: &RgbaImage, s: &Settings) -> Result<(Vec<u8>, &'static str), String> {
+    let mut buf = Vec::new();
+    let ext = match s.image_format {
+        ImageFormat::Png => {
+            png_bytes(img, s.fast_png, &mut buf)?;
+            "png"
+        }
+        ImageFormat::Jpeg => {
+            jpeg_bytes(img, s.jpeg_quality, &mut buf)?;
+            return Ok((buf, "jpg"));
+        }
+        ImageFormat::WebP => {
+            let enc = image::codecs::webp::WebPEncoder::new_lossless(Cursor::new(&mut buf));
+            enc.encode(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
+                .map_err(|e| e.to_string())?;
+            "webp"
+        }
+    };
+    let limit = s.auto_jpeg_kb as u64 * 1000;
+    if s.auto_jpeg && buf.len() as u64 > limit {
+        let jpg = if s.auto_jpeg_quality {
+            jpeg_auto_quality(img, limit, 2, 70, 100)?
+        } else {
+            let mut jpg = Vec::new();
+            jpeg_bytes(img, s.jpeg_quality, &mut jpg)?;
+            jpg
+        };
+        return Ok((jpg, "jpg"));
+    }
+    Ok((buf, ext))
+}
+
+fn jpeg_auto_quality(img: &RgbaImage, limit: u64, step: u8, min_q: u8, max_q: u8) -> Result<Vec<u8>, String> {
+    let step = step.clamp(1, 100) as i32;
+    let (min_q, max_q) = (min_q.min(100) as i32, max_q.min(100) as i32);
+    if min_q >= max_q {
+        let mut out = Vec::new();
+        jpeg_bytes(img, min_q as u8, &mut out)?;
+        return Ok(out);
+    }
+    let mut q = max_q;
+    let mut out = Vec::new();
+    while q >= min_q {
+        out.clear();
+        jpeg_bytes(img, q.max(1) as u8, &mut out)?;
+        if out.len() as u64 <= limit {
+            break;
+        }
+        q -= step;
+    }
+    Ok(out)
+}
+
+/// Lossless either way. The Paeth filter measured as fast as it gets for the same size on a
+/// 2560×1440 screenshot (69 ms against 101 ms for adaptive filtering, 0.3 % bigger); with fast it
+/// squeezes less: 13 ms, about 10 % bigger files, the very same pixels.
+pub fn png_bytes(img: &RgbaImage, fast: bool, buf: &mut Vec<u8>) -> Result<(), String> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder;
+    let level = if fast { CompressionType::Fast } else { CompressionType::Default };
+    let enc = PngEncoder::new_with_quality(Cursor::new(buf), level, FilterType::Paeth);
+    if img.pixels().all(|p| p[3] == 255) {
+        // Screenshots are opaque: store RGB, a quarter less to compress.
+        let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+        enc.write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
+    } else {
+        // Pictures with see-through parts (from the editor) keep them.
+        enc.write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
+    }
+    .map_err(|e| e.to_string())
+}
+
+fn jpeg_bytes(img: &RgbaImage, quality: u8, buf: &mut Vec<u8>) -> Result<(), String> {
+    let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(buf), quality.clamp(1, 100));
+    enc.encode(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
+        .map_err(|e| e.to_string())
+}
+
+/// A free file path in this month's folder.
+/// What's on the clipboard to upload.
+pub enum ClipContent {
+    Picture(RgbaImage),
+    Files(Vec<PathBuf>),
+    Text(String),
+}
+
+/// What the clipboard holds: a picture first, then copied files, then text (text that is the path
+/// of a file counts as that file).
+pub fn read_clipboard() -> Option<ClipContent> {
+    let mut cb = arboard::Clipboard::new().ok()?;
+    if let Ok(img) = cb.get_image() {
+        if let Some(rgba) = RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned()) {
+            return Some(ClipContent::Picture(rgba));
+        }
+    }
+    if let Ok(files) = cb.get().file_list() {
+        let files: Vec<PathBuf> = files.into_iter().filter(|p| p.is_file()).collect();
+        if !files.is_empty() {
+            return Some(ClipContent::Files(files));
+        }
+    }
+    let text = cb.get_text().ok().filter(|t| !t.trim().is_empty())?;
+    let p = PathBuf::from(text.trim().trim_matches('"'));
+    if p.is_file() {
+        return Some(ClipContent::Files(vec![p]));
+    }
+    Some(ClipContent::Text(text))
+}
+
+/// Upload what was on the clipboard: a picture goes through the usual after-capture steps (and is
+/// uploaded even when uploading is off), files are uploaded as they are, text is saved as a .txt
+/// file in the screenshots folder and uploaded (as ShareX's text upload does).
+pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
+    let shared = shared.clone();
+    std::thread::spawn(move || {
+        let file = |p: PathBuf| {
+            let item = Item {
+                id: history::new_id(),
+                kind: Kind::File,
+                path: p.to_string_lossy().into_owned(),
+                time: naming::now().text(),
+                unix: naming::unix_time(),
+                url: String::new(),
+                source: "Clipboard".into(),
+                width: 0,
+                height: 0,
+                bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
+            };
+            shared.send(Event::Captured(item.clone()));
+            start_upload(shared.clone(), item);
+        };
+        match c {
+            ClipContent::Picture(rgba) => {
+                if let Ok(mut s) = shared.settings.lock() {
+                    // One-off: this one is uploaded even if uploading is off.
+                    let was = s.upload_image;
+                    s.upload_image = true;
+                    drop(s);
+                    after_capture(&shared, rgba, NameInfo::default(), false, "Clipboard");
+                    if let Ok(mut s) = shared.settings.lock() {
+                        s.upload_image = was;
+                    }
+                }
+            }
+            ClipContent::Files(list) => list.into_iter().for_each(file),
+            ClipContent::Text(text) => {
+                let s = shared.settings();
+                let p = new_path(&s, &NameInfo::default(), false, "txt");
+                match std::fs::write(&p, text.as_bytes()) {
+                    Ok(()) => file(p),
+                    Err(e) => shared.send(Event::Failed(format!("Couldn't save the text to upload it: {e}"))),
+                }
+            }
+        }
+    });
+}
+
+/// The small copy saved beside a capture (ShareX's thumbnail step): `thumbnail_width` wide, the
+/// height in proportion, never bigger than the picture, named "<name>-thumbnail". Its path.
+pub fn save_thumbnail(img: &RgbaImage, beside: &Path, s: &Settings) -> Result<PathBuf, String> {
+    let w = s.thumbnail_width.clamp(1, img.width().max(1));
+    let h = ((img.height() as u64 * w as u64) / img.width().max(1) as u64).max(1) as u32;
+    let small = image::imageops::resize(img, w, h, image::imageops::FilterType::Lanczos3);
+    let stem = beside.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = beside.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| "png".into());
+    let to = beside.with_file_name(format!("{stem}-thumbnail.{ext}"));
+    let (bytes, _) = encode(&small, &Settings { auto_jpeg: false, ..s.clone() })?;
+    std::fs::write(&to, bytes).map_err(|e| e.to_string())?;
+    Ok(to)
+}
+
+/// Share a link with the chosen service (ShareX's "Share URL" after-upload step): its share page
+/// opens in the browser (or the mail program), or Pushbullet gets it.
+pub fn share_link(s: &Settings, url: &str) -> Result<(), String> {
+    share_link_with(s, s.share_service, url)
+}
+
+pub fn share_link_with(s: &Settings, service: crate::settings::ShareService, url: &str) -> Result<(), String> {
+    match service.address(url, &s.share_custom) {
+        Some(a) if a.trim().is_empty() => Err("set the custom address first (Destinations \u{203A} Share links)".into()),
+        Some(a) => {
+            open_url_any(&a);
+            Ok(())
+        }
+        None => {
+            if s.pushbullet_token.trim().is_empty() {
+                return Err("Pushbullet needs your access token (Destinations \u{203A} Share links)".into());
+            }
+            let body = serde_json::json!({"type": "link", "title": "Sharecrab", "url": url}).to_string();
+            ureq::post("https://api.pushbullet.com/v2/pushes")
+                .header("Access-Token", s.pushbullet_token.trim())
+                .header("Content-Type", "application/json")
+                .send(body.as_bytes())
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+    }
+}
+
+/// The after-capture steps for one capture: the settings', or what the quick task menu or the
+/// after-capture window chose. In ShareX's order (AfterCaptureTasks).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Steps {
+    pub beautify: bool,
+    pub effects: bool,
+    pub annotate: bool,
+    pub copy_image: bool,
+    pub pin: bool,
+    pub print: bool,
+    pub save: bool,
+    pub save_dialog: bool,
+    pub thumbnail: bool,
+    pub actions: bool,
+    pub copy_file: bool,
+    pub copy_file_path: bool,
+    pub copy_folder_path: bool,
+    pub show_in_folder: bool,
+    pub analyze: bool,
+    pub qr: bool,
+    pub ocr: bool,
+    pub before_upload: bool,
+    pub upload: bool,
+    pub delete_after: bool,
+}
+
+impl Steps {
+    pub fn from(s: &Settings) -> Steps {
+        Steps {
+            beautify: s.beautify_image,
+            effects: s.add_effects,
+            annotate: s.open_editor,
+            copy_image: s.copy_image,
+            pin: s.pin_to_screen,
+            print: s.print_image,
+            save: s.save_image,
+            save_dialog: s.save_image && s.save_as_dialog,
+            thumbnail: s.save_thumbnail,
+            actions: s.run_actions,
+            copy_file: s.copy_file,
+            copy_file_path: s.copy_file_path,
+            copy_folder_path: s.copy_folder_path,
+            show_in_folder: s.open_folder,
+            analyze: s.analyze_image,
+            qr: s.scan_qr,
+            ocr: s.do_ocr,
+            before_upload: s.before_upload_window,
+            upload: s.upload_image,
+            delete_after: s.delete_after_upload,
+        }
+    }
+
+    /// Each step with its words, for ticking.
+    pub fn rows(&mut self) -> [(&'static str, &mut bool); 20] {
+        [
+            ("Beautify", &mut self.beautify),
+            ("Add image effect", &mut self.effects),
+            ("Open in image editor", &mut self.annotate),
+            ("Copy image to clipboard", &mut self.copy_image),
+            ("Pin to screen", &mut self.pin),
+            ("Print", &mut self.print),
+            ("Save image to file", &mut self.save),
+            ("Save with a \"Save as\" dialog", &mut self.save_dialog),
+            ("Save a thumbnail too", &mut self.thumbnail),
+            ("Run other programs (actions)", &mut self.actions),
+            ("Copy file to clipboard", &mut self.copy_file),
+            ("Copy file path", &mut self.copy_file_path),
+            ("Copy folder path", &mut self.copy_folder_path),
+            ("Show file in folder", &mut self.show_in_folder),
+            ("Analyse the picture (AI)", &mut self.analyze),
+            ("Scan for QR codes", &mut self.qr),
+            ("Read the text (OCR)", &mut self.ocr),
+            ("Ask before uploading", &mut self.before_upload),
+            ("Upload", &mut self.upload),
+            ("Delete the file after uploading", &mut self.delete_after),
+        ]
+    }
+}
+
+/// The quick task menu's choices (ShareX's default quick tasks): words and steps.
+pub fn quick_tasks() -> Vec<(&'static str, Steps)> {
+    let st = |f: &dyn Fn(&mut Steps)| {
+        let mut s = Steps::default();
+        f(&mut s);
+        s
+    };
+    vec![
+        ("Save, upload, copy URL", st(&|s| (s.save, s.upload) = (true, true))),
+        ("Save, copy image", st(&|s| (s.save, s.copy_image) = (true, true))),
+        ("Save, copy image file", st(&|s| (s.save, s.copy_file) = (true, true))),
+        ("Annotate, save, upload, copy URL", st(&|s| (s.annotate, s.save, s.upload) = (true, true, true))),
+        ("Annotate, save, copy image", st(&|s| (s.annotate, s.save, s.copy_image) = (true, true, true))),
+        ("Annotate, save, copy image file", st(&|s| (s.annotate, s.save, s.copy_file) = (true, true, true))),
+        ("Upload, copy URL", st(&|s| s.upload = true)),
+        ("Save", st(&|s| s.save = true)),
+        ("Copy image", st(&|s| s.copy_image = true)),
+        ("Annotate", st(&|s| s.annotate = true)),
+    ]
+}
+
+/// The steps that change the picture itself (before it's copied or saved).
+pub fn image_steps(img: RgbaImage, st: &Steps, s: &Settings) -> RgbaImage {
+    let mut img = img;
+    if st.beautify {
+        let [a, b] = s.beautify_colours;
+        img = crate::imgtools::beautify(&img, s.beautify_pad, s.beautify_radius, a, b);
+    }
+    if st.effects {
+        let e = crate::imgtools::Effect::ALL[s.effect.min(crate::imgtools::Effect::ALL.len() - 1)];
+        img = crate::imgtools::effect(&img, e, s.effect_strength);
+    }
+    img
+}
+
+/// Run the enabled actions (other programs) on a file. How many were started.
+pub fn run_actions(s: &Settings, file: &Path) -> Result<usize, String> {
+    let mut n = 0;
+    for a in s.actions.iter().filter(|a| a.enabled && !a.program.trim().is_empty()) {
+        let (program, args) = a.command(file);
+        let mut cmd = std::process::Command::new(&program);
+        cmd.args(&args);
+        #[cfg(windows)]
+        if a.hidden {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.spawn().map_err(|e| format!("{}: {e}", a.name))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) -> PathBuf {
+    let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern));
+    let _ = std::fs::create_dir_all(&dir);
+    // TaskHelpers.GetFileName: the active-window pattern is used when a window title is known.
+    let pattern = if window_capture && !info.title.trim().is_empty() && !s.name_pattern_window.is_empty() {
+        &s.name_pattern_window
+    } else {
+        &s.name_pattern
+    };
+    let base = naming::expand(pattern, info, 0);
+    let mut path = dir.join(format!("{base}.{ext}"));
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("{base} ({n}).{ext}"));
+        n += 1;
+    }
+    path
+}
+
+pub fn copy_image(img: &RgbaImage) -> Result<(), String> {
+    copy_image_with(img, None)
+}
+
+/// Put a picture on the clipboard in the two forms apps read fastest: a "PNG" (the very bytes
+/// that were saved, when given, so nothing is encoded twice) and a classic 24-bit CF_DIB, which
+/// every Windows program understands and Windows turns into its other picture formats on request.
+/// Screenshots have no transparency, so there's no alpha to carry or for apps to process.
+pub fn copy_image_with(img: &RgbaImage, saved_png: Option<&[u8]>) -> Result<(), String> {
+    let png_owned;
+    let png: &[u8] = match saved_png {
+        Some(p) => p,
+        None => {
+            png_owned = clipboard_png(img)?;
+            &png_owned
+        }
+    };
+    let dib = dib24(img);
+    #[cfg(windows)]
+    {
+        win_clipboard::set(&[(win_clipboard::Format::Dib, &dib), (win_clipboard::Format::Png, png)])
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (png, dib);
+        let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        cb.set_image(arboard::ImageData {
+            width: img.width() as usize,
+            height: img.height() as usize,
+            bytes: std::borrow::Cow::Borrowed(img.as_raw()),
+        })
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// A quick PNG for the clipboard when no saved PNG is at hand. PNG is lossless, so "fast" only
+/// means less squeezing, never fewer details. Opaque pictures (every screenshot) go as RGB; a
+/// picture with real transparency (from the editor) keeps it.
+fn clipboard_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::with_capacity((img.width() * img.height()) as usize);
+    png_bytes(img, true, &mut buf)?;
+    Ok(buf)
+}
+
+/// BITMAPINFOHEADER + 24-bit bottom-up rows (each padded to 4 bytes): the classic CF_DIB.
+fn dib24(img: &RgbaImage) -> Vec<u8> {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let stride = (w * 3 + 3) & !3;
+    let mut out = Vec::with_capacity(40 + stride * h);
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(h as i32).to_le_bytes()); // positive: bottom-up (what Word expects)
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    out.extend_from_slice(&((stride * h) as u32).to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+    let src = img.as_raw();
+    let pad = stride - w * 3;
+    for y in (0..h).rev() {
+        for p in src[y * w * 4..][..w * 4].chunks_exact(4) {
+            out.extend_from_slice(&[p[2], p[1], p[0]]);
+        }
+        out.extend(std::iter::repeat_n(0u8, pad));
+    }
+    out
+}
+
+#[cfg(windows)]
+mod win_clipboard {
+    use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+    pub enum Format {
+        Dib,
+        Png,
+        /// UTF-16 text ending in a zero.
+        Text,
+        /// A DROPFILES list of files (pasted as files in Explorer, chat apps, mail...).
+        Files,
+    }
+
+    pub fn set(items: &[(Format, &[u8])]) -> Result<(), String> {
+        unsafe {
+            // Another program may hold the clipboard for a moment: try a few times.
+            let mut opened = false;
+            for _ in 0..10 {
+                if OpenClipboard(std::ptr::null_mut()) != 0 {
+                    opened = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            if !opened {
+                return Err("the clipboard is busy".into());
+            }
+            EmptyClipboard();
+            let png_name: Vec<u16> = "PNG\0".encode_utf16().collect();
+            let mut ok = true;
+            for (format, data) in items {
+                let id = match format {
+                    Format::Dib => 8, // CF_DIB
+                    Format::Png => RegisterClipboardFormatW(png_name.as_ptr()),
+                    Format::Text => 13, // CF_UNICODETEXT
+                    Format::Files => 15, // CF_HDROP
+                };
+                let mem = GlobalAlloc(GMEM_MOVEABLE, data.len());
+                if mem.is_null() {
+                    ok = false;
+                    continue;
+                }
+                let ptr = GlobalLock(mem) as *mut u8;
+                if ptr.is_null() {
+                    GlobalFree(mem);
+                    ok = false;
+                    continue;
+                }
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+                GlobalUnlock(mem);
+                // On success the clipboard owns the memory.
+                if SetClipboardData(id, mem as HANDLE).is_null() {
+                    GlobalFree(mem);
+                    ok = false;
+                }
+            }
+            CloseClipboard();
+            if ok { Ok(()) } else { Err("not every picture format could be put on the clipboard".into()) }
+        }
+    }
+}
+
+/// Text and files on the clipboard together: a text box pastes the text, a folder, chat or
+/// mail pastes the files (pictures, videos, the report).
+pub fn copy_text_and_files(text: &str, files: &[std::path::PathBuf]) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut t: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
+        t.shrink_to_fit();
+        // DROPFILES: offset of the list (20), a point and two flags (wide = 1), then each
+        // path in UTF-16 ending in a zero, and one more zero at the end.
+        let mut drop = Vec::new();
+        drop.extend_from_slice(&20u32.to_le_bytes());
+        drop.extend_from_slice(&[0u8; 8]);
+        drop.extend_from_slice(&0u32.to_le_bytes());
+        drop.extend_from_slice(&1u32.to_le_bytes());
+        for f in files.iter().filter(|f| f.exists()) {
+            for c in f.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)) {
+                drop.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        drop.extend_from_slice(&0u16.to_le_bytes());
+        win_clipboard::set(&[(win_clipboard::Format::Text, &t), (win_clipboard::Format::Files, &drop)])
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = files;
+        copy_text(text);
+        Ok(())
+    }
+}
+
+pub fn copy_text(text: &str) {
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        let _ = cb.set_text(text.to_string());
+    }
+}
+
+/// Ask Windows to "open" something with its default handler: the default file manager for
+/// folders, the default viewer/player for files, the default browser for links.
+#[cfg(windows)]
+fn shell_open(target: &std::ffi::OsStr) {
+    crate::opener::open(target);
+}
+
+pub fn open_path(p: &Path) {
+    #[cfg(windows)]
+    shell_open(p.as_os_str());
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(p).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+    }
+}
+
+pub fn show_in_folder(p: &Path) {
+    // The shell's "open folder and select" call: file managers that replace Explorer as the
+    // default handle it; otherwise the folder opens in the default way.
+    #[cfg(windows)]
+    {
+        crate::opener::show_in_folder(p);
+    }
+    #[cfg(not(windows))]
+    if let Some(d) = p.parent() {
+        open_path(d);
+    }
+}
+
+/// Run the after-capture tasks for one picture.
+pub fn after_capture(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, window_capture: bool, source: &str) {
+    let steps = Steps::from(&shared.settings());
+    after_capture_with(shared, img, info, window_capture, source, steps);
+}
+
+/// Run these after-capture steps on a capture (the editor, pinning, the quick task menu and the
+/// after-capture window have been dealt with before).
+pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, window_capture: bool, source: &str, st: Steps) {
+    let s = shared.settings();
+    let img = image_steps(img, &st, &s);
+    if st.analyze {
+        start_analysis(shared.clone(), img.clone());
+    }
+    if st.qr {
+        let codes = crate::extras::qr_read(&img);
+        if !codes.is_empty() {
+            shared.send(Event::QrFound(codes));
+        }
+    }
+    if st.ocr {
+        start_ocr(shared.clone(), img.clone());
+    }
+    let needs_file = st.save || st.upload || st.print || st.actions || st.copy_file || st.copy_file_path || st.copy_folder_path || st.show_in_folder;
+    if !needs_file {
+        if st.copy_image {
+            match copy_image(&img) {
+                Ok(()) => shared.send(Event::Status("Copied to clipboard".into())),
+                Err(e) => shared.send(Event::Failed(format!("Couldn't copy the picture: {e}"))),
+            }
+        }
+        return;
+    }
+    let (bytes, ext) = match encode(&img, &s) {
+        Ok(v) => v,
+        Err(e) => {
+            shared.send(Event::Failed(format!("Couldn't encode the picture: {e}")));
+            return;
+        }
+    };
+    if st.copy_image {
+        // The saved PNG goes on the clipboard as it is: encoded once, small, quick to paste.
+        let saved_png = (ext == "png").then_some(&bytes[..]);
+        if let Err(e) = copy_image_with(&img, saved_png) {
+            shared.send(Event::Failed(format!("Couldn't copy the picture: {e}")));
+        }
+    }
+    let path = if st.save && st.save_dialog {
+        // After-capture step "Save image to file with dialog".
+        let suggested = new_path(&s, &info, window_capture, ext);
+        let picked = rfd::FileDialog::new()
+            .set_title("Save the capture")
+            .set_directory(suggested.parent().unwrap_or(Path::new(".")))
+            .set_file_name(suggested.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            .save_file();
+        match picked {
+            Some(p) => p,
+            None => {
+                shared.send(Event::Status("Not saved (Save as was cancelled).".into()));
+                return;
+            }
+        }
+    } else if st.save {
+        new_path(&s, &info, window_capture, ext)
+    } else {
+        let dir = std::env::temp_dir().join("Sharecrab");
+        let _ = std::fs::create_dir_all(&dir);
+        dir.join(format!("{}.{ext}", naming::expand(&s.name_pattern, &info, 0)))
+    };
+    if let Err(e) = std::fs::write(&path, &bytes) {
+        shared.send(Event::Failed(format!("Couldn't save {}: {e}", path.display())));
+        return;
+    }
+    let t = naming::now();
+    let item = Item {
+        id: history::new_id(),
+        kind: Kind::Image,
+        path: path.to_string_lossy().into_owned(),
+        time: t.text(),
+        unix: naming::unix_time(),
+        url: String::new(),
+        source: source.to_string(),
+        width: img.width(),
+        height: img.height(),
+        bytes: bytes.len() as u64,
+    };
+    if st.thumbnail && st.save {
+        if let Err(e) = save_thumbnail(&img, &path, &s) {
+            shared.send(Event::Failed(format!("Couldn't save the thumbnail: {e}")));
+        }
+    }
+    if st.copy_file_path {
+        copy_text(&item.path);
+    }
+    if st.copy_folder_path {
+        if let Some(d) = path.parent() {
+            copy_text(&d.display().to_string());
+        }
+    }
+    if st.copy_file {
+        // The file itself, ready to paste into a folder, chat or e-mail.
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            let _ = cb.set().file_list(&[&path]);
+        }
+    }
+    if st.show_in_folder {
+        show_in_folder(&path);
+    }
+    if st.print {
+        #[cfg(windows)]
+        if crate::opener::print_command(ext).is_none() {
+            shared.send(Event::Failed(format!("Windows has no printing set up for .{ext} pictures.")));
+        } else if !crate::opener::print(&path) {
+            shared.send(Event::Failed("Couldn't open printing for the picture.".into()));
+        }
+    }
+    if st.actions {
+        match run_actions(&s, &path) {
+            Ok(0) => shared.send(Event::Status("No action is switched on (Task settings \u{203A} Actions).".into())),
+            Ok(_) => {}
+            Err(e) => shared.send(Event::Failed(format!("An action didn't start: {e}"))),
+        }
+    }
+    if st.upload {
+        if st.before_upload {
+            shared.send(Event::BeforeUpload(Box::new((item.clone(), st.delete_after))));
+        } else {
+            start_upload_with(shared.clone(), item.clone(), st.delete_after);
+        }
+    }
+    // Squeezing waits when the file may be deleted after uploading.
+    let (id, squeeze) = (item.id, s.shrink_png && st.save && ext == "png" && !(st.upload && st.delete_after));
+    shared.send(Event::Captured(item));
+    if squeeze {
+        crate::squeeze::later(shared, id, &path);
+    }
+}
+
+/// Fetch what a link points to (up to 200 MB), keep it in the screenshots folder, and upload it
+/// to the chosen destination (ShareX's "Upload URL").
+pub fn upload_from_link(shared: Arc<Shared>, link: String) {
+    std::thread::spawn(move || {
+        shared.send(Event::Status(format!("Fetching {link}\u{2026}")));
+        let s = shared.settings();
+        match fetch_link(&s, &link) {
+            Ok(path) => {
+                let kind = match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+                    Some("png" | "jpg" | "jpeg" | "webp" | "bmp") => Kind::Image,
+                    Some("gif") => Kind::Gif,
+                    Some("mp4" | "webm" | "mkv" | "mov") => Kind::Video,
+                    _ => Kind::File,
+                };
+                let item = Item {
+                    id: history::new_id(),
+                    kind,
+                    bytes: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                    path: path.to_string_lossy().into_owned(),
+                    time: naming::now().text(),
+                    unix: naming::unix_time(),
+                    url: String::new(),
+                    source: "Link".into(),
+                    width: 0,
+                    height: 0,
+                };
+                shared.send(Event::Captured(item.clone()));
+                start_upload(shared, item);
+            }
+            Err(e) => shared.send(Event::Failed(format!("Couldn't fetch the link: {e}"))),
+        }
+    });
+}
+
+/// The file name a download gets: the link's own name when it has a usable one.
+pub fn link_file_name(link: &str, content_type: &str) -> String {
+    let path = link.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+    let last = path.rsplit('/').next().unwrap_or("");
+    let last: String = last.chars().filter(|c| !"<>:\"/\\|?*".contains(*c) && !c.is_control()).take(100).collect();
+    if path.matches('/').count() > 2 && last.contains('.') && !last.starts_with('.') {
+        return last;
+    }
+    let ext = match content_type.split(';').next().unwrap_or("").trim() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "video/mp4" => "mp4",
+        "text/plain" => "txt",
+        "text/html" => "html",
+        "application/pdf" => "pdf",
+        "application/zip" => "zip",
+        _ => "bin",
+    };
+    format!("download.{ext}")
+}
+
+fn fetch_link(s: &Settings, link: &str) -> Result<PathBuf, String> {
+    use std::io::Read;
+    let mut resp = ureq::get(link).header("User-Agent", "Sharecrab").call().map_err(|e| e.to_string())?;
+    let kind = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let name = link_file_name(link, &kind);
+    let mut data = Vec::new();
+    resp.body_mut().as_reader().take(200 * 1024 * 1024 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    if data.len() > 200 * 1024 * 1024 {
+        return Err("it's bigger than 200 MB".into());
+    }
+    let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let p = Path::new(&name);
+    let (stem, ext) = (p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default(), p.extension().map(|x| x.to_string_lossy().to_string()));
+    let mut path = dir.join(&name);
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(match &ext {
+            Some(e) => format!("{stem} ({n}).{e}"),
+            None => format!("{stem} ({n})"),
+        });
+        n += 1;
+    }
+    std::fs::write(&path, &data).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+pub fn start_upload(shared: Arc<Shared>, item: Item) {
+    start_upload_with(shared, item, false);
+}
+
+/// Upload; `delete_after`: the file is deleted from this PC once it's uploaded (ShareX's
+/// "Delete file after upload" step).
+pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
+    std::thread::spawn(move || {
+        let s = shared.settings();
+        shared.send(Event::Status(format!("Uploading {} to {}…", item.file_name(), s.service.short())));
+        match crate::upload::send(&s, Path::new(&item.path)) {
+            Ok(mut url) => {
+                if s.shorten_url {
+                    match crate::extras::shorten(&url) {
+                        Ok(short) => url = short,
+                        Err(e) => shared.send(Event::Failed(format!("Couldn't shorten the link: {e}"))),
+                    }
+                }
+                if s.show_qr {
+                    shared.send(Event::ShowQr(url.clone()));
+                }
+                if s.copy_url {
+                    copy_text(&url);
+                }
+                if s.open_url {
+                    open_url(&url);
+                }
+                if s.share_url {
+                    if let Err(e) = share_link(&s, &url) {
+                        shared.send(Event::Failed(format!("Couldn't share the link: {e}")));
+                    }
+                }
+                if s.after_upload_window {
+                    shared.send(Event::AfterUpload(Box::new((item.clone(), url.clone()))));
+                }
+                shared.send(Event::Uploaded { id: item.id, url });
+                if delete_after {
+                    match std::fs::remove_file(&item.path) {
+                        Ok(()) => shared.send(Event::Status(format!("{} deleted from this PC after uploading", item.file_name()))),
+                        Err(e) => shared.send(Event::Failed(format!("Uploaded, but couldn't delete the file: {e}"))),
+                    }
+                }
+            }
+            Err(e) => shared.send(Event::Failed(format!("Upload failed: {e}"))),
+        }
+    });
+}
+
+/// Open any address Windows understands (for example `ms-settings:` pages).
+pub fn open_url_any(url: &str) {
+    #[cfg(windows)]
+    shell_open(std::ffi::OsStr::new(url));
+    #[cfg(not(windows))]
+    let _ = url;
+}
+
+pub fn open_url(url: &str) {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        #[cfg(windows)]
+        shell_open(std::ffi::OsStr::new(url));
+        #[cfg(not(windows))]
+        open_path(Path::new(url));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sharing a link: each of ShareX's services gets the link, made safe for an address;
+    /// a custom address takes it where {url} is; Pushbullet sends instead of opening a page.
+    #[test]
+    fn share_addresses() {
+        use crate::settings::ShareService as S;
+        let url = "https://files.catbox.moe/a b.png?x=1&y=2";
+        let enc = "https%3A%2F%2Ffiles.catbox.moe%2Fa%20b.png%3Fx%3D1%26y%3D2";
+        for svc in S::ALL {
+            match svc.address(url, "https://example.com/share?u={url}") {
+                Some(a) => assert!(a.contains(enc), "{svc:?}: {a}"),
+                None => assert_eq!(svc, S::Pushbullet),
+            }
+        }
+        assert_eq!(S::Email.address(url, "").unwrap(), format!("mailto:?body={enc}"));
+        assert_eq!(S::from_sharex("Email"), Some(S::Email));
+        assert_eq!(S::from_sharex("BingVisualSearch"), Some(S::BingVisualSearch));
+        assert_eq!(Settings::default().share_service, S::Email, "ShareX's default");
+    }
+
+    /// An action really runs on a saved capture (hidden, so nothing shows): a copy of the file
+    /// appears where the action put it.
+    #[cfg(windows)]
+    #[test]
+    fn actions_run_for_real() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-action-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("shot 1.png");
+        std::fs::write(&file, b"picture").unwrap();
+        let mut s = Settings::default();
+        s.actions = vec![crate::settings::ExternalAction { name: "copy".into(), program: r"%windir%\System32\cmd.exe".into(), args: r#"/c copy "%input" "%input.bak""#.into(), enabled: true, hidden: true }];
+        assert_eq!(run_actions(&s, &file).unwrap(), 1);
+        let copy = dir.join("shot 1.png.bak");
+        for _ in 0..50 {
+            if copy.is_file() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(std::fs::read(&copy).unwrap(), b"picture");
+        s.actions[0].enabled = false;
+        assert_eq!(run_actions(&s, &file).unwrap(), 0, "switched off: not run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Printing is set up for the kinds Sharecrab saves: Windows has a "print" verb for them (its
+    /// Print Pictures dialog). Nothing is printed.
+    #[cfg(windows)]
+    #[test]
+    fn print_is_set_up() {
+        for ext in ["png", "jpg"] {
+            let c = crate::opener::print_command(ext);
+            eprintln!(".{ext} prints with {c:?}");
+            assert!(c.is_some_and(|c| !c.is_empty()), ".{ext} has no print command");
+        }
+    }
+
+    /// Every ShareX after-capture step has its switch, the quick task menu offers ShareX's
+    /// choices, the picture steps change the picture, and an action's command line is right.
+    #[test]
+    fn after_capture_steps() {
+        let mut s = Settings::default();
+        let base = Steps::from(&s);
+        assert!(base.copy_image && base.save && !base.upload, "ShareX's defaults: copy and save");
+        for flip in [
+            |s: &mut Settings| s.beautify_image = true,
+            |s: &mut Settings| s.add_effects = true,
+            |s: &mut Settings| s.print_image = true,
+            |s: &mut Settings| s.run_actions = true,
+            |s: &mut Settings| s.copy_folder_path = true,
+            |s: &mut Settings| s.analyze_image = true,
+            |s: &mut Settings| s.scan_qr = true,
+            |s: &mut Settings| s.do_ocr = true,
+            |s: &mut Settings| s.before_upload_window = true,
+            |s: &mut Settings| s.delete_after_upload = true,
+            |s: &mut Settings| s.save_thumbnail = true,
+        ] {
+            let mut t = Settings::default();
+            flip(&mut t);
+            assert_ne!(Steps::from(&t), base, "each switch reaches its step");
+        }
+        let mut st = base.clone();
+        assert_eq!(st.rows().len(), 20);
+        let quick = quick_tasks();
+        assert_eq!(quick.len(), 10);
+        assert!(quick[0].1.save && quick[0].1.upload && !quick[0].1.annotate);
+        assert!(quick[9].1.annotate && !quick[9].1.save);
+        // Beautify adds space around; an effect changes the pixels.
+        let img = crate::testimage::make();
+        s.beautify_pad = 40;
+        let b = image_steps(img.clone(), &Steps { beautify: true, ..Default::default() }, &s);
+        assert_eq!((b.width(), b.height()), (img.width() + 80, img.height() + 80));
+        s.effect = 0; // grey
+        let g = image_steps(img.clone(), &Steps { effects: true, ..Default::default() }, &s);
+        assert!(g.pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "grey");
+        assert_eq!(image_steps(img.clone(), &Steps::default(), &s), img, "untouched without them");
+        // Actions: %input becomes the file, quotes keep spaces together, %windir% is expanded.
+        let a = crate::settings::ExternalAction { name: "x".into(), program: r"%windir%\notepad.exe".into(), args: r#"/a "%input" --b"#.into(), enabled: true, hidden: false };
+        let (prog, args) = a.command(Path::new(r"C:\My Pictures\shot 1.png"));
+        assert!(prog.to_ascii_lowercase().ends_with(r"windows\notepad.exe"), "{prog}");
+        assert_eq!(args, vec!["/a".to_string(), r"C:\My Pictures\shot 1.png".into(), "--b".into()]);
+    }
+
+    fn noise(w: u32, h: u32) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| {
+            let v = (crate::naming::random_u64() ^ (x as u64 * 31 + y as u64)) as u32;
+            image::Rgba([v as u8, (v >> 8) as u8, (v >> 16) as u8, 255])
+        })
+    }
+
+    /// What goes on the clipboard now versus before (on a real screenshot; the clipboard itself
+    /// isn't touched).
+    #[cfg(windows)]
+    #[test]
+    fn clipboard_content_is_smaller_and_quicker() {
+        let m = crate::capture::cursor_monitor();
+        let Some(img) = crate::capture::grab(m, false) else { return };
+        // Before: an RGBA PNG at default compression + a 32-bit picture with alpha.
+        let t = std::time::Instant::now();
+        let mut old_png = Vec::new();
+        {
+            use image::ImageEncoder;
+            image::codecs::png::PngEncoder::new(&mut old_png)
+                .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
+                .unwrap();
+        }
+        let old_time = t.elapsed();
+        let old_total = old_png.len() + (img.width() * img.height() * 4) as usize;
+        // Now: the PNG that was saved anyway (no extra work) + a 24-bit picture.
+        let s = Settings::default();
+        let (saved, _) = encode(&img, &s).unwrap();
+        let t = std::time::Instant::now();
+        let dib = dib24(&img);
+        let new_time = t.elapsed();
+        let new_total = saved.len() + dib.len();
+        eprintln!(
+            "before: {:.1} MB, {:?} extra work · now: {:.1} MB, {:?} extra work · PNG {:.1} → {:.1} MB",
+            old_total as f64 / 1e6,
+            old_time,
+            new_total as f64 / 1e6,
+            new_time,
+            old_png.len() as f64 / 1e6,
+            saved.len() as f64 / 1e6
+        );
+        assert!(new_total < old_total);
+        assert!(saved.len() <= old_png.len());
+        let stride = ((img.width() * 3 + 3) & !3) as usize;
+        assert_eq!(dib.len(), 40 + stride * img.height() as usize);
+    }
+
+    /// Everything put on the clipboard is pixel-for-pixel the capture: nothing is lost.
+    #[test]
+    fn clipboard_is_pixel_exact() {
+        let img = noise(321, 123); // odd width: DIB rows get padding
+        let s = Settings::default();
+        let (saved, _) = encode(&img, &s).unwrap();
+        for png in [saved, clipboard_png(&img).unwrap()] {
+            let back = image::load_from_memory(&png).unwrap().to_rgba8();
+            assert_eq!(back.as_raw(), img.as_raw());
+        }
+        let dib = dib24(&img);
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let stride = (w * 3 + 3) & !3;
+        for y in 0..h {
+            let row = &dib[40 + (h - 1 - y) * stride..][..w * 3];
+            for x in 0..w {
+                let p = img.get_pixel(x as u32, y as u32);
+                assert_eq!(&row[x * 3..x * 3 + 3], &[p[2], p[1], p[0]]);
+            }
+        }
+        // A picture with transparency keeps it.
+        let mut clear = img.clone();
+        clear.get_pixel_mut(0, 0)[3] = 0;
+        let back = image::load_from_memory(&clipboard_png(&clear).unwrap()).unwrap().to_rgba8();
+        assert_eq!(back.as_raw(), clear.as_raw());
+    }
+
+    /// Both PNG modes keep every pixel, see-through parts included.
+    #[test]
+    fn png_modes_are_lossless() {
+        let mut img = noise(97, 61);
+        for fast in [false, true] {
+            let mut buf = Vec::new();
+            png_bytes(&img, fast, &mut buf).unwrap();
+            assert_eq!(image::load_from_memory(&buf).unwrap().to_rgba8().as_raw(), img.as_raw());
+        }
+        img.get_pixel_mut(3, 3)[3] = 40;
+        let mut buf = Vec::new();
+        png_bytes(&img, true, &mut buf).unwrap();
+        assert_eq!(image::load_from_memory(&buf).unwrap().to_rgba8().as_raw(), img.as_raw());
+    }
+
+    #[test]
+    fn auto_jpeg_rule() {
+        let img = noise(200, 200); // ~120 KB as PNG
+        let mut s = Settings::default();
+        s.auto_jpeg_kb = 50;
+        // Off by default: even a big screenshot stays a lossless PNG.
+        assert_eq!(encode(&img, &s).unwrap().1, "png");
+        s.auto_jpeg = true;
+        let (b, ext) = encode(&img, &s).unwrap();
+        assert_eq!(ext, "jpg");
+        assert!(b.starts_with(&[0xFF, 0xD8]));
+        s.auto_jpeg_quality = true;
+        let (_, ext) = encode(&img, &s).unwrap();
+        assert_eq!(ext, "jpg");
+        s.auto_jpeg = false;
+        assert_eq!(encode(&img, &s).unwrap().1, "png");
+        // WebP is also switched to JPEG when too big (format != JPEG).
+        s.auto_jpeg = true;
+        s.image_format = ImageFormat::WebP;
+        assert_eq!(encode(&img, &s).unwrap().1, "jpg");
+        // Small pictures stay as they are.
+        s.image_format = ImageFormat::Png;
+        assert_eq!(encode(&noise(8, 8), &s).unwrap().1, "png");
+    }
+}

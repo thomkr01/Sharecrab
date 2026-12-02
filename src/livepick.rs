@@ -1,0 +1,436 @@
+//! Pick a region on the live screen (ShareX's "Capture region (transparent)"): a dim, see-through
+//! layer over every monitor with the picked area clear, so videos, games and anything moving stay
+//! visible and keep running while picking. Nothing is frozen: the picture is taken once the layer
+//! is gone, so it shows the screen at the moment the area was picked.
+
+use crate::capture::Rect;
+use std::cell::RefCell;
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+/// How dark the layer is (black at this alpha).
+const DIM: u8 = 110;
+/// The picked area: clear to the eye, but the layer still takes the mouse there (alpha 0 wouldn't).
+const CLEAR: u8 = 1;
+/// #4FC3F7, premultiplied B, G, R, A.
+const ACCENT: [u8; 4] = [0xF7, 0xC3, 0x4F, 0xFF];
+
+struct Pick {
+    w: i32,
+    h: i32,
+    origin: Rect,
+    windows: Vec<Rect>,
+    mem: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    font: HFONT,
+    start: Option<(i32, i32)>,
+    cursor: (i32, i32),
+    /// What the last drawing changed, to put the plain layer back there.
+    drawn: Vec<RECT>,
+    result: Option<Rect>,
+    done: bool,
+}
+
+thread_local! {
+    static PICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
+    /// The wheel turned while dragging: the turn (a scrolling capture of the area follows).
+    static SCROLL: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the last pick ended with the wheel (and its turn).
+pub fn take_scroll() -> Option<i32> {
+    SCROLL.with(|s| s.take())
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// Let the person drag an area on the live screen (or click a window); screen coordinates.
+/// `origin` is the whole virtual screen; `windows` the windows a click can take, front first.
+pub unsafe fn pick(origin: Rect, windows: Vec<Rect>) -> Option<Rect> {
+    let hinst = GetModuleHandleW(null());
+    let class = wide("SharecrabLivePick");
+    let wc = WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hinst, lpszClassName: class.as_ptr(), hCursor: LoadCursorW(null_mut(), IDC_CROSS), ..std::mem::zeroed() };
+    RegisterClassW(&wc);
+    SCROLL.with(|s| s.set(None));
+    if !begin(origin, windows) {
+        return None;
+    }
+    let (w, h) = (origin.w, origin.h);
+    let title = wide("Select a region");
+    let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, class.as_ptr(), title.as_ptr(), WS_POPUP, origin.x, origin.y, w, h, null_mut(), null_mut(), hinst, null());
+    if !hwnd.is_null() {
+        redraw(hwnd);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+        let mut msg: MSG = std::mem::zeroed();
+        loop {
+            if PICK.with(|p| p.borrow().as_ref().map(|x| x.done).unwrap_or(true)) {
+                break;
+            }
+            if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+                PostQuitMessage(0);
+                break;
+            }
+            if msg.hwnd.is_null() || msg.message == WM_HOTKEY {
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        DestroyWindow(hwnd);
+    }
+    let st = end()?;
+    st.result.map(|r| Rect { x: r.x + origin.x, y: r.y + origin.y, w: r.w, h: r.h })
+}
+
+/// Make the layer's picture and the picking state (no window yet).
+unsafe fn begin(origin: Rect, windows: Vec<Rect>) -> bool {
+    let (w, h) = (origin.w, origin.h);
+    let screen = GetDC(null_mut());
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+    let mut bits: *mut core::ffi::c_void = null_mut();
+    let bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    let dpi = GetDeviceCaps(screen, LOGPIXELSY as i32).max(96);
+    ReleaseDC(null_mut(), screen);
+    if bmp.is_null() || bits.is_null() {
+        return false;
+    }
+    let mem = CreateCompatibleDC(null_mut());
+    let old = SelectObject(mem, bmp as _);
+    let face = wide("Segoe UI");
+    let font = CreateFontW(-(15 * dpi / 96), 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, 5, 0, face.as_ptr());
+    // The plain layer everywhere.
+    let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+    px.fill(u32::from_le_bytes([0, 0, 0, DIM]));
+    let mut pt = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut pt);
+    PICK.with(|p| {
+        *p.borrow_mut() = Some(Pick {
+            w,
+            h,
+            origin,
+            windows,
+            mem,
+            bmp,
+            old,
+            bits: bits as *mut u8,
+            font,
+            start: None,
+            cursor: (pt.x - origin.x, pt.y - origin.y),
+            drawn: Vec::new(),
+            result: None,
+            done: false,
+        })
+    });
+    true
+}
+
+/// Free the layer's picture; the state as it ended.
+unsafe fn end() -> Option<Pick> {
+    let st = PICK.with(|p| p.borrow_mut().take())?;
+    SelectObject(st.mem, st.old);
+    DeleteObject(st.bmp as _);
+    DeleteDC(st.mem);
+    DeleteObject(st.font as _);
+    Some(st)
+}
+
+/// The area picked so far (client coordinates): the drag, else the window under the pointer.
+fn selection(st: &Pick) -> Option<Rect> {
+    if let Some((sx, sy)) = st.start {
+        let (cx, cy) = st.cursor;
+        let x = sx.min(cx).clamp(0, st.w);
+        let y = sy.min(cy).clamp(0, st.h);
+        let x2 = (sx.max(cx) + 1).clamp(0, st.w);
+        let y2 = (sy.max(cy) + 1).clamp(0, st.h);
+        return Some(Rect { x, y, w: x2 - x, h: y2 - y });
+    }
+    hover(st)
+}
+
+fn hover(st: &Pick) -> Option<Rect> {
+    let (cx, cy) = (st.cursor.0 + st.origin.x, st.cursor.1 + st.origin.y);
+    st.windows
+        .iter()
+        .find(|w| w.contains(cx, cy))
+        .and_then(|w| w.intersect(&st.origin))
+        .map(|w| Rect { x: w.x - st.origin.x, y: w.y - st.origin.y, w: w.w, h: w.h })
+}
+
+/// Fill part of the layer with one premultiplied colour.
+unsafe fn fill(st: &Pick, r: RECT, c: [u8; 4]) {
+    let (l, t, rr, b) = (r.left.max(0), r.top.max(0), r.right.min(st.w), r.bottom.min(st.h));
+    if l >= rr || t >= b {
+        return;
+    }
+    let v = u32::from_le_bytes(c);
+    let px = std::slice::from_raw_parts_mut(st.bits as *mut u32, (st.w * st.h) as usize);
+    for y in t..b {
+        px[(y * st.w + l) as usize..(y * st.w + rr) as usize].fill(v);
+    }
+}
+
+unsafe fn measure(st: &Pick, text: &str) -> i32 {
+    let t: Vec<u16> = text.encode_utf16().collect();
+    let of = SelectObject(st.mem, st.font as _);
+    let mut size = SIZE { cx: 0, cy: 0 };
+    GetTextExtentPoint32W(st.mem, t.as_ptr(), t.len() as i32, &mut size);
+    SelectObject(st.mem, of);
+    size.cx
+}
+
+/// A label: dark box with white text, solid. Returns the box.
+unsafe fn label(st: &Pick, x: i32, y: i32, text: &str) -> RECT {
+    let t: Vec<u16> = text.encode_utf16().collect();
+    let of = SelectObject(st.mem, st.font as _);
+    let mut size = SIZE { cx: 0, cy: 0 };
+    GetTextExtentPoint32W(st.mem, t.as_ptr(), t.len() as i32, &mut size);
+    let x = x.clamp(0, (st.w - size.cx - 8).max(0));
+    let y = y.clamp(0, (st.h - size.cy - 6).max(0));
+    let r = RECT { left: x, top: y, right: x + size.cx + 8, bottom: y + size.cy + 6 };
+    fill(st, r, [0x28, 0x26, 0x26, 0xFF]);
+    SetBkMode(st.mem, TRANSPARENT as _);
+    SetTextColor(st.mem, 0x00FFFFFF);
+    let mut tr = r;
+    DrawTextW(st.mem, t.as_ptr(), t.len() as i32, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(st.mem, of);
+    GdiFlush();
+    // GDI leaves the alpha at 0: the box is solid.
+    let px = std::slice::from_raw_parts_mut(st.bits, (st.w * st.h * 4) as usize);
+    for yy in r.top.max(0)..r.bottom.min(st.h) {
+        for xx in r.left.max(0)..r.right.min(st.w) {
+            px[((yy * st.w + xx) * 4 + 3) as usize] = 0xFF;
+        }
+    }
+    r
+}
+
+unsafe fn redraw(hwnd: HWND) {
+    draw();
+    PICK.with(|p| {
+        let b = p.borrow();
+        let Some(st) = b.as_ref() else { return };
+        let screen = GetDC(null_mut());
+        let size = SIZE { cx: st.w, cy: st.h };
+        let at = POINT { x: st.origin.x, y: st.origin.y };
+        let src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        UpdateLayeredWindow(hwnd, screen, &at, &size, st.mem, &src, 0, &blend, ULW_ALPHA);
+        ReleaseDC(null_mut(), screen);
+    });
+}
+
+/// Draw the layer: dim everywhere, the picked area clear with its frame and size, the help.
+unsafe fn draw() {
+    PICK.with(|p| {
+        let mut b = p.borrow_mut();
+        let Some(st) = b.as_mut() else { return };
+        // Back to the plain layer where the last drawing was.
+        for r in std::mem::take(&mut st.drawn) {
+            fill(st, r, [0, 0, 0, DIM]);
+        }
+        let mut drawn = Vec::new();
+        if let Some(s) = selection(st) {
+            let outer = RECT { left: s.x - 2, top: s.y - 2, right: s.x + s.w + 2, bottom: s.y + s.h + 2 };
+            fill(st, outer, ACCENT);
+            fill(st, RECT { left: s.x, top: s.y, right: s.x + s.w, bottom: s.y + s.h }, [0, 0, 0, CLEAR]);
+            drawn.push(outer);
+            let text = format!(" X: {} Y: {} W: {} H: {} ", s.x + st.origin.x, s.y + st.origin.y, s.w, s.h);
+            drawn.push(label(st, s.x, s.y - 30, &text));
+        }
+        if st.start.is_none() {
+            // Crosshair through the pointer.
+            let (cx, cy) = st.cursor;
+            let line = [0xA0, 0xA0, 0xA0, 0xA0];
+            let hl = RECT { left: 0, top: cy, right: st.w, bottom: cy + 1 };
+            let vl = RECT { left: cx, top: 0, right: cx + 1, bottom: st.h };
+            fill(st, hl, line);
+            fill(st, vl, line);
+            drawn.push(hl);
+            drawn.push(vl);
+        }
+        let hint = " Live screen: drag to select an area (keep holding and turn the wheel to scroll it)  \u{00B7}  click a window  \u{00B7}  Enter = whole screen  \u{00B7}  Esc = cancel ";
+        let mon = crate::capture::cursor_monitor();
+        let wdt = measure(st, hint) + 8;
+        drawn.push(label(st, mon.x - st.origin.x + (mon.w - wdt) / 2, mon.y - st.origin.y + 16, hint));
+        st.drawn = drawn;
+    });
+}
+
+fn cancel_or_reset() {
+    PICK.with(|p| {
+        if let Some(st) = p.borrow_mut().as_mut() {
+            if st.start.is_some() {
+                st.start = None;
+            } else {
+                st.result = None;
+                st.done = true;
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let x = (lp & 0xFFFF) as i16 as i32;
+    let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+    let with = |f: &mut dyn FnMut(&mut Pick)| PICK.with(|p| p.borrow_mut().as_mut().map(|st| f(st)));
+    match msg {
+        WM_SETCURSOR => {
+            SetCursor(LoadCursorW(null_mut(), IDC_CROSS));
+            1
+        }
+        WM_MOUSEMOVE => {
+            let moved = PICK.with(|p| {
+                p.borrow_mut().as_mut().is_some_and(|st| {
+                    let m = st.cursor != (x, y);
+                    st.cursor = (x, y);
+                    m
+                })
+            });
+            if moved {
+                redraw(hwnd);
+            }
+            0
+        }
+        WM_LBUTTONDOWN => {
+            SetCapture(hwnd);
+            with(&mut |st| {
+                st.start = Some((x, y));
+                st.cursor = (x, y);
+            });
+            redraw(hwnd);
+            0
+        }
+        WM_LBUTTONUP => {
+            ReleaseCapture();
+            with(&mut |st| {
+                st.cursor = (x, y);
+                let dragged = st.start.map(|(sx, sy)| (sx - x).abs() > 3 || (sy - y).abs() > 3).unwrap_or(false);
+                let sel = if dragged {
+                    selection(st)
+                } else {
+                    st.start = None;
+                    hover(st).or(Some(Rect { x: 0, y: 0, w: st.w, h: st.h }))
+                };
+                match sel.filter(|s| s.w > 0 && s.h > 0) {
+                    Some(s) => {
+                        st.result = Some(s);
+                        st.done = true;
+                    }
+                    None => st.start = None,
+                }
+            });
+            redraw(hwnd);
+            0
+        }
+        WM_MOUSEWHEEL => {
+            // Holding the button over an area and turning the wheel: a scrolling capture of it.
+            let delta = ((wp >> 16) & 0xFFFF) as u16 as i16 as i32;
+            with(&mut |st| {
+                if st.start.is_some() {
+                    if let Some(s) = selection(st).filter(|s| s.w >= 16 && s.h >= 16) {
+                        st.result = Some(s);
+                        st.done = true;
+                        SCROLL.with(|c| c.set(Some(delta)));
+                    }
+                }
+            });
+            0
+        }
+        WM_RBUTTONUP => {
+            cancel_or_reset();
+            redraw(hwnd);
+            0
+        }
+        WM_KEYDOWN => {
+            if wp as u16 == VK_ESCAPE {
+                cancel_or_reset();
+                redraw(hwnd);
+            } else if wp as u16 == VK_RETURN {
+                with(&mut |st| {
+                    st.result = Some(Rect { x: 0, y: 0, w: st.w, h: st.h });
+                    st.done = true;
+                });
+            }
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The layer drawn off screen (no window): dim around, clear inside the dragged area with an
+    /// accent frame, and back to plain dim where the last drawing was once the area moves.
+    #[test]
+    fn layer_drawing() {
+        unsafe {
+            let origin = Rect { x: 0, y: 0, w: 900, h: 600 };
+            assert!(begin(origin, Vec::new()));
+            let px = |x: i32, y: i32| PICK.with(|p| {
+                let b = p.borrow();
+                let st = b.as_ref().unwrap();
+                let i = ((y * st.w + x) * 4) as usize;
+                let s = std::slice::from_raw_parts(st.bits, (st.w * st.h * 4) as usize);
+                [s[i], s[i + 1], s[i + 2], s[i + 3]]
+            });
+            PICK.with(|p| {
+                let mut b = p.borrow_mut();
+                let st = b.as_mut().unwrap();
+                st.start = Some((100, 150));
+                st.cursor = (500, 450);
+            });
+            draw();
+            assert_eq!(px(300, 300), [0, 0, 0, CLEAR], "inside is clear");
+            assert_eq!(px(50, 500), [0, 0, 0, DIM], "outside is dim");
+            assert_eq!(px(99, 300), ACCENT, "frame");
+            // Save it to look at (white behind the layer).
+            if let Ok(dir) = std::env::var("SHARECRAB_SHOT_DIR") {
+                let mut img = image::RgbaImage::new(900, 600);
+                for (x, y, p) in img.enumerate_pixels_mut() {
+                    let [b, g, r, a] = px(x as i32, y as i32);
+                    let k = 255 - a as u32;
+                    *p = image::Rgba([(r as u32 + 255 * k / 255) as u8, (g as u32 + 255 * k / 255) as u8, (b as u32 + 255 * k / 255) as u8, 255]);
+                }
+                img.save(std::path::Path::new(&dir).join("livepick.png")).unwrap();
+            }
+            // Smaller: the old area goes back to dim.
+            PICK.with(|p| p.borrow_mut().as_mut().unwrap().cursor = (200, 250));
+            draw();
+            assert_eq!(px(300, 300), [0, 0, 0, DIM]);
+            assert_eq!(px(150, 200), [0, 0, 0, CLEAR]);
+            assert!(end().is_some());
+        }
+    }
+
+    /// The live picker: the wheel while dragging ends the pick with that area and the turn.
+    #[test]
+    fn wheel_while_dragging() {
+        unsafe {
+            assert!(begin(Rect { x: 0, y: 0, w: 600, h: 400 }, Vec::new()));
+            SCROLL.with(|s| s.set(None));
+            PICK.with(|p| {
+                let mut b = p.borrow_mut();
+                let st = b.as_mut().unwrap();
+                st.start = Some((50, 60));
+                st.cursor = (249, 159);
+            });
+            proc_(null_mut(), WM_MOUSEWHEEL, ((120u16 as usize) << 16) as WPARAM, 0);
+            let st = end().unwrap();
+            assert_eq!((st.done, st.result), (true, Some(Rect { x: 50, y: 60, w: 200, h: 100 })));
+            assert_eq!(take_scroll(), Some(120));
+        }
+    }
+}

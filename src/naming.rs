@@ -1,0 +1,249 @@
+//! File name patterns such as `%pn_%ra{10}` (see MECHANICS.md).
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const RANDOM_CHARS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stamp {
+    pub year: u32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub millis: u32,
+}
+
+impl Stamp {
+    pub fn text(&self) -> String {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        )
+    }
+}
+
+#[cfg(windows)]
+pub fn now() -> Stamp {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    let mut t = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut t) };
+    Stamp {
+        year: t.wYear as u32,
+        month: t.wMonth as u32,
+        day: t.wDay as u32,
+        hour: t.wHour as u32,
+        minute: t.wMinute as u32,
+        second: t.wSecond as u32,
+        millis: t.wMilliseconds as u32,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn now() -> Stamp {
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = d.as_secs() as i64;
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    // Civil-from-days (Howard Hinnant).
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d_ = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    Stamp {
+        year: (if m <= 2 { y + 1 } else { y }) as u32,
+        month: m as u32,
+        day: d_ as u32,
+        hour: (rem / 3600) as u32,
+        minute: ((rem % 3600) / 60) as u32,
+        second: (rem % 60) as u32,
+        millis: d.subsec_millis(),
+    }
+}
+
+pub fn unix_time() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+static SEED: AtomicU64 = AtomicU64::new(0);
+
+pub fn random_u64() -> u64 {
+    let mut s = SEED.load(Ordering::Relaxed);
+    if s == 0 {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E3779B97F4A7C15);
+        s = t ^ (std::process::id() as u64).rotate_left(32) ^ 0x9E3779B97F4A7C15;
+    }
+    // xorshift64*
+    s ^= s >> 12;
+    s ^= s << 25;
+    s ^= s >> 27;
+    SEED.store(s, Ordering::Relaxed);
+    s.wrapping_mul(0x2545F4914F6CDD1D)
+}
+
+fn random_from(set: &[u8], n: usize) -> String {
+    (0..n)
+        .map(|_| set[(random_u64() % set.len() as u64) as usize] as char)
+        .collect()
+}
+
+#[derive(Default, Clone)]
+pub struct NameInfo {
+    pub process: String,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+const MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December",
+];
+
+/// Expand a name pattern. Supported: %y %yy %mo %mon %d %h %mi %s %ms %pm %unix
+/// %ra{n} %rn{n} %rx{n} %pn %t %width %height %un %cn %i
+/// Longest file name before the extension (NamePatternMaxLength, MECHANICS.md).
+pub const MAX_NAME_LENGTH: usize = 100;
+/// Longest window title used by %t (NamePatternMaxTitleLength).
+pub const MAX_TITLE_LENGTH: usize = 50;
+
+/// NameParser.SanitizeInput: trim, spaces become underscores, invalid file-name characters removed.
+pub fn sanitize_input(s: &str) -> String {
+    remove_invalid(&s.trim().replace(' ', "_"))
+}
+
+fn remove_invalid(s: &str) -> String {
+    s.trim()
+        .chars()
+        .filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') && !c.is_control())
+        .collect()
+}
+
+pub fn expand(pattern: &str, info: &NameInfo, counter: u64) -> String {
+    let t = now();
+    let process = sanitize_input(&info.process);
+    let title: String = sanitize_input(&info.title).chars().take(MAX_TITLE_LENGTH).collect();
+    let mut out = String::new();
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    let rest = |i: usize| -> String { chars[i..].iter().collect() };
+    while i < chars.len() {
+        if chars[i] != '%' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let r = rest(i + 1);
+        // Longest tokens first.
+        let tokens: [(&str, Box<dyn Fn(Option<usize>) -> String>); 20] = [
+            ("height", Box::new(|_| info.height.to_string())),
+            ("width", Box::new(|_| info.width.to_string())),
+            ("unix", Box::new(|_| unix_time().to_string())),
+            ("mon", Box::new(|_| MONTHS[(t.month.max(1) - 1) as usize % 12].to_string())),
+            ("ms", Box::new(|_| format!("{:03}", t.millis))),
+            ("mi", Box::new(|_| format!("{:02}", t.minute))),
+            ("mo", Box::new(|_| format!("{:02}", t.month))),
+            ("yy", Box::new(|_| format!("{:02}", t.year % 100))),
+            ("ra", Box::new(|n| random_from(RANDOM_CHARS, n.unwrap_or(1)))),
+            ("rn", Box::new(|n| random_from(b"0123456789", n.unwrap_or(1)))),
+            ("rx", Box::new(|n| random_from(b"0123456789abcdef", n.unwrap_or(1)))),
+            ("pn", Box::new(|_| process.clone())),
+            ("pm", Box::new(|_| if t.hour < 12 { "AM".into() } else { "PM".into() })),
+            ("un", Box::new(|_| std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default())),
+            ("cn", Box::new(|_| std::env::var("COMPUTERNAME").unwrap_or_default())),
+            ("y", Box::new(|_| format!("{:04}", t.year))),
+            ("d", Box::new(|_| format!("{:02}", t.day))),
+            ("h", Box::new(|_| format!("{:02}", t.hour))),
+            ("s", Box::new(|_| format!("{:02}", t.second))),
+            ("t", Box::new(|_| title.clone())),
+        ];
+        let mut matched = false;
+        for (name, f) in tokens.iter() {
+            if r.starts_with(name) {
+                let mut consumed = 1 + name.chars().count();
+                let mut arg = None;
+                let after: String = chars[i + consumed..].iter().collect();
+                if after.starts_with('{') {
+                    if let Some(end) = after.find('}') {
+                        if let Ok(n) = after[1..end].parse::<usize>() {
+                            arg = Some(n.min(256));
+                            consumed += after[..=end].chars().count();
+                        }
+                    }
+                }
+                out += &f(arg);
+                i += consumed;
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            if r.starts_with('i') {
+                out += &counter.to_string();
+                i += 2;
+            } else {
+                out.push('%');
+                i += 1;
+            }
+        }
+    }
+    sanitize(&out)
+}
+
+/// Make text safe as a file name: invalid characters are removed (SanitizeFileName with ""),
+/// then the name is cut to MAX_NAME_LENGTH characters.
+pub fn sanitize(s: &str) -> String {
+    let cleaned: String = remove_invalid(s).chars().take(MAX_NAME_LENGTH).collect();
+    let cleaned = cleaned.trim().trim_end_matches('.').to_string();
+    if cleaned.is_empty() {
+        random_from(RANDOM_CHARS, 10)
+    } else {
+        cleaned
+    }
+}
+
+/// Subfolder names may contain `/` to make nested folders.
+pub fn expand_folder(pattern: &str) -> String {
+    pattern
+        .split(['/', '\\'])
+        .map(|part| expand(part, &NameInfo::default(), 0))
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(std::path::MAIN_SEPARATOR_STR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn random_names() {
+        let n = expand("%ra{10}", &NameInfo::default(), 0);
+        assert_eq!(n.len(), 10);
+        assert!(n.bytes().all(|b| RANDOM_CHARS.contains(&b)));
+        let info = NameInfo { process: "firefox".into(), ..Default::default() };
+        let n = expand("%pn_%ra{10}", &info, 0);
+        assert!(n.starts_with("firefox_"));
+        assert_eq!(n.len(), 18);
+        assert_eq!(expand("%y-%mo", &info, 0).len(), 7);
+        let info = NameInfo { title: "  My Doc: draft?  ".into(), ..Default::default() };
+        assert_eq!(expand("%t", &info, 0), "My_Doc_draft");
+        let long = NameInfo { title: "x".repeat(80), ..Default::default() };
+        assert_eq!(expand("%t", &long, 0).len(), 50);
+        assert_eq!(expand(&"a".repeat(150), &NameInfo::default(), 0).len(), 100);
+    }
+}

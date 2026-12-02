@@ -1,0 +1,211 @@
+//! Small pictures for the grid, made on a background thread so the window never stalls.
+//! Each one is kept on disk once made (lossless WebP in the data folder's Thumbnails), so
+//! opening the history again reads a small file instead of decoding every full screenshot.
+
+use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+pub enum Thumb {
+    Ready(TextureHandle, [usize; 2]),
+    Failed,
+}
+
+pub struct Thumbs {
+    map: HashMap<(u32, String), Thumb>,
+    /// Keep them as big as they're shown (the setting).
+    pub sharp: bool,
+    order: VecDeque<(u32, String)>,
+    pixels: usize,
+    pending: HashSet<(u32, String)>,
+    tx: Sender<(u32, String)>,
+    rx: Receiver<((u32, String), Option<ColorImage>)>,
+}
+
+/// The usual size of the small pictures, and the bigger ones kept for sharp gallery pictures.
+const MAX_SIDE: u32 = 420;
+const SIZES: [u32; 4] = [420, 840, 1280, 1920];
+/// Pictures kept on the graphics card, counted in pixels (as many as 400 of the usual size).
+const MAX_PIXELS: usize = 400 * 420 * 315;
+/// Most small pictures kept on disk; the oldest go first.
+const MAX_ON_DISK: usize = 3000;
+
+/// The small picture for a file: from the disk cache when it's there and the file hasn't
+/// changed since, otherwise made from the file and stored.
+fn make(path: &str, side: u32) -> Option<image::RgbaImage> {
+    let cached = cache_file(path, side);
+    if let Some(c) = &cached {
+        if let Ok(i) = image::open(c) {
+            return Some(i.to_rgba8());
+        }
+    }
+    let full = image::open(path).ok()?;
+    // Never bigger than the picture itself; shrunk with a good filter.
+    let t = if full.width() <= side && full.height() <= side { full.to_rgba8() } else { full.resize(side, side, image::imageops::FilterType::Lanczos3).to_rgba8() };
+    if let Some(c) = cached {
+        let _ = store(&c, &t);
+    }
+    Some(t)
+}
+
+fn cache_dir() -> std::path::PathBuf {
+    crate::settings::data_dir().join("Thumbnails")
+}
+
+/// Named after the file's path, size and time, so a changed file gets a new small picture.
+fn cache_file(path: &str, side: u32) -> Option<std::path::PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let meta = std::fs::metadata(path).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    meta.len().hash(&mut h);
+    meta.modified().ok()?.hash(&mut h);
+    side.hash(&mut h);
+    // Before sizes were chosen, the usual one was made with a quicker filter.
+    if side != MAX_SIDE {
+        "lanczos".hash(&mut h);
+    }
+    Some(cache_dir().join(format!("{:016x}.webp", h.finish())))
+}
+
+fn store(file: &std::path::Path, t: &image::RgbaImage) -> Result<(), String> {
+    use image::ImageEncoder;
+    let dir = cache_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut buf)
+        .write_image(t.as_raw(), t.width(), t.height(), image::ExtendedColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+    // Write beside, then rename: a half-written file is never read as a picture.
+    let tmp = file.with_extension("tmp");
+    std::fs::write(&tmp, &buf).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, file).map_err(|e| e.to_string())?;
+    prune(&dir);
+    Ok(())
+}
+
+/// Keep the cache from growing without end: drop the oldest beyond MAX_ON_DISK.
+fn prune(dir: &std::path::Path) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+    if WRITES.fetch_add(1, Ordering::Relaxed) % 100 != 0 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    if files.len() <= MAX_ON_DISK {
+        return;
+    }
+    files.sort();
+    for (_, p) in files.iter().take(files.len() - MAX_ON_DISK) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+impl Thumbs {
+    pub fn new(ctx: egui::Context) -> Thumbs {
+        let (tx, job_rx) = channel::<(u32, String)>();
+        let (done_tx, rx) = channel();
+        let job_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));
+        let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
+        for n in 0..workers {
+            let job_rx = job_rx.clone();
+            let done_tx = done_tx.clone();
+            let ctx = ctx.clone();
+            std::thread::Builder::new()
+                .name(format!("thumbnails-{n}"))
+                .spawn(move || loop {
+                    let job = job_rx.lock().ok().and_then(|r| r.recv().ok());
+                    let Some((side, path)) = job else { break };
+                    let img = make(&path, side).map(|t| ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw()));
+                    let _ = done_tx.send(((side, path), img));
+                    ctx.request_repaint();
+                })
+                .ok();
+        }
+        Thumbs { map: HashMap::new(), sharp: false, order: VecDeque::new(), pixels: 0, pending: HashSet::new(), tx, rx }
+    }
+
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok((key, img)) = self.rx.try_recv() {
+            self.pending.remove(&key);
+            let t = match img {
+                Some(img) => {
+                    let size = img.size;
+                    self.pixels += size[0] * size[1];
+                    Thumb::Ready(ctx.load_texture(format!("{} at {}", key.1, key.0), img, TextureOptions::LINEAR), size)
+                }
+                None => Thumb::Failed,
+            };
+            self.map.insert(key.clone(), t);
+            self.order.push_back(key);
+            while self.pixels > MAX_PIXELS && self.order.len() > 1 {
+                if let Some(Thumb::Ready(_, s)) = self.order.pop_front().and_then(|old| self.map.remove(&old)) {
+                    self.pixels = self.pixels.saturating_sub(s[0] * s[1]);
+                }
+            }
+        }
+    }
+
+    /// The small picture for a file shown `shown` pixels wide. With sharp pictures on, one at least
+    /// that big is made; meanwhile a smaller one already there stands in.
+    pub fn get(&mut self, path: &str, shown: f32) -> Option<&Thumb> {
+        let side = if self.sharp { SIZES.into_iter().find(|s| *s as f32 >= shown).unwrap_or(SIZES[3]) } else { MAX_SIDE };
+        let key = (side, path.to_string());
+        if !self.map.contains_key(&key) && !self.pending.contains(&key) {
+            self.pending.insert(key.clone());
+            let _ = self.tx.send(key.clone());
+        }
+        if self.map.contains_key(&key) {
+            return self.map.get(&key);
+        }
+        let other = SIZES.into_iter().rev().find(|s| self.map.contains_key(&(*s, path.to_string())))?;
+        self.map.get(&(other, path.to_string()))
+    }
+
+    pub fn forget(&mut self, path: &str) {
+        for s in SIZES {
+            if let Some(Thumb::Ready(_, size)) = self.map.remove(&(s, path.to_string())) {
+                self.pixels = self.pixels.saturating_sub(size[0] * size[1]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The stored small pictures are lossless: read back, every pixel is the same.
+    #[test]
+    fn stored_thumbnails_are_lossless() {
+        use image::ImageEncoder;
+        let t = image::RgbaImage::from_fn(97, 61, |x, y| image::Rgba([(x * 7) as u8, (y * 13) as u8, ((x ^ y) * 3) as u8, 255]));
+        let mut buf = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut buf)
+            .write_image(t.as_raw(), t.width(), t.height(), image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let back = image::load_from_memory(&buf).unwrap().to_rgba8();
+        assert_eq!(back.as_raw(), t.as_raw());
+    }
+}
+#[cfg(test)]
+mod sizes {
+    /// Sharper gallery pictures are really bigger (up to the picture's own size), and the usual
+    /// size stays as it was.
+    #[test]
+    fn bigger_small_pictures() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-thumb-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("big.png");
+        image::RgbaImage::from_fn(2000, 1000, |x, y| image::Rgba([(x % 256) as u8, (y % 256) as u8, 90, 255])).save(&p).unwrap();
+        let small = dir.join("small.png");
+        image::RgbaImage::from_pixel(300, 200, image::Rgba([1, 2, 3, 255])).save(&small).unwrap();
+        let path = p.to_string_lossy().to_string();
+        assert_eq!(super::make(&path, 420).unwrap().dimensions(), (420, 210));
+        assert_eq!(super::make(&path, 1280).unwrap().dimensions(), (1280, 640));
+        assert_eq!(super::make(&small.to_string_lossy(), 1920).unwrap().dimensions(), (300, 200));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

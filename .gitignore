@@ -1,0 +1,5 @@
+/target
+/dist
+/shots
+# Craft Anything's comparison sheet, not part of the program.
+/mechanics.json

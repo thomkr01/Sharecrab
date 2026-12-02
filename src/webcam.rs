@@ -1,0 +1,524 @@
+//! The webcam in recordings, through Windows' own video system (Media Foundation). One thread
+//! reads the camera and shrinks its newest picture to the size it's shown at (averaging all the
+//! pixels that fall together, so nothing is thrown away); the recorder lays it over each frame.
+
+use crate::capture::Rect;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Corner::TopLeft => "Top left",
+            Corner::TopRight => "Top right",
+            Corner::BottomLeft => "Bottom left",
+            Corner::BottomRight => "Bottom right",
+        }
+    }
+}
+
+/// How a recording shows the camera.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CamPlan {
+    /// "" = the first camera.
+    pub device: String,
+    pub corner: Corner,
+    pub round: bool,
+    /// Width in percent of the recording's, and the distance to the edges in pixels.
+    pub width: u32,
+    pub margin: u32,
+    pub mirror: bool,
+}
+
+/// A picture ready to be laid over a frame: premultiplied B,G,R,A.
+pub struct Picture {
+    pub px: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// The size a camera picture of `cam` is shown at in a recording of `rec`.
+pub fn shown_size(plan: &CamPlan, cam: (u32, u32), rec: (u32, u32)) -> (u32, u32) {
+    let m = plan.margin * 2;
+    let (room_w, room_h) = (rec.0.saturating_sub(m).max(8), rec.1.saturating_sub(m).max(8));
+    let w = (rec.0 * plan.width.clamp(5, 100) / 100).clamp(8, room_w);
+    if plan.round {
+        let d = w.min(room_h);
+        return (d, d);
+    }
+    let h = (w as u64 * cam.1.max(1) as u64 / cam.0.max(1) as u64).max(1) as u32;
+    if h > room_h {
+        (((room_h as u64 * cam.0 as u64 / cam.1.max(1) as u64) as u32).max(1), room_h)
+    } else {
+        (w, h)
+    }
+}
+
+/// Where it goes.
+pub fn place(plan: &CamPlan, size: (u32, u32), rec: (u32, u32)) -> (u32, u32) {
+    let far = |rec: u32, s: u32| rec.saturating_sub(s).saturating_sub(plan.margin);
+    let near = |rec: u32, s: u32| plan.margin.min(rec.saturating_sub(s));
+    let x = if matches!(plan.corner, Corner::TopLeft | Corner::BottomLeft) { near(rec.0, size.0) } else { far(rec.0, size.0) };
+    let y = if matches!(plan.corner, Corner::TopLeft | Corner::TopRight) { near(rec.1, size.1) } else { far(rec.1, size.1) };
+    (x, y)
+}
+
+/// The camera's picture (top-down B,G,R,X) as it's shown.
+pub fn prepare(plan: &CamPlan, cam: &[u8], cw: u32, ch: u32, rec: (u32, u32)) -> Picture {
+    let (w, h) = shown_size(plan, (cw, ch), rec);
+    // The part of the camera picture that's shown: all of it, or the middle square.
+    let (sx, sy, sw, sh) = if plan.round {
+        let d = cw.min(ch);
+        ((cw - d) / 2, (ch - d) / 2, d, d)
+    } else {
+        (0, 0, cw, ch)
+    };
+    // Each axis' shares of the source pixels: averaging when shrinking, smooth when enlarging.
+    let axis = |from: u32, to: u32| -> Vec<(usize, Vec<f32>)> {
+        let k = from as f32 / to as f32;
+        (0..to)
+            .map(|i| {
+                let mid = (i as f32 + 0.5) * k;
+                let reach = k.max(1.0);
+                let a = (mid - reach).floor().max(0.0) as usize;
+                let b = ((mid + reach).ceil() as usize).min(from as usize);
+                let mut v: Vec<f32> = (a..b).map(|x| (1.0 - ((x as f32 + 0.5 - mid) / reach).abs()).max(0.0)).collect();
+                let s: f32 = v.iter().sum();
+                v.iter_mut().for_each(|x| *x /= s.max(1e-6));
+                (a, v)
+            })
+            .collect()
+    };
+    let (ax, ay) = (axis(sw, w), axis(sh, h));
+    let row = cw as usize * 4;
+    let mut mid = vec![0f32; (w * sh * 3) as usize];
+    for y in 0..sh as usize {
+        let line = &cam[(y + sy as usize) * row + sx as usize * 4..][..sw as usize * 4];
+        for (x, (a, v)) in ax.iter().enumerate() {
+            let o = &mut mid[(y * w as usize + x) * 3..][..3];
+            for (p, k) in line[a * 4..].chunks_exact(4).zip(v) {
+                for c in 0..3 {
+                    o[c] += p[c] as f32 * k;
+                }
+            }
+        }
+    }
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let r = w as f32 / 2.0;
+    for (y, (a, v)) in ay.iter().enumerate() {
+        for x in 0..w as usize {
+            let mut s = [0f32; 3];
+            for (k, yy) in v.iter().zip(*a..) {
+                let p = &mid[(yy * w as usize + x) * 3..][..3];
+                for c in 0..3 {
+                    s[c] += p[c] * k;
+                }
+            }
+            let alpha = if plan.round {
+                let d = ((x as f32 + 0.5 - r).powi(2) + (y as f32 + 0.5 - r).powi(2)).sqrt();
+                (r - d + 0.5).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let tx = if plan.mirror { w as usize - 1 - x } else { x };
+            let o = &mut px[(y * w as usize + tx) * 4..][..4];
+            for c in 0..3 {
+                o[c] = (s[c] * alpha).round().clamp(0.0, 255.0) as u8;
+            }
+            o[3] = (alpha * 255.0).round() as u8;
+        }
+    }
+    Picture { px, w, h }
+}
+
+/// Lay a picture over a frame in memory (top-down B,G,R,X rows).
+pub fn blend(frame: &mut [u8], fw: usize, p: &Picture, at: (u32, u32)) {
+    for y in 0..p.h as usize {
+        let d = &mut frame[((y + at.1 as usize) * fw + at.0 as usize) * 4..][..p.w as usize * 4];
+        let s = &p.px[y * p.w as usize * 4..][..p.w as usize * 4];
+        for (d, s) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+            let rest = 255 - s[3] as u32;
+            for c in 0..3 {
+                d[c] = (s[c] as u32 + (d[c] as u32 * rest + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// The ring drawn around the mouse pointer in recordings (premultiplied B,G,R,A); brighter and
+/// orange while a button is held.
+pub fn ring(pressed: bool) -> Picture {
+    const R: f32 = 22.0;
+    let n = (R * 2.0 + 4.0) as u32;
+    let c = n as f32 / 2.0;
+    let (col, fill): ([f32; 3], f32) = if pressed { ([0.0, 140.0, 255.0], 0.38) } else { ([0.0, 215.0, 255.0], 0.22) };
+    let mut px = vec![0u8; (n * n * 4) as usize];
+    for y in 0..n {
+        for x in 0..n {
+            let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
+            let inside = (R - d + 0.5).clamp(0.0, 1.0);
+            let edge = (1.6 - (d - (R - 1.5)).abs()).clamp(0.0, 1.0);
+            let a = (fill * inside).max(0.9 * edge);
+            let o = &mut px[((y * n + x) * 4) as usize..][..4];
+            for k in 0..3 {
+                o[k] = (col[k] * a).round() as u8;
+            }
+            o[3] = (a * 255.0).round() as u8;
+        }
+    }
+    Picture { px, w: n, h: n }
+}
+
+/// Where the pointer is on the screen and whether a mouse button is held.
+#[cfg(windows)]
+pub fn pointer() -> Option<((i32, i32), bool)> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
+    unsafe {
+        let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        if windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) == 0 {
+            return None;
+        }
+        let held = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| GetAsyncKeyState(*k as i32) as u16 & 0x8000 != 0);
+        Some(((p.x, p.y), held))
+    }
+}
+
+/// Lay a picture over a frame (top-down B,G,R,X rows) at a place that may be partly outside it.
+pub fn blend_clipped(frame: &mut [u8], fw: usize, fh: usize, p: &Picture, at: (i32, i32)) {
+    for y in 0..p.h as i32 {
+        let fy = at.1 + y;
+        if fy < 0 || fy >= fh as i32 {
+            continue;
+        }
+        for x in 0..p.w as i32 {
+            let fx = at.0 + x;
+            if fx < 0 || fx >= fw as i32 {
+                continue;
+            }
+            let s = &p.px[((y * p.w as i32 + x) * 4) as usize..][..4];
+            if s[3] == 0 {
+                continue;
+            }
+            let d = &mut frame[((fy as usize) * fw + fx as usize) * 4..][..4];
+            let rest = 255 - s[3] as u32;
+            for c in 0..3 {
+                d[c] = (s[c] as u32 + (d[c] as u32 * rest + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// A running camera.
+pub struct Camera {
+    pub plan: CamPlan,
+    stop: Arc<AtomicBool>,
+    seq: Arc<AtomicU64>,
+    latest: Arc<Mutex<Option<Arc<Picture>>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Camera {
+    /// How many pictures came so far (a new one means the frame changed).
+    pub fn seq(&self) -> u64 {
+        self.seq.load(Ordering::SeqCst)
+    }
+
+    pub fn latest(&self) -> Option<Arc<Picture>> {
+        self.latest.lock().ok()?.clone()
+    }
+
+    /// A camera whose pictures come from the test itself.
+    #[cfg(test)]
+    pub fn made_up(plan: CamPlan, rec: (u32, u32), mut next: impl FnMut(u64) -> (Vec<u8>, u32, u32) + Send + 'static) -> Camera {
+        let stop = Arc::new(AtomicBool::new(false));
+        let seq = Arc::new(AtomicU64::new(0));
+        let latest = Arc::new(Mutex::new(None));
+        let (s, q, l, p) = (stop.clone(), seq.clone(), latest.clone(), plan.clone());
+        let thread = std::thread::spawn(move || {
+            let mut i = 0;
+            while !s.load(Ordering::SeqCst) {
+                let (px, w, h) = next(i);
+                *l.lock().unwrap() = Some(Arc::new(prepare(&p, &px, w, h, rec)));
+                i = q.fetch_add(1, Ordering::SeqCst) + 1;
+                std::thread::sleep(std::time::Duration::from_millis(33));
+            }
+        });
+        Camera { plan, stop, seq, latest, thread: Some(thread) }
+    }
+
+    /// Start the camera for a recording of `area`; its first picture may come a moment later.
+    #[cfg(windows)]
+    pub fn start(plan: CamPlan, area: Rect) -> Result<Camera, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let seq = Arc::new(AtomicU64::new(0));
+        let latest = Arc::new(Mutex::new(None));
+        let (ready_tx, ready) = std::sync::mpsc::channel();
+        let (s, q, l, p) = (stop.clone(), seq.clone(), latest.clone(), plan.clone());
+        let thread = std::thread::Builder::new()
+            .name("webcam".into())
+            .spawn(move || {
+                let mut told = false;
+                let r = win::read(
+                    &p,
+                    area,
+                    &s,
+                    || {
+                        told = true;
+                        let _ = ready_tx.send(Ok(()));
+                    },
+                    |px, w, h| {
+                        let pic = Arc::new(prepare(&p, px, w, h, (area.w as u32, area.h as u32)));
+                        if let Ok(mut l) = l.lock() {
+                            *l = Some(pic);
+                        }
+                        q.fetch_add(1, Ordering::SeqCst);
+                    },
+                );
+                if let Err(e) = r {
+                    if !told {
+                        let _ = ready_tx.send(Err(e));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let mut cam = Camera { plan, stop, seq, latest, thread: Some(thread) };
+        match ready.recv_timeout(std::time::Duration::from_secs(8)) {
+            Ok(Ok(())) => Ok(cam),
+            Ok(Err(e)) => Err(e),
+            Err(_) => {
+                // Stuck in the camera's driver: don't wait for it.
+                cam.stop.store(true, Ordering::SeqCst);
+                cam.thread = None;
+                Err("the camera didn't start".into())
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn start(_plan: CamPlan, _area: Rect) -> Result<Camera, String> {
+        Err("cameras work on Windows only".into())
+    }
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// The cameras Windows knows, by name (none is switched on for this).
+pub fn cameras() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        win::list().map(|l| l.into_iter().map(|(n, _)| n).collect()).unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use windows::core::PWSTR;
+    use windows::Win32::Media::MediaFoundation::*;
+    use windows::Win32::System::Com::CoTaskMemFree;
+
+    struct Session;
+
+    impl Session {
+        fn start() -> Result<Session, String> {
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| e.to_string())?;
+            }
+            Ok(Session)
+        }
+    }
+
+    impl Drop for Session {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = MFShutdown();
+            }
+        }
+    }
+
+    pub fn list() -> Result<Vec<(String, IMFActivate)>, String> {
+        let _s = Session::start()?;
+        unsafe {
+            let mut attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attrs, 1).map_err(|e| e.to_string())?;
+            let attrs = attrs.ok_or("no attributes")?;
+            attrs.SetGUID(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID).map_err(|e| e.to_string())?;
+            let mut p: *mut Option<IMFActivate> = std::ptr::null_mut();
+            let mut n = 0u32;
+            MFEnumDeviceSources(&attrs, &mut p, &mut n).map_err(|e| e.to_string())?;
+            let mut v = Vec::new();
+            for i in 0..n as usize {
+                if let Some(a) = std::ptr::read(p.add(i)) {
+                    let mut s = PWSTR::null();
+                    let mut len = 0u32;
+                    if a.GetAllocatedString(&MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &mut s, &mut len).is_ok() {
+                        v.push((s.to_string().unwrap_or_default(), a));
+                        CoTaskMemFree(Some(s.0 as _));
+                    }
+                }
+            }
+            CoTaskMemFree(Some(p as _));
+            Ok(v)
+        }
+    }
+
+    /// Read the camera until `stop`: `ready` once it runs, then every picture (top-down B,G,R,X).
+    pub fn read(plan: &CamPlan, area: Rect, stop: &AtomicBool, ready: impl FnOnce(), mut each: impl FnMut(&[u8], u32, u32)) -> Result<(), String> {
+        let _s = Session::start()?;
+        let e = |e: windows::core::Error| e.to_string();
+        let all = list()?;
+        let dev = all
+            .iter()
+            .find(|(n, _)| *n == plan.device)
+            .or_else(|| all.first())
+            .map(|(_, a)| a.clone())
+            .ok_or("no camera is connected")?;
+        unsafe {
+            let source: IMFMediaSource = dev.ActivateObject().map_err(|_| "the camera can't be opened (another program may be using it, or Windows' privacy settings block it)".to_string())?;
+            let r = run(&source, plan, area, stop, ready, &mut each).map_err(e);
+            let _ = source.Shutdown();
+            let _ = dev.ShutdownObject();
+            r
+        }
+    }
+
+    unsafe fn run(source: &IMFMediaSource, plan: &CamPlan, area: Rect, stop: &AtomicBool, ready: impl FnOnce(), each: &mut impl FnMut(&[u8], u32, u32)) -> windows::core::Result<()> {
+        let mut attrs: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attrs, 1)?;
+        if let Some(a) = &attrs {
+            a.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+        }
+        let reader = MFCreateSourceReaderFromMediaSource(source, attrs.as_ref())?;
+        let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        // The camera mode: fluid first (24 a second or more), then the smallest that's at least
+        // as big as it's shown, or the biggest there is.
+        let want = shown_size(plan, (16, 9), (area.w as u32, area.h as u32)).0;
+        let mut best: Option<((bool, bool, i64), IMFMediaType)> = None;
+        let mut i = 0;
+        while let Ok(t) = reader.GetNativeMediaType(stream, i) {
+            i += 1;
+            let (Ok(size), Ok(rate)) = (t.GetUINT64(&MF_MT_FRAME_SIZE), t.GetUINT64(&MF_MT_FRAME_RATE)) else { continue };
+            let (w, h) = ((size >> 32) as i64, (size & 0xFFFF_FFFF) as i64);
+            let fps = (rate >> 32) as f64 / ((rate & 0xFFFF_FFFF) as f64).max(1.0);
+            let big = w >= want as i64;
+            let rank = (fps >= 23.9, big, if big { -(w * h) } else { w * h });
+            if best.as_ref().is_none_or(|(b, _)| rank > *b) {
+                best = Some((rank, t));
+            }
+        }
+        if let Some((_, t)) = &best {
+            let _ = reader.SetCurrentMediaType(stream, None, t);
+        }
+        let out = MFCreateMediaType()?;
+        out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+        reader.SetCurrentMediaType(stream, None, &out)?;
+        ready();
+        while !stop.load(Ordering::SeqCst) {
+            let mut flags = 0u32;
+            let mut sample: Option<IMFSample> = None;
+            reader.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+            if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0) as u32 != 0 {
+                break;
+            }
+            let Some(sample) = sample else { continue };
+            let cur = reader.GetCurrentMediaType(stream)?;
+            let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let (w, h) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
+            let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
+            if let Some(px) = crate::rec_native::sample_pixels(&sample, w, h, stride) {
+                each(&px, w, h);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> CamPlan {
+        CamPlan { device: String::new(), corner: Corner::BottomRight, round: false, width: 20, margin: 20, mirror: false }
+    }
+
+    #[test]
+    fn sizes_and_places() {
+        let p = plan();
+        let size = shown_size(&p, (1280, 720), (1920, 1080));
+        assert_eq!(size, (384, 216));
+        assert_eq!(place(&p, size, (1920, 1080)), (1516, 844));
+        let p = CamPlan { corner: Corner::TopLeft, round: true, ..plan() };
+        assert_eq!(shown_size(&p, (1280, 720), (1920, 1080)), (384, 384));
+        assert_eq!(place(&p, (384, 384), (1920, 1080)), (20, 20));
+        // Never bigger than the recording.
+        for rec in [(64, 48), (200, 30), (10, 400)] {
+            for round in [false, true] {
+                let p = CamPlan { width: 100, round, ..plan() };
+                let s = shown_size(&p, (640, 480), rec);
+                let a = place(&p, s, rec);
+                assert!(s.0 + a.0 <= rec.0 && s.1 + a.1 <= rec.1, "{s:?} at {a:?} in {rec:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_ring() {
+        let r = ring(false);
+        assert_eq!((r.w, r.h), (48, 48));
+        let at = |p: &Picture, x: u32, y: u32| p.px[((y * p.w + x) * 4) as usize..][..4].to_vec();
+        assert_eq!(at(&r, 0, 0)[3], 0, "corners see-through");
+        assert!(at(&r, 24, 24)[3] > 30 && at(&r, 24, 24)[3] < 90, "a light fill in the middle");
+        assert!(at(&r, 24, 3)[3] > 200, "a solid edge");
+        assert!(at(&ring(true), 24, 24)[3] > at(&r, 24, 24)[3], "stronger while held");
+        // Partly outside the frame: only the part inside is drawn.
+        let mut f = vec![0u8; 20 * 10 * 4];
+        blend_clipped(&mut f, 20, 10, &r, (-30, -30));
+        assert!(f.iter().any(|v| *v > 0));
+        blend_clipped(&mut f, 20, 10, &r, (500, 500));
+    }
+
+    #[test]
+    fn prepared_pictures() {
+        // A grey checkerboard averages to middle grey, not to one of its colours.
+        let cam: Vec<u8> = (0..480).flat_map(|y| (0..640).flat_map(move |x| if (x + y) % 2 == 0 { [0u8, 0, 0, 255] } else { [200, 200, 200, 255] })).collect();
+        let p = prepare(&plan(), &cam, 640, 480, (1000, 1000));
+        assert_eq!((p.w, p.h), (200, 150));
+        assert!(p.px.chunks_exact(4).all(|c| (95..=105).contains(&c[0]) && c[3] == 255));
+        // Round: corners see-through, middle solid; mirrored: left is right.
+        let cam: Vec<u8> = (0..480).flat_map(|_| (0..640).flat_map(|x| if x < 320 { [0u8, 0, 255, 255] } else { [255, 0, 0, 255] })).collect();
+        let r = prepare(&CamPlan { round: true, ..plan() }, &cam, 640, 480, (1000, 1000));
+        assert_eq!((r.w, r.h, r.px[3]), (200, 200, 0));
+        let at = |p: &Picture, x: u32, y: u32| p.px[((y * p.w + x) * 4) as usize..][..4].to_vec();
+        assert_eq!(at(&r, 50, 100), vec![0, 0, 255, 255]);
+        let m = prepare(&CamPlan { round: true, mirror: true, ..plan() }, &cam, 640, 480, (1000, 1000));
+        assert_eq!(at(&m, 50, 100), vec![255, 0, 0, 255]);
+        // Over a frame in memory.
+        let mut f = vec![100u8; 300 * 300 * 4];
+        blend(&mut f, 300, &r, (80, 80));
+        assert_eq!(&f[(80 * 300 + 80) * 4..][..3], [100, 100, 100]);
+        assert_eq!(&f[(180 * 300 + 130) * 4..][..3], [0, 0, 255]);
+    }
+}

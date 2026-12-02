@@ -1,0 +1,16 @@
+[package]
+name = "libdeflater"
+version = "1.25.2"
+edition = "2021"
+description = "Stand-in for the libdeflater crate (C) with the same interface, backed by the pure-Rust libdeflate_nrp"
+license = "MIT"
+
+[features]
+default = []
+freestanding = []
+dynamic = []
+
+[dependencies]
+libdeflate_nrp = "=0.3.0"
+
+[workspace]
