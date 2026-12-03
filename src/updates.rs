@@ -5,8 +5,8 @@
 //! this program's own and it was published after this program was built. Only that request is made: GitHub sees an ordinary visit from this
 //! PC with "Sharecrab/<version>" as the program name, nothing else is sent. Downloading happens only
 //! when the person says so, or by itself with "Download updates automatically" on (as RustyFiles
-//! does): the setup is downloaded in the background, checked against the release's SHA-256, and
-//! installed quietly the next time Sharecrab starts (settings and pictures stay).
+//! does): the setup is downloaded in the background and checked against the release's SHA-256.
+//! It's installed only when the person chooses Install now (settings and pictures stay).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -367,7 +367,7 @@ pub fn can_self_update() -> bool {
 }
 
 /// Look for a newer release and say what was found; with automatic updates on, download it to be
-/// installed at the next start.
+/// installed when the person chooses Install now.
 pub fn look(shared: &crate::tasks::Shared) {
     use crate::tasks::Event;
     let s = shared.settings();
@@ -449,7 +449,7 @@ pub fn release_of_setup(p: &Path) -> Option<String> {
     version_of(&p.file_name()?.to_string_lossy())
 }
 
-/// Where downloaded updates wait for the next start: %LOCALAPPDATA%\Sharecrab\Updates.
+/// Where downloaded updates wait for Install now: %LOCALAPPDATA%\Sharecrab\Updates.
 pub fn folder() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Sharecrab").join("Updates")
 }

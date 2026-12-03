@@ -155,15 +155,11 @@ fn main() -> eframe::Result<()> {
     if shot.is_none() && !bench && native::signal_existing_instance() {
         return Ok(());
     }
-    // A new version downloaded earlier is installed now (it starts Sharecrab again when done);
-    // started again by it, the downloads are cleared whether it worked or not.
+    // Nothing is installed without the person saying so ("Install now" on the About page).
+    // Started again by an update, its downloads are cleared whether it worked or not.
     #[cfg(windows)]
-    if shot.is_none() && !bench {
-        if args.iter().any(|a| a == "--after-update") {
-            updates::clear();
-        } else if settings::Settings::load().auto_download_update && updates::apply_pending(minimized) {
-            return Ok(());
-        }
+    if shot.is_none() && !bench && args.iter().any(|a| a == "--after-update") {
+        updates::clear();
     }
 
     let icon_size = 64;
@@ -193,7 +189,7 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_visible(false);
         START_HIDDEN.store(true, std::sync::atomic::Ordering::SeqCst);
     } else if args.iter().any(|a| a == "--after-update") {
-        // Restarted by "Update now": open where the window was, at the same size.
+        // Restarted by "Install now": open where the window was, at the same size.
         let mut s = settings::Settings::load();
         if let Some(p) = s.after_update_window.take().filter(|p| p.len() >= 5 && p[2] >= 200.0 && p[3] >= 150.0) {
             viewport = viewport.with_position([p[0], p[1]]).with_inner_size([p[2], p[3]]).with_maximized(p[4] > 0.5);

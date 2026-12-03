@@ -392,8 +392,11 @@ pub struct Settings {
     pub webcam_margin: u32,
     pub webcam_mirror: bool,
     /// Also keep an exact copy (lossless animated WebP, every pixel as on screen) of recordings,
-    /// except of fullscreen games.
+    /// except of fullscreen games. Off by default: like ShareX, one recording makes one file.
     pub exact_copy: bool,
+    /// The exact copy was on by default in earlier versions; switched off once.
+    #[serde(default)]
+    pub exact_copy_default_off: bool,
     /// How an HDR screen's highlights are turned into a normal video's colours.
     pub hdr_mode: crate::gpu::HdrMode,
     /// The small bar with the time, pause and stop while recording (never in recordings).
@@ -532,10 +535,10 @@ pub struct Settings {
     /// Updates, as ShareX: checked on GitHub at start and every day (AutoCheckUpdate on).
     pub auto_check_update: bool,
     pub check_prerelease: bool,
-    /// Download new versions in the background and install them at the next start (RustyFiles'
+    /// Download new versions in the background (installed only when the person chooses Install now) (RustyFiles'
     /// "Download updates automatically").
     pub auto_download_update: bool,
-    /// Where the window was when "Update now" restarted Sharecrab (x, y, width, height in points,
+    /// Where the window was when "Install now" restarted Sharecrab (x, y, width, height in points,
     /// 1 when maximised): the updated Sharecrab opens there, then this is cleared.
     pub after_update_window: Option<Vec<f32>>,
     /// owner/name of the GitHub repository releases come from (empty: the one it was built from).
@@ -725,7 +728,8 @@ impl Default for Settings {
             webcam_width: 20,
             webcam_margin: 20,
             webcam_mirror: false,
-            exact_copy: true,
+            exact_copy: false,
+            exact_copy_default_off: true,
             hdr_mode: crate::gpu::HdrMode::Auto,
             record_bar: true,
             record_delay_secs: 0,
@@ -948,6 +952,13 @@ impl Settings {
         }
         // Settings saved while big screenshots became JPEGs by default: keep them lossless now,
         // once (a later choice to switch it back on stays).
+        // An MP4 recording also made an animated WebP beside it, which looked like a second (GIF)
+        // recording: off once; switching it on again in Recording settings stays.
+        if !s.exact_copy_default_off {
+            s.exact_copy = false;
+            s.exact_copy_default_off = true;
+            changed = true;
+        }
         if !s.bitrate_restored {
             if s.native_bitrate_kbps == 6_000 {
                 s.native_bitrate_kbps = 10_000;
