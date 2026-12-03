@@ -92,6 +92,14 @@ pub fn trace(step: &str) {
 /// When this process started (for the log's start-up time).
 /// The name this copy shows: "SharecrabDev" for the builder's test build, so it can be told apart
 /// from the installed Sharecrab (which is the release build, and keeps the plain name).
+/// The version this build is: the release tag it was published as ("0.1-beta10", set by the
+/// publishing script), else the one in Cargo.toml. One number everywhere: About, the installer,
+/// Settings > Apps, the log.
+pub const VERSION: &str = match option_env!("SHARECRAB_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 pub const APP_NAME: &str = if cfg!(debug_assertions) { "SharecrabDev" } else { "Sharecrab" };
 
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -206,7 +214,7 @@ fn main() -> eframe::Result<()> {
     let mut settings = settings::Settings::load();
     applog::set_enabled(!settings.disable_logging && shot.is_none() && !bench);
     applog::line("Sharecrab starting.");
-    applog::line(&format!("Version: {}", env!("CARGO_PKG_VERSION")));
+    applog::line(&format!("Version: {}", crate::VERSION));
     applog::line(&format!("Build: {}", if cfg!(debug_assertions) { "Debug" } else { "Release" }));
     applog::line(&format!("Command line: {}", std::env::args().collect::<Vec<_>>().join(" ")));
     applog::line(&format!("Personal path: {}", settings::data_dir().display()));
@@ -297,8 +305,8 @@ fn install_or_uninstall(args: &[String]) -> Option<eframe::Result<()>> {
             }
             applog::set_enabled(!settings::Settings::load().disable_logging);
             applog::line(&match &r {
-                Ok(_) => format!("Updated to {}.", updates::release_of_setup(&me).unwrap_or_else(|| env!("CARGO_PKG_VERSION").into())),
-                Err(e) => format!("Update to {} failed: {e}", env!("CARGO_PKG_VERSION")),
+                Ok(_) => format!("Updated to {}.", updates::release_of_setup(&me).unwrap_or_else(|| crate::VERSION.into())),
+                Err(e) => format!("Update to {} failed: {e}", crate::VERSION),
             });
             let exe = places.exe();
             let mut cmd = std::process::Command::new(&exe);

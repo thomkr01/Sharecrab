@@ -3270,7 +3270,7 @@ impl App {
             .resizable(false)
             .show(ctx, |ui| {
                 ui.set_width(460.0);
-                ui.label(egui::RichText::new(format!("Sharecrab {} is out (you have {}).", r.version, env!("CARGO_PKG_VERSION"))).strong());
+                ui.label(egui::RichText::new(format!("Sharecrab {} is out (you have {}).", r.version, crate::VERSION)).strong());
                 if !r.notes.trim().is_empty() {
                     egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                         ui.label(egui::RichText::new(&r.notes).small());
