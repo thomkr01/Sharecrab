@@ -3802,8 +3802,74 @@ impl App {
 
 // ------------------------------------------------------------- settings pages
 
+/// Task settings' parts: icon and title, in order (the buttons at the top jump to them).
+const TASK_SECTIONS: [(&str, &str); 7] = [
+    ("\u{E722}", "Capture"),
+    ("\u{E70F}", "After-capture steps"),
+    ("\u{E91B}", "Image"),
+    ("\u{E8AC}", "File names"),
+    ("\u{E945}", "Analyse pictures (AI)"),
+    ("\u{E8D2}", "Reading text (OCR)"),
+    ("\u{E714}", "Screen recording"),
+];
+
+/// A row of buttons, one per section; returns the one clicked (to scroll to it).
+fn settings_nav(ui: &mut egui::Ui, pal: Palette, sections: &[(&str, &str)]) -> Option<usize> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for (i, (icon, title)) in sections.iter().enumerate() {
+            let mut job = egui::text::LayoutJob::default();
+            job.append(icon, 0.0, egui::TextFormat::simple(FontId::new(13.0, egui::FontFamily::Name(ICONS.into())), pal.icon));
+            job.append(title, 7.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.text));
+            let b = egui::Button::new(job).fill(pal.tile).stroke(Stroke::new(1.0, pal.sep)).corner_radius(CornerRadius::same(12));
+            if ui.add(b).on_hover_text(format!("Go to {title}")).clicked() {
+                picked = Some(i);
+            }
+        }
+    });
+    ui.add_space(8.0);
+    picked
+}
+
+/// One part of a settings page: a box with an icon and a title over a line, then its settings.
+fn settings_section(ui: &mut egui::Ui, pal: Palette, (icon, title): (&str, &str), scroll_here: bool, body: impl FnOnce(&mut egui::Ui)) {
+    let frame = egui::Frame::new()
+        .fill(pal.tile)
+        .stroke(Stroke::new(1.0, pal.sep))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin { left: 14, right: 14, top: 10, bottom: 12 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let head = ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(icon).family(egui::FontFamily::Name(ICONS.into())).size(17.0).color(pal.icon));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(title).size(16.5).strong());
+            });
+            let y = head.response.rect.bottom() + 6.0;
+            let r = ui.max_rect();
+            ui.painter().line_segment([Pos2::new(r.left(), y), Pos2::new(r.right(), y)], Stroke::new(1.0, pal.sep));
+            ui.add_space(12.0);
+            body(ui);
+        });
+    if scroll_here {
+        frame.response.scroll_to_me(Some(egui::Align::Min));
+    }
+    ui.add_space(10.0);
+}
+
+/// A smaller heading inside a section, with a thin line over it.
+fn settings_subhead(ui: &mut egui::Ui, pal: Palette, title: &str) {
+    ui.add_space(6.0);
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 9.0), Sense::hover());
+    ui.painter().line_segment([Pos2::new(rect.left(), rect.center().y), Pos2::new(rect.right(), rect.center().y)], Stroke::new(1.0, pal.sep));
+    ui.label(egui::RichText::new(title).strong().color(pal.text));
+}
+
 fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-    ui.heading("Capture");
+    let jump = settings_nav(ui, pal, &TASK_SECTIONS);
+    settings_section(ui, pal, TASK_SECTIONS[0], jump == Some(0), |ui| {
     ui.checkbox(&mut s.show_cursor, "Show the mouse pointer in screenshots");
     ui.checkbox(&mut s.never_leave_fullscreen, "Never take me out of fullscreen games")
         .on_hover_text(
@@ -3844,8 +3910,8 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         ui.add(egui::DragValue::new(&mut s.auto_capture_secs).range(1..=86_400).suffix(" s"));
         ui.checkbox(&mut s.auto_capture_last_region, "of the last region (else the whole screen)");
     });
-    ui.add_space(6.0);
-    ui.heading("After-capture steps");
+    });
+    settings_section(ui, pal, TASK_SECTIONS[1], jump == Some(1), |ui| {
     ui.label(egui::RichText::new("Which steps run is chosen under After capture tasks; here is how the ones with choices work.").small().color(pal.weak));
     ui.horizontal(|ui| {
         ui.label("Beautify: space around");
@@ -3869,19 +3935,20 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
             ui.add(egui::Slider::new(&mut s.effect_strength, -100.0..=100.0).text("strength"));
         }
     });
-    ui.label("Actions (other programs run on each capture; %input is the file):");
+    settings_subhead(ui, pal, "Actions");
+    ui.label(egui::RichText::new("Other programs run on each capture; %input is the file.").small().color(pal.weak));
     let mut remove = None;
     for (i, a) in s.actions.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.checkbox(&mut a.enabled, "");
-            ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(90.0).hint_text("name"));
-            ui.add(egui::TextEdit::singleline(&mut a.program).desired_width(240.0).hint_text("program"));
+            ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(80.0).hint_text("name"));
+            ui.add(egui::TextEdit::singleline(&mut a.program).desired_width(150.0).hint_text("program"));
             if ui.small_button("Choose\u{2026}").clicked() {
                 if let Some(f) = rfd::FileDialog::new().add_filter("Programs", &["exe", "bat", "cmd"]).pick_file() {
                     a.program = f.display().to_string();
                 }
             }
-            ui.add(egui::TextEdit::singleline(&mut a.args).desired_width(140.0).hint_text("\"%input\""));
+            ui.add(egui::TextEdit::singleline(&mut a.args).desired_width(80.0).hint_text("\"%input\""));
             ui.checkbox(&mut a.hidden, "hidden");
             if ui.small_button("Remove").clicked() {
                 remove = Some(i);
@@ -3894,9 +3961,8 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
     if ui.small_button("Add an action").clicked() {
         s.actions.push(settings::ExternalAction { name: String::new(), program: String::new(), args: "\"%input\"".into(), enabled: true, hidden: false });
     }
-    ui.add_space(6.0);
-    ui.heading("Image");
-
+    });
+    settings_section(ui, pal, TASK_SECTIONS[2], jump == Some(2), |ui| {
     ui.horizontal(|ui| {
         ui.label("Format");
         egui::ComboBox::from_id_salt("fmt").selected_text(s.image_format.label()).show_ui(ui, |ui| {
@@ -3925,8 +3991,8 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         s.auto_jpeg,
         egui::Checkbox::new(&mut s.auto_jpeg_quality, "Pick the JPEG quality that fits (100 down to 70)"),
     );
-    ui.add_space(6.0);
-    ui.heading("File names");
+    });
+    settings_section(ui, pal, TASK_SECTIONS[3], jump == Some(3), |ui| {
     egui::Grid::new("names").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
         ui.label("Name");
         ui.add(egui::TextEdit::singleline(&mut s.name_pattern).desired_width(220.0));
@@ -3951,8 +4017,8 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         .small()
         .color(pal.weak),
     );
-    ui.add_space(6.0);
-    ui.heading("Analyse pictures (AI)");
+    });
+    settings_section(ui, pal, TASK_SECTIONS[4], jump == Some(4), |ui| {
     ui.label(egui::RichText::new("The \"Analyse a part of the screen\" hotkey sends that part to an AI service and shows its answer. Any OpenAI-style service works: OpenAI, OpenRouter, or one on this PC such as Ollama (http://localhost:11434/v1/chat/completions, no key) so nothing leaves the computer.").small().color(pal.weak));
     egui::Grid::new("ai").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
         ui.label("Address");
@@ -3981,8 +4047,8 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         });
         ui.end_row();
     });
-    ui.add_space(6.0);
-    ui.heading("Reading text (OCR)");
+    });
+    settings_section(ui, pal, TASK_SECTIONS[5], jump == Some(5), |ui| {
     egui::Grid::new("ocr-opts").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
         ui.label("Language");
         ui.horizontal(|ui| {
@@ -3996,13 +4062,13 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
     });
     ui.checkbox(&mut s.ocr_single_line, "Put all text on one line");
     ui.checkbox(&mut s.ocr_auto_copy, "Copy the text right away");
-    ui.add_space(6.0);
-    let top = ui.heading("Screen recording");
-    if std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("recording") {
-        top.scroll_to_me(Some(egui::Align::Min));
+    });
+    let rec_preview = std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("recording");
+    if rec_preview {
         s.webcam = true;
         s.record_desktop_audio = true;
     }
+    settings_section(ui, pal, TASK_SECTIONS[6], jump == Some(6) || rec_preview, |ui| {
     ui.radio_value(&mut s.recorder_native, true, "Built-in recorder: Windows' own H.264 encoder (MP4 and GIF, no ffmpeg needed)");
     ui.radio_value(&mut s.recorder_native, false, "ffmpeg: more video formats (needs ffmpeg)");
     if s.recorder_native {
@@ -4010,16 +4076,18 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
             ui.label("Quality (bitrate)");
             ui.checkbox(&mut s.auto_bitrate, "Automatic").on_hover_text("Fits the bitrate to the recording's size and frame rate, e.g. 1080p at 30 frames 10,000 kbps, 1440p at 30 15,500, 1440p at 60 31,000, 4K at 60 70,000. Still or simple pictures use much less than that.");
             ui.add_enabled(!s.auto_bitrate, egui::DragValue::new(&mut s.native_bitrate_kbps).range(500..=100_000).speed(100).suffix(" kbps"));
-            let m = crate::capture::cursor_monitor();
             if s.auto_bitrate {
                 for (i, (name, _, _, measured)) in settings::VIDEO_QUALITY.iter().enumerate() {
                     ui.selectable_value(&mut s.video_quality, i as u8, *name).on_hover_text(format!("Measured: {measured}. Still or simple pictures use far less."));
                 }
-                ui.label(egui::RichText::new(format!("this screen at {} frames: up to {} kbps", s.record_fps, settings::quality_bitrate_kbps(m.w, m.h, s.record_fps, s.video_quality))).small().color(pal.weak));
-            } else {
-                ui.label(egui::RichText::new("the original's: 10000").small().color(pal.weak));
             }
         });
+        let m = crate::capture::cursor_monitor();
+        if s.auto_bitrate {
+            ui.label(egui::RichText::new(format!("This screen at {} frames: up to {} kbps.", s.record_fps, settings::quality_bitrate_kbps(m.w, m.h, s.record_fps, s.video_quality))).small().color(pal.weak));
+        } else {
+            ui.label(egui::RichText::new("The original's: 10000 kbps.").small().color(pal.weak));
+        }
         ui.label(
             egui::RichText::new("Uses the graphics card's encoder when there is one. Choosing another video format below switches to ffmpeg if it's installed.")
                 .small()
@@ -4041,6 +4109,7 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         None if s.recorder_native => ui.label(egui::RichText::new("No ffmpeg (not needed for the built-in recorder; only for other video formats).").color(pal.weak)),
         None => crate::icons::label(ui, "✖ ffmpeg not found. Install it (winget install ffmpeg) or pick ffmpeg.exe above.", Some(Color32::from_rgb(0xE5, 0x73, 0x73))),
     };
+    settings_subhead(ui, pal, "While recording");
     ui.checkbox(&mut s.record_cursor, "Show the mouse pointer in recordings");
     ui.checkbox(&mut s.record_highlight, "Highlight the mouse pointer in recordings")
         .on_hover_text("A yellow ring around the pointer, orange while a mouse button is held, so clicks can be followed.");
@@ -4063,8 +4132,9 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
     });
     ui.checkbox(&mut s.exact_copy, "Also keep an exact copy of each recording as an animated .webp beside it (every pixel 0 of 255 off)")
         .on_hover_text("Saved beside the recording as a lossless animated WebP, without sound. It plays in web browsers. Normal videos and GIFs can't keep every colour exactly: video stores colours coarser (1-2 of 255 off, and less colour detail), GIFs have 256 colours. Not made for fullscreen games, where it would be gigabytes a minute.");
+    settings_subhead(ui, pal, "Webcam");
     webcam_options(ui, s, pal);
-    ui.label(egui::RichText::new("Sound").strong());
+    settings_subhead(ui, pal, "Sound");
     ui.checkbox(&mut s.record_desktop_audio, "Record desktop sound (what the computer plays)");
     if s.record_desktop_audio {
         ui.add(egui::Slider::new(&mut s.desktop_volume, 0..=400).logarithmic(true).suffix(" %").text("desktop volume"));
@@ -4082,9 +4152,7 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
             .small()
             .color(pal.weak),
     );
-    ui.add_space(4.0);
-
-    ui.label(egui::RichText::new("Video").strong());
+    settings_subhead(ui, pal, "Video (ffmpeg)");
     egui::Grid::new("video-opts").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
         ui.label("Encoder");
         egui::ComboBox::from_id_salt("codec")
@@ -4134,9 +4202,7 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
     } else if !crate::record::codec_uses_crf(&s.video_codec) {
         ui.label(egui::RichText::new("Graphics-card encoders need a matching card and driver.").small().color(pal.weak));
     }
-    ui.add_space(4.0);
-
-    ui.label(egui::RichText::new("GIF").strong());
+    settings_subhead(ui, pal, "GIF");
     egui::Grid::new("gif-opts").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
         ui.label("Frame rate");
         ui.add(egui::DragValue::new(&mut s.gif_fps).range(1..=60).suffix(" fps"));
@@ -4174,6 +4240,7 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         s.gif_dither = d.gif_dither;
         s.gif_bayer_scale = d.gif_bayer_scale;
     }
+    });
 }
 
 /// Cameras Windows knows, kept for this run (looked up when the webcam is switched on; no camera
