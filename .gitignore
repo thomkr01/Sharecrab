@@ -5,3 +5,5 @@
 /mechanics.json
 # Your own publishing script: stays on this PC.
 /publish.cmd
+# The release-building script: stays on this PC too.
+/make-release.cmd
