@@ -91,6 +91,8 @@ fn civil(z: i64) -> (i64, u32, u32) {
 fn main() {
     // The GitHub repository updates come from (set by the GitHub build).
     println!("cargo:rerun-if-env-changed=SHARECRAB_REPO");
+    // The version the publishing script names this build (its release tag).
+    println!("cargo:rerun-if-env-changed=SHARECRAB_VERSION");
     println!("cargo:rerun-if-changed=build.rs");
     // The About page's "Version: 0.1.0 · 1a2b3c4 · 02.12.2026": the last commit, and the day built
     // (taken again whenever the code changes).

@@ -216,7 +216,7 @@ enum Api {
 }
 
 fn agent_name() -> String {
-    format!("Sharecrab/{}", env!("CARGO_PKG_VERSION"))
+    format!("Sharecrab/{}", crate::VERSION)
 }
 
 /// A page as text (200 only).
@@ -441,7 +441,7 @@ fn release_in(note: &str, own: &str) -> Option<String> {
 /// The version to show: this program's GitHub release when known ("0.1-beta3"), else the
 /// version it was built as.
 pub fn shown_version() -> String {
-    std::fs::read_to_string(release_file()).ok().and_then(|n| release_in(&n, own_sha256())).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+    std::fs::read_to_string(release_file()).ok().and_then(|n| release_in(&n, own_sha256())).unwrap_or_else(|| crate::VERSION.to_string())
 }
 
 /// The release a setup file is, from its name ("Sharecrab-Setup-0.1-beta3.exe" → "0.1-beta3").
@@ -586,7 +586,7 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
         }
     }
     let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(300))).build().new_agent();
-    let mut resp = agent.get(url).header("User-Agent", &format!("Sharecrab/{}", env!("CARGO_PKG_VERSION"))).call().map_err(|e| e.to_string())?;
+    let mut resp = agent.get(url).header("User-Agent", &format!("Sharecrab/{}", crate::VERSION)).call().map_err(|e| e.to_string())?;
     // Read in pieces, so the About page can show how far it is.
     let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     let _shown = Downloading::start(&r.version, total);
@@ -609,7 +609,7 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
     }
     // The release's fingerprint must match: a damaged or swapped file is never started.
     if let Some(sum_url) = &r.checksum {
-        let mut s = agent.get(sum_url).header("User-Agent", &format!("Sharecrab/{}", env!("CARGO_PKG_VERSION"))).call().map_err(|e| e.to_string())?;
+        let mut s = agent.get(sum_url).header("User-Agent", &format!("Sharecrab/{}", crate::VERSION)).call().map_err(|e| e.to_string())?;
         let text = s.body_mut().read_to_string().map_err(|e| e.to_string())?;
         let want = expected_sha256(&text).ok_or("the release's .sha256 file can't be read")?;
         let got = sha256_hex(&bytes);

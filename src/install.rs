@@ -240,7 +240,7 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     };
     let ok = [
         reg::set_string(k, "DisplayName", "Sharecrab"),
-        reg::set_string(k, "DisplayVersion", env!("CARGO_PKG_VERSION")),
+        reg::set_string(k, "DisplayVersion", crate::VERSION),
         reg::set_string(k, "Publisher", "Sharecrab"),
         reg::set_string(k, "DisplayIcon", &format!("{},0", exe.display())),
         reg::set_string(k, "InstallLocation", &p.dir.display().to_string()),
@@ -425,7 +425,7 @@ impl eframe::App for Wizard {
         ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
         let install = matches!(self.mode, Mode::Install);
         let had = self.had.clone();
-        let updating = had.as_deref().is_some_and(|v| !v.is_empty() && v != env!("CARGO_PKG_VERSION"));
+        let updating = had.as_deref().is_some_and(|v| !v.is_empty() && v != crate::VERSION);
         // Buttons side by side in the middle of the window.
         fn buttons(ui: &mut egui::Ui, list: &[(&str, f32, Option<egui::Color32>)]) -> Option<usize> {
             let gap = 10.0;
@@ -469,10 +469,10 @@ impl eframe::App for Wizard {
                 match &self.stage {
                     Stage::Ask if install => {
                         ui.label(match &had {
-                            Some(v) if crate::updates::newer(v, env!("CARGO_PKG_VERSION")) => format!("Newer version {v} is installed. This replaces it with version {}.", env!("CARGO_PKG_VERSION")),
-                            Some(v) if !v.is_empty() && v != env!("CARGO_PKG_VERSION") => format!("Version {v} is installed. This updates it to version {}.", env!("CARGO_PKG_VERSION")),
-                            Some(_) => format!("Version {} is already installed. This installs it again.", env!("CARGO_PKG_VERSION")),
-                            None => format!("Version {}", env!("CARGO_PKG_VERSION")),
+                            Some(v) if crate::updates::newer(v, crate::VERSION) => format!("Newer version {v} is installed. This replaces it with version {}.", crate::VERSION),
+                            Some(v) if !v.is_empty() && v != crate::VERSION => format!("Version {v} is installed. This updates it to version {}.", crate::VERSION),
+                            Some(_) => format!("Version {} is already installed. This installs it again.", crate::VERSION),
+                            None => format!("Version {}", crate::VERSION),
                         });
                         ui.label(egui::RichText::new("Screenshots, screen recordings and sharing.").color(weak));
                         ui.add_space(18.0);

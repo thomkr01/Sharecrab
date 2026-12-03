@@ -2744,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "sharecrab"
-version = "0.1.0-beta10"
+version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "arboard",
