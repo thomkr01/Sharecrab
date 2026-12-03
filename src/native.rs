@@ -1890,7 +1890,8 @@ unsafe fn open_about() {
 /// Tell about a new version even while Sharecrab sits hidden in the tray (it starts that way
 /// with Windows): a Windows notification that opens About when clicked, and a dot on the tray
 /// icon (seen wherever the icon is, the hidden-icons pop-up included) until it's installed.
-/// `ready`: downloaded and waiting for "Update now" (else only found).
+/// `ready`: downloaded and waiting for "Install now" (else only found). Nothing is installed
+/// until the person says so.
 pub fn update_notice(version: &str, ready: bool) {
     if HOST_HWND.load(Ordering::SeqCst) == 0 {
         return;
@@ -1902,9 +1903,9 @@ pub fn update_notice(version: &str, ready: bool) {
     let name = crate::APP_NAME;
     unsafe {
         if ready {
-            notify(&format!("{name} {version} is ready"), "Click to update now. Otherwise it's installed the next time Sharecrab starts.");
+            notify(&format!("{name} {version} is downloaded"), "Click to install it when it suits you.");
         } else {
-            notify(&format!("A new {name}: {version}"), "Click to see it and update.");
+            notify(&format!("A new {name}: {version}"), "Click to see it, then Download and install.");
         }
         set_badge(true, &format!("{name} \u{2014} update {version} {}", if ready { "ready" } else { "available" }));
     }

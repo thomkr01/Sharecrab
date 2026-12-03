@@ -148,7 +148,7 @@ pub struct App {
     update_hidden: bool,
     /// What the last update check said (About page).
     update_note: Option<String>,
-    /// A downloaded version waiting for the next start.
+    /// A downloaded version waiting for Install now.
     update_ready: Option<String>,
     update_checking: bool,
     update_downloading: bool,
@@ -544,7 +544,7 @@ impl App {
                         crate::native::update_notice(&r.version, false);
                     }
                     self.update = Some(*r);
-                    // Asked from the About page, its button says "Update now"; otherwise a window tells.
+                    // Asked from the About page, its button says "Download and install"; otherwise a window tells.
                     self.update_hidden = self.page == Page::About;
                 }
                 Event::AfterUpload(b) => {
@@ -2108,7 +2108,7 @@ impl App {
             } else if self.update_checking {
                 "Checking\u{2026}".to_string()
             } else if let Some(v) = &self.update_ready {
-                format!("Version {v} is ready. Update now restarts Sharecrab with it; otherwise it's installed the next time Sharecrab starts.")
+                format!("Version {v} is downloaded. Install now restarts Sharecrab with it.")
             } else if let Some(r) = self.update.as_ref().filter(|r| r.setup.is_some()) {
                 format!("Version {} is available.", r.version)
             } else {
@@ -2126,7 +2126,8 @@ impl App {
             let clicked = about_card_filled(ui, pal, if downloading.is_some() { "\u{E896}" } else { "\u{E895}" }, "Updates", &status, fill.map(|_| shown), |ui| {
                 if ready || available.is_some() {
                     // Filled blue, like the other main buttons.
-                    let b = egui::Button::new(egui::RichText::new("Update now").strong().color(Color32::WHITE)).fill(ui.visuals().selection.bg_fill);
+                    let label = if ready { "Install now" } else { "Download and install" };
+                    let b = egui::Button::new(egui::RichText::new(label).strong().color(Color32::WHITE)).fill(ui.visuals().selection.bg_fill);
                     ui.add_enabled(!busy, b).clicked()
                 } else {
                     ui.add_enabled(!busy, egui::Button::new("Check for updates")).clicked()
@@ -2173,7 +2174,7 @@ impl App {
                 }
             }
             let mut auto = s.auto_download_update;
-            about_card(ui, pal, "\u{E896}", "Download updates automatically", "Checked and downloaded in the background; installed the next time Sharecrab starts.", |ui| {
+            about_card(ui, pal, "\u{E896}", "Download updates automatically", "Checked and downloaded in the background; installed only when you choose Install now.", |ui| {
                 switch(ui, pal, &mut auto);
             });
             s.auto_download_update = auto;
@@ -2472,7 +2473,7 @@ impl App {
     fn app_settings_body(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
             ui.heading("Updates");
             ui.checkbox(&mut s.auto_check_update, "Check for updates (on GitHub, at start and once a day)");
-            ui.checkbox(&mut s.auto_download_update, "Download updates automatically (installed at the next start)");
+            ui.checkbox(&mut s.auto_download_update, "Download updates automatically (installed only when you choose Install now)");
             ui.checkbox(&mut s.check_prerelease, "Take test versions too");
             ui.horizontal(|ui| {
                 ui.label("GitHub repository");
@@ -4060,7 +4061,7 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         });
         ui.end_row();
     });
-    ui.checkbox(&mut s.exact_copy, "Also keep an exact copy of recordings (every pixel 0 of 255 off)")
+    ui.checkbox(&mut s.exact_copy, "Also keep an exact copy of each recording as an animated .webp beside it (every pixel 0 of 255 off)")
         .on_hover_text("Saved beside the recording as a lossless animated WebP, without sound. It plays in web browsers. Normal videos and GIFs can't keep every colour exactly: video stores colours coarser (1-2 of 255 off, and less colour detail), GIFs have 256 colours. Not made for fullscreen games, where it would be gigabytes a minute.");
     webcam_options(ui, s, pal);
     ui.label(egui::RichText::new("Sound").strong());
