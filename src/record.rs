@@ -5,7 +5,7 @@ use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
 use crate::tasks::{Event, Shared};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
@@ -50,6 +50,11 @@ impl Recording {
         n.clock.set_paused(on);
         Some(on)
     }
+}
+
+/// Put a finished recording on the clipboard as a file (pasted as the video itself).
+pub fn copy_recording(path: &Path) -> bool {
+    arboard::Clipboard::new().and_then(|mut cb| cb.set().file_list(&[path])).is_ok()
 }
 
 fn no_window(cmd: &mut Command) -> &mut Command {
@@ -411,6 +416,12 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
             height: rec.size.1,
             bytes,
         };
+        // The recording itself goes to the clipboard, ready to paste into a chat, an e-mail or a
+        // folder: "Copy image to clipboard" means the recording here (there's no picture to copy),
+        // as does "Copy file to clipboard".
+        if s.copy_file || s.copy_image {
+            copy_recording(&rec.target);
+        }
         if s.copy_file_path {
             crate::tasks::copy_text(&item.path);
         }
