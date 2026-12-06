@@ -7,6 +7,33 @@ use image::{DynamicImage, Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
 
 /// `name (what).ext` beside `src`, numbered when it's taken.
+/// Make the corners outside a rounded window see-through (Windows 11 draws windows with round
+/// corners; the pixels there are whatever was behind the window). Edges are smoothed.
+pub fn round_corners(img: &mut image::RgbaImage, radius: f32) {
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    let r = radius.max(0.0);
+    let n = r.ceil() as i64;
+    if n == 0 || w < 2 * n || h < 2 * n {
+        return;
+    }
+    for cy in 0..n {
+        for cx in 0..n {
+            // Distance from the corner circle's centre, for the pixel's middle.
+            let dx = r - (cx as f32 + 0.5);
+            let dy = r - (cy as f32 + 0.5);
+            let d = (dx * dx + dy * dy).sqrt();
+            let cover = (r - d + 0.5).clamp(0.0, 1.0);
+            if cover >= 1.0 || dx < 0.0 || dy < 0.0 {
+                continue;
+            }
+            for (x, y) in [(cx, cy), (w - 1 - cx, cy), (cx, h - 1 - cy), (w - 1 - cx, h - 1 - cy)] {
+                let p = img.get_pixel_mut(x as u32, y as u32);
+                p[3] = (p[3] as f32 * cover).round() as u8;
+            }
+        }
+    }
+}
+
 pub fn beside(src: &Path, what: &str, ext: &str) -> PathBuf {
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "picture".into());
     let dir = src.parent().unwrap_or(Path::new("."));
@@ -583,5 +610,23 @@ mod tests {
         }
         assert!(metadata(&dir.join("x.png")).iter().any(|m| m.1 == "40 × 30"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod corner_tests {
+    /// Round window corners: the very corner is see-through, the middle and edges' centres aren't.
+    #[test]
+    fn round_corners_clear_only_the_corners() {
+        let mut img = image::RgbaImage::from_pixel(100, 60, image::Rgba([10, 20, 30, 255]));
+        super::round_corners(&mut img, 8.0);
+        for (x, y) in [(0, 0), (99, 0), (0, 59), (99, 59)] {
+            assert_eq!(img.get_pixel(x, y)[3], 0, "corner {x},{y}");
+        }
+        for (x, y) in [(50, 30), (50, 0), (0, 30), (8, 8), (91, 51)] {
+            assert_eq!(img.get_pixel(x, y)[3], 255, "inside {x},{y}");
+        }
+        // The colours stay; only how see-through they are changes.
+        assert_eq!(&img.get_pixel(0, 0).0[..3], &[10, 20, 30]);
     }
 }

@@ -59,6 +59,15 @@ const LIGHT: Palette = Palette {
     icon: Color32::from_rgb(0x00, 0x78, 0xD4),
 };
 
+/// The parts of Settings, in its own list: page, icon, name.
+const SETTINGS_PAGES: [(Page, &str, &str); 5] = [
+    (Page::AppSettings, "\u{E713}", "General"),
+    (Page::TaskSettings, "\u{E8FD}", "Capture and recording"),
+    (Page::Hotkeys, "\u{E765}", "Hotkeys"),
+    (Page::Destinations, "\u{E909}", "Destinations"),
+    (Page::CustomUploader, "\u{E753}", "Custom uploader"),
+];
+
 pub const MENU_WIDTH: f32 = 205.0;
 /// The menu's width as last laid out, in pixels.
 pub static MENU_SHOWN_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -89,7 +98,7 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Page::Home => "Gallery",
-            Page::AppSettings => "Application settings",
+            Page::AppSettings => "Settings",
             Page::TaskSettings => "Task settings",
             Page::Hotkeys => "Hotkey settings",
             Page::Destinations => "Destination settings",
@@ -392,7 +401,21 @@ impl App {
                 Event::Captured(item) => {
                     let s = self.shared.settings();
                     #[cfg(windows)]
-                    if s.show_notification && item.kind != Kind::File {
+                    // A picture: its toast in the corner (instead of the notification, as ShareX).
+                    #[cfg(windows)]
+                    let toasted = s.toast_preview && item.kind == Kind::Image;
+                    #[cfg(not(windows))]
+                    let toasted = false;
+                    #[cfg(windows)]
+                    if toasted {
+                        let (path, shared) = (PathBuf::from(&item.path), self.shared.clone());
+                        std::thread::spawn(move || {
+                            if let Ok(img) = image::open(&path) {
+                                crate::toast::show(img.to_rgba8(), Box::new(move || shared.send(tasks::Event::EditFile(path.clone()))));
+                            }
+                        });
+                    }
+                    if s.show_notification && item.kind != Kind::File && !toasted {
                         let title = match item.kind {
                             Kind::Image => "Screenshot saved",
                             Kind::Video => "Recording saved",
@@ -525,6 +548,10 @@ impl App {
                         crate::native::update_notice(&v, true);
                     }
                     self.update_ready = Some(v);
+                }
+                Event::EditFile(p) => {
+                    self.open_editor_file(&p);
+                    self.bring_to_front(ctx);
                 }
                 Event::OpenAbout => {
                     // The About page's update card says the rest (no extra window on top).
@@ -1010,22 +1037,6 @@ impl App {
                     ui.close();
                 }
             });
-            if page_row(ui, pal, "\u{E713}", "Application settings...", self.page == Page::AppSettings).clicked() {
-                self.go(Page::AppSettings);
-            }
-            if page_row(ui, pal, "\u{E8FD}", "Task settings...", self.page == Page::TaskSettings).clicked() {
-                self.go(Page::TaskSettings);
-            }
-            if page_row(ui, pal, "\u{E765}", "Hotkey settings...", self.page == Page::Hotkeys).clicked() {
-                self.go(Page::Hotkeys);
-            }
-            if page_row(ui, pal, "\u{E909}", "Destination settings...", self.page == Page::Destinations).clicked() {
-                self.go(Page::Destinations);
-            }
-            if page_row(ui, pal, "\u{E753}", "Custom uploader settings...", self.page == Page::CustomUploader).clicked() {
-                self.go(Page::CustomUploader);
-            }
-            separator(ui, pal);
             if row(ui, pal, "\u{E8B7}", "Screenshots folder...", false).clicked() {
                 let dir = s.screenshots_root();
                 let _ = std::fs::create_dir_all(&dir);
@@ -1051,12 +1062,45 @@ impl App {
                     tasks::show_in_folder(&Settings::path());
                     ui.close();
                 }
+                ui.separator();
+                if ui.button("Copy a debug report").on_hover_text("Version, Windows, screens, the settings that matter (no keys, passwords or folders) and the log's last lines, ready to paste into a message or a GitHub issue.").clicked() {
+                    tasks::copy_text(&crate::applog::report(s));
+                    app.toast("Debug report copied: paste it into your message.", false);
+                    ui.close();
+                }
+                if ui.button("Save a debug report\u{2026}").clicked() {
+                    let name = format!("Sharecrab-debug-report-{}.txt", crate::naming::now().text().get(..10).unwrap_or("now"));
+                    if let Some(f) = rfd::FileDialog::new().set_file_name(&name).add_filter("Text", &["txt"]).save_file() {
+                        match std::fs::write(&f, crate::applog::report(s)) {
+                            Ok(()) => tasks::show_in_folder(&f),
+                            Err(e) => app.toast(format!("Couldn't save the report: {e}"), true),
+                        }
+                    }
+                    ui.close();
+                }
+                if ui.button("Open the log file").clicked() {
+                    let p = crate::applog::path();
+                    if p.is_file() {
+                        tasks::show_in_folder(&p);
+                    } else {
+                        let _ = std::fs::create_dir_all(crate::applog::folder());
+                        tasks::open_path(&crate::applog::folder());
+                    }
+                    ui.close();
+                }
+                ui.separator();
                 if ui.button("Re-register hotkeys").clicked() {
                     #[cfg(windows)]
                     crate::native::reload_hotkeys();
                     ui.close();
                 }
             });
+            // Settings (with Capture and recording, Hotkeys, Destinations and Custom uploader inside)
+            // beside About, at the foot of the menu.
+            let in_settings = SETTINGS_PAGES.iter().any(|(p, _, _)| *p == self.page);
+            if page_row(ui, pal, "\u{E713}", "Settings...", in_settings).clicked() && !in_settings {
+                self.go(Page::AppSettings);
+            }
             if page_row(ui, pal, "\u{E946}", "About...", self.page == Page::About).clicked() {
                 self.go(Page::About);
             }
@@ -1439,14 +1483,15 @@ impl App {
     /// A page: a header with its icon and title, then its contents.
     fn page_view(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         let page = self.page;
+        let in_settings = SETTINGS_PAGES.iter().any(|(p, _, _)| *p == page);
         let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
         crate::icons::line(
             ui.painter(),
             bar.left() + 12.0,
             bar.left() + 32.0,
             bar.center().y,
-            (page.icon(), FontId::new(20.0, egui::FontFamily::Name(ICONS.into())), pal.accent),
-            (page.title(), FontId::proportional(22.0), pal.text),
+            (if in_settings { "\u{E713}" } else { page.icon() }, FontId::new(20.0, egui::FontFamily::Name(ICONS.into())), pal.accent),
+            (if in_settings { "Settings" } else { page.title() }, FontId::proportional(22.0), pal.text),
         );
         self.tidy_nav();
         let to = self.nav.previous().map(|p| p.0).unwrap_or(Page::Home);
@@ -1471,6 +1516,61 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 8.0, 9.0), Sense::hover());
         ui.painter().line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0, pal.sep));
         if self.page != page {
+            return;
+        }
+        // Settings, as RustyFiles has them: its parts listed on the left, the chosen one beside.
+        if in_settings {
+            let area = ui.available_rect_before_wrap();
+            let name = SETTINGS_PAGES.iter().find(|(p, _, _)| *p == page).map(|(_, _, n)| *n).unwrap_or("");
+            // A narrow window: the parts as tabs along the top, so the settings keep their width.
+            if area.width() < 860.0 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    for (p, icon, label) in SETTINGS_PAGES {
+                        let mut job = egui::text::LayoutJob::default();
+                        let colour = if page == p { pal.text } else { pal.weak };
+                        job.append(icon, 0.0, egui::TextFormat::simple(FontId::new(14.0, egui::FontFamily::Name(ICONS.into())), if page == p { pal.icon } else { pal.weak }));
+                        job.append(label, 7.0, egui::TextFormat::simple(FontId::proportional(14.0), colour));
+                        let b = egui::Button::new(job).fill(if page == p { pal.hover } else { Color32::TRANSPARENT }).corner_radius(CornerRadius::same(5));
+                        let resp = ui.add(b);
+                        if page == p {
+                            let r = resp.rect;
+                            ui.painter().rect_filled(Rect::from_min_max(Pos2::new(r.left() + 8.0, r.bottom() - 2.5), Pos2::new(r.right() - 8.0, r.bottom())), CornerRadius::same(1), pal.accent);
+                        }
+                        if resp.clicked() && page != p {
+                            self.go(p);
+                        }
+                    }
+                });
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 8.0, 9.0), Sense::hover());
+                ui.painter().line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0, pal.sep));
+                egui::ScrollArea::vertical().id_salt(("page", page.title())).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_max_width((ui.available_width() - 12.0).min(760.0));
+                    ui.add_space(4.0);
+                    self.page_body(ui, page, s, pal);
+                    ui.add_space(16.0);
+                });
+                return;
+            }
+            ui.allocate_rect(area, Sense::hover());
+            let nav = Rect::from_min_size(area.min, egui::vec2(184.0, area.height()));
+            let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav.shrink2(egui::vec2(4.0, 6.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+            for (p, icon, label) in SETTINGS_PAGES {
+                if page_row(&mut nav_ui, pal, icon, label, page == p).clicked() && page != p {
+                    self.go(p);
+                }
+            }
+            ui.painter().line_segment([Pos2::new(nav.right(), nav.top()), Pos2::new(nav.right(), nav.bottom())], Stroke::new(1.0, pal.sep));
+            let body = Rect::from_min_max(Pos2::new(nav.right() + 10.0, area.top()), area.max);
+            let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
+            egui::ScrollArea::vertical().id_salt(("page", page.title())).auto_shrink([false, false]).show(&mut body_ui, |ui| {
+                ui.set_max_width((ui.available_width() - 12.0).min(760.0));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(name).size(17.0).strong());
+                ui.add_space(6.0);
+                self.page_body(ui, page, s, pal);
+                ui.add_space(16.0);
+            });
             return;
         }
         // Pages with their own scrolling list use the whole area; the rest scroll as one.
@@ -2471,7 +2571,8 @@ fn compare_chart(ui: &mut egui::Ui, c: &crate::compare::Chart, pal: Palette, gre
 
 impl App {
     fn app_settings_body(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-            ui.heading("Updates");
+            let jump = settings_nav(ui, pal, &GENERAL_SECTIONS);
+            settings_section(ui, pal, GENERAL_SECTIONS[0], jump == Some(0), |ui| {
             ui.checkbox(&mut s.auto_check_update, "Check for updates (on GitHub, at start and once a day)");
             ui.checkbox(&mut s.auto_download_update, "Download updates automatically (installed only when you choose Install now)");
             ui.checkbox(&mut s.check_prerelease, "Take test versions too");
@@ -2486,8 +2587,8 @@ impl App {
                 }
             });
             ui.label(egui::RichText::new("Like ShareX, only GitHub's public release list is asked; nothing about you or this PC is sent.").small().color(pal.weak));
-            ui.add_space(6.0);
-            ui.heading("Log");
+            });
+            settings_section(ui, pal, GENERAL_SECTIONS[1], jump == Some(1), |ui| {
             ui.horizontal(|ui| {
                 let mut on = !s.disable_logging;
                 if ui.checkbox(&mut on, "Keep a log on this PC").changed() {
@@ -2500,8 +2601,8 @@ impl App {
                 }
             });
             ui.label(egui::RichText::new("One file a month in Documents\\Sharecrab\\Logs (how Sharecrab started, its hotkeys, captures, uploads and problems), as ShareX keeps one. It never leaves this PC.").small().color(pal.weak));
-            ui.add_space(6.0);
-            ui.heading("Look");
+            });
+            settings_section(ui, pal, GENERAL_SECTIONS[2], jump == Some(2), |ui| {
             ui.horizontal(|ui| {
                 if crate::icons::selectable(ui, s.dark_theme, "🌙 Dark").clicked() {
                     s.dark_theme = true;
@@ -2510,8 +2611,8 @@ impl App {
                     s.dark_theme = false;
                 }
             });
-            ui.add_space(6.0);
-            ui.heading("Actions toolbar");
+            });
+            settings_section(ui, pal, GENERAL_SECTIONS[3], jump == Some(3), |ui| {
             ui.horizontal(|ui| {
                 #[cfg(windows)]
                 let open = crate::screens::toolbar_open();
@@ -2520,8 +2621,8 @@ impl App {
                 if ui.button(if open { "Hide the toolbar" } else { "Show the toolbar" }).clicked() {
                     self.run(Action::ActionsToolbar);
                 }
-                ui.label(egui::RichText::new("A small bar of buttons that stays on top; drag it by its dots, right-click closes it. It comes back with Sharecrab when it was open.").small().color(pal.weak));
             });
+            ui.label(egui::RichText::new("A small bar of buttons that stays on top; drag it by its dots, right-click closes it. It comes back with Sharecrab when it was open.").small().color(pal.weak));
             ui.collapsing("Buttons on the toolbar", |ui| {
                 egui::Grid::new("bar-actions").num_columns(3).show(ui, |ui| {
                     for (i, a) in Action::ALL.iter().filter(|a| !matches!(a, Action::Exit | Action::ActionsToolbar | Action::DisableHotkeys)).enumerate() {
@@ -2540,9 +2641,12 @@ impl App {
                 });
                 ui.label(egui::RichText::new("Changes show the next time the toolbar opens.").small().color(pal.weak));
             });
-            ui.heading("Behaviour");
+            });
+            settings_section(ui, pal, GENERAL_SECTIONS[4], jump == Some(4), |ui| {
             ui.checkbox(&mut s.close_to_tray, "Closing the window keeps it running in the tray");
             ui.checkbox(&mut s.show_notification, "Show a notification after each capture");
+            ui.checkbox(&mut s.toast_preview, "Show the picture in the corner after each screenshot (click it to edit)")
+                .on_hover_text("For a few seconds, longer while the pointer is on it; right-click closes it. It never takes the focus, so a fullscreen game stays fullscreen.");
             #[cfg(windows)]
             {
                 // Read every time: Task Manager's Startup apps switch changes the same setting.
@@ -2569,8 +2673,8 @@ impl App {
                     crate::native::reload_hotkeys();
                 }
             }
-            ui.add_space(6.0);
-            ui.heading("Where captures go");
+            });
+            settings_section(ui, pal, GENERAL_SECTIONS[5], jump == Some(5), |ui| {
             let mut folder = if s.screenshots_folder.is_empty() { s.screenshots_root().display().to_string() } else { s.screenshots_folder.clone() };
             ui.horizontal(|ui| {
                 if ui.add(egui::TextEdit::singleline(&mut folder).desired_width(300.0)).changed() {
@@ -2590,8 +2694,8 @@ impl App {
             if ui.button("Use the default folder").clicked() {
                 s.screenshots_folder.clear();
             }
-            ui.add_space(6.0);
-            ui.heading("Backups");
+            });
+            settings_section(ui, pal, GENERAL_SECTIONS[6], jump == Some(6), |ui| {
             ui.label(
                 egui::RichText::new(
                     "Like ShareX: each save keeps the previous copy, plus one copy a week, in the Backup folder.",
@@ -2659,8 +2763,8 @@ impl App {
                     tasks::open_path(&d);
                 }
             });
-            ui.add_space(6.0);
-            ui.heading("Bring over a ShareX setup");
+            });
+            settings_section(ui, pal, GENERAL_SECTIONS[7], jump == Some(7), |ui| {
             ui.label(
                 egui::RichText::new("Settings, folders, hotkeys, online destinations, history and saved files.")
                     .color(pal.weak),
@@ -2686,6 +2790,7 @@ impl App {
                         self.offer_import(crate::sharex_import::read_folder(&d), false);
                     }
                 }
+            });
             });
     }
 
@@ -3801,6 +3906,18 @@ impl App {
 }
 
 // ------------------------------------------------------------- settings pages
+
+/// General settings' parts: icon and title, in order (the buttons at the top jump to them).
+const GENERAL_SECTIONS: [(&str, &str); 8] = [
+    ("\u{E895}", "Updates"),
+    ("\u{E7C3}", "Log"),
+    ("\u{E790}", "Look"),
+    ("\u{E90F}", "Actions toolbar"),
+    ("\u{E713}", "Behaviour"),
+    ("\u{E8B7}", "Where captures go"),
+    ("\u{E777}", "Backups"),
+    ("\u{E8C8}", "Bring over a ShareX setup"),
+];
 
 /// Task settings' parts: icon and title, in order (the buttons at the top jump to them).
 const TASK_SECTIONS: [(&str, &str); 7] = [

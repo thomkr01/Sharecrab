@@ -47,6 +47,21 @@ mod win {
     /// How the screen is copied (BitBlt): the screen's pixels plus layered windows (CAPTUREBLT).
     pub const RASTER: u32 = SRCCOPY | CAPTUREBLT;
 
+    /// Every screen: where it is and its DPI (96 = 100 %).
+    pub fn monitor_list() -> Vec<(Rect, u32)> {
+        unsafe extern "system" fn each(m: HMONITOR, _: HDC, r: *mut RECT, lp: LPARAM) -> windows_sys::core::BOOL {
+            let out = &mut *(lp as *mut Vec<(Rect, u32)>);
+            let r = &*r;
+            let (mut x, mut y) = (96u32, 96u32);
+            let _ = windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(m, windows_sys::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut x, &mut y);
+            out.push((Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }, x.max(1)));
+            1
+        }
+        let mut v: Vec<(Rect, u32)> = Vec::new();
+        unsafe { EnumDisplayMonitors(null_mut(), null(), Some(each), &mut v as *mut _ as LPARAM) };
+        v
+    }
+
     pub fn virtual_screen() -> Rect {
         unsafe {
             Rect {
@@ -276,8 +291,75 @@ mod win {
         unsafe { GetForegroundWindow() }
     }
 
-    /// The visible frame of a window (without the invisible resize borders).
+    /// A maximised window reaches a few pixels past its screen (its hidden borders): only the
+    /// screen's work area is the window.
+    fn maximised_area(hwnd: HWND) -> Option<Rect> {
+        unsafe {
+            if IsZoomed(hwnd) == 0 {
+                return None;
+            }
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut mi) == 0 {
+                return None;
+            }
+            let w = mi.rcWork;
+            Some(Rect { x: w.left, y: w.top, w: w.right - w.left, h: w.bottom - w.top })
+        }
+    }
+
+    /// How round a window's corners are drawn (Windows 11), in pixels; None when they're square
+    /// (Windows 10, maximised or snapped to the screen's edges, or the program asked for square).
+    pub fn corner_radius(hwnd: HWND) -> Option<f32> {
+        if crate::applog::windows_build() < 22000 {
+            return None;
+        }
+        unsafe {
+            if IsZoomed(hwnd) != 0 {
+                return None;
+            }
+            // DWMWA_WINDOW_CORNER_PREFERENCE (33): 1 square, 3 small round, else round.
+            let mut pref: i32 = 0;
+            DwmGetWindowAttribute(hwnd, 33, &mut pref as *mut i32 as *mut c_void, 4);
+            if pref == 1 {
+                return None;
+            }
+            // Snapped to fill a screen edge to edge: drawn square too.
+            if let Some(r) = window_rect_raw(hwnd) {
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(mon, &mut mi) != 0 {
+                    let w = mi.rcWork;
+                    let touches = (r.x <= w.left) as u8 + (r.y <= w.top) as u8 + (r.x + r.w >= w.right) as u8 + (r.y + r.h >= w.bottom) as u8;
+                    if touches >= 3 {
+                        return None;
+                    }
+                }
+            }
+            let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as f32;
+            Some(if pref == 3 { 4.0 } else { 8.0 } * dpi / 96.0)
+        }
+    }
+
+    fn window_rect_raw(hwnd: HWND) -> Option<Rect> {
+        unsafe {
+            let mut rc: RECT = std::mem::zeroed();
+            let ok = DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, &mut rc as *mut RECT as *mut c_void, std::mem::size_of::<RECT>() as u32) == 0;
+            if !ok && GetWindowRect(hwnd, &mut rc) == 0 {
+                return None;
+            }
+            Some(Rect { x: rc.left, y: rc.top, w: rc.right - rc.left, h: rc.bottom - rc.top })
+        }
+    }
+
+    /// The visible frame of a window (without the invisible resize borders; a maximised one
+    /// only on its screen).
     pub fn window_rect(hwnd: HWND) -> Option<Rect> {
+        if let (Some(max), Some(r)) = (maximised_area(hwnd), window_rect_raw(hwnd)) {
+            return r.intersect(&max).and_then(|r| r.intersect(&virtual_screen()));
+        }
         unsafe {
             let mut rc: RECT = std::mem::zeroed();
             let ok = DwmGetWindowAttribute(

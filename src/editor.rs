@@ -20,11 +20,14 @@ pub enum Tool {
     Step,
     Blur,
     Pixelate,
+    /// Paint the area solid black, as Acrobat's redaction does: the pixels underneath are gone
+    /// from the saved picture, so no text reading (OCR or AI) can bring them back.
+    Redact,
     Crop,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 11] = [
+    pub const ALL: [Tool; 12] = [
         Tool::Rect,
         Tool::Ellipse,
         Tool::Arrow,
@@ -35,6 +38,7 @@ impl Tool {
         Tool::Step,
         Tool::Blur,
         Tool::Pixelate,
+        Tool::Redact,
         Tool::Crop,
     ];
 
@@ -50,6 +54,7 @@ impl Tool {
             Tool::Step => "① Step",
             Tool::Blur => "◌ Blur",
             Tool::Pixelate => "▦ Pixelate",
+            Tool::Redact => "■ Redact",
             Tool::Crop => "⛶ Crop",
         }
     }
@@ -67,6 +72,7 @@ impl Tool {
             Tool::Step => I,
             Tool::Blur => B,
             Tool::Pixelate => X,
+            Tool::Redact => D,
             Tool::Crop => C,
         })
     }
@@ -311,11 +317,22 @@ impl Editor {
                 self.base = Arc::new(image::imageops::crop_imm(&flat, x0, y0, rw, rh).to_image());
                 self.shapes.clear();
             }
+            Tool::Redact => {
+                // Solid black over the area: the pixels underneath are replaced, not hidden.
+                let mut img = (*self.base).clone();
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        img.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+                    }
+                }
+                self.base = Arc::new(img);
+            }
             Tool::Blur | Tool::Pixelate => {
                 let mut img = (*self.base).clone();
                 let sub = image::imageops::crop_imm(&img, x0, y0, rw, rh).to_image();
                 let done = if tool == Tool::Blur {
-                    let sigma = (rw.min(rh) as f32 / 12.0).clamp(4.0, 18.0);
+                    // Strong enough that text in it can't be read back (Redact for certainty).
+                    let sigma = (rw.min(rh) as f32 / 6.0).clamp(8.0, 30.0);
                     image::imageops::blur(&sub, sigma)
                 } else {
                     pixelate(&sub, (rw.min(rh) / 10).clamp(8, 24))
@@ -507,7 +524,7 @@ impl Editor {
                     self.live = self.make(a, b);
                 }
                 // Area tools show the area being chosen.
-                if matches!(self.tool, Tool::Blur | Tool::Pixelate | Tool::Crop) {
+                if matches!(self.tool, Tool::Blur | Tool::Pixelate | Tool::Redact | Tool::Crop) {
                     let r = Rect::from_two_pos(to_screen(a), to_screen(b));
                     painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
                     painter.rect_stroke(r.expand(1.5), CornerRadius::ZERO, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
@@ -518,7 +535,7 @@ impl Editor {
             if let (Some(a), Some(p)) = (self.drag_start.take(), pointer) {
                 let b = to_img(p);
                 match self.tool {
-                    Tool::Blur | Tool::Pixelate | Tool::Crop => self.raster_op(self.tool, a, b),
+                    Tool::Blur | Tool::Pixelate | Tool::Redact | Tool::Crop => self.raster_op(self.tool, a, b),
                     _ => {
                         if let Some(shape) = self.live.take() {
                             let big_enough = a.distance(b) > 3.0 || matches!(shape, Shape::Pen { .. });
@@ -924,6 +941,9 @@ mod tests {
         let base = RgbaImage::from_fn(100, 80, |x, y| image::Rgba([(x * 2) as u8, (y * 3) as u8, 0, 255]));
         let mut e = Editor::new(base, None, None);
         e.raster_op(Tool::Pixelate, Pos2::new(0.0, 0.0), Pos2::new(40.0, 40.0));
+        // Redact: every pixel of the area is black, nothing of the picture under it is left.
+        e.raster_op(Tool::Redact, Pos2::new(10.0, 10.0), Pos2::new(30.0, 30.0));
+        assert!((10..30).all(|y| (10..30).all(|x| e.base.get_pixel(x, y).0 == [0, 0, 0, 255])));
         let p = e.base.clone();
         assert_eq!(p.get_pixel(0, 0), p.get_pixel(5, 5), "same block");
         e.raster_op(Tool::Crop, Pos2::new(10.0, 10.0), Pos2::new(60.0, 50.0));
