@@ -59,14 +59,49 @@ const LIGHT: Palette = Palette {
     icon: Color32::from_rgb(0x00, 0x78, 0xD4),
 };
 
-/// The parts of Settings, in its own list: page, icon, name.
-const SETTINGS_PAGES: [(Page, &str, &str); 5] = [
-    (Page::AppSettings, "\u{E713}", "General"),
-    (Page::TaskSettings, "\u{E8FD}", "Capture and recording"),
-    (Page::Hotkeys, "\u{E765}", "Hotkeys"),
-    (Page::Destinations, "\u{E909}", "Destinations"),
-    (Page::CustomUploader, "\u{E753}", "Custom uploader"),
+/// What a part of Settings shows: a group of the general settings, of the capture settings,
+/// or a page of its own.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    General(usize),
+    Task(usize),
+    Page(Page),
+}
+
+/// A part of Settings in its list (as RustyFiles has them): icon, name, words the search finds it
+/// by, and what it shows.
+struct SettingsPart {
+    icon: &'static str,
+    name: &'static str,
+    words: &'static str,
+    show: Part,
+}
+
+const SETTINGS: [SettingsPart; 18] = [
+    SettingsPart { icon: "\u{E713}", name: "General", words: "tray close start windows print screen notification corner picture toast", show: Part::General(0) },
+    SettingsPart { icon: "\u{E790}", name: "Appearance", words: "theme dark light look colour", show: Part::General(1) },
+    SettingsPart { icon: "\u{E722}", name: "Capture", words: "pointer cursor mouse delay fullscreen game window see-through shadow fixed region scrolling auto", show: Part::Task(0) },
+    SettingsPart { icon: "\u{E70F}", name: "After capture", words: "beautify effect actions programs steps", show: Part::Task(1) },
+    SettingsPart { icon: "\u{E91B}", name: "Image", words: "png jpeg jpg webp quality format gallery smaller", show: Part::Task(2) },
+    SettingsPart { icon: "\u{E8AC}", name: "File names", words: "name pattern random date", show: Part::Task(3) },
+    SettingsPart { icon: "\u{E8B7}", name: "Files and folders", words: "screenshots folder subfolder save where", show: Part::General(2) },
+    SettingsPart { icon: "\u{E714}", name: "Screen recording", words: "video gif mp4 bitrate fps frame webcam sound microphone audio ffmpeg hdr exact copy", show: Part::Task(6) },
+    SettingsPart { icon: "\u{E8D2}", name: "Text reading", words: "ocr text language read copy", show: Part::Task(5) },
+    SettingsPart { icon: "\u{E945}", name: "AI analysis", words: "ai openai ollama openrouter analyse key model", show: Part::Task(4) },
+    SettingsPart { icon: "\u{E765}", name: "Hotkeys", words: "keys shortcuts keyboard print screen", show: Part::Page(Page::Hotkeys) },
+    SettingsPart { icon: "\u{E909}", name: "Destinations", words: "upload imgur catbox litterbox share link", show: Part::Page(Page::Destinations) },
+    SettingsPart { icon: "\u{E753}", name: "Custom uploader", words: "sxcu custom upload server", show: Part::Page(Page::CustomUploader) },
+    SettingsPart { icon: "\u{E90F}", name: "Actions toolbar", words: "toolbar buttons bar", show: Part::General(4) },
+    SettingsPart { icon: "\u{E895}", name: "Updates", words: "update github test versions download install", show: Part::General(3) },
+    SettingsPart { icon: "\u{E81C}", name: "Log and backups", words: "log backup export import restore", show: Part::General(5) },
+    SettingsPart { icon: "\u{E8C8}", name: "ShareX", words: "sharex import bring transfer", show: Part::General(6) },
+    SettingsPart { icon: "\u{E946}", name: "About", words: "version github licence star report releases", show: Part::Page(Page::About) },
 ];
+
+/// This page is shown inside Settings.
+fn in_settings(p: Page) -> bool {
+    matches!(p, Page::AppSettings | Page::TaskSettings) || SETTINGS.iter().any(|c| c.show == Part::Page(p))
+}
 
 pub const MENU_WIDTH: f32 = 205.0;
 /// The menu's width as last laid out, in pixels.
@@ -161,6 +196,9 @@ pub struct App {
     update_ready: Option<String>,
     update_checking: bool,
     update_downloading: bool,
+    /// The part of Settings shown (General and capture parts; others are pages of their own).
+    settings_part: usize,
+    settings_search: String,
     toasts_pending: Vec<String>,
     before_view: Option<BeforeView>,
     editor: Option<crate::editor::Editor>,
@@ -257,6 +295,8 @@ impl App {
             update_ready: crate::updates::pending(),
             update_checking: false,
             update_downloading: false,
+            settings_part: 0,
+            settings_search: String::new(),
             toasts_pending: Vec::new(),
             before_view: None,
             editor: None,
@@ -299,7 +339,11 @@ impl App {
         match std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() {
             Ok("history") => app.page = Page::History,
             Ok("settings") => app.page = Page::AppSettings,
-            Ok("tasks") | Ok("recording") => app.page = Page::TaskSettings,
+            Ok("tasks") => app.page = Page::TaskSettings,
+            Ok("recording") => {
+                app.page = Page::AppSettings;
+                app.settings_part = SETTINGS.iter().position(|c| c.show == Part::Task(6)).unwrap_or(0);
+            }
             Ok("hotkeys") => app.page = Page::Hotkeys,
             Ok("stats") | Ok("stats-menus") => app.page = Page::Stats,
             // With two filters in use, to check how that looks.
@@ -941,6 +985,19 @@ impl App {
 
     fn menu(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         ui.spacing_mut().item_spacing.y = 0.0;
+        // Settings at the very bottom of the menu, as RustyFiles has it; the rest above.
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let here = in_settings(self.page);
+            if page_row(ui, pal, "\u{E713}", "Settings", here).clicked() && !here {
+                self.go(Page::AppSettings);
+            }
+            separator(ui, pal);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| self.menu_items(ui, s, pal));
+        });
+    }
+
+    fn menu_items(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if page_row(ui, pal, Page::Home.icon(), Page::Home.title(), self.page == Page::Home).clicked() {
@@ -1095,15 +1152,6 @@ impl App {
                     ui.close();
                 }
             });
-            // Settings (with Capture and recording, Hotkeys, Destinations and Custom uploader inside)
-            // beside About, at the foot of the menu.
-            let in_settings = SETTINGS_PAGES.iter().any(|(p, _, _)| *p == self.page);
-            if page_row(ui, pal, "\u{E713}", "Settings...", in_settings).clicked() && !in_settings {
-                self.go(Page::AppSettings);
-            }
-            if page_row(ui, pal, "\u{E946}", "About...", self.page == Page::About).clicked() {
-                self.go(Page::About);
-            }
         });
     }
 
@@ -1481,9 +1529,89 @@ impl App {
     }
 
     /// A page: a header with its icon and title, then its contents.
+    /// The part of Settings shown now.
+    fn settings_index(&self) -> usize {
+        match self.page {
+            Page::AppSettings => self.settings_part.min(SETTINGS.len() - 1),
+            // Asked for the capture settings: the part last open among them, else Capture.
+            Page::TaskSettings => match SETTINGS.get(self.settings_part).map(|c| c.show) {
+                Some(Part::Task(_)) => self.settings_part,
+                _ => 2,
+            },
+            p => SETTINGS.iter().position(|c| c.show == Part::Page(p)).unwrap_or(0),
+        }
+    }
+
+    fn open_settings(&mut self, i: usize) {
+        match SETTINGS[i].show {
+            Part::Page(p) => self.go(p),
+            _ => {
+                self.settings_part = i;
+                if self.page != Page::AppSettings {
+                    self.go(Page::AppSettings);
+                }
+            }
+        }
+    }
+
+    /// Settings as RustyFiles has them: "Settings", a search box and the list of parts on the
+    /// left, the chosen part beside it.
+    fn settings_view(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
+        let area = ui.available_rect_before_wrap();
+        ui.allocate_rect(area, Sense::hover());
+        let cur = self.settings_index();
+        let list = Rect::from_min_size(area.min, egui::vec2(196.0, area.height()));
+        let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink2(egui::vec2(6.0, 4.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+        list_ui.add_space(4.0);
+        list_ui.label(egui::RichText::new("Settings").size(22.0));
+        list_ui.add_space(10.0);
+        list_ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("\u{E721}").family(egui::FontFamily::Name(ICONS.into())).size(13.0).color(pal.weak));
+            ui.add(egui::TextEdit::singleline(&mut self.settings_search).hint_text("Search settings").desired_width(f32::INFINITY));
+        });
+        list_ui.add_space(8.0);
+        let q = self.settings_search.trim().to_lowercase();
+        let mut open = None;
+        egui::ScrollArea::vertical().id_salt("settings-list").auto_shrink([false, false]).show(&mut list_ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (i, c) in SETTINGS.iter().enumerate() {
+                if !q.is_empty() && !c.name.to_lowercase().contains(&q) && !c.words.contains(q.as_str()) {
+                    continue;
+                }
+                if page_row(ui, pal, c.icon, c.name, i == cur).clicked() && i != cur {
+                    open = Some(i);
+                }
+            }
+        });
+        if let Some(i) = open {
+            self.open_settings(i);
+            return;
+        }
+        ui.painter().line_segment([Pos2::new(list.right(), list.top()), Pos2::new(list.right(), list.bottom())], Stroke::new(1.0, pal.sep));
+        let body = Rect::from_min_max(Pos2::new(list.right() + 16.0, area.top()), area.max);
+        let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
+        let part = &SETTINGS[cur];
+        egui::ScrollArea::both().id_salt(("settings", cur)).auto_shrink([false, false]).show(&mut body_ui, |ui| {
+            ui.set_max_width((ui.available_width() - 12.0).min(760.0));
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(part.name).size(22.0));
+            ui.add_space(10.0);
+            match part.show {
+                Part::General(k) => self.app_settings_body(ui, s, pal, k),
+                Part::Task(k) => task_settings(ui, s, pal, k),
+                Part::Page(p) => self.page_body(ui, p, s, pal),
+            }
+            ui.add_space(16.0);
+        });
+    }
+
     fn page_view(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         let page = self.page;
-        let in_settings = SETTINGS_PAGES.iter().any(|(p, _, _)| *p == page);
+        if in_settings(page) {
+            self.settings_view(ui, s, pal);
+            return;
+        }
+        let in_settings = false;
         let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
         crate::icons::line(
             ui.painter(),
@@ -1516,61 +1644,6 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 8.0, 9.0), Sense::hover());
         ui.painter().line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0, pal.sep));
         if self.page != page {
-            return;
-        }
-        // Settings, as RustyFiles has them: its parts listed on the left, the chosen one beside.
-        if in_settings {
-            let area = ui.available_rect_before_wrap();
-            let name = SETTINGS_PAGES.iter().find(|(p, _, _)| *p == page).map(|(_, _, n)| *n).unwrap_or("");
-            // A narrow window: the parts as tabs along the top, so the settings keep their width.
-            if area.width() < 860.0 {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                    for (p, icon, label) in SETTINGS_PAGES {
-                        let mut job = egui::text::LayoutJob::default();
-                        let colour = if page == p { pal.text } else { pal.weak };
-                        job.append(icon, 0.0, egui::TextFormat::simple(FontId::new(14.0, egui::FontFamily::Name(ICONS.into())), if page == p { pal.icon } else { pal.weak }));
-                        job.append(label, 7.0, egui::TextFormat::simple(FontId::proportional(14.0), colour));
-                        let b = egui::Button::new(job).fill(if page == p { pal.hover } else { Color32::TRANSPARENT }).corner_radius(CornerRadius::same(5));
-                        let resp = ui.add(b);
-                        if page == p {
-                            let r = resp.rect;
-                            ui.painter().rect_filled(Rect::from_min_max(Pos2::new(r.left() + 8.0, r.bottom() - 2.5), Pos2::new(r.right() - 8.0, r.bottom())), CornerRadius::same(1), pal.accent);
-                        }
-                        if resp.clicked() && page != p {
-                            self.go(p);
-                        }
-                    }
-                });
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 8.0, 9.0), Sense::hover());
-                ui.painter().line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0, pal.sep));
-                egui::ScrollArea::vertical().id_salt(("page", page.title())).auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_max_width((ui.available_width() - 12.0).min(760.0));
-                    ui.add_space(4.0);
-                    self.page_body(ui, page, s, pal);
-                    ui.add_space(16.0);
-                });
-                return;
-            }
-            ui.allocate_rect(area, Sense::hover());
-            let nav = Rect::from_min_size(area.min, egui::vec2(184.0, area.height()));
-            let mut nav_ui = ui.new_child(egui::UiBuilder::new().max_rect(nav.shrink2(egui::vec2(4.0, 6.0))).layout(egui::Layout::top_down(egui::Align::Min)));
-            for (p, icon, label) in SETTINGS_PAGES {
-                if page_row(&mut nav_ui, pal, icon, label, page == p).clicked() && page != p {
-                    self.go(p);
-                }
-            }
-            ui.painter().line_segment([Pos2::new(nav.right(), nav.top()), Pos2::new(nav.right(), nav.bottom())], Stroke::new(1.0, pal.sep));
-            let body = Rect::from_min_max(Pos2::new(nav.right() + 10.0, area.top()), area.max);
-            let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
-            egui::ScrollArea::vertical().id_salt(("page", page.title())).auto_shrink([false, false]).show(&mut body_ui, |ui| {
-                ui.set_max_width((ui.available_width() - 12.0).min(760.0));
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(name).size(17.0).strong());
-                ui.add_space(6.0);
-                self.page_body(ui, page, s, pal);
-                ui.add_space(16.0);
-            });
             return;
         }
         // Pages with their own scrolling list use the whole area; the rest scroll as one.
@@ -2061,8 +2134,8 @@ impl App {
     fn page_body(&mut self, ui: &mut egui::Ui, page: Page, s: &mut Settings, pal: Palette) {
         match page {
             Page::Home => {}
-            Page::AppSettings => self.app_settings_page(ui, s, pal),
-            Page::TaskSettings => task_settings(ui, s, pal),
+            Page::AppSettings => self.app_settings_body(ui, s, pal, 0),
+            Page::TaskSettings => task_settings(ui, s, pal, 0),
             Page::Hotkeys => hotkey_settings(ui, s, &self.hotkey_problems, pal),
             Page::Destinations => {
                 ui.label(egui::RichText::new("Where captures and files go when they're uploaded.").color(pal.weak));
@@ -2537,9 +2610,7 @@ impl App {
         });
     }
 
-    fn app_settings_page(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-        self.app_settings_body(ui, s, pal)
-    }
+
 }
 
 /// One chart: its title, then a bar for ShareX and one for Sharecrab, scaled to the larger.
@@ -2570,142 +2641,132 @@ fn compare_chart(ui: &mut egui::Ui, c: &crate::compare::Chart, pal: Palette, gre
 }
 
 impl App {
-    fn app_settings_body(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-            let jump = settings_nav(ui, pal, &GENERAL_SECTIONS);
-            settings_section(ui, pal, GENERAL_SECTIONS[0], jump == Some(0), |ui| {
-            ui.checkbox(&mut s.auto_check_update, "Check for updates (on GitHub, at start and once a day)");
-            ui.checkbox(&mut s.auto_download_update, "Download updates automatically (installed only when you choose Install now)");
-            ui.checkbox(&mut s.check_prerelease, "Take test versions too");
-            ui.horizontal(|ui| {
-                ui.label("GitHub repository");
-                ui.add(egui::TextEdit::singleline(&mut s.update_repo).hint_text(crate::updates::repository(&Default::default()).unwrap_or_else(|| "owner/name".into())).desired_width(220.0));
-                if ui.button("Check now").clicked() {
-                    self.update_checking = true;
-                    self.toast("Checking for updates\u{2026}", false);
-                    let shared = self.shared.clone();
-                    std::thread::spawn(move || crate::updates::look(&shared));
-                }
-            });
-            ui.label(egui::RichText::new("Like ShareX, only GitHub's public release list is asked; nothing about you or this PC is sent.").small().color(pal.weak));
-            });
-            settings_section(ui, pal, GENERAL_SECTIONS[1], jump == Some(1), |ui| {
-            ui.horizontal(|ui| {
-                let mut on = !s.disable_logging;
-                if ui.checkbox(&mut on, "Keep a log on this PC").changed() {
-                    s.disable_logging = !on;
-                    crate::applog::set_enabled(on);
-                }
-                if ui.button("Open the log folder").clicked() {
-                    let _ = std::fs::create_dir_all(crate::applog::folder());
-                    tasks::open_path(&crate::applog::folder());
-                }
-            });
-            ui.label(egui::RichText::new("One file a month in Documents\\Sharecrab\\Logs (how Sharecrab started, its hotkeys, captures, uploads and problems), as ShareX keeps one. It never leaves this PC.").small().color(pal.weak));
-            });
-            settings_section(ui, pal, GENERAL_SECTIONS[2], jump == Some(2), |ui| {
-            ui.horizontal(|ui| {
-                if crate::icons::selectable(ui, s.dark_theme, "🌙 Dark").clicked() {
-                    s.dark_theme = true;
-                }
-                if crate::icons::selectable(ui, !s.dark_theme, "☀ Light").clicked() {
-                    s.dark_theme = false;
-                }
-            });
-            });
-            settings_section(ui, pal, GENERAL_SECTIONS[3], jump == Some(3), |ui| {
-            ui.horizontal(|ui| {
-                #[cfg(windows)]
-                let open = crate::screens::toolbar_open();
-                #[cfg(not(windows))]
-                let open = false;
-                if ui.button(if open { "Hide the toolbar" } else { "Show the toolbar" }).clicked() {
-                    self.run(Action::ActionsToolbar);
-                }
-            });
-            ui.label(egui::RichText::new("A small bar of buttons that stays on top; drag it by its dots, right-click closes it. It comes back with Sharecrab when it was open.").small().color(pal.weak));
-            ui.collapsing("Buttons on the toolbar", |ui| {
-                egui::Grid::new("bar-actions").num_columns(3).show(ui, |ui| {
-                    for (i, a) in Action::ALL.iter().filter(|a| !matches!(a, Action::Exit | Action::ActionsToolbar | Action::DisableHotkeys)).enumerate() {
-                        let mut on = s.toolbar_actions.contains(a);
-                        if ui.checkbox(&mut on, a.label()).changed() {
-                            if on {
-                                s.toolbar_actions.push(*a);
-                            } else {
-                                s.toolbar_actions.retain(|x| x != a);
-                            }
-                        }
-                        if i % 3 == 2 {
-                            ui.end_row();
-                        }
-                    }
-                });
-                ui.label(egui::RichText::new("Changes show the next time the toolbar opens.").small().color(pal.weak));
-            });
-            });
-            settings_section(ui, pal, GENERAL_SECTIONS[4], jump == Some(4), |ui| {
-            ui.checkbox(&mut s.close_to_tray, "Closing the window keeps it running in the tray");
-            ui.checkbox(&mut s.show_notification, "Show a notification after each capture");
-            ui.checkbox(&mut s.toast_preview, "Show the picture in the corner after each screenshot (click it to edit)")
-                .on_hover_text("For a few seconds, longer while the pointer is on it; right-click closes it. It never takes the focus, so a fullscreen game stays fullscreen.");
-            #[cfg(windows)]
-            {
-                // Read every time: Task Manager's Startup apps switch changes the same setting.
-                let mut v = crate::autostart::is_enabled();
-                if ui
-                    .checkbox(&mut v, "Start with Windows (in the tray)")
-                    .on_hover_text("Also shown in Task Manager › Startup apps, where it can be switched on or off too.")
-                    .changed()
-                {
-                    crate::autostart::set_enabled(v);
-                }
-                self.autostart = Some(v);
-                // Also read live: it's the same switch as in Windows Settings.
-                let mut free = crate::autostart::print_screen_is_free();
-                if ui
-                    .checkbox(&mut free, "Print Screen key opens Sharecrab, not Windows' Snipping Tool")
-                    .on_hover_text(format!(
-                        "The same switch as {PRINT_SCREEN_SETTING} in Windows Settings (turned off when this is ticked). \
-                         Sharecrab ticks it once when it's first started."
-                    ))
-                    .changed()
-                {
-                    crate::autostart::set_print_screen_free(free);
-                    crate::native::reload_hotkeys();
-                }
+    fn app_settings_body(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette, part: usize) {
+        // As the About page: one card per setting. Settings shows one part at a time.
+        if part == 0 {
+        settings_switch(ui, pal, "\u{E921}", "Keep running in the tray when closed", "Closing the window leaves Sharecrab by the clock, where its hotkeys keep working.", &mut s.close_to_tray);
+        #[cfg(windows)]
+        {
+            // Read every time: Task Manager's Startup apps switch changes the same setting.
+            let mut v = crate::autostart::is_enabled();
+            if settings_switch(ui, pal, "\u{E7E8}", "Start with Windows", "Quietly, in the tray. It's also in Task Manager › Startup apps, where it can be switched too.", &mut v) {
+                crate::autostart::set_enabled(v);
             }
-            });
-            settings_section(ui, pal, GENERAL_SECTIONS[5], jump == Some(5), |ui| {
-            let mut folder = if s.screenshots_folder.is_empty() { s.screenshots_root().display().to_string() } else { s.screenshots_folder.clone() };
-            ui.horizontal(|ui| {
-                if ui.add(egui::TextEdit::singleline(&mut folder).desired_width(300.0)).changed() {
-                    s.screenshots_folder = folder.clone();
-                }
-                if ui.button("Browse…").clicked() {
-                    if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                        s.screenshots_folder = d.display().to_string();
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Subfolder pattern");
-                ui.add(egui::TextEdit::singleline(&mut s.subfolder_pattern).desired_width(120.0));
-                ui.label(egui::RichText::new(format!("→ {}", crate::naming::expand_folder(&s.subfolder_pattern))).color(pal.weak));
-            });
-            if ui.button("Use the default folder").clicked() {
+            self.autostart = Some(v);
+            // Also read live: it's the same switch as in Windows Settings.
+            let mut free = crate::autostart::print_screen_is_free();
+            let sub = format!("Instead of Windows' Snipping Tool: the same switch as {PRINT_SCREEN_SETTING} in Windows Settings.");
+            if settings_switch(ui, pal, "\u{E765}", "Print Screen opens Sharecrab", &sub, &mut free) {
+                crate::autostart::set_print_screen_free(free);
+                crate::native::reload_hotkeys();
+            }
+        }
+        settings_switch(
+            ui,
+            pal,
+            "\u{E91B}",
+            "Picture in the corner after a screenshot",
+            "Shown a few seconds, longer while the pointer is on it. Click it to edit, right-click to close. It never takes the focus, so a fullscreen game stays fullscreen.",
+            &mut s.toast_preview,
+        );
+        settings_switch(ui, pal, "\u{EA8F}", "Notification after each capture", "A Windows notification; click it to open the file. Not for screenshots while the picture in the corner is on.", &mut s.show_notification);
+
+        }
+        if part == 1 {
+        about_card(ui, pal, "\u{E790}", "Theme", "Dark or light.", |ui| {
+            if crate::icons::selectable(ui, !s.dark_theme, "☀ Light").clicked() {
+                s.dark_theme = false;
+            }
+            if crate::icons::selectable(ui, s.dark_theme, "🌙 Dark").clicked() {
+                s.dark_theme = true;
+            }
+        });
+
+        }
+        if part == 2 {
+        let shown = s.screenshots_root().display().to_string();
+        about_card(ui, pal, "\u{E8B7}", "Screenshots folder", &shown, |ui| {
+            if !s.screenshots_folder.is_empty() && ui.button("Default").on_hover_text("Use Sharecrab's own folder again").clicked() {
                 s.screenshots_folder.clear();
             }
+            if ui.button("Browse…").clicked() {
+                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                    s.screenshots_folder = d.display().to_string();
+                }
+            }
+        });
+        let example = format!("A folder per month or day inside it; now: {}", crate::naming::expand_folder(&s.subfolder_pattern));
+        about_card(ui, pal, "\u{E8F4}", "Subfolders", &example, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.subfolder_pattern).desired_width(110.0));
+        });
+
+        }
+        if part == 3 {
+        settings_switch(ui, pal, "\u{E895}", "Check for updates", "On GitHub, at start and once a day. Only the public release list is asked; nothing about you or this PC is sent.", &mut s.auto_check_update);
+        settings_switch(ui, pal, "\u{E896}", "Download updates automatically", "In the background; installed only when you choose Install now.", &mut s.auto_download_update);
+        settings_switch(ui, pal, "\u{E945}", "Take test versions too", "Versions tried out before a release: new things arrive early, and so may bugs.", &mut s.check_prerelease);
+        let hint = crate::updates::repository(&Default::default()).unwrap_or_else(|| "owner/name".into());
+        about_card(ui, pal, "\u{E909}", "GitHub repository", "Where updates come from.", |ui| {
+            if ui.button("Check now").clicked() {
+                self.update_checking = true;
+                self.toast("Checking for updates\u{2026}", false);
+                let shared = self.shared.clone();
+                std::thread::spawn(move || crate::updates::look(&shared));
+            }
+            ui.add(egui::TextEdit::singleline(&mut s.update_repo).hint_text(hint.as_str()).desired_width(150.0));
+        });
+
+        }
+        if part == 4 {
+        #[cfg(windows)]
+        let open = crate::screens::toolbar_open();
+        #[cfg(not(windows))]
+        let open = false;
+        let toggle = about_card(ui, pal, "\u{E90F}", "Actions toolbar", "A small bar of buttons that stays on top; drag it by its dots, right-click closes it.", |ui| {
+            ui.button(if open { "Hide it" } else { "Show it" }).clicked()
+        });
+        if toggle {
+            self.run(Action::ActionsToolbar);
+        }
+        settings_card_below(ui, pal, "\u{E700}", "Buttons on the toolbar", "Changes show the next time the toolbar opens.", |ui| {
+            egui::Grid::new("bar-actions").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                for (i, a) in Action::ALL.iter().filter(|a| !matches!(a, Action::Exit | Action::ActionsToolbar | Action::DisableHotkeys)).enumerate() {
+                    let mut on = s.toolbar_actions.contains(a);
+                    if ui.checkbox(&mut on, a.label()).changed() {
+                        if on {
+                            s.toolbar_actions.push(*a);
+                        } else {
+                            s.toolbar_actions.retain(|x| x != a);
+                        }
+                    }
+                    if i % 2 == 1 {
+                        ui.end_row();
+                    }
+                }
             });
-            settings_section(ui, pal, GENERAL_SECTIONS[6], jump == Some(6), |ui| {
-            ui.label(
-                egui::RichText::new(
-                    "Like ShareX: each save keeps the previous copy, plus one copy a week, in the Backup folder.",
-                )
-                .color(pal.weak),
-            );
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut s.backup_cleanup, "Clean up old weekly copies, keep the newest");
-                ui.add_enabled(s.backup_cleanup, egui::DragValue::new(&mut s.backup_keep).range(1..=100));
-            });
+        });
+
+        }
+        if part == 5 {
+        let mut log_on = !s.disable_logging;
+        let log_changed = about_card(ui, pal, "\u{E7C3}", "Keep a log on this PC", "One file a month in Documents\\Sharecrab\\Logs: how Sharecrab started, its hotkeys, captures, uploads and problems. It never leaves this PC.", |ui| {
+            let changed = switch(ui, pal, &mut log_on).changed();
+            if ui.button("Open").on_hover_text("Open the log folder").clicked() {
+                let _ = std::fs::create_dir_all(crate::applog::folder());
+                tasks::open_path(&crate::applog::folder());
+            }
+            changed
+        });
+        if log_changed {
+            s.disable_logging = !log_on;
+            crate::applog::set_enabled(log_on);
+        }
+        let keep_sub = format!("Each save keeps the previous copy plus one a week, as ShareX; this keeps only the newest {} weekly ones.", s.backup_keep);
+        about_card(ui, pal, "\u{E81C}", "Clean up old weekly backups", &keep_sub, |ui| {
+            switch(ui, pal, &mut s.backup_cleanup);
+            ui.add_enabled(s.backup_cleanup, egui::DragValue::new(&mut s.backup_keep).range(1..=100));
+        });
+        settings_card_below(ui, pal, "\u{E74E}", "Back up or restore", "Settings and history in one file (it can hold upload keys: don't share it).", |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Export settings and history…").clicked() {
                     let t = crate::naming::now();
@@ -2763,12 +2824,11 @@ impl App {
                     tasks::open_path(&d);
                 }
             });
-            });
-            settings_section(ui, pal, GENERAL_SECTIONS[7], jump == Some(7), |ui| {
-            ui.label(
-                egui::RichText::new("Settings, folders, hotkeys, online destinations, history and saved files.")
-                    .color(pal.weak),
-            );
+        });
+
+        }
+        if part == 6 {
+        settings_card_below(ui, pal, "\u{E8C8}", "Bring over a ShareX setup", "Settings, folders, hotkeys, online destinations, history and saved files.", |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("From this PC's ShareX…").clicked() {
                     match crate::sharex_import::find_local() {
@@ -2791,7 +2851,8 @@ impl App {
                     }
                 }
             });
-            });
+        });
+        }
     }
 
     /// Offer to bring over a ShareX setup found in a folder or backup file.
@@ -3907,18 +3968,6 @@ impl App {
 
 // ------------------------------------------------------------- settings pages
 
-/// General settings' parts: icon and title, in order (the buttons at the top jump to them).
-const GENERAL_SECTIONS: [(&str, &str); 8] = [
-    ("\u{E895}", "Updates"),
-    ("\u{E7C3}", "Log"),
-    ("\u{E790}", "Look"),
-    ("\u{E90F}", "Actions toolbar"),
-    ("\u{E713}", "Behaviour"),
-    ("\u{E8B7}", "Where captures go"),
-    ("\u{E777}", "Backups"),
-    ("\u{E8C8}", "Bring over a ShareX setup"),
-];
-
 /// Task settings' parts: icon and title, in order (the buttons at the top jump to them).
 const TASK_SECTIONS: [(&str, &str); 7] = [
     ("\u{E722}", "Capture"),
@@ -3930,49 +3979,22 @@ const TASK_SECTIONS: [(&str, &str); 7] = [
     ("\u{E714}", "Screen recording"),
 ];
 
-/// A row of buttons, one per section; returns the one clicked (to scroll to it).
-fn settings_nav(ui: &mut egui::Ui, pal: Palette, sections: &[(&str, &str)]) -> Option<usize> {
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-        for (i, (icon, title)) in sections.iter().enumerate() {
-            let mut job = egui::text::LayoutJob::default();
-            job.append(icon, 0.0, egui::TextFormat::simple(FontId::new(13.0, egui::FontFamily::Name(ICONS.into())), pal.icon));
-            job.append(title, 7.0, egui::TextFormat::simple(FontId::proportional(13.0), pal.text));
-            let b = egui::Button::new(job).fill(pal.tile).stroke(Stroke::new(1.0, pal.sep)).corner_radius(CornerRadius::same(12));
-            if ui.add(b).on_hover_text(format!("Go to {title}")).clicked() {
-                picked = Some(i);
-            }
-        }
-    });
-    ui.add_space(8.0);
-    picked
-}
-
 /// One part of a settings page: a box with an icon and a title over a line, then its settings.
-fn settings_section(ui: &mut egui::Ui, pal: Palette, (icon, title): (&str, &str), scroll_here: bool, body: impl FnOnce(&mut egui::Ui)) {
-    let frame = egui::Frame::new()
+fn settings_section(ui: &mut egui::Ui, pal: Palette, _section: (&str, &str), shown: bool, body: impl FnOnce(&mut egui::Ui)) {
+    // One part of Settings: its settings on a card (the part's name is the page's title).
+    if !shown {
+        return;
+    }
+    egui::Frame::new()
         .fill(pal.tile)
         .stroke(Stroke::new(1.0, pal.sep))
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin { left: 14, right: 14, top: 10, bottom: 12 })
+        .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let head = ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(icon).family(egui::FontFamily::Name(ICONS.into())).size(17.0).color(pal.icon));
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(title).size(16.5).strong());
-            });
-            let y = head.response.rect.bottom() + 6.0;
-            let r = ui.max_rect();
-            ui.painter().line_segment([Pos2::new(r.left(), y), Pos2::new(r.right(), y)], Stroke::new(1.0, pal.sep));
-            ui.add_space(12.0);
             body(ui);
         });
-    if scroll_here {
-        frame.response.scroll_to_me(Some(egui::Align::Min));
-    }
-    ui.add_space(10.0);
+    ui.add_space(6.0);
 }
 
 /// A smaller heading inside a section, with a thin line over it.
@@ -3984,51 +4006,63 @@ fn settings_subhead(ui: &mut egui::Ui, pal: Palette, title: &str) {
     ui.label(egui::RichText::new(title).strong().color(pal.text));
 }
 
-fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-    let jump = settings_nav(ui, pal, &TASK_SECTIONS);
-    settings_section(ui, pal, TASK_SECTIONS[0], jump == Some(0), |ui| {
-    ui.checkbox(&mut s.show_cursor, "Show the mouse pointer in screenshots");
-    ui.checkbox(&mut s.never_leave_fullscreen, "Never take me out of fullscreen games")
-        .on_hover_text(
-            "With a fullscreen game in front, nothing pops up: region and text captures take the whole game screen, \
-             recordings record it, and the picture is read through the graphics driver (no black screenshots).",
-        );
-    ui.horizontal(|ui| {
-        ui.label("Delay before capture");
+fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette, part: usize) {
+    // Capture: one card per setting, as the About page. Settings shows one part at a time.
+    if part == 0 {
+    settings_switch(ui, pal, "\u{E962}", "Show the mouse pointer", "In screenshots.", &mut s.show_cursor);
+    settings_switch(
+        ui,
+        pal,
+        "\u{E740}",
+        "Never take me out of fullscreen games",
+        "With a fullscreen game in front nothing pops up: captures take the whole game screen, recordings record it, read through the graphics driver (no black screenshots).",
+        &mut s.never_leave_fullscreen,
+    );
+    about_card(ui, pal, "\u{E916}", "Delay before capture", "Time to get the screen ready after the hotkey.", |ui| {
         ui.add(egui::DragValue::new(&mut s.capture_delay_secs).range(0.0..=60.0).speed(0.1).suffix(" s"));
     });
-    ui.checkbox(&mut s.window_transparent, "Capture windows see-through, with their shadow")
-        .on_hover_text("Active-window captures keep their round corners see-through and the shadow around them (saved as PNG with transparency). A plain backdrop shows behind the window for a moment while it's taken.");
-    ui.horizontal(|ui| {
-        ui.label("Fixed region");
-        let mut on = s.custom_region.is_some();
-        if ui.checkbox(&mut on, "").on_hover_text("Used by the fixed-region hotkeys. Without one, the first use lets you pick it on screen.").changed() {
-            s.custom_region = if on { Some(s.last_region.unwrap_or([0, 0, 800, 600])) } else { None };
-        }
-        if let Some(r) = s.custom_region.as_mut() {
-            for (v, t) in r.iter_mut().zip(["x ", "y ", "width ", "height "]) {
-                ui.add(egui::DragValue::new(v).prefix(t).range(if t.starts_with('w') || t.starts_with('h') { 2..=20_000 } else { -20_000..=20_000 }));
-            }
-            if s.last_region.is_some() && ui.small_button("Use the last region").clicked() {
-                *r = s.last_region.unwrap_or(*r);
-            }
-        } else {
-            ui.label(egui::RichText::new("picked on screen the first time").small().color(pal.weak));
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label("Scrolling capture");
-        ui.selectable_value(&mut s.scroll_yourself, false, "Sharecrab scrolls");
+    settings_switch(
+        ui,
+        pal,
+        "\u{E73F}",
+        "Capture windows see-through, with their shadow",
+        "Active-window captures keep round corners see-through and the shadow around them (PNG). A plain backdrop shows behind the window a moment while it's taken.",
+        &mut s.window_transparent,
+    );
+    let mut fixed = s.custom_region.is_some();
+    let fixed_sub = match s.custom_region {
+        Some([x, y, w, h]) => format!("Used by the fixed-region hotkeys: {w}×{h} at ({x}, {y})."),
+        None => "Used by the fixed-region hotkeys; picked on screen the first time.".to_string(),
+    };
+    if settings_switch(ui, pal, "\u{E71E}", "Fixed region", &fixed_sub, &mut fixed) {
+        s.custom_region = if fixed { Some(s.last_region.unwrap_or([0, 0, 800, 600])) } else { None };
+    }
+    if s.custom_region.is_some() {
+        settings_card_below(ui, pal, "\u{E70F}", "Fixed region's place and size", "In screen pixels.", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let last = s.last_region;
+                if let Some(r) = s.custom_region.as_mut() {
+                    for (v, t) in r.iter_mut().zip(["x ", "y ", "width ", "height "]) {
+                        ui.add(egui::DragValue::new(v).prefix(t).range(if t.starts_with('w') || t.starts_with('h') { 2..=20_000 } else { -20_000..=20_000 }));
+                    }
+                    if last.is_some() && ui.small_button("Use the last region").clicked() {
+                        *r = last.unwrap_or(*r);
+                    }
+                }
+            });
+        });
+    }
+    about_card(ui, pal, "\u{E8FD}", "Scrolling capture", "Who scrolls the page; its bar can switch either way while it runs.", |ui| {
         ui.selectable_value(&mut s.scroll_yourself, true, "I scroll myself");
-        ui.label(egui::RichText::new("either way, its bar can switch while it runs").small().color(pal.weak));
+        ui.selectable_value(&mut s.scroll_yourself, false, "Sharecrab scrolls");
     });
-    ui.horizontal(|ui| {
-        ui.label("Auto capture every");
+    let auto_sub = format!("A capture every {} s{}.", s.auto_capture_secs, if s.auto_capture_last_region { " of the last region" } else { " of the whole screen" });
+    about_card(ui, pal, "\u{E72C}", "Auto capture", &auto_sub, |ui| {
+        ui.checkbox(&mut s.auto_capture_last_region, "last region");
         ui.add(egui::DragValue::new(&mut s.auto_capture_secs).range(1..=86_400).suffix(" s"));
-        ui.checkbox(&mut s.auto_capture_last_region, "of the last region (else the whole screen)");
     });
-    });
-    settings_section(ui, pal, TASK_SECTIONS[1], jump == Some(1), |ui| {
+    }
+    settings_section(ui, pal, TASK_SECTIONS[1], part == 1, |ui| {
     ui.label(egui::RichText::new("Which steps run is chosen under After capture tasks; here is how the ones with choices work.").small().color(pal.weak));
     ui.horizontal(|ui| {
         ui.label("Beautify: space around");
@@ -4079,37 +4113,31 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         s.actions.push(settings::ExternalAction { name: String::new(), program: String::new(), args: "\"%input\"".into(), enabled: true, hidden: false });
     }
     });
-    settings_section(ui, pal, TASK_SECTIONS[2], jump == Some(2), |ui| {
-    ui.horizontal(|ui| {
-        ui.label("Format");
+    // Image: one card per setting.
+    if part == 2 {
+    about_card(ui, pal, "\u{E91B}", "Picture format", "PNG and WebP are lossless: every pixel exactly as on the screen.", |ui| {
         egui::ComboBox::from_id_salt("fmt").selected_text(s.image_format.label()).show_ui(ui, |ui| {
             for f in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
                 ui.selectable_value(&mut s.image_format, f, f.label());
             }
         });
     });
-    ui.checkbox(&mut s.shrink_png, "Make saved PNGs smaller in the background (oxipng, same pixels)")
-        .on_hover_text("About 19 % smaller on this PC's screenshots. Saving stays as quick as before; the file is squeezed a few seconds later, checked pixel by pixel, and only then swapped in.");
-    ui.label(egui::RichText::new("PNG and WebP screenshots are lossless: every pixel exactly as on the screen. There's no higher quality to have.").small().color(pal.weak));
-    ui.checkbox(&mut s.sharp_gallery, "Sharper pictures in the gallery")
-        .on_hover_text("Its small pictures are kept as big as they're shown (up to 1920 pixels) instead of 420, made with a finer filter. The cache uses several times more disk space, and big ones take a moment to appear the first time.");
-    ui.checkbox(&mut s.fast_png, "Save PNGs faster (same picture, files about 10 % bigger)")
-        .on_hover_text("PNG never loses detail either way. Faster saving squeezes the file less: on a 2560×1440 screenshot about 13 ms instead of 70 ms.");
-    ui.horizontal(|ui| {
-        ui.label("JPEG quality");
+    settings_switch(ui, pal, "\u{E74E}", "Make saved PNGs smaller in the background", "With oxipng, same pixels: about 19 % smaller here. Squeezed a few seconds later, checked pixel by pixel, then swapped in.", &mut s.shrink_png);
+    settings_switch(ui, pal, "\u{E945}", "Save PNGs faster", "Same picture, files about 10 % bigger (13 ms instead of 70 ms for a 1440p screenshot).", &mut s.fast_png);
+    settings_switch(ui, pal, "\u{E71E}", "Sharper pictures in the gallery", "Its small pictures kept as big as shown (up to 1920 pixels); the cache uses more disk space.", &mut s.sharp_gallery);
+    about_card(ui, pal, "\u{E790}", "JPEG quality", "For JPEG pictures; higher keeps more detail.", |ui| {
         ui.add(egui::Slider::new(&mut s.jpeg_quality, 10..=100));
     });
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut s.auto_jpeg, "Save as JPEG when the PNG is bigger than")
-            .on_hover_text("Off: every screenshot stays a lossless PNG (best quality). On: very big ones become a smaller JPEG, which loses some detail — ShareX does this by default to keep uploads small.");
+    let jpeg_sub = format!("Off: every screenshot stays a lossless PNG. On: ones bigger than {} KB become a smaller JPEG (ShareX's default, for small uploads).", s.auto_jpeg_kb);
+    about_card(ui, pal, "\u{E8B7}", "Big screenshots as JPEG", &jpeg_sub, |ui| {
+        switch(ui, pal, &mut s.auto_jpeg);
         ui.add(egui::DragValue::new(&mut s.auto_jpeg_kb).range(64..=65536).suffix(" KB"));
     });
-    ui.add_enabled(
-        s.auto_jpeg,
-        egui::Checkbox::new(&mut s.auto_jpeg_quality, "Pick the JPEG quality that fits (100 down to 70)"),
-    );
-    });
-    settings_section(ui, pal, TASK_SECTIONS[3], jump == Some(3), |ui| {
+    if s.auto_jpeg {
+        settings_switch(ui, pal, "\u{E9D2}", "Pick the JPEG quality that fits", "Tries 100 down to 70 to stay under the size.", &mut s.auto_jpeg_quality);
+    }
+    }
+    settings_section(ui, pal, TASK_SECTIONS[3], part == 3, |ui| {
     egui::Grid::new("names").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
         ui.label("Name");
         ui.add(egui::TextEdit::singleline(&mut s.name_pattern).desired_width(220.0));
@@ -4135,7 +4163,7 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         .color(pal.weak),
     );
     });
-    settings_section(ui, pal, TASK_SECTIONS[4], jump == Some(4), |ui| {
+    settings_section(ui, pal, TASK_SECTIONS[4], part == 4, |ui| {
     ui.label(egui::RichText::new("The \"Analyse a part of the screen\" hotkey sends that part to an AI service and shows its answer. Any OpenAI-style service works: OpenAI, OpenRouter, or one on this PC such as Ollama (http://localhost:11434/v1/chat/completions, no key) so nothing leaves the computer.").small().color(pal.weak));
     egui::Grid::new("ai").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
         ui.label("Address");
@@ -4165,7 +4193,7 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         ui.end_row();
     });
     });
-    settings_section(ui, pal, TASK_SECTIONS[5], jump == Some(5), |ui| {
+    settings_section(ui, pal, TASK_SECTIONS[5], part == 5, |ui| {
     egui::Grid::new("ocr-opts").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
         ui.label("Language");
         ui.horizontal(|ui| {
@@ -4185,11 +4213,11 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         s.webcam = true;
         s.record_desktop_audio = true;
     }
-    settings_section(ui, pal, TASK_SECTIONS[6], jump == Some(6) || rec_preview, |ui| {
+    settings_section(ui, pal, TASK_SECTIONS[6], part == 6, |ui| {
     ui.radio_value(&mut s.recorder_native, true, "Built-in recorder: Windows' own H.264 encoder (MP4 and GIF, no ffmpeg needed)");
     ui.radio_value(&mut s.recorder_native, false, "ffmpeg: more video formats (needs ffmpeg)");
     if s.recorder_native {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Quality (bitrate)");
             ui.checkbox(&mut s.auto_bitrate, "Automatic").on_hover_text("Fits the bitrate to the recording's size and frame rate, e.g. 1080p at 30 frames 10,000 kbps, 1440p at 30 15,500, 1440p at 60 31,000, 4K at 60 70,000. Still or simple pictures use much less than that.");
             ui.add_enabled(!s.auto_bitrate, egui::DragValue::new(&mut s.native_bitrate_kbps).range(500..=100_000).speed(100).suffix(" kbps"));
@@ -4240,7 +4268,7 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         ui.add(egui::DragValue::new(&mut s.record_length_secs).range(0..=86_400).custom_formatter(|v, _| if v < 1.0 { "never".into() } else { format!("{v:.0} s") }));
         ui.end_row();
         ui.label("HDR screens");
-        egui::ComboBox::from_id_salt("hdr").width(300.0).selected_text(s.hdr_mode.label()).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("hdr").width(200.0).selected_text(s.hdr_mode.label()).show_ui(ui, |ui| {
             for m in crate::gpu::HdrMode::ALL {
                 ui.selectable_value(&mut s.hdr_mode, m, m.label());
             }
@@ -4375,7 +4403,7 @@ fn webcam_options(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
             ui.label("Camera");
             ui.horizontal(|ui| {
                 let shown = if s.webcam_device.is_empty() { "First camera" } else { s.webcam_device.as_str() }.to_string();
-                egui::ComboBox::from_id_salt("cam").width(240.0).selected_text(shown).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("cam").width(150.0).selected_text(shown).show_ui(ui, |ui| {
                     ui.selectable_value(&mut s.webcam_device, String::new(), "First camera");
                     for c in &list {
                         ui.selectable_value(&mut s.webcam_device, c.clone(), c);
@@ -4393,7 +4421,7 @@ fn webcam_options(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
             });
             ui.end_row();
             ui.label("Where");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for c in crate::webcam::Corner::ALL {
                     ui.selectable_value(&mut s.webcam_corner, c, c.label());
                 }
@@ -4612,18 +4640,25 @@ fn about_card_filled<R>(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str
             // A place under the text for the filling bar, drawn once the card's size is known.
             under = Some(ui.painter().add(egui::Shape::Noop));
             ui.set_width(ui.available_width());
+            // The right side's width as last drawn, so the text gets all the rest.
+            let width_id = ui.scope_id().with(("card-right", title));
+            let right_w = ui.ctx().data(|d| d.get_temp::<f32>(width_id)).unwrap_or(120.0);
             let row = ui.horizontal(|ui| {
                 // Room for the icon; it's drawn once the card's height is known, in its middle.
                 ui.add_space(40.0);
-                let right_w = 190.0;
                 ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - right_w).max(120.0));
+                    ui.set_width((ui.available_width() - right_w - 16.0).max(120.0));
                     ui.label(egui::RichText::new(title).size(14.5));
                     ui.add(egui::Label::new(egui::RichText::new(sub).small().color(pal.weak)).wrap());
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let side = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     out = Some(right(ui));
                 });
+                let used = side.response.rect.width();
+                if (used - right_w).abs() > 1.0 {
+                    ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
+                    ui.ctx().request_repaint();
+                }
             });
             let r = row.response.rect;
             crate::icons::draw(ui.painter(), egui::pos2(r.left() + 12.0, r.center().y), icon, FontId::new(17.0, egui::FontFamily::Name(ICONS.into())), pal.text);
@@ -4636,6 +4671,38 @@ fn about_card_filled<R>(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str
     }
     ui.add_space(6.0);
     out.expect("the card's right side is drawn")
+}
+
+/// One setting as a card with an On/Off switch on the right. Returns whether it changed.
+fn settings_switch(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: &str, on: &mut bool) -> bool {
+    about_card(ui, pal, icon, title, sub, |ui| switch(ui, pal, on).changed())
+}
+
+/// A card whose controls sit under its title (a row of buttons, a list of choices).
+fn settings_card_below(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: &str, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(pal.tile)
+        .stroke(Stroke::new(1.0, pal.sep))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let head = ui.horizontal(|ui| {
+                ui.add_space(40.0);
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(title).size(14.5));
+                    ui.add(egui::Label::new(egui::RichText::new(sub).small().color(pal.weak)).wrap());
+                });
+            });
+            let r = head.response.rect;
+            crate::icons::draw(ui.painter(), egui::pos2(r.left() + 12.0, r.center().y), icon, FontId::new(17.0, egui::FontFamily::Name(ICONS.into())), pal.text);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(40.0);
+                ui.vertical(|ui| body(ui));
+            });
+        });
+    ui.add_space(6.0);
 }
 
 /// A card that opens something when clicked (the arrow on the right says so).
