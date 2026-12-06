@@ -1042,7 +1042,9 @@ unsafe fn do_action(action: Action, from_ui: bool) {
                         }
                     } else {
                         let info = NameInfo { width: sel.w as u32, height: sel.h as u32, ..Default::default() };
-                        finish(&shared, Some(crop), info, false, "Region");
+                        // A window was clicked: only that window.
+                        let picture = window_alone(sel, false).unwrap_or(crop);
+                        finish(&shared, Some(picture), info, false, "Region");
                     }
                 }
             }
@@ -1066,7 +1068,8 @@ unsafe fn do_action(action: Action, from_ui: bool) {
                     }
                 } else {
                     let info = NameInfo { width: sel.w as u32, height: sel.h as u32, ..Default::default() };
-                    finish(&shared, screen_picture(sel, cursor), info, false, "Region");
+                    let picture = window_alone(sel, cursor).or_else(|| screen_picture(sel, cursor));
+                    finish(&shared, picture, info, false, "Region");
                 }
             }
         }
@@ -1128,6 +1131,19 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         ShowWindow(main, SW_SHOW);
     }
     set_busy(false);
+}
+
+/// A picked area that is exactly a window (clicked in region selection): the window drawn by
+/// itself, as the active-window capture takes it, so its see-through border and whatever is behind
+/// or in front of it stay out, and its round corners are see-through. None for any other area.
+unsafe fn window_alone(sel: Rect, cursor: bool) -> Option<RgbaImage> {
+    let w = capture::window_exactly(sel, &[HOST_HWND.load(Ordering::SeqCst)])?;
+    let mut img = capture::print_window(w, sel, cursor)?;
+    if let Some(rad) = capture::corner_radius(w) {
+        crate::imgtools::round_corners(&mut img, rad);
+    }
+    crate::applog::line("Picked window drawn by itself.");
+    Some(img)
 }
 
 /// Captures while a fullscreen game is in front: no area picker and no windows, so the game
