@@ -931,7 +931,13 @@ unsafe fn do_action(action: Action, from_ui: bool) {
                     let wi = capture::window_info(w);
                     let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32 };
                     // See-through corners and the shadow, when wanted (the window must be in front).
-                    let mut picture = if settings.window_transparent { transparent_window(w, r).or_else(|| screen_picture(r, cursor)) } else { screen_picture(r, cursor) };
+                    // Only the window: drawn by itself, so nothing behind it or on top of it comes
+                    // along (the screen when it can't draw itself, as some games).
+                    let mut picture = if settings.window_transparent {
+                        transparent_window(w, r).or_else(|| screen_picture(r, cursor))
+                    } else {
+                        capture::print_window(w, r, cursor).or_else(|| screen_picture(r, cursor))
+                    };
                     // Windows 11's round corners: what shows behind them isn't the window.
                     if !settings.window_transparent {
                         if let (Some(p), Some(rad)) = (picture.as_mut(), capture::corner_radius(w)) {

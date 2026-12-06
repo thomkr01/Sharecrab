@@ -261,6 +261,77 @@ mod win {
         }
     }
 
+    /// The window's own pixels, drawn by the window itself (PrintWindow, full content): nothing
+    /// behind it and nothing in front of it, only the window. `frame` is its visible frame (on the
+    /// screen); the result is that part. None when the window can't draw itself this way (some
+    /// games and protected video show black): the screen is used then.
+    pub fn print_window(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaImage> {
+        unsafe {
+            let mut wr: RECT = std::mem::zeroed();
+            if GetWindowRect(hwnd, &mut wr) == 0 {
+                return None;
+            }
+            let (w, h) = (wr.right - wr.left, wr.bottom - wr.top);
+            if w <= 0 || h <= 0 || w > 16_384 || h > 16_384 {
+                return None;
+            }
+            let screen = GetDC(null_mut());
+            if screen.is_null() {
+                return None;
+            }
+            let mem = CreateCompatibleDC(screen);
+            let mut bmi: BITMAPINFO = std::mem::zeroed();
+            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -h;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB as _;
+            let mut bits: *mut c_void = null_mut();
+            let dib = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if dib.is_null() || bits.is_null() {
+                DeleteDC(mem);
+                ReleaseDC(null_mut(), screen);
+                return None;
+            }
+            let old = SelectObject(mem, dib as _);
+            // PW_RENDERFULLCONTENT (2): also windows drawn by the graphics card (browsers, apps).
+            let ok = windows_sys::Win32::Storage::Xps::PrintWindow(hwnd, mem, 2) != 0;
+            if ok && with_cursor {
+                draw_cursor(mem, wr.left, wr.top);
+            }
+            GdiFlush();
+            let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+            let mut px = src.to_vec();
+            SelectObject(mem, old);
+            DeleteObject(dib as _);
+            DeleteDC(mem);
+            ReleaseDC(null_mut(), screen);
+            if !ok {
+                return None;
+            }
+            for p in px.chunks_exact_mut(4) {
+                p.swap(0, 2);
+                p[3] = 255;
+            }
+            let whole = RgbaImage::from_raw(w as u32, h as u32, px)?;
+            // Only the visible frame (the invisible resize borders, or a maximised window's
+            // edges past its screen, left out).
+            let (x0, y0) = ((frame.x - wr.left).clamp(0, w), (frame.y - wr.top).clamp(0, h));
+            let (cw, ch) = (frame.w.min(w - x0), frame.h.min(h - y0));
+            if cw <= 0 || ch <= 0 {
+                return None;
+            }
+            let img = image::imageops::crop_imm(&whole, x0 as u32, y0 as u32, cw as u32, ch as u32).to_image();
+            // All black: the window didn't draw itself (a game, protected video).
+            let dark = img.pixels().filter(|p| p[0] < 4 && p[1] < 4 && p[2] < 4).count();
+            if dark * 100 >= img.pixels().len() * 98 {
+                return None;
+            }
+            Some(img)
+        }
+    }
+
     /// Draw the pointer into a device context whose top-left is screen point (ox, oy).
     pub fn draw_cursor_on(dc: isize, ox: i32, oy: i32) {
         unsafe { draw_cursor(dc as HDC, ox, oy) }
@@ -560,3 +631,35 @@ mod other {
 }
 #[cfg(not(windows))]
 pub use other::*;
+
+#[cfg(all(test, windows))]
+mod window_only {
+    use super::*;
+
+    /// A window by its title, drawn by itself (nothing behind it), saved for a look. Run on
+    /// purpose with --ignored and SHARECRAB_TEST_WINDOW=<title>.
+    #[test]
+    #[ignore]
+    fn prints_a_window_alone() {
+        let Ok(title) = std::env::var("SHARECRAB_TEST_WINDOW") else { return };
+        let t: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+        // The visible one of that name (programs can have hidden windows called the same).
+        let mut h = std::ptr::null_mut();
+        loop {
+            h = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowExW(std::ptr::null_mut(), h, std::ptr::null(), t.as_ptr()) };
+            if h.is_null() || (unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(h) } != 0 && window_rect(h).is_some_and(|r| r.w > 100)) {
+                break;
+            }
+        }
+        assert!(!h.is_null(), "no window called {title}");
+        eprintln!("rect {:?} screen {:?}", window_rect(h), virtual_screen());
+        let r = window_rect(h).unwrap();
+        let mut img = print_window(h, r, false).expect("drawn");
+        if let Some(rad) = corner_radius(h) {
+            crate::imgtools::round_corners(&mut img, rad);
+        }
+        assert_eq!((img.width(), img.height()), (r.w as u32, r.h as u32));
+        img.save("target/print-window-test.png").unwrap();
+        eprintln!("{}x{}, corner alpha {}, middle alpha {}", img.width(), img.height(), img.get_pixel(0, 0)[3], img.get_pixel(img.width() / 2, img.height() / 2)[3]);
+    }
+}

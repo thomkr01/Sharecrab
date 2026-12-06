@@ -2343,7 +2343,7 @@ impl App {
                 } else {
                     self.update_checking = true;
                     let shared = self.shared.clone();
-                    std::thread::spawn(move || crate::updates::look(&shared));
+                    std::thread::spawn(move || crate::updates::look(&shared, false));
                 }
             }
             let mut auto = s.auto_download_update;
@@ -2711,7 +2711,7 @@ impl App {
                 self.update_checking = true;
                 self.toast("Checking for updates\u{2026}", false);
                 let shared = self.shared.clone();
-                std::thread::spawn(move || crate::updates::look(&shared));
+                std::thread::spawn(move || crate::updates::look(&shared, false));
             }
             ui.add(egui::TextEdit::singleline(&mut s.update_repo).hint_text(hint.as_str()).desired_width(150.0));
         });

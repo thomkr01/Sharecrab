@@ -331,8 +331,8 @@ impl Editor {
                 let mut img = (*self.base).clone();
                 let sub = image::imageops::crop_imm(&img, x0, y0, rw, rh).to_image();
                 let done = if tool == Tool::Blur {
-                    // Strong enough that text in it can't be read back (Redact for certainty).
-                    let sigma = (rw.min(rh) as f32 / 6.0).clamp(8.0, 30.0);
+                    // The softer blur liked better (Redact for text that must be gone for certain).
+                    let sigma = (rw.min(rh) as f32 / 12.0).clamp(4.0, 18.0);
                     image::imageops::blur(&sub, sigma)
                 } else {
                     pixelate(&sub, (rw.min(rh) / 10).clamp(8, 24))
