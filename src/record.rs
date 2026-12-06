@@ -403,6 +403,12 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
             shared.send(Event::Recording(false));
             return;
         }
+        // Nothing about this PC or the time in the file: the same video and sound, untouched.
+        if rec.target.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) {
+            if let Err(e) = crate::mp4meta::clean_file(&rec.target) {
+                crate::applog::line(&format!("Recording's file details not cleared: {e}"));
+            }
+        }
         let bytes = std::fs::metadata(&rec.target).map(|m| m.len()).unwrap_or(0);
         let item = Item {
             id: history::new_id(),

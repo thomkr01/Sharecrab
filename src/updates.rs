@@ -368,13 +368,16 @@ pub fn can_self_update() -> bool {
 
 /// Look for a newer release and say what was found; with automatic updates on, download it to be
 /// installed when the person chooses Install now.
-pub fn look(shared: &crate::tasks::Shared) {
+/// `background`: the daily check, which may download by itself ("Download updates
+/// automatically"); a check asked for by hand only looks, and the button then offers Download and
+/// install (with its filling bar).
+pub fn look(shared: &crate::tasks::Shared, background: bool) {
     use crate::tasks::Event;
     let s = shared.settings();
     match check(&s) {
         Ok(Found::Newer(r)) => {
             crate::applog::line(&format!("Update available: {} ({})", r.version, r.page));
-            if s.auto_download_update && can_self_update() && r.setup.is_some() {
+            if background && s.auto_download_update && can_self_update() && r.setup.is_some() {
                 match download(&r, &folder()) {
                     Ok(f) => {
                         crate::applog::line(&format!("Update {} downloaded: {}", r.version, f.display()));
@@ -409,7 +412,7 @@ pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
         loop {
             let s = shared.settings();
             if (s.auto_check_update || s.auto_download_update) && repository(&s).is_some() {
-                look(&shared);
+                look(&shared, true);
             }
             std::thread::sleep(Duration::from_secs(24 * 3600));
         }

@@ -63,6 +63,7 @@ mod thumbs;
 mod toolpage;
 mod ui;
 mod updates;
+mod mp4meta;
 #[cfg(windows)]
 mod toast;
 mod upload;
@@ -180,7 +181,7 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
-        .with_inner_size([895.0, 705.0])
+        .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([560.0, 380.0])
         .with_icon(egui::IconData { rgba: icon_rgba, width: icon_size, height: icon_size })
         .with_drag_and_drop(true);
