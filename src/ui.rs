@@ -2372,10 +2372,6 @@ impl App {
                 switch(ui, pal, &mut check);
             });
             s.auto_check_update = check;
-            let hint = crate::updates::repository(&Default::default()).unwrap_or_else(|| "owner/name".into());
-            about_card(ui, pal, "\u{E909}", "GitHub repository", "Where updates come from.", |ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.update_repo).hint_text(hint.as_str()).desired_width(170.0));
-            });
             ui.add_space(14.0);
             ui.label(egui::RichText::new("GitHub").size(16.0).strong());
             ui.add_space(4.0);
@@ -2725,16 +2721,6 @@ impl App {
         settings_switch(ui, pal, "\u{E895}", "Check for updates", "On GitHub, at start and once a day. Only the public release list is asked; nothing about you or this PC is sent.", &mut s.auto_check_update);
         settings_switch(ui, pal, "\u{E896}", "Download updates automatically", "In the background; installed only when you choose Install now.", &mut s.auto_download_update);
         settings_switch(ui, pal, "\u{E945}", "Take test versions too", "Versions tried out before a release: new things arrive early, and so may bugs.", &mut s.check_prerelease);
-        let hint = crate::updates::repository(&Default::default()).unwrap_or_else(|| "owner/name".into());
-        about_card(ui, pal, "\u{E909}", "GitHub repository", "Where updates come from.", |ui| {
-            if ui.button("Check now").clicked() {
-                self.update_checking = true;
-                self.toast("Checking for updates\u{2026}", false);
-                let shared = self.shared.clone();
-                std::thread::spawn(move || crate::updates::look(&shared, false));
-            }
-            ui.add(egui::TextEdit::singleline(&mut s.update_repo).hint_text(hint.as_str()).desired_width(150.0));
-        });
 
         }
         if part == 4 {
@@ -3988,43 +3974,6 @@ impl App {
 
 // ------------------------------------------------------------- settings pages
 
-/// Task settings' parts: icon and title, in order (the buttons at the top jump to them).
-const TASK_SECTIONS: [(&str, &str); 7] = [
-    ("\u{E722}", "Capture"),
-    ("\u{E70F}", "After-capture steps"),
-    ("\u{E91B}", "Image"),
-    ("\u{E8AC}", "File names"),
-    ("\u{E945}", "Analyse pictures (AI)"),
-    ("\u{E8D2}", "Reading text (OCR)"),
-    ("\u{E714}", "Screen recording"),
-];
-
-/// One part of a settings page: a box with an icon and a title over a line, then its settings.
-fn settings_section(ui: &mut egui::Ui, pal: Palette, _section: (&str, &str), shown: bool, body: impl FnOnce(&mut egui::Ui)) {
-    // One part of Settings: its settings on a card (the part's name is the page's title).
-    if !shown {
-        return;
-    }
-    egui::Frame::new()
-        .fill(pal.tile)
-        .stroke(Stroke::new(1.0, pal.sep))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            body(ui);
-        });
-    ui.add_space(6.0);
-}
-
-/// A smaller heading inside a section, with a thin line over it.
-fn settings_subhead(ui: &mut egui::Ui, pal: Palette, title: &str) {
-    ui.add_space(6.0);
-    let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 9.0), Sense::hover());
-    ui.painter().line_segment([Pos2::new(rect.left(), rect.center().y), Pos2::new(rect.right(), rect.center().y)], Stroke::new(1.0, pal.sep));
-    ui.label(egui::RichText::new(title).strong().color(pal.text));
-}
 
 fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette, part: usize) {
     // Capture: one card per setting, as the About page. Settings shows one part at a time.
@@ -4082,57 +4031,62 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette, part: usize)
         ui.add(egui::DragValue::new(&mut s.auto_capture_secs).range(1..=86_400).suffix(" s"));
     });
     }
-    settings_section(ui, pal, TASK_SECTIONS[1], part == 1, |ui| {
-    ui.label(egui::RichText::new("Which steps run is chosen under After capture tasks; here is how the ones with choices work.").small().color(pal.weak));
-    ui.horizontal(|ui| {
-        ui.label("Beautify: space around");
-        ui.add(egui::DragValue::new(&mut s.beautify_pad).range(0..=400).suffix(" px"));
-        ui.label("corners");
-        ui.add(egui::DragValue::new(&mut s.beautify_radius).range(0.0..=200.0));
-        for c in &mut s.beautify_colours {
-            ui.color_edit_button_srgb(c);
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label("Image effect");
+    // After capture: one titled box per setting.
+    if part == 1 {
+        let pad_sub = format!("Space ({} px), round corners and a colour background around each capture, when Beautify is on in After capture tasks.", s.beautify_pad);
+        settings_card_below(ui, pal, "\u{E790}", "Beautify", &pad_sub, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Space around");
+                ui.add(egui::DragValue::new(&mut s.beautify_pad).range(0..=400).suffix(" px"));
+                ui.label("Corners");
+                ui.add(egui::DragValue::new(&mut s.beautify_radius).range(0.0..=200.0));
+                ui.label("Colours");
+                for c in &mut s.beautify_colours {
+                    ui.color_edit_button_srgb(c);
+                }
+            });
+        });
         let effects = crate::imgtools::Effect::ALL;
         let cur = effects[s.effect.min(effects.len() - 1)];
-        egui::ComboBox::from_id_salt("capture-effect").selected_text(cur.label()).show_ui(ui, |ui| {
-            for (i, e) in effects.iter().enumerate() {
-                ui.selectable_value(&mut s.effect, i, e.label());
-            }
+        about_card(ui, pal, "\u{E91B}", "Image effect", "Applied to each capture when Image effect is on in After capture tasks.", |ui| {
+            egui::ComboBox::from_id_salt("capture-effect").selected_text(cur.label()).show_ui(ui, |ui| {
+                for (i, e) in effects.iter().enumerate() {
+                    ui.selectable_value(&mut s.effect, i, e.label());
+                }
+            });
         });
         if cur.has_strength() {
-            ui.add(egui::Slider::new(&mut s.effect_strength, -100.0..=100.0).text("strength"));
+            about_card(ui, pal, "\u{E9D2}", "Effect strength", "How strong the image effect is.", |ui| {
+                ui.add(egui::Slider::new(&mut s.effect_strength, -100.0..=100.0));
+            });
         }
-    });
-    settings_subhead(ui, pal, "Actions");
-    ui.label(egui::RichText::new("Other programs run on each capture; %input is the file.").small().color(pal.weak));
-    let mut remove = None;
-    for (i, a) in s.actions.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut a.enabled, "");
-            ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(80.0).hint_text("name"));
-            ui.add(egui::TextEdit::singleline(&mut a.program).desired_width(150.0).hint_text("program"));
-            if ui.small_button("Choose\u{2026}").clicked() {
-                if let Some(f) = rfd::FileDialog::new().add_filter("Programs", &["exe", "bat", "cmd"]).pick_file() {
-                    a.program = f.display().to_string();
-                }
+        settings_card_below(ui, pal, "\u{E768}", "Actions", "Other programs run on each capture; %input is the file. Tick one to use it.", |ui| {
+            let mut remove = None;
+            for (i, a) in s.actions.iter_mut().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut a.enabled, "");
+                    ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(90.0).hint_text("name"));
+                    ui.add(egui::TextEdit::singleline(&mut a.program).desired_width(200.0).hint_text("program"));
+                    if ui.small_button("Choose\u{2026}").clicked() {
+                        if let Some(f) = rfd::FileDialog::new().add_filter("Programs", &["exe", "bat", "cmd"]).pick_file() {
+                            a.program = f.display().to_string();
+                        }
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut a.args).desired_width(90.0).hint_text("\"%input\""));
+                    ui.checkbox(&mut a.hidden, "hidden");
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                });
             }
-            ui.add(egui::TextEdit::singleline(&mut a.args).desired_width(80.0).hint_text("\"%input\""));
-            ui.checkbox(&mut a.hidden, "hidden");
-            if ui.small_button("Remove").clicked() {
-                remove = Some(i);
+            if let Some(i) = remove {
+                s.actions.remove(i);
+            }
+            if ui.button("Add an action").clicked() {
+                s.actions.push(settings::ExternalAction { name: String::new(), program: String::new(), args: "\"%input\"".into(), enabled: true, hidden: false });
             }
         });
     }
-    if let Some(i) = remove {
-        s.actions.remove(i);
-    }
-    if ui.small_button("Add an action").clicked() {
-        s.actions.push(settings::ExternalAction { name: String::new(), program: String::new(), args: "\"%input\"".into(), enabled: true, hidden: false });
-    }
-    });
     // Image: one card per setting.
     if part == 2 {
     about_card(ui, pal, "\u{E91B}", "Picture format", "PNG and WebP are lossless: every pixel exactly as on the screen.", |ui| {
@@ -4157,255 +4111,240 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette, part: usize)
         settings_switch(ui, pal, "\u{E9D2}", "Pick the JPEG quality that fits", "Tries 100 down to 70 to stay under the size.", &mut s.auto_jpeg_quality);
     }
     }
-    settings_section(ui, pal, TASK_SECTIONS[3], part == 3, |ui| {
-    egui::Grid::new("names").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-        ui.label("Name");
-        ui.add(egui::TextEdit::singleline(&mut s.name_pattern).desired_width(220.0));
-        ui.end_row();
-        ui.label("Active window");
-        ui.add(egui::TextEdit::singleline(&mut s.name_pattern_window).desired_width(220.0));
-        ui.end_row();
-    });
-    let info = crate::naming::NameInfo { process: "firefox".into(), title: "Example".into(), width: 1920, height: 1080 };
-    ui.label(
-        egui::RichText::new(format!(
-            "Example: {}.png  ·  window: {}.png",
-            crate::naming::expand(&s.name_pattern, &info, 1),
-            crate::naming::expand(&s.name_pattern_window, &info, 1)
-        ))
-        .color(pal.weak),
-    );
-    ui.label(
-        egui::RichText::new(
-            "%ra{n} random letters · %rn{n} random digits · %y %mo %d %h %mi %s %ms date and time · %pn program · %t window title · %width %height · %unix",
-        )
-        .small()
-        .color(pal.weak),
-    );
-    });
-    settings_section(ui, pal, TASK_SECTIONS[4], part == 4, |ui| {
-    ui.label(egui::RichText::new("The \"Analyse a part of the screen\" hotkey sends that part to an AI service and shows its answer. Any OpenAI-style service works: OpenAI, OpenRouter, or one on this PC such as Ollama (http://localhost:11434/v1/chat/completions, no key) so nothing leaves the computer.").small().color(pal.weak));
-    egui::Grid::new("ai").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        ui.label("Address");
-        ui.add(egui::TextEdit::singleline(&mut s.ai_endpoint).desired_width(420.0));
-        ui.end_row();
-        ui.label("Model");
-        ui.add(egui::TextEdit::singleline(&mut s.ai_model).desired_width(220.0));
-        ui.end_row();
-        ui.label("Ask");
-        ui.add(egui::TextEdit::singleline(&mut s.ai_prompt).desired_width(420.0));
-        ui.end_row();
-        ui.label("Key");
-        ui.horizontal(|ui| {
+    // File names: one titled box per setting.
+    if part == 3 {
+        let info = crate::naming::NameInfo { process: "firefox".into(), title: "Example".into(), width: 1920, height: 1080 };
+        let name_sub = format!("Now: {}.png", crate::naming::expand(&s.name_pattern, &info, 1));
+        about_card(ui, pal, "\u{E8AC}", "File name", &name_sub, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.name_pattern).desired_width(170.0));
+        });
+        let window_sub = format!("For active-window captures. Now: {}.png", crate::naming::expand(&s.name_pattern_window, &info, 1));
+        about_card(ui, pal, "\u{E737}", "Window capture's file name", &window_sub, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.name_pattern_window).desired_width(170.0));
+        });
+        settings_card_below(ui, pal, "\u{E946}", "Codes for names", "Put these in a name; they're filled in when the file is saved.", |ui| {
+            for line in [
+                "%ra{n}  random letters      %rn{n}  random digits",
+                "%y %mo %d  date      %h %mi %s %ms  time      %unix  seconds since 1970",
+                "%pn  program      %t  window title      %width %height  size",
+            ] {
+                ui.label(egui::RichText::new(line).small().color(pal.weak));
+            }
+        });
+    }
+    // AI analysis: one titled box per setting.
+    if part == 4 {
+        about_card(ui, pal, "\u{E909}", "Service address", "Any OpenAI-style service: OpenAI, OpenRouter, or one on this PC such as Ollama (http://localhost:11434/v1/chat/completions, no key), so nothing leaves the computer.", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.ai_endpoint).desired_width(220.0));
+        });
+        about_card(ui, pal, "\u{E945}", "Model", "Which of the service's models answers.", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.ai_model).desired_width(170.0));
+        });
+        about_card(ui, pal, "\u{E8BD}", "Question", "What the \"Analyse a part of the screen\" hotkey asks about that part.", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.ai_prompt).desired_width(220.0));
+        });
+        about_card(ui, pal, "\u{E8D7}", "Key", "Kept in Windows' Credential Manager, never in a file.", |ui| {
             static KEY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+            if crate::analyze::has_key() && ui.small_button("Forget").clicked() {
+                let _ = crate::analyze::set_key("");
+            }
             if let Ok(mut k) = KEY.lock() {
-                ui.add(egui::TextEdit::singleline(&mut *k).password(true).hint_text(if crate::analyze::has_key() { "kept (type to replace)" } else { "none" }).desired_width(220.0));
                 if ui.small_button("Keep").clicked() {
                     let _ = crate::analyze::set_key(&k);
                     k.clear();
                 }
+                ui.add(egui::TextEdit::singleline(&mut *k).password(true).hint_text(if crate::analyze::has_key() { "kept (type to replace)" } else { "none" }).desired_width(150.0));
             }
-            if crate::analyze::has_key() && ui.small_button("Forget").clicked() {
-                let _ = crate::analyze::set_key("");
-            }
-            ui.label(egui::RichText::new("kept in Windows' Credential Manager").small().color(pal.weak));
         });
-        ui.end_row();
-    });
-    });
-    settings_section(ui, pal, TASK_SECTIONS[5], part == 5, |ui| {
-    egui::Grid::new("ocr-opts").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        ui.label("Language");
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.ocr_language).desired_width(70.0));
-            ui.label(egui::RichText::new("e.g. en, de, fr, ja — empty = Windows' language").small().color(pal.weak));
+    }
+    // Text reading: one titled box per setting.
+    if part == 5 {
+        about_card(ui, pal, "\u{E8D2}", "Language", "Like en, de, fr or ja; empty reads in Windows' own language.", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut s.ocr_language).desired_width(80.0));
         });
-        ui.end_row();
-        ui.label("Enlarge first");
-        ui.add(egui::Slider::new(&mut s.ocr_scale, 1.0..=4.0).step_by(0.5).suffix("×"));
-        ui.end_row();
-    });
-    ui.checkbox(&mut s.ocr_single_line, "Put all text on one line");
-    ui.checkbox(&mut s.ocr_auto_copy, "Copy the text right away");
-    });
+        about_card(ui, pal, "\u{E71E}", "Enlarge first", "Small text is read better from a bigger picture.", |ui| {
+            ui.add(egui::Slider::new(&mut s.ocr_scale, 1.0..=4.0).step_by(0.5).suffix("×"));
+        });
+        settings_switch(ui, pal, "\u{E8FD}", "Put all text on one line", "Lines joined with spaces.", &mut s.ocr_single_line);
+        settings_switch(ui, pal, "\u{E8C8}", "Copy the text right away", "Straight to the clipboard when it's read.", &mut s.ocr_auto_copy);
+    }
     let rec_preview = std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("recording");
     if rec_preview {
         s.webcam = true;
         s.record_desktop_audio = true;
     }
-    settings_section(ui, pal, TASK_SECTIONS[6], part == 6, |ui| {
-    ui.radio_value(&mut s.recorder_native, true, "Built-in recorder: Windows' own H.264 encoder (MP4 and GIF, no ffmpeg needed)");
-    ui.radio_value(&mut s.recorder_native, false, "ffmpeg: more video formats (needs ffmpeg)");
-    if s.recorder_native {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Quality (bitrate)");
-            ui.checkbox(&mut s.auto_bitrate, "Automatic").on_hover_text("Fits the bitrate to the recording's size and frame rate, e.g. 1080p at 30 frames 10,000 kbps, 1440p at 30 15,500, 1440p at 60 31,000, 4K at 60 70,000. Still or simple pictures use much less than that.");
-            ui.add_enabled(!s.auto_bitrate, egui::DragValue::new(&mut s.native_bitrate_kbps).range(500..=100_000).speed(100).suffix(" kbps"));
-            if s.auto_bitrate {
-                for (i, (name, _, _, measured)) in settings::VIDEO_QUALITY.iter().enumerate() {
-                    ui.selectable_value(&mut s.video_quality, i as u8, *name).on_hover_text(format!("Measured: {measured}. Still or simple pictures use far less."));
+    // Screen recording: one titled box per setting, in groups.
+    if part == 6 {
+        about_card(ui, pal, "\u{E714}", "Recorder", "Built-in: Windows' own H.264 encoder (MP4 and GIF, no ffmpeg needed). ffmpeg: more video formats.", |ui| {
+            ui.selectable_value(&mut s.recorder_native, false, "ffmpeg");
+            ui.selectable_value(&mut s.recorder_native, true, "Built-in");
+        });
+        if s.recorder_native {
+            let m = crate::capture::cursor_monitor();
+            let q_sub = if s.auto_bitrate {
+                format!("Fitted to the recording; this screen at {} frames: up to {} kbps. Uses the graphics card's encoder when there is one.", s.record_fps, settings::quality_bitrate_kbps(m.w, m.h, s.record_fps, s.video_quality))
+            } else {
+                "A fixed bitrate (the original's: 10000 kbps). Uses the graphics card's encoder when there is one.".to_string()
+            };
+            settings_card_below(ui, pal, "\u{E9D2}", "Quality", &q_sub, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut s.auto_bitrate, "Automatic").on_hover_text("1080p at 30 frames 10,000 kbps, 1440p at 30 15,500, 1440p at 60 31,000, 4K at 60 70,000. Still or simple pictures use much less.");
+                    if s.auto_bitrate {
+                        for (i, (name, _, _, measured)) in settings::VIDEO_QUALITY.iter().enumerate() {
+                            ui.selectable_value(&mut s.video_quality, i as u8, *name).on_hover_text(format!("Measured: {measured}. Still or simple pictures use far less."));
+                        }
+                    } else {
+                        ui.add(egui::DragValue::new(&mut s.native_bitrate_kbps).range(500..=100_000).speed(100).suffix(" kbps"));
+                    }
+                });
+            });
+        }
+        let found = crate::record::find_ffmpeg(&s.ffmpeg_path);
+        let ff_sub = match &found {
+            Some(p) => format!("Using {}", p.display()),
+            None if s.recorder_native => "Not found; not needed for the built-in recorder, only for other video formats.".to_string(),
+            None => "Not found: install it (winget install ffmpeg) or choose ffmpeg.exe.".to_string(),
+        };
+        about_card(ui, pal, "\u{E8B7}", "ffmpeg", &ff_sub, |ui| {
+            if ui.button("Browse…").clicked() {
+                if let Some(f) = rfd::FileDialog::new().add_filter("ffmpeg", &["exe"]).pick_file() {
+                    s.ffmpeg_path = f.display().to_string();
                 }
             }
+            ui.add(egui::TextEdit::singleline(&mut s.ffmpeg_path).hint_text("found automatically").desired_width(150.0));
         });
-        let m = crate::capture::cursor_monitor();
-        if s.auto_bitrate {
-            ui.label(egui::RichText::new(format!("This screen at {} frames: up to {} kbps.", s.record_fps, settings::quality_bitrate_kbps(m.w, m.h, s.record_fps, s.video_quality))).small().color(pal.weak));
+
+        settings_heading(ui, "While recording");
+        settings_switch(ui, pal, "\u{E962}", "Show the mouse pointer", "In recordings.", &mut s.record_cursor);
+        settings_switch(ui, pal, "\u{E7B3}", "Highlight the mouse pointer", "A yellow ring around it, orange while a button is held, so clicks can be followed.", &mut s.record_highlight);
+        settings_switch(ui, pal, "\u{E769}", "Recording bar", "A small bar with the time, pause and stop. Kept out of recordings and screenshots; not shown over fullscreen games.", &mut s.record_bar);
+        about_card(ui, pal, "\u{E916}", "Start after", "A countdown before recording starts.", |ui| {
+            ui.add(egui::DragValue::new(&mut s.record_delay_secs).range(0..=60).custom_formatter(|v, _| if v < 1.0 { "right away".into() } else { format!("{v:.0} s") }));
+        });
+        about_card(ui, pal, "\u{E71A}", "Stop by itself after", "Recordings end on their own after this long.", |ui| {
+            ui.add(egui::DragValue::new(&mut s.record_length_secs).range(0..=86_400).custom_formatter(|v, _| if v < 1.0 { "never".into() } else { format!("{v:.0} s") }));
+        });
+        about_card(ui, pal, "\u{E706}", "HDR screens", "How an HDR screen's highlights become a normal video's colours.", |ui| {
+            egui::ComboBox::from_id_salt("hdr").width(200.0).selected_text(s.hdr_mode.label()).show_ui(ui, |ui| {
+                for m in crate::gpu::HdrMode::ALL {
+                    ui.selectable_value(&mut s.hdr_mode, m, m.label());
+                }
+            });
+        });
+        settings_switch(ui, pal, "\u{E91B}", "Exact copy", "Also keep each recording as an animated .webp beside it, every pixel 0 of 255 off (no sound; not for fullscreen games).", &mut s.exact_copy);
+
+        settings_heading(ui, "Webcam");
+        settings_card_below(ui, pal, "\u{E714}", "Webcam in recordings", "In a corner of videos and GIFs.", |ui| {
+            webcam_options(ui, s, pal);
+        });
+
+        settings_heading(ui, "Sound");
+        settings_switch(ui, pal, "\u{E767}", "Record desktop sound", "What the computer plays.", &mut s.record_desktop_audio);
+        if s.record_desktop_audio {
+            about_card(ui, pal, "\u{E767}", "Desktop volume", "How loud the desktop sound is in the recording.", |ui| {
+                ui.add(egui::Slider::new(&mut s.desktop_volume, 0..=400).logarithmic(true).suffix(" %"));
+            });
+        }
+        settings_card_below(ui, pal, "\u{E720}", "Microphone", "Recorded beside the desktop sound, each its own track in the MP4.", |ui| {
+            microphone_picker(ui, s, pal);
+            if !s.record_mic.is_empty() {
+                ui.add(egui::Slider::new(&mut s.mic_volume, 0..=400).logarithmic(true).suffix(" %").text("volume"));
+            }
+        });
+        let mut wav = s.audio_wav_files;
+        if settings_switch(ui, pal, "\u{E74E}", "Each sound as its own file too", "Saved as .wav beside the recording. GIFs have no sound.", &mut wav) && (s.record_desktop_audio || !s.record_mic.is_empty()) {
+            s.audio_wav_files = wav;
+        }
+
+        settings_heading(ui, "Video (ffmpeg)");
+        let codec_sub = if s.video_codec == "libvpx-vp9" {
+            "Saved as .webm.".to_string()
+        } else if !crate::record::codec_uses_crf(&s.video_codec) {
+            "Graphics-card encoders need a matching card and driver.".to_string()
         } else {
-            ui.label(egui::RichText::new("The original's: 10000 kbps.").small().color(pal.weak));
-        }
-        ui.label(
-            egui::RichText::new("Uses the graphics card's encoder when there is one. Choosing another video format below switches to ffmpeg if it's installed.")
-                .small()
-                .color(pal.weak),
-        );
-    }
-    let found = crate::record::find_ffmpeg(&s.ffmpeg_path);
-    ui.horizontal(|ui| {
-        ui.label("ffmpeg");
-        ui.add(egui::TextEdit::singleline(&mut s.ffmpeg_path).hint_text("found automatically").desired_width(240.0));
-        if ui.button("Browse…").clicked() {
-            if let Some(f) = rfd::FileDialog::new().add_filter("ffmpeg", &["exe"]).pick_file() {
-                s.ffmpeg_path = f.display().to_string();
-            }
-        }
-    });
-    match &found {
-        Some(p) => crate::icons::label(ui, &format!("✔ Using {}", p.display()), Some(pal.weak)),
-        None if s.recorder_native => ui.label(egui::RichText::new("No ffmpeg (not needed for the built-in recorder; only for other video formats).").color(pal.weak)),
-        None => crate::icons::label(ui, "✖ ffmpeg not found. Install it (winget install ffmpeg) or pick ffmpeg.exe above.", Some(Color32::from_rgb(0xE5, 0x73, 0x73))),
-    };
-    settings_subhead(ui, pal, "While recording");
-    ui.checkbox(&mut s.record_cursor, "Show the mouse pointer in recordings");
-    ui.checkbox(&mut s.record_highlight, "Highlight the mouse pointer in recordings")
-        .on_hover_text("A yellow ring around the pointer, orange while a mouse button is held, so clicks can be followed.");
-    ui.checkbox(&mut s.record_bar, "Show a small bar with the time, pause and stop while recording")
-        .on_hover_text("Windows keeps the bar out of recordings and screenshots. It isn't shown over fullscreen games. Drag it by the time.");
-    egui::Grid::new("rec-times").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        ui.label("Start after");
-        ui.add(egui::DragValue::new(&mut s.record_delay_secs).range(0..=60).custom_formatter(|v, _| if v < 1.0 { "right away".into() } else { format!("{v:.0} s") }));
-        ui.end_row();
-        ui.label("Stop by itself after");
-        ui.add(egui::DragValue::new(&mut s.record_length_secs).range(0..=86_400).custom_formatter(|v, _| if v < 1.0 { "never".into() } else { format!("{v:.0} s") }));
-        ui.end_row();
-        ui.label("HDR screens");
-        egui::ComboBox::from_id_salt("hdr").width(200.0).selected_text(s.hdr_mode.label()).show_ui(ui, |ui| {
-            for m in crate::gpu::HdrMode::ALL {
-                ui.selectable_value(&mut s.hdr_mode, m, m.label());
-            }
-        });
-        ui.end_row();
-    });
-    ui.checkbox(&mut s.exact_copy, "Also keep an exact copy of each recording as an animated .webp beside it (every pixel 0 of 255 off)")
-        .on_hover_text("Saved beside the recording as a lossless animated WebP, without sound. It plays in web browsers. Normal videos and GIFs can't keep every colour exactly: video stores colours coarser (1-2 of 255 off, and less colour detail), GIFs have 256 colours. Not made for fullscreen games, where it would be gigabytes a minute.");
-    settings_subhead(ui, pal, "Webcam");
-    webcam_options(ui, s, pal);
-    settings_subhead(ui, pal, "Sound");
-    ui.checkbox(&mut s.record_desktop_audio, "Record desktop sound (what the computer plays)");
-    if s.record_desktop_audio {
-        ui.add(egui::Slider::new(&mut s.desktop_volume, 0..=400).logarithmic(true).suffix(" %").text("desktop volume"));
-    }
-    microphone_picker(ui, s, pal);
-    if !s.record_mic.is_empty() {
-        ui.add(egui::Slider::new(&mut s.mic_volume, 0..=400).logarithmic(true).suffix(" %").text("microphone volume"));
-    }
-    ui.add_enabled(
-        s.record_desktop_audio || !s.record_mic.is_empty(),
-        egui::Checkbox::new(&mut s.audio_wav_files, "Also save each sound as its own file (.wav)"),
-    );
-    ui.label(
-        egui::RichText::new("Each sound is its own track in the MP4 (desktop sound first, then the microphone), so video editors can change their volume apart. GIFs have no sound.")
-            .small()
-            .color(pal.weak),
-    );
-    settings_subhead(ui, pal, "Video (ffmpeg)");
-    egui::Grid::new("video-opts").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        ui.label("Encoder");
-        egui::ComboBox::from_id_salt("codec")
-            .width(240.0)
-            .selected_text(crate::record::codec_label(&s.video_codec))
-            .show_ui(ui, |ui| {
+            "Used when ffmpeg records.".to_string()
+        };
+        about_card(ui, pal, "\u{E714}", "Encoder", &codec_sub, |ui| {
+            egui::ComboBox::from_id_salt("codec").width(200.0).selected_text(crate::record::codec_label(&s.video_codec)).show_ui(ui, |ui| {
                 for (c, label) in crate::record::VIDEO_CODECS {
                     ui.selectable_value(&mut s.video_codec, c.to_string(), label);
                 }
             });
-        ui.end_row();
-        ui.label("Frame rate");
-        ui.add(egui::DragValue::new(&mut s.record_fps).range(1..=120).suffix(" fps"));
-        ui.end_row();
+        });
+        about_card(ui, pal, "\u{E916}", "Frame rate", "Pictures a second.", |ui| {
+            ui.add(egui::DragValue::new(&mut s.record_fps).range(1..=120).suffix(" fps"));
+        });
         let crf_codec = crate::record::codec_uses_crf(&s.video_codec);
         if crf_codec {
-            ui.label("Size control");
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut s.record_use_bitrate, false, "Quality (CRF)");
-                ui.radio_value(&mut s.record_use_bitrate, true, "Bitrate");
+            about_card(ui, pal, "\u{E9D2}", "Size control", "By quality (CRF) or by bitrate.", |ui| {
+                ui.selectable_value(&mut s.record_use_bitrate, true, "Bitrate");
+                ui.selectable_value(&mut s.record_use_bitrate, false, "Quality (CRF)");
             });
-            ui.end_row();
         }
         if crf_codec && !s.record_use_bitrate {
-            ui.label("Quality");
-            ui.horizontal(|ui| {
+            about_card(ui, pal, "\u{E790}", "Quality", "Lower is better and bigger.", |ui| {
                 ui.add(egui::Slider::new(&mut s.record_crf, 0..=51));
-                ui.label(egui::RichText::new("lower = better, bigger").small().color(pal.weak));
             });
         } else {
-            ui.label("Bitrate");
-            ui.add(egui::DragValue::new(&mut s.record_bitrate_kbps).range(100..=100000).speed(50).suffix(" kbps"));
+            about_card(ui, pal, "\u{E9D2}", "Bitrate", "How much data a second of video gets.", |ui| {
+                ui.add(egui::DragValue::new(&mut s.record_bitrate_kbps).range(100..=100000).speed(50).suffix(" kbps"));
+            });
         }
-        ui.end_row();
         if crf_codec {
-            ui.label("Speed");
-            egui::ComboBox::from_id_salt("preset").selected_text(s.record_preset.clone()).show_ui(ui, |ui| {
-                for p in crate::record::presets() {
-                    ui.selectable_value(&mut s.record_preset, p.to_string(), *p);
+            about_card(ui, pal, "\u{E945}", "Speed", "Faster saves time, slower makes smaller files.", |ui| {
+                egui::ComboBox::from_id_salt("preset").selected_text(s.record_preset.clone()).show_ui(ui, |ui| {
+                    for p in crate::record::presets() {
+                        ui.selectable_value(&mut s.record_preset, p.to_string(), *p);
+                    }
+                });
+            });
+        }
+
+        settings_heading(ui, "GIF");
+        about_card(ui, pal, "\u{E916}", "Frame rate", "Pictures a second in GIFs.", |ui| {
+            ui.add(egui::DragValue::new(&mut s.gif_fps).range(1..=60).suffix(" fps"));
+        });
+        about_card(ui, pal, "\u{E790}", "Colours from", "Where the GIF's 256 colours are picked from.", |ui| {
+            egui::ComboBox::from_id_salt("gif-stats").selected_text(stats_label(&s.gif_stats_mode)).show_ui(ui, |ui| {
+                for m in crate::record::GIF_STATS_MODES {
+                    ui.selectable_value(&mut s.gif_stats_mode, m.to_string(), stats_label(m));
                 }
             });
-            ui.end_row();
-        }
-    });
-    if s.video_codec == "libvpx-vp9" {
-        ui.label(egui::RichText::new("Saved as .webm").small().color(pal.weak));
-    } else if !crate::record::codec_uses_crf(&s.video_codec) {
-        ui.label(egui::RichText::new("Graphics-card encoders need a matching card and driver.").small().color(pal.weak));
-    }
-    settings_subhead(ui, pal, "GIF");
-    egui::Grid::new("gif-opts").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-        ui.label("Frame rate");
-        ui.add(egui::DragValue::new(&mut s.gif_fps).range(1..=60).suffix(" fps"));
-        ui.end_row();
-        ui.label("Colours from");
-        egui::ComboBox::from_id_salt("gif-stats").selected_text(stats_label(&s.gif_stats_mode)).show_ui(ui, |ui| {
-            for m in crate::record::GIF_STATS_MODES {
-                ui.selectable_value(&mut s.gif_stats_mode, m.to_string(), stats_label(m));
-            }
         });
-        ui.end_row();
-        ui.label("Dithering");
-        egui::ComboBox::from_id_salt("gif-dither").selected_text(s.gif_dither.clone()).show_ui(ui, |ui| {
-            for d in crate::record::GIF_DITHERS {
-                ui.selectable_value(&mut s.gif_dither, d.to_string(), d);
-            }
+        about_card(ui, pal, "\u{E71E}", "Dithering", "How colours between the 256 are mixed.", |ui| {
+            egui::ComboBox::from_id_salt("gif-dither").selected_text(s.gif_dither.clone()).show_ui(ui, |ui| {
+                for d in crate::record::GIF_DITHERS {
+                    ui.selectable_value(&mut s.gif_dither, d.to_string(), d);
+                }
+            });
         });
-        ui.end_row();
         if s.gif_dither == "bayer" {
-            ui.label("Bayer scale");
-            ui.add(egui::Slider::new(&mut s.gif_bayer_scale, 0..=5));
-            ui.end_row();
+            about_card(ui, pal, "\u{E71E}", "Bayer scale", "The dithering pattern's size.", |ui| {
+                ui.add(egui::Slider::new(&mut s.gif_bayer_scale, 0..=5));
+            });
         }
-    });
-    if ui.small_button("Reset recording options").clicked() {
-        let d = Settings::default();
-        s.video_codec = d.video_codec;
-        s.record_fps = d.record_fps;
-        s.record_crf = d.record_crf;
-        s.record_preset = d.record_preset;
-        s.record_use_bitrate = d.record_use_bitrate;
-        s.record_bitrate_kbps = d.record_bitrate_kbps;
-        s.gif_fps = d.gif_fps;
-        s.gif_stats_mode = d.gif_stats_mode;
-        s.gif_dither = d.gif_dither;
-        s.gif_bayer_scale = d.gif_bayer_scale;
+        let reset = about_card(ui, pal, "\u{E72C}", "Reset recording options", "The encoder, frame rates, quality and GIF settings back to how they started.", |ui| ui.button("Reset").clicked());
+        if reset {
+            let d = Settings::default();
+            s.video_codec = d.video_codec;
+            s.record_fps = d.record_fps;
+            s.record_crf = d.record_crf;
+            s.record_preset = d.record_preset;
+            s.record_use_bitrate = d.record_use_bitrate;
+            s.record_bitrate_kbps = d.record_bitrate_kbps;
+            s.gif_fps = d.gif_fps;
+            s.gif_stats_mode = d.gif_stats_mode;
+            s.gif_dither = d.gif_dither;
+            s.gif_bayer_scale = d.gif_bayer_scale;
+        }
     }
-    });
+}
+
+/// A heading over a group of boxes inside a part of Settings.
+fn settings_heading(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(12.0);
+    ui.label(egui::RichText::new(title).size(16.0).strong());
+    ui.add_space(4.0);
 }
 
 /// Cameras Windows knows, kept for this run (looked up when the webcam is switched on; no camera
