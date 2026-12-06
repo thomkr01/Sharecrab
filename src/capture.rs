@@ -490,8 +490,21 @@ mod win {
 
     /// Visible top-level windows, topmost first, for click-to-pick in region selection.
     pub fn visible_windows(skip: &[isize]) -> Vec<Rect> {
+        visible_window_handles(skip).into_iter().map(|(r, _)| r).collect()
+    }
+
+    /// The window a picked area is, when the area is exactly a window's frame (it was clicked in
+    /// region selection): the topmost window under the area's middle, if its frame is the area.
+    pub fn window_exactly(area: Rect, skip: &[isize]) -> Option<HWND> {
+        let (cx, cy) = (area.x + area.w / 2, area.y + area.h / 2);
+        let (r, h) = visible_window_handles(skip).into_iter().find(|(r, _)| r.contains(cx, cy))?;
+        (r == area).then_some(h as HWND)
+    }
+
+    /// The same windows, with their handles.
+    pub fn visible_window_handles(skip: &[isize]) -> Vec<(Rect, isize)> {
         struct Ctx {
-            out: Vec<Rect>,
+            out: Vec<(Rect, isize)>,
             skip: Vec<isize>,
         }
         unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
@@ -518,7 +531,7 @@ mod win {
             let class = String::from_utf16_lossy(&cls[..n]);
             if let Some(r) = window_rect(hwnd) {
                 if snappable(ex, &class, r.w, r.h) {
-                    ctx.out.push(r);
+                    ctx.out.push((r, hwnd as isize));
                 }
             }
             1
@@ -654,6 +667,9 @@ mod window_only {
         assert!(!h.is_null(), "no window called {title}");
         eprintln!("rect {:?} screen {:?}", window_rect(h), virtual_screen());
         let r = window_rect(h).unwrap();
+        // Picked in region selection, the same window is found from its frame.
+        // (The topmost window there: this one, or one lying exactly on top of it.)
+        assert!(window_exactly(r, &[]).is_some(), "a window under the frame");
         let mut img = print_window(h, r, false).expect("drawn");
         if let Some(rad) = corner_radius(h) {
             crate::imgtools::round_corners(&mut img, rad);
