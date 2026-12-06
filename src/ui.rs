@@ -75,27 +75,29 @@ struct SettingsPart {
     name: &'static str,
     words: &'static str,
     show: Part,
+    /// Another part shown under it, with its own heading.
+    also: Option<(Part, &'static str)>,
+    /// A line above it in the list.
+    gap: bool,
 }
 
-const SETTINGS: [SettingsPart; 18] = [
-    SettingsPart { icon: "\u{E713}", name: "General", words: "tray close start windows print screen notification corner picture toast", show: Part::General(0) },
-    SettingsPart { icon: "\u{E790}", name: "Appearance", words: "theme dark light look colour", show: Part::General(1) },
-    SettingsPart { icon: "\u{E722}", name: "Capture", words: "pointer cursor mouse delay fullscreen game window see-through shadow fixed region scrolling auto", show: Part::Task(0) },
-    SettingsPart { icon: "\u{E70F}", name: "After capture", words: "beautify effect actions programs steps", show: Part::Task(1) },
-    SettingsPart { icon: "\u{E91B}", name: "Image", words: "png jpeg jpg webp quality format gallery smaller", show: Part::Task(2) },
-    SettingsPart { icon: "\u{E8AC}", name: "File names", words: "name pattern random date", show: Part::Task(3) },
-    SettingsPart { icon: "\u{E8B7}", name: "Files and folders", words: "screenshots folder subfolder save where", show: Part::General(2) },
-    SettingsPart { icon: "\u{E714}", name: "Screen recording", words: "video gif mp4 bitrate fps frame webcam sound microphone audio ffmpeg hdr exact copy", show: Part::Task(6) },
-    SettingsPart { icon: "\u{E8D2}", name: "Text reading", words: "ocr text language read copy", show: Part::Task(5) },
-    SettingsPart { icon: "\u{E945}", name: "AI analysis", words: "ai openai ollama openrouter analyse key model", show: Part::Task(4) },
-    SettingsPart { icon: "\u{E765}", name: "Hotkeys", words: "keys shortcuts keyboard print screen", show: Part::Page(Page::Hotkeys) },
-    SettingsPart { icon: "\u{E909}", name: "Destinations", words: "upload imgur catbox litterbox share link", show: Part::Page(Page::Destinations) },
-    SettingsPart { icon: "\u{E753}", name: "Custom uploader", words: "sxcu custom upload server", show: Part::Page(Page::CustomUploader) },
-    SettingsPart { icon: "\u{E90F}", name: "Actions toolbar", words: "toolbar buttons bar", show: Part::General(4) },
-    SettingsPart { icon: "\u{E895}", name: "Updates", words: "update github test versions download install", show: Part::General(3) },
-    SettingsPart { icon: "\u{E81C}", name: "Log and backups", words: "log backup export import restore", show: Part::General(5) },
-    SettingsPart { icon: "\u{E8C8}", name: "ShareX", words: "sharex import bring transfer", show: Part::General(6) },
-    SettingsPart { icon: "\u{E946}", name: "About", words: "version github licence star report releases", show: Part::Page(Page::About) },
+const SETTINGS: [SettingsPart; 14] = [
+    // The former "... settings" pages first.
+    SettingsPart { icon: "\u{E713}", name: "General", words: "tray close start windows print screen notification corner picture toast", show: Part::General(0), also: None, gap: false },
+    SettingsPart { icon: "\u{E765}", name: "Hotkeys", words: "keys shortcuts keyboard print screen", show: Part::Page(Page::Hotkeys), also: None, gap: false },
+    SettingsPart { icon: "\u{E909}", name: "Destinations", words: "upload imgur catbox litterbox share link", show: Part::Page(Page::Destinations), also: None, gap: false },
+    SettingsPart { icon: "\u{E753}", name: "Custom uploader", words: "sxcu custom upload server", show: Part::Page(Page::CustomUploader), also: None, gap: false },
+    // Then the rest.
+    SettingsPart { icon: "\u{E790}", name: "Appearance", words: "theme dark light look colour", show: Part::General(1), also: None, gap: true },
+    SettingsPart { icon: "\u{E722}", name: "Capture", words: "pointer cursor mouse delay fullscreen game window see-through shadow fixed region scrolling auto", show: Part::Task(0), also: None, gap: false },
+    SettingsPart { icon: "\u{E70F}", name: "After capture", words: "beautify effect actions programs steps", show: Part::Task(1), also: None, gap: false },
+    SettingsPart { icon: "\u{E91B}", name: "Image", words: "png jpeg jpg webp quality format gallery smaller", show: Part::Task(2), also: None, gap: false },
+    SettingsPart { icon: "\u{E8B7}", name: "Files and folders", words: "screenshots folder subfolder save where file names name pattern random date structure", show: Part::General(2), also: Some((Part::Task(3), "File names")), gap: false },
+    SettingsPart { icon: "\u{E714}", name: "Screen recording", words: "video gif mp4 bitrate fps frame webcam sound microphone audio ffmpeg hdr exact copy", show: Part::Task(6), also: None, gap: false },
+    SettingsPart { icon: "\u{E8D2}", name: "Text reading", words: "ocr text language read copy ai analysis openai ollama openrouter analyse key model", show: Part::Task(5), also: Some((Part::Task(4), "AI analysis")), gap: false },
+    SettingsPart { icon: "\u{E90F}", name: "Actions toolbar", words: "toolbar buttons bar", show: Part::General(4), also: None, gap: false },
+    SettingsPart { icon: "\u{E81C}", name: "Log and backups", words: "log backup export import restore sharex bring transfer", show: Part::General(5), also: Some((Part::General(6), "ShareX")), gap: false },
+    SettingsPart { icon: "\u{E946}", name: "About", words: "version updates update github test versions download install licence star report releases", show: Part::Page(Page::About), also: None, gap: false },
 ];
 
 /// This page is shown inside Settings.
@@ -985,16 +987,7 @@ impl App {
 
     fn menu(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
         ui.spacing_mut().item_spacing.y = 0.0;
-        // Settings at the very bottom of the menu, as RustyFiles has it; the rest above.
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let here = in_settings(self.page);
-            if page_row(ui, pal, "\u{E713}", "Settings", here).clicked() && !here {
-                self.go(Page::AppSettings);
-            }
-            separator(ui, pal);
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| self.menu_items(ui, s, pal));
-        });
+        self.menu_items(ui, s, pal);
     }
 
     fn menu_items(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
@@ -1152,6 +1145,14 @@ impl App {
                     ui.close();
                 }
             });
+            // Settings and About in the last group, beside Debug (as ShareX's last group).
+            let here = in_settings(self.page) && self.page != Page::About;
+            if page_row(ui, pal, "\u{E713}", "Settings...", here).clicked() && !here {
+                self.go(Page::AppSettings);
+            }
+            if page_row(ui, pal, "\u{E946}", "About...", self.page == Page::About).clicked() && self.page != Page::About {
+                self.go(Page::About);
+            }
         });
     }
 
@@ -1536,7 +1537,7 @@ impl App {
             // Asked for the capture settings: the part last open among them, else Capture.
             Page::TaskSettings => match SETTINGS.get(self.settings_part).map(|c| c.show) {
                 Some(Part::Task(_)) => self.settings_part,
-                _ => 2,
+                _ => SETTINGS.iter().position(|c| c.show == Part::Task(0)).unwrap_or(0),
             },
             p => SETTINGS.iter().position(|c| c.show == Part::Page(p)).unwrap_or(0),
         }
@@ -1578,6 +1579,9 @@ impl App {
                 if !q.is_empty() && !c.name.to_lowercase().contains(&q) && !c.words.contains(q.as_str()) {
                     continue;
                 }
+                if c.gap && q.is_empty() {
+                    separator(ui, pal);
+                }
                 if page_row(ui, pal, c.icon, c.name, i == cur).clicked() && i != cur {
                     open = Some(i);
                 }
@@ -1596,10 +1600,17 @@ impl App {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(part.name).size(22.0));
             ui.add_space(10.0);
-            match part.show {
-                Part::General(k) => self.app_settings_body(ui, s, pal, k),
+            let show = |app: &mut Self, ui: &mut egui::Ui, s: &mut Settings, p: Part| match p {
+                Part::General(k) => app.app_settings_body(ui, s, pal, k),
                 Part::Task(k) => task_settings(ui, s, pal, k),
-                Part::Page(p) => self.page_body(ui, p, s, pal),
+                Part::Page(p) => app.page_body(ui, p, s, pal),
+            };
+            show(self, ui, s, part.show);
+            if let Some((more, heading)) = part.also {
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new(heading).size(16.0).strong());
+                ui.add_space(4.0);
+                show(self, ui, s, more);
             }
             ui.add_space(16.0);
         });
@@ -2356,6 +2367,15 @@ impl App {
                 switch(ui, pal, &mut beta);
             });
             s.check_prerelease = beta;
+            let mut check = s.auto_check_update;
+            about_card(ui, pal, "\u{E895}", "Check for updates by itself", "On GitHub, at start and once a day. Only the public release list is asked; nothing about you or this PC is sent.", |ui| {
+                switch(ui, pal, &mut check);
+            });
+            s.auto_check_update = check;
+            let hint = crate::updates::repository(&Default::default()).unwrap_or_else(|| "owner/name".into());
+            about_card(ui, pal, "\u{E909}", "GitHub repository", "Where updates come from.", |ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.update_repo).hint_text(hint.as_str()).desired_width(170.0));
+            });
             ui.add_space(14.0);
             ui.label(egui::RichText::new("GitHub").size(16.0).strong());
             ui.add_space(4.0);
