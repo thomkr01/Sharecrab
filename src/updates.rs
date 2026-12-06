@@ -48,11 +48,12 @@ pub fn is_newer(r: &Release, own_sha: &str, built_at: &str) -> bool {
     r.published.as_str() > built_at
 }
 
-/// The repository releases come from: the setting, else the one the GitHub build named, else the
-/// project's own (Cargo.toml's `repository`).
-pub fn repository(s: &crate::settings::Settings) -> Option<String> {
+/// The repository releases come from: the one the program was built for (Cargo.toml's
+/// `repository`, or the one the GitHub build named). It can't be changed in the program, so an
+/// update is always the maker's own release, checked against its SHA-256.
+pub fn repository(_s: &crate::settings::Settings) -> Option<String> {
     let built = option_env!("SHARECRAB_REPO").filter(|r| !r.trim().is_empty()).unwrap_or(env!("CARGO_PKG_REPOSITORY"));
-    let r = if s.update_repo.trim().is_empty() { built.to_string() } else { s.update_repo.trim().to_string() };
+    let r = built.to_string();
     let r = r.trim_start_matches("https://github.com/").trim_end_matches('/').to_string();
     (r.split('/').count() == 2 && !r.starts_with('/') && !r.ends_with('/')).then_some(r)
 }
@@ -783,12 +784,10 @@ SHA256: B06F&lt;/p&gt;</content></entry><entry>
     #[test]
     fn repository_names() {
         let mut s = crate::settings::Settings::default();
-        s.update_repo = "https://github.com/someone/sharecrab/".into();
-        assert_eq!(repository(&s).as_deref(), Some("someone/sharecrab"));
-        s.update_repo = "nonsense".into();
-        assert_eq!(repository(&s), None);
-        s.update_repo.clear();
         assert_eq!(repository(&s).as_deref(), Some("thomkr01/Sharecrab"), "the project's own");
+        // A repository written into the settings file is ignored: updates come only from there.
+        s.update_repo = "someone/else".into();
+        assert_eq!(repository(&s).as_deref(), Some("thomkr01/Sharecrab"));
     }
 
     /// The same request ShareX makes, against ShareX's own public repository: its latest
