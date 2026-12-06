@@ -36,6 +36,8 @@ pub enum Event {
     UpdateReady(String),
     /// Show the About page (its update card): the update notification or the tray icon was clicked.
     OpenAbout,
+    /// Open this picture in the editor (its toast was clicked).
+    EditFile(PathBuf),
     /// What the update check found, in words ("up to date", "couldn't check").
     UpdateStatus(String),
     /// The after-upload window: the file and its link.

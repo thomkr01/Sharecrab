@@ -348,7 +348,7 @@ fn newest_of(list: &serde_json::Value, pre: bool) -> Option<Release> {
 
 /// Is there a newer release than this program?
 pub fn check(s: &crate::settings::Settings) -> Result<Found, String> {
-    let repo = repository(s).ok_or("no GitHub repository set (Application settings \u{203A} Updates)")?;
+    let repo = repository(s).ok_or("no GitHub repository set (Settings \u{203A} Updates)")?;
     let own = own_sha256();
     Ok(match latest(&repo, s.check_prerelease)? {
         Some(r) if is_newer(&r, own, BUILT_AT) => Found::Newer(r),

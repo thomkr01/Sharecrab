@@ -63,6 +63,8 @@ mod thumbs;
 mod toolpage;
 mod ui;
 mod updates;
+#[cfg(windows)]
+mod toast;
 mod upload;
 #[cfg(windows)]
 mod vidtools;
@@ -213,6 +215,7 @@ fn main() -> eframe::Result<()> {
     let _ = STARTED.set(std::time::Instant::now());
     let mut settings = settings::Settings::load();
     applog::set_enabled(!settings.disable_logging && shot.is_none() && !bench);
+    applog::catch_panics();
     applog::line("Sharecrab starting.");
     applog::line(&format!("Version: {}", crate::VERSION));
     applog::line(&format!("Build: {}", if cfg!(debug_assertions) { "Debug" } else { "Release" }));
@@ -226,7 +229,7 @@ fn main() -> eframe::Result<()> {
         autostart::ensure_listed(!settings.autostart_listed);
         // Also once, before the hotkeys are registered: switch off Windows' "Print screen key
         // opens screen capture" so Print Screen reaches Sharecrab. Later changes are the person's
-        // (Application settings, or the same switch in Windows Settings).
+        // (Settings, or the same switch in Windows Settings).
         let claim = !settings.print_screen_claimed;
         if claim {
             autostart::set_print_screen_free(true);

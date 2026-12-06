@@ -801,8 +801,10 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         return;
     };
     if busy {
+        crate::applog::line(&format!("{} skipped: another capture is still busy.", action.label()));
         return;
     }
+    crate::applog::line(&format!("Action: {}{}{}", action.label(), if from_ui { " (from the window)" } else { "" }, if recording { " (while recording)" } else { "" }));
     match action {
         Action::OpenMainWindow => return show_main(),
         Action::OpenScreenshotsFolder => {
@@ -929,7 +931,13 @@ unsafe fn do_action(action: Action, from_ui: bool) {
                     let wi = capture::window_info(w);
                     let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32 };
                     // See-through corners and the shadow, when wanted (the window must be in front).
-                    let picture = if settings.window_transparent { transparent_window(w, r).or_else(|| screen_picture(r, cursor)) } else { screen_picture(r, cursor) };
+                    let mut picture = if settings.window_transparent { transparent_window(w, r).or_else(|| screen_picture(r, cursor)) } else { screen_picture(r, cursor) };
+                    // Windows 11's round corners: what shows behind them isn't the window.
+                    if !settings.window_transparent {
+                        if let (Some(p), Some(rad)) = (picture.as_mut(), capture::corner_radius(w)) {
+                            crate::imgtools::round_corners(p, rad);
+                        }
+                    }
                     finish(&shared, picture, info, true, "Active window");
                 }
                 None => shared.send(Event::Failed("No active window to capture.".into())),

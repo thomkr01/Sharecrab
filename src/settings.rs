@@ -336,6 +336,9 @@ pub struct Settings {
     pub dark_theme: bool,
     pub close_to_tray: bool,
     pub show_notification: bool,
+    /// The capture's picture in the corner of the screen for a few seconds (ShareX's toast);
+    /// clicking it opens the editor. It never takes the focus.
+    pub toast_preview: bool,
     pub screenshots_folder: String,
     pub subfolder_pattern: String,
     pub name_pattern: String,
@@ -685,6 +688,7 @@ impl Default for Settings {
             dark_theme: true,
             close_to_tray: true,
             show_notification: true,
+            toast_preview: true,
             screenshots_folder: String::new(),
             subfolder_pattern: "%y-%mo".into(),
             name_pattern: "%ra{10}".into(),
