@@ -27,7 +27,7 @@ struct PickState {
 /// The rainbow circle and its panel. Returns true when the colour changed.
 pub fn button(ui: &mut Ui, color: &mut Color32, recent: &mut Vec<Color32>, favorites: &mut Vec<Color32>) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    paint_button(ui.painter(), rect, *color, resp.hovered());
+    paint_button(ui.painter(), rect, resp.hovered());
     let resp = resp.on_hover_text("More colours: a colour wheel, opacity, hex, RGB or HSL, and your recent and favourite colours");
     let id = resp.id.with("colour-panel");
     let mut st: PickState = ui.data(|d| d.get_temp(id)).unwrap_or_default();
@@ -35,9 +35,9 @@ pub fn button(ui: &mut Ui, color: &mut Color32, recent: &mut Vec<Color32>, favor
     if PREVIEW_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
         popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
     }
-    let open = popup.is_open() || PREVIEW_OPEN.load(std::sync::atomic::Ordering::Relaxed);
     let mut changed = false;
-    if open {
+    // The popup itself opens and closes with the click (it has to be asked to show every frame).
+    let shown = popup.show(|ui| {
         if !st.open || st.last != Some(*color) {
             // Opened, or changed elsewhere: start from the colour as it is.
             st.hsva = to_hsva(*color);
@@ -48,11 +48,10 @@ pub fn button(ui: &mut Ui, color: &mut Color32, recent: &mut Vec<Color32>, favor
             }
         }
         st.open = true;
-        popup.show(|ui| {
-            changed = panel(ui, &mut st, color, recent, favorites);
-        });
+        changed = panel(ui, &mut st, color, recent, favorites);
         st.last = Some(*color);
-    } else if st.open {
+    });
+    if shown.is_none() && st.open {
         // Closed: a new colour goes to the front of the recent ones.
         st.open = false;
         if st.start.is_some_and(|s| s != *color) {
@@ -70,30 +69,12 @@ pub fn remember(recent: &mut Vec<Color32>, c: Color32) {
     recent.truncate(MAX_RECENT);
 }
 
-fn paint_button(p: &egui::Painter, rect: Rect, color: Color32, hover: bool) {
-    let c = rect.center();
+fn paint_button(p: &egui::Painter, rect: Rect, hover: bool) {
+    // A small colour wheel: every hue around, white in the middle.
     let r = rect.width() / 2.0 - 1.0;
-    // A ring of every hue around the colour in use.
-    let mut mesh = egui::Mesh::default();
-    let n = 48;
-    for i in 0..=n {
-        let t = i as f32 / n as f32;
-        let a = t * std::f32::consts::TAU;
-        let col = from_hsva([t, 1.0, 1.0, 1.0]);
-        let dir = Vec2::new(a.cos(), -a.sin());
-        mesh.colored_vertex(c + dir * r, col);
-        mesh.colored_vertex(c + dir * (r * 0.55), col);
-        if i > 0 {
-            let k = (i * 2) as u32;
-            mesh.add_triangle(k - 2, k - 1, k);
-            mesh.add_triangle(k - 1, k + 1, k);
-        }
-    }
-    p.add(egui::Shape::mesh(mesh));
-    checker(p, Rect::from_center_size(c, Vec2::splat(r * 1.1)).intersect(rect), 3.0, Some(r * 0.55));
-    p.circle_filled(c, r * 0.55, color);
+    paint_wheel(p, rect.center(), r, 1.0);
     if hover {
-        p.circle_stroke(c, r + 0.5, Stroke::new(1.0, Color32::WHITE));
+        p.circle_stroke(rect.center(), r + 0.5, Stroke::new(1.0, Color32::WHITE));
     }
 }
 

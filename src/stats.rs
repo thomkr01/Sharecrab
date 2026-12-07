@@ -398,24 +398,17 @@ fn ring(ui: &mut Ui, pal: &Palette, parts: &[(String, f64)], space: bool, middle
             on = (0..parts.len()).find(|i| row(*i).contains(q));
         }
     }
-    let mut from = 0.0f64;
-    for (i, (_, v)) in parts.iter().enumerate() {
-        let to = from + v / total;
-        let gap = if parts.len() > 1 { (1.2 / r) as f64 / std::f64::consts::TAU } else { 0.0 };
-        let (a, b) = (from + gap, to - gap);
-        if b > a {
-            let steps = (((b - a) * 120.0).ceil() as usize).max(2);
-            let pts: Vec<Pos2> = (0..=steps)
-                .map(|k| {
-                    let t = ((a + (b - a) * k as f64 / steps as f64) * std::f64::consts::TAU) as f32;
-                    c + Vec2::new(t.sin(), -t.cos()) * r
-                })
-                .collect();
-            let wide = if on == Some(i) { thick + 6.0 } else { thick };
-            p.add(Shape::line(pts, Stroke::new(wide, colour(i, pal))));
-        }
-        from = to;
-    }
+    // The colours meet exactly: one mesh, each part from its start angle to its end angle, worked
+    // out from the running total (the last ends at exactly a full turn, where the first starts).
+    // Neighbours share the very same edge points, so there's no gap and no overlap; only the
+    // ring's outer and inner rims get a soft edge, a pixel wide.
+    let spans = ring_spans(&parts.iter().map(|x| x.1).collect::<Vec<_>>());
+    let feather = 1.0 / ui.ctx().pixels_per_point();
+    let colours: Vec<(usize, f64, f64, f32, Color32)> = spans
+        .iter()
+        .map(|&(i, a, b)| (i, a, b, if on == Some(i) { thick + 6.0 } else { thick }, colour(i, pal)))
+        .collect();
+    p.add(Shape::mesh(ring_mesh(c, r, &colours, feather)));
     let (big, below) = match on {
         Some(i) => (format!("{:.0} %", parts[i].1 * 100.0 / total), value(parts[i].1, space)),
         None => (value(total, space), middle.to_string()),
@@ -1238,5 +1231,188 @@ mod tests {
         assert_eq!(t, vec![("b".into(), 5.0), ("a".into(), 4.0), (OTHERS.into(), 2.0)]);
         assert_eq!(streaks([1, 2, 3, 7, 9, 10].into_iter(), 10), (2, 3));
         assert_eq!(streaks([1, 2, 3].into_iter(), 10), (0, 3));
+    }
+}
+
+/// Where each part of a ring starts and ends, in turns (0 at the top, going clockwise): from the
+/// running total, so each part starts exactly where the one before it ends, and the last ends at
+/// exactly 1 (a full turn, where the first starts). Parts worth nothing are left out.
+fn ring_spans(values: &[f64]) -> Vec<(usize, f64, f64)> {
+    let total: f64 = values.iter().filter(|v| **v > 0.0).sum();
+    if total <= 0.0 {
+        return Vec::new();
+    }
+    let last = values.iter().rposition(|v| *v > 0.0);
+    let mut out = Vec::new();
+    let mut sum = 0.0f64;
+    let mut from = 0.0f64;
+    for (i, v) in values.iter().enumerate() {
+        if *v <= 0.0 {
+            continue;
+        }
+        sum += v;
+        let to = if Some(i) == last { 1.0 } else { sum / total };
+        out.push((i, from, to));
+        from = to;
+    }
+    out
+}
+
+/// A point on a circle at `turn` (0 at the top, clockwise). A full turn is the same point as 0.
+fn ring_point(c: Pos2, turn: f64, radius: f32) -> Pos2 {
+    let t = if turn >= 1.0 { 0.0 } else { turn } * std::f64::consts::TAU;
+    c + Vec2::new(t.sin() as f32, -t.cos() as f32) * radius
+}
+
+/// Half of one colour and half of the other.
+fn half_and_half(a: Color32, b: Color32) -> Color32 {
+    let (x, y) = (a.to_array(), b.to_array());
+    Color32::from_rgba_premultiplied(
+        ((x[0] as u16 + y[0] as u16 + 1) / 2) as u8,
+        ((x[1] as u16 + y[1] as u16 + 1) / 2) as u8,
+        ((x[2] as u16 + y[2] as u16 + 1) / 2) as u8,
+        ((x[3] as u16 + y[3] as u16 + 1) / 2) as u8,
+    )
+}
+
+/// How many steps a part of the ring takes: about one every 2 points along its outside.
+fn ring_steps(a: f64, b: f64, outer: f32) -> usize {
+    (((b - a) * std::f64::consts::TAU * outer as f64 / 2.0).ceil() as usize).max(1)
+}
+
+/// The ring as one mesh: each part (index, start, end, thickness, colour) a band between its start
+/// and end angles. A part's edge points come from its start and end turn only, so two parts that
+/// meet share exactly the same points: no gap, no overlap. The outer and inner rims fade out over
+/// `feather` (a pixel) so the circle is smooth.
+fn ring_mesh(c: Pos2, r: f32, parts: &[(usize, f64, f64, f32, Color32)], feather: f32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    for m in ring_part_meshes(c, r, parts, feather) {
+        mesh.append(m);
+    }
+    mesh
+}
+
+/// The ring's parts, each its own mesh (in order).
+fn ring_part_meshes(c: Pos2, r: f32, parts: &[(usize, f64, f64, f32, Color32)], feather: f32) -> Vec<egui::Mesh> {
+    let mut out = Vec::new();
+    let clear = Color32::TRANSPARENT;
+    let n = parts.len();
+    for (j, &(_, a, b, thick, col)) in parts.iter().enumerate() {
+        let mut mesh = egui::Mesh::default();
+        let (ro, ri) = (r + thick / 2.0, r - thick / 2.0);
+        // Where two colours meet, they blend over one pixel across the dividing line (half on
+        // each side): the line is straight and smooth, and still nothing shows through. At the
+        // line itself both parts use the same half-and-half colour, so they join seamlessly.
+        let (prev, next) = (parts[(j + n - 1) % n].4, parts[(j + 1) % n].4);
+        let (start_col, end_col) = if n > 1 { (half_and_half(prev, col), half_and_half(col, next)) } else { (col, col) };
+        // Half a pixel, as a turn, at a given radius (smaller turns further out); kept within a
+        // third of a thin part.
+        let half = |radius: f32| ((feather as f64 / 2.0) / (radius.max(0.5) as f64 * std::f64::consts::TAU)).min((b - a) / 3.0);
+        let inner = (ri - feather).max(0.0);
+        let radii = [ro + feather, ro, ri, inner];
+        // Columns across the band: (turn, how many half pixels to step from it, colour).
+        let mut columns: Vec<(f64, f64, Color32)> = Vec::new();
+        columns.push((a, 0.0, start_col));
+        if n > 1 {
+            columns.push((a, 1.0, col));
+        }
+        let steps = ring_steps(a, b, ro + feather);
+        let widest = half(inner);
+        for k in 1..steps {
+            let t = a + (b - a) * k as f64 / steps as f64;
+            if n == 1 || (t > a + widest && t < b - widest) {
+                columns.push((t, 0.0, col));
+            }
+        }
+        if n > 1 {
+            columns.push((b, -1.0, col));
+        }
+        columns.push((b, 0.0, end_col));
+        let first = mesh.vertices.len() as u32;
+        for &(t, side, colr) in &columns {
+            for (k, &radius) in radii.iter().enumerate() {
+                let turn = t + side * half(radius);
+                let shade = if k == 0 || k == 3 { clear } else { colr };
+                mesh.colored_vertex(ring_point(c, turn, radius), shade);
+            }
+        }
+        let steps = columns.len() - 1;
+        for k in 0..steps as u32 {
+            let s = first + k * 4;
+            let n = s + 4;
+            for band in 0..3 {
+                mesh.add_triangle(s + band, s + band + 1, n + band + 1);
+                mesh.add_triangle(s + band, n + band + 1, n + band);
+            }
+        }
+        out.push(mesh);
+    }
+    out
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+
+    /// Each part starts at exactly the turn the one before ends; together a full turn; in the mesh
+    /// the parts' meeting points are the very same points.
+    #[test]
+    fn ring_parts_meet_exactly() {
+        let values = [404.0, 231.0, 55.0, 26.0, 9.0, 6.0, 0.0, 2.0, 4.0];
+        let spans = ring_spans(&values);
+        assert_eq!(spans.len(), 8, "the empty part is left out");
+        assert_eq!(spans[0].1, 0.0);
+        assert_eq!(spans.last().unwrap().2, 1.0);
+        for w in spans.windows(2) {
+            assert_eq!(w[0].2.to_bits(), w[1].1.to_bits(), "no gap, no overlap");
+            assert!(w[0].2 > w[0].1);
+        }
+        let total: f64 = values.iter().sum();
+        for &(i, a, b) in &spans {
+            assert!(((b - a) - values[i] / total).abs() < 1e-12, "each part's share");
+        }
+        let c = Pos2::new(100.0, 100.0);
+        let parts: Vec<_> = spans.iter().map(|&(i, a, b)| (i, a, b, 20.0f32, Color32::from_gray(i as u8 * 20 + 40))).collect();
+        let mesh = ring_mesh(c, 60.0, &parts, 1.0);
+        // Where one part ends the next starts: the same points, the same blended colour.
+        let pieces = ring_part_meshes(c, 60.0, &parts, 1.0);
+        for k in 0..pieces.len() {
+            let next = (k + 1) % pieces.len();
+            let end = &pieces[k].vertices[pieces[k].vertices.len() - 4..];
+            let start = &pieces[next].vertices[..4];
+            for j in 0..4 {
+                assert_eq!(end[j].pos, start[j].pos, "part {k} meets part {next} exactly");
+                assert_eq!(end[j].color, start[j].color, "the same blend on both sides of the line");
+            }
+            // A pixel's blend across the line: the next column is half a pixel along.
+            let into = pieces[next].vertices[5].pos;
+            let at = start[1].pos;
+            // (Less on a part thinner than a pixel and a half, so the blend fits inside it.)
+            let d = into.distance(at);
+            assert!(d > 0.0 && d < 0.55, "half a pixel: {d}");
+            let (_, a, b, _, _) = parts[next];
+            if (b - a) * std::f64::consts::TAU * 70.0 > 3.0 {
+                assert!((d - 0.5).abs() < 0.05, "half a pixel: {d}");
+            }
+        }
+        // Drawn: every pixel in the middle of the band is covered by exactly one part.
+        let tri_has = |p: Pos2| {
+            mesh.indices
+                .chunks(3)
+                .filter(|t| {
+                    let [a, b, c] = [0, 1, 2].map(|k| mesh.vertices[t[k] as usize].pos);
+                    let s = |p1: Pos2, p2: Pos2, p3: Pos2| (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+                    let (d1, d2, d3) = (s(p, a, b), s(p, b, c), s(p, c, a));
+                    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+                    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+                    !(neg && pos) && mesh.vertices[t[0] as usize].color != Color32::TRANSPARENT && mesh.vertices[t[1] as usize].color != Color32::TRANSPARENT
+                })
+                .count()
+        };
+        for k in 0..720 {
+            let t = (k as f64 + 0.37) / 720.0 * std::f64::consts::TAU;
+            let p = c + Vec2::new(t.sin() as f32, -t.cos() as f32) * 60.0;
+            assert!(tri_has(p) >= 1, "a gap at {k}/720 of a turn");
+        }
     }
 }
