@@ -85,14 +85,16 @@ impl Tool {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+/// What can be drawn. Boxes, circles, highlights and text can be turned: `angle` (radians,
+/// clockwise) turns them about their middle; lines, arrows, the pen and steps turn by their points.
 pub enum Shape {
-    Rect { a: Pos2, b: Pos2, color: Color32, width: f32, fill: bool },
-    Ellipse { a: Pos2, b: Pos2, color: Color32, width: f32, fill: bool },
+    Rect { a: Pos2, b: Pos2, color: Color32, width: f32, fill: bool, angle: f32 },
+    Ellipse { a: Pos2, b: Pos2, color: Color32, width: f32, fill: bool, angle: f32 },
     Arrow { a: Pos2, b: Pos2, color: Color32, width: f32 },
     Line { a: Pos2, b: Pos2, color: Color32, width: f32 },
     Pen { points: Vec<Pos2>, color: Color32, width: f32 },
-    Highlight { a: Pos2, b: Pos2, color: Color32 },
-    Text { pos: Pos2, text: String, color: Color32, size: f32 },
+    Highlight { a: Pos2, b: Pos2, color: Color32, angle: f32 },
+    Text { pos: Pos2, text: String, color: Color32, size: f32, angle: f32 },
     Step { pos: Pos2, n: u32, color: Color32, size: f32 },
 }
 
@@ -116,7 +118,10 @@ pub enum Outcome {
     Close,
 }
 
-type Snapshot = (Arc<RgbaImage>, Vec<Shape>, u32);
+/// Drawn things copied with Ctrl+C, for Ctrl+V here or in another picture.
+static SHAPE_CLIP: std::sync::Mutex<Vec<Shape>> = std::sync::Mutex::new(Vec::new());
+
+type Snapshot =(Arc<RgbaImage>, Vec<Shape>, u32);
 
 pub struct Editor {
     pub source: Option<PathBuf>,
@@ -160,6 +165,11 @@ pub struct Editor {
     original: Arc<RgbaImage>,
     /// A question is open over the editor: its keys are the question's.
     pub keys_off: bool,
+    /// The colour picker's recent and favourite colours (kept in the settings).
+    pub recent_colors: Vec<Color32>,
+    pub favorite_colors: Vec<Color32>,
+    /// How many times the copied drawing was pasted (each lands a little further along).
+    paste_count: u32,
 }
 
 /// A guideline being shown: a vertical line at x or a horizontal one at y (picture pixels).
@@ -173,7 +183,12 @@ enum Guide {
 enum SelDrag {
     Move { start: Pos2, orig: Vec<Shape> },
     /// A handle of the selection's box: which sides move (-1 left/top, 1 right/bottom, 0 neither).
-    Resize { sx: i8, sy: i8, start: Pos2, from: Rect, orig: Vec<Shape> },
+    /// `from` is the box the grips sit on and `angle` its turn (a single turned shape resizes along
+    /// its own sides).
+    Resize { sx: i8, sy: i8, start: Pos2, from: Rect, angle: f32, orig: Vec<Shape> },
+    /// The turning grip: about `center`, from the pointer's first direction `start`; `base` is
+    /// the single shape's turn before (0 for several), `turned` the turn now (shown).
+    Rotate { center: Pos2, start: f32, base: f32, turned: f32, orig: Vec<Shape> },
     /// One end of a single line or arrow (false: its start).
     End { end: bool, orig: Vec<Shape> },
     Marquee { a: Pos2, b: Pos2 },
@@ -184,7 +199,12 @@ enum SelDrag {
 enum Handle {
     Side(i8, i8),
     End(bool),
+    /// The round grip above the selection that turns it.
+    Rotate,
 }
+
+/// How far above the selection the turning grip sits (screen points).
+const ROTATE_REACH: f32 = 26.0;
 
 const COLORS: [Color32; 9] = [
     Color32::from_rgb(0xE5, 0x39, 0x35),
@@ -233,6 +253,9 @@ impl Editor {
             guide_lines: Vec::new(),
             view: (Rect::NOTHING, 1.0),
             keys_off: false,
+            recent_colors: Vec::new(),
+            favorite_colors: Vec::new(),
+            paste_count: 0,
         }
     }
 
@@ -310,6 +333,79 @@ impl Editor {
         self.sel_snapped = false;
     }
 
+    /// The selected shapes, in drawing order.
+    fn picked_shapes(&self) -> Vec<Shape> {
+        let mut idx = self.selected.clone();
+        idx.sort_unstable();
+        idx.dedup();
+        idx.iter().filter_map(|&i| self.shapes.get(i).cloned()).collect()
+    }
+
+    /// Copy what's selected, to paste in this picture or another; other programs get it as a
+    /// picture. False when nothing is selected.
+    fn copy_selected(&mut self) -> bool {
+        let picked = self.picked_shapes();
+        if picked.is_empty() {
+            return false;
+        }
+        if let Ok(mut c) = SHAPE_CLIP.lock() {
+            *c = picked.clone();
+        }
+        self.paste_count = 0;
+        #[cfg(not(test))]
+        if let Some(img) = self.drawing_picture(&picked) {
+            let _ = crate::tasks::copy_image(&img);
+        }
+        true
+    }
+
+    /// Just these shapes on a see-through background, cut to their size.
+    #[cfg_attr(test, allow(dead_code))]
+    fn drawing_picture(&self, shapes: &[Shape]) -> Option<RgbaImage> {
+        let (w, h) = self.base.dimensions();
+        let r = shapes.iter().map(outer_bounds).reduce(|a, b| a.union(b))?.intersect(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32)));
+        if !r.is_finite() || r.width() < 1.0 || r.height() < 1.0 {
+            return None;
+        }
+        let all = render(&RgbaImage::new(w, h), shapes);
+        let (x0, y0) = (r.min.x.floor() as u32, r.min.y.floor() as u32);
+        let (x1, y1) = ((r.max.x.ceil() as u32).min(w), (r.max.y.ceil() as u32).min(h));
+        Some(image::imageops::crop_imm(&all, x0, y0, x1 - x0, y1 - y0).to_image())
+    }
+
+    /// Put copies of shapes in, moved by `d`, and select them.
+    fn add_copies(&mut self, shapes: Vec<Shape>, d: egui::Vec2) {
+        if shapes.is_empty() {
+            return;
+        }
+        self.commit_typing();
+        self.snapshot();
+        let start = self.shapes.len();
+        for mut s in shapes {
+            shift(&mut s, d);
+            self.shapes.push(s);
+        }
+        self.tool = Tool::Select;
+        self.selected = (start..self.shapes.len()).collect();
+        self.sel_snapped = false;
+    }
+
+    /// Paste what was copied, each time a little further along.
+    fn paste(&mut self) {
+        let clip = SHAPE_CLIP.lock().map(|c| c.clone()).unwrap_or_default();
+        if clip.is_empty() {
+            return;
+        }
+        self.paste_count += 1;
+        let k = 16.0 * self.paste_count as f32;
+        self.add_copies(clip, egui::vec2(k, k));
+    }
+
+    fn duplicate_selected(&mut self) {
+        let picked = self.picked_shapes();
+        self.add_copies(picked, egui::vec2(16.0, 16.0));
+    }
+
     /// Bring the picked shapes in front of the rest (or behind it), keeping their own order.
     fn restack_selected(&mut self, front: bool) {
         if self.selected.is_empty() {
@@ -336,7 +432,7 @@ impl Editor {
     /// Retype a text that's already placed.
     fn edit_text(&mut self, i: usize) {
         self.commit_typing();
-        if let Some(Shape::Text { pos, text, color, size }) = self.shapes.get(i).cloned() {
+        if let Some(Shape::Text { pos, text, color, size, .. }) = self.shapes.get(i).cloned() {
             self.color = color;
             self.text_size = size;
             self.typing = Some((pos, text));
@@ -366,11 +462,13 @@ impl Editor {
         self.selected.iter().filter_map(|&i| self.shapes.get(i)).map(bounds).reduce(|a, b| a.union(b))
     }
 
-    /// Where things line up: the other shapes' edges and middles, and the picture's.
-    fn snap_targets(&self, skip: &[usize]) -> (Vec<f32>, Vec<f32>) {
+    /// Where things line up: the other shapes' edges and middles, and the picture's. Each comes
+    /// with its kind (0 the left or top, 1 the middle, 2 the right or bottom): an edge lines up
+    /// with the same kind of edge, so bottoms meet bottoms on one line.
+    fn snap_targets(&self, skip: &[usize]) -> (Vec<(f32, u8)>, Vec<(f32, u8)>) {
         let (w, h) = (self.base.width() as f32, self.base.height() as f32);
-        let mut xs = vec![0.0, w / 2.0, w];
-        let mut ys = vec![0.0, h / 2.0, h];
+        let mut xs = vec![(0.0, 0), (w / 2.0, 1), (w, 2)];
+        let mut ys = vec![(0.0, 0), (h / 2.0, 1), (h, 2)];
         for (i, s) in self.shapes.iter().enumerate() {
             if skip.contains(&i) || self.editing == Some(i) {
                 continue;
@@ -379,25 +477,32 @@ impl Editor {
             if !r.is_finite() {
                 continue;
             }
-            xs.extend([r.min.x, r.center().x, r.max.x]);
-            ys.extend([r.min.y, r.center().y, r.max.y]);
+            xs.extend([(r.min.x, 0), (r.center().x, 1), (r.max.x, 2)]);
+            ys.extend([(r.min.y, 0), (r.center().y, 1), (r.max.y, 2)]);
         }
         (xs, ys)
     }
 
-    /// Line a box up (its edges or middle) with the nearest guideline within `tol`: how far to
+    /// Line a box up (its edges or middle with the same of the others) within `tol`: how far to
     /// move it, and the lines to show.
     fn snap_rect(&mut self, r: Rect, skip: &[usize], tol: f32, alt: bool) -> egui::Vec2 {
-        self.snap_values(&[r.min.x, r.center().x, r.max.x], &[r.min.y, r.center().y, r.max.y], skip, tol, alt)
+        self.snap_values(
+            &[(r.min.x, Some(0)), (r.center().x, Some(1)), (r.max.x, Some(2))],
+            &[(r.min.y, Some(0)), (r.center().y, Some(1)), (r.max.y, Some(2))],
+            skip,
+            tol,
+            alt,
+        )
     }
 
-    /// The same for one point (a corner being drawn or dragged).
+    /// The same for one point (a corner being drawn or dragged): any edge or middle.
     fn snap_point(&mut self, p: Pos2, skip: &[usize], tol: f32, alt: bool) -> Pos2 {
-        p + self.snap_values(&[p.x], &[p.y], skip, tol, alt)
+        p + self.snap_values(&[(p.x, None)], &[(p.y, None)], skip, tol, alt)
     }
 
-    /// The nearest guideline for any of these x and y values (none given: that way isn't lined up).
-    fn snap_values(&mut self, mx: &[f32], my: &[f32], skip: &[usize], tol: f32, alt: bool) -> egui::Vec2 {
+    /// The nearest guideline for any of these x and y values (none given: that way isn't lined
+    /// up). A value with a kind only meets guidelines of that kind.
+    fn snap_values(&mut self, mx: &[(f32, Option<u8>)], my: &[(f32, Option<u8>)], skip: &[usize], tol: f32, alt: bool) -> egui::Vec2 {
         if !self.guides || alt {
             return egui::Vec2::ZERO;
         }
@@ -414,9 +519,20 @@ impl Editor {
         d
     }
 
+    /// The box the selection's grips sit on, and its turn: a single turnable shape's own (turned)
+    /// box, else the box around everything selected.
+    fn sel_frame(&self) -> Option<(Rect, f32)> {
+        if self.selected.len() == 1 {
+            if let Some(f) = self.shapes.get(self.selected[0]).and_then(frame_of) {
+                return Some(f);
+            }
+        }
+        self.selection_bounds().filter(|r| r.is_finite()).map(|r| (r, 0.0))
+    }
+
     /// The grips of the selection, on screen: both ends of a single line or arrow, else the
     /// corners and sides of the selection's box (corners only for text and steps, which keep
-    /// their shape).
+    /// their shape), and the turning grip above it.
     fn handles(&self, to_screen: &dyn Fn(Pos2) -> Pos2) -> Vec<(Handle, Pos2)> {
         if self.tool != Tool::Select || self.selected.is_empty() || self.typing.is_some() {
             return Vec::new();
@@ -426,19 +542,25 @@ impl Editor {
                 return vec![(Handle::End(false), to_screen(*a)), (Handle::End(true), to_screen(*b))];
             }
         }
-        let Some(r) = self.selection_bounds().filter(|r| r.is_finite()) else { return Vec::new() };
+        let Some((r, angle)) = self.sel_frame() else { return Vec::new() };
         let corners_only = self.selected.iter().all(|&i| matches!(self.shapes.get(i), Some(Shape::Text { .. } | Shape::Step { .. })));
-        let r = Rect::from_two_pos(to_screen(r.min), to_screen(r.max)).expand(4.0);
+        let sr = screen_rect(r, to_screen).expand(4.0);
+        let c = sr.center();
         let mut v = Vec::new();
         for sy in -1i8..=1 {
             for sx in -1i8..=1 {
                 if (sx == 0 && sy == 0) || (corners_only && (sx == 0 || sy == 0)) {
                     continue;
                 }
-                let x = [r.left(), r.center().x, r.right()][(sx + 1) as usize];
-                let y = [r.top(), r.center().y, r.bottom()][(sy + 1) as usize];
-                v.push((Handle::Side(sx, sy), Pos2::new(x, y)));
+                let x = [sr.left(), c.x, sr.right()][(sx + 1) as usize];
+                let y = [sr.top(), c.y, sr.bottom()][(sy + 1) as usize];
+                v.push((Handle::Side(sx, sy), rotate_about(Pos2::new(x, y), c, angle)));
             }
+        }
+        // A single step is round: nothing to turn.
+        let lone_step = self.selected.len() == 1 && matches!(self.shapes.get(self.selected[0]), Some(Shape::Step { .. }));
+        if !lone_step {
+            v.push((Handle::Rotate, rotate_about(Pos2::new(c.x, sr.top() - ROTATE_REACH), c, angle)));
         }
         v
     }
@@ -462,7 +584,55 @@ impl Editor {
                 }
                 self.sel_drag = Some(SelDrag::Move { start, orig });
             }
-            Some(SelDrag::Resize { sx, sy, start, from, orig }) => {
+            Some(SelDrag::Rotate { center, start, base, orig, .. }) => {
+                // Turned as far as the pointer went round; near a quarter turn it settles on it
+                // (Alt: freely).
+                use std::f32::consts::FRAC_PI_2;
+                let mut d = (p - center).angle() - start;
+                let target = base + d;
+                let q = (target / FRAC_PI_2).round() * FRAC_PI_2;
+                if !alt && (target - q).abs() < 7f32.to_radians() {
+                    d = q - base;
+                }
+                for &i in &sel {
+                    if let (Some(s), Some(o)) = (self.shapes.get_mut(i), orig.get(i)) {
+                        *s = o.clone();
+                        rotate_shape(s, center, d);
+                    }
+                }
+                self.sel_drag = Some(SelDrag::Rotate { center, start, base, turned: norm_angle(base + d), orig });
+            }
+            Some(SelDrag::Resize { sx, sy, start, from, angle, orig }) if angle != 0.0 => {
+                // A turned shape: resized along its own sides (no guidelines, which are straight).
+                let d = rot(p - start, -angle);
+                let (mut min, mut max) = (from.min, from.max);
+                match sx {
+                    -1 => min.x += d.x,
+                    1 => max.x += d.x,
+                    _ => {}
+                }
+                match sy {
+                    -1 => min.y += d.y,
+                    1 => max.y += d.y,
+                    _ => {}
+                }
+                let only_text = sel.iter().all(|&i| matches!(orig.get(i), Some(Shape::Text { .. })));
+                if (only_text || keep_shape) && sx != 0 && sy != 0 && from.height() > 0.5 {
+                    let k = ((max.y - min.y) / from.height()).abs().max(0.05);
+                    let w = from.width() * k;
+                    if sx < 0 { min.x = max.x - w } else { max.x = min.x + w }
+                }
+                let local = Rect::from_two_pos(min, max);
+                let to = Rect::from_center_size(from.center() + rot(local.center() - from.center(), angle), local.size());
+                for &i in &sel {
+                    if let (Some(s), Some(o)) = (self.shapes.get_mut(i), orig.get(i)) {
+                        *s = o.clone();
+                        set_frame(s, o, from, to);
+                    }
+                }
+                self.sel_drag = Some(SelDrag::Resize { sx, sy, start, from, angle, orig });
+            }
+            Some(SelDrag::Resize { sx, sy, start, from, angle, orig }) => {
                 let d = p - start;
                 let (mut min, mut max) = (from.min, from.max);
                 match sx {
@@ -478,14 +648,14 @@ impl Editor {
                 // The moving edges line up with the guidelines.
                 // (Their drawn edges: the outside of the line.)
                 let pad = sel.iter().filter_map(|&i| orig.get(i)).map(outer_bounds).reduce(|a, b| a.union(b)).filter(|r| r.is_finite()).map(|o| (from.min - o.min, o.max - from.max)).unwrap_or_default();
-                let mx: Vec<f32> = match sx {
-                    -1 => vec![min.x - pad.0.x],
-                    1 => vec![max.x + pad.1.x],
+                let mx: Vec<(f32, Option<u8>)> = match sx {
+                    -1 => vec![(min.x - pad.0.x, Some(0))],
+                    1 => vec![(max.x + pad.1.x, Some(2))],
                     _ => vec![],
                 };
-                let my: Vec<f32> = match sy {
-                    -1 => vec![min.y - pad.0.y],
-                    1 => vec![max.y + pad.1.y],
+                let my: Vec<(f32, Option<u8>)> = match sy {
+                    -1 => vec![(min.y - pad.0.y, Some(0))],
+                    1 => vec![(max.y + pad.1.y, Some(2))],
                     _ => vec![],
                 };
                 let snap = self.snap_values(&mx, &my, &sel, tol, alt);
@@ -505,7 +675,7 @@ impl Editor {
                         remap(s, from, to);
                     }
                 }
-                self.sel_drag = Some(SelDrag::Resize { sx, sy, start, from, orig });
+                self.sel_drag = Some(SelDrag::Resize { sx, sy, start, from, angle, orig });
             }
             Some(SelDrag::End { end, orig }) => {
                 let q = self.snap_point(p, &sel, tol, alt);
@@ -524,7 +694,7 @@ impl Editor {
     /// A Select drag ended: a move or resize is one undo step; a box picks what's wholly inside it.
     fn end_select_drag(&mut self, min_size: f32) {
         match self.sel_drag.take() {
-            Some(SelDrag::Move { orig, .. } | SelDrag::Resize { orig, .. } | SelDrag::End { orig, .. }) => {
+            Some(SelDrag::Move { orig, .. } | SelDrag::Resize { orig, .. } | SelDrag::End { orig, .. } | SelDrag::Rotate { orig, .. }) => {
                 if orig != self.shapes {
                     self.undo.push((self.base.clone(), orig, self.step));
                     if self.undo.len() > 60 {
@@ -740,12 +910,17 @@ impl Editor {
         // Keyboard shortcuts (not while typing text).
         let typing_anywhere = ui.ctx().egui_wants_keyboard_input() || self.typing.is_some();
         if !typing_anywhere && !self.keys_off {
-            let (undo, redo, copy) = ui.ctx().input(|i| {
+            // Ctrl+C, X and V come as their own events (Windows' clipboard keys), or as keys.
+            let (undo, redo, copy, cut, paste, dup) = ui.ctx().input(|i| {
                 let c = i.modifiers.command;
+                let ev = |f: fn(&egui::Event) -> bool| i.events.iter().any(f);
                 (
                     c && i.key_pressed(egui::Key::Z) && !i.modifiers.shift,
                     c && (i.key_pressed(egui::Key::Y) || (i.key_pressed(egui::Key::Z) && i.modifiers.shift)),
-                    c && i.key_pressed(egui::Key::C),
+                    ev(|e| matches!(e, egui::Event::Copy)) || (c && i.key_pressed(egui::Key::C)),
+                    ev(|e| matches!(e, egui::Event::Cut)) || (c && i.key_pressed(egui::Key::X)),
+                    ev(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))) || (c && i.key_pressed(egui::Key::V)),
+                    c && i.key_pressed(egui::Key::D),
                 )
             });
             if undo {
@@ -754,8 +929,18 @@ impl Editor {
             if redo {
                 self.redo();
             }
-            if copy {
+            // With something selected, Copy copies it (to paste here again); else the whole picture.
+            if copy && !self.copy_selected() {
                 out = Some(Outcome::Copy(self.finish()));
+            }
+            if cut && self.copy_selected() {
+                self.delete_selected();
+            }
+            if paste {
+                self.paste();
+            }
+            if dup {
+                self.duplicate_selected();
             }
             let pressed: Option<Tool> = ui.ctx().input(|i| {
                 if i.modifiers.command || i.modifiers.alt {
@@ -845,9 +1030,8 @@ impl Editor {
                     self.edit_selected(|s| *color_mut(s) = c);
                 }
             }
-            let before = self.color;
-            ui.color_edit_button_srgba(&mut self.color);
-            if self.color != before {
+            // The rainbow circle: every colour, opacity, typed colours, recent and favourites.
+            if crate::colorpick::button(ui, &mut self.color, &mut self.recent_colors, &mut self.favorite_colors) {
                 let c = self.color;
                 self.edit_selected(|s| *color_mut(s) = c);
             }
@@ -893,6 +1077,9 @@ impl Editor {
                 if picked.len() == 1 && matches!(picked[0], Shape::Text { .. }) && self.typing.is_none() && ui.button("Edit text").on_hover_text("Or click the text again, or press Enter").clicked() {
                     let i = self.selected[0];
                     self.edit_text(i);
+                }
+                if ui.button("Duplicate").on_hover_text("A copy beside it (Ctrl+D). Ctrl+C and Ctrl+V copy and paste too, also into another picture").clicked() {
+                    self.duplicate_selected();
                 }
                 if ui.button("To front").on_hover_text("In front of everything else drawn").clicked() {
                     self.restack_selected(true);
@@ -953,13 +1140,18 @@ impl Editor {
         if self.tex.is_none() || self.tex_for != ptr {
             let img = &self.base;
             let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-            self.tex = Some(ui.ctx().load_texture("editor-image", ci, egui::TextureOptions::LINEAR));
+            self.tex = Some(ui.ctx().load_texture("editor-image", ci, crate::ui::PICTURE_TEXTURE));
             self.tex_for = ptr;
         }
         let avail = ui.available_rect_before_wrap();
         let (iw, ih) = (self.base.width() as f32, self.base.height() as f32);
-        let scale = ((avail.width() - 8.0) / iw).min((avail.height() - 8.0) / ih).min(1.0).max(0.02);
-        let img_rect = Rect::from_center_size(avail.center(), egui::vec2(iw * scale, ih * scale));
+        // At most one picture pixel per screen pixel (also on scaled-up screens), and on whole
+        // screen pixels, so a picture shown at its size is exactly sharp.
+        let ppp = ui.ctx().pixels_per_point();
+        let scale = ((avail.width() - 8.0) / iw).min((avail.height() - 8.0) / ih).min(1.0 / ppp).max(0.02);
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        let corner = avail.center() - egui::vec2(iw * scale, ih * scale) / 2.0;
+        let img_rect = Rect::from_min_size(Pos2::new(snap(corner.x), snap(corner.y)), egui::vec2(iw * scale, ih * scale));
         let resp = ui.allocate_rect(avail, Sense::click_and_drag());
         let painter = ui.painter_at(avail);
         painter.rect_filled(avail, CornerRadius::same(4), Color32::from_gray(18));
@@ -993,6 +1185,7 @@ impl Editor {
                 Tool::Text => egui::CursorIcon::Text,
                 Tool::Select => match (&self.sel_drag, pointer) {
                     (Some(SelDrag::Move { .. }), _) => egui::CursorIcon::Grabbing,
+                    (Some(SelDrag::Rotate { .. }), _) => egui::CursorIcon::Grabbing,
                     (Some(SelDrag::Marquee { .. }), _) | (_, None) => egui::CursorIcon::Default,
                     (_, Some(p)) => match handle_at(p) {
                         Some(Handle::Side(sx, sy)) => match (sx, sy) {
@@ -1002,6 +1195,7 @@ impl Editor {
                             _ => egui::CursorIcon::ResizeNeSw,
                         },
                         Some(Handle::End(_)) => egui::CursorIcon::Crosshair,
+                        Some(Handle::Rotate) => egui::CursorIcon::Grab,
                         None if self.hit_at(to_img(p), tol).is_some() => egui::CursorIcon::Move,
                         None => egui::CursorIcon::Default,
                     },
@@ -1020,7 +1214,15 @@ impl Editor {
                     let orig = self.shapes.clone();
                     self.sel_drag = Some(match handle_at(p) {
                         Some(Handle::End(end)) => SelDrag::End { end, orig },
-                        Some(Handle::Side(sx, sy)) => SelDrag::Resize { sx, sy, start: a, from: self.selection_bounds().unwrap_or(Rect::NOTHING), orig },
+                        Some(Handle::Side(sx, sy)) => {
+                            let (from, angle) = self.sel_frame().unwrap_or((Rect::NOTHING, 0.0));
+                            SelDrag::Resize { sx, sy, start: a, from, angle, orig }
+                        }
+                        Some(Handle::Rotate) => {
+                            let (r, angle) = self.sel_frame().unwrap_or((Rect::NOTHING, 0.0));
+                            let base = if self.selected.len() == 1 { angle } else { 0.0 };
+                            SelDrag::Rotate { center: r.center(), start: (a - r.center()).angle(), base, turned: base, orig }
+                        }
                         None => match self.hit_at(a, tol) {
                             Some(i) => {
                                 if !self.selected.contains(&i) {
@@ -1146,12 +1348,13 @@ impl Editor {
         }
 
         // What's under the pointer, the selection with its grips, the box being dragged and the
-        // guidelines.
+        // guidelines. Outlines follow a turned shape.
+        let poly_screen = |s: &Shape, pad: f32| outline_corners(s, pad / scale).map(|q| to_screen(q));
         if self.tool == Tool::Select && self.sel_drag.is_none() {
             if let Some(i) = resp.hover_pos().and_then(|p| self.hit_at(to_img(p), tol)) {
                 if !self.selected.contains(&i) {
-                    let r = screen_rect(outer_bounds(&self.shapes[i]), &to_screen).expand(3.0);
-                    painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.0, accent.gamma_multiply(0.7)), StrokeKind::Outside);
+                    let pts = poly_screen(&self.shapes[i], 3.0);
+                    painter.add(egui::Shape::closed_line(pts.to_vec(), Stroke::new(1.0, accent.gamma_multiply(0.7))));
                 }
             }
         }
@@ -1160,11 +1363,12 @@ impl Editor {
                 continue;
             }
             if let Some(s) = self.shapes.get(i) {
-                let r = screen_rect(outer_bounds(s), &to_screen).expand(3.0);
-                dashed_rect(&painter, r, Stroke::new(1.5, accent));
+                let pts = poly_screen(s, 3.0);
+                dashed_poly(&painter, &pts, Stroke::new(1.5, accent));
             }
         }
         if !matches!(self.sel_drag, Some(SelDrag::Move { .. })) {
+            let frame_angle = self.sel_frame().map(|f| f.1).unwrap_or(0.0);
             for (h, p) in self.handles(&to_screen) {
                 match h {
                     Handle::End(_) => {
@@ -1172,12 +1376,28 @@ impl Editor {
                         painter.circle_stroke(p, 5.0, Stroke::new(1.5, accent));
                     }
                     Handle::Side(..) => {
-                        let r = Rect::from_center_size(p, egui::vec2(9.0, 9.0));
-                        painter.rect_filled(r, CornerRadius::same(1), Color32::WHITE);
-                        painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.5, accent), StrokeKind::Inside);
+                        let corners = corners(Rect::from_center_size(p, egui::vec2(9.0, 9.0)), frame_angle);
+                        painter.add(egui::Shape::convex_polygon(corners.to_vec(), Color32::WHITE, Stroke::new(1.5, accent)));
+                    }
+                    Handle::Rotate => {
+                        // A stem from the top's middle up to a round grip, as in PowerPoint.
+                        let base = p + rot(egui::vec2(0.0, ROTATE_REACH - 4.0), frame_angle);
+                        painter.line_segment([base, p], Stroke::new(1.5, accent));
+                        painter.circle_filled(p, 6.5, Color32::WHITE);
+                        painter.circle_stroke(p, 6.5, Stroke::new(1.5, accent));
+                        crate::icons::draw(&painter, p, "\u{E7AD}", FontId::proportional(9.0), accent);
                     }
                 }
             }
+        }
+        // While turning: how far, beside the grip.
+        if let (Some(SelDrag::Rotate { turned, .. }), Some(p)) = (&self.sel_drag, pointer) {
+            let deg = turned.to_degrees().round() as i32;
+            let label = format!("{}°", (deg + 360) % 360);
+            let at = p + egui::vec2(16.0, -16.0);
+            let r = painter.text(at, Align2::LEFT_BOTTOM, &label, FontId::proportional(13.0), Color32::WHITE);
+            painter.rect_filled(r.expand(4.0), CornerRadius::same(4), Color32::from_black_alpha(190));
+            painter.text(at, Align2::LEFT_BOTTOM, &label, FontId::proportional(13.0), Color32::WHITE);
         }
         if let Some(SelDrag::Marquee { a, b }) = &self.sel_drag {
             let r = Rect::from_two_pos(to_screen(*a), to_screen(*b));
@@ -1212,6 +1432,8 @@ impl Editor {
                         .font(FontId::proportional((self.text_size * scale).max(12.0)))
                         .text_color(self.color)
                         .hint_text("Type, then Enter")
+                        // The letters exactly where they'll stay.
+                        .margin(egui::Margin::ZERO)
                         .desired_width(((chars + 4.0) * self.text_size * scale * 0.6).max(160.0));
                     let r = ui.add(edit);
                     r.request_focus();
@@ -1238,7 +1460,12 @@ impl Editor {
     fn commit_typing(&mut self) {
         let editing = self.editing.take();
         if let Some((pos, text)) = self.typing.take() {
-            let new = Shape::Text { pos, text: text.clone(), color: self.color, size: self.text_size };
+            // A retyped text keeps its turn.
+            let angle = match editing.and_then(|i| self.shapes.get(i)) {
+                Some(Shape::Text { angle, .. }) => *angle,
+                _ => 0.0,
+            };
+            let new = Shape::Text { pos, text: text.clone(), color: self.color, size: self.text_size, angle };
             match editing {
                 Some(i) if matches!(self.shapes.get(i), Some(Shape::Text { .. })) => {
                     if text.trim().is_empty() {
@@ -1264,14 +1491,27 @@ impl Editor {
     fn make(&self, a: Pos2, b: Pos2) -> Option<Shape> {
         let (color, width, fill) = (self.color, self.width, self.fill);
         Some(match self.tool {
-            Tool::Rect => Shape::Rect { a, b, color, width, fill },
-            Tool::Ellipse => Shape::Ellipse { a, b, color, width, fill },
+            Tool::Rect => Shape::Rect { a, b, color, width, fill, angle: 0.0 },
+            Tool::Ellipse => Shape::Ellipse { a, b, color, width, fill, angle: 0.0 },
             Tool::Arrow => Shape::Arrow { a, b, color, width },
             Tool::Line => Shape::Line { a, b, color, width },
             Tool::Pen => Shape::Pen { points: vec![a, b], color, width },
-            Tool::Highlight => Shape::Highlight { a, b, color },
+            Tool::Highlight => Shape::Highlight { a, b, color, angle: 0.0 },
             _ => return None,
         })
+    }
+
+    /// For previews (pictures of the app): a few drawn things, two of them selected.
+    pub fn preview_drawing(&mut self) {
+        let (w, h) = (self.base.width() as f32, self.base.height() as f32);
+        let c = Pos2::new(w * 0.35, h * 0.45);
+        self.shapes.push(Shape::Rect { a: c - egui::vec2(w * 0.12, h * 0.08), b: c + egui::vec2(w * 0.12, h * 0.08), color: COLORS[0], width: 6.0, fill: false, angle: 0.35 });
+        self.shapes.push(Shape::Text { pos: c + egui::vec2(w * 0.2, -h * 0.03), text: "Turned and lined up".into(), color: COLORS[2], size: (h * 0.05).max(20.0), angle: 0.0 });
+        self.shapes.push(Shape::Arrow { a: c + egui::vec2(-w * 0.25, h * 0.25), b: c + egui::vec2(-w * 0.13, h * 0.1), color: COLORS[4], width: 6.0 });
+        self.tool = Tool::Select;
+        self.selected = vec![0];
+        self.recent_colors = vec![COLORS[4], COLORS[1], Color32::from_rgba_unmultiplied(120, 200, 80, 160)];
+        self.favorite_colors = vec![COLORS[0], Color32::from_rgb(0x27, 0x27, 0x27)];
     }
 
     #[cfg(test)]
@@ -1282,48 +1522,283 @@ impl Editor {
 
 // ------------------------------------------------------------ picking and changing shapes
 
-/// How wide and tall a text is, laid out as it's saved (one line).
-fn text_extent(text: &str, size: f32) -> egui::Vec2 {
-    use ab_glyph::{Font, FontRef, ScaleFont};
-    match font_bytes().and_then(|b| FontRef::try_from_slice(b).ok()) {
-        Some(font) => {
-            let sf = font.as_scaled(size);
-            let mut x = 0.0f32;
-            let mut prev = None;
-            for ch in text.chars() {
-                let g = font.glyph_id(ch);
-                if let Some(p) = prev {
-                    x += sf.kern(p, g);
-                }
-                x += sf.h_advance(g);
-                prev = Some(g);
-            }
-            egui::vec2(x.max(size * 0.3), sf.ascent() - sf.descent())
+/// The editor's text font: the app's own (Arial; Segoe UI without it), so the saved picture shows
+/// the same letters as the screen.
+fn label_font() -> Option<ab_glyph::FontRef<'static>> {
+    static FONT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    let bytes = FONT
+        .get_or_init(|| {
+            let dir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
+            ["arial.ttf", "segoeui.ttf"].iter().find_map(|f| std::fs::read(dir.join(f)).ok())
+        })
+        .as_deref()?;
+    ab_glyph::FontRef::try_from_slice(bytes).ok()
+}
+
+/// A line of text laid out as the screen lays it (the size is the font's em, as egui sizes
+/// fonts; the baseline at the ascent from the top).
+struct TextLayout {
+    glyphs: Vec<ab_glyph::Glyph>,
+    width: f32,
+    /// The row's height (ascent, descent and the line gap), as egui makes it.
+    row: f32,
+    /// What's drawn (the letters' own outlines), from the top-left of the row.
+    ink: Rect,
+}
+
+fn layout_text(font: &ab_glyph::FontRef, text: &str, size: f32) -> TextLayout {
+    use ab_glyph::{Font, ScaleFont};
+    let scale = ab_glyph::PxScale::from(size * font.height_unscaled() / font.units_per_em().unwrap_or(1.0).max(1.0));
+    let sf = font.as_scaled(scale);
+    let (hs, vs) = (sf.h_scale_factor(), sf.v_scale_factor());
+    let mut x = 0.0f32;
+    let mut glyphs = Vec::new();
+    let mut ink = Rect::NOTHING;
+    let mut prev = None;
+    for ch in text.chars() {
+        let gid = font.glyph_id(ch);
+        if let Some(p) = prev {
+            x += sf.kern(p, gid);
         }
-        None => egui::vec2((text.chars().count() as f32 * size * 0.55).max(size * 0.3), size * 1.2),
+        if let Some(o) = font.outline(gid) {
+            // Font units grow upwards; ab_glyph keeps the top in min.y and the bottom in max.y.
+            let b = o.bounds;
+            ink = ink.union(Rect::from_min_max(Pos2::new(x + b.min.x * hs, sf.ascent() - b.min.y * vs), Pos2::new(x + b.max.x * hs, sf.ascent() - b.max.y * vs)));
+        }
+        glyphs.push(gid.with_scale_and_position(scale, ab_glyph::point(x, sf.ascent())));
+        x += sf.h_advance(gid);
+        prev = Some(gid);
+    }
+    let row = sf.ascent() - sf.descent() + sf.line_gap();
+    if !ink.is_finite() || ink.width() <= 0.0 {
+        ink = Rect::from_min_size(Pos2::ZERO, egui::vec2(x.max(size * 0.3), row));
+    }
+    TextLayout { glyphs, width: x, row, ink }
+}
+
+/// Where a text's letters are, from where it's placed (picture pixels).
+fn text_rect(pos: Pos2, text: &str, size: f32) -> Rect {
+    match label_font() {
+        Some(font) => layout_text(&font, text, size).ink.translate(pos.to_vec2()),
+        None => Rect::from_min_size(pos, egui::vec2((text.chars().count() as f32 * size * 0.55).max(size * 0.3), size * 1.15)),
     }
 }
 
-/// The box a shape takes (picture pixels; lines without their thickness).
+/// Draw editor text into the picture exactly as the screen shows it: placed by its top-left (and
+/// turned about the middle of its letters), or (a step's number) centred on `pos`. The letters
+/// are filled as smooth outlines, so turned text is as sharp as straight text.
+fn draw_label(pm: &mut tiny_skia::Pixmap, pos: Pos2, text: &str, color: Color32, size: f32, centered: bool, angle: f32) {
+    use ab_glyph::{Font, OutlineCurve, ScaleFont};
+    let Some(font) = label_font() else { return };
+    let l = layout_text(&font, text, size);
+    let origin = if centered { Pos2::new(pos.x - l.width / 2.0, pos.y - l.row / 2.0) } else { pos };
+    let mut pb = tiny_skia::PathBuilder::new();
+    for g in &l.glyphs {
+        let Some(outline) = font.outline(g.id) else { continue };
+        let sf = font.as_scaled(g.scale);
+        let (hs, vs) = (sf.h_scale_factor(), sf.v_scale_factor());
+        // Font units grow upwards from the baseline.
+        let at = |p: ab_glyph::Point| (origin.x + g.position.x + p.x * hs, origin.y + g.position.y - p.y * vs);
+        let mut last: Option<ab_glyph::Point> = None;
+        for c in &outline.curves {
+            let start = match c {
+                OutlineCurve::Line(p0, _) | OutlineCurve::Quad(p0, _, _) | OutlineCurve::Cubic(p0, _, _, _) => *p0,
+            };
+            if last != Some(start) {
+                if last.is_some() {
+                    pb.close();
+                }
+                let (x, y) = at(start);
+                pb.move_to(x, y);
+            }
+            match c {
+                OutlineCurve::Line(_, p1) => {
+                    let (x, y) = at(*p1);
+                    pb.line_to(x, y);
+                    last = Some(*p1);
+                }
+                OutlineCurve::Quad(_, p1, p2) => {
+                    let ((x1, y1), (x2, y2)) = (at(*p1), at(*p2));
+                    pb.quad_to(x1, y1, x2, y2);
+                    last = Some(*p2);
+                }
+                OutlineCurve::Cubic(_, p1, p2, p3) => {
+                    let ((x1, y1), (x2, y2), (x3, y3)) = (at(*p1), at(*p2), at(*p3));
+                    pb.cubic_to(x1, y1, x2, y2, x3, y3);
+                    last = Some(*p3);
+                }
+            }
+        }
+        if last.is_some() {
+            pb.close();
+        }
+    }
+    let Some(path) = pb.finish() else { return };
+    let mut paint = tiny_skia::Paint::default();
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    paint.set_color_rgba8(r, g, b, a);
+    paint.anti_alias = true;
+    let tf = if angle == 0.0 {
+        tiny_skia::Transform::identity()
+    } else {
+        let c = l.ink.translate(origin.to_vec2()).center();
+        tiny_skia::Transform::from_rotate_at(angle.to_degrees(), c.x, c.y)
+    };
+    pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tf, None);
+}
+
+
+
+/// Turn a vector by `a` radians (clockwise on screen, where y grows downwards).
+fn rot(v: egui::Vec2, a: f32) -> egui::Vec2 {
+    let (s, c) = a.sin_cos();
+    egui::vec2(v.x * c - v.y * s, v.x * s + v.y * c)
+}
+
+fn rotate_about(p: Pos2, c: Pos2, a: f32) -> Pos2 {
+    c + rot(p - c, a)
+}
+
+/// A shape that turns as a whole: its box before turning (picture pixels) and its turn.
+fn frame_of(s: &Shape) -> Option<(Rect, f32)> {
+    match s {
+        Shape::Rect { a, b, angle, .. } | Shape::Ellipse { a, b, angle, .. } | Shape::Highlight { a, b, angle, .. } => Some((Rect::from_two_pos(*a, *b), *angle)),
+        Shape::Text { pos, text, size, angle, .. } => Some((text_rect(*pos, text, *size), *angle)),
+        _ => None,
+    }
+}
+
+fn angle_mut(s: &mut Shape) -> Option<&mut f32> {
+    match s {
+        Shape::Rect { angle, .. } | Shape::Ellipse { angle, .. } | Shape::Highlight { angle, .. } | Shape::Text { angle, .. } => Some(angle),
+        _ => None,
+    }
+}
+
+/// The four corners of a box turned about its middle (top-left, top-right, bottom-right, bottom-left).
+fn corners(r: Rect, a: f32) -> [Pos2; 4] {
+    let c = r.center();
+    [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|p| rotate_about(p, c, a))
+}
+
+fn hull(pts: &[Pos2]) -> Rect {
+    pts.iter().fold(Rect::NOTHING, |r, p| r.union(Rect::from_min_max(*p, *p)))
+}
+
+/// The box a shape takes (picture pixels; lines without their thickness; turned shapes by the
+/// box around them).
 fn bounds(s: &Shape) -> Rect {
+    if let Some((r, a)) = frame_of(s).filter(|f| f.1 != 0.0) {
+        return match s {
+            Shape::Ellipse { .. } => ellipse_hull(r, a),
+            _ => hull(&corners(r, a)),
+        };
+    }
     match s {
         Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } | Shape::Highlight { a, b, .. } => Rect::from_two_pos(*a, *b),
-        Shape::Pen { points, .. } => points.iter().fold(Rect::NOTHING, |r, p| r.union(Rect::from_min_max(*p, *p))),
-        Shape::Text { pos, text, size, .. } => Rect::from_min_size(*pos, text_extent(text, *size)),
+        Shape::Pen { points, .. } => hull(points),
+        Shape::Text { pos, text, size, .. } => text_rect(*pos, text, *size),
         Shape::Step { pos, size, .. } => Rect::from_center_size(*pos, egui::Vec2::splat(size * 1.5)),
+    }
+}
+
+/// The exact box around a turned ellipse.
+fn ellipse_hull(r: Rect, a: f32) -> Rect {
+    let (rx, ry) = (r.width() / 2.0, r.height() / 2.0);
+    let (s, c) = a.sin_cos();
+    let ex = ((rx * c).powi(2) + (ry * s).powi(2)).sqrt();
+    let ey = ((rx * s).powi(2) + (ry * c).powi(2)).sqrt();
+    Rect::from_center_size(r.center(), egui::vec2(ex * 2.0, ey * 2.0))
+}
+
+/// How much a shape's line reaches beyond its box (half its thickness), for outlines.
+fn line_pad(s: &Shape) -> f32 {
+    match s {
+        Shape::Rect { width, fill: false, .. } | Shape::Ellipse { width, fill: false, .. } | Shape::Line { width, .. } | Shape::Pen { width, .. } => width / 2.0,
+        _ => 0.0,
     }
 }
 
 /// The box a shape covers as drawn: lines with their thickness and an arrow with its head. Things
 /// line up with these edges (the outside of a line), and with their middles.
 fn outer_bounds(s: &Shape) -> Rect {
+    if let Some((r, a)) = frame_of(s).filter(|f| f.1 != 0.0) {
+        let r = r.expand(line_pad(s));
+        return match s {
+            Shape::Ellipse { .. } => ellipse_hull(r, a),
+            _ => hull(&corners(r, a)),
+        };
+    }
     match s {
-        Shape::Rect { width, fill: false, .. } | Shape::Ellipse { width, fill: false, .. } | Shape::Line { width, .. } | Shape::Pen { width, .. } => bounds(s).expand(width / 2.0),
         Shape::Arrow { a, b, width, .. } => {
             let (_, head) = arrow_head(*a, *b, *width);
             head.iter().fold(Rect::from_min_max(*a, *a).expand(width / 2.0), |r, p| r.union(Rect::from_min_max(*p, *p)))
         }
-        _ => bounds(s),
+        _ => bounds(s).expand(line_pad(s)),
+    }
+}
+
+/// The outline drawn around a picked shape: its turned box (with its line), or its box.
+fn outline_corners(s: &Shape, pad: f32) -> [Pos2; 4] {
+    match frame_of(s) {
+        Some((r, a)) => corners(r.expand(line_pad(s) + pad), a),
+        None => corners(outer_bounds(s).expand(pad), 0.0),
+    }
+}
+
+/// Turn a shape by `d` radians about `about`.
+fn rotate_shape(s: &mut Shape, about: Pos2, d: f32) {
+    if let Some((r, _)) = frame_of(s) {
+        let c = r.center();
+        shift(s, rotate_about(c, about, d) - c);
+        if let Some(a) = angle_mut(s) {
+            *a = norm_angle(*a + d);
+        }
+        return;
+    }
+    match s {
+        Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } => {
+            *a = rotate_about(*a, about, d);
+            *b = rotate_about(*b, about, d);
+        }
+        Shape::Pen { points, .. } => points.iter_mut().for_each(|p| *p = rotate_about(*p, about, d)),
+        Shape::Step { pos, .. } => *pos = rotate_about(*pos, about, d),
+        _ => {}
+    }
+}
+
+/// An angle between -half a turn and half a turn; a hair from a quarter turn counts as one.
+fn norm_angle(a: f32) -> f32 {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    let mut a = (a + PI).rem_euclid(TAU) - PI;
+    let q = (a / FRAC_PI_2).round() * FRAC_PI_2;
+    if (a - q).abs() < 1e-4 {
+        a = q;
+    }
+    if (a + PI).abs() < 1e-4 {
+        a = PI;
+    }
+    if a.abs() < 1e-6 {
+        0.0
+    } else {
+        a
+    }
+}
+
+/// Give a turnable shape a new box (before turning), from `from` (its box in `orig`). Text grows
+/// with the box's height and keeps its place in it.
+fn set_frame(s: &mut Shape, orig: &Shape, from: Rect, to: Rect) {
+    match (s, orig) {
+        (Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Highlight { a, b, .. }, _) => {
+            *a = to.min;
+            *b = to.max;
+        }
+        (Shape::Text { pos, size, .. }, Shape::Text { pos: p0, size: s0, .. }) => {
+            let k = if from.height() > 0.01 { to.height() / from.height() } else { 1.0 };
+            *size = (*s0 * k).clamp(4.0, 400.0);
+            *pos = to.center() - (from.center() - *p0) * k;
+        }
+        _ => {}
     }
 }
 
@@ -1331,9 +1806,10 @@ fn screen_rect(r: Rect, to_screen: &dyn Fn(Pos2) -> Pos2) -> Rect {
     Rect::from_two_pos(to_screen(r.min), to_screen(r.max))
 }
 
-fn dashed_rect(p: &egui::Painter, r: Rect, stroke: Stroke) {
-    let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-    p.extend(egui::Shape::dashed_line(&pts, stroke, 5.0, 3.0));
+/// A dashed outline through four corners.
+fn dashed_poly(p: &egui::Painter, pts: &[Pos2; 4], stroke: Stroke) {
+    let ring = [pts[0], pts[1], pts[2], pts[3], pts[0]];
+    p.extend(egui::Shape::dashed_line(&ring, stroke, 5.0, 3.0));
 }
 
 fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
@@ -1344,6 +1820,14 @@ fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 
 /// Whether a point is on a shape: 2 on it, 1 inside an outline (a weaker pick), 0 not.
 fn hit(s: &Shape, p: Pos2, tol: f32) -> u8 {
+    // A turned shape: the point turned back with it, then tested as if it weren't turned.
+    if let Some((r, a)) = frame_of(s).filter(|f| f.1 != 0.0) {
+        let mut flat = s.clone();
+        if let Some(x) = angle_mut(&mut flat) {
+            *x = 0.0;
+        }
+        return hit(&flat, rotate_about(p, r.center(), -a), tol);
+    }
     let on = |b: bool| if b { 2 } else { 0 };
     match s {
         Shape::Rect { a, b, width, fill, .. } => {
@@ -1408,6 +1892,21 @@ fn remap(s: &mut Shape, from: Rect, to: Rect) {
     let kx = if from.width() > 0.01 { to.width() / from.width() } else { 1.0 };
     let ky = if from.height() > 0.01 { to.height() / from.height() } else { 1.0 };
     let m = |p: Pos2| Pos2::new(to.min.x + (p.x - from.min.x) * kx, to.min.y + (p.y - from.min.y) * ky);
+    if let Some((r, a)) = frame_of(s).filter(|f| f.1 != 0.0) {
+        // Turned: its middle follows the selection, its size grows along its own sides (across
+        // for a quarter turn, evenly otherwise).
+        let quarter = (a / std::f32::consts::FRAC_PI_2).round();
+        let (lx, ly) = if (a - quarter * std::f32::consts::FRAC_PI_2).abs() < 1e-3 {
+            if quarter as i32 % 2 == 0 { (kx, ky) } else { (ky, kx) }
+        } else {
+            let k = (kx * ky).abs().sqrt();
+            (k, k)
+        };
+        let orig = s.clone();
+        let to_r = Rect::from_center_size(m(r.center()), egui::vec2(r.width() * lx, r.height() * ly));
+        set_frame(s, &orig, r, to_r);
+        return;
+    }
     match s {
         Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } | Shape::Highlight { a, b, .. } => {
             *a = m(*a);
@@ -1479,11 +1978,15 @@ fn set_fill(s: &mut Shape, v: bool) {
     }
 }
 
-/// The smallest move that puts one of `moving` on one of `targets`, within `tol`: (move, line).
-fn nearest(moving: &[f32], targets: &[f32], tol: f32) -> Option<(f32, f32)> {
+/// The smallest move that puts one of `moving` on one of `targets` of the same kind (any, for a
+/// value without one), within `tol`: (move, line).
+fn nearest(moving: &[(f32, Option<u8>)], targets: &[(f32, u8)], tol: f32) -> Option<(f32, f32)> {
     let mut best: Option<(f32, f32)> = None;
-    for &m in moving {
-        for &t in targets {
+    for &(m, mk) in moving {
+        for &(t, tk) in targets {
+            if mk.is_some_and(|k| k != tk) {
+                continue;
+            }
             let d = t - m;
             if d.abs() <= tol && best.is_none_or(|(bd, _)| d.abs() < bd.abs()) {
                 best = Some((d, t));
@@ -1520,7 +2023,8 @@ fn pixelate(img: &RgbaImage, block: u32) -> RgbaImage {
 }
 
 fn highlight_color(c: Color32) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 90)
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(r, g, b, (90 * a as u32 / 255) as u8)
 }
 
 fn arrow_head(a: Pos2, b: Pos2, width: f32) -> (Pos2, [Pos2; 3]) {
@@ -1533,21 +2037,29 @@ fn arrow_head(a: Pos2, b: Pos2, width: f32) -> (Pos2, [Pos2; 3]) {
 
 /// On screen (scaled), with egui.
 fn paint_shape(p: &egui::Painter, s: &Shape, to_screen: &dyn Fn(Pos2) -> Pos2, scale: f32) {
+    let poly = |r: Rect, a: f32| corners(r, a).iter().map(|q| to_screen(*q)).collect::<Vec<Pos2>>();
     match s {
-        Shape::Rect { a, b, color, width, fill } => {
-            let r = Rect::from_two_pos(to_screen(*a), to_screen(*b));
-            if *fill {
-                p.rect_filled(r, CornerRadius::ZERO, *color);
+        Shape::Rect { a, b, color, width, fill, angle } => {
+            let r = Rect::from_two_pos(*a, *b);
+            if *angle == 0.0 {
+                let r = screen_rect(r, to_screen);
+                if *fill {
+                    p.rect_filled(r, CornerRadius::ZERO, *color);
+                } else {
+                    p.rect_stroke(r, CornerRadius::ZERO, Stroke::new(width * scale, *color), StrokeKind::Middle);
+                }
+            } else if *fill {
+                p.add(egui::Shape::convex_polygon(poly(r, *angle), *color, Stroke::NONE));
             } else {
-                p.rect_stroke(r, CornerRadius::ZERO, Stroke::new(width * scale, *color), StrokeKind::Middle);
+                p.add(egui::Shape::closed_line(poly(r, *angle), Stroke::new(width * scale, *color)));
             }
         }
-        Shape::Ellipse { a, b, color, width, fill } => {
-            let r = Rect::from_two_pos(to_screen(*a), to_screen(*b));
+        Shape::Ellipse { a, b, color, width, fill, angle } => {
+            let r = Rect::from_two_pos(*a, *b);
             let pts: Vec<Pos2> = (0..72)
                 .map(|i| {
                     let t = i as f32 / 72.0 * std::f32::consts::TAU;
-                    r.center() + egui::vec2(t.cos() * r.width() / 2.0, t.sin() * r.height() / 2.0)
+                    to_screen(r.center() + rot(egui::vec2(t.cos() * r.width() / 2.0, t.sin() * r.height() / 2.0), *angle))
                 })
                 .collect();
             if *fill {
@@ -1567,11 +2079,18 @@ fn paint_shape(p: &egui::Painter, s: &Shape, to_screen: &dyn Fn(Pos2) -> Pos2, s
         Shape::Pen { points, color, width } => {
             p.add(egui::Shape::line(points.iter().map(|q| to_screen(*q)).collect(), Stroke::new(width * scale, *color)));
         }
-        Shape::Highlight { a, b, color } => {
-            p.rect_filled(Rect::from_two_pos(to_screen(*a), to_screen(*b)), CornerRadius::ZERO, highlight_color(*color));
+        Shape::Highlight { a, b, color, angle } => {
+            p.add(egui::Shape::convex_polygon(poly(Rect::from_two_pos(*a, *b), *angle), highlight_color(*color), Stroke::NONE));
         }
-        Shape::Text { pos, text, color, size } => {
-            p.text(to_screen(*pos), Align2::LEFT_TOP, text, FontId::proportional(size * scale), *color);
+        Shape::Text { pos, text, color, size, angle } => {
+            if *angle == 0.0 {
+                p.text(to_screen(*pos), Align2::LEFT_TOP, text, FontId::proportional(size * scale), *color);
+            } else {
+                // Turned about the middle of its letters, as it's saved.
+                let c = text_rect(*pos, text, *size).center();
+                let galley = p.layout_no_wrap(text.clone(), FontId::proportional(size * scale), *color);
+                p.add(egui::epaint::TextShape::new(to_screen(rotate_about(*pos, c, *angle)), galley, *color).with_angle(*angle));
+            }
         }
         Shape::Step { pos, n, color, size } => {
             let c = to_screen(*pos);
@@ -1620,37 +2139,42 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
     };
     let paint_of = |c: Color32| {
         let mut p = Paint::default();
-        p.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
+        let [r, g, b, a] = c.to_srgba_unmultiplied();
+        p.set_color_rgba8(r, g, b, a);
         p.anti_alias = true;
         p
     };
     let stroke_of = |width: f32| TStroke { width: width.max(0.5), line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
     let rect_of = |a: Pos2, b: Pos2| tiny_skia::Rect::from_ltrb(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x).max(a.x.min(b.x) + 0.5), a.y.max(b.y).max(a.y.min(b.y) + 0.5));
     let id = Transform::identity();
-    let mut texts: Vec<(Pos2, String, Color32, f32, bool)> = Vec::new();
+    let mut texts: Vec<(Pos2, String, Color32, f32, bool, f32)> = Vec::new();
+    // A turn about the middle of a box (degrees for tiny-skia).
+    let turn = |a: Pos2, b: Pos2, angle: f32| if angle == 0.0 { id } else { let c = Rect::from_two_pos(a, b).center(); Transform::from_rotate_at(angle.to_degrees(), c.x, c.y) };
     for s in shapes {
         match s {
-            Shape::Rect { a, b, color, width, fill } => {
+            Shape::Rect { a, b, color, width, fill, angle } => {
                 if let Some(r) = rect_of(*a, *b) {
                     let path = PathBuilder::from_rect(r);
+                    let tf = turn(*a, *b, *angle);
                     if *fill {
-                        pm.fill_path(&path, &paint_of(*color), FillRule::Winding, id, None);
+                        pm.fill_path(&path, &paint_of(*color), FillRule::Winding, tf, None);
                     } else {
                         let mut st = stroke_of(*width);
                         st.line_join = LineJoin::Miter;
-                        pm.stroke_path(&path, &paint_of(*color), &st, id, None);
+                        pm.stroke_path(&path, &paint_of(*color), &st, tf, None);
                     }
                 }
             }
-            Shape::Ellipse { a, b, color, width, fill } => {
+            Shape::Ellipse { a, b, color, width, fill, angle } => {
                 if let Some(r) = rect_of(*a, *b) {
                     let mut pb = PathBuilder::new();
                     pb.push_oval(r);
+                    let tf = turn(*a, *b, *angle);
                     if let Some(path) = pb.finish() {
                         if *fill {
-                            pm.fill_path(&path, &paint_of(*color), FillRule::Winding, id, None);
+                            pm.fill_path(&path, &paint_of(*color), FillRule::Winding, tf, None);
                         } else {
-                            pm.stroke_path(&path, &paint_of(*color), &stroke_of(*width), id, None);
+                            pm.stroke_path(&path, &paint_of(*color), &stroke_of(*width), tf, None);
                         }
                     }
                 }
@@ -1695,9 +2219,9 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
                     pm.stroke_path(&path, &paint_of(*color), &stroke_of(*width), id, None);
                 }
             }
-            Shape::Highlight { a, b, color } => {
+            Shape::Highlight { a, b, color, angle } => {
                 if let Some(r) = rect_of(*a, *b) {
-                    pm.fill_rect(r, &paint_of(highlight_color(*color)), id, None);
+                    pm.fill_rect(r, &paint_of(highlight_color(*color)), turn(*a, *b, *angle), None);
                 }
             }
             Shape::Step { pos, n, color, size } => {
@@ -1705,14 +2229,14 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
                 if let Some(circle) = PathBuilder::from_circle(pos.x, pos.y, r) {
                     pm.fill_path(&circle, &paint_of(*color), FillRule::Winding, id, None);
                 }
-                texts.push((*pos, n.to_string(), step_text_color(*color), size * 0.9, true));
+                texts.push((*pos, n.to_string(), step_text_color(*color), size * 0.9, true, 0.0));
             }
-            Shape::Text { pos, text, color, size } => texts.push((*pos, text.clone(), *color, *size, false)),
+            Shape::Text { pos, text, color, size, angle } => texts.push((*pos, text.clone(), *color, *size, false, *angle)),
         }
         // Text is drawn in order with the rest, so later shapes cover earlier text.
         if !texts.is_empty() {
-            for (pos, text, color, size, centered) in texts.drain(..) {
-                draw_text(&mut pm, pos, &text, color, size, centered);
+            for (pos, text, color, size, centered, angle) in texts.drain(..) {
+                draw_label(&mut pm, pos, &text, color, size, centered, angle);
             }
         }
     }
@@ -1763,7 +2287,8 @@ pub(crate) fn draw_text(pm: &mut tiny_skia::Pixmap, pos: Pos2, text: &str, color
                 let a = (cov.clamp(0.0, 1.0) * color.a() as f32 / 255.0) as f32;
                 let i = ((py * w + px) * 4) as usize;
                 // Source-over in premultiplied colour.
-                let src = [color.r() as f32 * a, color.g() as f32 * a, color.b() as f32 * a, 255.0 * a];
+                let [cr, cg, cb, _] = color.to_srgba_unmultiplied();
+                let src = [cr as f32 * a, cg as f32 * a, cb as f32 * a, 255.0 * a];
                 for k in 0..4 {
                     data[i + k] = (src[k] + data[i + k] as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
                 }
@@ -1781,9 +2306,9 @@ mod tests {
         let base = RgbaImage::from_pixel(200, 120, image::Rgba([255, 255, 255, 255]));
         let mut e = Editor::new(base, None, None);
         let red = COLORS[0];
-        e.add_for_test(Shape::Rect { a: Pos2::new(10.0, 10.0), b: Pos2::new(60.0, 50.0), color: red, width: 4.0, fill: false });
+        e.add_for_test(Shape::Rect { a: Pos2::new(10.0, 10.0), b: Pos2::new(60.0, 50.0), color: red, width: 4.0, fill: false, angle: 0.0 });
         e.add_for_test(Shape::Arrow { a: Pos2::new(80.0, 100.0), b: Pos2::new(180.0, 20.0), color: red, width: 4.0 });
-        e.add_for_test(Shape::Text { pos: Pos2::new(10.0, 70.0), text: "Hi".into(), color: Color32::BLACK, size: 30.0 });
+        e.add_for_test(Shape::Text { pos: Pos2::new(10.0, 70.0), text: "Hi".into(), color: Color32::BLACK, size: 30.0, angle: 0.0 });
         e.add_for_test(Shape::Step { pos: Pos2::new(150.0, 90.0), n: 3, color: red, size: 24.0 });
         let out = e.flatten();
         assert_eq!(out.dimensions(), (200, 120));
@@ -1810,8 +2335,8 @@ mod tests {
         let base = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
         let mut e = Editor::new(base, None, None);
         let red = COLORS[0];
-        e.add_for_test(Shape::Rect { a: Pos2::new(100.0, 100.0), b: Pos2::new(200.0, 160.0), color: red, width: 4.0, fill: false });
-        e.add_for_test(Shape::Text { pos: Pos2::new(250.0, 40.0), text: "Note".into(), color: red, size: 20.0 });
+        e.add_for_test(Shape::Rect { a: Pos2::new(100.0, 100.0), b: Pos2::new(200.0, 160.0), color: red, width: 4.0, fill: false, angle: 0.0 });
+        e.add_for_test(Shape::Text { pos: Pos2::new(250.0, 40.0), text: "Note".into(), color: red, size: 20.0, angle: 0.0 });
         e.add_for_test(Shape::Line { a: Pos2::new(20.0, 250.0), b: Pos2::new(80.0, 250.0), color: red, width: 3.0 });
 
         // A click on the box's edge picks it; inside it too when nothing else is there.
@@ -1873,7 +2398,7 @@ mod tests {
         // Resize the box from its bottom-right corner to twice its size.
         e.selected = vec![0];
         let from = e.selection_bounds().unwrap();
-        e.sel_drag = Some(SelDrag::Resize { sx: 1, sy: 1, start: from.max, from, orig: e.shapes.clone() });
+        e.sel_drag = Some(SelDrag::Resize { sx: 1, sy: 1, start: from.max, from, angle: 0.0, orig: e.shapes.clone() });
         e.guides = false;
         e.drag_select(from.max + from.size(), 6.0, false, false);
         e.end_select_drag(1.0);
@@ -1900,7 +2425,7 @@ mod tests {
         let base = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
         let mut e = Editor::new(base, None, None);
         e.tool = Tool::Rect;
-        e.add_for_test(Shape::Rect { a: Pos2::new(50.0, 50.0), b: Pos2::new(150.0, 120.0), color: COLORS[0], width: 4.0, fill: true });
+        e.add_for_test(Shape::Rect { a: Pos2::new(50.0, 50.0), b: Pos2::new(150.0, 120.0), color: COLORS[0], width: 4.0, fill: true, angle: 0.0 });
         e.add_for_test(Shape::Step { pos: Pos2::new(300.0, 200.0), n: 1, color: COLORS[0], size: 28.0 });
         let frame = |e: &mut Editor, events: Vec<egui::Event>| {
             let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 800.0))), ..Default::default() };
@@ -1981,36 +2506,165 @@ mod tests {
     fn guides_use_the_outside_of_lines() {
         let base = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
         let mut e = Editor::new(base, None, None);
-        e.add_for_test(Shape::Rect { a: Pos2::new(100.0, 100.0), b: Pos2::new(200.0, 160.0), color: COLORS[0], width: 10.0, fill: false });
-        e.add_for_test(Shape::Text { pos: Pos2::new(300.0, 250.0), text: "Hi".into(), color: COLORS[0], size: 20.0 });
+        e.add_for_test(Shape::Rect { a: Pos2::new(100.0, 100.0), b: Pos2::new(200.0, 160.0), color: COLORS[0], width: 10.0, fill: false, angle: 0.0 });
+        e.add_for_test(Shape::Text { pos: Pos2::new(300.0, 250.0), text: "Hi".into(), color: COLORS[0], size: 20.0, angle: 0.0 });
         e.tool = Tool::Select;
         e.selected = vec![1];
-        // The text's top 3 px under the box's drawn bottom (160 + 5): it sits right under the line.
         let tb = bounds(&e.shapes[1]);
         e.sel_drag = Some(SelDrag::Move { start: tb.min, orig: e.shapes.clone() });
+        // The text's top 3 px under the box's drawn bottom (160 + 5): a top doesn't meet a bottom.
         e.drag_select(Pos2::new(300.0, 168.0), 6.0, false, false);
-        assert!((bounds(&e.shapes[1]).min.y - 165.0).abs() < 0.01, "top {:?}", bounds(&e.shapes[1]));
+        assert!((bounds(&e.shapes[1]).min.y - 168.0).abs() < 0.01, "top {:?}", bounds(&e.shapes[1]));
+        assert!(e.guide_lines.is_empty(), "{:?}", e.guide_lines);
+        // Its bottom 3 px above the box's drawn bottom: bottoms meet on one line.
+        e.drag_select(Pos2::new(300.0, 162.0 - tb.height()), 6.0, false, false);
+        assert!((bounds(&e.shapes[1]).max.y - 165.0).abs() < 0.01, "bottom {:?}", bounds(&e.shapes[1]));
         assert!(e.guide_lines.contains(&Guide::H(165.0)));
         // Its left edge to the box's drawn left (100 - 5).
         e.guide_lines.clear();
         e.drag_select(Pos2::new(97.0, 230.0), 6.0, false, false);
         assert!((bounds(&e.shapes[1]).min.x - 95.0).abs() < 0.01);
         e.end_select_drag(1.0);
-        // Resizing a box: its drawn edge meets the other's drawn edge.
-        e.add_for_test(Shape::Rect { a: Pos2::new(250.0, 20.0), b: Pos2::new(300.0, 60.0), color: COLORS[0], width: 10.0, fill: false });
+        // Resizing a box: its drawn bottom meets the other's drawn bottom.
+        e.add_for_test(Shape::Rect { a: Pos2::new(250.0, 20.0), b: Pos2::new(300.0, 60.0), color: COLORS[0], width: 10.0, fill: false, angle: 0.0 });
         e.selected = vec![2];
-        e.guides = true;
         let from = e.selection_bounds().unwrap();
-        e.sel_drag = Some(SelDrag::Resize { sx: 0, sy: 1, start: from.max, from, orig: e.shapes.clone() });
-        // Bottom pulled to 92: drawn bottom 97, 2 px from the other box's drawn top (95).
-        e.drag_select(Pos2::new(from.max.x, 92.0), 6.0, false, false);
-        assert!(matches!(e.shapes[2], Shape::Rect { b, .. } if (b.y - 90.0).abs() < 0.01), "{:?}", e.shapes[2]);
+        e.sel_drag = Some(SelDrag::Resize { sx: 0, sy: 1, start: from.max, from, angle: 0.0, orig: e.shapes.clone() });
+        // Bottom pulled to 158: drawn bottom 163, 2 px from the other box's drawn bottom (165).
+        e.drag_select(Pos2::new(from.max.x, 158.0), 6.0, false, false);
+        assert!(matches!(e.shapes[2], Shape::Rect { b, .. } if (b.y - 160.0).abs() < 0.01), "{:?}", e.shapes[2]);
+    }
+
+    /// Copy and paste, cut and duplicate of drawn things; pasting again lands further along.
+    #[test]
+    fn copy_paste_and_duplicate() {
+        let base = RgbaImage::from_pixel(300, 200, image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(base.clone(), None, None);
+        e.add_for_test(Shape::Rect { a: Pos2::new(10.0, 10.0), b: Pos2::new(60.0, 40.0), color: COLORS[0], width: 4.0, fill: false, angle: 0.0 });
+        e.add_for_test(Shape::Text { pos: Pos2::new(100.0, 100.0), text: "Note".into(), color: COLORS[1], size: 24.0, angle: 0.0 });
+        assert!(!e.copy_selected(), "nothing selected: the picture is copied instead");
+        e.selected = vec![0];
+        assert!(e.copy_selected());
+        e.paste();
+        e.paste();
+        assert_eq!(e.shapes.len(), 4);
+        assert!(matches!(e.shapes[2], Shape::Rect { a, .. } if a == Pos2::new(26.0, 26.0)));
+        assert!(matches!(e.shapes[3], Shape::Rect { a, .. } if a == Pos2::new(42.0, 42.0)));
+        assert_eq!(e.selected, vec![3]);
+        // Into another picture too.
+        let mut other = Editor::new(base, None, None);
+        other.paste();
+        assert_eq!(other.shapes.len(), 1);
+        // Duplicate the text; cut it.
+        e.selected = vec![1];
+        e.duplicate_selected();
+        assert!(matches!(&e.shapes[4], Shape::Text { pos, text, .. } if *pos == Pos2::new(116.0, 116.0) && text == "Note"));
+        e.selected = vec![4];
+        assert!(e.copy_selected());
+        e.delete_selected();
+        assert_eq!(e.shapes.len(), 4);
+        let pic = e.drawing_picture(&[e.shapes[0].clone()]).unwrap();
+        assert_eq!(pic.dimensions(), (54, 34), "the box with its line, cut to size");
+        assert_eq!(pic.get_pixel(27, 17)[3], 0, "see-through inside");
+    }
+
+    /// Text is saved with the font and size the screen shows, and its box is where its letters are.
+    #[test]
+    fn saved_text_matches_its_box() {
+        if label_font().is_none() {
+            return;
+        }
+        let base = RgbaImage::from_pixel(300, 120, image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(base, None, None);
+        let t = Shape::Text { pos: Pos2::new(20.0, 20.0), text: "Hello".into(), color: Color32::BLACK, size: 40.0, angle: 0.0 };
+        let b = bounds(&t);
+        e.add_for_test(t);
+        let out = e.flatten();
+        let mut ink = Rect::NOTHING;
+        for (x, y, p) in out.enumerate_pixels() {
+            if p[0] < 128 {
+                ink = ink.union(Rect::from_min_max(Pos2::new(x as f32, y as f32), Pos2::new(x as f32 + 1.0, y as f32 + 1.0)));
+            }
+        }
+        for (got, want) in [(ink.min.x, b.min.x), (ink.min.y, b.min.y), (ink.max.x, b.max.x), (ink.max.y, b.max.y)] {
+            assert!((got - want).abs() <= 1.0, "drawn {ink:?}, box {b:?}");
+        }
+        // Arial at 40: capitals about 29 px tall, as egui draws them.
+        assert!((b.height() - 29.0).abs() < 1.5, "{b:?}");
+    }
+
+    /// Turning with the grip: near a quarter turn it settles on it (Alt: freely); a turned box is
+    /// picked, drawn and saved turned, and resizes along its own sides.
+    #[test]
+    fn turn_shapes() {
+        use std::f32::consts::FRAC_PI_2;
+        let base = RgbaImage::from_pixel(300, 300, image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(base, None, None);
+        e.add_for_test(Shape::Rect { a: Pos2::new(100.0, 130.0), b: Pos2::new(200.0, 170.0), color: Color32::BLACK, width: 4.0, fill: true, angle: 0.0 });
+        e.tool = Tool::Select;
+        e.selected = vec![0];
+        assert!(e.handles(&|p: Pos2| p).iter().any(|h| h.0 == Handle::Rotate), "a turning grip");
+        let c = Pos2::new(150.0, 150.0);
+        // From straight above the middle to 3 degrees short of straight right: a quarter turn.
+        let start = c + egui::vec2(0.0, -50.0);
+        e.sel_drag = Some(SelDrag::Rotate { center: c, start: (start - c).angle(), base: 0.0, turned: 0.0, orig: e.shapes.clone() });
+        let a = (87f32 - 90.0).to_radians();
+        e.drag_select(c + egui::vec2(a.cos(), a.sin()) * 50.0, 5.0, false, false);
+        assert!(matches!(e.shapes[0], Shape::Rect { angle, .. } if (angle - FRAC_PI_2).abs() < 1e-4), "{:?}", e.shapes[0]);
+        let b = bounds(&e.shapes[0]);
+        assert!((b.width() - 40.0).abs() < 0.01 && (b.height() - 100.0).abs() < 0.01, "a quarter turn swaps its sides: {b:?}");
+        // Alt: not settled.
+        e.drag_select(c + egui::vec2(a.cos(), a.sin()) * 50.0, 5.0, true, false);
+        assert!(matches!(e.shapes[0], Shape::Rect { angle, .. } if (angle - 87f32.to_radians()).abs() < 1e-3));
+        e.end_select_drag(1.0);
+        assert_eq!(e.undo.len(), 2, "the turn is one undo step");
+        // Turned 87 degrees: picked where it is now, not where it was.
+        assert_eq!(e.hit_at(Pos2::new(150.0, 105.0), 1.0), Some(0));
+        assert_eq!(e.hit_at(Pos2::new(110.0, 150.0), 1.0), None);
+        // Saved turned (a quarter turn: dark at the top middle, light at the left middle).
+        e.shapes[0] = Shape::Rect { a: Pos2::new(100.0, 130.0), b: Pos2::new(200.0, 170.0), color: Color32::BLACK, width: 4.0, fill: true, angle: FRAC_PI_2 };
+        let out = e.flatten();
+        assert!(out.get_pixel(150, 108)[0] < 50 && out.get_pixel(108, 150)[0] > 200);
+        // Resized from its own bottom side (on screen the right, a quarter turn on).
+        e.selected = vec![0];
+        let (from, angle) = e.sel_frame().unwrap();
+        e.sel_drag = Some(SelDrag::Resize { sx: 0, sy: 1, start: c, from, angle, orig: e.shapes.clone() });
+        // Its own "down" now points left on screen: 10 px further left adds 10 to its height.
+        e.drag_select(c + egui::vec2(-10.0, 0.0), 5.0, false, false);
+        let b = bounds(&e.shapes[0]);
+        assert!((b.width() - 50.0).abs() < 0.01 && (b.height() - 100.0).abs() < 0.01 && (b.max.x - 170.0).abs() < 0.01, "{b:?}");
+    }
+
+    /// Turned text is saved turned about the middle of its letters.
+    #[test]
+    fn turned_text_is_saved_turned() {
+        if label_font().is_none() {
+            return;
+        }
+        let base = RgbaImage::from_pixel(200, 200, image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(base, None, None);
+        let mut t = Shape::Text { pos: Pos2::new(40.0, 80.0), text: "WIDE TEXT".into(), color: Color32::BLACK, size: 24.0, angle: 0.0 };
+        let c = bounds(&t).center();
+        rotate_shape(&mut t, c, std::f32::consts::FRAC_PI_2);
+        let b = bounds(&t);
+        assert!(b.height() > b.width() * 3.0, "standing up: {b:?}");
+        e.add_for_test(t);
+        let out = e.flatten();
+        let mut ink = Rect::NOTHING;
+        for (x, y, p) in out.enumerate_pixels() {
+            if p[0] < 128 {
+                ink = ink.union(Rect::from_min_max(Pos2::new(x as f32, y as f32), Pos2::new(x as f32 + 1.0, y as f32 + 1.0)));
+            }
+        }
+        for (got, want) in [(ink.min.x, b.min.x), (ink.min.y, b.min.y), (ink.max.x, b.max.x), (ink.max.y, b.max.y)] {
+            assert!((got - want).abs() <= 1.5, "drawn {ink:?}, box {b:?}");
+        }
     }
 
     /// Text grows with its box when resized; a line's ends move on their own.
     #[test]
     fn resize_text_and_line_ends() {
-        let mut t = Shape::Text { pos: Pos2::new(10.0, 10.0), text: "Hi".into(), color: Color32::BLACK, size: 20.0 };
+        let mut t = Shape::Text { pos: Pos2::new(10.0, 10.0), text: "Hi".into(), color: Color32::BLACK, size: 20.0, angle: 0.0 };
         let from = bounds(&t);
         let to = Rect::from_min_size(from.min, from.size() * 2.0);
         remap(&mut t, from, to);

@@ -343,6 +343,9 @@ pub struct Settings {
     pub start_in_tray: bool,
     /// The image editor's guidelines: things being placed or moved line up with the others.
     pub editor_guides: bool,
+    /// The image editor's colour picker: recent and favourite colours (red, green, blue, opacity).
+    pub editor_recent_colors: Vec<[u8; 4]>,
+    pub editor_favorite_colors: Vec<[u8; 4]>,
     pub screenshots_folder: String,
     pub subfolder_pattern: String,
     pub name_pattern: String,
@@ -695,6 +698,8 @@ impl Default for Settings {
             toast_preview: true,
             start_in_tray: true,
             editor_guides: true,
+            editor_recent_colors: Vec::new(),
+            editor_favorite_colors: Vec::new(),
             screenshots_folder: String::new(),
             subfolder_pattern: "%y-%mo".into(),
             name_pattern: "%ra{10}".into(),

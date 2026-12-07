@@ -2,7 +2,7 @@
 //! Each one is kept on disk once made (lossless WebP in the data folder's Thumbnails), so
 //! opening the history again reads a small file instead of decoding every full screenshot.
 
-use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use eframe::egui::{self, ColorImage, TextureHandle};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -136,7 +136,7 @@ impl Thumbs {
                 Some(img) => {
                     let size = img.size;
                     self.pixels += size[0] * size[1];
-                    Thumb::Ready(ctx.load_texture(format!("{} at {}", key.1, key.0), img, TextureOptions::LINEAR), size)
+                    Thumb::Ready(ctx.load_texture(format!("{} at {}", key.1, key.0), img, crate::ui::PICTURE_TEXTURE), size)
                 }
                 None => Thumb::Failed,
             };

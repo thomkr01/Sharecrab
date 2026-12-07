@@ -114,9 +114,6 @@ const TILE_GAP: f32 = 13.0;
 
 /// Where to go once the editor's unsaved edits are answered for.
 enum Leave {
-    Go(Page),
-    Back,
-    Forward,
     Close,
     /// Another picture to open in the editor.
     Open(Box<crate::editor::Editor>),
@@ -214,6 +211,10 @@ pub struct App {
     leaving: Option<Leave>,
     /// The question has been drawn once (the click or key that opened it doesn't answer it).
     leaving_seen: bool,
+    /// Bring the editor's window forward on the next frame.
+    editor_focus: bool,
+    /// The editor window's title bar was coloured to the theme.
+    editor_styled: bool,
     /// The start's check for a waiting update was made.
     startup_update_shown: bool,
     /// The part of Settings shown (General and capture parts; others are pages of their own).
@@ -318,6 +319,8 @@ impl App {
             update_alone: false,
             leaving: None,
             leaving_seen: false,
+            editor_focus: false,
+            editor_styled: false,
             startup_update_shown: false,
             settings_part: 0,
             settings_search: String::new(),
@@ -425,6 +428,18 @@ impl App {
                     app.open_editor_file(&p);
                 }
             }
+            // The editor with turned, selected drawings (and the colour panel open: "editor-colors").
+            Ok(w @ ("editor-select" | "editor-colors")) => {
+                if let Some(p) = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).map(|i| PathBuf::from(&i.path)) {
+                    app.open_editor_file(&p);
+                    if let Some(ed) = app.editor.as_mut() {
+                        ed.preview_drawing();
+                    }
+                    if w == "editor-colors" {
+                        crate::colorpick::PREVIEW_OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
             // Leaving the editor with edits not saved: the question.
             Ok("editor-leave") => {
                 if let Some(p) = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).map(|i| PathBuf::from(&i.path)) {
@@ -432,7 +447,7 @@ impl App {
                     if let Some(ed) = app.editor.as_mut() {
                         ed.changed = true;
                     }
-                    app.go_back();
+                    app.ask_leave(Leave::Close);
                 }
             }
             _ => {}
@@ -520,7 +535,7 @@ impl App {
                         it.url = url.clone();
                         history::append(it);
                     }
-                    self.toast(format!("Uploaded â€” link copied: {url}"), false);
+                    self.toast(format!("Uploaded — link copied: {url}"), false);
                 }
                 Event::Failed(m) => {
                     self.update_downloading = false;
@@ -530,7 +545,7 @@ impl App {
                 Event::Recording(r) => {
                     self.recording = r;
                     if r {
-                        self.toast("Recordingâ€¦ press the same hotkey again (or Stop) to finish.", false);
+                        self.toast("Recording… press the same hotkey again (or Stop) to finish.", false);
                     }
                 }
                 Event::ShowWindow => {
@@ -565,7 +580,7 @@ impl App {
                                 #[cfg(windows)]
                                 crate::native::message(
                                     "Text copied",
-                                    &format!("{} â€” open Sharecrab to see it all.", text.chars().take(80).collect::<String>()),
+                                    &format!("{} — open Sharecrab to see it all.", text.chars().take(80).collect::<String>()),
                                 );
                                 self.ocr = Some(OcrView { title: "Text from your screenshot", text, copied, link: 0 });
                             } else {
@@ -595,7 +610,6 @@ impl App {
                 Event::EditCapture(b) => {
                     let (img, pending) = *b;
                     self.open_editor(crate::editor::Editor::new(img, None, Some(pending)));
-                    self.bring_to_front(ctx);
                 }
                 Event::Pin(img) => self.add_pin(ctx, *img),
                 Event::ShowQr(text) => {
@@ -694,7 +708,7 @@ impl App {
                 Event::OpenPage(a) => match a {
                     settings::Action::OpenHistory => self.go(Page::History),
                     settings::Action::OpenImageHistory => self.go(Page::Home),
-                    settings::Action::OpenEditor if self.editor.is_some() => self.go(Page::Editor),
+                    settings::Action::OpenEditor if self.editor.is_some() => self.editor_focus = true,
                     settings::Action::BorderlessPicker => {
                         self.tool_page.tool = crate::toolpage::Tool::Borderless;
                         self.go(Page::Tools);
@@ -884,7 +898,8 @@ impl eframe::App for App {
             }
         }
         // Pinned pictures and the lone update window must keep drawing while the main window sits in the tray.
-        if !self.pins.is_empty() || (self.update_alone && !self.update_hidden) {
+        // The editor's own window too.
+        if !self.pins.is_empty() || self.editor.is_some() || (self.update_alone && !self.update_hidden) {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         }
     }
@@ -1139,7 +1154,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button("Destination settingsâ€¦").clicked() {
+                if ui.button("Destination settings…").clicked() {
                     app.go(Page::Destinations);
                     ui.close();
                 }
@@ -1154,7 +1169,7 @@ impl App {
             }
             separator(ui, pal);
             self.sub(ui, pal, "\u{EBE8}", "Debug", |app, ui| {
-                if ui.button("Compare with ShareXâ€¦").clicked() {
+                if ui.button("Compare with ShareX…").clicked() {
                     app.go(Page::Compare);
                     ui.close();
                 }
@@ -1230,15 +1245,15 @@ impl App {
 
     fn capture_menu(&mut self, ui: &mut egui::Ui, s: &mut Settings) {
         let items = [
-            (Action::Fullscreen, "ðŸ–µ  Fullscreen"),
-            (Action::ActiveWindow, "ðŸ—”  Active window"),
-            (Action::ActiveMonitor, "ðŸ–¥  Active monitor"),
-            (Action::Region, "â¬š  Region"),
+            (Action::Fullscreen, "🖵  Fullscreen"),
+            (Action::ActiveWindow, "🗔  Active window"),
+            (Action::ActiveMonitor, "🖥  Active monitor"),
+            (Action::Region, "⬚  Region"),
             (Action::RegionLive, "\u{2B1A}  Region on the live screen"),
-            (Action::LastRegion, "â†º  Last region"),
-            (Action::CustomRegion, "â›¶  Fixed region"),
-            (Action::ScrollingCapture, "â‡³  Scrolling capture"),
-            (Action::Ocr, "ðŸ”¤  Text (OCR)"),
+            (Action::LastRegion, "↺  Last region"),
+            (Action::CustomRegion, "⛶  Fixed region"),
+            (Action::ScrollingCapture, "⇳  Scrolling capture"),
+            (Action::Ocr, "🔤  Text (OCR)"),
         ];
         for (a, label) in items {
             if crate::icons::button(ui, label).clicked() {
@@ -1247,46 +1262,46 @@ impl App {
             }
         }
         #[cfg(windows)]
-        crate::icons::menu_button(ui, "ðŸ—”  Window", |ui| {
+        crate::icons::menu_button(ui, "🗔  Window", |ui| {
             let list = crate::capture::window_list();
             if list.is_empty() {
                 ui.label("No windows");
             }
             for (hwnd, title) in list {
-                let shown: String = if title.chars().count() > 60 { title.chars().take(58).collect::<String>() + "â€¦" } else { title.clone() };
+                let shown: String = if title.chars().count() > 60 { title.chars().take(58).collect::<String>() + "…" } else { title.clone() };
                 if ui.button(shown).on_hover_text(&title).clicked() {
                     ui.close();
                     crate::native::run_window(hwnd);
                 }
             }
         });
-        let auto = if self.auto_capture { "â¹  Stop auto capture" } else { "â²  Auto capture" };
-        if crate::icons::button(ui, auto).on_hover_text("A capture every few seconds (Task settings â€º Auto capture)").clicked() {
+        let auto = if self.auto_capture { "⏹  Stop auto capture" } else { "⏲  Auto capture" };
+        if crate::icons::button(ui, auto).on_hover_text("A capture every few seconds (Task settings › Auto capture)").clicked() {
             ui.close();
             self.run(Action::AutoCapture);
         }
         ui.separator();
         if self.recording {
-            if crate::icons::button(ui, "â¹  Stop screen recording").clicked() {
+            if crate::icons::button(ui, "⏹  Stop screen recording").clicked() {
                 ui.close();
                 self.run(Action::StopRecording);
             }
         } else {
-            if crate::icons::button(ui, "ðŸŽ¥  Screen recording").clicked() {
+            if crate::icons::button(ui, "🎥  Screen recording").clicked() {
                 ui.close();
                 self.run(Action::RecordVideo);
             }
-            if crate::icons::button(ui, "ðŸŽž  Screen recording (GIF)").clicked() {
+            if crate::icons::button(ui, "🎞  Screen recording (GIF)").clicked() {
                 ui.close();
                 self.run(Action::RecordGif);
             }
-            if crate::icons::button(ui, "ðŸ—”  Record the active window").on_hover_text("The window that was in front before this menu, without picking an area").clicked() {
+            if crate::icons::button(ui, "🗔  Record the active window").on_hover_text("The window that was in front before this menu, without picking an area").clicked() {
                 ui.close();
                 self.run(Action::RecordActiveWindow);
             }
         }
         ui.separator();
-        crate::icons::menu_button(ui, "â±  Screenshot delay", |ui| {
+        crate::icons::menu_button(ui, "⏱  Screenshot delay", |ui| {
             for d in [0.0f32, 1.0, 2.0, 3.0, 5.0, 10.0] {
                 ui.radio_value(&mut s.capture_delay_secs, d, if d == 0.0 { "No delay".to_string() } else { format!("{d} seconds") });
             }
@@ -1294,7 +1309,7 @@ impl App {
     }
 
     fn upload_menu(&mut self, ui: &mut egui::Ui) {
-        if crate::icons::button(ui, "ðŸ“„  Upload file...").clicked() {
+        if crate::icons::button(ui, "📄  Upload file...").clicked() {
             ui.close();
             if let Some(files) = rfd::FileDialog::new().set_title("Upload files").pick_files() {
                 for f in files {
@@ -1302,29 +1317,29 @@ impl App {
                 }
             }
         }
-        if crate::icons::button(ui, "ðŸ“‹  Upload from clipboard\u{2026}").on_hover_text("Shows what's on the clipboard first; the hotkey can upload it straight away").clicked() {
+        if crate::icons::button(ui, "📋  Upload from clipboard\u{2026}").on_hover_text("Shows what's on the clipboard first; the hotkey can upload it straight away").clicked() {
             ui.close();
             self.run(Action::ClipboardPreview);
         }
-        if crate::icons::button(ui, "ðŸ“  Upload text...").clicked() {
+        if crate::icons::button(ui, "📝  Upload text...").clicked() {
             ui.close();
             self.text_upload = Some(String::new());
         }
-        if crate::icons::button(ui, "ðŸ”—  Upload from a link...").clicked() {
+        if crate::icons::button(ui, "🔗  Upload from a link...").clicked() {
             ui.close();
             // A copied link is put in already.
             let copied = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
             let copied = copied.trim();
             self.link_upload = Some(if copied.starts_with("http") && !copied.contains(char::is_whitespace) { copied.to_string() } else { String::new() });
         }
-        if crate::icons::button(ui, "ðŸ“  Upload folder...").clicked() {
+        if crate::icons::button(ui, "📁  Upload folder...").clicked() {
             ui.close();
             if let Some(d) = rfd::FileDialog::new().set_title("Upload a folder (packed as .zip)").pick_folder() {
                 self.upload_folder(d);
             }
         }
         let last = self.items.iter().find(|i| i.exists()).cloned();
-        if crate::icons::enabled(ui, last.is_some(), "â¬†  Upload last capture").clicked() {
+        if crate::icons::enabled(ui, last.is_some(), "⬆  Upload last capture").clicked() {
             ui.close();
             if let Some(it) = last {
                 tasks::start_upload(self.shared.clone(), it);
@@ -1342,22 +1357,22 @@ impl App {
             }
         }
         ui.separator();
-        if ui.button("Edit hotkeysâ€¦").clicked() {
+        if ui.button("Edit hotkeys…").clicked() {
             ui.close();
             self.go(Page::Hotkeys);
         }
     }
 
     fn tools_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Image editorâ€¦").clicked() {
+        if ui.button("Image editor…").clicked() {
             ui.close();
             if self.editor.is_some() {
-                self.go(Page::Editor);
+                self.editor_focus = true;
             } else if let Some(f) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
                 self.open_editor_file(&f);
             }
         }
-        if ui.button("Image and file toolsâ€¦").clicked() {
+        if ui.button("Image and file tools…").clicked() {
             ui.close();
             self.go(Page::Tools);
         }
@@ -1407,11 +1422,11 @@ impl App {
             ui.close();
             self.run(Action::QrScan);
         }
-        if ui.button("Make a QR codeâ€¦").clicked() {
+        if ui.button("Make a QR code…").clicked() {
             ui.close();
             self.qr = Some(QrView::new(String::new(), true));
         }
-        if ui.button("Pin a picture to the screenâ€¦").clicked() {
+        if ui.button("Pin a picture to the screen…").clicked() {
             ui.close();
             if let Some(f) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
                 match image::open(&f) {
@@ -1436,7 +1451,7 @@ impl App {
             ui.close();
             self.run(Action::Ocr);
         }
-        if ui.button("Read text from a picture fileâ€¦").clicked() {
+        if ui.button("Read text from a picture file…").clicked() {
             ui.close();
             if let Some(f) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
                 self.ocr_file(&f);
@@ -1513,16 +1528,7 @@ impl App {
         if page == self.page {
             return;
         }
-        if self.must_ask_before_leaving() {
-            self.ask_leave(Leave::Go(page));
-            return;
-        }
         self.go_now(page);
-    }
-
-    /// The editor has edits that aren't saved, and it's what's seen.
-    fn must_ask_before_leaving(&self) -> bool {
-        self.page == Page::Editor && self.editor.as_ref().is_some_and(|e| e.unsaved())
     }
 
     fn ask_leave(&mut self, l: Leave) {
@@ -1530,13 +1536,16 @@ impl App {
         self.leaving_seen = false;
     }
 
-    /// Open a picture in the editor; one with unsaved edits there is asked about first.
+    /// Open a picture in the editor's window; one with unsaved edits there is asked about first.
     fn open_editor(&mut self, ed: crate::editor::Editor) {
         if self.editor.as_ref().is_some_and(|e| e.unsaved() || e.pending.is_some()) {
-            self.go_now(Page::Editor);
             self.ask_leave(Leave::Open(Box::new(ed)));
         } else {
             self.editor = Some(ed);
+        }
+        self.editor_focus = true;
+        // Previews (pictures of the app) show the editor inside the main window.
+        if self.shot.is_some() {
             self.go_now(Page::Editor);
         }
     }
@@ -1571,14 +1580,6 @@ impl App {
 
     /// Back to what was seen before the last click; without any, home.
     fn go_back(&mut self) {
-        if self.must_ask_before_leaving() {
-            self.ask_leave(Leave::Back);
-            return;
-        }
-        self.go_back_now();
-    }
-
-    fn go_back_now(&mut self) {
         self.tidy_nav();
         let now = self.place();
         match self.nav.back(now) {
@@ -1588,14 +1589,6 @@ impl App {
     }
 
     fn go_forward(&mut self) {
-        if self.must_ask_before_leaving() {
-            self.ask_leave(Leave::Forward);
-            return;
-        }
-        self.go_forward_now();
-    }
-
-    fn go_forward_now(&mut self) {
         self.tidy_nav();
         let now = self.place();
         if let Some(p) = self.nav.forward(now) {
@@ -1798,8 +1791,8 @@ impl App {
                 rect.left() + 18.0,
                 rect.left() + 30.0,
                 rect.center().y,
-                ("â—", font.clone(), Color32::WHITE),
-                ("Recording the screen â€” click here to stop", font, Color32::WHITE),
+                ("●", font.clone(), Color32::WHITE),
+                ("Recording the screen — click here to stop", font, Color32::WHITE),
             );
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.run(Action::StopRecording);
@@ -1979,13 +1972,13 @@ impl App {
         }
         if !drew {
             let (glyph, text) = if missing {
-                ("âš ", "File moved or deleted")
+                ("⚠", "File moved or deleted")
             } else {
                 match it.kind {
-                    Kind::Video => ("â–¶", "Video"),
-                    Kind::Gif => ("ðŸŽž", "GIF"),
-                    Kind::File => ("ðŸ“„", "File"),
-                    Kind::Image => ("â€¦", ""),
+                    Kind::Video => ("▶", "Video"),
+                    Kind::Gif => ("🎞", "GIF"),
+                    Kind::File => ("📄", "File"),
+                    Kind::Image => ("…", ""),
                 }
             };
             painter.rect_filled(pic, CornerRadius::same(2), pal.bg.gamma_multiply(0.9));
@@ -1995,10 +1988,10 @@ impl App {
         if !it.url.is_empty() {
             let badge = Rect::from_min_size(Pos2::new(pic.right() - 26.0, pic.top() + 4.0), egui::vec2(22.0, 18.0));
             painter.rect_filled(badge, CornerRadius::same(4), pal.accent);
-            crate::icons::draw(&painter, badge.center(), "ðŸ”—", FontId::proportional(11.0), Color32::WHITE);
+            crate::icons::draw(&painter, badge.center(), "🔗", FontId::proportional(11.0), Color32::WHITE);
         }
         let resp = resp.on_hover_text(format!(
-            "{}\n{} Â· {}{}{}",
+            "{}\n{} · {}{}{}",
             it.path,
             it.time,
             human_size(it.bytes),
@@ -2216,7 +2209,7 @@ impl App {
             if let Some(t) = self.takeover.as_mut() {
                 t.tried = true;
             }
-            self.toast("Taking the hotkeys overâ€¦", false);
+            self.toast("Taking the hotkeys over…", false);
             take_over_hotkeys(t.snipping, t.sharex);
         }
         if open_settings {
@@ -2237,7 +2230,7 @@ impl App {
         self.clip_window(ctx, pal);
         self.after_window(ctx, pal);
         self.after_upload_window(ctx, pal);
-        self.leaving_window(ctx, s, pal);
+        self.editor_window(ctx, s, pal);
         self.update_window(ctx, s, pal);
         self.before_upload_window(ctx, pal);
         self.qr_window(ctx, pal);
@@ -2298,7 +2291,7 @@ impl App {
                         ui.label(egui::RichText::new("For pictures only.").small().color(pal.weak));
                     }
                     settings::Service::Custom => {
-                        if ui.button("Custom uploader settingsâ€¦").clicked() {
+                        if ui.button("Custom uploader settings…").clicked() {
                             self.go(Page::CustomUploader);
                         }
                     }
@@ -2308,7 +2301,7 @@ impl App {
                 self.test_button(ui, s, pal);
             }
             Page::CustomUploader => {
-                if crate::icons::button(ui, "ðŸ“‚ Import a ShareX uploader file (.sxcu)â€¦").clicked() {
+                if crate::icons::button(ui, "📂 Import a ShareX uploader file (.sxcu)…").clicked() {
                     if let Some(f) = rfd::FileDialog::new().add_filter("Custom uploader", &["sxcu", "json"]).pick_file() {
                         match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| crate::upload::import_sxcu(&t)) {
                             Ok(u) => {
@@ -2361,7 +2354,16 @@ impl App {
             }
             Page::Compare => self.compare_page(ui, pal),
             Page::Tools => self.tool_page.show(ui, s),
-            Page::Editor => self.editor_page(ui, s, pal),
+            Page::Editor => {
+                if self.shot.is_some() || self.editor.is_none() {
+                    self.editor_page(ui, s, pal);
+                } else {
+                    ui.label(egui::RichText::new("The image editor is open in its own window.").color(pal.weak));
+                    if ui.button("Show the editor").clicked() {
+                        self.editor_focus = true;
+                    }
+                }
+            }
             Page::About => self.about_page(ui, s, pal),
         }
     }
@@ -2514,7 +2516,7 @@ impl App {
             }
             let report = state.as_ref().and_then(|s| s.lock().ok().and_then(|s| s.report.clone()));
             if let Some(r) = &report {
-                if ui.button("Show the reportâ€¦").on_hover_text("The report sits in one folder with the chart picture, screenshot, recordings and GIFs").clicked() {
+                if ui.button("Show the report…").on_hover_text("The report sits in one folder with the chart picture, screenshot, recordings and GIFs").clicked() {
                     // Kept with the pictures and videos it shows (they're replaced by the next run).
                     let dir = r.folder.clone().unwrap_or_else(|| settings::data_dir().join("ShareX comparison"));
                     let _ = std::fs::create_dir_all(&dir);
@@ -2537,14 +2539,14 @@ impl App {
         ui.add_space(6.0);
         let (c, x, e, u) = report.tally();
         ui.label(
-            egui::RichText::new(format!("Sharecrab better: {c}   Â·   ShareX better: {x}   Â·   even: {e}   Â·   one side only: {u}"))
+            egui::RichText::new(format!("Sharecrab better: {c}   ·   ShareX better: {x}   ·   even: {e}   ·   one side only: {u}"))
                 .strong()
                 .size(15.0),
         );
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(format!("Measured {}", report.when)).small().color(pal.weak));
             // Everything (tables, charts as text bars, what isn't verified) as text to paste anywhere.
-            if crate::icons::small_button(ui, "ðŸ“‹ Copy all")
+            if crate::icons::small_button(ui, "📋 Copy all")
                 .on_hover_text("Copies the whole comparison: as text where you paste text, and with the chart picture, screenshot, recordings and GIFs where you paste files (a folder, a chat, an e-mail)")
                 .clicked()
             {
@@ -2578,7 +2580,7 @@ impl App {
                 ui.heading("The test picture in each format");
                 ui.label(egui::RichText::new("Saved by Sharecrab's own code; JPEG 90 is what ShareX switches to for big screenshots. Compression: how many times smaller than the raw picture.").small().color(pal.weak));
                 egui::Grid::new("cmp-formats").num_columns(7).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                    for h in ["Format", "File", "Compression", "Save time", "Exact pixels", "Closeness", "Colour error (Î”E)"] {
+                    for h in ["Format", "File", "Compression", "Save time", "Exact pixels", "Closeness", "Colour error (ΔE)"] {
                         ui.label(egui::RichText::new(h).strong());
                     }
                     ui.end_row();
@@ -2709,7 +2711,7 @@ fn compare_chart(ui: &mut egui::Ui, c: &crate::compare::Chart, pal: Palette, gre
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(&c.title).strong());
         let hint = if c.lower_better { "smaller is better" } else { "bigger is better" };
-        ui.label(egui::RichText::new(format!("{} Â· {hint}", c.area)).small().color(pal.weak));
+        ui.label(egui::RichText::new(format!("{} · {hint}", c.area)).small().color(pal.weak));
     });
     let max = c.sharex.max(c.sharecrab).max(1e-9);
     let label_w = 72.0;
@@ -2738,7 +2740,7 @@ impl App {
         {
             // Read every time: Task Manager's Startup apps switch changes the same setting.
             let mut v = crate::autostart::is_enabled();
-            if settings_switch(ui, pal, "\u{E7E8}", "Start with Windows", "It's also in Task Manager â€º Startup apps, where it can be switched too.", &mut v) {
+            if settings_switch(ui, pal, "\u{E7E8}", "Start with Windows", "It's also in Task Manager › Startup apps, where it can be switched too.", &mut v) {
                 crate::autostart::set_enabled(v);
             }
             settings_switch(ui, pal, "\u{E921}", "Start in the tray", "When it starts with Windows: quietly by the clock. Off: the window opens, in the middle of the screen.", &mut s.start_in_tray);
@@ -2764,10 +2766,10 @@ impl App {
         }
         if part == 1 {
         about_card(ui, pal, "\u{E790}", "Theme", "Dark or light.", |ui| {
-            if crate::icons::selectable(ui, !s.dark_theme, "â˜€ Light").clicked() {
+            if crate::icons::selectable(ui, !s.dark_theme, "☀ Light").clicked() {
                 s.dark_theme = false;
             }
-            if crate::icons::selectable(ui, s.dark_theme, "ðŸŒ™ Dark").clicked() {
+            if crate::icons::selectable(ui, s.dark_theme, "🌙 Dark").clicked() {
                 s.dark_theme = true;
             }
         });
@@ -2779,7 +2781,7 @@ impl App {
             if !s.screenshots_folder.is_empty() && ui.button("Default").on_hover_text("Use Sharecrab's own folder again").clicked() {
                 s.screenshots_folder.clear();
             }
-            if ui.button("Browseâ€¦").clicked() {
+            if ui.button("Browse…").clicked() {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
                     s.screenshots_folder = d.display().to_string();
                 }
@@ -2848,7 +2850,7 @@ impl App {
         });
         settings_card_below(ui, pal, "\u{E74E}", "Back up or restore", "Settings and history in one file (it can hold upload keys: don't share it).", |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Export settings and historyâ€¦").clicked() {
+                if ui.button("Export settings and history…").clicked() {
                     let t = crate::naming::now();
                     let name = format!("Sharecrab-{:04}-{:02}-{:02}-backup.zip", t.year, t.month, t.day);
                     s.save();
@@ -2860,14 +2862,14 @@ impl App {
                     {
                         match crate::backup::export(&to, true) {
                             Ok(what) => self.toast(
-                                format!("Saved {what} to {} â€” don't share it: it can hold upload keys.", to.display()),
+                                format!("Saved {what} to {} — don't share it: it can hold upload keys.", to.display()),
                                 false,
                             ),
                             Err(e) => self.toast(format!("Couldn't save the backup: {e}"), true),
                         }
                     }
                 }
-                if ui.button("Import a backupâ€¦").clicked() {
+                if ui.button("Import a backup…").clicked() {
                     if let Some(from) = rfd::FileDialog::new()
                         .set_title("Open a Sharecrab or ShareX backup")
                         .add_filter("Backups", &["zip", "sxb"])
@@ -2910,22 +2912,22 @@ impl App {
         if part == 6 {
         settings_card_below(ui, pal, "\u{E8C8}", "Bring over a ShareX setup", "Settings, folders, hotkeys, online destinations, history and saved files.", |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("From this PC's ShareXâ€¦").clicked() {
+                if ui.button("From this PC's ShareX…").clicked() {
                     match crate::sharex_import::find_local() {
                         Some(dir) => self.offer_import(crate::sharex_import::read_folder(&dir), false),
                         None => self.toast("ShareX isn't set up on this PC. Use a backup from another PC instead.", true),
                     }
                 }
-                if ui.button("From another PC: backup file (.sxb)â€¦").clicked() {
+                if ui.button("From another PC: backup file (.sxb)…").clicked() {
                     if let Some(f) = rfd::FileDialog::new()
-                        .set_title("Pick a ShareX backup (ShareX â€º Application settings â€º Export backup)")
+                        .set_title("Pick a ShareX backup (ShareX › Application settings › Export backup)")
                         .add_filter("ShareX backup", &["sxb", "zip"])
                         .pick_file()
                     {
                         self.offer_import(crate::sharex_import::read_backup(&f), false);
                     }
                 }
-                if ui.button("From a copied ShareX folderâ€¦").clicked() {
+                if ui.button("From a copied ShareX folder…").clicked() {
                     if let Some(d) = rfd::FileDialog::new().set_title("Pick the ShareX folder (it holds ApplicationConfig.json)").pick_folder() {
                         self.offer_import(crate::sharex_import::read_folder(&d), false);
                     }
@@ -2970,13 +2972,13 @@ impl App {
                     ui.set_width(480.0);
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         for d in &done {
-                            crate::icons::label(ui, &format!("âœ” {d}"), None);
+                            crate::icons::label(ui, &format!("✔ {d}"), None);
                         }
                         if !skipped.is_empty() {
                             ui.add_space(6.0);
                             ui.label(egui::RichText::new("Not brought over:").strong());
                             for k in &skipped {
-                                ui.label(egui::RichText::new(format!("â€¢ {k}")).color(pal.weak));
+                                ui.label(egui::RichText::new(format!("• {k}")).color(pal.weak));
                             }
                         }
                     });
@@ -3021,7 +3023,7 @@ impl App {
                     crate::icons::label(
                         ui,
                         &format!(
-                            "âœ” New captures go to Sharecrab's folder ({}), together with your moved ShareX screenshots",
+                            "✔ New captures go to Sharecrab's folder ({}), together with your moved ShareX screenshots",
                             c.own_folder.display()
                         ),
                         Some(pal.accent),
@@ -3050,7 +3052,7 @@ impl App {
                                 ui.add(egui::Label::new(loc.path.display().to_string()).truncate())
                                     .on_hover_text(loc.path.display().to_string());
                                 ui.label(
-                                    egui::RichText::new(format!("{} files, {} Â· {}", loc.files, human_size(loc.bytes), loc.why))
+                                    egui::RichText::new(format!("{} files, {} · {}", loc.files, human_size(loc.bytes), loc.why))
                                         .small()
                                         .color(pal.weak),
                                 );
@@ -3113,7 +3115,7 @@ impl App {
                 if p.running {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Bringing it overâ€¦");
+                        ui.label("Bringing it over…");
                     });
                 } else {
                     ui.horizontal(|ui| {
@@ -3168,10 +3170,13 @@ impl App {
         if let Some(ed) = self.editor.as_mut() {
             ed.bg_model = (!s.bg_model.trim().is_empty()).then(|| (PathBuf::from(s.bg_model.trim()), s.bg_gpu));
             ed.guides = s.editor_guides;
+            let load = |v: &[[u8; 4]]| v.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect::<Vec<_>>();
+            ed.recent_colors = load(&s.editor_recent_colors);
+            ed.favorite_colors = load(&s.editor_favorite_colors);
         }
         let Some(mut ed) = self.editor.take() else {
-            ui.label(egui::RichText::new("No picture is open. Right-click a picture and choose \"Edit\", or use Tools â€º Open in image editor.").color(pal.weak));
-            if ui.button("Open a pictureâ€¦").clicked() {
+            ui.label(egui::RichText::new("No picture is open. Right-click a picture and choose \"Edit\", or use Tools › Open in image editor.").color(pal.weak));
+            if ui.button("Open a picture…").clicked() {
                 if let Some(f) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
                     self.open_editor_file(&f);
                 }
@@ -3182,6 +3187,8 @@ impl App {
         ed.keys_off = self.leaving.is_some();
         let out = ed.ui(ui, pal.accent, pal.weak);
         s.editor_guides = ed.guides;
+        s.editor_recent_colors = ed.recent_colors.iter().map(|c| c.to_srgba_unmultiplied()).collect();
+        s.editor_favorite_colors = ed.favorite_colors.iter().map(|c| c.to_srgba_unmultiplied()).collect();
         let keep = match out {
             None => true,
             // Closing with edits that aren't saved: asked first.
@@ -3194,10 +3201,9 @@ impl App {
                 self.editor_outcome(&mut ed, o, s, &ctx)
             }
         };
+        // Closed (saved, or Close without changes): its window goes.
         if keep {
             self.editor = Some(ed);
-        } else {
-            self.go_back_now();
         }
     }
 
@@ -3283,6 +3289,77 @@ impl App {
         std::thread::spawn(move || tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps));
     }
 
+    /// The image editor in its own window ("Sharecrab editor"), beside the main one under the same
+    /// taskbar icon; it opens even while the main window sits in the tray. Closing it with changes
+    /// that aren't saved asks first.
+    fn editor_window(&mut self, ctx: &egui::Context, s: &mut Settings, pal: Palette) {
+        // Pictures of the app (previews) show the editor inside the main window.
+        if self.shot.is_some() {
+            self.leaving_window(ctx, s, pal);
+            return;
+        }
+        if self.editor.is_none() {
+            self.leaving = None;
+            self.editor_styled = false;
+            return;
+        }
+        let title = format!("{} editor", crate::APP_NAME);
+        let (w, h) = (1180.0, 800.0);
+        // Never over a fullscreen game: it opens behind, without taking the focus.
+        #[cfg(windows)]
+        let game = crate::gamecap::fullscreen_foreground().is_some();
+        #[cfg(not(windows))]
+        let game = false;
+        let mut vb = egui::ViewportBuilder::default().with_title(title.clone()).with_inner_size([w, h]).with_min_inner_size([640.0, 420.0]).with_icon(app_icon()).with_taskbar(true);
+        if !self.editor_styled {
+            // Opens in the middle of the screen the pointer is on.
+            #[cfg(windows)]
+            {
+                let m = crate::capture::cursor_monitor();
+                let scale = crate::capture::monitor_list().into_iter().find(|(r, _)| r.contains(m.x + 1, m.y + 1)).map(|(_, d)| d as f32 / 96.0).unwrap_or(1.0);
+                vb = vb.with_position([(m.x as f32 + m.w as f32 / 2.0) / scale - w / 2.0, (m.y as f32 + m.h as f32 / 2.0) / scale - h / 2.0]);
+            }
+            vb = vb.with_active(!game);
+        }
+        let id = egui::ViewportId::from_hash_of("image-editor");
+        let dark = s.dark_theme;
+        ctx.show_viewport_immediate(id, vb, |ui, _class| {
+            let vctx = ui.ctx().clone();
+            if vctx.input(|i| i.viewport().close_requested()) {
+                if self.editor.as_ref().is_some_and(|e| e.unsaved()) {
+                    vctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    if self.leaving.is_none() {
+                        self.ask_leave(Leave::Close);
+                    }
+                } else {
+                    self.editor = None;
+                    self.leaving = None;
+                }
+            }
+            if std::mem::take(&mut self.editor_focus) && !game {
+                vctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                vctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            if self.editor.is_some() {
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE.fill(pal.panel).inner_margin(Margin { left: 10, right: 8, top: 8, bottom: 6 }))
+                    .show(ui, |ui| self.editor_page(ui, s, pal));
+                self.leaving_window(&vctx, s, pal);
+            }
+            // Its title bar in the app's colours (found once, by its title, in this process).
+            #[cfg(windows)]
+            if !self.editor_styled {
+                if let Some(hwnd) = own_window_by_title(&title) {
+                    style_title_bar(hwnd, dark);
+                    self.editor_styled = true;
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = dark;
+        });
+    }
+
     /// The editor has edits that aren't saved and is being left: two buttons, Discard and Save.
     /// Enter or Ctrl+S saves, D discards; Esc or a click beside it stays in the editor.
     fn leaving_window(&mut self, ctx: &egui::Context, s: &mut Settings, pal: Palette) {
@@ -3350,14 +3427,10 @@ impl App {
                 }
             }
         }
-        match leave {
-            Leave::Go(p) => self.go_now(p),
-            Leave::Back | Leave::Close => self.go_back_now(),
-            Leave::Forward => self.go_forward_now(),
-            Leave::Open(next) => {
-                self.editor = Some(*next);
-                self.go_now(Page::Editor);
-            }
+        // Closed: the window goes. Another picture: it opens in the window.
+        if let Leave::Open(next) = leave {
+            self.editor = Some(*next);
+            self.editor_focus = true;
         }
     }
 
@@ -3388,7 +3461,7 @@ impl App {
 
     fn add_pin(&mut self, ctx: &egui::Context, img: image::RgbaImage) {
         let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-        let tex = ctx.load_texture(format!("pin-{}", self.next_pin), ci, egui::TextureOptions::LINEAR);
+        let tex = ctx.load_texture(format!("pin-{}", self.next_pin), ci, crate::ui::PICTURE_TEXTURE);
         // Large pictures start smaller so they fit on screen.
         let monitor = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0)) * ctx.pixels_per_point();
         let fit = (monitor.x * 0.6 / img.width() as f32).min(monitor.y * 0.6 / img.height() as f32).min(1.0);
@@ -3430,12 +3503,12 @@ impl App {
                     let new = egui::vec2(pin.img.width() as f32 * pin.scale / ppp, pin.img.height() as f32 * pin.scale / ppp);
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(new));
                 }
-                resp.on_hover_text("Drag to move Â· scroll to zoom Â· double-click or Esc to close").context_menu(|ui| {
+                resp.on_hover_text("Drag to move · scroll to zoom · double-click or Esc to close").context_menu(|ui| {
                     if ui.button("Copy").clicked() {
                         let _ = tasks::copy_image(&pin.img);
                         ui.close();
                     }
-                    if ui.button("Save asâ€¦").clicked() {
+                    if ui.button("Save as…").clicked() {
                         save_req = Some(pin.img.clone());
                         ui.close();
                     }
@@ -3507,7 +3580,7 @@ impl App {
                             });
                         }
                     }
-                    if ui.add_enabled(q.img.is_some(), egui::Button::new("Saveâ€¦")).clicked() {
+                    if ui.add_enabled(q.img.is_some(), egui::Button::new("Save…")).clicked() {
                         if let (Some(img), Some(to)) = (&q.img, rfd::FileDialog::new().add_filter("PNG picture", &["png"]).set_file_name("qr-code.png").save_file()) {
                             msg = Some(match img.save(&to) {
                                 Ok(()) => (format!("Saved {}", to.display()), false),
@@ -3587,7 +3660,7 @@ impl App {
 
     fn upload_folder(&mut self, dir: PathBuf) {
         let shared = self.shared.clone();
-        self.toast(format!("Packing {}â€¦", dir.display()), false);
+        self.toast(format!("Packing {}…", dir.display()), false);
         std::thread::spawn(move || match crate::extras::zip_folder(&dir) {
             Ok(zip) => {
                 let item = Item {
@@ -3770,8 +3843,8 @@ impl App {
                 ui.set_width(540.0);
                 if view.tex.is_none() && view.item.kind == Kind::Image {
                     if let Ok(img) = image::open(&view.item.path) {
-                        let img = img.thumbnail(1600, 1600).to_rgba8();
-                        view.tex = Some(ctx.load_texture("after-upload", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR));
+                        let img = if img.width().max(img.height()) > 1600 { img.resize(1600, 1600, image::imageops::FilterType::Lanczos3) } else { img }.to_rgba8();
+                        view.tex = Some(ctx.load_texture("after-upload", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), crate::ui::PICTURE_TEXTURE));
                     }
                 }
                 if let Some(tex) = &view.tex {
@@ -3840,8 +3913,8 @@ impl App {
                 ui.set_width(600.0);
                 let img = &view.img;
                 let tex = view.tex.get_or_insert_with(|| {
-                    let shown = if img.width().max(img.height()) > 2048 { image::DynamicImage::ImageRgba8(img.clone()).thumbnail(2048, 2048).to_rgba8() } else { img.clone() };
-                    ctx.load_texture("after-capture", egui::ColorImage::from_rgba_unmultiplied([shown.width() as usize, shown.height() as usize], shown.as_raw()), egui::TextureOptions::LINEAR)
+                    let shown = if img.width().max(img.height()) > 2048 { image::DynamicImage::ImageRgba8(img.clone()).resize(2048, 2048, image::imageops::FilterType::Lanczos3).to_rgba8() } else { img.clone() };
+                    ctx.load_texture("after-capture", egui::ColorImage::from_rgba_unmultiplied([shown.width() as usize, shown.height() as usize], shown.as_raw()), crate::ui::PICTURE_TEXTURE)
                 });
                 let (w, h) = (img.width() as f32, img.height() as f32);
                 let k = (600.0 / w).min(260.0 / h).min(1.0);
@@ -3904,8 +3977,8 @@ impl App {
                 ui.set_width(520.0);
                 if view.tex.is_none() && view.item.kind == Kind::Image {
                     if let Ok(img) = image::open(&view.item.path) {
-                        let img = img.thumbnail(1600, 1600).to_rgba8();
-                        view.tex = Some(ctx.load_texture("before-upload", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR));
+                        let img = if img.width().max(img.height()) > 1600 { img.resize(1600, 1600, image::imageops::FilterType::Lanczos3) } else { img }.to_rgba8();
+                        view.tex = Some(ctx.load_texture("before-upload", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), crate::ui::PICTURE_TEXTURE));
                     }
                 }
                 if let Some(tex) = &view.tex {
@@ -3955,8 +4028,8 @@ impl App {
                         ui.label(egui::RichText::new(format!("Picture \u{00B7} {} \u{00D7} {} pixels", img.width(), img.height())).color(pal.weak));
                         let tex = view.tex.get_or_insert_with(|| {
                             // Big pictures are shown smaller (the graphics card has a size limit).
-                            let shown = if img.width().max(img.height()) > 4096 { image::DynamicImage::ImageRgba8(img.clone()).thumbnail(4096, 4096).to_rgba8() } else { img.clone() };
-                            ctx.load_texture("clipboard-preview", egui::ColorImage::from_rgba_unmultiplied([shown.width() as usize, shown.height() as usize], shown.as_raw()), egui::TextureOptions::LINEAR)
+                            let shown = if img.width().max(img.height()) > 4096 { image::DynamicImage::ImageRgba8(img.clone()).resize(4096, 4096, image::imageops::FilterType::Lanczos3).to_rgba8() } else { img.clone() };
+                            ctx.load_texture("clipboard-preview", egui::ColorImage::from_rgba_unmultiplied([shown.width() as usize, shown.height() as usize], shown.as_raw()), crate::ui::PICTURE_TEXTURE)
                         });
                         let (w, h) = (img.width() as f32, img.height() as f32);
                         let k = (580.0 / w).min(380.0 / h).min(1.0);
@@ -4028,10 +4101,10 @@ impl App {
                 let words = view.text.split_whitespace().count();
                 ui.label(
                     egui::RichText::new(format!(
-                        "{lines} line{} Â· {words} word{}{}",
+                        "{lines} line{} · {words} word{}{}",
                         if lines == 1 { "" } else { "s" },
                         if words == 1 { "" } else { "s" },
-                        if view.copied { " Â· already copied" } else { "" }
+                        if view.copied { " · already copied" } else { "" }
                     ))
                     .color(pal.weak),
                 );
@@ -4105,13 +4178,13 @@ impl App {
         }
         ui.horizontal(|ui| {
             if crate::cloud::signed_in(svc) {
-                crate::icons::label(ui, &format!("âœ” Signed in to {}", k.name), Some(pal.accent));
+                crate::icons::label(ui, &format!("✔ Signed in to {}", k.name), Some(pal.accent));
                 if ui.small_button("Sign out").clicked() {
                     crate::cloud::sign_out(svc);
                 }
-            } else if ui.button(format!("Sign in to {}â€¦", k.name)).on_hover_text("Opens the sign-in page in your browser; come back here when it says you're signed in.").clicked() {
+            } else if ui.button(format!("Sign in to {}…", k.name)).on_hover_text("Opens the sign-in page in your browser; come back here when it says you're signed in.").clicked() {
                 let (shared, s) = (self.shared.clone(), s.clone());
-                self.toast(format!("Sign in to {} in your browserâ€¦", k.name), false);
+                self.toast(format!("Sign in to {} in your browser…", k.name), false);
                 std::thread::spawn(move || {
                     shared.send(match crate::cloud::sign_in(&s, svc) {
                         Ok(()) => Event::Status(format!("Signed in to {}.", svc.short())),
@@ -4129,7 +4202,7 @@ impl App {
                 let ready = if crate::cloud::kind(s.service).is_some() { Ok(()) } else { crate::upload::effective(s).map(|_| ()) };
                 match ready {
                     Ok(()) => {
-                        self.upload_test = Some("Testingâ€¦".into());
+                        self.upload_test = Some("Testing…".into());
                         let shared = self.shared.clone();
                         let s = s.clone();
                         std::thread::spawn(move || {
@@ -4187,10 +4260,10 @@ impl App {
                     ui.label(human_size(it.bytes));
                     // Where the picture is kept: its online link, or its folder on this PC.
                     if !it.url.is_empty() {
-                        crate::icons::hyperlink(ui, &format!("ðŸŒ {}", short_link(&it.url)), &it.url).on_hover_text(&it.url);
+                        crate::icons::hyperlink(ui, &format!("🌐 {}", short_link(&it.url)), &it.url).on_hover_text(&it.url);
                     } else if it.exists() {
                         // The last folders without the repeated "Screenshots", e.g.
-                        // "Sharecrab â€º 2026-11" or "From ShareX â€º 2026-11".
+                        // "Sharecrab › 2026-11" or "From ShareX › 2026-11".
                         let parts: Vec<String> = Path::new(&it.path)
                             .parent()
                             .map(|d| {
@@ -4205,9 +4278,9 @@ impl App {
                         let folder = if parts.is_empty() {
                             "folder".to_string()
                         } else {
-                            parts.into_iter().rev().collect::<Vec<_>>().join(" â€º ")
+                            parts.into_iter().rev().collect::<Vec<_>>().join(" › ")
                         };
-                        let r = crate::icons::link(ui, &format!("ðŸ“ {folder}"))
+                        let r = crate::icons::link(ui, &format!("📁 {folder}"))
                             .on_hover_text(format!("{}\nClick to show it in its folder", it.path));
                         if r.clicked() {
                             tasks::show_in_folder(Path::new(&it.path));
@@ -4277,7 +4350,7 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette, part: usize)
     );
     let mut fixed = s.custom_region.is_some();
     let fixed_sub = match s.custom_region {
-        Some([x, y, w, h]) => format!("Used by the fixed-region hotkeys: {w}Ã—{h} at ({x}, {y})."),
+        Some([x, y, w, h]) => format!("Used by the fixed-region hotkeys: {w}×{h} at ({x}, {y})."),
         None => "Used by the fixed-region hotkeys; picked on screen the first time.".to_string(),
     };
     if settings_switch(ui, pal, "\u{E71E}", "Fixed region", &fixed_sub, &mut fixed) {
@@ -4440,7 +4513,7 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette, part: usize)
             ui.add(egui::TextEdit::singleline(&mut s.ocr_language).desired_width(80.0));
         });
         about_card(ui, pal, "\u{E71E}", "Enlarge first", "Small text is read better from a bigger picture.", |ui| {
-            ui.add(egui::Slider::new(&mut s.ocr_scale, 1.0..=4.0).step_by(0.5).suffix("Ã—"));
+            ui.add(egui::Slider::new(&mut s.ocr_scale, 1.0..=4.0).step_by(0.5).suffix("×"));
         });
         settings_switch(ui, pal, "\u{E8FD}", "Put all text on one line", "Lines joined with spaces.", &mut s.ocr_single_line);
         settings_switch(ui, pal, "\u{E8C8}", "Copy the text right away", "Straight to the clipboard when it's read.", &mut s.ocr_auto_copy);
@@ -4483,7 +4556,7 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette, part: usize)
             None => "Not found: install it (winget install ffmpeg) or choose ffmpeg.exe.".to_string(),
         };
         about_card(ui, pal, "\u{E8B7}", "ffmpeg", &ff_sub, |ui| {
-            if ui.button("Browseâ€¦").clicked() {
+            if ui.button("Browse…").clicked() {
                 if let Some(f) = rfd::FileDialog::new().add_filter("ffmpeg", &["exe"]).pick_file() {
                     s.ffmpeg_path = f.display().to_string();
                 }
@@ -4804,9 +4877,9 @@ const KEYS: &[u32] = &[
 
 fn hotkey_settings(ui: &mut egui::Ui, s: &mut Settings, problems: &[String], pal: Palette) {
     if !problems.is_empty() {
-        crate::icons::label(ui, &format!("âš  Taken by another program: {}", problems.join(", ")), Some(Color32::from_rgb(0xE5, 0x73, 0x73)));
+        crate::icons::label(ui, &format!("⚠ Taken by another program: {}", problems.join(", ")), Some(Color32::from_rgb(0xE5, 0x73, 0x73)));
         ui.label(
-            egui::RichText::new("Tip: Windows may use Print Screen for its own Snipping Tool (Settings â€º Accessibility â€º Keyboard).")
+            egui::RichText::new("Tip: Windows may use Print Screen for its own Snipping Tool (Settings › Accessibility › Keyboard).")
                 .small()
                 .color(pal.weak),
         );
@@ -4838,12 +4911,12 @@ fn hotkey_settings(ui: &mut egui::Ui, s: &mut Settings, problems: &[String], pal
                     ui.selectable_value(&mut hk.key, *k, settings::key_name(*k));
                 }
             });
-            if crate::icons::button(ui, "âœ–").on_hover_text("Remove").clicked() {
+            if crate::icons::button(ui, "✖").on_hover_text("Remove").clicked() {
                 remove = Some(i);
             }
             match repeats.get(i).copied().flatten() {
                 Some(first) => {
-                    crate::icons::label(ui, &format!("âš  Same keys as \"{}\"", first_labels[first]), Some(Color32::from_rgb(0xE5, 0x73, 0x73)));
+                    crate::icons::label(ui, &format!("⚠ Same keys as \"{}\"", first_labels[first]), Some(Color32::from_rgb(0xE5, 0x73, 0x73)));
                 }
                 None => {
                     ui.label("");
@@ -4856,7 +4929,7 @@ fn hotkey_settings(ui: &mut egui::Ui, s: &mut Settings, problems: &[String], pal
         s.hotkeys.remove(i);
     }
     ui.horizontal(|ui| {
-        if crate::icons::button(ui, "âž• Add").clicked() {
+        if crate::icons::button(ui, "➕ Add").clicked() {
             // A new row starts without keys, so it never clashes with one that already works.
             s.hotkeys.push(Hotkey { action: Action::ActiveMonitor, ctrl: false, alt: false, shift: false, win: false, key: 0 });
         }
@@ -4872,7 +4945,7 @@ fn kv_list(ui: &mut egui::Ui, id: &str, list: &mut Vec<(String, String)>) {
         for (i, (k, v)) in list.iter_mut().enumerate() {
             ui.add(egui::TextEdit::singleline(k).hint_text("name").desired_width(150.0));
             ui.add(egui::TextEdit::singleline(v).hint_text("value").desired_width(240.0));
-            if crate::icons::button(ui, "âœ–").clicked() {
+            if crate::icons::button(ui, "✖").clicked() {
                 remove = Some(i);
             }
             ui.end_row();
@@ -4881,7 +4954,7 @@ fn kv_list(ui: &mut egui::Ui, id: &str, list: &mut Vec<(String, String)>) {
     if let Some(i) = remove {
         list.remove(i);
     }
-    if crate::icons::small_button(ui, "âž• Add").clicked() {
+    if crate::icons::small_button(ui, "➕ Add").clicked() {
         list.push((String::new(), String::new()));
     }
 }
@@ -5086,7 +5159,7 @@ fn elide(text: &str, ui: &egui::Ui, font: &FontId, max: f32) -> String {
     let mut chars: Vec<char> = text.chars().collect();
     while chars.len() > 4 {
         chars.pop();
-        let t: String = chars.iter().collect::<String>() + "â€¦";
+        let t: String = chars.iter().collect::<String>() + "…";
         let w = ui.painter().layout_no_wrap(t.clone(), font.clone(), Color32::WHITE).size().x;
         if w <= max {
             return t;
@@ -5111,7 +5184,7 @@ fn save_picture(img: &image::RgbaImage, path: &Path) -> Result<u64, String> {
 fn short_link(url: &str) -> String {
     let s = url.trim_start_matches("https://").trim_start_matches("http://");
     if s.chars().count() > 34 {
-        format!("{}â€¦", s.chars().take(33).collect::<String>())
+        format!("{}…", s.chars().take(33).collect::<String>())
     } else {
         s.to_string()
     }
@@ -5238,7 +5311,7 @@ fn hidden_output(program: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// Where Windows 11 keeps the Print Screen â†’ Snipping Tool switch, and the page that shows it.
+/// Where Windows 11 keeps the Print Screen → Snipping Tool switch, and the page that shows it.
 const PRINT_SCREEN_SETTING: &str = "Accessibility > Keyboard > Use the Print screen key to open screen capture";
 const PRINT_SCREEN_SETTING_PAGE: &str = "ms-settings:easeofaccess-keyboard";
 
@@ -5284,3 +5357,38 @@ fn take_over_hotkeys(snipping: bool, sharex: bool) {
     #[cfg(not(windows))]
     let _ = (snipping, sharex);
 }
+
+/// Sharecrab's icon for its windows.
+pub fn app_icon() -> egui::IconData {
+    let size = 64;
+    #[cfg(windows)]
+    let rgba = crate::native::icon_rgba(size);
+    #[cfg(not(windows))]
+    let rgba = vec![0u8; (size * size * 4) as usize];
+    egui::IconData { rgba, width: size, height: size }
+}
+
+/// A window of this program with exactly this title.
+#[cfg(windows)]
+fn own_window_by_title(title: &str) -> Option<isize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        (pid == std::process::id()).then_some(hwnd as isize)
+    }
+}
+
+/// How pictures are drawn: smooth, with mipmaps so a picture shown smaller than it is stays
+/// clear (no grain or shimmer) instead of skipping pixels.
+pub const PICTURE_TEXTURE: egui::TextureOptions = egui::TextureOptions {
+    magnification: egui::TextureFilter::Linear,
+    minification: egui::TextureFilter::Linear,
+    wrap_mode: egui::TextureWrapMode::ClampToEdge,
+    mipmap_mode: Some(egui::TextureFilter::Linear),
+};
