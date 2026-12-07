@@ -553,6 +553,14 @@ impl Editor {
 
     /// The topmost shape at a point (picture pixels); `tol` is how near counts. An outline's inside
     /// counts only when nothing else is there, so what's drawn inside a box stays easy to pick.
+    /// The selected shape at a point (the topmost, if several), anywhere on it or within its box:
+    /// where shapes overlap, dragging or clicking keeps to what's selected.
+    fn selected_at(&self, p: Pos2, tol: f32) -> Option<usize> {
+        let mut sel = self.selected.clone();
+        sel.sort_unstable();
+        sel.into_iter().rev().find(|&i| self.shapes.get(i).is_some_and(|s| hit(s, p, tol) > 0 || bounds(s).expand(tol).contains(p)))
+    }
+
     fn hit_at(&self, p: Pos2, tol: f32) -> Option<usize> {
         let mut weak = None;
         for (i, s) in self.shapes.iter().enumerate().rev() {
@@ -1328,7 +1336,7 @@ impl Editor {
                         Some(Handle::End(_)) => egui::CursorIcon::Crosshair,
                         // The turning grip: a turning arrow follows the pointer instead (drawn below).
                         Some(Handle::Rotate) => egui::CursorIcon::None,
-                        None if self.hit_at(to_img(p), tol).is_some() => egui::CursorIcon::Move,
+                        None if self.selected_at(to_img(p), tol).or_else(|| self.hit_at(to_img(p), tol)).is_some() => egui::CursorIcon::Move,
                         None => egui::CursorIcon::Default,
                     },
                 },
@@ -1360,7 +1368,7 @@ impl Editor {
                             let base = if self.selected.len() == 1 { angle } else { 0.0 };
                             SelDrag::Rotate { center: r.center(), start: (a - r.center()).angle(), base, turned: base, orig }
                         }
-                        None => match self.hit_at(a, tol) {
+                        None => match self.selected_at(a, tol).or_else(|| self.hit_at(a, tol)) {
                             Some(i) => {
                                 if !self.selected.contains(&i) {
                                     if !shift_held {
@@ -1433,7 +1441,8 @@ impl Editor {
             if let Some(p) = pointer {
                 let at = to_img(p);
                 self.commit_typing();
-                let hit = self.hit_at(at, tol);
+                // What's selected comes first where things overlap (a pasted copy over its original).
+                let hit = if self.tool == Tool::Select { self.selected_at(at, tol).or_else(|| self.hit_at(at, tol)) } else { self.hit_at(at, tol) };
                 match self.tool {
                     Tool::Select => match hit {
                         Some(i) if shift_held => {
@@ -1514,7 +1523,7 @@ impl Editor {
         if self.tool == Tool::Select && self.sel_drag.is_none() {
             if let Some(i) = resp.hover_pos().and_then(|p| self.hit_at(to_img(p), tol)) {
                 if !self.selected.contains(&i) {
-                    let pts = poly_screen(&self.shapes[i], 3.0);
+                    let pts = poly_screen(&self.shapes[i], outline_room(&self.shapes[i]));
                     painter.add(egui::Shape::closed_line(pts.to_vec(), Stroke::new(1.0, accent.gamma_multiply(0.7))));
                 }
             }
@@ -1524,7 +1533,7 @@ impl Editor {
                 continue;
             }
             if let Some(s) = self.shapes.get(i) {
-                let pts = poly_screen(s, 3.0);
+                let pts = poly_screen(s, outline_room(s));
                 dashed_poly(&painter, &pts, Stroke::new(1.5, accent));
             }
         }
@@ -1745,12 +1754,21 @@ fn layout_text(font: &ab_glyph::FontRef, text: &str, size: f32) -> TextLayout {
 }
 
 /// Where a text's letters are, from where it's placed (picture pixels).
-fn text_rect(pos: Pos2, text: &str, size: f32) -> Rect {
+fn text_ink(pos: Pos2, text: &str, size: f32) -> Rect {
     match label_font() {
         Some(font) => layout_text(&font, text, size).ink.translate(pos.to_vec2()),
         None => Rect::from_min_size(pos, egui::vec2((text.chars().count() as f32 * size * 0.55).max(size * 0.3), size * 1.15)),
     }
 }
+
+/// A text's box: its letters with a little room around them, the same on every side (grows with
+/// the text). It's what's outlined when the text is selected and what lines up with guidelines.
+fn text_rect(pos: Pos2, text: &str, size: f32) -> Rect {
+    text_ink(pos, text, size).expand(TEXT_MARGIN * size)
+}
+
+/// The room around a text's letters in its box, as a share of its size.
+const TEXT_MARGIN: f32 = 0.15;
 
 /// Draw editor text into the picture exactly as the screen shows it: placed by its top-left (and
 /// turned about the middle of its letters), or (a step's number) centred on `pos`. The letters
@@ -1907,6 +1925,16 @@ fn outer_bounds(s: &Shape) -> Rect {
 }
 
 /// The outline drawn around a picked shape: its turned box (with its line), or its box.
+/// How far outside a shape its selection outline is drawn (screen points): a text's own box is
+/// the outline (so it lines up exactly with what it meets), other shapes get a little room.
+fn outline_room(s: &Shape) -> f32 {
+    if matches!(s, Shape::Text { .. }) {
+        0.0
+    } else {
+        3.0
+    }
+}
+
 fn outline_corners(s: &Shape, pad: f32) -> [Pos2; 4] {
     match frame_of(s) {
         Some((r, a)) => corners(r.expand(line_pad(s) + pad), a),
@@ -2694,8 +2722,8 @@ mod tests {
         assert!((bounds(&e.shapes[1]).min.x - 205.0).abs() < 0.01, "left {:?}", bounds(&e.shapes[1]));
         assert!(e.guide_lines.contains(&Guide::V(205.0)));
         e.guide_lines.clear();
-        // Its bottom 3 px above the box's drawn bottom: bottoms meet on one line.
-        e.drag_select(Pos2::new(300.0, 162.0 - tb.height()), 6.0, false, false);
+        // Its bottom 2 px above the box's drawn bottom: bottoms meet on one line.
+        e.drag_select(Pos2::new(300.0, 163.0 - tb.height()), 6.0, false, false);
         assert!((bounds(&e.shapes[1]).max.y - 165.0).abs() < 0.01, "bottom {:?}", bounds(&e.shapes[1]));
         assert!(e.guide_lines.contains(&Guide::H(165.0)));
         // Its left edge to the box's drawn left (100 - 5).
@@ -2755,7 +2783,9 @@ mod tests {
         let base = RgbaImage::from_pixel(300, 120, image::Rgba([255, 255, 255, 255]));
         let mut e = Editor::new(base, None, None);
         let t = Shape::Text { pos: Pos2::new(20.0, 20.0), text: "Hello".into(), color: Color32::BLACK, size: 40.0, angle: 0.0 };
-        let b = bounds(&t);
+        // Its box is its letters with the same room on every side.
+        assert_eq!(bounds(&t), text_ink(Pos2::new(20.0, 20.0), "Hello", 40.0).expand(TEXT_MARGIN * 40.0));
+        let b = text_ink(Pos2::new(20.0, 20.0), "Hello", 40.0);
         e.add_for_test(t);
         let out = e.flatten();
         let mut ink = Rect::NOTHING;
@@ -2824,7 +2854,11 @@ mod tests {
         let mut t = Shape::Text { pos: Pos2::new(40.0, 80.0), text: "WIDE TEXT".into(), color: Color32::BLACK, size: 24.0, angle: 0.0 };
         let c = bounds(&t).center();
         rotate_shape(&mut t, c, std::f32::consts::FRAC_PI_2);
-        let b = bounds(&t);
+        // The letters, turned: the box around them.
+        let b = match &t {
+            Shape::Text { pos, text, size, angle, .. } => hull(&corners(text_ink(*pos, text, *size), *angle)),
+            _ => unreachable!(),
+        };
         assert!(b.height() > b.width() * 3.0, "standing up: {b:?}");
         e.add_for_test(t);
         let out = e.flatten();
@@ -2887,6 +2921,45 @@ mod tests {
         assert!(matches!(&e.shapes[2], Shape::Text { text, .. } if text == "Hello there"), "{:?}", e.shapes.get(2));
         let tb = bounds(&e.shapes[2]);
         assert!(tb.center().distance(Pos2::new(300.0, 200.0)) < 2.0, "placed at the pointer: {tb:?}");
+    }
+
+    /// A pasted copy over its original: dragging where the original's line runs through the
+    /// selected copy moves the copy.
+    #[test]
+    fn dragging_keeps_to_the_selected_copy() {
+        let ctx = egui::Context::default();
+        let base = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(base, None, None);
+        e.add_for_test(Shape::Rect { a: Pos2::new(100.0, 100.0), b: Pos2::new(200.0, 180.0), color: COLORS[0], width: 4.0, fill: false, angle: 0.0 });
+        e.selected = vec![0];
+        assert!(e.copy_selected());
+        e.paste(None);
+        assert_eq!(e.selected, vec![1], "the copy is selected");
+        // The original's right line at x 200 runs through the copy (116 to 216): the copy is picked.
+        let spot = Pos2::new(200.0, 150.0);
+        assert_eq!(e.hit_at(spot, 2.0), Some(0));
+        assert_eq!(e.selected_at(spot, 2.0), Some(1));
+        let frame = |e: &mut Editor, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                e.ui(ui, Color32::LIGHT_BLUE, Color32::GRAY);
+            });
+            out.textures_delta.clear();
+        };
+        e.guides = false;
+        frame(&mut e, vec![]);
+        frame(&mut e, vec![]);
+        let (rect, scale) = e.view;
+        let p = rect.min + spot.to_vec2() * scale;
+        let press = |p: Pos2, pressed: bool| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut e, vec![egui::Event::PointerMoved(p)]);
+        frame(&mut e, vec![press(p, true)]);
+        for k in 1..=6 {
+            frame(&mut e, vec![egui::Event::PointerMoved(p + egui::vec2(0.0, 5.0 * k as f32 * scale))]);
+        }
+        frame(&mut e, vec![press(p + egui::vec2(0.0, 30.0 * scale), false)]);
+        assert!(matches!(e.shapes[0], Shape::Rect { a, .. } if a == Pos2::new(100.0, 100.0)), "the original stays");
+        assert!(matches!(e.shapes[1], Shape::Rect { a, .. } if (a.y - 146.0).abs() < 1.5), "the copy moved: {:?}", e.shapes[1]);
     }
 
     /// The rainbow circle opens the colour panel with a plain click.
