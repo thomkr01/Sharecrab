@@ -2146,13 +2146,16 @@ fn set_fill(s: &mut Shape, v: bool) {
     }
 }
 
-/// The smallest move that puts one of `moving` on one of `targets` of the same kind (any, for a
-/// value without one), within `tol`: (move, line).
+/// The smallest move that puts one of `moving` on one of `targets` that fits it, within `tol`:
+/// (move, line). An edge meets an edge, either the same side (bottoms on one line) or the other
+/// side (sitting right against the outside of a line); a middle meets only a middle. A value
+/// without a kind (a point) meets anything.
 fn nearest(moving: &[(f32, Option<u8>)], targets: &[(f32, u8)], tol: f32) -> Option<(f32, f32)> {
+    let fits = |mk: u8, tk: u8| if mk == 1 || tk == 1 { mk == tk } else { true };
     let mut best: Option<(f32, f32)> = None;
     for &(m, mk) in moving {
         for &(t, tk) in targets {
-            if mk.is_some_and(|k| k != tk) {
+            if mk.is_some_and(|k| !fits(k, tk)) {
                 continue;
             }
             let d = t - m;
@@ -2680,10 +2683,17 @@ mod tests {
         e.selected = vec![1];
         let tb = bounds(&e.shapes[1]);
         e.sel_drag = Some(SelDrag::Move { start: tb.min, orig: e.shapes.clone() });
-        // The text's top 3 px under the box's drawn bottom (160 + 5): a top doesn't meet a bottom.
+        // The text's top 3 px under the box's drawn bottom (160 + 5): it sits right against the
+        // outside of the line.
         e.drag_select(Pos2::new(300.0, 168.0), 6.0, false, false);
-        assert!((bounds(&e.shapes[1]).min.y - 168.0).abs() < 0.01, "top {:?}", bounds(&e.shapes[1]));
-        assert!(e.guide_lines.is_empty(), "{:?}", e.guide_lines);
+        assert!((bounds(&e.shapes[1]).min.y - 165.0).abs() < 0.01, "top {:?}", bounds(&e.shapes[1]));
+        assert!(e.guide_lines.contains(&Guide::H(165.0)));
+        // Its left 3 px right of the box's drawn right side (200 + 5): against it too.
+        e.guide_lines.clear();
+        e.drag_select(Pos2::new(208.0, 230.0), 6.0, false, false);
+        assert!((bounds(&e.shapes[1]).min.x - 205.0).abs() < 0.01, "left {:?}", bounds(&e.shapes[1]));
+        assert!(e.guide_lines.contains(&Guide::V(205.0)));
+        e.guide_lines.clear();
         // Its bottom 3 px above the box's drawn bottom: bottoms meet on one line.
         e.drag_select(Pos2::new(300.0, 162.0 - tb.height()), 6.0, false, false);
         assert!((bounds(&e.shapes[1]).max.y - 165.0).abs() < 0.01, "bottom {:?}", bounds(&e.shapes[1]));
