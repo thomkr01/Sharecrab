@@ -212,7 +212,7 @@ pub struct App {
     /// The question has been drawn once (the click or key that opened it doesn't answer it).
     leaving_seen: bool,
     /// Bring the editor's window forward on the next frame.
-    editor_focus: bool,
+    editor_focus: u8,
     /// The editor window's title bar was coloured to the theme.
     editor_styled: bool,
     /// The start's check for a waiting update was made.
@@ -319,7 +319,7 @@ impl App {
             update_alone: false,
             leaving: None,
             leaving_seen: false,
-            editor_focus: false,
+            editor_focus: 0,
             editor_styled: false,
             startup_update_shown: false,
             settings_part: 0,
@@ -708,7 +708,7 @@ impl App {
                 Event::OpenPage(a) => match a {
                     settings::Action::OpenHistory => self.go(Page::History),
                     settings::Action::OpenImageHistory => self.go(Page::Home),
-                    settings::Action::OpenEditor if self.editor.is_some() => self.editor_focus = true,
+                    settings::Action::OpenEditor if self.editor.is_some() => self.editor_focus = EDITOR_RAISE_FRAMES,
                     settings::Action::BorderlessPicker => {
                         self.tool_page.tool = crate::toolpage::Tool::Borderless;
                         self.go(Page::Tools);
@@ -1367,7 +1367,7 @@ impl App {
         if ui.button("Image editor…").clicked() {
             ui.close();
             if self.editor.is_some() {
-                self.editor_focus = true;
+                self.editor_focus = EDITOR_RAISE_FRAMES;
             } else if let Some(f) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
                 self.open_editor_file(&f);
             }
@@ -1543,7 +1543,7 @@ impl App {
         } else {
             self.editor = Some(ed);
         }
-        self.editor_focus = true;
+        self.editor_focus = EDITOR_RAISE_FRAMES;
         // Previews (pictures of the app) show the editor inside the main window.
         if self.shot.is_some() {
             self.go_now(Page::Editor);
@@ -2360,7 +2360,7 @@ impl App {
                 } else {
                     ui.label(egui::RichText::new("The image editor is open in its own window.").color(pal.weak));
                     if ui.button("Show the editor").clicked() {
-                        self.editor_focus = true;
+                        self.editor_focus = EDITOR_RAISE_FRAMES;
                     }
                 }
             }
@@ -3336,10 +3336,22 @@ impl App {
                     self.leaving = None;
                 }
             }
-            if std::mem::take(&mut self.editor_focus) && !game {
-                vctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                vctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            // In front of Sharecrab's window (and the rest): asked again each frame until the window
+            // exists and has been raised, for a moment at most.
+            if self.editor_focus > 0 {
+                self.editor_focus -= 1;
+                if game {
+                    self.editor_focus = 0;
+                } else {
+                    vctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    vctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    #[cfg(windows)]
+                    if let Some(hwnd) = own_window_by_title(&title) {
+                        raise_window(hwnd);
+                        self.editor_focus = 0;
+                    }
+                }
             }
             if self.editor.is_some() {
                 egui::CentralPanel::default()
@@ -3430,7 +3442,7 @@ impl App {
         // Closed: the window goes. Another picture: it opens in the window.
         if let Leave::Open(next) = leave {
             self.editor = Some(*next);
-            self.editor_focus = true;
+            self.editor_focus = EDITOR_RAISE_FRAMES;
         }
     }
 
@@ -5392,3 +5404,20 @@ pub const PICTURE_TEXTURE: egui::TextureOptions = egui::TextureOptions {
     wrap_mode: egui::TextureWrapMode::ClampToEdge,
     mipmap_mode: Some(egui::TextureFilter::Linear),
 };
+
+/// How many frames the editor's window is asked to come forward before giving up.
+const EDITOR_RAISE_FRAMES: u8 = 30;
+
+/// Bring one of this program's windows to the front (restored if minimised) and give it the focus.
+#[cfg(windows)]
+fn raise_window(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    unsafe {
+        let h = hwnd as _;
+        if IsIconic(h) != 0 {
+            ShowWindow(h, SW_RESTORE);
+        }
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+    }
+}
