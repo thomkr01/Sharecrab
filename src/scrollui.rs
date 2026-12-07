@@ -106,6 +106,89 @@ pub unsafe fn show(area: Rect, auto: bool) -> Option<HWND> {
     Some(hwnd)
 }
 
+/// The outline around the area being captured, as a picked window is outlined: a blue frame just
+/// outside the area, left out of every picture (Windows keeps it out) and letting clicks and the
+/// mouse wheel through to the page.
+pub unsafe fn outline(area: Rect) -> Option<HWND> {
+    const EDGE: i32 = 3;
+    let (x, y, w, h) = (area.x - EDGE, area.y - EDGE, area.w + 2 * EDGE, area.h + 2 * EDGE);
+    if w <= 2 * EDGE || h <= 2 * EDGE {
+        return None;
+    }
+    let hinst = GetModuleHandleW(null());
+    let class = wide("SharecrabScrollOutline");
+    let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: hinst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
+    RegisterClassW(&wc);
+    let hwnd = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+        class.as_ptr(),
+        wide("Sharecrab scrolling area").as_ptr(),
+        WS_POPUP,
+        x,
+        y,
+        w,
+        h,
+        null_mut(),
+        null_mut(),
+        hinst,
+        null(),
+    );
+    if hwnd.is_null() {
+        return None;
+    }
+    // Never in the picture; without that it isn't shown at all.
+    if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
+        DestroyWindow(hwnd);
+        return None;
+    }
+    // The frame: a dark line outside, the accent blue inside it, the area itself clear.
+    let px = frame_pixels(w, h, EDGE);
+    let screen = GetDC(null_mut());
+    let dc = CreateCompatibleDC(screen);
+    let mut bmi: BITMAPINFO = std::mem::zeroed();
+    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB as _;
+    let mut bits: *mut std::ffi::c_void = null_mut();
+    let bmp = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if !bmp.is_null() && !bits.is_null() {
+        std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u8, px.len());
+        let old = SelectObject(dc, bmp as _);
+        let size = SIZE { cx: w, cy: h };
+        let src = POINT { x: 0, y: 0 };
+        let dst = POINT { x, y };
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        UpdateLayeredWindow(hwnd, screen, &dst, &size, dc, &src, 0, &blend, ULW_ALPHA);
+        SelectObject(dc, old);
+        DeleteObject(bmp as _);
+    }
+    DeleteDC(dc);
+    ReleaseDC(null_mut(), screen);
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    Some(hwnd)
+}
+
+/// The outline's pixels (premultiplied BGRA): `edge` pixels of frame around a clear middle.
+pub fn frame_pixels(w: i32, h: i32, edge: i32) -> Vec<u8> {
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let d = x.min(y).min(w - 1 - x).min(h - 1 - y);
+            if d >= edge {
+                continue;
+            }
+            let i = ((y * w + x) * 4) as usize;
+            // Outermost pixel dark (seen on light pages), the rest the accent blue.
+            let (b, g, r) = if d == 0 { (0x20, 0x20, 0x20) } else { (0xF7, 0xC3, 0x4F) };
+            px[i..i + 4].copy_from_slice(&[b, g, r, 255]);
+        }
+    }
+    px
+}
+
 /// New text or mode; redrawn only when it changed.
 pub unsafe fn update(hwnd: HWND, text: &str, auto: bool) {
     let changed = SHOWN.with(|s| {
@@ -222,6 +305,19 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The outline: a frame around a clear middle (the captured area shows through untouched).
+    #[test]
+    fn outline_frames_a_clear_middle() {
+        let (w, h) = (40, 30);
+        let px = frame_pixels(w, h, 3);
+        let at = |x: i32, y: i32| &px[((y * w + x) * 4) as usize..][..4];
+        assert_eq!(at(0, 0), &[0x20, 0x20, 0x20, 255], "dark outer line");
+        assert_eq!(at(1, 15), &[0xF7, 0xC3, 0x4F, 255], "blue frame");
+        assert_eq!(at(39, 29), &[0x20, 0x20, 0x20, 255]);
+        assert_eq!(at(3, 3), &[0, 0, 0, 0], "the area itself clear");
+        assert_eq!(at(20, 15), &[0, 0, 0, 0]);
+    }
 
     #[test]
     fn words_and_buttons() {

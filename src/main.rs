@@ -156,7 +156,11 @@ fn main() -> eframe::Result<()> {
                 shot = Some(PathBuf::from(&args[i + 1]));
                 i += 1;
             }
-            "--minimized" => minimized = true,
+            // Started with Windows: in the tray, unless "Start in the tray" is off (then the
+            // window opens, centered).
+            "--minimized" => minimized = minimized || settings::Settings::load().start_in_tray,
+            // Always in the tray (the builder's own restarts of its test copy).
+            "--tray" => minimized = true,
             _ => {}
         }
         i += 1;
@@ -207,9 +211,11 @@ fn main() -> eframe::Result<()> {
             s.save();
         }
     }
+    // It always opens in the middle of the screen (once closed with X too: see native::show_main).
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
+        centered: shot.is_none() && !args.iter().any(|a| a == "--after-update"),
         ..Default::default()
     };
 

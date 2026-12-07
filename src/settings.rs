@@ -339,6 +339,8 @@ pub struct Settings {
     /// The capture's picture in the corner of the screen for a few seconds (ShareX's toast);
     /// clicking it opens the editor. It never takes the focus.
     pub toast_preview: bool,
+    /// Started with Windows: stay in the tray (else the window opens, centered).
+    pub start_in_tray: bool,
     pub screenshots_folder: String,
     pub subfolder_pattern: String,
     pub name_pattern: String,
@@ -689,6 +691,7 @@ impl Default for Settings {
             close_to_tray: true,
             show_notification: true,
             toast_preview: true,
+            start_in_tray: true,
             screenshots_folder: String::new(),
             subfolder_pattern: "%y-%mo".into(),
             name_pattern: "%ra{10}".into(),

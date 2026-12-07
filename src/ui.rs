@@ -198,6 +198,10 @@ pub struct App {
     update_ready: Option<String>,
     update_checking: bool,
     update_downloading: bool,
+    /// The update window shown on its own (Sharecrab was in the tray), not inside the app's window.
+    update_alone: bool,
+    /// The start's check for a waiting update was made.
+    startup_update_shown: bool,
     /// The part of Settings shown (General and capture parts; others are pages of their own).
     settings_part: usize,
     settings_search: String,
@@ -297,6 +301,8 @@ impl App {
             update_ready: crate::updates::pending(),
             update_checking: false,
             update_downloading: false,
+            update_alone: false,
+            startup_update_shown: false,
             settings_part: 0,
             settings_search: String::new(),
             toasts_pending: Vec::new(),
@@ -358,6 +364,15 @@ impl App {
             }
             Ok("compare") => app.page = Page::Compare,
             Ok("about") => app.page = Page::About,
+            Ok("update-popup") => {
+                app.update = Some(crate::updates::Release { version: "0.1.5".into(), page: String::new(), setup: Some("https://example.invalid/Sharecrab-Setup.exe".into()), checksum: None, notes: "What's new in this version.".into(), prerelease: false, published: String::new(), sha256: None });
+                app.update_hidden = false;
+            }
+            Ok("update-alone") => {
+                app.update = Some(crate::updates::Release { version: "0.1.5".into(), page: String::new(), setup: Some("https://example.invalid/Sharecrab-Setup.exe".into()), checksum: None, notes: "What's new in this version.".into(), prerelease: false, published: String::new(), sha256: None });
+                app.update_hidden = false;
+                app.update_alone = true;
+            }
             Ok("about-downloading") => {
                 app.page = Page::About;
                 crate::updates::preview_progress(0.7);
@@ -589,11 +604,15 @@ impl App {
                 }
                 Event::UpdateReady(v) => {
                     self.update_checking = false;
-                    if self.update_ready.as_deref() != Some(v.as_str()) {
+                    let new = self.update_ready.as_deref() != Some(v.as_str());
+                    if new {
                         #[cfg(windows)]
                         crate::native::update_notice(&v, true);
                     }
                     self.update_ready = Some(v);
+                    if new && self.page != Page::About {
+                        self.show_update_window(ctx);
+                    }
                 }
                 Event::EditFile(p) => {
                     self.open_editor_file(&p);
@@ -618,7 +637,11 @@ impl App {
                     }
                     self.update = Some(*r);
                     // Asked from the About page, its button says "Download and install"; otherwise a window tells.
-                    self.update_hidden = self.page == Page::About;
+                    if self.page == Page::About {
+                        self.update_hidden = true;
+                    } else {
+                        self.show_update_window(ctx);
+                    }
                 }
                 Event::AfterUpload(b) => {
                     let (item, url) = *b;
@@ -828,8 +851,15 @@ impl eframe::App for App {
             }
         }
         self.handle_events(ctx);
-        // Pinned pictures must keep drawing while the main window sits in the tray.
-        if !self.pins.is_empty() {
+        // A fresh start with a downloaded update waiting: the update window says so.
+        if !self.startup_update_shown && self.hidden_frames.is_none() {
+            self.startup_update_shown = true;
+            if self.update_ready.is_some() {
+                self.show_update_window(ctx);
+            }
+        }
+        // Pinned pictures and the lone update window must keep drawing while the main window sits in the tray.
+        if !self.pins.is_empty() || (self.update_alone && !self.update_hidden) {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         }
     }
@@ -846,6 +876,8 @@ impl eframe::App for App {
             if s.close_to_tray && crate::native::running() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.hide_to_tray();
+                // Closed with X: it opens in the middle of the screen next time.
+                crate::native::center_next_show();
             }
         }
 
@@ -2132,7 +2164,7 @@ impl App {
         self.clip_window(ctx, pal);
         self.after_window(ctx, pal);
         self.after_upload_window(ctx, pal);
-        self.update_window(ctx, pal);
+        self.update_window(ctx, s, pal);
         self.before_upload_window(ctx, pal);
         self.qr_window(ctx, pal);
         self.text_upload_window(ctx, pal);
@@ -2317,45 +2349,12 @@ impl App {
                     ui.add_enabled(!busy, egui::Button::new("Check for updates")).clicked()
                 }
             });
-            if clicked {
-                if ready || available.is_some() {
-                    // The updated Sharecrab opens where this window is now, at the same size.
-                    let (outer, inner, maxed) = ui.ctx().input(|i| (i.viewport().outer_rect, i.viewport().inner_rect, i.viewport().maximized.unwrap_or(false)));
-                    if let (Some(o), Some(n)) = (outer, inner) {
-                        s.after_update_window = Some(vec![o.min.x, o.min.y, n.width(), n.height(), if maxed { 1.0 } else { 0.0 }]);
-                        s.save();
-                    }
-                }
-                if ready {
-                    #[cfg(windows)]
-                    if crate::updates::apply_pending(false) {
-                        crate::native::ask_to_exit();
-                    }
-                } else if let Some(r) = available {
-                    if crate::updates::can_self_update() {
-                        // Download, then the same quiet update as at a start.
-                        self.update_downloading = true;
-                        let shared = self.shared.clone();
-                        std::thread::spawn(move || match crate::updates::download(&r, &crate::updates::folder()) {
-                            Ok(_) => {
-                                #[cfg(windows)]
-                                if crate::updates::apply_pending(false) {
-                                    crate::native::ask_to_exit();
-                                    return;
-                                }
-                                shared.send(tasks::Event::Failed("Couldn't start the update.".into()));
-                            }
-                            Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
-                        });
-                    } else {
-                        self.update_hidden = false;
-                        self.update = Some(r);
-                    }
-                } else {
-                    self.update_checking = true;
-                    let shared = self.shared.clone();
-                    std::thread::spawn(move || crate::updates::look(&shared, false));
-                }
+            if clicked && (ready || available.is_some()) {
+                self.install_update(&ui.ctx().clone(), s);
+            } else if clicked {
+                self.update_checking = true;
+                let shared = self.shared.clone();
+                std::thread::spawn(move || crate::updates::look(&shared, false));
             }
             let mut auto = s.auto_download_update;
             about_card(ui, pal, "\u{E896}", "Download updates automatically", "Checked and downloaded in the background; installed only when you choose Install now.", |ui| {
@@ -2665,9 +2664,10 @@ impl App {
         {
             // Read every time: Task Manager's Startup apps switch changes the same setting.
             let mut v = crate::autostart::is_enabled();
-            if settings_switch(ui, pal, "\u{E7E8}", "Start with Windows", "Quietly, in the tray. It's also in Task Manager › Startup apps, where it can be switched too.", &mut v) {
+            if settings_switch(ui, pal, "\u{E7E8}", "Start with Windows", "It's also in Task Manager › Startup apps, where it can be switched too.", &mut v) {
                 crate::autostart::set_enabled(v);
             }
+            settings_switch(ui, pal, "\u{E921}", "Start in the tray", "When it starts with Windows: quietly by the clock. Off: the window opens, in the middle of the screen.", &mut s.start_in_tray);
             self.autostart = Some(v);
             // Also read live: it's the same switch as in Windows Settings.
             let mut free = crate::autostart::print_screen_is_free();
@@ -3419,6 +3419,10 @@ impl App {
         unsafe {
             use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_SHOW};
             if self.main_hwnd != 0 {
+                // Closed with X before: back in the middle of the screen.
+                if crate::native::take_center_next() {
+                    crate::native::center_window(self.main_hwnd as _);
+                }
                 ShowWindow(self.main_hwnd as _, SW_SHOW);
                 SetForegroundWindow(self.main_hwnd as _);
             }
@@ -3426,52 +3430,136 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
-    /// A newer Sharecrab on GitHub: download and install it, see what's new, or later.
-    fn update_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(r) = self.update.clone() else { return };
-        if self.update_hidden {
+    /// Install the new version: the downloaded one, or download it first (the About page's card
+    /// fills as it comes). Sharecrab restarts with it, where its window is now.
+    fn install_update(&mut self, ctx: &egui::Context, s: &mut Settings) {
+        let (outer, inner, maxed) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect, i.viewport().maximized.unwrap_or(false)));
+        if let (Some(o), Some(n)) = (outer, inner) {
+            s.after_update_window = Some(vec![o.min.x, o.min.y, n.width(), n.height(), if maxed { 1.0 } else { 0.0 }]);
+            s.save();
+        }
+        self.update_hidden = true;
+        if self.update_ready.is_some() {
+            #[cfg(windows)]
+            if crate::updates::apply_pending(false) {
+                crate::native::ask_to_exit();
+            }
             return;
         }
-        let mut open = true;
-        let (mut go, mut later) = (false, false);
-        egui::Window::new("A new Sharecrab")
-            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(460.0);
-                ui.label(egui::RichText::new(format!("Sharecrab {} is out (you have {}).", r.version, crate::VERSION)).strong());
-                if !r.notes.trim().is_empty() {
-                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                        ui.label(egui::RichText::new(&r.notes).small());
-                    });
+        let Some(r) = self.update.clone().filter(|r| r.setup.is_some()) else { return };
+        if crate::updates::can_self_update() {
+            // Download (the About page, or the lone update window, shows it filling), then the
+            // same quiet update as at a start.
+            self.update_downloading = true;
+            if self.update_alone {
+                self.update_hidden = false;
+            } else {
+                self.go(Page::About);
+            }
+            let shared = self.shared.clone();
+            std::thread::spawn(move || match crate::updates::download(&r, &crate::updates::folder()) {
+                Ok(_) => {
+                    #[cfg(windows)]
+                    if crate::updates::apply_pending(false) {
+                        crate::native::ask_to_exit();
+                        return;
+                    }
+                    shared.send(tasks::Event::Failed("Couldn't start the update.".into()));
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(r.setup.is_some(), egui::Button::new(egui::RichText::new("Download and install").strong()).fill(pal.accent.gamma_multiply(0.55))).clicked() {
-                        go = true;
-                    }
-                    if ui.button("What's new").clicked() {
-                        tasks::open_url(&r.page);
-                    }
-                    if ui.button("Later").clicked() {
-                        later = true;
-                    }
-                });
-                ui.label(egui::RichText::new("Downloaded from the project's GitHub releases; the setup keeps your settings and pictures.").small().color(pal.weak));
+                Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
             });
-        if go {
+        } else {
+            // Not the installed copy (the builder's test copy, or one run from elsewhere): its setup opens.
             let shared = self.shared.clone();
             std::thread::spawn(move || match crate::updates::download_and_run(&r) {
                 Ok(()) => shared.send(tasks::Event::Status("The new version's setup is open.".into())),
                 Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
             });
-            self.update_hidden = true;
-        } else if later || !open {
-            self.update_hidden = true;
         }
+    }
+
+    /// A newer Sharecrab: a centered window says so, with Later and Install now. Inside the app's
+    /// window when it's open; on its own, in the middle of the screen, when Sharecrab is in the tray.
+    fn update_window(&mut self, ctx: &egui::Context, s: &mut Settings, pal: Palette) {
+        if self.update_hidden || (self.page == Page::About && !self.update_alone) {
+            return;
+        }
+        let version = match (&self.update_ready, &self.update) {
+            (Some(v), _) => v.clone(),
+            (None, Some(r)) if r.setup.is_some() => r.version.clone(),
+            _ => return,
+        };
+        let notes = self.update.as_ref().map(|r| r.notes.clone()).unwrap_or_default();
+        let (mut go, mut later) = (false, false);
+        if self.update_alone {
+            // Keep drawing while the app's own window stays hidden.
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            let (w, h) = (460.0, 270.0);
+            let mut vb = egui::ViewportBuilder::default().with_title("Sharecrab").with_inner_size([w, h]).with_resizable(false).with_minimize_button(false).with_maximize_button(false);
+            #[cfg(windows)]
+            {
+                // The middle of the screen the pointer is on.
+                let m = crate::capture::cursor_monitor();
+                let scale = crate::capture::monitor_list().into_iter().find(|(r, _)| r.contains(m.x + 1, m.y + 1)).map(|(_, d)| d as f32 / 96.0).unwrap_or(1.0);
+                vb = vb.with_position([(m.x as f32 + m.w as f32 / 2.0) / scale - w / 2.0, (m.y as f32 + m.h as f32 / 2.0) / scale - h / 2.0]);
+            }
+            let downloading = self.update_downloading;
+            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("update-alone"), vb, |ctx, _| {
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    later = true;
+                }
+                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pal.panel).inner_margin(egui::Margin::same(18))).show(ctx, |ui| {
+                    let (g, l) = update_popup_body(ui, pal, &version, &notes, downloading);
+                    go |= g;
+                    later |= l;
+                });
+                if downloading {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+            });
+        } else {
+            let mut open = true;
+            egui::Window::new("A new Sharecrab")
+                .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .order(egui::Order::Foreground)
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.set_width(440.0);
+                    let (g, l) = update_popup_body(ui, pal, &version, &notes, false);
+                    go |= g;
+                    later |= l;
+                });
+            later |= !open;
+        }
+        if go {
+            self.install_update(ctx, s);
+        } else if later {
+            self.update_hidden = true;
+            self.update_alone = false;
+        }
+    }
+
+    /// Show the update window now when nothing fullscreen is in front (a game keeps its screen;
+    /// the notification and the tray dot tell instead).
+    fn show_update_window(&mut self, ctx: &egui::Context) {
+        self.update_hidden = false;
+        #[cfg(windows)]
+        if crate::gamecap::fullscreen_foreground().is_none() {
+            // In the tray: the window on its own; open: inside the app, brought forward.
+            let shown = self.main_hwnd != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.main_hwnd as _) } != 0;
+            if shown {
+                self.update_alone = false;
+                self.bring_to_front(ctx);
+            } else {
+                self.update_alone = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+                ctx.request_repaint();
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = ctx;
     }
 
     /// ShareX's after-upload window: the file, its link, and what to do with it.
@@ -4338,6 +4426,46 @@ fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette, part: usize)
             s.gif_bayer_scale = d.gif_bayer_scale;
         }
     }
+}
+
+/// The update window's inside: what's new, Later and Install now (or the download filling).
+/// Returns (install now, later).
+fn update_popup_body(ui: &mut egui::Ui, pal: Palette, version: &str, notes: &str, downloading: bool) -> (bool, bool) {
+    let (mut go, mut later) = (false, false);
+    ui.vertical_centered(|ui| {
+        ui.label(egui::RichText::new("\u{E896}").family(egui::FontFamily::Name(ICONS.into())).size(30.0).color(pal.accent));
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Sharecrab has a new version").size(18.0).strong());
+        ui.label(egui::RichText::new(format!("Version {version} is out; you have {}. Your settings and pictures are kept.", crate::updates::shown_version())).color(pal.weak));
+    });
+    if !notes.trim().is_empty() {
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+            ui.label(egui::RichText::new(notes).small());
+        });
+    }
+    ui.add_space(12.0);
+    if downloading {
+        // The download, filling from the left as on the About page.
+        let f = crate::updates::progress().and_then(|(_, f)| f).unwrap_or(0.0);
+        ui.add(egui::ProgressBar::new(f).fill(pal.accent.linear_multiply(0.6)).text(format!("Downloading\u{2026} {}%", (f * 100.0).round() as u32)));
+        return (false, false);
+    }
+    ui.horizontal(|ui| {
+        let gap = 10.0;
+        let total = 110.0 + 140.0 + gap;
+        ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+        ui.spacing_mut().item_spacing.x = gap;
+        if ui.add_sized([110.0, 32.0], egui::Button::new("Later")).clicked() {
+            later = true;
+        }
+        // Filled blue, like the other main buttons.
+        let b = egui::Button::new(egui::RichText::new("Install now").strong().color(Color32::WHITE)).fill(ui.visuals().selection.bg_fill);
+        if ui.add_sized([140.0, 32.0], b).clicked() {
+            go = true;
+        }
+    });
+    (go, later)
 }
 
 /// A heading over a group of boxes inside a part of Settings.
