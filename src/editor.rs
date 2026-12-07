@@ -170,6 +170,10 @@ pub struct Editor {
     pub favorite_colors: Vec<Color32>,
     /// How many times the copied drawing was pasted (each lands a little further along).
     paste_count: u32,
+    /// Where the pointer last was over the picture (picture pixels), for pasted text.
+    last_hover: Option<Pos2>,
+    /// Where the right-click menu was opened (picture pixels): Paste puts things there.
+    menu_at: Option<Pos2>,
 }
 
 /// A guideline being shown: a vertical line at x or a horizontal one at y (picture pixels).
@@ -256,6 +260,8 @@ impl Editor {
             recent_colors: Vec::new(),
             favorite_colors: Vec::new(),
             paste_count: 0,
+            last_hover: None,
+            menu_at: None,
         }
     }
 
@@ -390,15 +396,119 @@ impl Editor {
         self.sel_snapped = false;
     }
 
-    /// Paste what was copied, each time a little further along.
-    fn paste(&mut self) {
+    /// Paste what was copied: centred on `at` (a right-click's spot), else each time a little
+    /// further along.
+    fn paste(&mut self, at: Option<Pos2>) {
         let clip = SHAPE_CLIP.lock().map(|c| c.clone()).unwrap_or_default();
         if clip.is_empty() {
             return;
         }
-        self.paste_count += 1;
-        let k = 16.0 * self.paste_count as f32;
-        self.add_copies(clip, egui::vec2(k, k));
+        let d = match (at, clip.iter().map(bounds).reduce(|a, b| a.union(b)).filter(|r| r.is_finite())) {
+            (Some(p), Some(r)) => p - r.center(),
+            _ => {
+                self.paste_count += 1;
+                let k = 16.0 * self.paste_count as f32;
+                egui::vec2(k, k)
+            }
+        };
+        self.add_copies(clip, d);
+    }
+
+    /// Text copied in another program, as a text in the picture: centred on `at`, else where the
+    /// pointer was over the picture, else its middle. Lines are joined into one.
+    fn paste_text(&mut self, t: &str, at: Option<Pos2>) {
+        let line: String = t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(500).collect();
+        if line.is_empty() {
+            return;
+        }
+        let (w, h) = (self.base.width() as f32, self.base.height() as f32);
+        let c = at.or(self.last_hover).unwrap_or(Pos2::new(w / 2.0, h / 2.0));
+        let r = text_rect(Pos2::ZERO, &line, self.text_size);
+        let s = Shape::Text { pos: c - r.center().to_vec2(), text: line, color: self.color, size: self.text_size, angle: 0.0 };
+        self.add_copies(vec![s], egui::Vec2::ZERO);
+    }
+
+    /// The right-click menu: for what's selected (copy, cut, paste, duplicate, delete, text,
+    /// turning, order), or, on an empty spot, paste, select all and copying the picture. Each item
+    /// shows its keys.
+    fn context_menu(&mut self, ui: &mut egui::Ui) -> Option<Outcome> {
+        use std::f32::consts::FRAC_PI_2;
+        let at = self.menu_at;
+        let has_clip = SHAPE_CLIP.lock().map(|c| !c.is_empty()).unwrap_or(false);
+        let n = self.selected.len();
+        let one_text = match (n, self.selected.first().and_then(|&i| self.shapes.get(i))) {
+            (1, Some(Shape::Text { text, .. })) => Some(text.clone()),
+            _ => None,
+        };
+        let item = |ui: &mut egui::Ui, on: bool, label: &str, keys: &str| ui.add_enabled(on, egui::Button::new(label).shortcut_text(keys)).clicked();
+        let mut out = None;
+        let mut done = true;
+        if n > 0 && item(ui, true, "Copy", "Ctrl+C") {
+            self.copy_selected();
+        } else if n > 0 && item(ui, true, "Cut", "Ctrl+X") {
+            if self.copy_selected() {
+                self.delete_selected();
+            }
+        } else if item(ui, has_clip, "Paste here", "Ctrl+V") {
+            self.paste(at);
+        } else if n > 0 && item(ui, true, "Duplicate", "Ctrl+D") {
+            self.duplicate_selected();
+        } else if n > 0 && item(ui, true, "Delete", "Del") {
+            self.delete_selected();
+        } else {
+            done = false;
+        }
+        if !done && n > 0 {
+            ui.separator();
+            done = true;
+            if one_text.is_some() && item(ui, true, "Edit text", "Enter") {
+                let i = self.selected[0];
+                self.edit_text(i);
+            } else if let Some(t) = one_text.as_ref().filter(|_| item(ui, true, "Copy the words", "")) {
+                ui.ctx().copy_text(t.clone());
+            } else if item(ui, true, "Turn right 90°", "Ctrl+R") {
+                self.turn_selected(FRAC_PI_2);
+            } else if item(ui, true, "Turn left 90°", "Ctrl+Shift+R") {
+                self.turn_selected(-FRAC_PI_2);
+            } else if item(ui, true, "Bring to front", "") {
+                self.restack_selected(true);
+            } else if item(ui, true, "Send to back", "") {
+                self.restack_selected(false);
+            } else {
+                done = false;
+            }
+        }
+        if !done {
+            ui.separator();
+            done = true;
+            if item(ui, !self.shapes.is_empty(), "Select all", "Ctrl+A") {
+                self.tool = Tool::Select;
+                self.selected = (0..self.shapes.len()).collect();
+                self.sel_snapped = false;
+            } else if n == 0 && item(ui, true, "Copy the picture", "Ctrl+C") {
+                out = Some(Outcome::Copy(self.finish()));
+            } else {
+                done = false;
+            }
+        }
+        if done {
+            ui.close();
+        }
+        out
+    }
+
+    /// Turn what's selected by `d` radians: a single shape about its middle, several about the
+    /// middle of them all.
+    fn turn_selected(&mut self, d: f32) {
+        let Some((r, _)) = self.sel_frame() else { return };
+        self.snapshot();
+        let c = r.center();
+        for &i in &self.selected.clone() {
+            if let Some(s) = self.shapes.get_mut(i) {
+                rotate_shape(s, c, d);
+            }
+        }
+        self.sel_snapped = false;
     }
 
     fn duplicate_selected(&mut self) {
@@ -908,10 +1018,12 @@ impl Editor {
             }
         }
         // Keyboard shortcuts (not while typing text).
-        let typing_anywhere = ui.ctx().egui_wants_keyboard_input() || self.typing.is_some();
+        // Only typing (a text in the picture, or a text box such as the colour box) holds them back;
+        // a clicked button keeping the focus doesn't.
+        let typing_anywhere = ui.ctx().text_edit_focused() || self.typing.is_some();
         if !typing_anywhere && !self.keys_off {
             // Ctrl+C, X and V come as their own events (Windows' clipboard keys), or as keys.
-            let (undo, redo, copy, cut, paste, dup) = ui.ctx().input(|i| {
+            let (undo, redo, copy, cut, paste, dup, turn, pasted_text) = ui.ctx().input(|i| {
                 let c = i.modifiers.command;
                 let ev = |f: fn(&egui::Event) -> bool| i.events.iter().any(f);
                 (
@@ -921,6 +1033,13 @@ impl Editor {
                     ev(|e| matches!(e, egui::Event::Cut)) || (c && i.key_pressed(egui::Key::X)),
                     ev(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))) || (c && i.key_pressed(egui::Key::V)),
                     c && i.key_pressed(egui::Key::D),
+                    // Ctrl+R a quarter turn right, Ctrl+Shift+R left.
+                    if c && i.key_pressed(egui::Key::R) { if i.modifiers.shift { -1.0 } else { 1.0 } } else { 0.0 },
+                    // Text copied in another program.
+                    i.events.iter().find_map(|e| match e {
+                        egui::Event::Paste(t) => Some(t.clone()),
+                        _ => None,
+                    }),
                 )
             });
             if undo {
@@ -936,8 +1055,14 @@ impl Editor {
             if cut && self.copy_selected() {
                 self.delete_selected();
             }
-            if paste {
-                self.paste();
+            // Text from another program becomes a text in the picture; else what was copied here.
+            if let Some(t) = pasted_text.filter(|t| !t.trim().is_empty()) {
+                self.paste_text(&t, None);
+            } else if paste {
+                self.paste(None);
+            }
+            if turn != 0.0 {
+                self.turn_selected(turn * std::f32::consts::FRAC_PI_2);
             }
             if dup {
                 self.duplicate_selected();
@@ -1020,10 +1145,16 @@ impl Editor {
         let has_sel = !picked.is_empty();
         ui.horizontal_wrapped(|ui| {
             for c in COLORS {
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
-                ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::same(4), c);
+                // Round, the one in use ringed.
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
+                ui.painter().circle_filled(rect.center(), 8.0, c);
+                if c == Color32::BLACK || c == Color32::WHITE {
+                    ui.painter().circle_stroke(rect.center(), 8.0, Stroke::new(1.0, Color32::from_gray(110)));
+                }
                 if self.color == c {
-                    ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(2.0, accent), StrokeKind::Inside);
+                    ui.painter().circle_stroke(rect.center(), 10.5, Stroke::new(2.0, accent));
+                } else if resp.hovered() {
+                    ui.painter().circle_stroke(rect.center(), 10.0, Stroke::new(1.0, Color32::from_gray(160)));
                 }
                 if resp.clicked() {
                     self.color = c;
@@ -1185,7 +1316,7 @@ impl Editor {
                 Tool::Text => egui::CursorIcon::Text,
                 Tool::Select => match (&self.sel_drag, pointer) {
                     (Some(SelDrag::Move { .. }), _) => egui::CursorIcon::Grabbing,
-                    (Some(SelDrag::Rotate { .. }), _) => egui::CursorIcon::Grabbing,
+                    (Some(SelDrag::Rotate { .. }), _) => egui::CursorIcon::None,
                     (Some(SelDrag::Marquee { .. }), _) | (_, None) => egui::CursorIcon::Default,
                     (_, Some(p)) => match handle_at(p) {
                         Some(Handle::Side(sx, sy)) => match (sx, sy) {
@@ -1195,7 +1326,8 @@ impl Editor {
                             _ => egui::CursorIcon::ResizeNeSw,
                         },
                         Some(Handle::End(_)) => egui::CursorIcon::Crosshair,
-                        Some(Handle::Rotate) => egui::CursorIcon::Grab,
+                        // The turning grip: a turning arrow follows the pointer instead (drawn below).
+                        Some(Handle::Rotate) => egui::CursorIcon::None,
                         None if self.hit_at(to_img(p), tol).is_some() => egui::CursorIcon::Move,
                         None => egui::CursorIcon::Default,
                     },
@@ -1204,6 +1336,11 @@ impl Editor {
             };
             ui.ctx().set_cursor_icon(icon);
         }
+        let turning_cursor = matches!(self.sel_drag, Some(SelDrag::Rotate { .. })) || (self.tool == Tool::Select && self.sel_drag.is_none() && resp.hover_pos().is_some_and(|p| handle_at(p) == Some(Handle::Rotate)));
+        if turning_cursor {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        }
+        self.last_hover = resp.hover_pos().map(to_img);
         // Drawing, and dragging with Select.
         if resp.drag_started() {
             // Where the press began (the drag is noticed a few pixels later).
@@ -1347,6 +1484,30 @@ impl Editor {
             }
         }
 
+        // Right-click: what's under the pointer is selected, and a menu offers what can be done.
+        if resp.secondary_clicked() {
+            if let Some(p) = pointer {
+                self.commit_typing();
+                let at = to_img(p);
+                self.menu_at = Some(at);
+                match self.hit_at(at, tol) {
+                    Some(i) => {
+                        if !self.selected.contains(&i) {
+                            self.selected = vec![i];
+                            self.sel_snapped = false;
+                        }
+                        self.tool = Tool::Select;
+                    }
+                    None => self.selected.clear(),
+                }
+            }
+        }
+        let mut from_menu = None;
+        resp.context_menu(|ui| from_menu = self.context_menu(ui));
+        if from_menu.is_some() {
+            out = from_menu;
+        }
+
         // What's under the pointer, the selection with its grips, the box being dragged and the
         // guidelines. Outlines follow a turned shape.
         let poly_screen = |s: &Shape, pad: f32| outline_corners(s, pad / scale).map(|q| to_screen(q));
@@ -1398,6 +1559,13 @@ impl Editor {
             let r = painter.text(at, Align2::LEFT_BOTTOM, &label, FontId::proportional(13.0), Color32::WHITE);
             painter.rect_filled(r.expand(4.0), CornerRadius::same(4), Color32::from_black_alpha(190));
             painter.text(at, Align2::LEFT_BOTTOM, &label, FontId::proportional(13.0), Color32::WHITE);
+        }
+        // Over the turning grip and while turning: a turning arrow in place of the pointer.
+        if turning_cursor {
+            if let Some(p) = resp.hover_pos().or(pointer) {
+                painter.circle_filled(p, 11.0, Color32::from_black_alpha(150));
+                crate::icons::draw(&painter, p, "\u{E7AD}", FontId::proportional(16.0), Color32::WHITE);
+            }
         }
         if let Some(SelDrag::Marquee { a, b }) = &self.sel_drag {
             let r = Rect::from_two_pos(to_screen(*a), to_screen(*b));
@@ -2545,15 +2713,15 @@ mod tests {
         assert!(!e.copy_selected(), "nothing selected: the picture is copied instead");
         e.selected = vec![0];
         assert!(e.copy_selected());
-        e.paste();
-        e.paste();
+        e.paste(None);
+        e.paste(None);
         assert_eq!(e.shapes.len(), 4);
         assert!(matches!(e.shapes[2], Shape::Rect { a, .. } if a == Pos2::new(26.0, 26.0)));
         assert!(matches!(e.shapes[3], Shape::Rect { a, .. } if a == Pos2::new(42.0, 42.0)));
         assert_eq!(e.selected, vec![3]);
         // Into another picture too.
         let mut other = Editor::new(base, None, None);
-        other.paste();
+        other.paste(None);
         assert_eq!(other.shapes.len(), 1);
         // Duplicate the text; cut it.
         e.selected = vec![1];
@@ -2659,6 +2827,82 @@ mod tests {
         for (got, want) in [(ink.min.x, b.min.x), (ink.min.y, b.min.y), (ink.max.x, b.max.x), (ink.max.y, b.max.y)] {
             assert!((got - want).abs() <= 1.5, "drawn {ink:?}, box {b:?}");
         }
+    }
+
+    /// With real input, off screen: right-clicking a drawing selects it and opens the menu; the
+    /// clipboard keys (as Windows sends them) copy and paste it, also after a button took the
+    /// focus; text copied elsewhere becomes a text in the picture; the rainbow circle opens its panel.
+    #[test]
+    fn menu_clipboard_keys_and_colour_panel() {
+        let ctx = egui::Context::default();
+        let base = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(base, None, None);
+        e.add_for_test(Shape::Rect { a: Pos2::new(50.0, 50.0), b: Pos2::new(150.0, 120.0), color: COLORS[0], width: 4.0, fill: true, angle: 0.0 });
+        let mut colour_button = Rect::NOTHING;
+        let frame = |e: &mut Editor, events: Vec<egui::Event>, colour_button: &mut Rect| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                e.ui(ui, Color32::LIGHT_BLUE, Color32::GRAY);
+            });
+            out.textures_delta.clear();
+            let _ = colour_button;
+        };
+        frame(&mut e, vec![], &mut colour_button);
+        let (rect, scale) = e.view;
+        let at = |p: Pos2| rect.min + p.to_vec2() * scale;
+        let p = at(Pos2::new(100.0, 85.0));
+        let press = |p: Pos2, pressed: bool, button| egui::Event::PointerButton { pos: p, button, pressed, modifiers: Default::default() };
+        // Right-click on the box: selected, menu open.
+        frame(&mut e, vec![egui::Event::PointerMoved(p)], &mut colour_button);
+        frame(&mut e, vec![press(p, true, egui::PointerButton::Secondary)], &mut colour_button);
+        frame(&mut e, vec![press(p, false, egui::PointerButton::Secondary)], &mut colour_button);
+        frame(&mut e, vec![], &mut colour_button);
+        assert_eq!(e.selected, vec![0]);
+        assert_eq!(e.tool, Tool::Select);
+        assert!(egui::Popup::is_any_open(&ctx), "the right-click menu");
+        frame(&mut e, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], &mut colour_button);
+        egui::Popup::close_all(&ctx);
+        // A button keeps the keyboard focus (as after clicking Duplicate): the keys still work.
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("some button")));
+        frame(&mut e, vec![egui::Event::Copy], &mut colour_button);
+        assert_eq!(SHAPE_CLIP.lock().unwrap().len(), 1, "Ctrl+C copied the box");
+        frame(&mut e, vec![egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::new([1, 1], vec![Color32::WHITE])))], &mut colour_button);
+        assert_eq!(e.shapes.len(), 2, "Ctrl+V pasted it");
+        // Text from another program.
+        // (The toolbar grew with the selection: the picture moved down a little.)
+        frame(&mut e, vec![], &mut colour_button);
+        let (rect, scale) = e.view;
+        frame(&mut e, vec![egui::Event::PointerMoved(rect.min + egui::vec2(300.0, 200.0) * scale)], &mut colour_button);
+        frame(&mut e, vec![egui::Event::Paste("Hello\nthere".into())], &mut colour_button);
+        assert!(matches!(&e.shapes[2], Shape::Text { text, .. } if text == "Hello there"), "{:?}", e.shapes.get(2));
+        let tb = bounds(&e.shapes[2]);
+        assert!(tb.center().distance(Pos2::new(300.0, 200.0)) < 2.0, "placed at the pointer: {tb:?}");
+    }
+
+    /// The rainbow circle opens the colour panel with a plain click.
+    #[test]
+    fn rainbow_circle_opens_the_panel() {
+        let ctx = egui::Context::default();
+        let mut color = COLORS[0];
+        let (mut recent, mut favs) = (Vec::new(), Vec::new());
+        let mut place = Rect::NOTHING;
+        let mut frame = |events: Vec<egui::Event>, place: &mut Rect| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 600.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let before = ui.cursor().min;
+                crate::colorpick::button(ui, &mut color, &mut recent, &mut favs);
+                *place = Rect::from_min_size(before, egui::vec2(22.0, 22.0));
+            });
+            out.textures_delta.clear();
+        };
+        frame(vec![], &mut place);
+        let p = place.center();
+        let press = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(p)], &mut place);
+        frame(vec![press(true)], &mut place);
+        frame(vec![press(false)], &mut place);
+        frame(vec![], &mut place);
+        assert!(egui::Popup::is_any_open(&ctx), "the colour panel opened");
     }
 
     /// Text grows with its box when resized; a line's ends move on their own.
