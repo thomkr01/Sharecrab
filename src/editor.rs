@@ -10,6 +10,9 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
+    /// Pick what was drawn: click one, or drag a box around several; then move, resize, recolour,
+    /// retype or delete them.
+    Select,
     Rect,
     Ellipse,
     Arrow,
@@ -27,7 +30,8 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 12] = [
+    pub const ALL: [Tool; 13] = [
+        Tool::Select,
         Tool::Rect,
         Tool::Ellipse,
         Tool::Arrow,
@@ -44,6 +48,7 @@ impl Tool {
 
     fn label(self) -> &'static str {
         match self {
+            Tool::Select => "\u{E8B0} Select",
             Tool::Rect => "▭ Box",
             Tool::Ellipse => "◯ Circle",
             Tool::Arrow => "➜ Arrow",
@@ -62,6 +67,7 @@ impl Tool {
     fn key(self) -> Option<egui::Key> {
         use egui::Key::*;
         Some(match self {
+            Tool::Select => V,
             Tool::Rect => R,
             Tool::Ellipse => E,
             Tool::Arrow => A,
@@ -78,7 +84,7 @@ impl Tool {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     Rect { a: Pos2, b: Pos2, color: Color32, width: f32, fill: bool },
     Ellipse { a: Pos2, b: Pos2, color: Color32, width: f32, fill: bool },
@@ -137,6 +143,47 @@ pub struct Editor {
     /// The background remover's model and whether the graphics card may run it (set by the app).
     pub bg_model: Option<(PathBuf, bool)>,
     pub note: Option<String>,
+    /// What's picked with Select (indexes into `shapes`, in drawing order).
+    selected: Vec<usize>,
+    sel_drag: Option<SelDrag>,
+    /// A colour or size change of this selection is already one undo step.
+    sel_snapped: bool,
+    /// The text being retyped (its index), while `typing`.
+    editing: Option<usize>,
+    /// Guidelines: what's placed or moved lines up with the other things and the picture's
+    /// edges and middle (as in PowerPoint). Hold Alt to place freely.
+    pub guides: bool,
+    guide_lines: Vec<Guide>,
+    /// Where the picture was drawn last frame and its scale (for tests).
+    view: (Rect, f32),
+    /// The picture as it was opened (for leaving without the edits).
+    original: Arc<RgbaImage>,
+    /// A question is open over the editor: its keys are the question's.
+    pub keys_off: bool,
+}
+
+/// A guideline being shown: a vertical line at x or a horizontal one at y (picture pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Guide {
+    V(f32),
+    H(f32),
+}
+
+/// What a drag with Select is doing. `orig` is every shape as it was when the drag began.
+enum SelDrag {
+    Move { start: Pos2, orig: Vec<Shape> },
+    /// A handle of the selection's box: which sides move (-1 left/top, 1 right/bottom, 0 neither).
+    Resize { sx: i8, sy: i8, start: Pos2, from: Rect, orig: Vec<Shape> },
+    /// One end of a single line or arrow (false: its start).
+    End { end: bool, orig: Vec<Shape> },
+    Marquee { a: Pos2, b: Pos2 },
+}
+
+/// A grip on the selection: a side or corner of its box, or an end of a line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Handle {
+    Side(i8, i8),
+    End(bool),
 }
 
 const COLORS: [Color32; 9] = [
@@ -153,10 +200,12 @@ const COLORS: [Color32; 9] = [
 
 impl Editor {
     pub fn new(img: RgbaImage, source: Option<PathBuf>, pending: Option<Pending>) -> Editor {
+        let base = Arc::new(img);
         Editor {
             source,
             pending,
-            base: Arc::new(img),
+            original: base.clone(),
+            base,
             shapes: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -176,6 +225,329 @@ impl Editor {
             adjust_open: false,
             bg_model: None,
             note: None,
+            selected: Vec::new(),
+            sel_drag: None,
+            sel_snapped: false,
+            editing: None,
+            guides: true,
+            guide_lines: Vec::new(),
+            view: (Rect::NOTHING, 1.0),
+            keys_off: false,
+        }
+    }
+
+    /// Edits that aren't saved yet (a text still being typed counts).
+    pub fn unsaved(&self) -> bool {
+        self.changed || self.typing.as_ref().is_some_and(|t| !t.1.trim().is_empty())
+    }
+
+    /// Saved elsewhere (as a new picture): nothing left to ask about.
+    pub fn mark_saved(&mut self) {
+        self.changed = false;
+    }
+
+    /// The finished picture, with a text still being typed put in first.
+    pub fn finish(&mut self) -> RgbaImage {
+        self.commit_typing();
+        self.flatten()
+    }
+
+    /// The picture as it was opened, without any edits.
+    pub fn original_image(&self) -> RgbaImage {
+        (*self.original).clone()
+    }
+
+    /// Forget the selection and any half-done drag or retyping (the shapes changed under them).
+    fn drop_selection(&mut self) {
+        self.selected.clear();
+        self.sel_drag = None;
+        self.sel_snapped = false;
+        if self.editing.is_some() {
+            self.editing = None;
+            self.typing = None;
+        }
+    }
+
+    fn set_tool(&mut self, t: Tool) {
+        self.commit_typing();
+        if t != Tool::Select {
+            self.selected.clear();
+            self.sel_drag = None;
+        }
+        self.tool = t;
+    }
+
+    /// Change every picked shape; the first change of a selection is one undo step.
+    fn edit_selected(&mut self, f: impl Fn(&mut Shape)) {
+        if self.selected.is_empty() {
+            return;
+        }
+        if !self.sel_snapped {
+            self.snapshot();
+            self.sel_snapped = true;
+        }
+        for &i in &self.selected {
+            if let Some(s) = self.shapes.get_mut(i) {
+                f(s);
+            }
+        }
+        self.changed = true;
+    }
+
+    fn delete_selected(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.snapshot();
+        let mut idx = std::mem::take(&mut self.selected);
+        idx.sort_unstable();
+        idx.dedup();
+        for i in idx.into_iter().rev() {
+            if i < self.shapes.len() {
+                self.shapes.remove(i);
+            }
+        }
+        self.sel_snapped = false;
+    }
+
+    /// Bring the picked shapes in front of the rest (or behind it), keeping their own order.
+    fn restack_selected(&mut self, front: bool) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.snapshot();
+        let mut idx = self.selected.clone();
+        idx.sort_unstable();
+        idx.dedup();
+        let picked: Vec<Shape> = idx.iter().filter_map(|&i| self.shapes.get(i).cloned()).collect();
+        let rest: Vec<Shape> = self.shapes.iter().enumerate().filter(|(i, _)| !idx.contains(i)).map(|(_, s)| s.clone()).collect();
+        let n = picked.len();
+        if front {
+            let start = rest.len();
+            self.shapes = rest.into_iter().chain(picked).collect();
+            self.selected = (start..start + n).collect();
+        } else {
+            self.shapes = picked.into_iter().chain(rest).collect();
+            self.selected = (0..n).collect();
+        }
+        self.sel_snapped = false;
+    }
+
+    /// Retype a text that's already placed.
+    fn edit_text(&mut self, i: usize) {
+        self.commit_typing();
+        if let Some(Shape::Text { pos, text, color, size }) = self.shapes.get(i).cloned() {
+            self.color = color;
+            self.text_size = size;
+            self.typing = Some((pos, text));
+            self.editing = Some(i);
+            self.selected = vec![i];
+        }
+    }
+
+    /// The topmost shape at a point (picture pixels); `tol` is how near counts. An outline's inside
+    /// counts only when nothing else is there, so what's drawn inside a box stays easy to pick.
+    fn hit_at(&self, p: Pos2, tol: f32) -> Option<usize> {
+        let mut weak = None;
+        for (i, s) in self.shapes.iter().enumerate().rev() {
+            if self.editing == Some(i) {
+                continue;
+            }
+            match hit(s, p, tol) {
+                2 => return Some(i),
+                1 if weak.is_none() => weak = Some(i),
+                _ => {}
+            }
+        }
+        weak
+    }
+
+    fn selection_bounds(&self) -> Option<Rect> {
+        self.selected.iter().filter_map(|&i| self.shapes.get(i)).map(bounds).reduce(|a, b| a.union(b))
+    }
+
+    /// Where things line up: the other shapes' edges and middles, and the picture's.
+    fn snap_targets(&self, skip: &[usize]) -> (Vec<f32>, Vec<f32>) {
+        let (w, h) = (self.base.width() as f32, self.base.height() as f32);
+        let mut xs = vec![0.0, w / 2.0, w];
+        let mut ys = vec![0.0, h / 2.0, h];
+        for (i, s) in self.shapes.iter().enumerate() {
+            if skip.contains(&i) || self.editing == Some(i) {
+                continue;
+            }
+            let r = outer_bounds(s);
+            if !r.is_finite() {
+                continue;
+            }
+            xs.extend([r.min.x, r.center().x, r.max.x]);
+            ys.extend([r.min.y, r.center().y, r.max.y]);
+        }
+        (xs, ys)
+    }
+
+    /// Line a box up (its edges or middle) with the nearest guideline within `tol`: how far to
+    /// move it, and the lines to show.
+    fn snap_rect(&mut self, r: Rect, skip: &[usize], tol: f32, alt: bool) -> egui::Vec2 {
+        self.snap_values(&[r.min.x, r.center().x, r.max.x], &[r.min.y, r.center().y, r.max.y], skip, tol, alt)
+    }
+
+    /// The same for one point (a corner being drawn or dragged).
+    fn snap_point(&mut self, p: Pos2, skip: &[usize], tol: f32, alt: bool) -> Pos2 {
+        p + self.snap_values(&[p.x], &[p.y], skip, tol, alt)
+    }
+
+    /// The nearest guideline for any of these x and y values (none given: that way isn't lined up).
+    fn snap_values(&mut self, mx: &[f32], my: &[f32], skip: &[usize], tol: f32, alt: bool) -> egui::Vec2 {
+        if !self.guides || alt {
+            return egui::Vec2::ZERO;
+        }
+        let (xs, ys) = self.snap_targets(skip);
+        let mut d = egui::Vec2::ZERO;
+        if let Some((dx, x)) = nearest(mx, &xs, tol) {
+            d.x = dx;
+            self.guide_lines.push(Guide::V(x));
+        }
+        if let Some((dy, y)) = nearest(my, &ys, tol) {
+            d.y = dy;
+            self.guide_lines.push(Guide::H(y));
+        }
+        d
+    }
+
+    /// The grips of the selection, on screen: both ends of a single line or arrow, else the
+    /// corners and sides of the selection's box (corners only for text and steps, which keep
+    /// their shape).
+    fn handles(&self, to_screen: &dyn Fn(Pos2) -> Pos2) -> Vec<(Handle, Pos2)> {
+        if self.tool != Tool::Select || self.selected.is_empty() || self.typing.is_some() {
+            return Vec::new();
+        }
+        if self.selected.len() == 1 {
+            if let Some(Shape::Line { a, b, .. } | Shape::Arrow { a, b, .. }) = self.shapes.get(self.selected[0]) {
+                return vec![(Handle::End(false), to_screen(*a)), (Handle::End(true), to_screen(*b))];
+            }
+        }
+        let Some(r) = self.selection_bounds().filter(|r| r.is_finite()) else { return Vec::new() };
+        let corners_only = self.selected.iter().all(|&i| matches!(self.shapes.get(i), Some(Shape::Text { .. } | Shape::Step { .. })));
+        let r = Rect::from_two_pos(to_screen(r.min), to_screen(r.max)).expand(4.0);
+        let mut v = Vec::new();
+        for sy in -1i8..=1 {
+            for sx in -1i8..=1 {
+                if (sx == 0 && sy == 0) || (corners_only && (sx == 0 || sy == 0)) {
+                    continue;
+                }
+                let x = [r.left(), r.center().x, r.right()][(sx + 1) as usize];
+                let y = [r.top(), r.center().y, r.bottom()][(sy + 1) as usize];
+                v.push((Handle::Side(sx, sy), Pos2::new(x, y)));
+            }
+        }
+        v
+    }
+
+    /// A Select drag moved to `p` (picture pixels).
+    fn drag_select(&mut self, p: Pos2, tol: f32, alt: bool, keep_shape: bool) {
+        let sel = self.selected.clone();
+        match self.sel_drag.take() {
+            Some(SelDrag::Move { start, orig }) => {
+                let d0 = p - start;
+                let ob = sel.iter().filter_map(|&i| orig.get(i)).map(outer_bounds).reduce(|a, b| a.union(b));
+                let d = match ob {
+                    Some(r) if r.is_finite() => d0 + self.snap_rect(r.translate(d0), &sel, tol, alt),
+                    _ => d0,
+                };
+                for &i in &sel {
+                    if let (Some(s), Some(o)) = (self.shapes.get_mut(i), orig.get(i)) {
+                        *s = o.clone();
+                        shift(s, d);
+                    }
+                }
+                self.sel_drag = Some(SelDrag::Move { start, orig });
+            }
+            Some(SelDrag::Resize { sx, sy, start, from, orig }) => {
+                let d = p - start;
+                let (mut min, mut max) = (from.min, from.max);
+                match sx {
+                    -1 => min.x += d.x,
+                    1 => max.x += d.x,
+                    _ => {}
+                }
+                match sy {
+                    -1 => min.y += d.y,
+                    1 => max.y += d.y,
+                    _ => {}
+                }
+                // The moving edges line up with the guidelines.
+                // (Their drawn edges: the outside of the line.)
+                let pad = sel.iter().filter_map(|&i| orig.get(i)).map(outer_bounds).reduce(|a, b| a.union(b)).filter(|r| r.is_finite()).map(|o| (from.min - o.min, o.max - from.max)).unwrap_or_default();
+                let mx: Vec<f32> = match sx {
+                    -1 => vec![min.x - pad.0.x],
+                    1 => vec![max.x + pad.1.x],
+                    _ => vec![],
+                };
+                let my: Vec<f32> = match sy {
+                    -1 => vec![min.y - pad.0.y],
+                    1 => vec![max.y + pad.1.y],
+                    _ => vec![],
+                };
+                let snap = self.snap_values(&mx, &my, &sel, tol, alt);
+                if sx < 0 { min.x += snap.x } else if sx > 0 { max.x += snap.x }
+                if sy < 0 { min.y += snap.y } else if sy > 0 { max.y += snap.y }
+                // Text and steps (or Shift) keep their proportions at a corner.
+                let only_text = sel.iter().all(|&i| matches!(orig.get(i), Some(Shape::Text { .. } | Shape::Step { .. })));
+                if (only_text || keep_shape) && sx != 0 && sy != 0 && from.height() > 0.5 {
+                    let k = ((max.y - min.y) / from.height()).abs().max(0.05);
+                    let w = from.width() * k;
+                    if sx < 0 { min.x = max.x - w } else { max.x = min.x + w }
+                }
+                let to = Rect::from_two_pos(min, max);
+                for &i in &sel {
+                    if let (Some(s), Some(o)) = (self.shapes.get_mut(i), orig.get(i)) {
+                        *s = o.clone();
+                        remap(s, from, to);
+                    }
+                }
+                self.sel_drag = Some(SelDrag::Resize { sx, sy, start, from, orig });
+            }
+            Some(SelDrag::End { end, orig }) => {
+                let q = self.snap_point(p, &sel, tol, alt);
+                if let (Some(&i), true) = (sel.first(), sel.len() == 1) {
+                    if let Some(Shape::Line { a, b, .. } | Shape::Arrow { a, b, .. }) = self.shapes.get_mut(i) {
+                        if end { *b = q } else { *a = q }
+                    }
+                }
+                self.sel_drag = Some(SelDrag::End { end, orig });
+            }
+            Some(SelDrag::Marquee { a, .. }) => self.sel_drag = Some(SelDrag::Marquee { a, b: p }),
+            None => {}
+        }
+    }
+
+    /// A Select drag ended: a move or resize is one undo step; a box picks what's wholly inside it.
+    fn end_select_drag(&mut self, min_size: f32) {
+        match self.sel_drag.take() {
+            Some(SelDrag::Move { orig, .. } | SelDrag::Resize { orig, .. } | SelDrag::End { orig, .. }) => {
+                if orig != self.shapes {
+                    self.undo.push((self.base.clone(), orig, self.step));
+                    if self.undo.len() > 60 {
+                        self.undo.remove(0);
+                    }
+                    self.redo.clear();
+                    self.changed = true;
+                    self.sel_snapped = false;
+                }
+            }
+            Some(SelDrag::Marquee { a, b }) => {
+                let r = Rect::from_two_pos(a, b);
+                if r.width() > min_size || r.height() > min_size {
+                    for (i, s) in self.shapes.iter().enumerate() {
+                        let sb = bounds(s);
+                        if sb.is_finite() && r.contains_rect(sb) && !self.selected.contains(&i) {
+                            self.selected.push(i);
+                        }
+                    }
+                    self.sel_snapped = false;
+                }
+            }
+            None => {}
         }
     }
 
@@ -197,6 +569,7 @@ impl Editor {
     }
 
     fn undo(&mut self) {
+        self.drop_selection();
         if let Some(s) = self.undo.pop() {
             self.redo.push((self.base.clone(), self.shapes.clone(), self.step));
             (self.base, self.shapes, self.step) = s;
@@ -204,6 +577,7 @@ impl Editor {
     }
 
     fn redo(&mut self) {
+        self.drop_selection();
         if let Some(s) = self.redo.pop() {
             self.undo.push((self.base.clone(), self.shapes.clone(), self.step));
             (self.base, self.shapes, self.step) = s;
@@ -266,6 +640,7 @@ impl Editor {
                 self.snapshot();
                 self.base = Arc::new(f(&render(&self.base, &self.shapes)));
                 self.shapes.clear();
+                self.drop_selection();
                 self.adjusting = None;
             }
             ui.separator();
@@ -316,6 +691,7 @@ impl Editor {
                 let flat = render(&self.base, &self.shapes);
                 self.base = Arc::new(image::imageops::crop_imm(&flat, x0, y0, rw, rh).to_image());
                 self.shapes.clear();
+                self.drop_selection();
             }
             Tool::Redact => {
                 // Solid black over the area: the pixels underneath are replaced, not hidden.
@@ -347,16 +723,29 @@ impl Editor {
     /// Draw the editor into the page. Returns what the person chose to do.
     pub fn ui(&mut self, ui: &mut egui::Ui, accent: Color32, weak: Color32) -> Option<Outcome> {
         let mut out = None;
+        // Save, save as new and close work even while a text is typed (it's put in first).
+        if !self.keys_off {
+            let (save, save_new, close) = ui.ctx().input(|i| {
+                let c = i.modifiers.command;
+                (c && !i.modifiers.shift && i.key_pressed(egui::Key::S), c && i.modifiers.shift && i.key_pressed(egui::Key::S), c && i.key_pressed(egui::Key::W))
+            });
+            if save {
+                out = Some(Outcome::Done(self.finish()));
+            } else if save_new {
+                out = Some(Outcome::SaveCopy(self.finish()));
+            } else if close {
+                out = Some(Outcome::Close);
+            }
+        }
         // Keyboard shortcuts (not while typing text).
         let typing_anywhere = ui.ctx().egui_wants_keyboard_input() || self.typing.is_some();
-        if !typing_anywhere {
-            let (undo, redo, copy, save) = ui.ctx().input(|i| {
+        if !typing_anywhere && !self.keys_off {
+            let (undo, redo, copy) = ui.ctx().input(|i| {
                 let c = i.modifiers.command;
                 (
                     c && i.key_pressed(egui::Key::Z) && !i.modifiers.shift,
                     c && (i.key_pressed(egui::Key::Y) || (i.key_pressed(egui::Key::Z) && i.modifiers.shift)),
                     c && i.key_pressed(egui::Key::C),
-                    c && i.key_pressed(egui::Key::S),
                 )
             });
             if undo {
@@ -366,10 +755,7 @@ impl Editor {
                 self.redo();
             }
             if copy {
-                out = Some(Outcome::Copy(self.flatten()));
-            }
-            if save {
-                out = Some(Outcome::Done(self.flatten()));
+                out = Some(Outcome::Copy(self.finish()));
             }
             let pressed: Option<Tool> = ui.ctx().input(|i| {
                 if i.modifiers.command || i.modifiers.alt {
@@ -378,7 +764,45 @@ impl Editor {
                 Tool::ALL.iter().copied().find(|t| t.key().is_some_and(|k| i.key_pressed(k)))
             });
             if let Some(t) = pressed {
-                self.tool = t;
+                self.set_tool(t);
+            }
+            // The selection: Delete, Escape, Ctrl+A, Enter (retype a text), arrow keys (nudge).
+            let (del, esc, all, enter, nudge) = ui.ctx().input(|i| {
+                use egui::Key::*;
+                let step = if i.modifiers.shift { 10.0 } else { 1.0 };
+                let mut d = egui::Vec2::ZERO;
+                if !i.modifiers.command {
+                    if i.key_pressed(ArrowLeft) {
+                        d.x -= step;
+                    }
+                    if i.key_pressed(ArrowRight) {
+                        d.x += step;
+                    }
+                    if i.key_pressed(ArrowUp) {
+                        d.y -= step;
+                    }
+                    if i.key_pressed(ArrowDown) {
+                        d.y += step;
+                    }
+                }
+                (i.key_pressed(Delete) || i.key_pressed(Backspace), i.key_pressed(Escape), i.modifiers.command && i.key_pressed(A), i.key_pressed(Enter), d)
+            });
+            if all && !self.shapes.is_empty() {
+                self.set_tool(Tool::Select);
+                self.selected = (0..self.shapes.len()).collect();
+                self.sel_snapped = false;
+            }
+            if !self.selected.is_empty() {
+                if del {
+                    self.delete_selected();
+                } else if esc {
+                    self.selected.clear();
+                    self.sel_snapped = false;
+                } else if enter && self.selected.len() == 1 && matches!(self.shapes.get(self.selected[0]), Some(Shape::Text { .. })) {
+                    self.edit_text(self.selected[0]);
+                } else if nudge != egui::Vec2::ZERO {
+                    self.edit_selected(|s| shift(s, nudge));
+                }
             }
         }
 
@@ -388,14 +812,27 @@ impl Editor {
             for t in Tool::ALL {
                 let r = crate::icons::selectable(ui, self.tool == t, t.label());
                 if r.clicked() {
-                    self.tool = t;
-                    self.typing = None;
+                    self.set_tool(t);
                 }
                 let key = t.key().map(|k| format!("{k:?}")).unwrap_or_default();
-                r.on_hover_text(format!("Shortcut: {key}"));
+                let tip = if t == Tool::Select {
+                    format!("Pick what you drew: click it, or drag a box around several. Then move it, pull its corners, change its colour or size, or click a text again to retype it. Shortcut: {key}")
+                } else {
+                    format!("Shortcut: {key}")
+                };
+                r.on_hover_text(tip);
+            }
+            ui.separator();
+            if crate::icons::selectable(ui, self.guides, "\u{E80A} Guides")
+                .on_hover_text("Guidelines: what you place or move lines up with the other things and with the picture's edges and middle. Hold Alt to place freely.")
+                .clicked()
+            {
+                self.guides = !self.guides;
             }
         });
-        // Colour, size and actions.
+        // Colour, size and actions: for what's selected, else for what's drawn next.
+        let picked: Vec<Shape> = self.selected.iter().filter_map(|&i| self.shapes.get(i).cloned()).collect();
+        let has_sel = !picked.is_empty();
         ui.horizontal_wrapped(|ui| {
             for c in COLORS {
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::click());
@@ -405,30 +842,66 @@ impl Editor {
                 }
                 if resp.clicked() {
                     self.color = c;
+                    self.edit_selected(|s| *color_mut(s) = c);
                 }
             }
+            let before = self.color;
             ui.color_edit_button_srgba(&mut self.color);
-            ui.separator();
-            match self.tool {
-                Tool::Text | Tool::Step => {
-                    ui.label("Size");
-                    ui.add(egui::Slider::new(&mut self.text_size, 10.0..=120.0).show_value(false));
-                }
-                Tool::Rect | Tool::Ellipse => {
-                    ui.label("Line");
-                    ui.add(egui::Slider::new(&mut self.width, 1.0..=24.0).show_value(false));
-                    ui.checkbox(&mut self.fill, "Filled");
-                }
-                Tool::Arrow | Tool::Line | Tool::Pen => {
-                    ui.label("Line");
-                    ui.add(egui::Slider::new(&mut self.width, 1.0..=24.0).show_value(false));
-                }
-                _ => {}
+            if self.color != before {
+                let c = self.color;
+                self.edit_selected(|s| *color_mut(s) = c);
             }
-            if self.tool == Tool::Step {
+            ui.separator();
+            let sel_size = picked.iter().find_map(size_of);
+            let sel_width = picked.iter().find_map(width_of);
+            let sel_fill = picked.iter().find_map(fill_of);
+            let tool_size = matches!(self.tool, Tool::Text | Tool::Step) || self.typing.is_some();
+            let tool_width = matches!(self.tool, Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Line | Tool::Pen);
+            let tool_fill = matches!(self.tool, Tool::Rect | Tool::Ellipse);
+            if sel_size.is_some() || (!has_sel && tool_size) {
+                ui.label("Size");
+                let mut v = sel_size.unwrap_or(self.text_size);
+                if ui.add(egui::Slider::new(&mut v, 10.0..=120.0).show_value(false)).changed() {
+                    self.text_size = v;
+                    self.edit_selected(|s| set_size(s, v));
+                }
+            }
+            if sel_width.is_some() || (!has_sel && tool_width) {
+                ui.label("Line");
+                let mut v = sel_width.unwrap_or(self.width);
+                if ui.add(egui::Slider::new(&mut v, 1.0..=24.0).show_value(false)).changed() {
+                    self.width = v;
+                    self.edit_selected(|s| set_width(s, v));
+                }
+            }
+            if sel_fill.is_some() || (!has_sel && tool_fill) {
+                let mut v = sel_fill.unwrap_or(self.fill);
+                if ui.checkbox(&mut v, "Filled").changed() {
+                    self.fill = v;
+                    self.edit_selected(|s| set_fill(s, v));
+                }
+            }
+            if self.tool == Tool::Step && !has_sel {
                 ui.label(egui::RichText::new(format!("next: {}", self.step)).color(weak));
                 if ui.small_button("restart at 1").clicked() {
                     self.step = 1;
+                }
+            }
+            if has_sel {
+                ui.separator();
+                ui.label(egui::RichText::new(format!("{} selected", picked.len())).color(weak));
+                if picked.len() == 1 && matches!(picked[0], Shape::Text { .. }) && self.typing.is_none() && ui.button("Edit text").on_hover_text("Or click the text again, or press Enter").clicked() {
+                    let i = self.selected[0];
+                    self.edit_text(i);
+                }
+                if ui.button("To front").on_hover_text("In front of everything else drawn").clicked() {
+                    self.restack_selected(true);
+                }
+                if ui.button("To back").on_hover_text("Behind everything else drawn").clicked() {
+                    self.restack_selected(false);
+                }
+                if ui.button("Delete").on_hover_text("Delete key").clicked() {
+                    self.delete_selected();
                 }
             }
             ui.separator();
@@ -454,21 +927,21 @@ impl Editor {
                 "Save over the picture (Ctrl+S)"
             };
             if crate::icons::strong_button(ui, done_label, accent.gamma_multiply(0.55)).on_hover_text(done_tip).clicked() {
-                out = Some(Outcome::Done(self.flatten()));
+                out = Some(Outcome::Done(self.finish()));
             }
-            if self.source.is_some() && ui.button("Save as new picture").clicked() {
-                out = Some(Outcome::SaveCopy(self.flatten()));
+            if self.source.is_some() && ui.button("Save as new picture").on_hover_text("Ctrl+Shift+S").clicked() {
+                out = Some(Outcome::SaveCopy(self.finish()));
             }
             if ui.button("Copy").on_hover_text("Ctrl+C").clicked() {
-                out = Some(Outcome::Copy(self.flatten()));
+                out = Some(Outcome::Copy(self.finish()));
             }
             if ui.button("Upload").clicked() {
-                out = Some(Outcome::Upload(self.flatten()));
+                out = Some(Outcome::Upload(self.finish()));
             }
             if ui.button("Pin to screen").clicked() {
-                out = Some(Outcome::Pin(self.flatten()));
+                out = Some(Outcome::Pin(self.finish()));
             }
-            if ui.button("Close").clicked() {
+            if ui.button("Close").on_hover_text("Ctrl+W").clicked() {
                 out = Some(Outcome::Close);
             }
             ui.label(egui::RichText::new(format!("{} × {}", self.base.width(), self.base.height())).color(weak));
@@ -495,44 +968,113 @@ impl Editor {
         }
         let to_screen = |p: Pos2| img_rect.min + p.to_vec2() * scale;
         let to_img = |p: Pos2| Pos2::new(((p.x - img_rect.min.x) / scale).clamp(0.0, iw), ((p.y - img_rect.min.y) / scale).clamp(0.0, ih));
+        // How near counts (a pick, a guideline): a few screen pixels, in picture pixels.
+        let tol = 7.0 / scale;
+        let (alt, shift_held) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+        self.guide_lines.clear();
+        self.view = (img_rect, scale);
 
-        for s in self.shapes.iter().chain(self.live.iter()) {
+        for (i, s) in self.shapes.iter().enumerate() {
+            if self.editing != Some(i) {
+                paint_shape(&painter, s, &to_screen, scale);
+            }
+        }
+        if let Some(s) = &self.live {
             paint_shape(&painter, s, &to_screen, scale);
         }
 
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
+        let handles = self.handles(&to_screen);
+        let handle_at = |p: Pos2| handles.iter().find(|(_, hp)| hp.distance(p) <= 8.0).map(|h| h.0);
+        // Shapes that line up as they're drawn (the pen draws freely).
+        let snaps = matches!(self.tool, Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Line | Tool::Highlight);
         if resp.hovered() {
-            ui.ctx().set_cursor_icon(if self.tool == Tool::Text { egui::CursorIcon::Text } else { egui::CursorIcon::Crosshair });
+            let icon = match self.tool {
+                Tool::Text => egui::CursorIcon::Text,
+                Tool::Select => match (&self.sel_drag, pointer) {
+                    (Some(SelDrag::Move { .. }), _) => egui::CursorIcon::Grabbing,
+                    (Some(SelDrag::Marquee { .. }), _) | (_, None) => egui::CursorIcon::Default,
+                    (_, Some(p)) => match handle_at(p) {
+                        Some(Handle::Side(sx, sy)) => match (sx, sy) {
+                            (0, _) => egui::CursorIcon::ResizeVertical,
+                            (_, 0) => egui::CursorIcon::ResizeHorizontal,
+                            (a, b) if a == b => egui::CursorIcon::ResizeNwSe,
+                            _ => egui::CursorIcon::ResizeNeSw,
+                        },
+                        Some(Handle::End(_)) => egui::CursorIcon::Crosshair,
+                        None if self.hit_at(to_img(p), tol).is_some() => egui::CursorIcon::Move,
+                        None => egui::CursorIcon::Default,
+                    },
+                },
+                _ => egui::CursorIcon::Crosshair,
+            };
+            ui.ctx().set_cursor_icon(icon);
         }
-        // Drawing.
+        // Drawing, and dragging with Select.
         if resp.drag_started() {
-            if let Some(p) = pointer {
+            // Where the press began (the drag is noticed a few pixels later).
+            if let Some(p) = ui.input(|i| i.pointer.press_origin()).or(pointer) {
+                self.commit_typing();
                 let a = to_img(p);
-                self.drag_start = Some(a);
-                self.typing = None;
-                self.live = self.make(a, a);
+                if self.tool == Tool::Select {
+                    let orig = self.shapes.clone();
+                    self.sel_drag = Some(match handle_at(p) {
+                        Some(Handle::End(end)) => SelDrag::End { end, orig },
+                        Some(Handle::Side(sx, sy)) => SelDrag::Resize { sx, sy, start: a, from: self.selection_bounds().unwrap_or(Rect::NOTHING), orig },
+                        None => match self.hit_at(a, tol) {
+                            Some(i) => {
+                                if !self.selected.contains(&i) {
+                                    if !shift_held {
+                                        self.selected.clear();
+                                    }
+                                    self.selected.push(i);
+                                    self.sel_snapped = false;
+                                }
+                                SelDrag::Move { start: a, orig }
+                            }
+                            None => {
+                                if !shift_held {
+                                    self.selected.clear();
+                                }
+                                self.sel_snapped = false;
+                                SelDrag::Marquee { a, b: a }
+                            }
+                        },
+                    });
+                } else {
+                    let a = if snaps { self.snap_point(a, &[], tol, alt) } else { a };
+                    self.drag_start = Some(a);
+                    self.live = self.make(a, a);
+                }
             }
         }
         if resp.dragged() {
-            if let (Some(a), Some(p)) = (self.drag_start, pointer) {
+            if let Some(p) = pointer {
                 let b = to_img(p);
-                if let Some(Shape::Pen { points, .. }) = &mut self.live {
-                    if points.last().is_none_or(|l| l.distance(b) > 1.0 / scale) {
-                        points.push(b);
+                if self.tool == Tool::Select {
+                    self.drag_select(b, tol, alt, shift_held);
+                } else if let Some(a) = self.drag_start {
+                    if let Some(Shape::Pen { points, .. }) = &mut self.live {
+                        if points.last().is_none_or(|l| l.distance(b) > 1.0 / scale) {
+                            points.push(b);
+                        }
+                    } else {
+                        let b = if snaps { self.snap_point(b, &[], tol, alt) } else { b };
+                        self.live = self.make(a, b);
                     }
-                } else {
-                    self.live = self.make(a, b);
-                }
-                // Area tools show the area being chosen.
-                if matches!(self.tool, Tool::Blur | Tool::Pixelate | Tool::Redact | Tool::Crop) {
-                    let r = Rect::from_two_pos(to_screen(a), to_screen(b));
-                    painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
-                    painter.rect_stroke(r.expand(1.5), CornerRadius::ZERO, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+                    // Area tools show the area being chosen.
+                    if matches!(self.tool, Tool::Blur | Tool::Pixelate | Tool::Redact | Tool::Crop) {
+                        let r = Rect::from_two_pos(to_screen(a), to_screen(b));
+                        painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
+                        painter.rect_stroke(r.expand(1.5), CornerRadius::ZERO, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+                    }
                 }
             }
         }
         if resp.drag_stopped() {
-            if let (Some(a), Some(p)) = (self.drag_start.take(), pointer) {
+            if self.tool == Tool::Select {
+                self.end_select_drag(3.0 / scale);
+            } else if let (Some(a), Some(p)) = (self.drag_start.take(), pointer) {
                 let b = to_img(p);
                 match self.tool {
                     Tool::Blur | Tool::Pixelate | Tool::Redact | Tool::Crop => self.raster_op(self.tool, a, b),
@@ -551,20 +1093,111 @@ impl Editor {
         if resp.clicked() {
             if let Some(p) = pointer {
                 let at = to_img(p);
+                self.commit_typing();
+                let hit = self.hit_at(at, tol);
                 match self.tool {
-                    Tool::Text => {
-                        self.commit_typing();
-                        self.typing = Some((at, String::new()));
-                    }
+                    Tool::Select => match hit {
+                        Some(i) if shift_held => {
+                            if let Some(k) = self.selected.iter().position(|&x| x == i) {
+                                self.selected.remove(k);
+                            } else {
+                                self.selected.push(i);
+                            }
+                            self.sel_snapped = false;
+                        }
+                        // A click on the one selected text: retype it.
+                        Some(i) if self.selected == [i] && matches!(self.shapes.get(i), Some(Shape::Text { .. })) => self.edit_text(i),
+                        Some(i) => {
+                            self.selected = vec![i];
+                            self.sel_snapped = false;
+                        }
+                        None => {
+                            if !shift_held {
+                                self.selected.clear();
+                            }
+                            self.sel_snapped = false;
+                        }
+                    },
+                    Tool::Text => match hit {
+                        // A click on a text that's there: retype it.
+                        Some(i) if matches!(self.shapes.get(i), Some(Shape::Text { .. })) => self.edit_text(i),
+                        _ => {
+                            let at = self.snap_point(at, &[], tol, alt);
+                            self.typing = Some((at, String::new()));
+                        }
+                    },
                     Tool::Step => {
+                        let at = self.snap_point(at, &[], tol, alt);
                         let n = self.step;
                         self.commit(Shape::Step { pos: at, n, color: self.color, size: self.text_size });
                         self.step = n + 1;
+                    }
+                    // A click (not a drag) on something drawn picks it.
+                    Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Line | Tool::Pen | Tool::Highlight => {
+                        if let Some(i) = hit {
+                            self.set_tool(Tool::Select);
+                            self.selected = vec![i];
+                            self.sel_snapped = false;
+                        }
                     }
                     _ => {}
                 }
             }
         }
+
+        // What's under the pointer, the selection with its grips, the box being dragged and the
+        // guidelines.
+        if self.tool == Tool::Select && self.sel_drag.is_none() {
+            if let Some(i) = resp.hover_pos().and_then(|p| self.hit_at(to_img(p), tol)) {
+                if !self.selected.contains(&i) {
+                    let r = screen_rect(outer_bounds(&self.shapes[i]), &to_screen).expand(3.0);
+                    painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.0, accent.gamma_multiply(0.7)), StrokeKind::Outside);
+                }
+            }
+        }
+        for &i in &self.selected {
+            if self.editing == Some(i) {
+                continue;
+            }
+            if let Some(s) = self.shapes.get(i) {
+                let r = screen_rect(outer_bounds(s), &to_screen).expand(3.0);
+                dashed_rect(&painter, r, Stroke::new(1.5, accent));
+            }
+        }
+        if !matches!(self.sel_drag, Some(SelDrag::Move { .. })) {
+            for (h, p) in self.handles(&to_screen) {
+                match h {
+                    Handle::End(_) => {
+                        painter.circle_filled(p, 5.0, Color32::WHITE);
+                        painter.circle_stroke(p, 5.0, Stroke::new(1.5, accent));
+                    }
+                    Handle::Side(..) => {
+                        let r = Rect::from_center_size(p, egui::vec2(9.0, 9.0));
+                        painter.rect_filled(r, CornerRadius::same(1), Color32::WHITE);
+                        painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.5, accent), StrokeKind::Inside);
+                    }
+                }
+            }
+        }
+        if let Some(SelDrag::Marquee { a, b }) = &self.sel_drag {
+            let r = Rect::from_two_pos(to_screen(*a), to_screen(*b));
+            painter.rect_filled(r, CornerRadius::ZERO, accent.gamma_multiply(0.15));
+            painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.0, accent), StrokeKind::Inside);
+        }
+        let guide = Stroke::new(1.0, Color32::from_rgb(0xFF, 0x4D, 0x8D));
+        let mut seen: Vec<Guide> = Vec::new();
+        for g in self.guide_lines.clone() {
+            if seen.contains(&g) {
+                continue;
+            }
+            seen.push(g);
+            let pts = match g {
+                Guide::V(x) => [to_screen(Pos2::new(x, 0.0)), to_screen(Pos2::new(x, ih))],
+                Guide::H(y) => [to_screen(Pos2::new(0.0, y)), to_screen(Pos2::new(iw, y))],
+            };
+            painter.extend(egui::Shape::dashed_line(&pts, guide, 6.0, 4.0));
+        }
+
         // Text being typed.
         if let Some((pos, mut text)) = self.typing.take() {
             let sp = to_screen(pos);
@@ -594,16 +1227,37 @@ impl Editor {
                 self.commit_typing();
             } else if keep {
                 self.typing = Some((pos, text));
+            } else {
+                // Escape: a retyped text stays as it was.
+                self.editing = None;
             }
         }
         out
     }
 
     fn commit_typing(&mut self) {
+        let editing = self.editing.take();
         if let Some((pos, text)) = self.typing.take() {
-            if !text.trim().is_empty() {
-                self.commit(Shape::Text { pos, text, color: self.color, size: self.text_size });
+            let new = Shape::Text { pos, text: text.clone(), color: self.color, size: self.text_size };
+            match editing {
+                Some(i) if matches!(self.shapes.get(i), Some(Shape::Text { .. })) => {
+                    if text.trim().is_empty() {
+                        // Emptied: the text is gone.
+                        self.snapshot();
+                        self.shapes.remove(i);
+                        self.selected.clear();
+                    } else if self.shapes[i] != new {
+                        self.snapshot();
+                        self.shapes[i] = new;
+                    }
+                }
+                _ => {
+                    if !text.trim().is_empty() {
+                        self.commit(new);
+                    }
+                }
             }
+            self.sel_snapped = false;
         }
     }
 
@@ -624,6 +1278,219 @@ impl Editor {
     pub fn add_for_test(&mut self, s: Shape) {
         self.commit(s);
     }
+}
+
+// ------------------------------------------------------------ picking and changing shapes
+
+/// How wide and tall a text is, laid out as it's saved (one line).
+fn text_extent(text: &str, size: f32) -> egui::Vec2 {
+    use ab_glyph::{Font, FontRef, ScaleFont};
+    match font_bytes().and_then(|b| FontRef::try_from_slice(b).ok()) {
+        Some(font) => {
+            let sf = font.as_scaled(size);
+            let mut x = 0.0f32;
+            let mut prev = None;
+            for ch in text.chars() {
+                let g = font.glyph_id(ch);
+                if let Some(p) = prev {
+                    x += sf.kern(p, g);
+                }
+                x += sf.h_advance(g);
+                prev = Some(g);
+            }
+            egui::vec2(x.max(size * 0.3), sf.ascent() - sf.descent())
+        }
+        None => egui::vec2((text.chars().count() as f32 * size * 0.55).max(size * 0.3), size * 1.2),
+    }
+}
+
+/// The box a shape takes (picture pixels; lines without their thickness).
+fn bounds(s: &Shape) -> Rect {
+    match s {
+        Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } | Shape::Highlight { a, b, .. } => Rect::from_two_pos(*a, *b),
+        Shape::Pen { points, .. } => points.iter().fold(Rect::NOTHING, |r, p| r.union(Rect::from_min_max(*p, *p))),
+        Shape::Text { pos, text, size, .. } => Rect::from_min_size(*pos, text_extent(text, *size)),
+        Shape::Step { pos, size, .. } => Rect::from_center_size(*pos, egui::Vec2::splat(size * 1.5)),
+    }
+}
+
+/// The box a shape covers as drawn: lines with their thickness and an arrow with its head. Things
+/// line up with these edges (the outside of a line), and with their middles.
+fn outer_bounds(s: &Shape) -> Rect {
+    match s {
+        Shape::Rect { width, fill: false, .. } | Shape::Ellipse { width, fill: false, .. } | Shape::Line { width, .. } | Shape::Pen { width, .. } => bounds(s).expand(width / 2.0),
+        Shape::Arrow { a, b, width, .. } => {
+            let (_, head) = arrow_head(*a, *b, *width);
+            head.iter().fold(Rect::from_min_max(*a, *a).expand(width / 2.0), |r, p| r.union(Rect::from_min_max(*p, *p)))
+        }
+        _ => bounds(s),
+    }
+}
+
+fn screen_rect(r: Rect, to_screen: &dyn Fn(Pos2) -> Pos2) -> Rect {
+    Rect::from_two_pos(to_screen(r.min), to_screen(r.max))
+}
+
+fn dashed_rect(p: &egui::Painter, r: Rect, stroke: Stroke) {
+    let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    p.extend(egui::Shape::dashed_line(&pts, stroke, 5.0, 3.0));
+}
+
+fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+    (a + ab * t).distance(p)
+}
+
+/// Whether a point is on a shape: 2 on it, 1 inside an outline (a weaker pick), 0 not.
+fn hit(s: &Shape, p: Pos2, tol: f32) -> u8 {
+    let on = |b: bool| if b { 2 } else { 0 };
+    match s {
+        Shape::Rect { a, b, width, fill, .. } => {
+            let r = Rect::from_two_pos(*a, *b);
+            let m = width / 2.0 + tol;
+            if *fill {
+                on(r.expand(tol).contains(p))
+            } else if r.expand(m).contains(p) && !r.shrink(m).contains(p) {
+                2
+            } else if r.contains(p) {
+                1
+            } else {
+                0
+            }
+        }
+        Shape::Ellipse { a, b, width, fill, .. } => {
+            let r = Rect::from_two_pos(*a, *b);
+            let (rx, ry) = ((r.width() / 2.0).max(0.5), (r.height() / 2.0).max(0.5));
+            let q = p - r.center();
+            let d = ((q.x / rx).powi(2) + (q.y / ry).powi(2)).sqrt();
+            let edge = (d - 1.0).abs() * rx.min(ry) <= width / 2.0 + tol;
+            if *fill {
+                on(d <= 1.0 || edge)
+            } else if edge {
+                2
+            } else if d < 1.0 {
+                1
+            } else {
+                0
+            }
+        }
+        Shape::Line { a, b, width, .. } => on(seg_dist(p, *a, *b) <= width / 2.0 + tol),
+        Shape::Arrow { a, b, width, .. } => on(seg_dist(p, *a, *b) <= width * 1.75 + tol),
+        Shape::Pen { points, width, .. } => {
+            let m = width / 2.0 + tol;
+            on(match points.len() {
+                0 => false,
+                1 => points[0].distance(p) <= m,
+                _ => points.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= m),
+            })
+        }
+        Shape::Highlight { a, b, .. } => on(Rect::from_two_pos(*a, *b).expand(tol).contains(p)),
+        Shape::Text { .. } => on(bounds(s).expand(tol).contains(p)),
+        Shape::Step { pos, size, .. } => on(pos.distance(p) <= size * 0.75 + tol),
+    }
+}
+
+fn shift(s: &mut Shape, d: egui::Vec2) {
+    match s {
+        Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } | Shape::Highlight { a, b, .. } => {
+            *a += d;
+            *b += d;
+        }
+        Shape::Pen { points, .. } => points.iter_mut().for_each(|p| *p += d),
+        Shape::Text { pos, .. } | Shape::Step { pos, .. } => *pos += d,
+    }
+}
+
+/// Stretch a shape from one box to another (a selection being resized). Text and steps grow
+/// with the box's height; line thickness stays.
+fn remap(s: &mut Shape, from: Rect, to: Rect) {
+    let kx = if from.width() > 0.01 { to.width() / from.width() } else { 1.0 };
+    let ky = if from.height() > 0.01 { to.height() / from.height() } else { 1.0 };
+    let m = |p: Pos2| Pos2::new(to.min.x + (p.x - from.min.x) * kx, to.min.y + (p.y - from.min.y) * ky);
+    match s {
+        Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } | Shape::Highlight { a, b, .. } => {
+            *a = m(*a);
+            *b = m(*b);
+        }
+        Shape::Pen { points, .. } => points.iter_mut().for_each(|p| *p = m(*p)),
+        Shape::Text { pos, size, .. } => {
+            *pos = m(*pos);
+            *size = (*size * ky).clamp(4.0, 400.0);
+        }
+        Shape::Step { pos, size, .. } => {
+            // Its middle follows the box.
+            let c = m(*pos);
+            *size = (*size * ky).clamp(6.0, 300.0);
+            *pos = c;
+        }
+    }
+}
+
+fn color_mut(s: &mut Shape) -> &mut Color32 {
+    match s {
+        Shape::Rect { color, .. }
+        | Shape::Ellipse { color, .. }
+        | Shape::Arrow { color, .. }
+        | Shape::Line { color, .. }
+        | Shape::Pen { color, .. }
+        | Shape::Highlight { color, .. }
+        | Shape::Text { color, .. }
+        | Shape::Step { color, .. } => color,
+    }
+}
+
+fn size_of(s: &Shape) -> Option<f32> {
+    match s {
+        Shape::Text { size, .. } | Shape::Step { size, .. } => Some(*size),
+        _ => None,
+    }
+}
+
+fn width_of(s: &Shape) -> Option<f32> {
+    match s {
+        Shape::Rect { width, .. } | Shape::Ellipse { width, .. } | Shape::Arrow { width, .. } | Shape::Line { width, .. } | Shape::Pen { width, .. } => Some(*width),
+        _ => None,
+    }
+}
+
+fn fill_of(s: &Shape) -> Option<bool> {
+    match s {
+        Shape::Rect { fill, .. } | Shape::Ellipse { fill, .. } => Some(*fill),
+        _ => None,
+    }
+}
+
+fn set_size(s: &mut Shape, v: f32) {
+    if let Shape::Text { size, .. } | Shape::Step { size, .. } = s {
+        *size = v;
+    }
+}
+
+fn set_width(s: &mut Shape, v: f32) {
+    if let Shape::Rect { width, .. } | Shape::Ellipse { width, .. } | Shape::Arrow { width, .. } | Shape::Line { width, .. } | Shape::Pen { width, .. } = s {
+        *width = v;
+    }
+}
+
+fn set_fill(s: &mut Shape, v: bool) {
+    if let Shape::Rect { fill, .. } | Shape::Ellipse { fill, .. } = s {
+        *fill = v;
+    }
+}
+
+/// The smallest move that puts one of `moving` on one of `targets`, within `tol`: (move, line).
+fn nearest(moving: &[f32], targets: &[f32], tol: f32) -> Option<(f32, f32)> {
+    let mut best: Option<(f32, f32)> = None;
+    for &m in moving {
+        for &t in targets {
+            let d = t - m;
+            if d.abs() <= tol && best.is_none_or(|(bd, _)| d.abs() < bd.abs()) {
+                best = Some((d, t));
+            }
+        }
+    }
+    best
 }
 
 fn pixelate(img: &RgbaImage, block: u32) -> RgbaImage {
@@ -934,6 +1801,232 @@ mod tests {
         // Undo removes the last shape.
         e.undo();
         assert_eq!(e.shapes.len(), 3);
+    }
+
+    /// Select: picking, moving along the guidelines, a box around several, retyping, resizing,
+    /// restacking, deleting, and undo of each.
+    #[test]
+    fn select_move_snap_and_edit() {
+        let base = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(base, None, None);
+        let red = COLORS[0];
+        e.add_for_test(Shape::Rect { a: Pos2::new(100.0, 100.0), b: Pos2::new(200.0, 160.0), color: red, width: 4.0, fill: false });
+        e.add_for_test(Shape::Text { pos: Pos2::new(250.0, 40.0), text: "Note".into(), color: red, size: 20.0 });
+        e.add_for_test(Shape::Line { a: Pos2::new(20.0, 250.0), b: Pos2::new(80.0, 250.0), color: red, width: 3.0 });
+
+        // A click on the box's edge picks it; inside it too when nothing else is there.
+        assert_eq!(e.hit_at(Pos2::new(101.0, 130.0), 5.0), Some(0));
+        assert_eq!(e.hit_at(Pos2::new(150.0, 130.0), 5.0), Some(0));
+        assert_eq!(e.hit_at(Pos2::new(260.0, 48.0), 5.0), Some(1));
+        assert_eq!(e.hit_at(Pos2::new(50.0, 252.0), 5.0), Some(2));
+        assert_eq!(e.hit_at(Pos2::new(350.0, 200.0), 5.0), None);
+
+        // Move the text so its middle is 3 px off the box's middle: it lines up.
+        e.tool = Tool::Select;
+        e.selected = vec![1];
+        let tb = bounds(&e.shapes[1]);
+        let start = tb.center();
+        e.sel_drag = Some(SelDrag::Move { start, orig: e.shapes.clone() });
+        let goal = Pos2::new(300.0, 130.0 + 3.0);
+        e.drag_select(goal, 6.0, false, false);
+        let moved = bounds(&e.shapes[1]);
+        assert!((moved.center().y - 130.0).abs() < 0.01, "middle {:?}", moved.center());
+        assert!(e.guide_lines.contains(&Guide::H(130.0)));
+        e.end_select_drag(1.0);
+        assert_eq!(e.undo.len(), 4, "the move is one undo step");
+        // Alt: placed freely.
+        e.guide_lines.clear();
+        e.sel_drag = Some(SelDrag::Move { start: moved.center(), orig: e.shapes.clone() });
+        e.drag_select(moved.center() + egui::vec2(0.0, 3.0), 6.0, true, false);
+        assert!((bounds(&e.shapes[1]).center().y - 133.0).abs() < 0.01);
+        assert!(e.guide_lines.is_empty());
+        e.end_select_drag(1.0);
+
+        // A box around the box and the line picks both, not the text.
+        e.selected.clear();
+        e.sel_drag = Some(SelDrag::Marquee { a: Pos2::new(10.0, 90.0), b: Pos2::new(210.0, 260.0) });
+        e.end_select_drag(1.0);
+        e.selected.sort();
+        assert_eq!(e.selected, vec![0, 2]);
+
+        // Colour for both at once, one undo step.
+        let blue = COLORS[4];
+        e.edit_selected(|s| *color_mut(s) = blue);
+        e.edit_selected(|s| set_width(s, 9.0));
+        assert!(matches!(e.shapes[0], Shape::Rect { color, width, .. } if color == blue && width == 9.0));
+        assert!(matches!(e.shapes[2], Shape::Line { color, .. } if color == blue));
+        assert!(matches!(e.shapes[1], Shape::Text { color, .. } if color == red));
+        e.undo();
+        assert!(matches!(e.shapes[0], Shape::Rect { color, width, .. } if color == red && width == 4.0));
+        assert!(e.selected.is_empty(), "undo forgets the selection");
+
+        // Retype the text.
+        e.edit_text(1);
+        assert_eq!(e.editing, Some(1));
+        if let Some((_, t)) = e.typing.as_mut() {
+            *t = "Changed".into();
+        }
+        e.commit_typing();
+        assert!(matches!(&e.shapes[1], Shape::Text { text, .. } if text == "Changed"));
+        assert_eq!(e.shapes.len(), 3, "retyped in place, not added");
+
+        // Resize the box from its bottom-right corner to twice its size.
+        e.selected = vec![0];
+        let from = e.selection_bounds().unwrap();
+        e.sel_drag = Some(SelDrag::Resize { sx: 1, sy: 1, start: from.max, from, orig: e.shapes.clone() });
+        e.guides = false;
+        e.drag_select(from.max + from.size(), 6.0, false, false);
+        e.end_select_drag(1.0);
+        assert_eq!(bounds(&e.shapes[0]), Rect::from_min_size(from.min, from.size() * 2.0));
+
+        // To the back, then delete.
+        e.restack_selected(false);
+        assert!(matches!(e.shapes[0], Shape::Rect { .. }));
+        e.selected = vec![2];
+        e.restack_selected(true);
+        assert_eq!(e.selected, vec![2]);
+        e.selected = vec![0, 1];
+        e.delete_selected();
+        assert_eq!(e.shapes.len(), 1);
+        e.undo();
+        assert_eq!(e.shapes.len(), 3);
+    }
+
+    /// With real pointer events, off screen: a click with the Box tool on a drawn box picks it,
+    /// a drag moves it (one undo step), and a drag on empty space boxes things in.
+    #[test]
+    fn select_with_the_pointer() {
+        let ctx = egui::Context::default();
+        let base = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(base, None, None);
+        e.tool = Tool::Rect;
+        e.add_for_test(Shape::Rect { a: Pos2::new(50.0, 50.0), b: Pos2::new(150.0, 120.0), color: COLORS[0], width: 4.0, fill: true });
+        e.add_for_test(Shape::Step { pos: Pos2::new(300.0, 200.0), n: 1, color: COLORS[0], size: 28.0 });
+        let frame = |e: &mut Editor, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                e.ui(ui, Color32::LIGHT_BLUE, Color32::GRAY);
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut e, vec![]);
+        let (rect, scale) = e.view;
+        let at = |p: Pos2| rect.min + p.to_vec2() * scale;
+        let press = |p: Pos2, pressed: bool| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        // Click on the box.
+        let p = at(Pos2::new(100.0, 85.0));
+        frame(&mut e, vec![egui::Event::PointerMoved(p)]);
+        frame(&mut e, vec![press(p, true)]);
+        frame(&mut e, vec![press(p, false)]);
+        assert_eq!(e.tool, Tool::Select);
+        assert_eq!(e.selected, vec![0]);
+        // Drag it 40 picture pixels right.
+        let undo_before = e.undo.len();
+        frame(&mut e, vec![press(p, true)]);
+        for k in 1..=8 {
+            frame(&mut e, vec![egui::Event::PointerMoved(p + egui::vec2(5.0 * k as f32 * scale, 0.0))]);
+        }
+        let q = p + egui::vec2(40.0 * scale, 0.0);
+        frame(&mut e, vec![press(q, false)]);
+        frame(&mut e, vec![]);
+        let b = bounds(&e.shapes[0]);
+        assert!((b.min.x - 90.0).abs() < 1.5 && (b.min.y - 50.0).abs() < 1.5, "moved to {b:?}");
+        assert_eq!(e.undo.len(), undo_before + 1);
+        // A drag on empty space around the step picks it alone.
+        let s = at(Pos2::new(250.0, 160.0));
+        frame(&mut e, vec![egui::Event::PointerMoved(s)]);
+        frame(&mut e, vec![press(s, true)]);
+        for k in 1..=10 {
+            frame(&mut e, vec![egui::Event::PointerMoved(s + egui::vec2(10.0, 9.0) * k as f32 * scale)]);
+        }
+        let end = s + egui::vec2(100.0, 90.0) * scale;
+        frame(&mut e, vec![press(end, false)]);
+        assert_eq!(e.selected, vec![1]);
+    }
+
+    /// Ctrl+S saves, a text still being typed included; with a question open the keys are its own.
+    #[test]
+    fn ctrl_s_saves_while_typing() {
+        let ctx = egui::Context::default();
+        let base = RgbaImage::from_pixel(200, 100, image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(base, None, None);
+        assert!(!e.unsaved());
+        e.tool = Tool::Text;
+        e.typing = Some((Pos2::new(10.0, 10.0), "Hello".into()));
+        assert!(e.unsaved(), "typed text counts as unsaved");
+        let key = |k: egui::Key, m: egui::Modifiers| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m };
+        let run = |e: &mut Editor, events: Vec<egui::Event>| {
+            let mut got = None;
+            let events: Vec<egui::Event> = std::iter::once(egui::Event::ModifiersChanged(egui::Modifiers::COMMAND)).chain(events).collect();
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| got = e.ui(ui, Color32::LIGHT_BLUE, Color32::GRAY));
+            out.textures_delta.clear();
+            got
+        };
+        e.keys_off = true;
+        assert!(run(&mut e, vec![key(egui::Key::S, egui::Modifiers::COMMAND)]).is_none());
+        e.keys_off = false;
+        match run(&mut e, vec![key(egui::Key::S, egui::Modifiers::COMMAND)]) {
+            Some(Outcome::Done(img)) => assert_eq!(img.dimensions(), (200, 100)),
+            _ => panic!("Ctrl+S didn't save"),
+        }
+        assert!(matches!(&e.shapes[..], [Shape::Text { text, .. }] if text == "Hello"));
+        assert!(matches!(run(&mut e, vec![key(egui::Key::W, egui::Modifiers::COMMAND)]), Some(Outcome::Close)));
+        // The picture as opened stays at hand (leaving without the edits).
+        assert_eq!(e.original_image().get_pixel(10, 10).0, [255, 255, 255, 255]);
+    }
+
+    /// Things line up with the outside of a line, not its middle; a box's middle still counts.
+    #[test]
+    fn guides_use_the_outside_of_lines() {
+        let base = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
+        let mut e = Editor::new(base, None, None);
+        e.add_for_test(Shape::Rect { a: Pos2::new(100.0, 100.0), b: Pos2::new(200.0, 160.0), color: COLORS[0], width: 10.0, fill: false });
+        e.add_for_test(Shape::Text { pos: Pos2::new(300.0, 250.0), text: "Hi".into(), color: COLORS[0], size: 20.0 });
+        e.tool = Tool::Select;
+        e.selected = vec![1];
+        // The text's top 3 px under the box's drawn bottom (160 + 5): it sits right under the line.
+        let tb = bounds(&e.shapes[1]);
+        e.sel_drag = Some(SelDrag::Move { start: tb.min, orig: e.shapes.clone() });
+        e.drag_select(Pos2::new(300.0, 168.0), 6.0, false, false);
+        assert!((bounds(&e.shapes[1]).min.y - 165.0).abs() < 0.01, "top {:?}", bounds(&e.shapes[1]));
+        assert!(e.guide_lines.contains(&Guide::H(165.0)));
+        // Its left edge to the box's drawn left (100 - 5).
+        e.guide_lines.clear();
+        e.drag_select(Pos2::new(97.0, 230.0), 6.0, false, false);
+        assert!((bounds(&e.shapes[1]).min.x - 95.0).abs() < 0.01);
+        e.end_select_drag(1.0);
+        // Resizing a box: its drawn edge meets the other's drawn edge.
+        e.add_for_test(Shape::Rect { a: Pos2::new(250.0, 20.0), b: Pos2::new(300.0, 60.0), color: COLORS[0], width: 10.0, fill: false });
+        e.selected = vec![2];
+        e.guides = true;
+        let from = e.selection_bounds().unwrap();
+        e.sel_drag = Some(SelDrag::Resize { sx: 0, sy: 1, start: from.max, from, orig: e.shapes.clone() });
+        // Bottom pulled to 92: drawn bottom 97, 2 px from the other box's drawn top (95).
+        e.drag_select(Pos2::new(from.max.x, 92.0), 6.0, false, false);
+        assert!(matches!(e.shapes[2], Shape::Rect { b, .. } if (b.y - 90.0).abs() < 0.01), "{:?}", e.shapes[2]);
+    }
+
+    /// Text grows with its box when resized; a line's ends move on their own.
+    #[test]
+    fn resize_text_and_line_ends() {
+        let mut t = Shape::Text { pos: Pos2::new(10.0, 10.0), text: "Hi".into(), color: Color32::BLACK, size: 20.0 };
+        let from = bounds(&t);
+        let to = Rect::from_min_size(from.min, from.size() * 2.0);
+        remap(&mut t, from, to);
+        assert!(matches!(t, Shape::Text { size, .. } if (size - 40.0).abs() < 0.01));
+
+        let base = RgbaImage::from_pixel(200, 200, image::Rgba([0, 0, 0, 255]));
+        let mut e = Editor::new(base, None, None);
+        e.add_for_test(Shape::Arrow { a: Pos2::new(10.0, 10.0), b: Pos2::new(50.0, 10.0), color: Color32::WHITE, width: 4.0 });
+        e.tool = Tool::Select;
+        e.selected = vec![0];
+        assert_eq!(e.handles(&|p: Pos2| p).len(), 2);
+        e.sel_drag = Some(SelDrag::End { end: true, orig: e.shapes.clone() });
+        e.drag_select(Pos2::new(98.0, 60.0), 4.0, false, false);
+        e.end_select_drag(1.0);
+        // The end lands on the picture's middle (100), a guideline.
+        assert!(matches!(e.shapes[0], Shape::Arrow { a, b, .. } if a == Pos2::new(10.0, 10.0) && b == Pos2::new(100.0, 60.0)));
     }
 
     #[test]
