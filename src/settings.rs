@@ -341,6 +341,8 @@ pub struct Settings {
     pub toast_preview: bool,
     /// Started with Windows: stay in the tray (else the window opens, centered).
     pub start_in_tray: bool,
+    /// The image editor's guidelines: things being placed or moved line up with the others.
+    pub editor_guides: bool,
     pub screenshots_folder: String,
     pub subfolder_pattern: String,
     pub name_pattern: String,
@@ -692,6 +694,7 @@ impl Default for Settings {
             show_notification: true,
             toast_preview: true,
             start_in_tray: true,
+            editor_guides: true,
             screenshots_folder: String::new(),
             subfolder_pattern: "%y-%mo".into(),
             name_pattern: "%ra{10}".into(),
