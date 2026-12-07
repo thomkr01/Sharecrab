@@ -13,6 +13,7 @@ mod cloud;
 mod clock;
 #[cfg(windows)]
 mod convert;
+mod colorpick;
 mod compare;
 mod editor;
 #[cfg(windows)]
