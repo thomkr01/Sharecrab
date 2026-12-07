@@ -20,6 +20,13 @@ pub fn cap_offset(p: &egui::Painter, font: &FontId) -> f32 {
 
 /// Draw an icon so that what's visible of it is centred on `at`.
 pub fn draw(p: &egui::Painter, at: Pos2, icon: &str, font: FontId, color: Color32) {
+    // Windows' own icons (Segoe MDL2: the mouse pointer, the grid...) live in the icon font
+    // only; text fonts would show an empty box for them.
+    let font = if icon.chars().next().is_some_and(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) {
+        FontId::new(font.size, egui::FontFamily::Name(crate::ui::ICONS.into()))
+    } else {
+        font
+    };
     let g = p.layout_no_wrap(icon.into(), font, color);
     if g.mesh_bounds.is_finite() {
         p.galley(at - g.mesh_bounds.center().to_vec2(), g, color);
@@ -174,3 +181,4 @@ mod tests {
         assert_eq!(split("✖"), ("✖", ""));
     }
 }
+
