@@ -408,8 +408,15 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
 /// Check at start (after a minute, so starting stays quick) and then every 24 hours, as ShareX
 /// checks at start-up and periodically.
 pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
+    // The builder's test copy (SharecrabDev) never checks by itself: its update window would
+    // pop up beside the installed Sharecrab's.
+    if cfg!(debug_assertions) {
+        return;
+    }
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(60));
+        // Soon after every start (a fresh start shows the update window when there is one), then
+        // once a day.
+        std::thread::sleep(Duration::from_secs(5));
         loop {
             let s = shared.settings();
             if (s.auto_check_update || s.auto_download_update) && repository(&s).is_some() {

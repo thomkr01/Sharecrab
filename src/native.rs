@@ -404,12 +404,48 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
 }
 
+/// The window was closed with X: the next time it opens, in the middle of the screen (it keeps
+/// its place when it was only minimised or hidden otherwise).
+static CENTER_NEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn center_next_show() {
+    CENTER_NEXT.store(true, Ordering::SeqCst);
+}
+
+pub fn take_center_next() -> bool {
+    CENTER_NEXT.swap(false, Ordering::SeqCst)
+}
+
+/// Put a window in the middle of the screen the pointer is on (its work area), keeping its size.
+pub unsafe fn center_window(hwnd: HWND) {
+    let mut r: RECT = std::mem::zeroed();
+    if GetWindowRect(hwnd, &mut r) == 0 {
+        return;
+    }
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    let mut pt = POINT { x: 0, y: 0 };
+    GetCursorPos(&mut pt);
+    let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(mon, &mut mi) == 0 {
+        return;
+    }
+    let wa = mi.rcWork;
+    let x = wa.left + ((wa.right - wa.left) - w).max(0) / 2;
+    let y = wa.top + ((wa.bottom - wa.top) - h).max(0) / 2;
+    SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 unsafe fn show_main() {
     let (main, shared) = match HOST.with(|h| h.borrow().as_ref().map(|x| (main_window(), x.shared.clone()))) {
         Some(v) => v,
         None => return,
     };
     if !main.is_null() {
+        if CENTER_NEXT.swap(false, Ordering::SeqCst) && IsIconic(main) == 0 {
+            center_window(main);
+        }
         ShowWindow(main, SW_SHOW);
         if IsIconic(main) != 0 {
             ShowWindow(main, SW_RESTORE);
@@ -1325,6 +1361,8 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
     let mut released_at: Option<std::time::Instant> = None;
     // The bar: progress and buttons, left out of the pictures. Without it, Esc and hotkeys still work.
     let bar = crate::scrollui::show(area, auto);
+    // The area outlined while it's captured, so it's clear what is being taken.
+    let outline = crate::scrollui::outline(area);
     shared.send(Event::Status("Scrolling capture: scroll for yourself or let Sharecrab scroll; Done or the same hotkey finishes, Esc keeps what's joined, Cancel throws it away.".into()));
     let scroll_hotkeys: Vec<usize> = shared.settings().hotkeys.iter().enumerate().filter(|(_, k)| k.action == Action::ScrollingCapture).map(|(i, _)| i + 1).collect();
     let (mut notches, mut still, mut misses) = (3i32, 0, 0);
@@ -1432,6 +1470,9 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
                 notches = (notches / 2).max(1);
             }
         }
+    }
+    if let Some(o) = outline {
+        DestroyWindow(o);
     }
     if let Some(b) = bar {
         DestroyWindow(b);
