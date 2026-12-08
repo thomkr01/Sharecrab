@@ -230,3 +230,12 @@ mod tests {
         }
     }
 }
+
+/// A game has the screen to itself (exclusive Direct3D fullscreen): switching to another window
+/// would knock it out of fullscreen. Borderless and maximised windows don't count.
+#[cfg(windows)]
+pub fn exclusive_fullscreen() -> bool {
+    use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
+    let mut state = 0;
+    unsafe { SHQueryUserNotificationState(&mut state) >= 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN }
+}

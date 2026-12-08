@@ -211,6 +211,8 @@ pub struct App {
     leaving: Option<Leave>,
     /// The question has been drawn once (the click or key that opened it doesn't answer it).
     leaving_seen: bool,
+    /// The lone update window was brought in front.
+    update_raised: bool,
     /// Bring the editor's window forward on the next frame.
     editor_focus: bool,
     /// The editor window (0 until it's made).
@@ -278,6 +280,8 @@ impl App {
         if shot.is_none() {
             // The tray helper is already running (started before the window).
             crate::native::set_main_window(main_hwnd);
+            // Hotkeys in games: listen for key presses now that the window system is running.
+            crate::native::listen_keys();
         }
         let mut items = history::load();
         crate::trace("history loaded");
@@ -319,6 +323,7 @@ impl App {
             update_alone: false,
             leaving: None,
             leaving_seen: false,
+            update_raised: false,
             editor_focus: false,
             editor_hwnd: 0,
             startup_update_shown: false,
@@ -391,6 +396,8 @@ impl App {
                 app.update = Some(crate::updates::Release { version: "0.1.5".into(), page: String::new(), setup: Some("https://example.invalid/Sharecrab-Setup.exe".into()), checksum: None, notes: "What's new in this version.".into(), prerelease: false, published: String::new(), sha256: None });
                 app.update_hidden = false;
                 app.update_alone = true;
+                // The tray check: shown later, once hidden.
+                app.update_hidden = std::env::var_os("SHARECRAB_PREVIEW_HIDDEN").is_some();
             }
             Ok("about-downloading") => {
                 app.page = Page::About;
@@ -1029,6 +1036,19 @@ impl App {
         };
         *frames += 1;
         ctx.request_repaint();
+        // A check of the tray (main window hidden): survived this many frames, say so and end.
+        if std::env::var_os("SHARECRAB_PREVIEW_HIDDEN").is_some() {
+            // The update window comes once the main window is hidden (as at start-up).
+            if *frames == 20 {
+                self.update_hidden = false;
+            }
+            if *frames == 60 {
+                let _ = std::fs::write(path.with_extension("hidden-ok"), "ok");
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
         if *frames == 120 {
             let path = path.clone();
             let done2 = done.clone();
@@ -3305,9 +3325,10 @@ impl App {
         }
         let title = format!("{} editor", crate::APP_NAME);
         let (w, h) = (1180.0, 800.0);
-        // Never over a fullscreen game: it opens behind, without taking the focus.
+        // In front of everything, as when Windows opens something; only a game that has the
+        // screen to itself (exclusive fullscreen, which switching away would knock out) keeps it.
         #[cfg(windows)]
-        let game = crate::gamecap::fullscreen_foreground().is_some();
+        let game = crate::gamecap::exclusive_fullscreen();
         #[cfg(not(windows))]
         let game = false;
         let mut vb = egui::ViewportBuilder::default().with_title(title.clone()).with_inner_size([w, h]).with_min_inner_size([640.0, 420.0]).with_icon(app_icon()).with_taskbar(true);
@@ -3323,6 +3344,9 @@ impl App {
         }
         let id = egui::ViewportId::from_hash_of("image-editor");
         let dark = s.dark_theme;
+        if !window_made(ctx, id, vb.clone()) {
+            return;
+        }
         ctx.show_viewport_immediate(id, vb, |ui, _class| {
             let vctx = ui.ctx().clone();
             if vctx.input(|i| i.viewport().close_requested()) {
@@ -3703,14 +3727,13 @@ impl App {
     fn bring_to_front(&mut self, ctx: &egui::Context) {
         #[cfg(windows)]
         unsafe {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_SHOW};
             if self.main_hwnd != 0 {
                 // Closed with X before: back in the middle of the screen.
                 if crate::native::take_center_next() {
                     crate::native::center_window(self.main_hwnd as _);
                 }
-                ShowWindow(self.main_hwnd as _, SW_SHOW);
-                SetForegroundWindow(self.main_hwnd as _);
+                // In front of every window, as when Windows opens something.
+                raise_window(self.main_hwnd);
             }
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -3781,7 +3804,7 @@ impl App {
             // Keep drawing while the app's own window stays hidden.
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             let (w, h) = (460.0, 270.0);
-            let mut vb = egui::ViewportBuilder::default().with_title("Sharecrab").with_inner_size([w, h]).with_resizable(false).with_minimize_button(false).with_maximize_button(false);
+            let mut vb = egui::ViewportBuilder::default().with_title(UPDATE_TITLE).with_inner_size([w, h]).with_resizable(false).with_minimize_button(false).with_maximize_button(false);
             #[cfg(windows)]
             {
                 // The middle of the screen the pointer is on.
@@ -3790,7 +3813,26 @@ impl App {
                 vb = vb.with_position([(m.x as f32 + m.w as f32 / 2.0) / scale - w / 2.0, (m.y as f32 + m.h as f32 / 2.0) / scale - h / 2.0]);
             }
             let downloading = self.update_downloading;
-            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("update-alone"), vb, |ctx, _| {
+            // Pictures and checks of the app: far off screen, never in front.
+            if self.shot.is_some() {
+                vb = vb.with_position([-20000.0, -20000.0]).with_active(false);
+                self.update_raised = true;
+            }
+            let id = egui::ViewportId::from_hash_of("update-alone");
+            if !window_made(ctx, id, vb.clone()) {
+                return;
+            }
+            // Once made: straight in front of every window.
+            #[cfg(windows)]
+            if !std::mem::replace(&mut self.update_raised, true) {
+                if let Some(h) = own_window_by_title(UPDATE_TITLE) {
+                    style_title_bar(h, s.dark_theme);
+                    raise_window(h);
+                } else {
+                    self.update_raised = false;
+                }
+            }
+            ctx.show_viewport_immediate(id, vb, |ctx, _| {
                 if ctx.input(|i| i.viewport().close_requested()) {
                     later = true;
                 }
@@ -3821,6 +3863,7 @@ impl App {
     /// the notification and the tray dot tell instead).
     fn show_update_window(&mut self, ctx: &egui::Context) {
         self.update_hidden = false;
+        self.update_raised = false;
         #[cfg(windows)]
         if crate::gamecap::fullscreen_foreground().is_none() {
             // In the tray: the window on its own; open: inside the app, brought forward.
@@ -5406,13 +5449,47 @@ pub const PICTURE_TEXTURE: egui::TextureOptions = egui::TextureOptions {
 /// Bring one of this program's windows to the front (restored if minimised) and give it the focus.
 #[cfg(windows)]
 fn raise_window(hwnd: isize) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
+    };
     unsafe {
         let h = hwnd as _;
-        if IsIconic(h) != 0 {
-            ShowWindow(h, SW_RESTORE);
-        }
+        ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
+        // Windows only lets the program in use bring a window forward. Joining its input for a
+        // moment makes this one count as in use, as when Windows itself opens something.
+        let me = GetCurrentThreadId();
+        let front = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+        let joined = front != 0 && front != me && AttachThreadInput(me, front, 1) != 0;
+        // Above every window, then back among them (so it doesn't stay pinned on top).
+        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         BringWindowToTop(h);
         SetForegroundWindow(h);
+        SetFocus(h);
+        if joined {
+            AttachThreadInput(me, front, 0);
+        }
     }
+}
+
+/// The lone update window's title (Sharecrab's own window is "Sharecrab").
+const UPDATE_TITLE: &str = if cfg!(debug_assertions) { "SharecrabDev update" } else { "Sharecrab update" };
+
+/// Whether a window of its own (a viewport) exists yet, and if not, have it made.
+///
+/// eframe makes a new window only while it handles the window system's events. While Sharecrab's
+/// window sits hidden in the tray, eframe draws from elsewhere, where a new window can't be made,
+/// and stops the program instead (this is what happened when an update was found at start-up).
+/// So a window that doesn't exist yet is asked for "deferred" (eframe makes those right after the
+/// frame, wherever it was drawn from), and drawn the usual way once eframe says it's there.
+fn window_made(ctx: &egui::Context, id: egui::ViewportId, builder: egui::ViewportBuilder) -> bool {
+    let exists = ctx.input(|i| i.raw.viewports.get(&id).is_some_and(|v| v.inner_rect.is_some()));
+    if !exists {
+        ctx.show_viewport_deferred(id, builder, |ui, _| ui.ctx().request_repaint_of(egui::ViewportId::ROOT));
+        ctx.request_repaint();
+    }
+    exists
 }

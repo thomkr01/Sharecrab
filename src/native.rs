@@ -26,6 +26,11 @@ pub const WM_QUIT_HOST: u32 = WM_APP + 4;
 pub const WM_RUN_WINDOW: u32 = WM_APP + 5;
 /// Asked from outside (the installer): quit as if Exit was chosen.
 pub const WM_EXIT_APP: u32 = WM_APP + 6;
+/// A hotkey seen in a key press Windows reported (its row + 1 in wparam): games that read the
+/// keyboard themselves can keep Windows' own hotkeys from ever arriving.
+pub const WM_KEY_COMBO: u32 = WM_APP + 7;
+/// Listen for key presses (raw input) again, once the window system runs.
+pub const WM_LISTEN_KEYS: u32 = WM_APP + 8;
 
 /// Ask a running Sharecrab to quit (it finishes recordings first).
 pub fn ask_to_exit() {
@@ -44,6 +49,13 @@ static AUTO_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// Sharecrab's tray menu is open; a hotkey pressed meanwhile waits until it has closed.
 static IN_TRAY_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PENDING_HOTKEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The hotkeys Windows took for Sharecrab, to know them in reported key presses: (row, key,
+/// modifier bits).
+static COMBOS: std::sync::Mutex<Vec<(usize, u32, u8)>> = std::sync::Mutex::new(Vec::new());
+const M_CTRL: u8 = 1;
+const M_ALT: u8 = 2;
+const M_SHIFT: u8 = 4;
+const M_WIN: u8 = 8;
 
 /// Capture one particular window (picked from the list in the Capture menu).
 pub fn run_window(hwnd: isize) {
@@ -216,6 +228,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
     crate::trace("tray icon added");
     register_hotkeys(hwnd);
     crate::trace("hotkeys registered");
+    register_raw_keys(hwnd);
     // The actions toolbar, when it was open last time.
     let s = shared.settings();
     if s.toolbar_open {
@@ -278,6 +291,14 @@ unsafe fn register_hotkeys(hwnd: HWND) {
             crate::applog::line(&format!("Hotkey register failed: {}, {}", hk.text(), hk.action.label()));
         }
     }
+    // The same keys for key presses Windows reports (only those Windows gave us, so nothing
+    // another program owns is taken).
+    if let Ok(mut c) = COMBOS.lock() {
+        *c = ok
+            .iter()
+            .filter_map(|&id| settings.hotkeys.get(id as usize - 1).map(|hk| (id as usize, hk.key, (hk.ctrl as u8 * M_CTRL) | (hk.alt as u8 * M_ALT) | (hk.shift as u8 * M_SHIFT) | (hk.win as u8 * M_WIN))))
+            .collect();
+    }
     HOST.with(|h| {
         if let Some(host) = h.borrow_mut().as_mut() {
             host.registered = ok;
@@ -294,8 +315,12 @@ unsafe fn register_hotkeys(hwnd: HWND) {
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_HOTKEY => {
+        WM_HOTKEY | WM_KEY_COMBO => {
             let idx = wp as usize;
+            // Raw input and Windows' hotkey can both report one press: it runs once.
+            if !first_press(idx) {
+                return 0;
+            }
             let action = HOST.with(|h| {
                 h.borrow().as_ref().and_then(|host| {
                     host.shared.settings().hotkeys.get(idx.wrapping_sub(1)).map(|k| k.action)
@@ -333,6 +358,14 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_RELOAD_HOTKEYS => {
             register_hotkeys(hwnd);
             0
+        }
+        WM_LISTEN_KEYS => {
+            register_raw_keys(hwnd);
+            0
+        }
+        WM_INPUT => {
+            raw_key(hwnd, lp);
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_SHOW_MAIN => {
             show_main();
@@ -717,7 +750,8 @@ static MODIFIER_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 const EARLY_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Watch modifier keys on a thread of its own (a keyboard hook must answer quickly, and the
-/// helper thread is sometimes busy saving a capture).
+/// helper thread is sometimes busy saving a capture). Hotkeys don't come this way: see
+/// `listen_keys`.
 fn start_key_watch() {
     std::thread::Builder::new()
         .name("sharecrab-keys".into())
@@ -734,6 +768,107 @@ fn start_key_watch() {
             UnhookWindowsHookEx(hook);
         })
         .ok();
+}
+
+/// Ask Windows to tell the helper about every key press, also while another program is in front
+/// ("raw input"). Windows hands key presses to every program that asks for them, before any
+/// program's own keyboard hook could swallow them, and takes nothing away from anyone: so
+/// Sharecrab's hotkeys work in games that keep Windows' hotkeys from arriving (Arma 3 and other
+/// games that read the keyboard themselves). One window per program receives them; the window
+/// system asks for them too when it starts, so this is asked again once it runs.
+pub fn listen_keys() {
+    // The helper may still be starting: it's asked as soon as it's there.
+    std::thread::spawn(|| {
+        for _ in 0..100 {
+            let h = HOST_HWND.load(Ordering::SeqCst);
+            if h != 0 {
+                unsafe { PostMessageW(h as HWND, WM_LISTEN_KEYS, 0, 0) };
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+}
+
+unsafe fn register_raw_keys(hwnd: HWND) {
+    use windows_sys::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_INPUTSINK};
+    let dev = RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x06, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
+    if RegisterRawInputDevices(&dev, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32) == 0 {
+        crate::applog::line("Couldn't listen for hotkeys in games (raw input)");
+    }
+}
+
+/// A key press Windows told us about: Sharecrab's hotkey, when it's one (run once, also when
+/// Windows' own hotkey arrives too).
+unsafe fn raw_key(hwnd: HWND, lp: LPARAM) {
+    use windows_sys::Win32::UI::Input::{GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT, RIM_TYPEKEYBOARD};
+    let mut raw: RAWINPUT = std::mem::zeroed();
+    let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+    let got = GetRawInputData(lp as HRAWINPUT, RID_INPUT, &mut raw as *mut RAWINPUT as *mut _, &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32);
+    if got == u32::MAX || raw.header.dwType != RIM_TYPEKEYBOARD {
+        return;
+    }
+    let k = raw.data.keyboard;
+    // RI_KEY_BREAK = 1 (up), RI_KEY_E0 = 2 (an extended key).
+    let down = k.Flags & 1 == 0;
+    if let Some(row) = combo_press(k.VKey as u32, k.MakeCode as u32, k.Flags & 2 != 0, down) {
+        PostMessageW(hwnd, WM_KEY_COMBO, row, 0);
+    }
+}
+
+/// Modifier keys held now, as Windows reported them.
+static HELD_MODS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The key last pressed and still held (so a held key repeating isn't a new press).
+static HELD_KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A hotkey's press is new: not the same row run a moment ago (Windows' hotkey and raw input
+/// both reporting one press). Only the helper thread calls this.
+fn first_press(row: usize) -> bool {
+    thread_local! {
+        static LAST: RefCell<Option<(usize, std::time::Instant)>> = const { RefCell::new(None) };
+    }
+    LAST.with(|l| {
+        let now = std::time::Instant::now();
+        let mut l = l.borrow_mut();
+        if l.is_some_and(|(r, t)| r == row && now.duration_since(t) < std::time::Duration::from_millis(350)) {
+            return false;
+        }
+        *l = Some((row, now));
+        true
+    })
+}
+
+/// One key going down or up: Sharecrab's hotkey when it is one. Returns the row to run.
+fn combo_press(vk: u32, scan: u32, extended: bool, down: bool) -> Option<usize> {
+    // Print Screen comes with a made-up Shift (scan code 2A or 36, marked extended) on many
+    // keyboards: it isn't a Shift press. Keys Windows can't name (255) aren't hotkeys.
+    if (extended && (scan == 0x2A || scan == 0x36)) || vk == 0xFF {
+        return None;
+    }
+    let bit = match vk as u16 {
+        VK_LCONTROL | VK_RCONTROL | VK_CONTROL => M_CTRL,
+        VK_LMENU | VK_RMENU | VK_MENU => M_ALT,
+        VK_LSHIFT | VK_RSHIFT | VK_SHIFT => M_SHIFT,
+        VK_LWIN | VK_RWIN => M_WIN,
+        _ => 0,
+    };
+    if bit != 0 {
+        if down {
+            HELD_MODS.fetch_or(bit, Ordering::SeqCst);
+        } else {
+            HELD_MODS.fetch_and(!bit, Ordering::SeqCst);
+        }
+        return None;
+    }
+    if !down {
+        let _ = HELD_KEY.compare_exchange(vk, 0, Ordering::SeqCst, Ordering::SeqCst);
+        return None;
+    }
+    if HELD_KEY.swap(vk, Ordering::SeqCst) == vk {
+        return None;
+    }
+    let mods = HELD_MODS.load(Ordering::SeqCst);
+    COMBOS.lock().ok()?.iter().find(|(_, k, m)| *k == vk && *m == mods).map(|(row, _, _)| *row)
 }
 
 unsafe extern "system" fn key_watch(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -2636,4 +2771,90 @@ pub fn measure_picker() -> Option<PickerFacts> {
 /// How bright the region picker keeps what's outside the selection (one colour channel).
 pub fn dim_value(v: u8) -> u8 {
     (v as u16 * 4 / 5) as u8
+}
+
+#[cfg(test)]
+mod hotkey_watch_tests {
+    use super::*;
+
+    /// Reported key presses are known as Sharecrab's hotkeys: Print Screen alone (also with the made-up
+    /// Shift many keyboards send with it), Shift + Print Screen, Ctrl + Shift + a letter; a held
+    /// key repeating isn't a new press; keys that aren't hotkeys pass by. One press seen twice
+    /// (Windows and the watch) runs once.
+    #[test]
+    fn hotkeys_are_known_in_key_presses() {
+        let snap = VK_SNAPSHOT as u32;
+        *COMBOS.lock().unwrap() = vec![(1, snap, 0), (2, snap, M_SHIFT), (3, 'G' as u32, M_CTRL | M_SHIFT)];
+        HELD_MODS.store(0, Ordering::SeqCst);
+        HELD_KEY.store(0, Ordering::SeqCst);
+        // Print Screen with the made-up Shift before it: still plain Print Screen.
+        assert_eq!(combo_press(VK_LSHIFT as u32, 0x2A, true, true), None);
+        assert_eq!(combo_press(snap, 0x37, true, true), Some(1));
+        assert_eq!(combo_press(snap, 0x37, true, true), None, "held, repeating");
+        assert_eq!(combo_press(snap, 0x37, true, false), None);
+        assert_eq!(combo_press(VK_LSHIFT as u32, 0x2A, true, false), None);
+        // A real Shift.
+        combo_press(VK_LSHIFT as u32, 0x2A, false, true);
+        assert_eq!(combo_press(snap, 0x37, true, true), Some(2));
+        combo_press(snap, 0x37, true, false);
+        combo_press(VK_LSHIFT as u32, 0x2A, false, false);
+        // Ctrl + Shift + G; G alone isn't a hotkey.
+        assert_eq!(combo_press('G' as u32, 0x22, false, true), None);
+        combo_press('G' as u32, 0x22, false, false);
+        combo_press(VK_RCONTROL as u32, 0x1D, true, true);
+        combo_press(VK_RSHIFT as u32, 0x36, false, true);
+        assert_eq!(combo_press('G' as u32, 0x22, false, true), Some(3));
+        // Windows' own hotkey too, a moment later: once.
+        assert!(first_press(3));
+        assert!(!first_press(3));
+        assert!(first_press(1));
+        *COMBOS.lock().unwrap() = Vec::new();
+    }
+}
+
+#[cfg(test)]
+mod raw_input_tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        use windows_sys::Win32::UI::Input::{GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT, RIM_TYPEKEYBOARD};
+        if msg == WM_INPUT {
+            let mut raw: RAWINPUT = std::mem::zeroed();
+            let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+            if GetRawInputData(lp as HRAWINPUT, RID_INPUT, &mut raw as *mut RAWINPUT as *mut _, &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32) != u32::MAX && raw.header.dwType == RIM_TYPEKEYBOARD {
+                SEEN.store(raw.data.keyboard.VKey as u32, Ordering::SeqCst);
+            }
+        }
+        DefWindowProcW(hwnd, msg, wp, lp)
+    }
+
+    /// A hidden window that isn't in front is told about key presses (F24, which nothing uses).
+    /// Sends a real key press, so it's run by hand.
+    #[test]
+    #[ignore]
+    fn raw_input_reaches_a_window_in_the_background() {
+        unsafe {
+            let class = wide("SharecrabRawInputTest");
+            let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc_), cbClsExtra: 0, cbWndExtra: 0, hInstance: GetModuleHandleW(null()), hIcon: null_mut(), hCursor: null_mut(), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!hwnd.is_null());
+            register_raw_keys(hwnd);
+            let key = |up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F24, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 } } };
+            let keys = [key(false), key(true)];
+            SendInput(2, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+            let start = std::time::Instant::now();
+            let mut msg: MSG = std::mem::zeroed();
+            while start.elapsed() < std::time::Duration::from_millis(500) && SEEN.load(Ordering::SeqCst) == 0 {
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            DestroyWindow(hwnd);
+            assert_eq!(SEEN.load(Ordering::SeqCst), VK_F24 as u32);
+        }
+    }
 }

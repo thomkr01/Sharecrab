@@ -2500,6 +2500,9 @@ pub(crate) fn draw_text(pm: &mut tiny_skia::Pixmap, pos: Pos2, text: &str, color
 mod tests {
     use super::*;
 
+    /// Tests that copy drawings take turns (the copied drawings are one for the whole program).
+    static CLIP_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn draws_shapes_into_the_picture() {
         let base = RgbaImage::from_pixel(200, 120, image::Rgba([255, 255, 255, 255]));
@@ -2744,6 +2747,8 @@ mod tests {
     /// Copy and paste, cut and duplicate of drawn things; pasting again lands further along.
     #[test]
     fn copy_paste_and_duplicate() {
+        // The copied drawings are shared: tests that copy take turns.
+        let _turn = CLIP_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let base = RgbaImage::from_pixel(300, 200, image::Rgba([255, 255, 255, 255]));
         let mut e = Editor::new(base.clone(), None, None);
         e.add_for_test(Shape::Rect { a: Pos2::new(10.0, 10.0), b: Pos2::new(60.0, 40.0), color: COLORS[0], width: 4.0, fill: false, angle: 0.0 });
@@ -2878,6 +2883,8 @@ mod tests {
     /// focus; text copied elsewhere becomes a text in the picture; the rainbow circle opens its panel.
     #[test]
     fn menu_clipboard_keys_and_colour_panel() {
+        // The copied drawings are shared: tests that copy take turns.
+        let _turn = CLIP_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = egui::Context::default();
         let base = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
         let mut e = Editor::new(base, None, None);
@@ -2927,6 +2934,8 @@ mod tests {
     /// selected copy moves the copy.
     #[test]
     fn dragging_keeps_to_the_selected_copy() {
+        // The copied drawings are shared: tests that copy take turns.
+        let _turn = CLIP_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = egui::Context::default();
         let base = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
         let mut e = Editor::new(base, None, None);
