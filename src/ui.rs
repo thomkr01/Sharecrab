@@ -675,8 +675,15 @@ impl App {
                     self.update_note = Some(note);
                 }
                 Event::UpdateAvailable(r) => {
-                    self.update_checking = false;
+                    // The hourly check finding the version already told about: nothing new to say
+                    // (asked by hand, it's said again).
+                    let asked = std::mem::replace(&mut self.update_checking, false);
+                    let known = self.update.as_ref().is_some_and(|u| u.version == r.version);
                     self.update_note = Some(format!("Version {} is available.", r.version));
+                    if known && !asked {
+                        self.update = Some(*r);
+                        continue;
+                    }
                     #[cfg(windows)]
                     if self.page != Page::About {
                         crate::native::update_notice(&r.version, false);
@@ -2427,7 +2434,7 @@ impl App {
             } else if let Some(r) = self.update.as_ref().filter(|r| r.setup.is_some()) {
                 format!("Version {} is available.", r.version)
             } else {
-                self.update_note.clone().unwrap_or_else(|| "Checked on GitHub once a day.".to_string())
+                self.update_note.clone().unwrap_or_else(|| "Checked on GitHub every hour.".to_string())
             };
             let ready = self.update_ready.is_some();
             let available = self.update.as_ref().filter(|r| r.setup.is_some()).cloned();
@@ -2466,7 +2473,7 @@ impl App {
             });
             s.check_prerelease = beta;
             let mut check = s.auto_check_update;
-            about_card(ui, pal, "\u{E895}", "Check for updates by itself", "On GitHub, at start and once a day. Only the public release list is asked; nothing about you or this PC is sent.", |ui| {
+            about_card(ui, pal, "\u{E895}", "Check for updates by itself", "On GitHub, at start and every hour, in the background. Only the public release list is asked; nothing about you or this PC is sent.", |ui| {
                 switch(ui, pal, &mut check);
             });
             s.auto_check_update = check;
@@ -2817,7 +2824,7 @@ impl App {
 
         }
         if part == 3 {
-        settings_switch(ui, pal, "\u{E895}", "Check for updates", "On GitHub, at start and once a day. Only the public release list is asked; nothing about you or this PC is sent.", &mut s.auto_check_update);
+        settings_switch(ui, pal, "\u{E895}", "Check for updates by itself", "On GitHub, at start and every hour, in the background. Only the public release list is asked; nothing about you or this PC is sent.", &mut s.auto_check_update);
         settings_switch(ui, pal, "\u{E896}", "Download updates automatically", "In the background; installed only when you choose Install now.", &mut s.auto_download_update);
         settings_switch(ui, pal, "\u{E945}", "Take test versions too", "Versions tried out before a release: new things arrive early, and so may bugs.", &mut s.check_prerelease);
 

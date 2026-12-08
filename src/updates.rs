@@ -191,24 +191,40 @@ impl Found {
 /// The most recent release of `repo` (test versions too when `pre`), with its setup's SHA-256.
 /// None: there is none yet.
 pub fn latest(repo: &str, pre: bool) -> Result<Option<Release>, String> {
-    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build().new_agent();
-    let found = match from_api(&agent, repo, pre) {
+    let agent = check_agent();
+    let found = match from_api(agent, repo, pre) {
         Ok(r) => r,
         Err(Api::NotFound) => return Err(format!("the GitHub repository {repo} wasn't found (is it public?)")),
         // GitHub allows 60 API questions an hour from one internet connection: when they're used
         // up (or the API fails), the public release pages answer the same question.
         Err(Api::Other(e)) => {
             crate::applog::line(&format!("GitHub API: {e}; reading the release pages instead."));
-            from_pages(&agent, repo, pre).map_err(|p| format!("{e}, and the release pages couldn't be read ({p})"))?
+            from_pages(agent, repo, pre).map_err(|p| format!("{e}, and the release pages couldn't be read ({p})"))?
         }
     };
     let Some(mut r) = found else { return Ok(None) };
     if let Some(u) = r.checksum.clone() {
-        if let Ok(text) = get_text(&agent, &u) {
-            r.sha256 = expected_sha256(&text);
-        }
+        // A release's fingerprint never changes: fetched once, then remembered.
+        static SUMS: std::sync::Mutex<Vec<(String, Option<String>)>> = std::sync::Mutex::new(Vec::new());
+        let known = SUMS.lock().ok().and_then(|s| s.iter().find(|(k, _)| *k == u).map(|(_, v)| v.clone()));
+        r.sha256 = match known {
+            Some(v) => v,
+            None => {
+                let v = get_text(agent, &u).ok().and_then(|t| expected_sha256(&t));
+                if let (Ok(mut s), Some(_)) = (SUMS.lock(), &v) {
+                    s.push((u, v.clone()));
+                }
+                v
+            }
+        };
     }
     Ok(Some(r))
+}
+
+/// One connection setup for every check (made once: building it costs more than the check).
+fn check_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build().new_agent())
 }
 
 enum Api {
@@ -236,7 +252,7 @@ fn api_cache() -> PathBuf {
 }
 
 fn from_api(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Release>, Api> {
-    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
     let cache: serde_json::Value = std::fs::read_to_string(api_cache()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let cached = (cache["url"].as_str() == Some(url.as_str())).then(|| (cache["etag"].as_str().unwrap_or(""), cache["body"].as_str().unwrap_or("")));
     let mut req = agent.get(&url).header("User-Agent", &agent_name()).header("Accept", "application/vnd.github+json");
@@ -369,7 +385,7 @@ pub fn can_self_update() -> bool {
 
 /// Look for a newer release and say what was found; with automatic updates on, download it to be
 /// installed when the person chooses Install now.
-/// `background`: the daily check, which may download by itself ("Download updates
+/// `background`: the hourly check, which may download by itself ("Download updates
 /// automatically"); a check asked for by hand only looks, and the button then offers Download and
 /// install (with its filling bar).
 pub fn look(shared: &crate::tasks::Shared, background: bool) {
@@ -379,8 +395,17 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
         Ok(Found::Newer(r)) => {
             crate::applog::line(&format!("Update available: {} ({})", r.version, r.page));
             if background && s.auto_download_update && can_self_update() && r.setup.is_some() {
+                // Already downloaded and checked this run: nothing to read or download again.
+                static READY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+                if READY.lock().ok().is_some_and(|v| v.as_deref() == Some(r.version.as_str())) && folder().join(format!("Sharecrab-Setup-{}.exe", r.version)).is_file() {
+                    shared.send(Event::UpdateReady(r.version.clone()));
+                    return;
+                }
                 match download(&r, &folder()) {
                     Ok(f) => {
+                        if let Ok(mut v) = READY.lock() {
+                            *v = Some(r.version.clone());
+                        }
                         crate::applog::line(&format!("Update {} downloaded: {}", r.version, f.display()));
                         shared.send(Event::UpdateReady(r.version.clone()));
                         return;
@@ -405,8 +430,9 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
     }
 }
 
-/// Check at start (after a minute, so starting stays quick) and then every 24 hours, as ShareX
-/// checks at start-up and periodically.
+/// Check soon after start and then every hour. Each check is one small question to GitHub that
+/// costs next to nothing when nothing changed (GitHub answers "not modified" to the kept answer),
+/// made at background priority so it never competes with what the person is doing.
 pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
     // The builder's test copy (SharecrabDev) never checks by itself: its update window would
     // pop up beside the installed Sharecrab's.
@@ -414,15 +440,22 @@ pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
         return;
     }
     std::thread::spawn(move || {
+        // Background priority (processor, disk and memory) for this thread: a check never shows
+        // as a peak beside a game or a recording.
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        }
         // Soon after every start (a fresh start shows the update window when there is one), then
-        // once a day.
+        // every hour.
         std::thread::sleep(Duration::from_secs(5));
         loop {
             let s = shared.settings();
             if (s.auto_check_update || s.auto_download_update) && repository(&s).is_some() {
                 look(&shared, true);
             }
-            std::thread::sleep(Duration::from_secs(24 * 3600));
+            std::thread::sleep(Duration::from_secs(3600));
         }
     });
 }
@@ -813,5 +846,23 @@ SHA256: B06F&lt;/p&gt;</content></entry><entry>
             // No internet here: nothing to check.
             Err(e) => eprintln!("GitHub not reachable: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod hourly_check_cost {
+    /// How much a check costs: the first, then one like every hourly check after it (asks GitHub
+    /// with the kept answer; the fingerprint is remembered). Uses the network, so run by hand.
+    #[test]
+    #[ignore]
+    fn an_hourly_check_is_cheap() {
+        let t = std::time::Instant::now();
+        let a = super::latest("thomkr01/Sharecrab", false).expect("first check");
+        let first = t.elapsed();
+        let t = std::time::Instant::now();
+        let b = super::latest("thomkr01/Sharecrab", false).expect("second check");
+        let second = t.elapsed();
+        println!("first {first:?}, again {second:?}, newest {:?}", b.as_ref().map(|r| &r.version));
+        assert_eq!(a.map(|r| r.version), b.map(|r| r.version));
     }
 }
