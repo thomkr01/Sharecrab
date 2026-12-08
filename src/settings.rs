@@ -548,6 +548,12 @@ pub struct Settings {
     /// Download new versions in the background (installed only when the person chooses Install now) (RustyFiles'
     /// "Download updates automatically").
     pub auto_download_update: bool,
+    /// Install a downloaded update by itself, silently: only while Sharecrab sits in the tray with
+    /// nothing under way (no recording, no editor, no fullscreen game in front); it starts again in
+    /// the tray and says so the next time its window opens.
+    pub auto_install_update: bool,
+    /// The version installed by itself, to say so when the window next opens.
+    pub update_installed: Option<String>,
     /// Where the window was when "Install now" restarted Sharecrab (x, y, width, height in points,
     /// 1 when maximised): the updated Sharecrab opens there, then this is cleared.
     pub after_update_window: Option<Vec<f32>>,
@@ -826,6 +832,8 @@ impl Default for Settings {
             auto_check_update: true,
             check_prerelease: false,
             auto_download_update: true,
+            auto_install_update: true,
+            update_installed: None,
             after_update_window: None,
             update_repo: String::new(),
             disable_logging: false,
