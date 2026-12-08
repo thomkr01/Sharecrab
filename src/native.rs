@@ -132,15 +132,16 @@ pub fn yields_hotkeys() -> bool {
     unsafe { !FindWindowW(class.as_ptr(), null()).is_null() }
 }
 
-/// When another copy is already running, wake it up and return true.
-pub fn signal_existing_instance() -> bool {
+/// When another copy is already running, return true; `wake`: it shows its window (only when the
+/// person started this one).
+pub fn signal_existing_instance(wake: bool) -> bool {
     unsafe {
         let name = wide(if cfg!(debug_assertions) { "Local\\SharecrabDevSingleInstance" } else { "Local\\SharecrabSingleInstance" });
         let m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 1, name.as_ptr());
         if !m.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             let class = wide(HOST_CLASS);
             let h = FindWindowW(class.as_ptr(), null());
-            if !h.is_null() {
+            if wake && !h.is_null() {
                 PostMessageW(h, WM_SHOW_MAIN, 0, 0);
             }
             return true;

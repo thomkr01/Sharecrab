@@ -213,6 +213,8 @@ pub struct App {
     leaving_seen: bool,
     /// The version Sharecrab updated itself to, said once its window is open.
     installed_note: Option<String>,
+    /// The silent update's setup was started (once).
+    update_started: bool,
     /// The lone update window was brought in front.
     update_raised: bool,
     /// Bring the editor's window forward on the next frame.
@@ -326,6 +328,7 @@ impl App {
             leaving: None,
             leaving_seen: false,
             installed_note: None,
+            update_started: false,
             update_raised: false,
             editor_focus: false,
             editor_hwnd: 0,
@@ -5554,7 +5557,8 @@ impl App {
     /// pinned picture open); otherwise looked at again in a minute.
     fn silent_update(&mut self, ctx: &egui::Context) {
         let Some(v) = self.update_ready.clone() else { return };
-        if !self.updates_itself() || self.update_downloading {
+        // Started once: the setup is already replacing this copy.
+        if self.update_started || !self.updates_itself() || self.update_downloading {
             return;
         }
         #[cfg(windows)]
@@ -5582,6 +5586,7 @@ impl App {
                 g.update_installed = Some(v.clone());
             }
             if crate::updates::apply_pending(true) {
+                self.update_started = true;
                 crate::applog::line(&format!("Updating by itself to {v}"));
                 crate::native::ask_to_exit();
             } else {
