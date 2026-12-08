@@ -18,15 +18,28 @@ pub fn cap_offset(p: &egui::Painter, font: &FontId) -> f32 {
     g.mesh_bounds.center().y - g.rect.center().y
 }
 
-/// Draw an icon so that what's visible of it is centred on `at`.
+/// Draw an icon centred on `at`.
+///
+/// Windows' own icons (Segoe MDL2 Assets / Segoe Fluent Icons) are each designed on the same
+/// square: as wide and tall as the font size, standing on the baseline. That square is the grid:
+/// its middle goes on `at` and its corner on a whole screen pixel, at a whole-pixel size, so every
+/// icon sits exactly where its design puts it, the same way in every row, as in Windows itself.
+/// Other pictures (emoji) have no such square and are centred by what's drawn of them.
 pub fn draw(p: &egui::Painter, at: Pos2, icon: &str, font: FontId, color: Color32) {
-    // Windows' own icons (Segoe MDL2: the mouse pointer, the grid...) live in the icon font
-    // only; text fonts would show an empty box for them.
-    let font = if icon.chars().next().is_some_and(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) {
-        FontId::new(font.size, egui::FontFamily::Name(crate::ui::ICONS.into()))
-    } else {
-        font
-    };
+    if icon.chars().next().is_some_and(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) {
+        // (They live in the icon font only; text fonts would show an empty box for them.)
+        let size = font.size.round().max(1.0);
+        let g = p.layout_no_wrap(icon.into(), FontId::new(size, egui::FontFamily::Name(crate::ui::ICONS.into())), color);
+        let Some(row) = g.rows.first() else { return };
+        let Some(glyph) = row.row.glyphs.first() else { return };
+        // The square's middle, from where the font puts the icon (its pen, on the baseline).
+        let square_mid = row.pos + glyph.pos.to_vec2() + egui::vec2(size / 2.0, -size / 2.0);
+        let ppp = p.ctx().pixels_per_point();
+        let corner = at - egui::vec2(size / 2.0, size / 2.0);
+        let corner = Pos2::new((corner.x * ppp).round() / ppp, (corner.y * ppp).round() / ppp);
+        p.galley(corner + egui::vec2(size / 2.0, size / 2.0) - square_mid.to_vec2(), g, color);
+        return;
+    }
     let g = p.layout_no_wrap(icon.into(), font, color);
     if g.mesh_bounds.is_finite() {
         p.galley(at - g.mesh_bounds.center().to_vec2(), g, color);
@@ -147,6 +160,35 @@ mod tests {
             frame(vec![press(true)], &mut place, &mut clicked);
             frame(vec![press(false)], &mut place, &mut clicked);
             assert!(clicked, "a click {x} pixels into the link wasn't noticed");
+        }
+    }
+
+    /// Windows' icons all stand on the same square (the grid they're placed by): the font puts
+    /// every one at the same pen spot, its square one font size wide on the baseline.
+    #[test]
+    fn windows_icons_share_one_square() {
+        let ctx = egui::Context::default();
+        crate::ui::apply_fonts(&ctx);
+        let mut seen = 0;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let p = ui.painter();
+                for size in [16.0, 20.0] {
+                    let font = FontId::new(size, egui::FontFamily::Name(crate::ui::ICONS.into()));
+                    for icon in ["\u{E8EA}", "\u{E895}", "\u{E896}", "\u{E945}", "\u{E734}", "\u{EBE8}", "\u{E8F1}", "\u{E713}", "\u{E7E8}", "\u{E80A}", "\u{E8B0}"] {
+                        let g = p.layout_no_wrap(icon.into(), font.clone(), Color32::WHITE);
+                        let (row, glyph) = (&g.rows[0], &g.rows[0].row.glyphs[0]);
+                        let pen = row.pos + glyph.pos.to_vec2();
+                        assert_eq!(pen, Pos2::new(0.0, size), "{icon} at {size}");
+                        assert_eq!(glyph.advance_width, size, "{icon}: one font size wide");
+                        seen += 1;
+                    }
+                }
+            });
+            out.textures_delta.clear();
+        }
+        if crate::ui::icon_font_present() {
+            assert!(seen > 20);
         }
     }
 
