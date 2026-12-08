@@ -3256,7 +3256,7 @@ impl App {
             Outcome::Done(img) => {
                 if let Some(p) = ed.pending.clone() {
                     // A new capture: now run the rest of the after-capture steps with the drawing in it.
-                    self.finish_capture(p, img);
+                    self.finish_capture(p, img, ed.unsaved());
                     false
                 } else if let Some(path) = ed.source.clone() {
                     match save_picture(&img, &path) {
@@ -3267,7 +3267,9 @@ impl App {
                                 it.width = img.width();
                                 it.height = img.height();
                             }
-                            self.toast(format!("Saved {}", path.display()), false);
+                            // The edited picture is the one on the clipboard now.
+                            let copied = tasks::copy_image(&img).is_ok();
+                            self.toast(format!("Saved {}{}", path.display(), if copied { " and copied" } else { "" }), false);
                             false
                         }
                         Err(e) => {
@@ -3279,7 +3281,8 @@ impl App {
                     // A picture from no file: saved as a new one.
                     match self.save_new_picture(&img, s, "Edited") {
                         Ok(item) => {
-                            self.toast(format!("Saved as {}", item.file_name()), false);
+                            let copied = tasks::copy_image(&img).is_ok();
+                            self.toast(format!("Saved as {}{}", item.file_name(), if copied { " and copied" } else { "" }), false);
                             false
                         }
                         Err(e) => {
@@ -3293,7 +3296,8 @@ impl App {
                 match self.save_new_picture(&img, s, "Edited") {
                     Ok(item) => {
                         ed.mark_saved();
-                        self.toast(format!("Saved as {}", item.file_name()), false);
+                        let copied = tasks::copy_image(&img).is_ok();
+                        self.toast(format!("Saved as {}{}", item.file_name(), if copied { " and copied" } else { "" }), false);
                     }
                     Err(e) => self.toast(e, true),
                 }
@@ -3325,9 +3329,13 @@ impl App {
     }
 
     /// A capture that waited in the editor: the rest of its after-capture steps, with this picture.
-    fn finish_capture(&self, p: crate::editor::Pending, img: image::RgbaImage) {
+    /// `edited`: drawn on in the editor; it's then always saved, so it's in the gallery.
+    fn finish_capture(&self, p: crate::editor::Pending, img: image::RgbaImage, edited: bool) {
         let shared = self.shared.clone();
-        let steps = p.steps.clone().unwrap_or_else(|| tasks::Steps::from(&shared.settings()));
+        let mut steps = p.steps.clone().unwrap_or_else(|| tasks::Steps::from(&shared.settings()));
+        if edited {
+            steps.save = true;
+        }
         std::thread::spawn(move || tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps));
     }
 
@@ -3479,7 +3487,7 @@ impl App {
             _ => {
                 // Left as it was: a waiting capture goes on without the edits.
                 if let (Some(p), true) = (ed.pending.clone(), edited) {
-                    self.finish_capture(p, ed.original_image());
+                    self.finish_capture(p, ed.original_image(), false);
                 }
             }
         }
