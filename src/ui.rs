@@ -211,6 +211,8 @@ pub struct App {
     leaving: Option<Leave>,
     /// The question has been drawn once (the click or key that opened it doesn't answer it).
     leaving_seen: bool,
+    /// The version Sharecrab updated itself to, said once its window is open.
+    installed_note: Option<String>,
     /// The lone update window was brought in front.
     update_raised: bool,
     /// Bring the editor's window forward on the next frame.
@@ -323,6 +325,7 @@ impl App {
             update_alone: false,
             leaving: None,
             leaving_seen: false,
+            installed_note: None,
             update_raised: false,
             editor_focus: false,
             editor_hwnd: 0,
@@ -388,6 +391,7 @@ impl App {
             }
             Ok("compare") => app.page = Page::Compare,
             Ok("about") => app.page = Page::About,
+            Ok("update-installed") => app.installed_note = Some("0.3.0".into()),
             Ok("update-popup") => {
                 app.update = Some(crate::updates::Release { version: "0.1.5".into(), page: String::new(), setup: Some("https://example.invalid/Sharecrab-Setup.exe".into()), checksum: None, notes: "What's new in this version.".into(), prerelease: false, published: String::new(), sha256: None });
                 app.update_hidden = false;
@@ -651,6 +655,12 @@ impl App {
                 Event::UpdateReady(v) => {
                     self.update_checking = false;
                     let new = self.update_ready.as_deref() != Some(v.as_str());
+                    // Updating by itself: no window or notice; it installs quietly (see silent_update).
+                    if self.updates_itself() {
+                        self.update_ready = Some(v);
+                        ctx.request_repaint();
+                        continue;
+                    }
                     if new {
                         #[cfg(windows)]
                         crate::native::update_notice(&v, true);
@@ -907,10 +917,11 @@ impl eframe::App for App {
         // A fresh start with a downloaded update waiting: the update window says so.
         if !self.startup_update_shown && self.hidden_frames.is_none() {
             self.startup_update_shown = true;
-            if self.update_ready.is_some() {
+            if self.update_ready.is_some() && !self.updates_itself() {
                 self.show_update_window(ctx);
             }
         }
+        self.silent_update(ctx);
         // Pinned pictures and the lone update window must keep drawing while the main window sits in the tray.
         // The editor's own window too.
         if !self.pins.is_empty() || self.editor.is_some() || (self.update_alone && !self.update_hidden) {
@@ -2259,6 +2270,7 @@ impl App {
         self.after_window(ctx, pal);
         self.after_upload_window(ctx, pal);
         self.editor_window(ctx, s, pal);
+        self.installed_window(ctx, pal);
         self.update_window(ctx, s, pal);
         self.before_upload_window(ctx, pal);
         self.qr_window(ctx, pal);
@@ -2463,7 +2475,7 @@ impl App {
                 std::thread::spawn(move || crate::updates::look(&shared, false));
             }
             let mut auto = s.auto_download_update;
-            about_card(ui, pal, "\u{E896}", "Download updates automatically", "Checked and downloaded in the background; installed only when you choose Install now.", |ui| {
+            about_card(ui, pal, "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", |ui| {
                 switch(ui, pal, &mut auto);
             });
             s.auto_download_update = auto;
@@ -2472,11 +2484,11 @@ impl App {
                 switch(ui, pal, &mut beta);
             });
             s.check_prerelease = beta;
-            let mut check = s.auto_check_update;
-            about_card(ui, pal, "\u{E895}", "Check for updates by itself", "On GitHub, at start and every hour, in the background. Only the public release list is asked; nothing about you or this PC is sent.", |ui| {
-                switch(ui, pal, &mut check);
+            let mut itself = s.auto_install_update;
+            about_card(ui, pal, "\u{E895}", "Update by itself", UPDATE_ITSELF_TEXT, |ui| {
+                switch(ui, pal, &mut itself);
             });
-            s.auto_check_update = check;
+            s.auto_install_update = itself;
             ui.add_space(14.0);
             ui.label(egui::RichText::new("GitHub").size(16.0).strong());
             ui.add_space(4.0);
@@ -2824,8 +2836,8 @@ impl App {
 
         }
         if part == 3 {
-        settings_switch(ui, pal, "\u{E895}", "Check for updates by itself", "On GitHub, at start and every hour, in the background. Only the public release list is asked; nothing about you or this PC is sent.", &mut s.auto_check_update);
-        settings_switch(ui, pal, "\u{E896}", "Download updates automatically", "In the background; installed only when you choose Install now.", &mut s.auto_download_update);
+        settings_switch(ui, pal, "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", &mut s.auto_download_update);
+        settings_switch(ui, pal, "\u{E895}", "Update by itself", UPDATE_ITSELF_TEXT, &mut s.auto_install_update);
         settings_switch(ui, pal, "\u{E945}", "Take test versions too", "Versions tried out before a release: new things arrive early, and so may bugs.", &mut s.check_prerelease);
 
         }
@@ -3758,9 +3770,11 @@ impl App {
             s.save();
         }
         self.update_hidden = true;
-        if self.update_ready.is_some() {
+        if let Some(v) = self.update_ready.clone() {
             #[cfg(windows)]
             if crate::updates::apply_pending(false) {
+                s.update_installed = Some(v);
+                s.save();
                 crate::native::ask_to_exit();
             }
             return;
@@ -3780,6 +3794,9 @@ impl App {
                 Ok(_) => {
                     #[cfg(windows)]
                     if crate::updates::apply_pending(false) {
+                        let mut s = shared.settings();
+                        s.update_installed = Some(r.version.clone());
+                        s.save();
                         crate::native::ask_to_exit();
                         return;
                     }
@@ -5513,4 +5530,91 @@ const CARD_ICON: f32 = 20.0;
 pub fn icon_font_present() -> bool {
     let dir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
     dir.join("segmdl2.ttf").exists() || dir.join("SegoeIcons.ttf").exists()
+}
+
+/// What "Update by itself" does, said on its switch.
+const UPDATE_ITSELF_TEXT: &str = "New versions install silently while Sharecrab waits in the tray with nothing going on (never during a recording, in the editor or over a fullscreen game). It says so the next time you open it. Off: you choose Install now.";
+
+impl App {
+    /// This copy installs updates by itself ("Update by itself" on, the installed release).
+    fn updates_itself(&self) -> bool {
+        self.shot.is_none() && self.shared.settings().auto_install_update && crate::updates::can_self_update()
+    }
+
+    /// A downloaded update waiting, and Sharecrab updating by itself: installed now if nothing is
+    /// going on (its window in the tray, no recording, no editor or question open, no fullscreen
+    /// game in front); otherwise looked at again in a minute.
+    fn silent_update(&mut self, ctx: &egui::Context) {
+        let Some(v) = self.update_ready.clone() else { return };
+        if !self.updates_itself() || self.update_downloading {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let window_open = self.main_hwnd != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.main_hwnd as _) } != 0;
+            let busy = window_open
+                || self.hidden_frames.is_some()
+                || self.recording
+                || self.editor.is_some()
+                || self.leaving.is_some()
+                || self.after_view.is_some()
+                || self.before_view.is_some()
+                || !self.pins.is_empty()
+                || crate::gamecap::fullscreen_foreground().is_some();
+            if busy {
+                ctx.request_repaint_after(Duration::from_secs(60));
+                return;
+            }
+            // Said the next time the window opens; then the setup replaces this copy and starts
+            // the new one in the tray.
+            let mut s = self.shared.settings();
+            s.update_installed = Some(v.clone());
+            s.save();
+            if let Ok(mut g) = self.shared.settings.lock() {
+                g.update_installed = Some(v.clone());
+            }
+            if crate::updates::apply_pending(true) {
+                crate::applog::line(&format!("Updating by itself to {v}"));
+                crate::native::ask_to_exit();
+            } else {
+                self.update_ready = None;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (v, ctx);
+    }
+
+    /// Once the window is open after an update: "Sharecrab is updated", with an OK.
+    fn installed_window(&mut self, ctx: &egui::Context, pal: Palette) {
+        if self.installed_note.is_none() && self.shot.is_none() && self.hidden_frames.is_none() {
+            #[cfg(windows)]
+            let open = self.main_hwnd != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.main_hwnd as _) } != 0;
+            #[cfg(not(windows))]
+            let open = true;
+            if open {
+                let mut s = self.shared.settings();
+                if let Some(v) = s.update_installed.take() {
+                    s.save();
+                    if let Ok(mut g) = self.shared.settings.lock() {
+                        g.update_installed = None;
+                    }
+                    self.installed_note = Some(v);
+                }
+            }
+        }
+        let Some(v) = self.installed_note.clone() else { return };
+        let text = format!("Sharecrab is updated to version {v}. Your settings and pictures are kept.");
+        let (picked, away) = ask_modal(ctx, "update-installed", pal, 420.0, |ui| {
+            ask_head(ui, pal, "\u{E930}", "Sharecrab is up to date", &text);
+            ui.add_space(14.0);
+            ask_buttons(ui, &[("See what's new", false), ("OK", true)])
+        });
+        if picked == Some(0) {
+            let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
+            tasks::open_url(&format!("{repo}/releases"));
+        }
+        if picked.is_some() || away {
+            self.installed_note = None;
+        }
+    }
 }

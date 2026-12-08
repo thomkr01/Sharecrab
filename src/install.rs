@@ -44,18 +44,20 @@ pub struct Options {
     pub desktop: bool,
     pub autostart: bool,
     pub print_screen: bool,
+    /// Sharecrab installs new versions by itself, silently ("Update by itself").
+    pub auto_update: bool,
 }
 
 impl Options {
     /// The choices as they are now (for a quiet update, which changes none of them).
     pub fn current(p: &Places) -> Options {
-        Options { desktop: p.desktop.exists(), autostart: crate::autostart::installed_is_enabled(), print_screen: crate::autostart::print_screen_is_free() }
+        Options { desktop: p.desktop.exists(), autostart: crate::autostart::installed_is_enabled(), print_screen: crate::autostart::print_screen_is_free(), auto_update: crate::settings::Settings::load().auto_install_update }
     }
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { desktop: false, autostart: true, print_screen: true }
+        Options { desktop: false, autostart: true, print_screen: true, auto_update: true }
     }
 }
 
@@ -262,6 +264,7 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     let mut s = crate::settings::Settings::load();
     s.autostart_listed = true;
     s.print_screen_claimed = true;
+    s.auto_install_update = o.auto_update;
     s.save();
     Ok(exe)
 }
@@ -486,6 +489,7 @@ impl eframe::App for Wizard {
                                 ui.checkbox(&mut self.options.autostart, "Start Sharecrab when Windows starts");
                                 ui.checkbox(&mut self.options.print_screen, "Use the Print Screen key for Sharecrab");
                                 ui.checkbox(&mut self.options.desktop, "Add a shortcut to the desktop");
+                                ui.checkbox(&mut self.options.auto_update, "Update Sharecrab by itself, silently");
                             });
                         });
                         ui.add_space(22.0);

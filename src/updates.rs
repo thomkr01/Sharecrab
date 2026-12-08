@@ -394,7 +394,7 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
     match check(&s) {
         Ok(Found::Newer(r)) => {
             crate::applog::line(&format!("Update available: {} ({})", r.version, r.page));
-            if background && s.auto_download_update && can_self_update() && r.setup.is_some() {
+            if background && (s.auto_download_update || s.auto_install_update) && can_self_update() && r.setup.is_some() {
                 // Already downloaded and checked this run: nothing to read or download again.
                 static READY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
                 if READY.lock().ok().is_some_and(|v| v.as_deref() == Some(r.version.as_str())) && folder().join(format!("Sharecrab-Setup-{}.exe", r.version)).is_file() {
@@ -452,7 +452,7 @@ pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
         std::thread::sleep(Duration::from_secs(5));
         loop {
             let s = shared.settings();
-            if (s.auto_check_update || s.auto_download_update) && repository(&s).is_some() {
+            if (s.auto_check_update || s.auto_download_update || s.auto_install_update) && repository(&s).is_some() {
                 look(&shared, true);
             }
             std::thread::sleep(Duration::from_secs(3600));
@@ -544,15 +544,16 @@ pub fn clear() {
 }
 
 /// Start the waiting update: it installs quietly (closing this copy) and starts Sharecrab again.
-pub fn apply_pending(minimized: bool) -> bool {
+/// `silent`: installed by itself while in the tray; Sharecrab starts again in the tray.
+pub fn apply_pending(silent: bool) -> bool {
     if !can_self_update() {
         return false;
     }
     let Some((v, f)) = pending_in(&folder(), own_sha256()) else { return false };
     let mut cmd = std::process::Command::new(&f);
     cmd.arg("--update");
-    if minimized {
-        cmd.arg("--minimized");
+    if silent {
+        cmd.arg("--tray");
     }
     let ok = cmd.spawn().is_ok();
     crate::applog::line(&format!("Update {v}: {}", if ok { "installing" } else { "couldn't start its setup" }));

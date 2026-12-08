@@ -331,6 +331,10 @@ fn install_or_uninstall(args: &[String]) -> Option<eframe::Result<()>> {
             if has("--minimized") {
                 cmd.arg("--minimized");
             }
+            // Installed by itself: back in the tray.
+            if has("--tray") {
+                cmd.arg("--tray");
+            }
             let _ = cmd.current_dir(exe.parent().unwrap_or(std::path::Path::new("."))).spawn();
             return Some(Ok(()));
         }
