@@ -169,7 +169,10 @@ fn main() -> eframe::Result<()> {
     }
 
     #[cfg(windows)]
-    if shot.is_none() && !bench && native::signal_existing_instance() {
+    // Started by the person: the running Sharecrab shows its window. Started for the tray, by
+    // Windows or by an update: it stays out of sight (nothing may come up over a game).
+    let quiet_start = minimized || args.iter().any(|a| a == "--after-update" || a == "--minimized" || a == "--tray");
+    if shot.is_none() && !bench && native::signal_existing_instance(!quiet_start) {
         return Ok(());
     }
     // Nothing is installed without the person saying so ("Install now" on the About page).
