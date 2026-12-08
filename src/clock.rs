@@ -75,8 +75,15 @@ mod tests {
         assert_eq!(c.elapsed(), at, "the clock stands still while paused");
         c.set_paused(true); // twice changes nothing
         c.set_paused(false);
+        let resumed = std::time::Instant::now();
         std::thread::sleep(Duration::from_millis(60));
-        let e = c.elapsed().as_millis();
-        assert!((115..200).contains(&e), "{e} ms");
+        let e = c.elapsed();
+        let since = resumed.elapsed();
+        // What ran is counted, the pause isn't: compared with the time that really passed (a busy
+        // computer oversleeps, so fixed numbers don't hold).
+        let counted = e - at;
+        let off = if counted > since { counted - since } else { since - counted };
+        assert!(off < Duration::from_millis(20), "counted {counted:?} after the pause, {since:?} passed");
+        assert!(at >= Duration::from_millis(55), "before the pause: {at:?}");
     }
 }

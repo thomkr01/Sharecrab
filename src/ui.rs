@@ -5109,7 +5109,7 @@ fn about_card_filled<R>(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str
                 }
             });
             let r = row.response.rect;
-            crate::icons::draw(ui.painter(), egui::pos2(r.left() + 12.0, r.center().y), icon, FontId::new(17.0, egui::FontFamily::Name(ICONS.into())), pal.text);
+            crate::icons::draw(ui.painter(), egui::pos2(r.left() + 12.0, r.center().y), icon, FontId::new(CARD_ICON, egui::FontFamily::Name(ICONS.into())), pal.text);
         });
     if let (Some(f), Some(idx)) = (filled, under) {
         let r = card.response.rect.shrink(1.0);
@@ -5143,7 +5143,7 @@ fn settings_card_below(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str,
                 });
             });
             let r = head.response.rect;
-            crate::icons::draw(ui.painter(), egui::pos2(r.left() + 12.0, r.center().y), icon, FontId::new(17.0, egui::FontFamily::Name(ICONS.into())), pal.text);
+            crate::icons::draw(ui.painter(), egui::pos2(r.left() + 12.0, r.center().y), icon, FontId::new(CARD_ICON, egui::FontFamily::Name(ICONS.into())), pal.text);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.add_space(40.0);
@@ -5502,4 +5502,15 @@ fn window_made(ctx: &egui::Context, id: egui::ViewportId, builder: egui::Viewpor
         ctx.request_repaint();
     }
     exists
+}
+
+/// The size of the icons on cards: one of the sizes Windows' icon font is designed on (as Windows'
+/// own settings cards use), so its lines fall on whole pixels.
+const CARD_ICON: f32 = 20.0;
+
+/// Windows' icon font is on this computer.
+#[cfg(test)]
+pub fn icon_font_present() -> bool {
+    let dir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
+    dir.join("segmdl2.ttf").exists() || dir.join("SegoeIcons.ttf").exists()
 }

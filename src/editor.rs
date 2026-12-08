@@ -121,6 +121,11 @@ pub enum Outcome {
 /// Drawn things copied with Ctrl+C, for Ctrl+V here or in another picture.
 static SHAPE_CLIP: std::sync::Mutex<Vec<Shape>> = std::sync::Mutex::new(Vec::new());
 
+/// The copied drawings (still usable after a panic elsewhere held them).
+fn clip() -> std::sync::MutexGuard<'static, Vec<Shape>> {
+    SHAPE_CLIP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 type Snapshot =(Arc<RgbaImage>, Vec<Shape>, u32);
 
 pub struct Editor {
@@ -354,9 +359,7 @@ impl Editor {
         if picked.is_empty() {
             return false;
         }
-        if let Ok(mut c) = SHAPE_CLIP.lock() {
-            *c = picked.clone();
-        }
+        *clip() = picked.clone();
         self.paste_count = 0;
         #[cfg(not(test))]
         if let Some(img) = self.drawing_picture(&picked) {
@@ -399,7 +402,7 @@ impl Editor {
     /// Paste what was copied: centred on `at` (a right-click's spot), else each time a little
     /// further along.
     fn paste(&mut self, at: Option<Pos2>) {
-        let clip = SHAPE_CLIP.lock().map(|c| c.clone()).unwrap_or_default();
+        let clip = clip().clone();
         if clip.is_empty() {
             return;
         }
@@ -434,7 +437,7 @@ impl Editor {
     fn context_menu(&mut self, ui: &mut egui::Ui) -> Option<Outcome> {
         use std::f32::consts::FRAC_PI_2;
         let at = self.menu_at;
-        let has_clip = SHAPE_CLIP.lock().map(|c| !c.is_empty()).unwrap_or(false);
+        let has_clip = !clip().is_empty();
         let n = self.selected.len();
         let one_text = match (n, self.selected.first().and_then(|&i| self.shapes.get(i))) {
             (1, Some(Shape::Text { text, .. })) => Some(text.clone()),
@@ -2916,7 +2919,8 @@ mod tests {
         // A button keeps the keyboard focus (as after clicking Duplicate): the keys still work.
         ctx.memory_mut(|m| m.request_focus(egui::Id::unique("some button")));
         frame(&mut e, vec![egui::Event::Copy], &mut colour_button);
-        assert_eq!(SHAPE_CLIP.lock().unwrap().len(), 1, "Ctrl+C copied the box");
+        let copied = clip().len();
+        assert_eq!(copied, 1, "Ctrl+C copied the box");
         frame(&mut e, vec![egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::new([1, 1], vec![Color32::WHITE])))], &mut colour_button);
         assert_eq!(e.shapes.len(), 2, "Ctrl+V pasted it");
         // Text from another program.
