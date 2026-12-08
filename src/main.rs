@@ -193,6 +193,11 @@ fn main() -> eframe::Result<()> {
     if shot.is_some() {
         // Checks must never steal focus or cover what the person is doing.
         viewport = viewport.with_active(false);
+        // A check of the tray: the main window hidden, as when started with Windows.
+        if std::env::var_os("SHARECRAB_PREVIEW_HIDDEN").is_some() {
+            viewport = viewport.with_visible(false);
+            START_HIDDEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         // Pictures at another window size, to check how pages fit ("1600x900").
         if let Some((w, h)) = std::env::var("SHARECRAB_PREVIEW_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))) {
             viewport = viewport.with_inner_size([w, h]);
