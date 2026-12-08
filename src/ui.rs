@@ -1189,7 +1189,8 @@ impl App {
             }
             separator(ui, pal);
             self.sub(ui, pal, "\u{EBE8}", "Debug", |app, ui| {
-                if ui.button("Compare with ShareX…").clicked() {
+                // Only in the test build (SharecrabDev): not part of what's published.
+                if cfg!(debug_assertions) && ui.button("Compare with ShareX…").clicked() {
                     app.go(Page::Compare);
                     ui.close();
                 }
@@ -2372,7 +2373,9 @@ impl App {
                 }
                 self.items = items;
             }
-            Page::Compare => self.compare_page(ui, pal),
+            // The comparison is in the test build only.
+            Page::Compare if cfg!(debug_assertions) => self.compare_page(ui, pal),
+            Page::Compare => {}
             Page::Tools => self.tool_page.show(ui, s),
             Page::Editor => {
                 if self.shot.is_some() || self.editor.is_none() {
