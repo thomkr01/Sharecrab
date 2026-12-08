@@ -117,7 +117,8 @@ fn main() -> eframe::Result<()> {
     trace("process started");
     let args: Vec<String> = std::env::args().collect();
     // `--compare <report.md> [--start-sharex]`: run the ShareX comparison and write the report.
-    if let Some(i) = args.iter().position(|a| a == "--compare") {
+    // The test build only (not part of what's published).
+    if let Some(i) = args.iter().position(|a| cfg!(debug_assertions) && a == "--compare") {
         let out = args.get(i + 1).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(|| settings::data_dir().join("ShareX comparison.md"));
         let report = compare::run(args.iter().any(|a| a == "--start-sharex"), args.iter().any(|a| a == "--on-screen"), &|_| {});
         let _ = std::fs::write(&out, report.markdown());
