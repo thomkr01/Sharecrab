@@ -2485,7 +2485,7 @@ impl App {
             });
             s.check_prerelease = beta;
             let mut itself = s.auto_install_update;
-            about_card(ui, pal, "\u{E895}", "Update by itself", UPDATE_ITSELF_TEXT, |ui| {
+            about_card(ui, pal, "\u{E895}", "Update silently in the background", UPDATE_ITSELF_TEXT, |ui| {
                 switch(ui, pal, &mut itself);
             });
             s.auto_install_update = itself;
@@ -2837,7 +2837,7 @@ impl App {
         }
         if part == 3 {
         settings_switch(ui, pal, "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", &mut s.auto_download_update);
-        settings_switch(ui, pal, "\u{E895}", "Update by itself", UPDATE_ITSELF_TEXT, &mut s.auto_install_update);
+        settings_switch(ui, pal, "\u{E895}", "Update silently in the background", UPDATE_ITSELF_TEXT, &mut s.auto_install_update);
         settings_switch(ui, pal, "\u{E945}", "Take test versions too", "Versions tried out before a release: new things arrive early, and so may bugs.", &mut s.check_prerelease);
 
         }
@@ -5532,18 +5532,18 @@ pub fn icon_font_present() -> bool {
     dir.join("segmdl2.ttf").exists() || dir.join("SegoeIcons.ttf").exists()
 }
 
-/// What "Update by itself" does, said on its switch.
-const UPDATE_ITSELF_TEXT: &str = "New versions install silently while Sharecrab waits in the tray with nothing going on (never during a recording, in the editor or over a fullscreen game). It says so the next time you open it. Off: you choose Install now.";
+/// What "Update silently in the background" does, said on its switch.
+const UPDATE_ITSELF_TEXT: &str = "New versions install unseen while Sharecrab waits in the tray: no window, nothing on the screen, games included. Never during a recording or with a Sharecrab window open. It says so the next time you open it. Off: you choose Install now.";
 
 impl App {
-    /// This copy installs updates by itself ("Update by itself" on, the installed release).
+    /// This copy installs updates by itself ("Update silently in the background" on, the installed release).
     fn updates_itself(&self) -> bool {
         self.shot.is_none() && self.shared.settings().auto_install_update && crate::updates::can_self_update()
     }
 
     /// A downloaded update waiting, and Sharecrab updating by itself: installed now if nothing is
-    /// going on (its window in the tray, no recording, no editor or question open, no fullscreen
-    /// game in front); otherwise looked at again in a minute.
+    /// going on that it would show on (its window in the tray, no recording, no editor, question or
+    /// pinned picture open); otherwise looked at again in a minute.
     fn silent_update(&mut self, ctx: &egui::Context) {
         let Some(v) = self.update_ready.clone() else { return };
         if !self.updates_itself() || self.update_downloading {
@@ -5559,8 +5559,8 @@ impl App {
                 || self.leaving.is_some()
                 || self.after_view.is_some()
                 || self.before_view.is_some()
-                || !self.pins.is_empty()
-                || crate::gamecap::fullscreen_foreground().is_some();
+                || !self.pins.is_empty();
+            // (A game in front is fine: the install shows nothing and Sharecrab starts again hidden.)
             if busy {
                 ctx.request_repaint_after(Duration::from_secs(60));
                 return;

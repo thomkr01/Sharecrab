@@ -489,7 +489,7 @@ impl eframe::App for Wizard {
                                 ui.checkbox(&mut self.options.autostart, "Start Sharecrab when Windows starts");
                                 ui.checkbox(&mut self.options.print_screen, "Use the Print Screen key for Sharecrab");
                                 ui.checkbox(&mut self.options.desktop, "Add a shortcut to the desktop");
-                                ui.checkbox(&mut self.options.auto_update, "Update Sharecrab by itself, silently");
+                                ui.checkbox(&mut self.options.auto_update, "Update silently in the background");
                             });
                         });
                         ui.add_space(22.0);
