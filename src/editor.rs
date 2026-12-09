@@ -2916,6 +2916,8 @@ mod tests {
         assert!(egui::Popup::is_any_open(&ctx), "the right-click menu");
         frame(&mut e, vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], &mut colour_button);
         egui::Popup::close_all(&ctx);
+        // (Esc may also have cleared the selection, as it does with no menu open.)
+        e.selected = vec![0];
         // A button keeps the keyboard focus (as after clicking Duplicate): the keys still work.
         ctx.memory_mut(|m| m.request_focus(egui::Id::unique("some button")));
         frame(&mut e, vec![egui::Event::Copy], &mut colour_button);

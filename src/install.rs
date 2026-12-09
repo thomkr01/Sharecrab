@@ -208,6 +208,8 @@ fn shortcut(lnk: &Path, target: &Path, description: &str) -> Result<(), String> 
 pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> {
     use crate::autostart::reg;
     let exe = p.exe();
+    // Over an installed copy: an update, said when Sharecrab's window next opens.
+    let updating = exe.is_file() && !same_path(from, &exe);
     // The installed copy, if running, is asked to close first (it's replaced). Other copies
     // (the builder's SharecrabDev) are left alone.
     close_running(Some(&exe), std::time::Duration::from_secs(10));
@@ -265,6 +267,9 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     s.autostart_listed = true;
     s.print_screen_claimed = true;
     s.auto_install_update = o.auto_update;
+    if updating {
+        s.update_installed = Some(crate::updates::release_of_setup(from).unwrap_or_else(|| crate::VERSION.into()));
+    }
     s.save();
     Ok(exe)
 }
