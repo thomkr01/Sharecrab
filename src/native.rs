@@ -224,6 +224,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
     });
     HOST_HWND.store(hwnd as isize, Ordering::SeqCst);
     match_windows_menu_theme();
+    TASKBAR_CREATED.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), Ordering::SeqCst);
     add_tray(hwnd, icon, crate::APP_NAME);
     start_key_watch();
     crate::trace("tray icon added");
@@ -315,6 +316,18 @@ unsafe fn register_hotkeys(hwnd: HWND) {
 }
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Explorer (or another tray, such as RustyFiles') asks every program to add its tray icon
+    // again: after Explorer restarts, or when a tray of its own starts.
+    let created = TASKBAR_CREATED.load(Ordering::SeqCst);
+    if created != 0 && msg == created {
+        let icon = HOST.with(|h| h.borrow().as_ref().map(|x| x.icon)).unwrap_or(null_mut());
+        add_tray(hwnd, icon, crate::APP_NAME);
+        if UPDATE_BADGE.load(Ordering::SeqCst) {
+            set_badge(true, &format!("{} \u{2014} update ready", crate::APP_NAME));
+        }
+        crate::applog::line("Tray icon added again (the taskbar asked)");
+        return 0;
+    }
     match msg {
         WM_HOTKEY | WM_KEY_COMBO => {
             let idx = wp as usize;
@@ -630,6 +643,9 @@ fn copy_wide(dst: &mut [u16], s: &str) {
     dst[..w.len()].copy_from_slice(&w);
     dst[w.len()] = 0;
 }
+
+/// The message the taskbar sends when tray icons must be added again ("TaskbarCreated").
+static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 unsafe fn add_tray(hwnd: HWND, icon: HICON, tip: &str) {
     let mut nid = tray_data(hwnd);
@@ -959,7 +975,7 @@ fn screen_picture(r: Rect, cursor: bool) -> Option<RgbaImage> {
             }
         }
     }
-    capture::grab(r, cursor)
+    capture::grab_shown(r, cursor)
 }
 
 // ---------------------------------------------------------------- actions
@@ -1324,7 +1340,7 @@ unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: b
     let game_screen = || crate::gamecap::grab_monitor(mon).or_else(|| capture::grab(mon, false));
     // The whole desktop with the game's monitor read through the driver.
     let everything = |r: Rect| -> Option<RgbaImage> {
-        let mut full = capture::grab(r, cursor)?;
+        let mut full = capture::grab_shown(r, cursor)?;
         if let Some(g) = crate::gamecap::grab_monitor(mon) {
             if g.width() as i32 == mon.w && g.height() as i32 == mon.h {
                 image::imageops::replace(&mut full, &g, (mon.x - r.x) as i64, (mon.y - r.y) as i64);
@@ -1896,7 +1912,7 @@ unsafe fn capture_window(target: HWND) {
         Some(r) => {
             let wi = capture::window_info(target);
             let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32 };
-            finish(&shared, capture::grab(r, s.show_cursor), info, true, "Window");
+            finish(&shared, capture::grab_shown(r, s.show_cursor), info, true, "Window");
         }
         None => shared.send(Event::Failed("That window can't be captured (it may be closed or off screen).".into())),
     }
@@ -2044,7 +2060,7 @@ unsafe fn auto_capture_tick() {
     let img = crate::gamecap::fullscreen_foreground()
         .filter(|m| s.never_leave_fullscreen && *m == r)
         .and_then(crate::gamecap::grab_monitor)
-        .or_else(|| capture::grab(r, s.show_cursor));
+        .or_else(|| capture::grab_shown(r, s.show_cursor));
     match img {
         Some(img) => tasks::after_capture(&shared, img, NameInfo::default(), false, "Auto capture"),
         None => shared.send(Event::Failed("Auto capture couldn't read the screen.".into())),

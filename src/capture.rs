@@ -91,7 +91,17 @@ mod win {
 
     /// Copy a part of the screen (screen coordinates, physical pixels).
     pub fn grab(r: Rect, with_cursor: bool) -> Option<RgbaImage> {
-        let mut px = grab_raw(r, with_cursor)?;
+        grab_with(r, with_cursor, false)
+    }
+
+    /// A screenshot the person takes: also windows drawn straight on the graphics card are in it
+    /// (read through the graphics driver when one is there, which takes a little longer).
+    pub fn grab_shown(r: Rect, with_cursor: bool) -> Option<RgbaImage> {
+        grab_with(r, with_cursor, gpu_drawn_window_over(r))
+    }
+
+    fn grab_with(r: Rect, with_cursor: bool, driver: bool) -> Option<RgbaImage> {
+        let mut px = grab_raw_with(r, with_cursor, driver)?;
         for p in px.chunks_exact_mut(4) {
             p.swap(0, 2);
         }
@@ -100,7 +110,42 @@ mod win {
 
     /// The screen as Windows keeps it: top-down rows of blue, green, red, 255. Used for
     /// recording, where the encoder wants exactly this (no colour swap per frame).
-    pub fn grab_raw(r: Rect, with_cursor: bool) -> Option<Vec<u8>> {
+    /// A shown window of another program over `r` is drawn straight on the graphics card
+    /// (WS_EX_NOREDIRECTIONBITMAP), so Windows' screen copy can't see it.
+    pub fn gpu_drawn_window_over(r: Rect) -> bool {
+        struct Find {
+            r: Rect,
+            me: u32,
+            found: bool,
+        }
+        unsafe extern "system" fn each(w: HWND, lp: LPARAM) -> i32 {
+            let f = &mut *(lp as *mut Find);
+            if IsWindowVisible(w) == 0 || IsIconic(w) != 0 || GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP == 0 {
+                return 1;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(w, &mut pid);
+            if pid == f.me {
+                return 1;
+            }
+            // Hidden by Windows (another desktop, a suspended app): not on the screen.
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(w, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as _, 4) == 0 && cloaked != 0 {
+                return 1;
+            }
+            let mut wr: RECT = std::mem::zeroed();
+            if GetWindowRect(w, &mut wr) != 0 && wr.left < f.r.x + f.r.w && wr.right > f.r.x && wr.top < f.r.y + f.r.h && wr.bottom > f.r.y && wr.right > wr.left && wr.bottom > wr.top {
+                f.found = true;
+                return 0;
+            }
+            1
+        }
+        let mut f = Find { r, me: std::process::id(), found: false };
+        unsafe { EnumWindows(Some(each), &mut f as *mut Find as LPARAM) };
+        f.found
+    }
+
+    fn grab_raw_with(r: Rect, with_cursor: bool, driver: bool) -> Option<Vec<u8>> {
         if r.w <= 0 || r.h <= 0 {
             return None;
         }
@@ -134,6 +179,30 @@ mod win {
                 for y in 0..part.h as usize {
                     let at = ((part.y - r.y) as usize + y) * row + (part.x - r.x) as usize * 4;
                     all[at..at + n].copy_from_slice(&px[y * n..][..n]);
+                }
+            }
+            // Windows drawn straight on the graphics card (no copy for Windows' screen copy to
+            // read: RustyFiles' dock, apps made with GPUI or DirectComposition) come out empty in
+            // the screen copy. When one is in the picture, the screens it covers are read through
+            // the graphics driver instead, which sees exactly what's shown.
+            if driver {
+                GdiFlush();
+                let all = std::slice::from_raw_parts_mut(bits as *mut u8, (r.w * r.h * 4) as usize);
+                for (mon, _) in monitor_list() {
+                    let (x0, y0) = (mon.x.max(r.x), mon.y.max(r.y));
+                    let (x1, y1) = ((mon.x + mon.w).min(r.x + r.w), (mon.y + mon.h).min(r.y + r.h));
+                    if x1 <= x0 || y1 <= y0 {
+                        continue;
+                    }
+                    let Some(img) = crate::gamecap::grab_monitor(mon).filter(|i| i.width() as i32 == mon.w && i.height() as i32 == mon.h) else { continue };
+                    let (src, n) = (img.as_raw(), (x1 - x0) as usize * 4);
+                    for y in y0..y1 {
+                        let from = (((y - mon.y) * mon.w + (x0 - mon.x)) * 4) as usize;
+                        let to = (((y - r.y) * r.w + (x0 - r.x)) * 4) as usize;
+                        for (d, s) in all[to..to + n].chunks_exact_mut(4).zip(src[from..from + n].chunks_exact(4)) {
+                            d.copy_from_slice(&[s[2], s[1], s[0], 255]);
+                        }
+                    }
                 }
             }
             if with_cursor {
@@ -637,6 +706,9 @@ mod other {
     use super::*;
     pub fn virtual_screen() -> Rect {
         Rect { x: 0, y: 0, w: 0, h: 0 }
+    }
+    pub fn grab_shown(r: Rect, c: bool) -> Option<RgbaImage> {
+        grab(r, c)
     }
     pub fn grab(_r: Rect, _c: bool) -> Option<RgbaImage> {
         None
