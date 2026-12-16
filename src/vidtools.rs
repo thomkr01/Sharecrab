@@ -108,7 +108,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
         let label = format!("{}:{:04.1}", (secs / 60.0) as u32, secs % 60.0);
         let mut pm = tiny_skia::Pixmap::new(out.width(), out.height()).ok_or("too big")?;
         pm.data_mut().copy_from_slice(out.as_raw());
-        crate::editor::draw_text(&mut pm, eframe::egui::Pos2::new(x as f32 + 2.0, y as f32 + 1.0), &label, eframe::egui::Color32::from_rgb(230, 230, 230), 14.0, false);
+        crate::editor::draw_text(&mut pm, crate::icons::geo::Pos2::new(x as f32 + 2.0, y as f32 + 1.0), &label, crate::icons::geo::Color32::from_rgb(230, 230, 230), 14.0, false);
         out = RgbaImage::from_raw(out.width(), out.height(), pm.data().to_vec()).ok_or("too big")?;
     }
     crate::imgtools::save(&out, to, 100)?;
@@ -185,5 +185,239 @@ mod tests {
         eprintln!("{}", sheet(&src, &sheet_file, 3, 2).unwrap());
         assert!(image::open(&sheet_file).unwrap().width() > 3 * 320);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod playback {
+    //! Content probing, track selection and decoding. The output sink supplies the
+    //! clock and device, keeping the codecs independent of the window and OS.
+    use rust_h264::{
+        decoder::{Frame, OrderedDecoder},
+        nal::{parse_avcc, parse_avcc_config},
+    };
+    use std::{collections::VecDeque, path::Path};
+    use symphonia::core::{
+        codecs::video::well_known::{extra_data::VIDEO_EXTRA_DATA_ID_AVC_DECODER_CONFIG, CODEC_ID_H264},
+        formats::{probe::Hint, TrackType},
+        io::MediaSourceStream,
+    };
+
+    pub struct Audio {
+        pub samples: Vec<i16>,
+        pub channels: u16,
+        pub rate: u32,
+    }
+
+    pub enum Output {
+        Picture { width: u32, height: u32, bgra: Vec<u8> },
+        Sound(Audio),
+        SilentTrack,
+        Progress,
+    }
+
+    // Convert planar limited-range BT.601/709 YUV to GPUI's BGRA pixels.
+    fn convert(frame: Frame) -> Result<Output, String> {
+        let (w, h) = (frame.width, frame.height);
+        if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || u64::from(w) * u64::from(h) > 33_554_432 {
+            return Err("Unsupported video dimensions".into());
+        }
+        let (rv, gu, gv, bu) = if h >= 720 {
+            (459, 55, 136, 541)
+        } else {
+            (409, 100, 208, 516)
+        };
+        let shift = frame.bit_depth - 8;
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        let clip = |v: i32| ((v + 128) >> 8).clamp(0, 255) as u8;
+        for y in 0..h {
+            let chroma_row = y * frame.chroma_height() / h * frame.chroma_width();
+            for x in 0..w {
+                let i = (chroma_row + x / 2) as usize;
+                let l = 298 * ((frame.sample(&frame.y, (y * w + x) as usize) >> shift) as i32 - 16);
+                let u = (frame.sample(&frame.u, i) >> shift) as i32 - 128;
+                let v = (frame.sample(&frame.v, i) >> shift) as i32 - 128;
+                bgra.extend_from_slice(&[clip(l + bu * u), clip(l - gu * u - gv * v), clip(l + rv * v), 255]);
+            }
+        }
+        Ok(Output::Picture {
+            width: w,
+            height: h,
+            bgra,
+        })
+    }
+
+    /// Stop when the receiver is dropped or replaced. Decode from the start when
+    /// jumping, since an arbitrary compressed sample may reference earlier frames.
+    pub fn play(path: &Path, start: f64, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let source = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut reader = symphonia::default::get_probe()
+            .probe(&Hint::new(), source, Default::default(), Default::default())
+            .map_err(|e| format!("Unsupported container: {e}"))?;
+        let track = reader
+            .tracks()
+            .iter()
+            .find(|t| {
+                t.codec_params
+                    .as_ref()
+                    .and_then(|c| c.video())
+                    .is_some_and(|v| v.codec == CODEC_ID_H264)
+            })
+            .ok_or("This viewer needs an H.264 video track.")?;
+        let id = track.id;
+        let clock = track.time_base.ok_or("Missing video time base")?;
+        let extra = track
+            .codec_params
+            .as_ref()
+            .and_then(|c| c.video())
+            .and_then(|v| {
+                v.extra_data
+                    .iter()
+                    .find(|e| e.id == VIDEO_EXTRA_DATA_ID_AVC_DECODER_CONFIG)
+            })
+            .ok_or("Missing AVC configuration")?;
+        let config = parse_avcc_config(&extra.data)?;
+        let length = config.length_size;
+        let mut decoder = OrderedDecoder::<f64>::new();
+        for nal in config.sps_nals.iter().chain(config.pps_nals.iter()) {
+            decoder.decode_nal_with_meta(nal, 0.).map_err(|e| format!("{e:?}"))?;
+        }
+        let audio_track = reader.default_track(TrackType::Audio);
+        let mut audio = audio_track.and_then(|t| {
+            let params = t.codec_params.as_ref()?.audio()?;
+            let decoder = symphonia::default::get_codecs()
+                .make_audio_decoder(params, &Default::default())
+                .ok()?;
+            Some((t.id, t.time_base?, decoder))
+        });
+        if audio_track.is_some() && audio.is_none() {
+            emit(start, Output::SilentTrack);
+        }
+        let mut sounds = VecDeque::<(f64, Audio)>::new();
+        let mut count = 0;
+        let mut show = |frame: Frame, pts: f64, sounds: &mut VecDeque<(f64, Audio)>| -> Result<bool, String> {
+            if pts < start {
+                return Ok(emit(pts, Output::Progress));
+            }
+            count += 1;
+            while sounds.front().is_some_and(|(t, _)| *t <= pts + 0.10) {
+                let (time, block) = sounds.pop_front().unwrap();
+                if !emit(time, Output::Sound(block)) {
+                    return Ok(false);
+                }
+            }
+            Ok(emit(pts, convert(frame)?))
+        };
+        // The callback for progress also services cancellation while seeking.
+        // Some demuxers supply decode-order times even for B frames. OrderedDecoder
+        // already emits display order, so pair it with the earliest outstanding PTS.
+        let mut stamps = VecDeque::<f64>::new();
+        let mut decoded = 0;
+        while let Some(packet) = reader.next_packet().map_err(|e| e.to_string())? {
+            if packet.track_id == id {
+                let pts = clock.calc_time_saturating(packet.pts).as_secs_f64();
+                if stamps.len() >= 256 {
+                    return Err("Too many packets without a picture".into());
+                }
+                stamps.insert(stamps.partition_point(|t| *t <= pts), pts);
+                for nal in parse_avcc(&packet.data, length) {
+                    for (frame, t) in decoder.decode_nal_with_meta(&nal, pts).map_err(|e| format!("{e:?}"))? {
+                        decoded += 1;
+                        if !show(frame, stamps.pop_front().unwrap_or(t), &mut sounds)? {
+                            return Ok(());
+                        }
+                    }
+                }
+            } else if let Some((aid, base, dec)) = audio.as_mut() {
+                if packet.track_id != *aid {
+                    continue;
+                }
+                let t = base.calc_time_saturating(packet.pts).as_secs_f64();
+                if t < start || sounds.len() >= 512 {
+                    continue;
+                }
+                if let Ok(buf) = dec.decode(&packet) {
+                    let mut samples = vec![0i16; buf.samples_interleaved()];
+                    buf.copy_to_slice_interleaved(&mut samples);
+                    sounds.push_back((
+                        t,
+                        Audio {
+                            samples,
+                            rate: buf.spec().rate(),
+                            channels: buf.spec().channels().count() as u16,
+                        },
+                    ));
+                }
+            }
+        }
+        for (frame, t) in decoder.flush_with_meta() {
+            decoded += 1;
+            if !show(frame, stamps.pop_front().unwrap_or(t), &mut sounds)? {
+                return Ok(());
+            }
+        }
+        if decoded == 0 {
+            return Err("No decodable frames".into());
+        }
+        if count == 0 {
+            return Err("Past the end of the video".into());
+        }
+        for (t, block) in sounds {
+            if !emit(t, Output::Sound(block)) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        #[ignore = "requires local test clips as documented in README.md"]
+        fn avc_b_frames_and_audio_in_display_order() {
+            for ext in ["mp4", "mkv"] {
+                let path = format!("tests/media/b-frames.{ext}");
+                let mut pts = Vec::new();
+                let mut samples = 0;
+                play(Path::new(&path), 0., |time, output| {
+                    match output {
+                        Output::Picture { width, height, bgra } => {
+                            assert_eq!((width, height), (160, 96));
+                            assert_eq!(bgra.len(), 160 * 96 * 4);
+                            assert!(bgra.chunks_exact(4).all(|p| p[3] == 255));
+                            pts.push(time);
+                        }
+                        Output::Sound(block) => {
+                            assert_eq!(block.rate, 48000);
+                            assert_eq!(block.channels, 1);
+                            samples += block.samples.len();
+                        }
+                        _ => {}
+                    }
+                    true
+                })
+                .unwrap();
+                assert_eq!(pts.len(), 24);
+                assert!(pts.windows(2).all(|p| p[1] > p[0]));
+                assert!(samples >= 46000);
+            }
+        }
+
+        #[test]
+        #[ignore = "requires local test clips as documented in README.md"]
+        fn cancel_during_seek() {
+            let mut calls = 0;
+            play(Path::new("tests/media/b-frames.mp4"), 0.7, |_, out| {
+                if matches!(out, Output::Progress) {
+                    calls += 1;
+                    return false;
+                }
+                true
+            })
+            .unwrap();
+            assert_eq!(calls, 1);
+        }
     }
 }

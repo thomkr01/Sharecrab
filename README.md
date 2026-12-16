@@ -27,39 +27,102 @@ certutil -hashfile Sharecrab-Setup.exe SHA256
 (or in PowerShell: `Get-FileHash Sharecrab-Setup.exe`). Sharecrab's own updater does this check by
 itself and never starts a download whose fingerprint doesn't match.
 
+## Pictures and videos
+
+Turn on **Use the built-in viewer** in setup or Settings. The installed copy opens
+captures internally, registers Sharecrab Viewer in **Open with** and opens Windows
+Default Apps. Choose the file types you want to open on double-click, including
+.jpg, .jpeg and .png. Windows requires your confirmation for these choices.
+
+Before registering, Sharecrab saves the previous app name for each extension when available.
+Turn the switch off to remove Sharecrab Viewer’s registration. Settings and the interactive
+uninstaller show the previous apps for types that still open in Sharecrab. If Sharecrab was
+your default, select a replacement in Windows. You can also change defaults
+from the uninstaller before removal. Sharecrab leaves Photos installed.
+Portable copies use the switch only for files opened inside Sharecrab.
+You can open a file directly with `Sharecrab.exe "C:\Pictures\example.jpg"`.
+
+Select **Edit** on a still image to adjust light, contrast, colour, warmth or sharpness.
+Rotate, mirror, flip, undo, redo or reset before choosing **Save PNG copy**.
+The copy is saved beside the original. **Done** hides the controls. Closing the viewer
+discards unsaved changes. The screenshot editor still handles annotations and cropping.
+
+The GPUI viewer uses Rust decoders and needs no separate VLC or FFmpeg installation.
+
+- Pictures include JPEG, PNG, APNG, GIF, WebP, BMP, TIFF, ICO, SVG, TGA, PNM, QOI,
+  OpenEXR, HDR, DDS and farbfeld. SVG external files are disabled. Large images and
+  animations have memory limits. GIFs stream through a bounded frame queue.
+- The first video decoder handles H.264/AVC tracks with AVC configuration in MP4 and
+  Matroska containers. M4V, MOV and 3GP files work only with compatible tracks.
+  Audio uses the first default track and supports mono or stereo playback, including AAC.
+  HEVC, VP9, AV1 and protected content are unsupported. Seeking decodes from the beginning
+  and can take time on long recordings.
+
+## Capturing
+
+Scroll either way while dragging a region. Hold **Shift** while you scroll to capture a
+wide page from side to side. The outline follows the captured part of
+the page for as long as it shows on the screen. The bar reports the true pixel height. Backtracking
+keeps the existing picture without adding duplicate rows. **Reverse** starts automatic
+scrolling in the opposite direction.
+
+With notifications enabled, stopping a recording shows **Click to open when ready**.
+A click waits for successful encoding and metadata cleanup. The saved-file notification
+still appears on completion.
+
 ## Uninstall
 
 **Settings › Apps › Sharecrab › Uninstall** (or run `Sharecrab.exe --uninstall`). It puts back what
 Sharecrab changed in Windows:
 
-- taken off Startup apps;
-- the Print Screen key given back to Windows, as it was before Sharecrab or Windows' default;
+- Sharecrab's startup entry removed or its saved previous value restored
+- previous Print Screen setting restored if Sharecrab changed it
+- Sharecrab Viewer registration and downloaded updates removed
 - sign-ins Sharecrab kept in Credential Manager removed;
 - its shortcuts and its Settings › Apps entry removed, and the program deleted.
 
-Your pictures and recordings (in `Documents\Sharecrab`) are never deleted. Settings and history
-go too only if you tick that box.
+Your pictures and recordings (in `Documents\Sharecrab`) are never deleted. The optional data checkbox removes settings, history, backups, thumbnails, application logs and the downloaded background removal model.
 
 Command line: `Sharecrab-Setup.exe --install --quiet` installs with the default choices;
 `Sharecrab.exe --uninstall --quiet` uninstalls without asking (keeping settings and history).
 
 ## Build
 
-Needs Rust (stable) on Windows:
+Download the source ZIP from the release or check out the matching tag.
+Install stable Rust for Windows x64 MSVC, Visual Studio C++ Build Tools with
+Desktop development with C++, and the Windows SDK including fxc.exe and mt.exe.
+From the extracted folder in PowerShell, run the following commands for v0.2.15.
 
+```powershell
+$env:SHARECRAB_VERSION = '0.2.15'
+$env:SHARECRAB_REPO = 'thomkr01/Sharecrab'
+$env:GPUI_FXC_PATH = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
+    Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+cargo build --release --locked --target x86_64-pc-windows-msvc --bin sharecrab
+if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+Copy-Item target\x86_64-pc-windows-msvc\release\sharecrab.exe Sharecrab-Setup.exe
+(Get-FileHash Sharecrab-Setup.exe -Algorithm SHA256).Hash | Set-Content Sharecrab-Setup.exe.sha256 -Encoding ASCII
 ```
-cargo build --release
-copy target\release\sharecrab.exe Sharecrab-Setup.exe
+
+The first build downloads dependencies. Keep the target folder for faster rebuilds.
+No GitHub sign-in is needed. The executable runs setup when its filename contains
+"setup" or it is launched with `--install`. For development, leave SHARECRAB_VERSION
+unset and Cargo uses 0.1.0. The manifest is generated by build.rs.
+
+### Optional playback tests
+
+The regular build does not need test media or FFmpeg. To run the additional
+playback tests, create `tests/media` and run these commands inside that directory.
+
+The two fixtures contain the same one-second synthetic test pattern and 440 Hz tone.
+The video has 24 frames including B-frames. They can be regenerated with the following commands.
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=160x96:rate=24 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 1 -c:v libx264 -bf 2 -c:a aac b-frames.mp4
+ffmpeg -i b-frames.mp4 -c copy b-frames.mkv
 ```
 
-The program file is the installer: under a name containing "setup" (or with `--install`) it offers
-to install itself; installed, it's the app.
-
-GitHub: `.github/workflows/build.yml` builds it on every push and keeps Sharecrab-Setup.exe as the
-run's artifact. To publish a version, create a release on GitHub (Releases › Draft a new release,
-tag e.g. `v0.1.0`) and attach that Sharecrab-Setup.exe and its `.sha256`. Raise `version` in
-Cargo.toml first: installed copies compare the release tag with their own version to offer the
-update.
+From the project root run `cargo test --bin sharecrab -- playback::tests --ignored`.
 
 ## Privacy
 

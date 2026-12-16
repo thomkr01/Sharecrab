@@ -30,6 +30,8 @@ pub enum Event {
     Pin(Box<RgbaImage>),
     /// The after-capture window: the capture and its steps, to change before they run.
     AfterCaptureWindow(Box<(RgbaImage, crate::editor::Pending)>),
+    #[cfg(windows)]
+    CaptureReviewed(Box<(RgbaImage, crate::editor::Pending, std::io::Result<Option<Steps>>)>),
     /// A newer Sharecrab is on GitHub.
     UpdateAvailable(Box<crate::updates::Release>),
     /// A newer Sharecrab is downloaded and waits for Install now (its version).
@@ -88,9 +90,9 @@ pub fn start_ocr(shared: Arc<Shared>, img: RgbaImage) {
 pub struct Shared {
     pub settings: Mutex<Settings>,
     pub tx: Mutex<Sender<Event>>,
-    /// The window's drawing context, once the window exists (the tray helper starts earlier;
-    /// events sent before then wait in the queue and are handled on the first frame).
-    pub ctx: std::sync::OnceLock<eframe::egui::Context>,
+    /// Tells the window an event waits (the tray helper starts before the window; events sent
+    /// before then wait in the queue).
+    pub wake: crate::icons::Wake,
 }
 
 impl Shared {
@@ -106,9 +108,7 @@ impl Shared {
         if let Ok(tx) = self.tx.lock() {
             let _ = tx.send(e);
         }
-        if let Some(ctx) = self.ctx.get() {
-            ctx.request_repaint();
-        }
+        self.wake.wake();
     }
 
     pub fn settings(&self) -> Settings {
@@ -648,7 +648,7 @@ fn shell_open(target: &std::ffi::OsStr) {
 
 pub fn open_path(p: &Path) {
     #[cfg(windows)]
-    shell_open(p.as_os_str());
+    if !crate::viewer::open_preferred(p) { shell_open(p.as_os_str()); }
     #[cfg(target_os = "macos")]
     {
         let _ = std::process::Command::new("open").arg(p).spawn();

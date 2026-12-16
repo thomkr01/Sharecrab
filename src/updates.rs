@@ -377,7 +377,7 @@ pub fn check(s: &crate::settings::Settings) -> Result<Found, String> {
     })
 }
 
-/// This copy can update itself: it's the installed release build (the builder's SharecrabDev and
+/// This copy can update itself: it's the installed release build (the builder's DevSharecrab and
 /// copies run from elsewhere only say that there's a new version).
 pub fn can_self_update() -> bool {
     !cfg!(debug_assertions) && crate::install::is_installed_copy()
@@ -434,7 +434,7 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
 /// costs next to nothing when nothing changed (GitHub answers "not modified" to the kept answer),
 /// made at background priority so it never competes with what the person is doing.
 pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
-    // The builder's test copy (SharecrabDev) never checks by itself: its update window would
+    // The builder's test copy (DevSharecrab) never checks by itself: its update window would
     // pop up beside the installed Sharecrab's.
     if cfg!(debug_assertions) {
         return;
@@ -495,7 +495,7 @@ pub fn release_of_setup(p: &Path) -> Option<String> {
 
 /// Where downloaded updates wait for Install now: %LOCALAPPDATA%\Sharecrab\Updates.
 pub fn folder() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Sharecrab").join("Updates")
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(crate::APP_NAME).join("Updates")
 }
 
 /// "Sharecrab-Setup-0.1-beta2.exe" → "0.1-beta2".

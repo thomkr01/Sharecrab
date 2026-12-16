@@ -122,16 +122,6 @@ pub fn running() -> bool {
     HOST_HWND.load(Ordering::SeqCst) != 0
 }
 
-/// The test build (SharecrabDev) is running beside the installed Sharecrab, which then keeps the
-/// hotkeys: the test build doesn't ask to take them over.
-pub fn yields_hotkeys() -> bool {
-    if !cfg!(debug_assertions) {
-        return false;
-    }
-    let class = wide("SharecrabHost");
-    unsafe { !FindWindowW(class.as_ptr(), null()).is_null() }
-}
-
 /// When another copy is already running, return true; `wake`: it shows its window (only when the
 /// person started this one).
 pub fn signal_existing_instance(wake: bool) -> bool {
@@ -230,7 +220,9 @@ unsafe fn host_thread(shared: Arc<Shared>) {
     crate::trace("tray icon added");
     register_hotkeys(hwnd);
     crate::trace("hotkeys registered");
-    register_raw_keys(hwnd);
+    if !cfg!(debug_assertions) {
+        register_raw_keys(hwnd);
+    }
     // The actions toolbar, when it was open last time.
     let s = shared.settings();
     if s.toolbar_open {
@@ -285,7 +277,8 @@ unsafe fn register_hotkeys(hwnd: HWND) {
             mods |= MOD_WIN;
         }
         let id = i as i32 + 1;
-        if RegisterHotKey(hwnd, id, mods, hk.key) != 0 {
+        // The test build takes its keys in `take_key`: registered, the installed Sharecrab couldn't.
+        if cfg!(debug_assertions) || RegisterHotKey(hwnd, id, mods, hk.key) != 0 {
             ok.push(id);
             crate::applog::line(&format!("Hotkey registered: {}, {}", hk.text(), hk.action.label()));
         } else {
@@ -374,7 +367,11 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             0
         }
         WM_LISTEN_KEYS => {
-            register_raw_keys(hwnd);
+            // (Not the test build: with its window in front, Windows would then leave out its
+            // keyboard hook, and the installed Sharecrab would get the keys.)
+            if !cfg!(debug_assertions) {
+                register_raw_keys(hwnd);
+            }
             0
         }
         WM_INPUT => {
@@ -484,6 +481,49 @@ pub unsafe fn center_window(hwnd: HWND) {
     SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+/// Give a window this much room inside (at 100 %), in the middle of the screen the pointer is on.
+pub unsafe fn center_window_sized(hwnd: HWND, (w, h): (f32, f32)) {
+    // There first: it then has that screen's scale.
+    center_window(hwnd);
+    let k = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+    let (mut all, mut inside): (RECT, RECT) = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut all);
+    GetClientRect(hwnd, &mut inside);
+    let frame = (all.right - all.left - inside.right, all.bottom - all.top - inside.bottom);
+    SetWindowPos(hwnd, null_mut(), 0, 0, (w * k).round() as i32 + frame.0, (h * k).round() as i32 + frame.1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    center_window(hwnd);
+}
+
+/// Where a window is: x, y, width, height in the screen's pixels, 1 when maximised, and 1 to say
+/// they are pixels (versions before wrote five numbers, in points).
+pub fn place_of(hwnd: isize) -> Option<Vec<f32>> {
+    unsafe {
+        let mut p: WINDOWPLACEMENT = std::mem::zeroed();
+        p.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        if GetWindowPlacement(hwnd as _, &mut p) == 0 {
+            return None;
+        }
+        let r = p.rcNormalPosition;
+        let full = p.showCmd == SW_SHOWMAXIMIZED as u32;
+        Some(vec![r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32, f32::from(full), 1.0])
+    }
+}
+
+/// Put a window back where `place_of` found it, and show it.
+pub fn put_back(hwnd: isize, at: &[f32]) {
+    unsafe {
+        let k = if at.len() > 5 { 1.0 } else { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd as _).max(96) as f32 / 96.0 };
+        let v = |i: usize| (at[i] * k).round() as i32;
+        let mut p: WINDOWPLACEMENT = std::mem::zeroed();
+        p.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        p.rcNormalPosition = RECT { left: v(0), top: v(1), right: v(0) + v(2), bottom: v(1) + v(3) };
+        p.showCmd = if at[4] > 0.5 { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL } as u32;
+        // Twice: going to a screen with another scale changes its size on the way.
+        SetWindowPlacement(hwnd as _, &p);
+        SetWindowPlacement(hwnd as _, &p);
+    }
+}
+
 unsafe fn show_main() {
     let (main, shared) = match HOST.with(|h| h.borrow().as_ref().map(|x| (main_window(), x.shared.clone()))) {
         Some(v) => v,
@@ -506,7 +546,7 @@ unsafe fn show_main() {
 /// is dark. Classic menus only turn dark through uxtheme's unnamed SetPreferredAppMode
 /// (ordinal 135) and FlushMenuThemes (136), which Windows' own apps use too; on systems
 /// without them nothing changes.
-unsafe fn match_windows_menu_theme() {
+pub unsafe fn match_windows_menu_theme() {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     let lib = LoadLibraryW(wide("uxtheme.dll").as_ptr());
     if lib.is_null() {
@@ -888,6 +928,30 @@ fn combo_press(vk: u32, scan: u32, extended: bool, down: bool) -> Option<usize> 
     COMBOS.lock().ok()?.iter().find(|(_, k, m)| *k == vk && *m == mods).map(|(row, _, _)| *row)
 }
 
+/// The test build runs beside the installed Sharecrab, which holds the same hotkeys. So it takes
+/// its keys here, before any other program gets them: true means nobody else is told. Windows
+/// removes the hook when the program ends, however it ends, and the keys are the installed one's
+/// again.
+unsafe fn take_key(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
+    static TAKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // As they are now: a key let go on the lock screen isn't told.
+    let held = |vk: u16, bit: u8| if GetAsyncKeyState(vk as i32) < 0 { bit } else { 0 };
+    HELD_MODS.store(held(VK_CONTROL, M_CTRL) | held(VK_MENU, M_ALT) | held(VK_SHIFT, M_SHIFT) | held(VK_LWIN, M_WIN) | held(VK_RWIN, M_WIN), Ordering::SeqCst);
+    if let Some(row) = combo_press(k.vkCode, k.scanCode, k.flags & LLKHF_EXTENDED != 0, down) {
+        TAKEN.store(k.vkCode, Ordering::SeqCst);
+        PostMessageW(HOST_HWND.load(Ordering::SeqCst) as HWND, WM_KEY_COMBO, row, 0);
+        return true;
+    }
+    // Held or let go: that key's still ours.
+    if TAKEN.load(Ordering::SeqCst) != k.vkCode {
+        return false;
+    }
+    if !down {
+        TAKEN.store(0, Ordering::SeqCst);
+    }
+    true
+}
+
 unsafe extern "system" fn key_watch(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = &*(lp as *const KBDLLHOOKSTRUCT);
@@ -920,6 +984,8 @@ unsafe extern "system" fn key_watch(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
             } else if !down {
                 MODIFIER_DOWN.store(false, Ordering::SeqCst);
             }
+        } else if cfg!(debug_assertions) && take_key(k, wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN) {
+            return 1;
         }
     }
     CallNextHookEx(null_mut(), code, wp, lp)
@@ -1146,8 +1212,15 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             let screen = capture::virtual_screen();
             if let Some(full) = screen_picture(screen, false) {
                 let skip = [HOST_HWND.load(Ordering::SeqCst)];
-                if let Some(sel) = select_region(&full, screen, capture::visible_windows(&skip)) {
-                    match scrolling_capture(&shared, sel, ScrollStart::default()) {
+                SCROLL_OK.with(|c| c.set(true));
+                let picked = select_region(&full, screen, capture::visible_windows(&skip));
+                SCROLL_OK.with(|c| c.set(false));
+                if let Some(sel) = picked {
+                    let wheel = SCROLL_ASKED.with(|a| a.take()).unwrap_or(0);
+                    let crop = image::imageops::crop_imm(&full, (sel.x - screen.x) as u32,
+                        (sel.y - screen.y) as u32, sel.w as u32, sel.h as u32).to_image();
+                    let start = ScrollStart { first: Some(crop), by_hand: wheel != 0, hold: wheel != 0, wheel };
+                    match scrolling_capture(&shared, sel, start) {
                         Some(img) => {
                             let info = NameInfo { width: img.width(), height: img.height(), ..Default::default() };
                             finish(&shared, Some(img), info, false, "Scrolling capture");
@@ -1220,10 +1293,8 @@ unsafe fn do_action(action: Action, from_ui: bool) {
                     )
                     .to_image();
                     if let Some(wheel) = SCROLL_ASKED.with(|a| a.take()) {
-                        // The first picture fresh, taken the same way as the rest (the picker is gone by then).
-                        drop(crop);
-                        std::thread::sleep(std::time::Duration::from_millis(80));
-                        let start = ScrollStart { first: None, by_hand: true, hold: true, wheel };
+                        // Keep the pre-wheel frame even if the page is already moving.
+                        let start = ScrollStart { first: Some(crop), by_hand: true, hold: true, wheel };
                         if let Some(img) = scrolling_capture(&shared, sel, start) {
                             let info = NameInfo { width: img.width(), height: img.height(), ..Default::default() };
                             finish(&shared, Some(img), info, false, "Scrolling capture");
@@ -1441,9 +1512,6 @@ unsafe fn stop_recording(shared: &Arc<Shared>) {
     }
 }
 
-/// Scroll the page under an area and join its pictures into one long one. Stops at the end of the
-/// page, when Esc is pressed, or at 30,000 pixels. The pointer is put over the area to scroll it
-/// and put back afterwards.
 /// How a scrolling capture starts.
 #[derive(Default)]
 struct ScrollStart {
@@ -1463,22 +1531,20 @@ unsafe fn main_button_held() -> bool {
     GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0
 }
 
+/// Scroll the page under an area and join its pictures into one long one. Stops at the end of the
+/// page, when Esc is pressed, or at 30,000 pixels. The pointer is put over the area to scroll it
+/// and put back afterwards.
 unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart) -> Option<RgbaImage> {
-
-    let grab = || capture::grab(area, false);
-    // Waits until the page stops moving (smooth scrolling), at most `rounds` x 80 ms.
-    let settled = |rounds: usize| {
-        let mut last = grab()?;
-        for _ in 0..rounds {
-            std::thread::sleep(std::time::Duration::from_millis(80));
-            let now = grab()?;
-            if now == last {
-                return Some(now);
-            }
-            last = now;
-        }
-        Some(last)
-    };
+    // Shift and the wheel scroll sideways: then everything below is done with rows and columns
+    // swapped. Known from the page's first move on.
+    let sideways = std::cell::Cell::new(false);
+    let turn = |r: Rect| if sideways.get() { crate::scrollui::turned(r) } else { r };
+    // Use the same capture path as the picker, including DirectComposition windows.
+    let take = |r: Rect| capture::grab_shown(r, false).map(|p| if sideways.get() { crate::scroll::turned(&p) } else { p });
+    let grab = || take(area);
+    let shift_held = || GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000 != 0;
+    let mut shift = shift_held();
+    let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
     let mut auto = !start.by_hand && !shared.settings().scroll_yourself;
     let mut back = POINT { x: 0, y: 0 };
     GetCursorPos(&mut back);
@@ -1497,11 +1563,27 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
     if auto {
         point_at_page(&mut moved_pointer);
     }
-    let Some(first) = start.first.or_else(|| settled(12)) else {
+    let Some(first) = start.first.or_else(grab) else {
         shared.send(Event::Failed("Nothing could be captured there.".into()));
         return None;
     };
     let mut stitch = crate::scroll::Stitch::new(first);
+    stitch.upward = start.wheel > 0;
+    let monitor = crate::capture::monitors().into_iter()
+        .find(|r| r.contains(area.x + area.w / 2, area.y + area.h / 2))
+        .unwrap_or_else(crate::capture::cursor_monitor);
+    // How far the page reaches beyond the area, seen as it moves (for the outline). First looked
+    // at before anything scrolls, with Shift also from side to side.
+    let around = || take(turn(Rect { y: turn(monitor).y, h: turn(monitor).h, ..turn(area) }));
+    let mut page = (area.y, area.y + area.h);
+    let mut seen = around();
+    let mut seen_across = None;
+    if shift {
+        sideways.set(true);
+        seen_across = around();
+        sideways.set(false);
+    }
+    let mut look_at = std::time::Instant::now();
     if start.wheel != 0 {
         // The turn that started it goes on to the page under the pointer.
         let mut wheel: INPUT = std::mem::zeroed();
@@ -1514,24 +1596,50 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
     // The bar: progress and buttons, left out of the pictures. Without it, Esc and hotkeys still work.
     let bar = crate::scrollui::show(area, auto);
     // The area outlined while it's captured, so it's clear what is being taken.
-    let outline = crate::scrollui::outline(area);
+    let mut outline = crate::scrollui::outline(area, monitor, false);
     shared.send(Event::Status("Scrolling capture: scroll for yourself or let Sharecrab scroll; Done or the same hotkey finishes, Esc keeps what's joined, Cancel throws it away.".into()));
     let scroll_hotkeys: Vec<usize> = shared.settings().hotkeys.iter().enumerate().filter(|(_, k)| k.action == Action::ScrollingCapture).map(|(i, _)| i + 1).collect();
-    let (mut notches, mut still, mut misses) = (3i32, 0, 0);
+    let (mut notches, mut still) = (1i32, 0);
     let mut gap = false;
+    let mut last_wheel = std::time::Instant::now();
+    let mut last_move = last_wheel;
+    let mut waiting = false;
+    let mut travel = 0u32;
     let mut cancelled = false;
-    while stitch.height() < 30_000 && stitch.shots < 400 {
+    // Frequent intermediate frames need not shorten the maximum page length.
+    while stitch.height() < 30_000 {
+        if crate::scrollui::pump().iter().any(|i| scroll_hotkeys.contains(i)) {
+            break;
+        }
         if let Some(b) = bar {
-            let pressed = crate::scrollui::pump();
-            if pressed.iter().any(|i| scroll_hotkeys.contains(i)) {
-                break;
-            }
             let text = if start.hold && !gap && !auto {
                 format!("Keep holding and scroll \u{00B7} {} px \u{00B7} let go to finish", stitch.height())
             } else {
                 crate::scrollui::status(auto, stitch.height(), stitch.shots, gap)
             };
-            crate::scrollui::update(b, &text, auto);
+            let direction = match (sideways.get(), stitch.upward) {
+                (false, true) => "↑",
+                (false, false) => "↓",
+                (true, true) => "←",
+                (true, false) => "→",
+            };
+            crate::scrollui::update(b, &format!("{direction} {text}"), auto);
+        }
+        if let Some(o) = &outline {
+            let (above, below) = stitch.beyond();
+            if (above, below) != (0, 0) && std::time::Instant::now() >= look_at {
+                let began = std::time::Instant::now();
+                let now = around();
+                let screen = turn(monitor);
+                if let Some((first, end)) = seen.as_ref().zip(now.as_ref()).and_then(|(a, b)| crate::scroll::page_rows(a, b)) {
+                    // (Inside the screen by the frame's own width, so it stays in sight.)
+                    page = (page.0.min((screen.y + first).max(screen.y + 3)), page.1.max((screen.y + end).min(screen.y + screen.h - 3)));
+                }
+                seen = now;
+                // A big area takes longer to look at: then less often, so no scrolling is missed.
+                look_at = std::time::Instant::now() + (began.elapsed() * 10).max(std::time::Duration::from_millis(100));
+            }
+            o.go(turn(crate::scrollui::extent(turn(area), page, above, below)));
         }
         match crate::scrollui::take() {
             Some(crate::scrollui::Command::Done) => break,
@@ -1539,9 +1647,18 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
                 cancelled = true;
                 break;
             }
+            Some(crate::scrollui::Command::Reverse) => {
+                stitch.upward = !stitch.upward;
+                auto = true;
+                (still, notches) = (0, 1);
+                waiting = false;
+                point_at_page(&mut moved_pointer);
+                continue;
+            }
             Some(crate::scrollui::Command::Switch) => {
                 auto = !auto;
-                (still, misses) = (0, 0);
+                still = 0;
+                waiting = false;
                 if auto {
                     point_at_page(&mut moved_pointer);
                 }
@@ -1557,75 +1674,94 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
             if main_button_held() {
                 released_at = None;
             } else if released_at.get_or_insert_with(std::time::Instant::now).elapsed().as_millis() >= 120 {
-                if let Some(last) = settled(3) {
-                    stitch.add(last);
-                }
                 break;
             }
         }
-        if !auto {
-            // The person scrolls (wheel, scroll bar, keys, dragging): each time the page moves,
-            // it's joined as soon as it holds still, or after a moment if it keeps moving.
-            std::thread::sleep(std::time::Duration::from_millis(40));
-            let Some(now) = grab() else { break };
-            if &now == stitch.last() {
+        // Sample throughout each wheel gesture. A single settled frame can be a
+        // whole viewport away, even when the intermediate frames overlap.
+        if auto && !waiting {
+            let mut wheel: INPUT = std::mem::zeroed();
+            wheel.r#type = INPUT_MOUSE;
+            // (A sideways wheel counts the other way: to the right is more.)
+            wheel.Anonymous.mi.dwFlags = if sideways.get() { MOUSEEVENTF_HWHEEL } else { MOUSEEVENTF_WHEEL };
+            wheel.Anonymous.mi.mouseData = (if stitch.upward != sideways.get() { 120 * notches } else { -120 * notches }) as u32;
+            if SendInput(1, &wheel, std::mem::size_of::<INPUT>() as i32) != 1 {
+                auto = false;
+                gap = true;
+                if bar.is_none() { break; }
                 continue;
             }
-            let Some(next) = settled(3) else { break };
-            match stitch.add(next) {
-                Some(_) => gap = false,
-                // Scrolled up, or too far in one go: wait until it overlaps what's joined again.
+            last_wheel = std::time::Instant::now();
+            waiting = true;
+            travel = 0;
+        }
+        pause(22);
+        shift |= shift_held();
+        let Some(now) = grab() else { gap = true; break };
+        if &now == stitch.last() {
+            gap = false;
+        } else {
+            let joined = stitch.join(now, shift);
+            if stitch.sideways && !sideways.replace(true) {
+                page = (area.x, area.x + area.w);
+                outline = crate::scrollui::outline(area, monitor, true);
+                seen = seen_across.take().or_else(around);
+            }
+            match joined {
+                Some(dy) => {
+                    gap = false;
+                    if dy != 0 {
+                        last_move = std::time::Instant::now();
+                        travel += dy;
+                    }
+                }
                 None => gap = true,
             }
+        }
+        if !auto || last_wheel.elapsed().as_millis() < 220 || last_move.elapsed().as_millis() < 100 {
             continue;
         }
-        let mut wheel: INPUT = std::mem::zeroed();
-        wheel.r#type = INPUT_MOUSE;
-        wheel.Anonymous.mi.dwFlags = MOUSEEVENTF_WHEEL;
-        wheel.Anonymous.mi.mouseData = (-120 * notches) as u32;
-        SendInput(1, &wheel, std::mem::size_of::<INPUT>() as i32);
-        let Some(next) = settled(12) else { break };
-        match stitch.add(next) {
-            Some(0) => {
-                still += 1;
-                if still >= 2 {
-                    if bar.is_some() {
-                        // The end of the page: the person may carry on by hand, or press Done.
-                        auto = false;
-                        still = 0;
-                        continue;
-                    }
-                    break;
-                }
-            }
-            Some(dy) => {
+        waiting = false;
+        if gap {
+            // Do not issue more wheel events after a missed join. They only widen the gap.
+            auto = false;
+            if bar.is_none() { break; }
+        } else if travel == 0 {
+            still += 1;
+            if still >= 2 {
+                auto = false;
                 still = 0;
-                gap = false;
-                // About half a picture each time: enough overlap to join safely.
-                if (dy as i32) < area.h / 4 {
-                    notches += 1;
-                } else if dy as i32 > area.h * 2 / 3 && notches > 1 {
-                    notches -= 1;
-                }
+                if bar.is_none() { break; }
             }
-            None => {
-                // Scrolled too far to find the join: smaller steps, or hand over to the person.
-                misses += 1;
-                if misses > 3 || notches == 1 {
-                    if bar.is_some() {
-                        auto = false;
-                        gap = true;
-                        continue;
-                    }
-                    break;
-                }
-                notches = (notches / 2).max(1);
+        } else {
+            still = 0;
+            let length = turn(area).h as u32;
+            if travel < length / 5 {
+                notches = (notches + 1).min(3);
+            } else if travel > length / 2 {
+                notches = 1;
             }
         }
     }
-    if let Some(o) = outline {
-        DestroyWindow(o);
+    // Done, the hotkey and mouse release can all precede the final animation frames.
+    if !cancelled && stitch.height() < 30_000 {
+        let mut quiet = 0;
+        for _ in 0..12 {
+            pause(25);
+            let Some(frame) = grab() else { gap = true; break };
+            if &frame == stitch.last() {
+                gap = false;
+                quiet += 1;
+                if quiet >= 4 { break; }
+            } else {
+                quiet = 0;
+                gap = stitch.join(frame, shift).is_none();
+                sideways.set(stitch.sideways);
+            }
+            if stitch.height() >= 30_000 { break; }
+        }
     }
+    drop(outline);
     if let Some(b) = bar {
         DestroyWindow(b);
     }
@@ -1635,6 +1771,18 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
     if cancelled {
         shared.send(Event::Status("Scrolling capture cancelled.".into()));
         return None;
+    }
+    if stitch.shots == 1 && !gap {
+        // Nothing scrolled (a short page, or stopped right away): the selection is still a capture.
+        shared.send(Event::Status("The page didn't scroll, so the selected area was saved.".into()));
+        return Some(stitch.finish());
+    }
+    if stitch.shots == 1 {
+        shared.send(Event::Failed("No scrolling overlap found. Select a taller area inside the page and scroll in smaller steps.".into()));
+        return None;
+    }
+    if gap {
+        shared.send(Event::Status("Only the continuous part of the scrolling capture could be joined.".into()));
     }
     Some(stitch.finish())
 }
@@ -2553,7 +2701,7 @@ unsafe fn paint_region(st: &Region) {
     let hint = if PICK.with(|p| p.get()) {
         " Click to pick a colour (copied as #RRGGBB)  \u{00B7}  Esc = cancel "
     } else {
-        " Drag to select an area (keep holding and turn the wheel for a scrolling capture)  \u{00B7}  click a window to take it  \u{00B7}  Enter = whole screen  \u{00B7}  Esc = cancel "
+        " Drag to select an area (keep holding and turn the wheel for a scrolling capture, with Shift sideways)  \u{00B7}  click a window to take it  \u{00B7}  Enter = whole screen  \u{00B7}  Esc = cancel "
     };
     let mon = capture::cursor_monitor();
     let mx = mon.x - st.origin.x + mon.w / 2;

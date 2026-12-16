@@ -16,6 +16,70 @@ mod convert;
 mod colorpick;
 mod compare;
 mod editor;
+use editor::photo_edit;
+#[cfg(windows)]
+use imgtools::viewer;
+#[cfg(windows)]
+use install::setup;
+#[cfg(windows)]
+mod release_check {
+    //! Exercise the packaged executable without opening windows or changing settings.
+    use crate::{playback, scroll::Stitch};
+    use image::{imageops::crop_imm, Rgba, RgbaImage};
+    use std::path::Path;
+
+    pub fn check() -> i32 {
+        let mut args = std::env::args().skip(2);
+        if args.next().as_deref() != Some(crate::VERSION)
+            || args.next().as_deref() != option_env!("SHARECRAB_REPO")
+        {
+            return 10;
+        }
+        if !crate::ui::capture_review::self_check() { return 14; }
+        // From its very start the program sees every screen's own pixels (build.rs). Set later, the
+        // helper's window could be made before it, and captures came out too small and zoomed in.
+        let own_pixels = unsafe {
+            use windows_sys::Win32::UI::HiDpi::{GetAwarenessFromDpiAwarenessContext, GetThreadDpiAwarenessContext, DPI_AWARENESS_PER_MONITOR_AWARE};
+            GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) == DPI_AWARENESS_PER_MONITOR_AWARE
+        };
+        if !own_pixels { return 15; }
+        let page = RgbaImage::from_fn(144, 300, |x, y| {
+            Rgba([x as u8, y as u8, (y / 4) as u8, 255])
+        });
+        let frame = |y| crop_imm(&page, 0, y, 144, 150).to_image();
+        let mut stitched = Stitch::new(frame(75));
+        for y in [0, 60, 120, 150] {
+            if stitched.add(frame(y)).is_none() {
+                return 11;
+            }
+        }
+        if stitched.finish() != page {
+            return 12;
+        }
+        for ext in ["mp4", "mkv"] {
+            let input = format!("tests/media/b-frames.{ext}");
+            let (mut frames, mut samples) = (0, 0);
+            let result = playback::play(Path::new(&input), 0., |_, output| {
+                match output {
+                    playback::Output::Picture {width: 160, height: 96, ..} => frames += 1,
+                    playback::Output::Sound(audio) => samples += audio.samples.len(),
+                    _ => {}
+                }
+                true
+            });
+            if result.is_err() || frames != 24 || samples < 46000 {
+                return 13;
+            }
+        }
+        0
+    }
+}
+#[cfg(windows)]
+use vidtools::playback;
+#[cfg(windows)]
+use audio::speaker;
+#[cfg(windows)]
+use install::associations;
 #[cfg(windows)]
 mod dragout;
 mod extras;
@@ -72,7 +136,6 @@ mod upload;
 mod vidtools;
 mod webcam;
 
-use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -94,7 +157,7 @@ pub fn trace(step: &str) {
 /// Start-up timing run for the ShareX comparison: hidden, no tray or hotkeys, closes after the
 /// first frame.
 /// When this process started (for the log's start-up time).
-/// The name this copy shows: "SharecrabDev" for the builder's test build, so it can be told apart
+/// The name this copy shows: "DevSharecrab" for the builder's test build, so it can be told apart
 /// from the installed Sharecrab (which is the release build, and keeps the plain name).
 /// The version this build is: the release tag it was published as ("0.1-beta10", set by the
 /// publishing script), else the one in Cargo.toml. One number everywhere: About, the installer,
@@ -104,16 +167,44 @@ pub const VERSION: &str = match option_env!("SHARECRAB_VERSION") {
     _ => env!("CARGO_PKG_VERSION"),
 };
 
-pub const APP_NAME: &str = if cfg!(debug_assertions) { "SharecrabDev" } else { "Sharecrab" };
+pub const APP_NAME: &str = if cfg!(debug_assertions) { "DevSharecrab" } else { "Sharecrab" };
 
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 pub static BENCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Started for the tray (--minimized): the window must stay hidden. eframe shows its window after
-/// the first frame whatever it was told, so the app hides it again (see ui::App::logic).
-pub static START_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn main() -> eframe::Result<()> {
+/// How a run ends: what went wrong is printed, and the exit code isn't 0.
+type Ended = Result<(), String>;
+
+fn main() -> Ended {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-review-input")) {
+        std::process::exit(ui::capture_review::check_input());
+    }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--capture-review")) {
+        ui::capture_review::run();
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--release-check")) {
+        std::process::exit(release_check::check());
+    }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--view")) {
+        if let Some(path) = std::env::args_os().nth(2) {
+            viewer::run(PathBuf::from(path));
+        }
+        return Ok(());
+    }
+    // Explorer can also launch an executable directly with a single file argument.
+    #[cfg(windows)]
+    if std::env::args_os().len() == 2 {
+        if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| viewer::supported_file(p)) {
+            viewer::run(path);
+            return Ok(());
+        }
+    }
     trace("process started");
     let args: Vec<String> = std::env::args().collect();
     // `--compare <report.md> [--start-sharex]`: run the ShareX comparison and write the report.
@@ -182,55 +273,23 @@ fn main() -> eframe::Result<()> {
         updates::clear();
     }
 
-    let icon_size = 64;
-    #[cfg(windows)]
-    let icon_rgba = native::icon_rgba(icon_size);
-    #[cfg(not(windows))]
-    let icon_rgba = vec![0u8; (icon_size * icon_size * 4) as usize];
-
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title(APP_NAME)
-        .with_inner_size([1180.0, 760.0])
-        .with_min_inner_size([560.0, 380.0])
-        .with_icon(egui::IconData { rgba: icon_rgba, width: icon_size, height: icon_size })
-        .with_drag_and_drop(true);
-    if shot.is_some() {
-        // Checks must never steal focus or cover what the person is doing.
-        viewport = viewport.with_active(false);
-        // A check of the tray: the main window hidden, as when started with Windows.
-        if std::env::var_os("SHARECRAB_PREVIEW_HIDDEN").is_some() {
-            viewport = viewport.with_visible(false);
-            START_HIDDEN.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-        // Pictures at another window size, to check how pages fit ("1600x900").
-        if let Some((w, h)) = std::env::var("SHARECRAB_PREVIEW_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))) {
-            viewport = viewport.with_inner_size([w, h]);
-        }
-        #[cfg(windows)]
-        {
-            viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
-        }
-    } else if minimized {
-        viewport = viewport.with_visible(false);
-        START_HIDDEN.store(true, std::sync::atomic::Ordering::SeqCst);
-    } else if args.iter().any(|a| a == "--after-update") {
+    // It always opens in the middle of the screen (once closed with X too: see native::show_main).
+    let mut opens = ui::Opens::Centered;
+    if if shot.is_some() { std::env::var_os("SHARECRAB_PREVIEW_HIDDEN").is_some() } else { minimized } {
+        opens = ui::Opens::Hidden;
+    } else if shot.is_none() && args.iter().any(|a| a == "--after-update") {
         // Restarted by "Install now": open where the window was, at the same size.
         let mut s = settings::Settings::load();
         if let Some(p) = s.after_update_window.take().filter(|p| p.len() >= 5 && p[2] >= 200.0 && p[3] >= 150.0) {
-            viewport = viewport.with_position([p[0], p[1]]).with_inner_size([p[2], p[3]]).with_maximized(p[4] > 0.5);
+            opens = ui::Opens::At(p);
             s.save();
         }
     }
-    // It always opens in the middle of the screen (once closed with X too: see native::show_main).
-    let options = eframe::NativeOptions {
-        viewport,
-        renderer: eframe::Renderer::Glow,
-        centered: shot.is_none() && !args.iter().any(|a| a == "--after-update"),
-        ..Default::default()
-    };
 
     let _ = STARTED.set(std::time::Instant::now());
     let mut settings = settings::Settings::load();
+    #[cfg(windows)]
+    viewer::set_preferred(settings.internal_viewer);
     applog::set_enabled(!settings.disable_logging && shot.is_none() && !bench);
     applog::catch_panics();
     applog::line("Sharecrab starting.");
@@ -240,7 +299,8 @@ fn main() -> eframe::Result<()> {
     applog::line(&format!("Personal path: {}", settings::data_dir().display()));
     applog::line(&format!("Operating system: {}", applog::windows_version()));
     trace("settings loaded");
-    if shot.is_none() && !bench {
+    // (Not the test build: starting with Windows and Print Screen stay the installed one's.)
+    if shot.is_none() && !bench && !cfg!(debug_assertions) {
         // First start: appear in Task Manager's Startup apps, switched on (starting in the tray).
         // After that only the program's path is kept current; the on/off choice is the person's.
         autostart::ensure_listed(!settings.autostart_listed);
@@ -261,7 +321,7 @@ fn main() -> eframe::Result<()> {
     let shared = Arc::new(tasks::Shared {
         settings: Mutex::new(settings),
         tx: Mutex::new(tx),
-        ctx: std::sync::OnceLock::new(),
+        wake: Default::default(),
     });
     // Tray icon and hotkeys first: right after sign-in Windows can take a while to get the
     // graphics going, and Print Screen should work during that time already.
@@ -271,20 +331,13 @@ fn main() -> eframe::Result<()> {
         updates::start(shared.clone());
     }
     trace("opening the window");
-    eframe::run_native(
-        APP_NAME,
-        options,
-        Box::new(move |cc| {
-            trace("window and graphics ready");
-            let _ = shared.ctx.set(cc.egui_ctx.clone());
-            Ok(Box::new(ui::App::new(cc, shared, rx, shot)))
-        }),
-    )
+    gpui::Application::new().run(move |cx| ui::start(cx, shared, rx, shot, opens));
+    Ok(())
 }
 
 /// Installing from the download, and uninstalling (see install.rs). None: start normally.
 #[cfg(windows)]
-fn install_or_uninstall(args: &[String]) -> Option<eframe::Result<()>> {
+fn install_or_uninstall(args: &[String]) -> Option<Ended> {
     let has = |a: &str| args.iter().any(|x| x == a);
     let quiet = has("--quiet");
     let preview = std::env::var("SHARECRAB_PREVIEW_WINDOW").ok();
@@ -298,16 +351,15 @@ fn install_or_uninstall(args: &[String]) -> Option<eframe::Result<()>> {
                 return Some(Ok(()));
             }
             if quiet {
-                install::uninstall(&install::Places::standard(), false);
-                return Some(Ok(()));
+                return Some(install::uninstall(&install::Places::standard(), false).map(|_| ()).map_err(|e| e.to_string()));
             }
             install::Mode::Uninstall
         }
         _ if has("--uninstall-now") => {
             if quiet {
-                install::uninstall(&install::Places::standard(), false);
+                let result = install::uninstall(&install::Places::standard(), false);
                 install::remove_self_later();
-                return Some(Ok(()));
+                return Some(result.map(|_| ()).map_err(|e| e.to_string()));
             }
             let r = wizard(install::Mode::Uninstall, None);
             install::remove_self_later();
@@ -345,7 +397,7 @@ fn install_or_uninstall(args: &[String]) -> Option<eframe::Result<()>> {
             if quiet {
                 let me = std::env::current_exe().ok()?;
                 let r = install::install(&install::Places::standard(), &install::Options::default(), &me);
-                return Some(r.map(|_| ()).map_err(|e| eframe::Error::AppCreation(e.into())));
+                return Some(r.map(|_| ()).map_err(|e| e.to_string()));
             }
             install::Mode::Install
         }
@@ -355,29 +407,7 @@ fn install_or_uninstall(args: &[String]) -> Option<eframe::Result<()>> {
 }
 
 #[cfg(windows)]
-fn wizard(mode: install::Mode, shot: Option<PathBuf>) -> eframe::Result<()> {
-    let icon_size = 64;
-    let title = match mode {
-        install::Mode::Install => "Install Sharecrab",
-        install::Mode::Uninstall => "Uninstall Sharecrab",
-    };
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title(title)
-        .with_inner_size([520.0, 440.0])
-        .with_resizable(false)
-        .with_icon(egui::IconData { rgba: native::icon_rgba(icon_size), width: icon_size, height: icon_size });
-    if shot.is_some() {
-        viewport = viewport.with_active(false).with_window_level(egui::WindowLevel::AlwaysOnBottom);
-    }
-    let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, centered: true, ..Default::default() };
-    let dark = settings::Settings::load().dark_theme;
-    eframe::run_native(
-        title,
-        options,
-        Box::new(move |cc| {
-            ui::apply_fonts(&cc.egui_ctx);
-            ui::apply_theme(&cc.egui_ctx, dark);
-            Ok(Box::new(install::Wizard::new(mode, shot)))
-        }),
-    )
+fn wizard(mode: install::Mode, shot: Option<PathBuf>) -> Ended {
+    setup::run(mode, shot);
+    Ok(())
 }

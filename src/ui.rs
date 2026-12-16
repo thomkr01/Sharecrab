@@ -1,63 +1,19 @@
 //! The main window: menu on the left, recent captures on the right, settings windows.
 
 use crate::history::{self, Item, Kind};
-use crate::settings::{self, Action, Hotkey, ImageFormat, Settings};
+pub use crate::icons::Palette;
+use crate::icons::{geo::*, *};
+use crate::settings::{self, Action, Settings};
 use crate::tasks::{self, Event, Shared};
-use crate::thumbs::{Thumb, Thumbs};
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RectAlign, Sense, Stroke, StrokeKind,
-    Vec2,
+use crate::thumbs::Thumbs;
+use gpui::{
+    div, prelude::*, px, AnyElement, AnyWindowHandle, App as Cx, Bounds, Context, Div, ElementId, Entity, ExternalPaths, FocusHandle, MouseButton, NavigationDirection, SharedString, Stateful, TitlebarOptions, Window, WindowBounds,
+    WindowOptions,
 };
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-#[derive(Clone, Copy)]
-pub struct Palette {
-    pub bg: Color32,
-    pub text: Color32,
-    pub weak: Color32,
-    pub tile: Color32,
-    pub tile_hover: Color32,
-    pub sep: Color32,
-    pub hover: Color32,
-    pub accent: Color32,
-    /// The page beside the menu (a shade lighter than the menu, as ShareX 22.5).
-    pub panel: Color32,
-    /// The thin dark line between the menu and the page, and around the gallery tiles.
-    pub edge: Color32,
-    /// The menu's icons.
-    pub icon: Color32,
-}
-
-const DARK: Palette = Palette {
-    bg: Color32::from_rgb(0x22, 0x22, 0x22),
-    text: Color32::from_rgb(0xE8, 0xE8, 0xE8),
-    weak: Color32::from_rgb(0xA0, 0xA0, 0xA0),
-    tile: Color32::from_rgb(0x2E, 0x2E, 0x2E),
-    tile_hover: Color32::from_rgb(0x38, 0x38, 0x38),
-    sep: Color32::from_rgb(0x33, 0x33, 0x33),
-    hover: Color32::from_rgb(0x30, 0x30, 0x30),
-    accent: Color32::from_rgb(0x4F, 0xC3, 0xF7),
-    panel: Color32::from_rgb(0x27, 0x27, 0x27),
-    edge: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-    icon: Color32::from_rgb(0x1E, 0xA5, 0xF0),
-};
-
-const LIGHT: Palette = Palette {
-    bg: Color32::from_rgb(0xF3, 0xF3, 0xF3),
-    text: Color32::from_rgb(0x1E, 0x1E, 0x1E),
-    weak: Color32::from_rgb(0x60, 0x60, 0x60),
-    tile: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-    tile_hover: Color32::from_rgb(0xE8, 0xF4, 0xFC),
-    sep: Color32::from_rgb(0xD4, 0xD4, 0xD4),
-    hover: Color32::from_rgb(0xE4, 0xE4, 0xE4),
-    accent: Color32::from_rgb(0x00, 0x78, 0xD4),
-    panel: Color32::from_rgb(0xFA, 0xFA, 0xFA),
-    edge: Color32::from_rgb(0xDA, 0xDA, 0xDA),
-    icon: Color32::from_rgb(0x00, 0x78, 0xD4),
-};
 
 /// What a part of Settings shows: a group of the general settings, of the capture settings,
 /// or a page of its own.
@@ -180,24 +136,38 @@ struct Toast {
     at: Instant,
 }
 
+impl Toast {
+    /// Errors stay longer.
+    fn lasts(&self) -> Duration {
+        Duration::from_secs(if self.error { 8 } else { 4 })
+    }
+}
+
 pub struct App {
     shared: Arc<Shared>,
     rx: Receiver<Event>,
     items: Vec<Item>,
     thumbs: Thumbs,
+    /// Keys go here while no text box has them.
+    focus: FocusHandle,
     page: Page,
     /// The pages (and stats filters) seen before, for going back and forward.
     nav: crate::nav::Nav<(Page, crate::stats_filter::Filter)>,
     toasts: Vec<Toast>,
+    /// Drawn again shortly: a toast goes, the recording's time runs.
+    ticking: bool,
     recording: bool,
     hotkey_problems: Vec<String>,
     takeover: Option<Takeover>,
     ocr: Option<OcrView>,
     clip: Option<ClipView>,
     after_view: Option<AfterView>,
+    reviews_open: usize,
     after_upload: Option<AfterUploadView>,
     /// A newer release (and whether its window was put away).
     update: Option<crate::updates::Release>,
+    viewer_checked: bool,
+    viewer_restore: Option<String>,
     update_hidden: bool,
     /// What the last update check said (About page).
     update_note: Option<String>,
@@ -206,31 +176,21 @@ pub struct App {
     update_checking: bool,
     update_downloading: bool,
     /// The update window shown on its own (Sharecrab was in the tray), not inside the app's window.
-    update_alone: bool,
+    update_window: Option<AnyWindowHandle>,
     /// Leaving the editor with unsaved edits: where to, while the question is open.
     leaving: Option<Leave>,
-    /// The question has been drawn once (the click or key that opened it doesn't answer it).
-    leaving_seen: bool,
     /// The version Sharecrab updated itself to, said once its window is open.
     installed_note: Option<String>,
     /// The silent update's setup was started (once).
     update_started: bool,
-    /// The lone update window was brought in front.
-    update_raised: bool,
-    /// Bring the editor's window forward on the next frame.
-    editor_focus: bool,
-    /// The editor window (0 until it's made).
-    editor_hwnd: isize,
-    /// The start's check for a waiting update was made.
-    startup_update_shown: bool,
     /// The part of Settings shown (General and capture parts; others are pages of their own).
     settings_part: usize,
     settings_search: String,
-    toasts_pending: Vec<String>,
     before_view: Option<BeforeView>,
-    editor: Option<crate::editor::Editor>,
-    pins: Vec<Pin>,
-    next_pin: u64,
+    editor: Option<Entity<crate::editor::Editor>>,
+    /// The editor's own window.
+    editor_window: Option<AnyWindowHandle>,
+    pins: Vec<AnyWindowHandle>,
     qr: Option<QrView>,
     text_upload: Option<String>,
     /// The "Upload from a link" box, while open.
@@ -239,22 +199,21 @@ pub struct App {
     import: Option<ImportPrompt>,
     import_report: Option<(Vec<String>, Vec<String>)>,
     selected: Option<u64>,
+    seen: home::Seen,
     filter: String,
-    shot: Option<(PathBuf, u32, Arc<std::sync::atomic::AtomicBool>)>,
-    allow_close: bool,
-    main_hwnd: isize,
+    shot: Option<PathBuf>,
+    hwnd: isize,
+    /// The settings' last region as last saved (the helper thread can change it).
+    saved_region: Option<[i32; 4]>,
     told_about_tray: bool,
     upload_test: Option<String>,
-    autostart: Option<bool>,
     /// The ShareX comparison: running or finished.
     compare: Option<Arc<std::sync::Mutex<CompareRun>>>,
     compare_start_sharex: bool,
     /// Let the comparison show the test picture on screen for the programs' own screenshots.
     compare_on_screen: bool,
-    /// Frames drawn while the window must stay hidden (started for the tray).
-    hidden_frames: Option<u32>,
-    stats_page: crate::stats::StatsPage,
-    tool_page: crate::toolpage::ToolPage,
+    pub stats_page: crate::stats::StatsPage,
+    pub tool_page: crate::toolpage::ToolPage,
 }
 
 #[derive(Default)]
@@ -264,26 +223,136 @@ struct CompareRun {
     report: Option<crate::compare::Report>,
 }
 
-impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>) -> App {
-        let ctx = cc.egui_ctx.clone();
-        let mut main_hwnd = 0isize;
-        {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let Ok(h) = cc.window_handle() {
-                if let RawWindowHandle::Win32(w) = h.as_raw() {
-                    main_hwnd = w.hwnd.get();
+/// How the main window opens.
+pub enum Opens {
+    Centered,
+    /// For the tray: made, not shown.
+    Hidden,
+    /// Where it was before an update: x, y, width, height, maximised.
+    At(Vec<f32>),
+}
+
+/// What every window starts from: the theme's colours and the text's font and size.
+pub fn sheet() -> Div {
+    let p = pal();
+    div().size_full().bg(p.panel).text_color(p.text).font_family(text_font()).text_size(px(BODY)).line_height(px(18.0)).cursor_default()
+}
+
+/// Do this once nothing of the app is in use: a window moved or sized from here tells the app,
+/// which can't hear it while it's busy.
+fn outside(cx: &Cx, act: impl FnOnce() + 'static) {
+    cx.foreground_executor().spawn(async move { act() }).detach();
+}
+
+/// The window's own handle in Windows.
+pub fn hwnd_of(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(w)) => w.hwnd.get(),
+        _ => 0,
+    }
+}
+
+fn visible(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd as _) } != 0
+}
+
+/// Off the screen and behind everything, never the window in use: for pictures of the app.
+fn show_aside(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW};
+    unsafe { SetWindowPos(hwnd as _, HWND_BOTTOM, -20000, -20000, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+}
+
+/// Ask something that waits for the person (a file dialog) off the window's thread, then go on
+/// with the answer. Never open one straight from a click: the window would be drawn while it's
+/// still busy with that click.
+pub fn ask<T: 'static, R: Send + 'static>(cx: &mut Context<T>, question: impl FnOnce() -> Option<R> + Send + 'static, then: impl FnOnce(&mut T, R, &mut Context<T>) + 'static) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // One at a time: the window stays usable behind it.
+    static OPEN: AtomicBool = AtomicBool::new(false);
+    if OPEN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let question = move || {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(question)).unwrap_or(None);
+        OPEN.store(false, Ordering::SeqCst);
+        r
+    };
+    in_background(cx, question, then);
+}
+
+/// Do something long off the window's thread, then go on with what came of it.
+pub fn in_background<T: 'static, R: Send + 'static>(cx: &mut Context<T>, question: impl FnOnce() -> Option<R> + Send + 'static, then: impl FnOnce(&mut T, R, &mut Context<T>) + 'static) {
+    let answer = cx.background_executor().spawn(async move { question() });
+    cx.spawn(async move |this, cx| {
+        if let Some(r) = answer.await {
+            let _ = this.update(cx, |t, cx| {
+                then(t, r, cx);
+                cx.notify();
+            });
+        }
+    })
+    .detach();
+}
+
+/// Open the main window and keep it fed with events.
+pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>, opens: Opens) {
+    set_theme(shared.settings().dark_theme);
+    let (w, h) = std::env::var("SHARECRAB_PREVIEW_SIZE")
+        .ok()
+        .filter(|_| shot.is_some())
+        .and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+        .unwrap_or((1180.0, 760.0));
+    let aside = shot.is_some() && !matches!(opens, Opens::Hidden);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, gpui::size(px(w), px(h)), cx))),
+        titlebar: Some(TitlebarOptions { title: Some(crate::APP_NAME.into()), ..Default::default() }),
+        // Made hidden, then put in its place.
+        focus: false,
+        show: false,
+        window_min_size: Some(gpui::size(px(560.0), px(380.0))),
+        ..Default::default()
+    };
+    let made = cx.open_window(options, |window, cx| {
+        crate::trace("window and graphics ready");
+        cx.new(|cx| App::new(window, cx, shared, rx, shot))
+    });
+    let window = match made {
+        Ok(w) => w,
+        Err(e) => {
+            crate::applog::line(&format!("Error: the window couldn't be opened: {e}"));
+            return cx.quit();
+        }
+    };
+    let _ = window.update(cx, |app, window, cx| {
+        let hwnd = app.hwnd;
+        if matches!(opens, Opens::Hidden) {
+            crate::native::center_next_show();
+        }
+        outside(cx, move || {
+            unsafe { crate::native::center_window_sized(hwnd as _, (w, h)) };
+            match opens {
+                Opens::Hidden => {}
+                _ if aside => show_aside(hwnd),
+                Opens::Centered => raise_window(hwnd),
+                Opens::At(p) => {
+                    crate::native::put_back(hwnd, &p);
+                    raise_window(hwnd);
                 }
             }
-        }
+        });
+        app.begin(window, cx);
+    });
+}
+
+impl App {
+    fn new(window: &mut Window, cx: &mut Context<App>, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>) -> App {
+        let hwnd = hwnd_of(window);
         let s = shared.settings();
-        apply_fonts(&ctx);
-        apply_theme(&ctx, s.dark_theme);
-        style_title_bar(main_hwnd, s.dark_theme);
-        #[cfg(windows)]
+        style_title_bar(hwnd, s.dark_theme);
         if shot.is_none() {
             // The tray helper is already running (started before the window).
-            crate::native::set_main_window(main_hwnd);
+            crate::native::set_main_window(hwnd);
             // Hotkeys in games: listen for key presses now that the window system is running.
             crate::native::listen_keys();
         }
@@ -303,43 +372,55 @@ impl App {
             }
         }
         items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| this.update(cx, |app, cx| app.closing(cx)).unwrap_or(true));
+        let focus = cx.focus_handle();
+        window.focus(&focus);
+        // What had the keyboard is gone: the window has it, so its keys keep working.
+        cx.on_focus_lost(window, |_, window, cx| {
+            cx.defer_in(window, |app, window, cx| {
+                window.focus(&app.focus);
+                cx.notify();
+            });
+        })
+        .detach();
         let mut app = App {
+            thumbs: Thumbs::new(shared.wake.clone()),
+            saved_region: s.last_region,
             shared,
             rx,
             items,
-            thumbs: Thumbs::new(ctx),
+            focus,
             page: Page::Home,
             nav: Default::default(),
             toasts: Vec::new(),
+            ticking: false,
             recording: false,
             hotkey_problems: Vec::new(),
             takeover: None,
             ocr: None,
             clip: None,
             after_view: None,
+            reviews_open: 0,
             after_upload: None,
             update: None,
+            viewer_checked: false,
+            viewer_restore: None,
             update_hidden: false,
             update_note: None,
             update_ready: crate::updates::pending(),
             update_checking: false,
             update_downloading: false,
-            update_alone: false,
+            update_window: None,
             leaving: None,
-            leaving_seen: false,
             installed_note: None,
             update_started: false,
-            update_raised: false,
-            editor_focus: false,
-            editor_hwnd: 0,
-            startup_update_shown: false,
             settings_part: 0,
             settings_search: String::new(),
-            toasts_pending: Vec::new(),
             before_view: None,
             editor: None,
+            editor_window: None,
             pins: Vec::new(),
-            next_pin: 1,
             qr: None,
             text_upload: None,
             link_upload: None,
@@ -347,25 +428,18 @@ impl App {
             import: None,
             import_report: None,
             selected: None,
+            seen: Default::default(),
             filter: String::new(),
-            shot: shot.map(|p| (p, 0, Arc::new(std::sync::atomic::AtomicBool::new(false)))),
-            allow_close: false,
-            main_hwnd,
+            shot,
+            hwnd,
             told_about_tray: false,
             upload_test: None,
-            autostart: None,
             compare: None,
             compare_start_sharex: false,
             compare_on_screen: false,
-            hidden_frames: None,
             stats_page: Default::default(),
             tool_page: Default::default(),
         };
-        if crate::START_HIDDEN.load(std::sync::atomic::Ordering::SeqCst) {
-            // Invisible (cloaked) until it's hidden properly after eframe's first frame.
-            cloak_window(main_hwnd, true);
-            app.hidden_frames = Some(0);
-        }
         // First start next to ShareX: offer to bring its setup over.
         let preview_import = std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("import");
         if (app.shot.is_none() && !app.shared.settings().sharex_import_asked) || preview_import {
@@ -401,10 +475,8 @@ impl App {
             }
             Ok("update-alone") => {
                 app.update = Some(crate::updates::Release { version: "0.1.5".into(), page: String::new(), setup: Some("https://example.invalid/Sharecrab-Setup.exe".into()), checksum: None, notes: "What's new in this version.".into(), prerelease: false, published: String::new(), sha256: None });
-                app.update_hidden = false;
-                app.update_alone = true;
-                // The tray check: shown later, once hidden.
-                app.update_hidden = std::env::var_os("SHARECRAB_PREVIEW_HIDDEN").is_some();
+                // The tray check shows it once the window is hidden.
+                app.update_hidden = true;
             }
             Ok("about-downloading") => {
                 app.page = Page::About;
@@ -413,12 +485,12 @@ impl App {
             Ok("after-upload") => {
                 let it = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).cloned();
                 if let Some(item) = it {
-                    app.after_upload = Some(AfterUploadView { item, url: "https://files.catbox.moe/example.png".into(), tex: None });
+                    app.after_upload = Some(AfterUploadView { item, url: "https://files.catbox.moe/example.png".into() });
                 }
             }
-            Ok("after-capture") => app.after_view = Some(AfterView { img: crate::testimage::make(), pending: crate::editor::Pending { info: Default::default(), window: false, source: "Region".into(), steps: Some(tasks::Steps::from(&settings::Settings::default())) }, tex: None }),
-            Ok("clip-preview") => app.clip = Some(ClipView { content: tasks::ClipContent::Picture(crate::testimage::make()), tex: None }),
-            Ok("clip-text") => app.clip = Some(ClipView { content: tasks::ClipContent::Text("Hello from the clipboard.\nA second line, uploaded as a text file.".into()), tex: None }),
+            Ok("after-capture") => app.after_view = Some(AfterView { img: crate::testimage::make(), pending: crate::editor::Pending { info: Default::default(), window: false, source: "Region".into(), steps: Some(tasks::Steps::from(&settings::Settings::default())) } }),
+            Ok("clip-preview") => app.clip = Some(ClipView::new(tasks::ClipContent::Picture(crate::testimage::make()))),
+            Ok("clip-text") => app.clip = Some(ClipView::new(tasks::ClipContent::Text("Hello from the clipboard.\nA second line, uploaded as a text file.".into()))),
             Ok("tools") => app.page = Page::Tools,
             Ok(p) if p.starts_with("tools-") => {
                 app.page = Page::Tools;
@@ -439,15 +511,15 @@ impl App {
             }
             Ok("editor") => {
                 if let Some(p) = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).map(|i| PathBuf::from(&i.path)) {
-                    app.open_editor_file(&p);
+                    app.open_editor_file(&p, cx);
                 }
             }
             // The editor with turned, selected drawings (and the colour panel open: "editor-colors").
             Ok(w @ ("editor-select" | "editor-colors")) => {
                 if let Some(p) = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).map(|i| PathBuf::from(&i.path)) {
-                    app.open_editor_file(&p);
-                    if let Some(ed) = app.editor.as_mut() {
-                        ed.preview_drawing();
+                    app.open_editor_file(&p, cx);
+                    if let Some(ed) = &app.editor {
+                        ed.update(cx, |ed, _| ed.preview_drawing());
                     }
                     if w == "editor-colors" {
                         crate::colorpick::PREVIEW_OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -457,9 +529,9 @@ impl App {
             // Leaving the editor with edits not saved: the question.
             Ok("editor-leave") => {
                 if let Some(p) = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).map(|i| PathBuf::from(&i.path)) {
-                    app.open_editor_file(&p);
-                    if let Some(ed) = app.editor.as_mut() {
-                        ed.changed = true;
+                    app.open_editor_file(&p, cx);
+                    if let Some(ed) = &app.editor {
+                        ed.update(cx, |ed, _| ed.changed = true);
                     }
                     app.ask_leave(Leave::Close);
                 }
@@ -480,15 +552,127 @@ impl App {
         app
     }
 
-    fn pal(&self, s: &Settings) -> Palette {
-        if s.dark_theme {
-            DARK
-        } else {
-            LIGHT
+    /// Once the window is there: events come in as they're sent, and what waited from the start.
+    fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wake = self.shared.wake.clone();
+        cx.spawn(async move |this, cx| loop {
+            wake.wait().await;
+            if this.update(cx, |app, cx| app.woken(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+        // A silent update waits for a quiet moment: looked at again every minute.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(60)).await;
+            if this.update(cx, |app, cx| app.silent_update(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+        // A fresh start with a downloaded update waiting: the update window says so.
+        if self.update_ready.is_some() && !self.updates_itself() {
+            self.show_update_window(cx);
+        }
+        if self.shot.is_some() {
+            self.take_picture(window, cx);
+        }
+        self.shared.wake.wake();
+    }
+
+    fn woken(&mut self, cx: &mut Context<Self>) {
+        self.thumbs.poll(cx);
+        self.handle_events(cx);
+        self.silent_update(cx);
+        // The helper thread can change the last region; kept lazily.
+        let s = self.shared.settings();
+        if self.shot.is_none() && s.last_region != self.saved_region {
+            self.saved_region = s.last_region;
+            s.save();
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------- what controls do
+
+    /// What a button does to the app: `btn("Copy").click(App::on(cx, |app, window, cx| ...))`.
+    pub fn on(cx: &Context<Self>, f: impl Fn(&mut App, &mut Window, &mut Context<App>) + 'static) -> impl Fn(&mut Window, &mut Cx) + 'static {
+        let this = cx.weak_entity();
+        move |window, cx| {
+            let _ = this.update(cx, |app, cx| {
+                f(app, window, cx);
+                cx.notify();
+            });
         }
     }
 
-    fn toast(&mut self, text: impl Into<String>, error: bool) {
+    /// The same for a control that gives a value (a switch, text box, slider, dropdown).
+    pub fn with<T: 'static>(cx: &Context<Self>, f: impl Fn(&mut App, T, &mut Window, &mut Context<App>) + 'static) -> impl Fn(T, &mut Window, &mut Cx) + 'static {
+        let this = cx.weak_entity();
+        move |v, window, cx| {
+            let _ = this.update(cx, |app, cx| {
+                f(app, v, window, cx);
+                cx.notify();
+            });
+        }
+    }
+
+    /// A control that changes a setting: `switch("tray", s.close_to_tray, App::put(cx, |s, v| s.close_to_tray = v))`.
+    pub fn put<T: 'static>(cx: &Context<Self>, f: impl Fn(&mut Settings, T) + 'static) -> impl Fn(T, &mut Window, &mut Cx) + 'static {
+        // Its own copy, as `edit` takes what it does only once.
+        let f = std::rc::Rc::new(f);
+        Self::with(cx, move |app, v, _, cx| app.edit(cx, |s| f(s, v)))
+    }
+
+    /// Change the settings: kept, saved, and whatever they change is done. The only way they change.
+    pub fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings)) {
+        let before = self.shared.settings();
+        let mut s = before.clone();
+        f(&mut s);
+        if s == before {
+            return;
+        }
+        if let Ok(mut g) = self.shared.settings.lock() {
+            // Keep a value the helper may have just changed (last region).
+            if s.last_region == before.last_region {
+                s.last_region = g.last_region;
+            }
+            *g = s.clone();
+        }
+        if s.dark_theme != before.dark_theme {
+            self.themed(s.dark_theme, cx);
+        }
+        if self.shot.is_none() {
+            s.save();
+        }
+        if s.hotkeys != before.hotkeys {
+            crate::native::reload_hotkeys();
+        }
+        cx.notify();
+    }
+
+    /// Every window in this theme.
+    fn themed(&mut self, dark: bool, cx: &mut Context<Self>) {
+        set_theme(dark);
+        cx.defer(move |cx| {
+            for w in cx.windows() {
+                let _ = w.update(cx, |_, window, _| style_title_bar(hwnd_of(window), dark));
+            }
+            cx.refresh_windows();
+        });
+    }
+
+    /// A change to the stats filter: a step of its own to go back from (two clicks on the
+    /// calendar are one).
+    pub fn refilter(&mut self, f: impl FnOnce(&mut crate::stats_filter::Filter)) {
+        let before = self.place();
+        f(&mut self.stats_page.filter);
+        if !self.stats_page.filter.same(&before.1) && !before.1.half_done() {
+            self.nav.leave(before);
+        }
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, error: bool) {
         self.toasts.push(Toast { text: text.into(), error, at: Instant::now() });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
@@ -496,33 +680,130 @@ impl App {
     }
 
     fn run(&mut self, a: Action) {
-        #[cfg(windows)]
-        {
-            if crate::native::running() {
-                crate::native::run(a, true);
-            } else {
-                self.toast("Capturing isn't available in this mode.", true);
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = a;
-            self.toast("Capturing works on Windows only in this version.", true);
+        if crate::native::running() {
+            crate::native::run(a, true);
+        } else {
+            self.toast("Capturing isn't available in this mode.", true);
         }
     }
 
-    fn handle_events(&mut self, ctx: &egui::Context) {
+    // ------------------------------------------------------------- closing, the tray
+
+    /// The window's close button. Returns whether the window really goes.
+    fn closing(&mut self, cx: &mut Context<Self>) -> bool {
+        // (Closing the test build ends it: the hotkeys are the installed one's again.)
+        if !cfg!(debug_assertions) && self.shot.is_none() && self.shared.settings().close_to_tray && crate::native::running() {
+            // The tray menu has Exit.
+            self.hide_to_tray();
+            // Closed with X: it opens in the middle of the screen next time.
+            crate::native::center_next_show();
+            return false;
+        }
+        self.quit(cx);
+        true
+    }
+
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        hide(self.hwnd);
+        if self.shot.is_none() {
+            self.shared.settings().save();
+        }
+        crate::native::shutdown();
+        cx.quit();
+    }
+
+    fn hide_to_tray(&mut self) {
+        hide(self.hwnd);
+        if !self.told_about_tray {
+            self.told_about_tray = true;
+            crate::native::message("Still running in the tray", "Hotkeys keep working. Right-click the tray icon for the menu or to exit.");
+        }
+    }
+
+    /// Show the main window (it may be hidden in the tray) so a result can be seen.
+    fn bring_to_front(&mut self, cx: &Cx) {
+        if self.shot.is_some() {
+            return;
+        }
+        let hwnd = self.hwnd;
+        outside(cx, move || {
+            // Closed with X before: back in the middle of the screen.
+            if crate::native::take_center_next() {
+                unsafe { crate::native::center_window(hwnd as _) };
+            }
+            raise_window(hwnd);
+        });
+    }
+
+    // ------------------------------------------------------------- pictures of the app
+
+    /// `--screenshot`: a picture of the window, then the end. A test build also plays
+    /// SHARECRAB_PREVIEW_INPUT first, one step per `;`: `click 100,200`, `rclick x,y`,
+    /// `dclick x,y`, `move x,y`, `drag x,y,x,y`, `wheel x,y,lines`, `back x,y`, `key ctrl-z`,
+    /// `type some text`, `wait 300` (two clicks on one spot: wait 600 between them). Nothing touches the real pointer or keyboard.
+    fn take_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.shot.clone() else { return };
+        let hwnd = self.hwnd;
+        if std::env::var_os("SHARECRAB_PREVIEW_HIDDEN").is_some() {
+            // A check of the tray (main window hidden): the update window comes as at start-up.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(400)).await;
+                let _ = this.update(cx, |app, cx| app.show_update_window(cx));
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
+                let _ = std::fs::write(path.with_extension("hidden-ok"), "ok");
+                let _ = this.update(cx, |app, cx| app.quit(cx));
+            })
+            .detach();
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            if cfg!(debug_assertions) {
+                for step in std::env::var("SHARECRAB_PREVIEW_INPUT").unwrap_or_default().split(';') {
+                    let step = step.trim_start();
+                    let wait = step.strip_prefix("wait ").and_then(|n| n.trim().parse().ok()).unwrap_or(120);
+                    for event in preview_input(step) {
+                        let _ = cx.update(|window, cx| match event {
+                            Played::Pointer(what, with, at) => point_at(hwnd, what, with, at, window.scale_factor()),
+                            Played::Key(k) => {
+                                // (A control is pressed as the key comes up.)
+                                let vk = ["enter", "space", "tab", "up", "down", "left", "right"].iter().position(|n| *n == k.key).map(|i| [0x0D, 0x20, 0x09, 0x26, 0x28, 0x25, 0x27][i]);
+                                window.dispatch_keystroke(k, cx);
+                                if let Some(vk) = vk {
+                                    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd as _, windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYUP, vk, 0) };
+                                }
+                            }
+                        });
+                        cx.background_executor().timer(Duration::from_millis(30)).await;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(wait)).await;
+                }
+            }
+            let picture = cx.background_executor().spawn(async move {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Some(img) = client_picture(hwnd) {
+                    let (w, h) = img.dimensions();
+                    let _ = img.save(&path);
+                    // Layout facts beside the picture (the values check reads them).
+                    let menu = MENU_SHOWN_PX.load(std::sync::atomic::Ordering::Relaxed);
+                    let _ = std::fs::write(path.with_extension("layout.json"), format!("{{\"menu_width\": {menu}, \"width\": {w}, \"height\": {h}}}"));
+                }
+            });
+            picture.await;
+            let _ = this.update(cx, |app, cx| app.quit(cx));
+        })
+        .detach();
+    }
+
+    fn handle_events(&mut self, cx: &mut Context<Self>) {
         while let Ok(e) = self.rx.try_recv() {
             match e {
                 Event::Captured(item) => {
                     let s = self.shared.settings();
-                    #[cfg(windows)]
                     // A picture: its toast in the corner (instead of the notification, as ShareX).
-                    #[cfg(windows)]
                     let toasted = s.toast_preview && item.kind == Kind::Image;
-                    #[cfg(not(windows))]
-                    let toasted = false;
-                    #[cfg(windows)]
                     if toasted {
                         let (path, shared) = (PathBuf::from(&item.path), self.shared.clone());
                         std::thread::spawn(move || {
@@ -540,7 +821,6 @@ impl App {
                         };
                         crate::native::announce(title, &item.path);
                     }
-                    let _ = s;
                     history::append(&item);
                     self.items.insert(0, item);
                 }
@@ -562,18 +842,13 @@ impl App {
                         self.toast("Recording… press the same hotkey again (or Stop) to finish.", false);
                     }
                 }
-                Event::ShowWindow => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                Event::Exit => {
-                    self.allow_close = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+                // The helper has shown it; it's drawn again after this.
+                Event::ShowWindow => {}
+                Event::Exit => self.quit(cx),
                 Event::Analysis(r) => match r {
                     Ok(text) => {
                         self.ocr = Some(OcrView { title: "What the picture shows", text, copied: false, link: 0 });
-                        self.bring_to_front(ctx);
+                        self.bring_to_front(cx);
                     }
                     Err(e) => self.toast(format!("Couldn't analyse the picture: {e}"), true),
                 },
@@ -591,7 +866,6 @@ impl App {
                                     tasks::copy_text(&text);
                                     copied = true;
                                 }
-                                #[cfg(windows)]
                                 crate::native::message(
                                     "Text copied",
                                     &format!("{} — open Sharecrab to see it all.", text.chars().take(80).collect::<String>()),
@@ -599,7 +873,7 @@ impl App {
                                 self.ocr = Some(OcrView { title: "Text from your screenshot", text, copied, link: 0 });
                             } else {
                                 self.ocr = Some(OcrView { title: "Text from your screenshot", text, copied, link: 0 });
-                                self.bring_to_front(ctx);
+                                self.bring_to_front(cx);
                             }
                         }
                         Err(e) => self.toast(format!("Couldn't read the text: {e}"), true),
@@ -611,25 +885,24 @@ impl App {
                         *g = out.settings.clone();
                     }
                     out.settings.save();
-                    apply_theme(ctx, out.settings.dark_theme);
+                    self.themed(out.settings.dark_theme, cx);
                     self.items = out.items;
                     let mut oldest_first = self.items.clone();
                     oldest_first.reverse();
                     history::rewrite(&oldest_first);
-                    #[cfg(windows)]
                     crate::native::reload_hotkeys();
                     self.import = None;
                     self.import_report = Some((out.done, out.skipped));
                 }
                 Event::EditCapture(b) => {
                     let (img, pending) = *b;
-                    self.open_editor(crate::editor::Editor::new(img, None, Some(pending)));
+                    self.open_editor(crate::editor::Editor::new(img, None, Some(pending)), cx);
                 }
-                Event::Pin(img) => self.add_pin(ctx, *img),
+                Event::Pin(img) => self.add_pin(*img, cx),
                 Event::ShowQr(text) => {
-                    self.qr = Some(QrView::new(text, false));
+                    self.show_qr(QrView::new(text, false), cx);
                     if crate::gamecap::fullscreen_foreground().is_none() {
-                        self.bring_to_front(ctx);
+                        self.bring_to_front(cx);
                     }
                 }
                 Event::QrFound(codes) => {
@@ -640,20 +913,46 @@ impl App {
                         tasks::copy_text(&text);
                         self.ocr = Some(OcrView { title: "QR code", text, copied: true, link: 0 });
                         if crate::gamecap::fullscreen_foreground().is_none() {
-                            self.bring_to_front(ctx);
+                            self.bring_to_front(cx);
                         }
                     }
                 }
                 Event::ColorPicked(hex) => {
                     self.toast(format!("Colour {hex} copied"), false);
-                    #[cfg(windows)]
                     crate::native::message("Colour copied", &hex);
                 }
-                Event::ClosePins => self.pins.clear(),
+                Event::ClosePins => self.close_pins(cx),
                 Event::AfterCaptureWindow(b) => {
                     let (img, pending) = *b;
-                    self.after_view = Some(AfterView { img, pending, tex: None });
-                    self.bring_to_front(ctx);
+                    if self.shot.is_none() {
+                        self.reviews_open += 1;
+                        let shared = self.shared.clone();
+                        let dark = shared.settings().dark_theme;
+                        std::thread::spawn(move || {
+                            let steps = pending.steps.clone().unwrap_or_default();
+                            let choice = capture_review::ask(&img, &steps, dark);
+                            shared.send(Event::CaptureReviewed(Box::new((img, pending, choice))));
+                        });
+                        continue;
+                    }
+                    self.after_view = Some(AfterView { img, pending });
+                    self.bring_to_front(cx);
+                }
+                Event::CaptureReviewed(b) => {
+                    self.reviews_open = self.reviews_open.saturating_sub(1);
+                    let (img, mut pending, choice) = *b;
+                    match choice {
+                        Ok(Some(steps)) => {
+                            pending.steps = Some(steps);
+                            self.apply_capture(AfterView { img, pending }, cx);
+                        }
+                        Ok(None) => self.toast("Capture dropped.", false),
+                        Err(e) => {
+                            self.toast(format!("Could not open GPUI preview. {e}"), true);
+                            self.after_view = Some(AfterView { img, pending });
+                            self.bring_to_front(cx);
+                        }
+                    }
                 }
                 Event::UpdateReady(v) => {
                     self.update_checking = false;
@@ -661,27 +960,25 @@ impl App {
                     // Updating by itself: no window or notice; it installs quietly (see silent_update).
                     if self.updates_itself() {
                         self.update_ready = Some(v);
-                        ctx.request_repaint();
                         continue;
                     }
                     if new {
-                        #[cfg(windows)]
                         crate::native::update_notice(&v, true);
                     }
                     self.update_ready = Some(v);
                     if new && self.page != Page::About {
-                        self.show_update_window(ctx);
+                        self.show_update_window(cx);
                     }
                 }
                 Event::EditFile(p) => {
-                    self.open_editor_file(&p);
-                    self.bring_to_front(ctx);
+                    self.open_editor_file(&p, cx);
+                    self.bring_to_front(cx);
                 }
                 Event::OpenAbout => {
                     // The About page's update card says the rest (no extra window on top).
                     self.update_hidden = true;
                     self.go(Page::About);
-                    self.bring_to_front(ctx);
+                    self.bring_to_front(cx);
                 }
                 Event::UpdateStatus(note) => {
                     self.update_checking = false;
@@ -697,7 +994,6 @@ impl App {
                         self.update = Some(*r);
                         continue;
                     }
-                    #[cfg(windows)]
                     if self.page != Page::About {
                         crate::native::update_notice(&r.version, false);
                     }
@@ -706,28 +1002,28 @@ impl App {
                     if self.page == Page::About {
                         self.update_hidden = true;
                     } else {
-                        self.show_update_window(ctx);
+                        self.show_update_window(cx);
                     }
                 }
                 Event::AfterUpload(b) => {
                     let (item, url) = *b;
-                    self.after_upload = Some(AfterUploadView { item, url, tex: None });
+                    self.after_upload = Some(AfterUploadView { item, url });
                     if crate::gamecap::fullscreen_foreground().is_none() {
-                        self.bring_to_front(ctx);
+                        self.bring_to_front(cx);
                     }
                 }
                 Event::BeforeUpload(b) => {
                     let (item, delete) = *b;
-                    self.before_view = Some(BeforeView { item, delete, tex: None });
+                    self.before_view = Some(BeforeView { item, delete });
                     if crate::gamecap::fullscreen_foreground().is_none() {
-                        self.bring_to_front(ctx);
+                        self.bring_to_front(cx);
                     }
                 }
                 Event::ClipboardPreview(show) => match tasks::read_clipboard() {
                     Some(c) => {
-                        self.clip = Some(ClipView { content: c, tex: None });
+                        self.clip = Some(ClipView::new(c));
                         if show {
-                            self.bring_to_front(ctx);
+                            self.bring_to_front(cx);
                         }
                     }
                     None => self.toast("The clipboard has no picture, file or text to upload.", true),
@@ -735,7 +1031,7 @@ impl App {
                 Event::OpenPage(a) => match a {
                     settings::Action::OpenHistory => self.go(Page::History),
                     settings::Action::OpenImageHistory => self.go(Page::Home),
-                    settings::Action::OpenEditor if self.editor.is_some() => self.editor_focus = true,
+                    settings::Action::OpenEditor if self.editor.is_some() => self.show_editor(cx),
                     settings::Action::BorderlessPicker => {
                         self.tool_page.tool = crate::toolpage::Tool::Borderless;
                         self.go(Page::Tools);
@@ -758,11 +1054,7 @@ impl App {
                     self.toast(if on { format!("Auto capture on: every {secs} s. Same hotkey or menu to stop.") } else { "Auto capture off.".to_string() }, false);
                 }
                 Event::HotkeyProblems(p) => {
-                    #[cfg(windows)]
-                    let yields = crate::native::yields_hotkeys();
-                    #[cfg(not(windows))]
-                    let yields = false;
-                    if p.is_empty() || yields {
+                    if p.is_empty() {
                         if self.takeover.is_some() {
                             self.toast("All hotkeys are Sharecrab's now.", false);
                         }
@@ -771,8 +1063,7 @@ impl App {
                         // Ask (in a centered window) whether to take the keys back.
                         let tried = self.takeover.as_ref().map(|t| t.tried).unwrap_or(false);
                         self.takeover = Some(Takeover::detect(&p, tried));
-                        #[cfg(windows)]
-                        if self.main_hwnd != 0 {
+                        if self.hwnd != 0 {
                             crate::native::message(
                                 "Some hotkeys are taken",
                                 "Open Sharecrab to take them over or pick other keys.",
@@ -781,757 +1072,6 @@ impl App {
                     }
                     self.hotkey_problems = p;
                 }
-            }
-        }
-    }
-
-    fn hide_to_tray(&mut self) {
-        #[cfg(windows)]
-        unsafe {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
-            if self.main_hwnd != 0 {
-                ShowWindow(self.main_hwnd as _, SW_HIDE);
-            }
-            if !self.told_about_tray {
-                self.told_about_tray = true;
-                crate::native::message("Still running in the tray", "Hotkeys keep working. Right-click the tray icon for the menu or to exit.");
-            }
-        }
-    }
-}
-
-pub const ICONS: &str = "icons";
-
-/// Keep a window from being drawn on screen at all (DWM cloaking), or allow it again.
-fn cloak_window(hwnd: isize, on: bool) {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
-        if hwnd != 0 {
-            let v: i32 = on as i32;
-            DwmSetWindowAttribute(hwnd as _, DWMWA_CLOAK as u32, &v as *const i32 as _, 4);
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = (hwnd, on);
-}
-
-/// Colour the window's title bar to match the theme (Windows 10/11).
-pub fn style_title_bar(hwnd: isize, dark: bool) {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-        if hwnd == 0 {
-            return;
-        }
-        let on: i32 = dark as i32;
-        // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-        DwmSetWindowAttribute(hwnd as _, 20, &on as *const i32 as _, 4);
-        let p = if dark { DARK } else { LIGHT };
-        // COLORREF is 0x00BBGGRR. DWMWA_CAPTION_COLOR = 35, DWMWA_TEXT_COLOR = 36.
-        let caption: u32 = (p.bg.b() as u32) << 16 | (p.bg.g() as u32) << 8 | p.bg.r() as u32;
-        let text: u32 = (p.text.b() as u32) << 16 | (p.text.g() as u32) << 8 | p.text.r() as u32;
-        DwmSetWindowAttribute(hwnd as _, 35, &caption as *const u32 as _, 4);
-        DwmSetWindowAttribute(hwnd as _, 36, &text as *const u32 as _, 4);
-    }
-    #[cfg(not(windows))]
-    let _ = (hwnd, dark);
-}
-
-/// Arial for text (Segoe UI without it) and Segoe MDL2 Assets for menu icons when present.
-pub fn apply_fonts(ctx: &egui::Context) {
-    use egui::{FontData, FontDefinitions, FontFamily};
-    let mut defs = FontDefinitions::default();
-    let fonts_dir = std::env::var_os("WINDIR")
-        .map(|w| PathBuf::from(w).join("Fonts"))
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
-    let load = |name: &str| std::fs::read(fonts_dir.join(name)).ok();
-    let defaults = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let mut prop: Vec<String> = Vec::new();
-    // Arial: plain and easy to read, small text included (the person chose it over Segoe UI);
-    // Segoe UI when it's missing.
-    if let Some(b) = load("arial.ttf").or_else(|| load("segoeui.ttf")) {
-        defs.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(b)));
-        prop.push("segoe".into());
-    }
-    prop.extend(defaults.iter().cloned());
-    if let Some(b) = load("seguisym.ttf") {
-        defs.font_data.insert("symbols".into(), Arc::new(FontData::from_owned(b)));
-        prop.push("symbols".into());
-        if let Some(mono) = defs.families.get_mut(&FontFamily::Monospace) {
-            mono.push("symbols".into());
-        }
-    }
-    let mut icons: Vec<String> = Vec::new();
-    for f in ["segmdl2.ttf", "SegoeIcons.ttf"] {
-        if let Some(b) = load(f) {
-            defs.font_data.insert("mdl2".into(), Arc::new(FontData::from_owned(b)));
-            icons.push("mdl2".into());
-            break;
-        }
-    }
-    icons.extend(prop.iter().cloned());
-    defs.families.insert(FontFamily::Proportional, prop);
-    defs.families.insert(FontFamily::Name(ICONS.into()), icons);
-    ctx.set_fonts(defs);
-}
-
-pub fn apply_theme(ctx: &egui::Context, dark: bool) {
-    let p = if dark { DARK } else { LIGHT };
-    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    v.panel_fill = p.bg;
-    v.window_fill = if dark { Color32::from_rgb(0x2A, 0x2A, 0x2A) } else { Color32::WHITE };
-    v.extreme_bg_color = if dark { Color32::from_rgb(0x1A, 0x1A, 0x1A) } else { Color32::WHITE };
-    v.override_text_color = Some(p.text);
-    v.selection.bg_fill = p.accent.gamma_multiply(0.6);
-    v.hyperlink_color = p.accent;
-    v.window_corner_radius = CornerRadius::same(8);
-    ctx.set_visuals(v);
-    ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(10.0, 4.0);
-        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
-        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.5));
-    });
-}
-
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Started for the tray: eframe makes the window visible after its first frame; hide it
-        // again right after, so it isn't open (Task Manager listed it as an open window).
-        if let Some(n) = self.hidden_frames.as_mut() {
-            *n += 1;
-            let n = *n;
-            crate::trace(&format!("hidden start: frame {n}"));
-            if n >= 2 {
-                // Through eframe, so its idea of the window matches; repeated for a few frames
-                // because its own "show after the first frame" can land late.
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            }
-            if n >= 6 {
-                cloak_window(self.main_hwnd, false);
-                self.hidden_frames = None;
-            } else {
-                ctx.request_repaint();
-            }
-        }
-        self.handle_events(ctx);
-        // A fresh start with a downloaded update waiting: the update window says so.
-        if !self.startup_update_shown && self.hidden_frames.is_none() {
-            self.startup_update_shown = true;
-            if self.update_ready.is_some() && !self.updates_itself() {
-                self.show_update_window(ctx);
-            }
-        }
-        self.silent_update(ctx);
-        // Pinned pictures and the lone update window must keep drawing while the main window sits in the tray.
-        // The editor's own window too.
-        if !self.pins.is_empty() || self.editor.is_some() || (self.update_alone && !self.update_hidden) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-        }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.thumbs.poll(&ctx);
-        let before = self.shared.settings();
-        let mut s = before.clone();
-
-        // Close button hides to the tray; the tray menu has Exit.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            #[cfg(windows)]
-            if s.close_to_tray && crate::native::running() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.hide_to_tray();
-                // Closed with X: it opens in the middle of the screen next time.
-                crate::native::center_next_show();
-            }
-        }
-
-        // Files dropped on the window are uploaded.
-        let mut dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        // A picture dragged from the gallery and let go over Sharecrab itself: nothing happens.
-        #[cfg(windows)]
-        if !dropped.is_empty() && crate::dragout::take_own_drop() {
-            dropped.clear();
-        }
-        if self.page == Page::Tools {
-            // On the tools page, dropped files are what the tool works on.
-            self.tool_page.add_files(dropped);
-        } else {
-            for p in dropped {
-                self.upload_path(&p);
-            }
-        }
-
-        let pal = self.pal(&s);
-        let menu = egui::Panel::left("menu")
-            .exact_size(MENU_WIDTH)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::NONE.fill(pal.bg).inner_margin(Margin { left: 6, right: 2, top: 8, bottom: 8 }))
-            .show(ui, |ui| self.menu(ui, &mut s, pal));
-        // ShareX 22.5's dividers: a 1 px dark line between the menu and the page, and a lighter one
-        // under the title bar.
-        {
-            let m = menu.response.rect;
-            ui.painter().line_segment([Pos2::new(m.right() - 0.5, m.top()), Pos2::new(m.right() - 0.5, m.bottom())], Stroke::new(1.0, pal.edge));
-        }
-        // As laid out (in pixels), for the values check (mechanics).
-        MENU_SHOWN_PX.store((menu.response.rect.width() * ctx.pixels_per_point()).round() as u32, std::sync::atomic::Ordering::Relaxed);
-
-        egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(pal.panel).inner_margin(Margin { left: 8, right: 4, top: 8, bottom: 4 }))
-            .show(ui, |ui| self.central(ui, &mut s, pal));
-        let top = ctx.content_rect();
-        ui.painter()
-            .line_segment([Pos2::new(top.left(), top.top() + 0.5), Pos2::new(top.right(), top.top() + 0.5)], Stroke::new(1.0, pal.sep));
-
-        self.windows(&ctx, &mut s, pal);
-        self.draw_toasts(&ctx, pal);
-
-        if s != before {
-            if s.dark_theme != before.dark_theme {
-                apply_theme(&ctx, s.dark_theme);
-                style_title_bar(self.main_hwnd, s.dark_theme);
-            }
-            let hotkeys_changed = s.hotkeys != before.hotkeys;
-            if let Ok(mut g) = self.shared.settings.lock() {
-                // Keep a value the helper may have just changed (last region).
-                if s.last_region == before.last_region {
-                    s.last_region = g.last_region;
-                }
-                *g = s.clone();
-            }
-            if self.shot.is_none() {
-                s.save();
-            }
-            #[cfg(windows)]
-            if hotkeys_changed {
-                crate::native::reload_hotkeys();
-            }
-            let _ = hotkeys_changed;
-        } else if self.shot.is_none() {
-            // The helper thread can change the last region; persist it lazily.
-            let cur = self.shared.settings();
-            if cur.last_region != before.last_region {
-                cur.save();
-            }
-        }
-
-        if !self.toasts.is_empty() || self.recording {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
-        self.screenshot_mode(&ctx);
-    }
-
-    /// Off-screen checks press the mouse's back button once or twice here.
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        let Some((_, frame, _)) = &self.shot else { return };
-        let presses: &[u32] = match std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() {
-            Ok("stats-back") => &[50],
-            Ok("stats-back2") => &[50, 60],
-            _ => return,
-        };
-        if presses.contains(&(*frame as u32)) {
-            for pressed in [true, false] {
-                raw.events.push(egui::Event::PointerButton { pos: Pos2::new(400.0, 300.0), button: egui::PointerButton::Extra1, pressed, modifiers: Default::default() });
-            }
-        }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.shot.is_none() {
-            self.shared.settings().save();
-        }
-        #[cfg(windows)]
-        crate::native::shutdown();
-    }
-}
-
-impl App {
-    fn screenshot_mode(&mut self, ctx: &egui::Context) {
-        let Some((path, frames, done)) = self.shot.as_mut() else {
-            return;
-        };
-        *frames += 1;
-        ctx.request_repaint();
-        // A check of the tray (main window hidden): survived this many frames, say so and end.
-        if std::env::var_os("SHARECRAB_PREVIEW_HIDDEN").is_some() {
-            // The update window comes once the main window is hidden (as at start-up).
-            if *frames == 20 {
-                self.update_hidden = false;
-            }
-            if *frames == 60 {
-                let _ = std::fs::write(path.with_extension("hidden-ok"), "ok");
-                self.allow_close = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            return;
-        }
-        if *frames == 120 {
-            let path = path.clone();
-            let done2 = done.clone();
-            let ctx2 = ctx.clone();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
-                let [w, h] = img.size;
-                let raw: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, raw) {
-                    let _ = buf.save(&path);
-                }
-                // Layout facts beside the picture (the values check reads them).
-                let menu = MENU_SHOWN_PX.load(std::sync::atomic::Ordering::Relaxed);
-                let _ = std::fs::write(path.with_extension("layout.json"), format!("{{\"menu_width\": {menu}, \"width\": {w}, \"height\": {h}}}"));
-                done2.store(true, std::sync::atomic::Ordering::SeqCst);
-                ctx2.request_repaint();
-            })));
-        }
-        if done.load(std::sync::atomic::Ordering::SeqCst) || *frames > 1200 {
-            self.allow_close = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-    }
-
-    // ------------------------------------------------------------- left menu
-
-    fn menu(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        self.menu_items(ui, s, pal);
-    }
-
-    fn menu_items(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if page_row(ui, pal, Page::Home.icon(), Page::Home.title(), self.page == Page::Home).clicked() {
-                self.go(Page::Home);
-            }
-            if page_row(ui, pal, Page::History.icon(), "History", self.page == Page::History).clicked() {
-                self.go(Page::History);
-            }
-            separator(ui, pal);
-            self.sub(ui, pal, "\u{E722}", "Capture", |app, ui| app.capture_menu(ui, s));
-            self.sub(ui, pal, "\u{E898}", "Upload", |app, ui| app.upload_menu(ui));
-            self.sub(ui, pal, "\u{E945}", "Workflows", |app, ui| app.workflow_menu(ui, s));
-            self.sub(ui, pal, "\u{E90F}", "Tools", |app, ui| app.tools_menu(ui));
-            separator(ui, pal);
-            self.sub(ui, pal, "\u{E8B9}", "After capture tasks", |_, ui| {
-                ui.checkbox(&mut s.quick_task_menu, "Show the quick task menu (choose each time)");
-                ui.checkbox(&mut s.after_capture_window, "Show the after-capture window");
-                ui.checkbox(&mut s.beautify_image, "Beautify");
-                ui.checkbox(&mut s.add_effects, "Add image effect");
-                ui.separator();
-                ui.checkbox(&mut s.copy_image, "Copy image to clipboard");
-                ui.checkbox(&mut s.save_image, "Save image to file");
-                ui.checkbox(&mut s.upload_image, "Upload image to host");
-                ui.checkbox(&mut s.copy_file_path, "Copy file path to clipboard");
-                ui.checkbox(&mut s.open_folder, "Show file in folder");
-                ui.checkbox(&mut s.copy_file, "Copy file to clipboard");
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut s.save_thumbnail, "Save a thumbnail too, width");
-                    ui.add_enabled(s.save_thumbnail, egui::DragValue::new(&mut s.thumbnail_width).range(16..=4000).suffix(" px"));
-                });
-                ui.checkbox(&mut s.save_as_dialog, "Save with a \"Save as\" dialog");
-                ui.checkbox(&mut s.open_editor, "Open in image editor");
-                ui.checkbox(&mut s.pin_to_screen, "Pin to screen");
-                ui.checkbox(&mut s.print_image, "Print");
-                ui.checkbox(&mut s.run_actions, "Run other programs (actions)");
-                ui.checkbox(&mut s.copy_folder_path, "Copy folder path to clipboard");
-                ui.checkbox(&mut s.analyze_image, "Analyse the picture (AI)");
-                ui.checkbox(&mut s.scan_qr, "Scan for QR codes");
-                ui.checkbox(&mut s.do_ocr, "Read the text (OCR)");
-                ui.checkbox(&mut s.before_upload_window, "Ask before uploading");
-                ui.checkbox(&mut s.delete_after_upload, "Delete the file after uploading");
-                ui.label(egui::RichText::new("Beautify, effect and actions: Task settings").small());
-                ui.separator();
-                ui.checkbox(&mut s.play_sound, "Play capture sound");
-                ui.separator();
-                ui.checkbox(&mut s.show_notification, "Show a notification");
-            });
-            self.sub(ui, pal, "\u{E753}", "After upload tasks", |_, ui| {
-                ui.checkbox(&mut s.copy_url, "Copy URL to clipboard");
-                ui.checkbox(&mut s.open_url, "Open URL");
-                ui.checkbox(&mut s.shorten_url, "Shorten URL (is.gd)");
-                ui.checkbox(&mut s.show_qr, "Show QR code");
-                ui.checkbox(&mut s.after_upload_window, "Show the after-upload window");
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut s.share_url, "Share the link with");
-                    egui::ComboBox::from_id_salt("share-service").selected_text(s.share_service.label()).show_ui(ui, |ui| {
-                        for svc in settings::ShareService::ALL {
-                            ui.selectable_value(&mut s.share_service, svc, svc.label());
-                        }
-                    });
-                });
-                if s.share_service == settings::ShareService::Custom {
-                    ui.add(egui::TextEdit::singleline(&mut s.share_custom).hint_text("https://example.com/share?u={url}").desired_width(260.0));
-                }
-                if s.share_service == settings::ShareService::Pushbullet {
-                    ui.add(egui::TextEdit::singleline(&mut s.pushbullet_token).password(true).hint_text("Pushbullet access token").desired_width(260.0));
-                }
-            });
-            self.sub(ui, pal, "\u{E774}", "Destinations", |app, ui| {
-                ui.radio_value(&mut s.upload_image, false, "Keep on this computer only");
-                ui.separator();
-                ui.label(egui::RichText::new("Upload every capture to:").small());
-                for svc in settings::Service::ALL {
-                    let label = if svc == settings::Service::Custom && !s.uploader.request_url.is_empty() {
-                        format!("Custom uploader: {}", s.uploader.name)
-                    } else {
-                        svc.label().to_string()
-                    };
-                    let chosen = s.upload_image && s.service == svc;
-                    if ui.radio(chosen, label).clicked() {
-                        s.service = svc;
-                        s.upload_image = true;
-                        let needs_setup = (svc == settings::Service::Imgur && s.imgur_client_id.trim().is_empty())
-                            || (svc == settings::Service::Custom && s.uploader.request_url.trim().is_empty());
-                        if needs_setup {
-                            app.go(Page::Destinations);
-                        }
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                if ui.button("Destination settings…").clicked() {
-                    app.go(Page::Destinations);
-                    ui.close();
-                }
-            });
-            if row(ui, pal, "\u{E8B7}", "Screenshots folder...", false).clicked() {
-                let dir = s.screenshots_root();
-                let _ = std::fs::create_dir_all(&dir);
-                tasks::open_path(&dir);
-            }
-            if page_row(ui, pal, "\u{E9D2}", "Stats...", self.page == Page::Stats).clicked() {
-                self.go(Page::Stats);
-            }
-            separator(ui, pal);
-            self.sub(ui, pal, "\u{EBE8}", "Debug", |app, ui| {
-                // Only in the test build (SharecrabDev): not part of what's published.
-                if cfg!(debug_assertions) && ui.button("Compare with ShareX…").clicked() {
-                    app.go(Page::Compare);
-                    ui.close();
-                }
-                if ui.button("Open data folder").clicked() {
-                    let d = settings::data_dir();
-                    let _ = std::fs::create_dir_all(&d);
-                    tasks::open_path(&d);
-                    ui.close();
-                }
-                if ui.button("Open settings file").clicked() {
-                    s.save();
-                    tasks::show_in_folder(&Settings::path());
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Copy a debug report").on_hover_text("Version, Windows, screens, the settings that matter (no keys, passwords or folders) and the log's last lines, ready to paste into a message or a GitHub issue.").clicked() {
-                    tasks::copy_text(&crate::applog::report(s));
-                    app.toast("Debug report copied: paste it into your message.", false);
-                    ui.close();
-                }
-                if ui.button("Save a debug report\u{2026}").clicked() {
-                    let name = format!("Sharecrab-debug-report-{}.txt", crate::naming::now().text().get(..10).unwrap_or("now"));
-                    if let Some(f) = rfd::FileDialog::new().set_file_name(&name).add_filter("Text", &["txt"]).save_file() {
-                        match std::fs::write(&f, crate::applog::report(s)) {
-                            Ok(()) => tasks::show_in_folder(&f),
-                            Err(e) => app.toast(format!("Couldn't save the report: {e}"), true),
-                        }
-                    }
-                    ui.close();
-                }
-                if ui.button("Open the log file").clicked() {
-                    let p = crate::applog::path();
-                    if p.is_file() {
-                        tasks::show_in_folder(&p);
-                    } else {
-                        let _ = std::fs::create_dir_all(crate::applog::folder());
-                        tasks::open_path(&crate::applog::folder());
-                    }
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Re-register hotkeys").clicked() {
-                    #[cfg(windows)]
-                    crate::native::reload_hotkeys();
-                    ui.close();
-                }
-            });
-            // Settings and About in the last group, beside Debug (as ShareX's last group).
-            let here = in_settings(self.page) && self.page != Page::About;
-            if page_row(ui, pal, "\u{E713}", "Settings...", here).clicked() && !here {
-                self.go(Page::AppSettings);
-            }
-            if page_row(ui, pal, "\u{E946}", "About...", self.page == Page::About).clicked() && self.page != Page::About {
-                self.go(Page::About);
-            }
-        });
-    }
-
-    fn sub(
-        &mut self,
-        ui: &mut egui::Ui,
-        pal: Palette,
-        icon: &str,
-        label: &str,
-        add: impl FnOnce(&mut App, &mut egui::Ui),
-    ) {
-        let resp = row(ui, pal, icon, label, true);
-        egui::Popup::menu(&resp).align(RectAlign::RIGHT_START).gap(2.0).show(|ui| {
-            ui.set_min_width(220.0);
-            add(self, ui);
-        });
-    }
-
-    fn capture_menu(&mut self, ui: &mut egui::Ui, s: &mut Settings) {
-        let items = [
-            (Action::Fullscreen, "🖵  Fullscreen"),
-            (Action::ActiveWindow, "🗔  Active window"),
-            (Action::ActiveMonitor, "🖥  Active monitor"),
-            (Action::Region, "⬚  Region"),
-            (Action::RegionLive, "\u{2B1A}  Region on the live screen"),
-            (Action::LastRegion, "↺  Last region"),
-            (Action::CustomRegion, "⛶  Fixed region"),
-            (Action::ScrollingCapture, "⇳  Scrolling capture"),
-            (Action::Ocr, "🔤  Text (OCR)"),
-        ];
-        for (a, label) in items {
-            if crate::icons::button(ui, label).clicked() {
-                ui.close();
-                self.run(a);
-            }
-        }
-        #[cfg(windows)]
-        crate::icons::menu_button(ui, "🗔  Window", |ui| {
-            let list = crate::capture::window_list();
-            if list.is_empty() {
-                ui.label("No windows");
-            }
-            for (hwnd, title) in list {
-                let shown: String = if title.chars().count() > 60 { title.chars().take(58).collect::<String>() + "…" } else { title.clone() };
-                if ui.button(shown).on_hover_text(&title).clicked() {
-                    ui.close();
-                    crate::native::run_window(hwnd);
-                }
-            }
-        });
-        let auto = if self.auto_capture { "⏹  Stop auto capture" } else { "⏲  Auto capture" };
-        if crate::icons::button(ui, auto).on_hover_text("A capture every few seconds (Task settings › Auto capture)").clicked() {
-            ui.close();
-            self.run(Action::AutoCapture);
-        }
-        ui.separator();
-        if self.recording {
-            if crate::icons::button(ui, "⏹  Stop screen recording").clicked() {
-                ui.close();
-                self.run(Action::StopRecording);
-            }
-        } else {
-            if crate::icons::button(ui, "🎥  Screen recording").clicked() {
-                ui.close();
-                self.run(Action::RecordVideo);
-            }
-            if crate::icons::button(ui, "🎞  Screen recording (GIF)").clicked() {
-                ui.close();
-                self.run(Action::RecordGif);
-            }
-            if crate::icons::button(ui, "🗔  Record the active window").on_hover_text("The window that was in front before this menu, without picking an area").clicked() {
-                ui.close();
-                self.run(Action::RecordActiveWindow);
-            }
-        }
-        ui.separator();
-        crate::icons::menu_button(ui, "⏱  Screenshot delay", |ui| {
-            for d in [0.0f32, 1.0, 2.0, 3.0, 5.0, 10.0] {
-                ui.radio_value(&mut s.capture_delay_secs, d, if d == 0.0 { "No delay".to_string() } else { format!("{d} seconds") });
-            }
-        });
-    }
-
-    fn upload_menu(&mut self, ui: &mut egui::Ui) {
-        if crate::icons::button(ui, "📄  Upload file...").clicked() {
-            ui.close();
-            if let Some(files) = rfd::FileDialog::new().set_title("Upload files").pick_files() {
-                for f in files {
-                    self.upload_path(&f);
-                }
-            }
-        }
-        if crate::icons::button(ui, "📋  Upload from clipboard\u{2026}").on_hover_text("Shows what's on the clipboard first; the hotkey can upload it straight away").clicked() {
-            ui.close();
-            self.run(Action::ClipboardPreview);
-        }
-        if crate::icons::button(ui, "📝  Upload text...").clicked() {
-            ui.close();
-            self.text_upload = Some(String::new());
-        }
-        if crate::icons::button(ui, "🔗  Upload from a link...").clicked() {
-            ui.close();
-            // A copied link is put in already.
-            let copied = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
-            let copied = copied.trim();
-            self.link_upload = Some(if copied.starts_with("http") && !copied.contains(char::is_whitespace) { copied.to_string() } else { String::new() });
-        }
-        if crate::icons::button(ui, "📁  Upload folder...").clicked() {
-            ui.close();
-            if let Some(d) = rfd::FileDialog::new().set_title("Upload a folder (packed as .zip)").pick_folder() {
-                self.upload_folder(d);
-            }
-        }
-        let last = self.items.iter().find(|i| i.exists()).cloned();
-        if crate::icons::enabled(ui, last.is_some(), "⬆  Upload last capture").clicked() {
-            ui.close();
-            if let Some(it) = last {
-                tasks::start_upload(self.shared.clone(), it);
-            }
-        }
-        ui.label(egui::RichText::new("Tip: drop files on this window to upload them.").small().weak());
-    }
-
-    fn workflow_menu(&mut self, ui: &mut egui::Ui, s: &Settings) {
-        for hk in s.hotkeys.clone() {
-            let text = format!("{}    {}", hk.action.label(), hk.text());
-            if ui.button(text).clicked() {
-                ui.close();
-                self.run(hk.action);
-            }
-        }
-        ui.separator();
-        if ui.button("Edit hotkeys…").clicked() {
-            ui.close();
-            self.go(Page::Hotkeys);
-        }
-    }
-
-    fn tools_menu(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Image editor…").clicked() {
-            ui.close();
-            if self.editor.is_some() {
-                self.editor_focus = true;
-            } else if let Some(f) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
-                self.open_editor_file(&f);
-            }
-        }
-        if ui.button("Image and file tools…").clicked() {
-            ui.close();
-            self.go(Page::Tools);
-        }
-        if ui.button("Screen colour picker").clicked() {
-            ui.close();
-            self.run(Action::ColorPicker);
-        }
-        if ui.button("Monitor test").clicked() {
-            ui.close();
-            self.run(Action::MonitorTest);
-        }
-        if ui.button(if cfg!(windows) && crate::screens::highlighter_on() { "Pointer highlighter off" } else { "Pointer highlighter" }).clicked() {
-            ui.close();
-            self.run(Action::MouseHighlighter);
-        }
-        if ui.button("Actions toolbar").clicked() {
-            ui.close();
-            self.run(Action::ActionsToolbar);
-        }
-        if ui.button("Pin a part of the screen").clicked() {
-            ui.close();
-            self.run(Action::PinRegion);
-        }
-        if ui.button("Analyse a part of the screen (AI)").clicked() {
-            ui.close();
-            self.run(Action::AnalyzeImage);
-        }
-        if ui.button("Screen ruler").on_hover_text("Drag over what to measure; its size is shown and copied").clicked() {
-            ui.close();
-            self.run(Action::Ruler);
-        }
-        if ui.button(if cfg!(windows) && crate::rulerbar::ruler_open() { "Close the ruler bar" } else { "Ruler bar" }).on_hover_text("A ruler that stays on top: drag it, R turns it, the wheel makes it longer").clicked() {
-            ui.close();
-            self.run(Action::RulerBar);
-        }
-        if ui.button("Borderless windows\u{2026}").clicked() {
-            ui.close();
-            self.tool_page.tool = crate::toolpage::Tool::Borderless;
-            self.go(Page::Tools);
-        }
-        if ui.button("Video converter\u{2026}").clicked() {
-            ui.close();
-            self.tool_page.tool = crate::toolpage::Tool::VideoConvert;
-            self.go(Page::Tools);
-        }
-        if ui.button("Read QR code from screen").clicked() {
-            ui.close();
-            self.run(Action::QrScan);
-        }
-        if ui.button("Make a QR code…").clicked() {
-            ui.close();
-            self.qr = Some(QrView::new(String::new(), true));
-        }
-        if ui.button("Pin a picture to the screen…").clicked() {
-            ui.close();
-            if let Some(f) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
-                match image::open(&f) {
-                    Ok(img) => {
-                        let ctx = ui.ctx().clone();
-                        self.add_pin(&ctx, img.to_rgba8());
-                    }
-                    Err(e) => self.toast(e.to_string(), true),
-                }
-            }
-        }
-        if ui.button("Pin the copied picture").clicked() {
-            ui.close();
-            self.run(Action::PinClipboard);
-        }
-        if ui.add_enabled(!self.pins.is_empty(), egui::Button::new("Close all pinned pictures")).clicked() {
-            ui.close();
-            self.pins.clear();
-        }
-        ui.separator();
-        if ui.button("Capture text from the screen (OCR)").clicked() {
-            ui.close();
-            self.run(Action::Ocr);
-        }
-        if ui.button("Read text from a picture file…").clicked() {
-            ui.close();
-            if let Some(f) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
-                self.ocr_file(&f);
-            }
-        }
-        ui.separator();
-        let last = self.items.iter().find(|i| i.exists()).cloned();
-        let has = last.is_some();
-        if ui.add_enabled(has, egui::Button::new("Open last capture")).clicked() {
-            ui.close();
-            if let Some(it) = &last {
-                tasks::open_path(Path::new(&it.path));
-            }
-        }
-        if ui.add_enabled(has, egui::Button::new("Show last capture in folder")).clicked() {
-            ui.close();
-            if let Some(it) = &last {
-                tasks::show_in_folder(Path::new(&it.path));
-            }
-        }
-        if ui.add_enabled(has, egui::Button::new("Copy last picture again")).clicked() {
-            ui.close();
-            if let Some(it) = &last {
-                match image::open(&it.path) {
-                    Ok(img) => match tasks::copy_image(&img.to_rgba8()) {
-                        Ok(()) => self.toast("Copied to clipboard", false),
-                        Err(e) => self.toast(e, true),
-                    },
-                    Err(e) => self.toast(e.to_string(), true),
-                }
-            }
-        }
-        let link = self.items.iter().find(|i| !i.url.is_empty()).map(|i| i.url.clone());
-        if ui.add_enabled(link.is_some(), egui::Button::new("Copy last link")).clicked() {
-            ui.close();
-            if let Some(l) = link {
-                tasks::copy_text(&l);
-                self.toast("Link copied", false);
             }
         }
     }
@@ -1575,21 +1115,6 @@ impl App {
 
     fn ask_leave(&mut self, l: Leave) {
         self.leaving = Some(l);
-        self.leaving_seen = false;
-    }
-
-    /// Open a picture in the editor's window; one with unsaved edits there is asked about first.
-    fn open_editor(&mut self, ed: crate::editor::Editor) {
-        if self.editor.as_ref().is_some_and(|e| e.unsaved() || e.pending.is_some()) {
-            self.ask_leave(Leave::Open(Box::new(ed)));
-        } else {
-            self.editor = Some(ed);
-        }
-        self.editor_focus = true;
-        // Previews (pictures of the app) show the editor inside the main window.
-        if self.shot.is_some() {
-            self.go_now(Page::Editor);
-        }
     }
 
     fn go_now(&mut self, page: Page) {
@@ -1638,38 +1163,41 @@ impl App {
         }
     }
 
-    /// The mouse's back and forward buttons, Alt+Left and Alt+Right, the keyboard's back key, and
-    /// Esc. An open menu is only closed.
-    fn navigate(&mut self, ctx: &egui::Context) {
-        use egui::{Key, PointerButton};
-        let (back, forward, esc) = ctx.input(|i| {
-            (
-                i.pointer.button_pressed(PointerButton::Extra1) || i.key_pressed(Key::BrowserBack) || (i.modifiers.alt && i.key_pressed(Key::ArrowLeft)),
-                i.pointer.button_pressed(PointerButton::Extra2) || (i.modifiers.alt && i.key_pressed(Key::ArrowRight)),
-                i.key_pressed(Key::Escape),
-            )
-        });
-        if !(back || forward || esc) {
-            return;
-        }
-        if egui::Popup::is_any_open(ctx) {
-            egui::Popup::close_all(ctx);
-            return;
-        }
-        // A question or result is open over the page.
-        if self.ocr.is_some() || self.import.is_some() || self.takeover.is_some() || self.leaving.is_some() {
+    /// The mouse's back and forward buttons, Alt+Left and Alt+Right and the keyboard's back key.
+    fn turn(&mut self, forward: bool, cx: &mut Context<Self>) {
+        // An open menu is only closed; a question or result open over the page stays.
+        if close_popup(cx) || self.dialog_open() {
             return;
         }
         if forward {
             self.go_forward();
-        } else if back && (self.page != Page::Home || self.nav.previous().is_some()) {
-            self.go_back();
-        } else if esc && self.page != Page::Home && !ctx.egui_wants_keyboard_input() {
+        } else if self.page != Page::Home || self.nav.previous().is_some() {
             self.go_back();
         }
+        cx.notify();
     }
 
-    /// A page: a header with its icon and title, then its contents.
+    fn key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if k.key == "escape" && close_popup(cx) {
+            return cx.stop_propagation();
+        }
+        if self.dialog_key(e, window, cx) {
+            cx.notify();
+            return cx.stop_propagation();
+        }
+        match k.key.as_str() {
+            "left" | "right" if k.modifiers.alt => self.turn(k.key == "right", cx),
+            "browserback" | "back" => self.turn(false, cx),
+            "escape" if self.page != Page::Home && !self.dialog_open() => {
+                self.go_back();
+                cx.notify();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     /// The part of Settings shown now.
     fn settings_index(&self) -> usize {
         match self.page {
@@ -1697,1581 +1225,655 @@ impl App {
 
     /// Settings as RustyFiles has them: "Settings", a search box and the list of parts on the
     /// left, the chosen part beside it.
-    fn settings_view(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-        let area = ui.available_rect_before_wrap();
-        ui.allocate_rect(area, Sense::hover());
+    fn settings_view(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
         let cur = self.settings_index();
-        let list = Rect::from_min_size(area.min, egui::vec2(196.0, area.height()));
-        let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink2(egui::vec2(6.0, 4.0))).layout(egui::Layout::top_down(egui::Align::Min)));
-        list_ui.add_space(4.0);
-        list_ui.label(egui::RichText::new("Settings").size(22.0));
-        list_ui.add_space(10.0);
-        list_ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("\u{E721}").family(egui::FontFamily::Name(ICONS.into())).size(13.0).color(pal.weak));
-            ui.add(egui::TextEdit::singleline(&mut self.settings_search).hint_text("Search settings").desired_width(f32::INFINITY));
-        });
-        list_ui.add_space(8.0);
         let q = self.settings_search.trim().to_lowercase();
-        let mut open = None;
-        egui::ScrollArea::vertical().id_salt("settings-list").auto_shrink([false, false]).show(&mut list_ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for (i, c) in SETTINGS.iter().enumerate() {
-                if !q.is_empty() && !c.name.to_lowercase().contains(&q) && !c.words.contains(q.as_str()) {
-                    continue;
-                }
-                if c.gap && q.is_empty() {
-                    separator(ui, pal);
-                }
-                if page_row(ui, pal, c.icon, c.name, i == cur).clicked() && i != cur {
-                    open = Some(i);
-                }
+        let mut list = col().gap(px(2.0));
+        for (i, c) in SETTINGS.iter().enumerate() {
+            if !q.is_empty() && !c.name.to_lowercase().contains(&q) && !c.words.contains(q.as_str()) {
+                continue;
             }
-        });
-        if let Some(i) = open {
-            self.open_settings(i);
-            return;
+            if c.gap && q.is_empty() {
+                list = list.child(separator());
+            }
+            let go = App::on(cx, move |app, _, _| app.open_settings(i));
+            list = list.child(page_row(c.name, c.icon, c.name, i == cur).on_click(move |_, w, cx| go(w, cx)));
         }
-        ui.painter().line_segment([Pos2::new(list.right(), list.top()), Pos2::new(list.right(), list.bottom())], Stroke::new(1.0, pal.sep));
-        let body = Rect::from_min_max(Pos2::new(list.right() + 16.0, area.top()), area.max);
-        let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
         let part = &SETTINGS[cur];
-        egui::ScrollArea::both().id_salt(("settings", cur)).auto_shrink([false, false]).show(&mut body_ui, |ui| {
-            ui.set_max_width((ui.available_width() - 12.0).min(760.0));
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(part.name).size(22.0));
-            ui.add_space(10.0);
-            let show = |app: &mut Self, ui: &mut egui::Ui, s: &mut Settings, p: Part| match p {
-                Part::General(k) => app.app_settings_body(ui, s, pal, k),
-                Part::Task(k) => task_settings(ui, s, pal, k),
-                Part::Page(p) => app.page_body(ui, p, s, pal),
-            };
-            show(self, ui, s, part.show);
-            if let Some((more, heading)) = part.also {
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(heading).size(16.0).strong());
-                ui.add_space(4.0);
-                show(self, ui, s, more);
-            }
-            ui.add_space(16.0);
-        });
+        let title = text(part.name).text_size(px(22.0)).line_height(px(28.0)).mb(px(10.0));
+        let mut body = col().gap(px(0.0)).max_w(px(760.0)).pt(px(4.0)).pb(px(16.0)).child(title).child(self.settings_part(part.show, s, window, cx));
+        if let Some((more, heading)) = part.also {
+            body = body.child(strong(heading).text_size(px(16.0)).mt(px(12.0)).mb(px(6.0))).child(self.settings_part(more, s, window, cx));
+        }
+        let search = field("settings-search", self.settings_search.clone(), App::with(cx, |app, t, _, _| app.settings_search = t)).hint("Search settings");
+        div()
+            .flex()
+            .size_full()
+            .min_h_0()
+            .child(
+                col()
+                    .flex_none()
+                    .w(px(196.0))
+                    .h_full()
+                    .px(px(6.0))
+                    .py(px(8.0))
+                    .gap(px(8.0))
+                    .border_r_1()
+                    .border_color(p.sep)
+                    .child(text("Settings").text_size(px(22.0)).line_height(px(28.0)))
+                    .child(row().child(icon("\u{E721}", 13.0, p.weak)).child(search))
+                    .child(scroll("settings-list", list)),
+            )
+            .child(div().flex_1().min_w_0().h_full().pl(px(16.0)).child(div().relative().size_full().child(scroll(format!("settings-{cur}"), body)).child(scrollbar("settings-sideways", &self.seen.sideways).sideways())))
+            .into_any_element()
     }
 
-    fn page_view(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
+    /// A page: a header with its icon and title, then its contents.
+    fn page_view(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
         let page = self.page;
         if in_settings(page) {
-            self.settings_view(ui, s, pal);
-            return;
+            return self.settings_view(s, window, cx);
         }
-        let in_settings = false;
-        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
-        crate::icons::line(
-            ui.painter(),
-            bar.left() + 12.0,
-            bar.left() + 32.0,
-            bar.center().y,
-            (if in_settings { "\u{E713}" } else { page.icon() }, FontId::new(20.0, egui::FontFamily::Name(ICONS.into())), pal.accent),
-            (if in_settings { "Settings" } else { page.title() }, FontId::proportional(22.0), pal.text),
-        );
         self.tidy_nav();
         let to = self.nav.previous().map(|p| p.0).unwrap_or(Page::Home);
         let label = if to == page { "Back".to_string() } else { format!("Back to {}", to.title()) };
-        let font = FontId::proportional(13.0);
-        let w = ui.painter().layout_no_wrap(label.clone(), font.clone(), pal.text).size().x + 46.0;
-        let button = Rect::from_min_size(Pos2::new(bar.right() - 8.0 - w, bar.top() + 2.0), egui::vec2(w, 28.0));
-        let resp = ui.interact(button, ui.scope_id().with("back"), Sense::click());
-        ui.painter().rect_filled(button, CornerRadius::same(6), if resp.hovered() { pal.tile_hover } else { pal.tile });
-        crate::icons::line(
-            ui.painter(),
-            button.left() + 18.0,
-            button.left() + 34.0,
-            button.center().y,
-            ("\u{E72B}", FontId::new(12.0, egui::FontFamily::Name(ICONS.into())), pal.text),
-            (&label, font, pal.text),
-        );
         let tip = if to == page { "Back to how this page was (mouse back button, Esc or Alt+Left)" } else { "Mouse back button, Esc or Alt+Left" };
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
-            self.go_back();
-        }
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 8.0, 9.0), Sense::hover());
-        ui.painter().line_segment([rect.left_center(), rect.right_center()], Stroke::new(1.0, pal.sep));
-        if self.page != page {
-            return;
-        }
-        // Pages with their own scrolling list use the whole area; the rest scroll as one.
-        if matches!(page, Page::History | Page::Editor | Page::Stats) {
-            self.page_body(ui, page, s, pal);
-        } else {
-            egui::ScrollArea::vertical().id_salt(("page", page.title())).auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_max_width((ui.available_width() - 12.0).min(760.0));
-                ui.add_space(4.0);
-                self.page_body(ui, page, s, pal);
-                ui.add_space(16.0);
-            });
-        }
-    }
-
-    fn central(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-        self.navigate(&ui.ctx().clone());
-        // Preview: what the Capture and Upload menus hold, drawn as Windows lists them.
-        if self.shot.is_some() && std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("menus") {
-            egui::Frame::menu(ui.style()).show(ui, |ui| {
-                ui.set_width(240.0);
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                    self.capture_menu(ui, s);
-                    self.upload_menu(ui);
-                });
-            });
-            return;
-        }
-        if self.recording {
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 8.0, 34.0), Sense::click());
-            ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(0xB3, 0x26, 0x1E));
-            let font = FontId::proportional(14.0);
-            crate::icons::line(
-                ui.painter(),
-                rect.left() + 18.0,
-                rect.left() + 30.0,
-                rect.center().y,
-                ("●", font.clone(), Color32::WHITE),
-                ("Recording the screen — click here to stop", font, Color32::WHITE),
+        let back = App::on(cx, |app, _, _| app.go_back());
+        let bar = row()
+            .flex_none()
+            .h(px(32.0))
+            .pl(px(2.0))
+            .pr(px(8.0))
+            .child(icon(page.icon(), 20.0, p.accent))
+            .child(text(page.title()).text_size(px(22.0)).line_height(px(28.0)).flex_1().min_w_0().truncate())
+            .child(
+                reach(row().id("back").relative())
+                    .flex_none()
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .rounded(px(6.0))
+                    .bg(p.tile)
+                    .hover(move |d| d.bg(p.tile_hover))
+                    .cursor_pointer()
+                    .text_size(px(13.0))
+                    .child(icon("\u{E72B}", 12.0, p.text))
+                    .child(label)
+                    .on_click(move |_, w, cx| back(w, cx))
+                    .tip(tip),
             );
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.run(Action::StopRecording);
-            }
-            ui.add_space(8.0);
-        }
-        if self.page != Page::Home {
-            self.page_view(ui, s, pal);
-            return;
-        }
-        if self.items.is_empty() {
-            self.empty_state(ui, s, pal);
-            return;
-        }
-        self.captures(ui, s, pal);
-    }
-
-    /// Every capture as a picture: search, size, and only the visible rows are drawn.
-    fn captures(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-        let found = self.found();
-        self.thumbs.sharp = s.sharp_gallery;
-        let room = ui.available_width() - 12.0;
-        // "As fits" and "3 per row" fill the width exactly.
-        let filling = |n: f32| ((room - (n - 1.0) * TILE_GAP) / n).floor().max(120.0);
-        let fits = filling(((room + TILE_GAP) / (TILE_W + TILE_GAP)).round().max(1.0));
-        let w = match s.captures_size {
-            x if x > 0.0 => x.min(room.max(120.0)),
-            x if x < 0.0 => filling(3.0),
-            _ => fits,
-        };
-        ui.horizontal_wrapped(|ui| {
-            self.search_box(ui, (room - 420.0).clamp(150.0, 260.0), pal);
-            let n = if found.len() == self.items.len() { format!("{n} items", n = found.len()) } else { format!("{} of {}", found.len(), self.items.len()) };
-            ui.label(egui::RichText::new(n).color(pal.weak));
-            ui.add_space(6.0);
-            let mut size = w;
-            if ui.add(egui::Slider::new(&mut size, 120.0..=520.0).show_value(false)).on_hover_text("Picture size").changed() {
-                s.captures_size = size;
-            }
-            if ui.selectable_label(s.captures_size == 0.0, "As fits").clicked() {
-                s.captures_size = 0.0;
-            }
-            if ui.selectable_label(s.captures_size < 0.0, "3 per row").clicked() {
-                s.captures_size = -1.0;
-            }
-        });
-        ui.add_space(6.0);
-        if found.is_empty() {
-            ui.label(egui::RichText::new("Nothing matches the search.").color(pal.weak));
-            return;
-        }
-        let h = if w <= TILE_W { TILE_H } else { w * 0.78 + 26.0 };
-        let cols = (((room + TILE_GAP + 0.5) / (w + TILE_GAP)).floor() as usize).max(1);
-        let mut remove = None;
-        ui.spacing_mut().item_spacing.y = TILE_GAP;
-        egui::ScrollArea::vertical().id_salt("captures").auto_shrink([false, false]).show_rows(ui, h, found.len().div_ceil(cols), |ui, rows| {
-            for row in rows {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = TILE_GAP;
-                    for i in found.iter().skip(row * cols).take(cols) {
-                        let Some(it) = self.items.get(*i).cloned() else { continue };
-                        if let Some(r) = self.tile(ui, &it, w, h, pal) {
-                            remove = Some(r);
-                        }
-                    }
-                });
-            }
-        });
-        if let Some((id, delete_file)) = remove {
-            self.remove_item(id, delete_file);
-        }
-    }
-
-    /// The search field, its magnifier in the middle of its height.
-    fn search_box(&mut self, ui: &mut egui::Ui, width: f32, pal: Palette) {
-        let r = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search names, dates and links").desired_width(width).margin(Margin { left: 30, right: 8, top: 4, bottom: 4 }));
-        let font = FontId::proportional(13.0);
-        let at = Pos2::new(r.rect.left() + 16.0, r.rect.center().y + crate::icons::cap_offset(ui.painter(), &font));
-        crate::icons::draw(ui.painter(), at, "\u{E721}", FontId::new(13.0, egui::FontFamily::Name(ICONS.into())), pal.weak);
-    }
-
-    /// The items the search finds, newest first (their places in the list).
-    fn found(&self) -> Vec<usize> {
-        let f = self.filter.to_lowercase();
-        let fits = |i: &Item| f.is_empty() || i.path.to_lowercase().contains(&f) || i.time.contains(&f) || i.url.to_lowercase().contains(&f);
-        self.items.iter().enumerate().filter(|(_, i)| fits(i)).map(|(n, _)| n).collect()
-    }
-
-    fn empty_state(&mut self, ui: &mut egui::Ui, s: &Settings, pal: Palette) {
-        ui.add_space(40.0);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("\u{E722}").family(egui::FontFamily::Name(ICONS.into())).size(54.0).color(pal.accent));
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("No captures yet").size(22.0).strong());
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("Your screenshots and recordings will appear here.").color(pal.weak));
-            ui.add_space(18.0);
-            let card_w = 400.0;
-            ui.horizontal(|ui| {
-                ui.add_space(((ui.available_width() - card_w) / 2.0).max(0.0));
-                Frame::new().fill(pal.tile).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(16)).show(ui, |ui| {
-                    ui.set_width(card_w - 32.0);
-                    egui::Grid::new("keys").num_columns(2).spacing([28.0, 8.0]).show(ui, |ui| {
-                        for hk in &s.hotkeys {
-                            ui.label(egui::RichText::new(hk.text()).strong().color(pal.accent));
-                            ui.label(hk.action.label());
-                            ui.end_row();
-                        }
-                    });
-                });
-            });
-            ui.add_space(18.0);
-            ui.horizontal(|ui| {
-                let w = 3.0 * 150.0 + 16.0;
-                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                if ui.add_sized([150.0, 32.0], egui::Button::new("Capture region")).clicked() {
-                    self.run(Action::Region);
-                }
-                if ui.add_sized([150.0, 32.0], egui::Button::new("Entire screen")).clicked() {
-                    self.run(Action::Fullscreen);
-                }
-                if ui.add_sized([150.0, 32.0], egui::Button::new("Upload a file")).clicked() {
-                    if let Some(f) = rfd::FileDialog::new().pick_file() {
-                        self.upload_path(&f);
-                    }
-                }
-            });
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("You can also drop files here to upload them.").size(13.0).color(pal.weak));
-        });
-    }
-
-    /// One picture tile. Returns a removal request.
-    fn tile(&mut self, ui: &mut egui::Ui, it: &Item, w: f32, h: f32, pal: Palette) -> Option<(u64, bool)> {
-        // Click to pick, drag out to copy the file wherever it's dropped.
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), Sense::click_and_drag());
-        if !ui.is_rect_visible(rect) {
-            return None;
-        }
-        let hovered = resp.hovered();
-        let selected = self.selected == Some(it.id);
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, CornerRadius::same(4), if hovered { pal.tile_hover } else { pal.tile });
-        if selected {
-            painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(2.0, pal.accent), StrokeKind::Inside);
+        // Pages with their own scrolling list use the whole area; the rest scroll as one.
+        let whole = matches!(page, Page::History | Page::Editor | Page::Stats);
+        let body = self.page_body(page, s, window, cx);
+        let body = if whole {
+            div().flex_1().min_h_0().w_full().child(body).into_any_element()
         } else {
-            painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, pal.edge), StrokeKind::Inside);
-        }
-        let title_h = 26.0;
-        let name = it.file_name();
-        let font = FontId::proportional(13.5);
-        let galley = painter.layout_no_wrap(name.clone(), font.clone(), pal.text);
-        let name_shown = if galley.size().x > w - 8.0 { elide(&name, ui, &font, w - 8.0) } else { name.clone() };
-        painter.text(
-            Pos2::new(rect.center().x, rect.top() + title_h / 2.0 + 1.0),
-            Align2::CENTER_CENTER,
-            name_shown,
-            font,
-            pal.text,
-        );
-        let pic = Rect::from_min_max(
-            Pos2::new(rect.left() + 3.0, rect.top() + title_h),
-            Pos2::new(rect.right() - 3.0, rect.bottom() - 3.0),
-        );
-        let missing = !it.exists();
-        let mut drew = false;
-        if it.kind == Kind::Image && !missing {
-            let shown = pic.width().max(pic.height()) * ui.ctx().pixels_per_point();
-            if let Some(Thumb::Ready(tex, size)) = self.thumbs.get(&it.path, shown) {
-                let (iw, ih) = (size[0] as f32, size[1] as f32);
-                let scale = (pic.width() / iw).min(pic.height() / ih);
-                let sz = egui::vec2(iw * scale, ih * scale);
-                let r = Rect::from_center_size(pic.center(), sz);
-                painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                drew = true;
-            }
-        }
-        if !drew {
-            let (glyph, text) = if missing {
-                ("⚠", "File moved or deleted")
-            } else {
-                match it.kind {
-                    Kind::Video => ("▶", "Video"),
-                    Kind::Gif => ("🎞", "GIF"),
-                    Kind::File => ("📄", "File"),
-                    Kind::Image => ("…", ""),
-                }
-            };
-            painter.rect_filled(pic, CornerRadius::same(2), pal.bg.gamma_multiply(0.9));
-            crate::icons::draw(&painter, pic.center() - egui::vec2(0.0, 8.0), glyph, FontId::proportional(30.0), pal.weak);
-            painter.text(pic.center() + egui::vec2(0.0, 22.0), Align2::CENTER_CENTER, text, FontId::proportional(12.0), pal.weak);
-        }
-        if !it.url.is_empty() {
-            let badge = Rect::from_min_size(Pos2::new(pic.right() - 26.0, pic.top() + 4.0), egui::vec2(22.0, 18.0));
-            painter.rect_filled(badge, CornerRadius::same(4), pal.accent);
-            crate::icons::draw(&painter, badge.center(), "🔗", FontId::proportional(11.0), Color32::WHITE);
-        }
-        let resp = resp.on_hover_text(format!(
-            "{}\n{} · {}{}{}",
-            it.path,
-            it.time,
-            human_size(it.bytes),
-            if it.url.is_empty() { String::new() } else { format!("\n{}", it.url) },
-            if missing { "" } else { "\nDrag it out to copy it into a folder, a chat or anywhere else" }
-        ));
-        #[cfg(windows)]
-        if resp.drag_started() && !missing {
-            // Windows' own drag: dropped on a folder or a program, the file is copied there.
-            match crate::dragout::files(self.main_hwnd, &[std::path::PathBuf::from(&it.path)]) {
-                Ok(crate::dragout::Outcome::Copied) => self.toast(format!("{} copied where you dropped it", it.file_name()), false),
-                Ok(crate::dragout::Outcome::Linked) => self.toast(format!("Shortcut to {} made where you dropped it", it.file_name()), false),
-                Ok(crate::dragout::Outcome::OnItself | crate::dragout::Outcome::Cancelled) => {}
-                Err(e) => self.toast(format!("Couldn't drag it out: {e}"), true),
-            }
-            // Windows' drag took the mouse button's release: start again from a clean pointer.
-            ui.ctx().input_mut(|i| i.pointer = Default::default());
-            return None;
-        }
-        if resp.clicked() {
-            self.selected = Some(it.id);
-        }
-        if resp.double_clicked() && !missing {
-            tasks::open_path(Path::new(&it.path));
-        }
-        let mut out = None;
-        resp.context_menu(|ui| {
-            self.selected = Some(it.id);
-            out = self.item_menu(ui, it);
-        });
-        out
-    }
-
-    fn item_menu(&mut self, ui: &mut egui::Ui, it: &Item) -> Option<(u64, bool)> {
-        let p = Path::new(&it.path);
-        let exists = it.exists();
-        if ui.add_enabled(exists, egui::Button::new("Open")).clicked() {
-            tasks::open_path(p);
-            ui.close();
-        }
-        if ui.add_enabled(exists, egui::Button::new("Show in folder")).clicked() {
-            tasks::show_in_folder(p);
-            ui.close();
-        }
-        ui.separator();
-        if ui.add_enabled(exists && it.kind == Kind::Image, egui::Button::new("Copy image")).clicked() {
-            ui.close();
-            match image::open(p).map_err(|e| e.to_string()).and_then(|i| tasks::copy_image(&i.to_rgba8())) {
-                Ok(()) => self.toast("Copied to clipboard", false),
-                Err(e) => self.toast(e, true),
-            }
-        }
-        if ui.add_enabled(exists && it.kind == Kind::Image, egui::Button::new("Edit in image editor")).clicked() {
-            ui.close();
-            self.open_editor_file(p);
-        }
-        if ui.add_enabled(exists && it.kind == Kind::Image, egui::Button::new("Pin to screen")).clicked() {
-            ui.close();
-            match image::open(p) {
-                Ok(img) => {
-                    let ctx = ui.ctx().clone();
-                    self.add_pin(&ctx, img.to_rgba8());
-                }
-                Err(e) => self.toast(e.to_string(), true),
-            }
-        }
-        if ui.add_enabled(!it.url.is_empty(), egui::Button::new("Show link as QR code")).clicked() {
-            ui.close();
-            self.qr = Some(QrView::new(it.url.clone(), false));
-        }
-        if ui.add_enabled(exists && it.kind == Kind::Image, egui::Button::new("Read text (OCR)")).clicked() {
-            ui.close();
-            self.ocr_file(p);
-        }
-        if ui.button("Copy file path").clicked() {
-            tasks::copy_text(&it.path);
-            ui.close();
-        }
-        // The link is the online address when uploaded, otherwise the file's place on this PC.
-        let online = !it.url.is_empty();
-        if ui.add_enabled(online || exists, egui::Button::new(if online { "Copy link" } else { "Copy link (file location)" })).clicked() {
-            tasks::copy_text(if online { &it.url } else { &it.path });
-            ui.close();
-        }
-        if ui.add_enabled(online || exists, egui::Button::new(if online { "Open link" } else { "Open link (show in folder)" })).clicked() {
-            if online {
-                tasks::open_url(&it.url);
-            } else {
-                tasks::show_in_folder(p);
-            }
-            ui.close();
-        }
-        if ui.add_enabled(exists, egui::Button::new("Upload")).clicked() {
-            tasks::start_upload(self.shared.clone(), it.clone());
-            ui.close();
-        }
-        ui.separator();
-        let mut out = None;
-        if ui.button("Remove from history").clicked() {
-            out = Some((it.id, false));
-            ui.close();
-        }
-        if ui.add_enabled(exists, egui::Button::new("Delete file")).clicked() {
-            out = Some((it.id, true));
-            ui.close();
-        }
-        out
-    }
-
-    fn remove_item(&mut self, id: u64, delete_file: bool) {
-        if let Some(pos) = self.items.iter().position(|i| i.id == id) {
-            let it = self.items.remove(pos);
-            if delete_file {
-                let _ = std::fs::remove_file(&it.path);
-            }
-            self.thumbs.forget(&it.path);
-            let mut all = self.items.clone();
-            all.reverse();
-            history::rewrite(&all);
-        }
-    }
-
-    // ------------------------------------------------------------- windows
-
-    /// Centered prompt: hotkeys are held by another program; offer to take them over.
-    fn takeover_prompt(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(t) = self.takeover.clone() else {
-            return;
+            scroll(format!("page-{}", page.title()), div().max_w(px(760.0)).pt(px(4.0)).pb(px(16.0)).child(body)).into_any_element()
         };
-        // Dim the window behind the prompt.
-        let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::unique("takeover-dim"))
-            .fixed_pos(screen.min)
-            .order(egui::Order::Middle)
-            .interactable(true)
-            .show(ctx, |ui| {
-                ui.painter().rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(140));
-                ui.allocate_rect(screen, Sense::click());
-            });
-        let mut close = false;
-        let mut take = false;
-        let mut pick = false;
-        let mut open_settings = false;
-        egui::Window::new("Hotkeys taken by another program")
-            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(440.0)
-            .show(ctx, |ui| {
-                ui.set_max_width(440.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("\u{E765}").family(egui::FontFamily::Name(ICONS.into())).size(34.0).color(pal.accent));
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new("These shortcuts can't be used right now:").strong());
-                    for p in &self.hotkey_problems {
-                        ui.label(egui::RichText::new(p).color(pal.accent));
-                    }
-                    ui.add_space(6.0);
-                    let mut who = Vec::new();
-                    if t.snipping {
-                        who.push("the Windows Snipping Tool (Print Screen key)");
-                    }
-                    if t.sharex {
-                        who.push("ShareX, which is still running");
-                    }
-                    let text = if who.is_empty() {
-                        "Another program is using them. Sharecrab can try to take them back, or you can pick other keys.".to_string()
-                    } else {
-                        format!("They're held by {}. Sharecrab can take them over for you.", who.join(" and "))
-                    };
-                    ui.label(egui::RichText::new(text).color(pal.weak));
-                    if t.tried {
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "Some keys are still taken. Windows may only free Print Screen after you sign out once, or switch this setting off:",
-                            )
-                            .color(Color32::from_rgb(0xE5, 0x73, 0x73)),
-                        );
-                        if ui
-                            .link(egui::RichText::new(PRINT_SCREEN_SETTING).color(pal.accent))
-                            .on_hover_text("Opens this page in Windows Settings")
-                            .clicked()
-                        {
-                            open_settings = true;
-                        }
-                    }
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        let w = if t.tried { 4.0 * 104.0 + 24.0 } else { 3.0 * 130.0 + 16.0 };
-                        let bw = if t.tried { 104.0 } else { 130.0 };
-                        ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                        if ui.add_sized([bw, 30.0], egui::Button::new(egui::RichText::new("Take them over").strong()).fill(pal.accent.gamma_multiply(0.55))).clicked() {
-                            take = true;
-                        }
-                        if t.tried
-                            && ui
-                                .add_sized([bw, 30.0], egui::Button::new("Windows settings"))
-                                .on_hover_text(format!("Opens {PRINT_SCREEN_SETTING}.\nSwitch it off so Print Screen is free for Sharecrab."))
-                                .clicked()
-                        {
-                            open_settings = true;
-                        }
-                        if ui.add_sized([bw, 30.0], egui::Button::new("Pick other keys")).clicked() {
-                            pick = true;
-                        }
-                        if ui.add_sized([bw, 30.0], egui::Button::new("Not now")).clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            });
-        if take {
-            if let Some(t) = self.takeover.as_mut() {
-                t.tried = true;
-            }
-            self.toast("Taking the hotkeys over…", false);
-            take_over_hotkeys(t.snipping, t.sharex);
-        }
-        if open_settings {
-            tasks::open_url_any(PRINT_SCREEN_SETTING_PAGE);
-        }
-        if pick {
-            self.go(Page::Hotkeys);
-            close = true;
-        }
-        if close {
-            self.takeover = None;
-        }
-    }
-
-    fn windows(&mut self, ctx: &egui::Context, s: &mut Settings, pal: Palette) {
-        self.takeover_prompt(ctx, pal);
-        self.ocr_window(ctx, pal);
-        self.clip_window(ctx, pal);
-        self.after_window(ctx, pal);
-        self.after_upload_window(ctx, pal);
-        self.editor_window(ctx, s, pal);
-        self.installed_window(ctx, pal);
-        self.update_window(ctx, s, pal);
-        self.before_upload_window(ctx, pal);
-        self.qr_window(ctx, pal);
-        self.text_upload_window(ctx, pal);
-        self.link_upload_window(ctx, pal);
-        self.show_pins(ctx, pal);
-        self.import_window(ctx, s, pal);
+        div().flex().flex_col().size_full().min_h_0().child(bar).child(div().flex_none().h(px(1.0)).my(px(4.0)).mr(px(8.0)).bg(p.sep)).child(body).into_any_element()
     }
 
     /// The contents of one page, drawn in the main area in place of the picture grid.
-    fn page_body(&mut self, ui: &mut egui::Ui, page: Page, s: &mut Settings, pal: Palette) {
+    fn page_body(&mut self, page: Page, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match page {
-            Page::Home => {}
-            Page::AppSettings => self.app_settings_body(ui, s, pal, 0),
-            Page::TaskSettings => task_settings(ui, s, pal, 0),
-            Page::Hotkeys => hotkey_settings(ui, s, &self.hotkey_problems, pal),
-            Page::Destinations => {
-                ui.label(egui::RichText::new("Where captures and files go when they're uploaded.").color(pal.weak));
-                ui.checkbox(&mut s.upload_image, "Upload every capture after it's taken");
-                ui.add_space(4.0);
-                for svc in settings::Service::ALL {
-                    ui.radio_value(&mut s.service, svc, svc.label());
-                }
-                ui.separator();
-                match s.service {
-                    settings::Service::Imgur => {
-                        ui.horizontal(|ui| {
-                            ui.label("Client ID");
-                            ui.add(egui::TextEdit::singleline(&mut s.imgur_client_id).hint_text("paste your Imgur Client ID").desired_width(260.0));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Free from Imgur: sign in, register an app (\"Anonymous usage without user authorization\"), copy its Client ID.").small().color(pal.weak));
-                        });
-                        ui.horizontal(|ui| {
-                            if ui.small_button("Imgur API guide").on_hover_text("apidocs.imgur.com: how to get a Client ID").clicked() {
-                                tasks::open_url("https://apidocs.imgur.com/");
-                            }
-                            if ui.small_button("Register an app").on_hover_text("api.imgur.com/oauth2/addclient (sign in to Imgur first)").clicked() {
-                                tasks::open_url("https://api.imgur.com/oauth2/addclient");
-                            }
-                        });
-                    }
-                    settings::Service::Litterbox => {
-                        ui.horizontal(|ui| {
-                            ui.label("Keep files for");
-                            for t in ["1h", "12h", "24h", "72h"] {
-                                ui.selectable_value(&mut s.litterbox_time, t.to_string(), t);
-                            }
-                        });
-                    }
-                    settings::Service::Catbox => {
-                        ui.label(egui::RichText::new("Files stay online; anyone with the link can see them.").small().color(pal.weak));
-                    }
-                    settings::Service::Uguu => {
-                        ui.label(egui::RichText::new("Files are deleted after about 3 hours.").small().color(pal.weak));
-                    }
-                    settings::Service::Vgyme => {
-                        ui.label(egui::RichText::new("For pictures only.").small().color(pal.weak));
-                    }
-                    settings::Service::Custom => {
-                        if ui.button("Custom uploader settings…").clicked() {
-                            self.go(Page::CustomUploader);
-                        }
-                    }
-                    svc => self.cloud_settings(ui, s, svc, pal),
-                }
-                ui.separator();
-                self.test_button(ui, s, pal);
-            }
-            Page::CustomUploader => {
-                if crate::icons::button(ui, "📂 Import a ShareX uploader file (.sxcu)…").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("Custom uploader", &["sxcu", "json"]).pick_file() {
-                        match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| crate::upload::import_sxcu(&t)) {
-                            Ok(u) => {
-                                self.toast(format!("Imported \"{}\"", u.name), false);
-                                s.custom_uploaders.retain(|x| x.name != u.name);
-                                s.custom_uploaders.push(u.clone());
-                                s.uploader = u;
-                                s.service = settings::Service::Custom;
-                            }
-                            Err(e) => self.toast(format!("Couldn't import: {e}"), true),
-                        }
-                    }
-                }
-                if s.custom_uploaders.len() > 1 {
-                    ui.horizontal(|ui| {
-                        ui.label("Saved uploaders");
-                        let mut pick: Option<settings::Uploader> = None;
-                        egui::ComboBox::from_id_salt("custom-list").width(260.0).selected_text(s.uploader.name.clone()).show_ui(ui, |ui| {
-                            for u in &s.custom_uploaders {
-                                if ui.selectable_label(u.name == s.uploader.name && u.request_url == s.uploader.request_url, &u.name).clicked() {
-                                    pick = Some(u.clone());
-                                }
-                            }
-                        });
-                        if let Some(u) = pick {
-                            s.uploader = u;
-                        }
-                    });
-                }
-                ui.add_space(4.0);
-                uploader_settings(ui, s, pal);
-                ui.separator();
-                if s.service != settings::Service::Custom && !s.uploader.request_url.is_empty() {
-                    if ui.button("Use this uploader for uploads").clicked() {
-                        s.service = settings::Service::Custom;
-                    }
-                }
-                self.test_button(ui, s, pal);
-            }
-            Page::History => self.history_window(ui, pal),
+            Page::History => self.history_page(s, window, cx),
             Page::Stats => {
-                let items = std::mem::take(&mut self.items);
-                let before = self.place();
-                self.stats_page.show(ui, &pal, &items, s);
-                // A filter is a step of its own to go back from (two clicks on the calendar are one).
-                if !self.stats_page.filter.same(&before.1) && !before.1.half_done() {
-                    self.nav.leave(before);
-                }
-                self.items = items;
+                let (items, mut stats) = (std::mem::take(&mut self.items), std::mem::take(&mut self.stats_page));
+                let out = stats.show(s, &items, window, cx);
+                (self.items, self.stats_page) = (items, stats);
+                out
             }
             // The comparison is in the test build only.
-            Page::Compare if cfg!(debug_assertions) => self.compare_page(ui, pal),
-            Page::Compare => {}
-            Page::Tools => self.tool_page.show(ui, s),
-            Page::Editor => {
-                if self.shot.is_some() || self.editor.is_none() {
-                    self.editor_page(ui, s, pal);
-                } else {
-                    ui.label(egui::RichText::new("The image editor is open in its own window.").color(pal.weak));
-                    if ui.button("Show the editor").clicked() {
-                        self.editor_focus = true;
-                    }
-                }
+            Page::Compare if cfg!(debug_assertions) => self.compare_page(window, cx),
+            Page::Tools => {
+                let mut tools = std::mem::take(&mut self.tool_page);
+                let out = tools.show(s, &self.shared.wake, window, cx);
+                self.tool_page = tools;
+                out
             }
-            Page::About => self.about_page(ui, s, pal),
+            Page::Editor => self.editor_page(window, cx),
+            _ => div().into_any_element(),
         }
     }
 
-    /// About, as RustyFiles has it: the program and its version, updates, and GitHub.
-    fn about_page(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("\u{E722}").family(egui::FontFamily::Name(ICONS.into())).size(34.0).color(pal.accent));
-                ui.label(egui::RichText::new(crate::APP_NAME).size(28.0).strong());
-            });
-            ui.add_space(10.0);
-            let version = format!(
-                "Version: {}{}{}",
-                crate::updates::shown_version(),
-                option_env!("SHARECRAB_COMMIT").filter(|c| !c.is_empty()).map(|c| format!(" \u{B7} {c}")).unwrap_or_default(),
-                option_env!("SHARECRAB_BUILT").filter(|c| !c.is_empty()).map(|c| format!(" \u{B7} {c}")).unwrap_or_default(),
-            );
-            let size = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
-            if about_card(ui, pal, "\u{E8B7}", crate::APP_NAME, &format!("{version} \u{B7} {}", human_size(size)), |ui| ui.button("Copy").clicked()) {
-                tasks::copy_text(&format!("{} {version}", crate::APP_NAME));
-                self.toast("Version copied.", false);
-            }
-            // Updates.
-            let downloading = crate::updates::progress();
-            let status = if let Some((v, frac)) = &downloading {
-                match frac {
-                    Some(f) => format!("Downloading: {v} \u{B7} {}%", (f * 100.0).round() as u32),
-                    None => format!("Downloading: {v}\u{2026}"),
-                }
-            } else if self.update_downloading {
-                "Downloading the update\u{2026} Sharecrab restarts by itself when it's ready.".to_string()
-            } else if self.update_checking {
-                "Checking\u{2026}".to_string()
-            } else if let Some(v) = &self.update_ready {
-                format!("Version {v} is downloaded. Install now restarts Sharecrab with it.")
-            } else if let Some(r) = self.update.as_ref().filter(|r| r.setup.is_some()) {
-                format!("Version {} is available.", r.version)
-            } else {
-                self.update_note.clone().unwrap_or_else(|| "Checked on GitHub every hour.".to_string())
-            };
-            let ready = self.update_ready.is_some();
-            let available = self.update.as_ref().filter(|r| r.setup.is_some()).cloned();
-            let busy = self.update_checking || self.update_downloading || downloading.is_some();
-            // The card fills from the left as the download goes, gliding to each new amount.
-            let fill = downloading.as_ref().map(|(_, f)| f.unwrap_or(0.0));
-            if downloading.is_some() {
-                ui.ctx().request_repaint_after(Duration::from_millis(30));
-            }
-            let shown = ui.ctx().animate_value_with_time(ui.scope_id().with("update-progress"), fill.unwrap_or(0.0), 0.4);
-            let clicked = about_card_filled(ui, pal, if downloading.is_some() { "\u{E896}" } else { "\u{E895}" }, "Updates", &status, fill.map(|_| shown), |ui| {
-                if ready || available.is_some() {
-                    // Filled blue, like the other main buttons.
-                    let label = if ready { "Install now" } else { "Download and install" };
-                    let b = egui::Button::new(egui::RichText::new(label).strong().color(Color32::WHITE)).fill(ui.visuals().selection.bg_fill);
-                    ui.add_enabled(!busy, b).clicked()
-                } else {
-                    ui.add_enabled(!busy, egui::Button::new("Check for updates")).clicked()
-                }
-            });
-            if clicked && (ready || available.is_some()) {
-                self.install_update(&ui.ctx().clone(), s);
-            } else if clicked {
-                self.update_checking = true;
-                let shared = self.shared.clone();
-                std::thread::spawn(move || crate::updates::look(&shared, false));
-            }
-            let mut auto = s.auto_download_update;
-            about_card(ui, pal, "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", |ui| {
-                switch(ui, pal, &mut auto);
-            });
-            s.auto_download_update = auto;
-            let mut beta = s.check_prerelease;
-            about_card(ui, pal, "\u{E945}", "Take test versions too", "Versions tried out before a release: new things arrive early, and so may bugs. With this off, only releases are downloaded.", |ui| {
-                switch(ui, pal, &mut beta);
-            });
-            s.check_prerelease = beta;
-            let mut itself = s.auto_install_update;
-            about_card(ui, pal, "\u{E895}", "Update silently in the background", UPDATE_ITSELF_TEXT, |ui| {
-                switch(ui, pal, &mut itself);
-            });
-            s.auto_install_update = itself;
-            ui.add_space(14.0);
-            ui.label(egui::RichText::new("GitHub").size(16.0).strong());
-            ui.add_space(4.0);
-            let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
-            for (icon, title, sub, url) in [
-                ("\u{E734}", "Star it on GitHub", "If Sharecrab is useful to you, it helps others find it.".to_string(), repo.to_string()),
-                ("\u{EBE8}", "Report a problem or ask for something", "Tell what happened or what you'd like; it's read and answered there.".to_string(), format!("{repo}/issues")),
-                ("\u{E8F1}", "Releases and what's new", "Every version with its download and notes.".to_string(), format!("{repo}/releases")),
-                ("\u{E7C3}", "Code and licence", format!("Free software under the GNU GPL, version 3 or later ({}). Built with 206 open-source parts under MIT, Apache-2.0, BSD, Zlib and similar licences.", env!("CARGO_PKG_LICENSE")), repo.to_string()),
-            ] {
-                if about_link_card(ui, pal, icon, title, &sub) {
-                    tasks::open_url(&url);
-                }
-            }
-            ui.add_space(14.0);
-            ui.label(egui::RichText::new(format!("Data folder: {}", settings::data_dir().display())).small().color(pal.weak));
-            ui.add_space(10.0);
+    /// Everything right of the menu.
+    fn central(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let stop = self.recording.then(|| {
+            let stop = App::on(cx, |app, _, _| app.run(Action::StopRecording));
+            reach(row().id("recording").relative())
+                .flex_none()
+                .h(px(34.0))
+                .px(px(12.0))
+                .mr(px(8.0))
+                .mb(px(8.0))
+                .rounded(px(6.0))
+                .bg(Color32::from_rgb(0xB3, 0x26, 0x1E))
+                .text_color(Color32::WHITE)
+                .cursor_pointer()
+                .child("●")
+                .child("Recording the screen — click here to stop")
+                .on_click(move |_, w, cx| stop(w, cx))
         });
+        let body = if self.page == Page::Home { self.gallery(s, window, cx) } else { self.page_view(s, window, cx) };
+        div().flex().flex_col().size_full().min_h_0().children(stop).child(div().flex_1().min_h_0().w_full().child(body)).into_any_element()
     }
 
-    /// Measure ShareX and Sharecrab side by side on this PC and show who does better where.
-    fn compare_page(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        use crate::compare::{Better, Has, AREAS};
-        let state = self.compare.clone();
-        let running = state.as_ref().and_then(|s| s.lock().ok().map(|s| s.running)).unwrap_or(false);
-        ui.label(
-            egui::RichText::new(
-                "Measures both programs on this PC: storage, speed, memory and processor use, picture quality and features. \
-                 It works in the background, so you can keep using the PC: a fixed test picture is saved and recorded by both programs' \
-                 encoders without being shown, and a few seconds of your screen are recorded quietly. It takes about half a minute. \
-                 Everything it makes is kept in one folder and replaced by the next run.",
-            )
-            .color(pal.weak),
-        );
-        ui.add_space(4.0);
-        let sharex_running = !crate::compare::sharex_running().is_empty();
-        ui.add_enabled(
-            !sharex_running && !running,
-            egui::Checkbox::new(&mut self.compare_start_sharex, "Also start ShareX once to time its start (it's closed again afterwards)"),
-        )
-        .on_disabled_hover_text("ShareX is running already: its memory and processor use are read from it as it is.");
-        ui.add_enabled(
-            !running,
-            egui::Checkbox::new(&mut self.compare_on_screen, "Also screenshot the test picture on screen with both programs (fills the screen for a few seconds; any key or click stops it)"),
-        );
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!running, egui::Button::new(egui::RichText::new("Run the comparison").strong()).fill(pal.accent.gamma_multiply(0.55))).clicked() {
-                let st = Arc::new(std::sync::Mutex::new(CompareRun { running: true, ..Default::default() }));
-                self.compare = Some(st.clone());
-                let start = self.compare_start_sharex && !sharex_running;
-                let on_screen = self.compare_on_screen;
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let say = |t: &str| {
-                        if let Ok(mut s) = st.lock() {
-                            s.progress = t.to_string();
-                        }
-                        ctx.request_repaint();
-                    };
-                    let report = crate::compare::run(start, on_screen, &say);
-                    if let Ok(mut s) = st.lock() {
-                        s.report = Some(report);
-                        s.running = false;
-                    }
-                    ctx.request_repaint();
-                });
-            }
-            let report = state.as_ref().and_then(|s| s.lock().ok().and_then(|s| s.report.clone()));
-            if let Some(r) = &report {
-                if ui.button("Show the report…").on_hover_text("The report sits in one folder with the chart picture, screenshot, recordings and GIFs").clicked() {
-                    // Kept with the pictures and videos it shows (they're replaced by the next run).
-                    let dir = r.folder.clone().unwrap_or_else(|| settings::data_dir().join("ShareX comparison"));
-                    let _ = std::fs::create_dir_all(&dir);
-                    let p = dir.join("report.md");
-                    match std::fs::write(&p, r.markdown()) {
-                        Ok(()) => tasks::show_in_folder(&p),
-                        Err(e) => self.toast(format!("Couldn't save the report: {e}"), true),
-                    }
-                }
-            }
-            if running {
-                // No spinner: its animation would count as Sharecrab's processor use.
-                let p = state.as_ref().and_then(|s| s.lock().ok().map(|s| s.progress.clone())).unwrap_or_default();
-                ui.label(egui::RichText::new(p).color(pal.weak));
-            }
-        });
-        let Some(report) = state.as_ref().and_then(|s| s.lock().ok().and_then(|s| s.report.clone())) else {
+    /// Earlier builds' viewer registration, brought up to date only when the window is in use.
+    fn check_viewer(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.viewer_checked || self.shot.is_some() || crate::BENCH.load(std::sync::atomic::Ordering::Relaxed) || !window.is_window_active() {
             return;
-        };
-        ui.add_space(6.0);
-        let (c, x, e, u) = report.tally();
-        ui.label(
-            egui::RichText::new(format!("Sharecrab better: {c}   ·   ShareX better: {x}   ·   even: {e}   ·   one side only: {u}"))
-                .strong()
-                .size(15.0),
-        );
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("Measured {}", report.when)).small().color(pal.weak));
-            // Everything (tables, charts as text bars, what isn't verified) as text to paste anywhere.
-            if crate::icons::small_button(ui, "📋 Copy all")
-                .on_hover_text("Copies the whole comparison: as text where you paste text, and with the chart picture, screenshot, recordings and GIFs where you paste files (a folder, a chat, an e-mail)")
-                .clicked()
-            {
-                let mut files: Vec<PathBuf> = report.folder.iter().map(|d| d.join("report.md")).collect();
-                files.extend(report.media.iter().map(|(_, p)| p.clone()));
-                match tasks::copy_text_and_files(&report.markdown(), &files) {
-                    Ok(()) => self.toast("Comparison copied, pictures and videos included.", false),
-                    Err(e) => self.toast(format!("Couldn't copy: {e}"), true),
-                }
-            }
-        });
-        let green = Color32::from_rgb(0x66, 0xBB, 0x6A);
-        let red = Color32::from_rgb(0xE5, 0x73, 0x73);
-        egui::ScrollArea::vertical().id_salt("compare").auto_shrink([false, false]).show(ui, |ui| {
-            if !report.charts.is_empty() {
-                ui.add_space(8.0);
-                ui.heading("Charts");
-                ui.label(egui::RichText::new("Each pair measured on this PC. The better bar is green.").small().color(pal.weak));
-                let width = (ui.available_width() - 20.0).clamp(300.0, 720.0);
-                for c in &report.charts {
-                    ui.add_space(4.0);
-                    ui.allocate_ui_with_layout(egui::vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.set_width(width);
-                        compare_chart(ui, c, pal, green);
-                    });
-                    ui.add_space(4.0);
-                }
-            }
-            if !report.formats.is_empty() {
-                ui.add_space(8.0);
-                ui.heading("The test picture in each format");
-                ui.label(egui::RichText::new("Saved by Sharecrab's own code; JPEG 90 is what ShareX switches to for big screenshots. Compression: how many times smaller than the raw picture.").small().color(pal.weak));
-                egui::Grid::new("cmp-formats").num_columns(7).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                    for h in ["Format", "File", "Compression", "Save time", "Exact pixels", "Closeness", "Colour error (ΔE)"] {
-                        ui.label(egui::RichText::new(h).strong());
-                    }
-                    ui.end_row();
-                    for f in &report.formats {
-                        ui.label(&f.name);
-                        ui.label(human_size(f.bytes));
-                        ui.label(format!("{:.1} : 1", f.ratio));
-                        ui.label(format!("{:.0} ms", f.ms));
-                        let col = if f.exact >= 1.0 { green } else { red };
-                        ui.label(egui::RichText::new(format!("{:.2} %", f.exact * 100.0)).color(col));
-                        ui.label(crate::compare::psnr_text(f.psnr));
-                        ui.label(format!("{:.2}", f.de));
-                        ui.end_row();
-                    }
-                });
-            }
-            if !report.media.is_empty() {
-                ui.add_space(8.0);
-                ui.heading("Pictures and videos from the test");
-                for (what, p) in &report.media {
-                    ui.horizontal(|ui| {
-                        let size = std::fs::metadata(p).map(|m| human_size(m.len())).unwrap_or_else(|_| "gone".into());
-                        ui.label(what.as_str());
-                        ui.label(egui::RichText::new(size).color(pal.weak));
-                        if ui.small_button("Open").clicked() {
-                            tasks::open_path(p);
-                        }
-                    });
-                }
-                if let Some(d) = &report.folder {
-                    if ui.small_button("Open the folder").clicked() {
-                        tasks::open_path(d);
-                    }
-                }
-            }
-            for area in AREAS {
-                let rows: Vec<_> = report.rows.iter().filter(|r| r.area == area).collect();
-                if rows.is_empty() {
-                    continue;
-                }
-                ui.add_space(8.0);
-                ui.heading(area);
-                egui::Grid::new(("cmp", area)).num_columns(4).striped(true).min_col_width(110.0).spacing([14.0, 6.0]).show(ui, |ui| {
-                    ui.label(egui::RichText::new("What").strong());
-                    ui.label(egui::RichText::new("ShareX").strong());
-                    ui.label(egui::RichText::new("Sharecrab").strong());
-                    ui.label(egui::RichText::new("Better").strong());
-                    ui.end_row();
-                    for r in rows {
-                        ui.label(&r.aspect).on_hover_text(&r.how);
-                        ui.add(egui::Label::new(&r.sharex).wrap());
-                        ui.add(egui::Label::new(&r.sharecrab).wrap());
-                        let col = match r.better {
-                            Better::Sharecrab => green,
-                            Better::ShareX => red,
-                            _ => pal.weak,
-                        };
-                        ui.label(egui::RichText::new(r.better.label()).color(col).strong());
-                        ui.end_row();
-                    }
-                });
-            }
-            ui.add_space(8.0);
-            let n = |h: Has| report.features.iter().filter(|f| f.1 == h).count();
-            egui::CollapsingHeader::new(format!(
-                "All {} ShareX actions: {} in Sharecrab, {} partly, {} missing",
-                report.features.len(),
-                n(Has::Hotkey) + n(Has::InApp),
-                n(Has::Partly),
-                n(Has::Missing)
-            ))
-            .id_salt("cmp-features")
-            .show(ui, |ui| {
-                egui::Grid::new("cmp-feature-grid").num_columns(3).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
-                    for (name, has, note) in &report.features {
-                        ui.label(*name);
-                        let col = match has {
-                            Has::Hotkey | Has::InApp => green,
-                            Has::Partly => pal.weak,
-                            Has::Missing => red,
-                        };
-                        ui.label(egui::RichText::new(has.label()).color(col));
-                        ui.label(egui::RichText::new(*note).color(pal.weak));
-                        ui.end_row();
-                    }
-                });
-            });
-            for n in &report.notes {
-                ui.label(egui::RichText::new(n).small().color(pal.weak));
-            }
-            ui.add_space(6.0);
-            ui.heading("Where Sharecrab stands on everything else");
-            ui.label(egui::RichText::new("Points the tables above can't settle by measuring both programs: better, on par, worse, or honestly unknown.").small().color(pal.weak));
-            for (what, v, why) in crate::compare::STANDING {
-                ui.horizontal_wrapped(|ui| {
-                    let col = match *v {
-                        "better" => green,
-                        "worse" => red,
-                        _ => pal.weak,
-                    };
-                    ui.label(egui::RichText::new(*v).color(col).strong());
-                    ui.label(egui::RichText::new(*what).strong());
-                    ui.label(egui::RichText::new(*why).color(pal.weak));
-                });
-            }
-            ui.add_space(6.0);
-            egui::CollapsingHeader::new(format!("Not verified yet ({})", crate::compare::UNVERIFIED.len()))
-                .id_salt("cmp-unverified")
-                .default_open(true)
-                .show(ui, |ui| {
-                    for (what, why) in crate::compare::UNVERIFIED {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(*what).strong());
-                            ui.label(egui::RichText::new(*why).color(pal.weak));
-                        });
-                    }
-                });
-        });
+        }
+        self.viewer_checked = true;
+        if !crate::install::is_installed_copy() {
+            return;
+        }
+        // Older versions had a separate registration switch.
+        let mut on = self.shared.settings().internal_viewer || crate::associations::registered();
+        if on && crate::associations::needs_upgrade() && !crate::associations::toggle(true) {
+            on = false;
+            self.toast("Viewer registration failed. Turn on the viewer to try again.", true);
+        }
+        self.edit(cx, |s| s.internal_viewer = on);
     }
-
-
 }
 
-/// One chart: its title, then a bar for ShareX and one for Sharecrab, scaled to the larger.
-fn compare_chart(ui: &mut egui::Ui, c: &crate::compare::Chart, pal: Palette, green: Color32) {
-    use crate::compare::Better;
-    let better = c.better();
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(&c.title).strong());
-        let hint = if c.lower_better { "smaller is better" } else { "bigger is better" };
-        ui.label(egui::RichText::new(format!("{} · {hint}", c.area)).small().color(pal.weak));
+impl Render for App {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        begin_view(window);
+        self.check_viewer(window, cx);
+        self.look_for_installed();
+        let s = self.shared.settings();
+        let p = pal();
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus);
+        }
+        self.toasts.retain(|t| t.at.elapsed() < t.lasts());
+        if (!self.toasts.is_empty() || self.recording) && !self.ticking {
+            self.ticking = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                let _ = this.update(cx, |app, cx| {
+                    app.ticking = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let menu = self.menu(&s, window, cx);
+        let central = self.central(&s, window, cx);
+        let dialogs = self.dialogs(&s, window, cx);
+        let toasts = self.toasts_view(window, cx);
+        // As laid out (in pixels), for the values check (mechanics).
+        let measure = gpui::canvas(|b, window, _| MENU_SHOWN_PX.store((f32::from(b.size.width) * window.scale_factor()).round() as u32, std::sync::atomic::Ordering::Relaxed), |_, _, _, _| {});
+        sheet()
+            .id("app")
+            .relative()
+            .flex()
+            .border_t_1()
+            .border_color(p.sep)
+            .track_focus(&self.focus)
+            .capture_key_down(|e, w, cx| {
+                if walk(e, w, cx) {
+                    cx.stop_propagation();
+                }
+            })
+            .capture_any_mouse_down(|_, _, _| mouse_used())
+            .on_key_down(cx.listener(|app, e, window, cx| app.key(e, window, cx)))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|app, _, _, cx| app.turn(false, cx)))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|app, _, _, cx| app.turn(true, cx)))
+            .on_drop(cx.listener(|app, files: &ExternalPaths, _, cx| {
+                // A picture dragged from the gallery and let go over Sharecrab itself: nothing happens.
+                if crate::dragout::take_own_drop() {
+                    return;
+                }
+                if app.page == Page::Tools {
+                    // On the tools page, dropped files are what the tool works on.
+                    app.tool_page.add_files(files.paths().to_vec());
+                } else {
+                    for f in files.paths() {
+                        app.upload_path(f);
+                    }
+                }
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(px(MENU_WIDTH))
+                    .h_full()
+                    .child(div().size_full().bg(p.bg).border_r_1().border_color(p.edge).pl(px(6.0)).pr(px(1.0)).py(px(8.0)).child(menu))
+                    .child(measure.absolute().inset_0()),
+            )
+            .child(div().flex_1().min_w_0().h_full().pl(px(8.0)).pr(px(4.0)).pt(px(8.0)).pb(px(4.0)).child(central))
+            .children(dialogs)
+            .child(toasts)
+    }
+}
+
+// ------------------------------------------------------------- pictures of the app
+
+enum Played {
+    /// A pointer message to the window: which one, what comes with it, and where.
+    Pointer(u32, usize, Pos2),
+    Key(gpui::Keystroke),
+}
+
+/// One step of SHARECRAB_PREVIEW_INPUT as what the window gets.
+fn preview_input(step: &str) -> Vec<Played> {
+    use gpui::{Keystroke, Modifiers};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP};
+    const LEFT: usize = 1;
+    let (what, rest) = step.split_once(' ').unwrap_or((step, ""));
+    let n: Vec<f32> = rest.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    let nth = |i: usize| n.get(i).copied().unwrap_or(0.0);
+    let (a, b) = (pos2(nth(0), nth(1)), pos2(nth(2), nth(3)));
+    let moved = Played::Pointer(WM_MOUSEMOVE, 0, a);
+    let press = |down, up, with| vec![Played::Pointer(WM_MOUSEMOVE, 0, a), Played::Pointer(down, with, a), Played::Pointer(up, with, a)];
+    match what {
+        "click" => press(WM_LBUTTONDOWN, WM_LBUTTONUP, 0),
+        "dclick" => press(WM_LBUTTONDOWN, WM_LBUTTONUP, 0).into_iter().chain(press(WM_LBUTTONDOWN, WM_LBUTTONUP, 0)).collect(),
+        "rclick" => press(WM_RBUTTONDOWN, WM_RBUTTONUP, 0),
+        "back" => press(WM_XBUTTONDOWN, WM_XBUTTONUP, 1 << 16),
+        "move" => vec![moved],
+        "drag" => vec![
+            moved,
+            Played::Pointer(WM_LBUTTONDOWN, LEFT, a),
+            Played::Pointer(WM_MOUSEMOVE, LEFT, a.lerp(b, 0.5)),
+            Played::Pointer(WM_MOUSEMOVE, LEFT, b),
+            Played::Pointer(WM_LBUTTONUP, 0, b),
+        ],
+        "wheel" => vec![moved, Played::Pointer(WM_MOUSEWHEEL, ((nth(2) * 120.0) as i16 as u16 as usize) << 16, a)],
+        "key" => Keystroke::parse(rest.trim()).into_iter().map(Played::Key).collect(),
+        "type" => rest.chars().map(|c| Played::Key(Keystroke { modifiers: Modifiers::default(), key: c.to_lowercase().to_string(), key_char: Some(c.to_string()) })).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Send the window a pointer message as Windows would; the real pointer stays where it is.
+fn point_at(hwnd: isize, what: u32, with: usize, at: Pos2, scale: f32) {
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_MOUSEWHEEL};
+    let mut p = windows_sys::Win32::Foundation::POINT { x: (at.x * scale) as i32, y: (at.y * scale) as i32 };
+    unsafe {
+        // (The wheel's place is given on the screen, the others' inside the window.)
+        if what == WM_MOUSEWHEEL {
+            ClientToScreen(hwnd as _, &mut p);
+        }
+        PostMessageW(hwnd as _, what, with, ((p.y as i16 as u16 as isize) << 16) | p.x as i16 as u16 as isize);
+    }
+}
+
+/// The inside of one of this program's windows as it's drawn (also off the screen).
+fn client_picture(hwnd: isize) -> Option<image::RgbaImage> {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let (mut r, mut o) = (RECT { left: 0, top: 0, right: 0, bottom: 0 }, POINT { x: 0, y: 0 });
+    unsafe {
+        GetClientRect(hwnd as _, &mut r);
+        ClientToScreen(hwnd as _, &mut o);
+    }
+    crate::capture::print_window(hwnd as _, crate::capture::Rect { x: o.x, y: o.y, w: r.right, h: r.bottom }, false)
+}
+
+fn hide(hwnd: isize) {
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd as _, windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE) };
+}
+
+// ------------------------------------------------------------- rows and cards
+
+/// A line between groups of the menu.
+fn separator() -> Div {
+    div().flex_none().h(px(1.0)).my(px(5.0)).ml(px(6.0)).mr(px(8.0)).bg(pal().sep)
+}
+
+/// A row of the menu; `more` shows that it opens something beside it.
+fn menu_row(id: impl Into<ElementId>, i: &str, label: &str, more: bool) -> Stateful<Div> {
+    let p = pal();
+    row()
+        .id(id)
+        .relative()
+        .flex_none()
+        .w_full()
+        .h(px(30.0))
+        .pl(px(10.0))
+        .pr(px(8.0))
+        .gap(px(10.0))
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(move |d| d.bg(p.hover))
+        .child(icon(i, 16.0, p.icon))
+        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(label.to_string())))
+        .children(more.then(|| icon("\u{E76C}", 10.0, p.weak)))
+}
+
+/// A menu row that opens a page; marked while that page is showing.
+fn page_row(id: impl Into<ElementId>, i: &str, label: &str, current: bool) -> Stateful<Div> {
+    let p = pal();
+    let r = reach(menu_row(id, i, label.trim_end_matches("..."), false));
+    if current { r.bg(p.hover).child(div().absolute().left_0().top(px(7.0)).w(px(3.0)).h(px(16.0)).rounded(px(2.0)).bg(p.accent)) } else { r }
+}
+
+/// The size of the icons on cards: one of the sizes Windows' icon font is designed on (as Windows'
+/// own settings cards use), so its lines fall on whole pixels.
+const CARD_ICON: f32 = 20.0;
+
+fn card_box() -> Div {
+    let p = pal();
+    div().relative().flex_none().w_full().mb(px(6.0)).px(px(16.0)).py(px(12.0)).rounded(px(6.0)).bg(p.tile).border_1().border_color(p.sep)
+}
+
+fn card_head(i: &str, title: &str, sub: &str) -> Div {
+    let lines = col().flex_1().min_w_0().gap(px(3.0)).child(text(title.to_string()).text_size(px(14.5))).children((!sub.is_empty()).then(|| small(sub.to_string()).line_height(px(16.0))));
+    row().flex_1().min_w_0().gap(px(18.0)).child(icon(i, CARD_ICON, pal().text).ml(px(2.0))).child(lines)
+}
+
+/// A card: an icon, a title with a line under it, and something on the right.
+fn card(i: &str, title: &str, sub: &str, right: impl IntoElement) -> Div {
+    card_box().child(row().gap(px(16.0)).child(card_head(i, title, sub)).child(row().flex_none().child(right)))
+}
+
+/// A card whose background fills from the left up to `filled` (0..1), as a download goes.
+fn card_filled(i: &str, title: &str, sub: &str, filled: f32, right: impl IntoElement) -> Div {
+    card_box()
+        .overflow_hidden()
+        .child(div().absolute().top_0().bottom_0().left_0().w(gpui::relative(filled.clamp(0.0, 1.0))).rounded_l(px(5.0)).bg(pal().accent.gamma_multiply(0.22)))
+        .child(row().gap(px(16.0)).child(card_head(i, title, sub)).child(row().flex_none().child(right)))
+}
+
+/// One setting as a card with an On/Off switch on the right.
+fn card_switch(id: &'static str, i: &str, title: &str, sub: &str, on: bool, set: impl Fn(bool, &mut Window, &mut Cx) + 'static) -> Div {
+    card(i, title, sub, switch(id, on, set))
+}
+
+/// A card whose controls sit under its title (a row of buttons, a list of choices).
+fn card_below(i: &str, title: &str, sub: &str, body: impl IntoElement) -> Div {
+    card_box().child(card_head(i, title, sub)).child(div().mt(px(8.0)).pl(px(40.0)).child(body))
+}
+
+/// A card that opens something when clicked (the arrow on the right says so).
+fn link_card(id: &'static str, i: &str, title: &str, sub: &str, act: impl Fn(&mut Window, &mut Cx) + 'static) -> Stateful<Div> {
+    let p = pal();
+    reach(card(i, title, sub, icon("\u{E8A7}", 14.0, p.weak)).id(id)).cursor_pointer().hover(move |d| d.border_color(p.accent.gamma_multiply(0.6))).on_click(move |_, w, cx| act(w, cx))
+}
+
+// ------------------------------------------------------------- windows of their own
+
+/// How a window of its own (the editor, a lone question) comes up.
+#[derive(Clone, Copy, PartialEq)]
+enum Comes {
+    /// Straight in front of every other window, as when Windows opens something.
+    InFront,
+    /// Shown, but whatever is in use stays so (a game has the screen to itself).
+    Behind,
+    /// Off the screen, for pictures of the app.
+    Aside,
+}
+
+/// Open a window of its own in the middle of the screen the pointer is on. Call it from
+/// `cx.defer`: it's drawn at once, and what it draws reads the app.
+fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32), least: Option<(f32, f32)>, comes: Comes, make: impl FnOnce(&mut Window, &mut Cx) -> Entity<V>) -> Option<gpui::WindowHandle<V>> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, gpui::size(px(w), px(h)), cx))),
+        titlebar: Some(TitlebarOptions { title: Some(title.to_string().into()), ..Default::default() }),
+        // Made hidden, then put in its place.
+        focus: false,
+        show: false,
+        is_resizable: least.is_some(),
+        is_minimizable: least.is_some(),
+        window_min_size: least.map(|(w, h)| gpui::size(px(w), px(h))),
+        ..Default::default()
+    };
+    let made = cx.open_window(options, |window, cx| {
+        style_title_bar(hwnd_of(window), pal().dark);
+        make(window, cx)
     });
-    let max = c.sharex.max(c.sharecrab).max(1e-9);
-    let label_w = 72.0;
-    let value_w = 90.0;
-    let bar_space = (ui.available_width() - label_w - value_w - 12.0).max(40.0);
-    for (name, v, side) in [("ShareX", c.sharex, Better::ShareX), ("Sharecrab", c.sharecrab, Better::Sharecrab)] {
-        ui.horizontal(|ui| {
-            ui.add_sized([label_w, 18.0], egui::Label::new(egui::RichText::new(name).color(pal.weak)));
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(bar_space, 16.0), Sense::hover());
-            ui.painter().rect_filled(rect, CornerRadius::same(3), pal.weak.gamma_multiply(0.12));
-            let w = ((v / max) as f32 * rect.width()).max(if v > 0.0 { 3.0 } else { 0.0 });
-            let fill = if better == side { green } else { pal.weak.gamma_multiply(0.7) };
-            ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(w, rect.height())), CornerRadius::same(3), fill);
-            let text = egui::RichText::new(c.value(v));
-            ui.label(if better == side { text.color(green).strong() } else { text });
-        });
+    match made {
+        Ok(win) => {
+            let hwnd = win.update(cx, |_, window, _| hwnd_of(window)).unwrap_or(0);
+            outside(cx, move || unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+                crate::native::center_window_sized(hwnd as _, (w, h));
+                match comes {
+                    Comes::InFront => raise_window(hwnd),
+                    Comes::Behind => drop(ShowWindow(hwnd as _, SW_SHOWNOACTIVATE)),
+                    Comes::Aside => show_aside(hwnd),
+                }
+            });
+            Some(win)
+        }
+        Err(e) => {
+            crate::applog::line(&format!("Error: the window \"{title}\" couldn't be opened: {e}"));
+            None
+        }
+    }
+}
+
+/// Close a window of its own once it's done with what it's doing.
+fn close_window(w: AnyWindowHandle, cx: &mut Cx) {
+    cx.defer(move |cx| {
+        let _ = w.update(cx, |_, window, _| window.remove_window());
+    });
+}
+
+// ------------------------------------------------------------- the image editor
+
+/// The editor's own window: the editor, and the question when it's left with unsaved edits.
+struct EditorWindow {
+    app: Entity<App>,
+    focus: FocusHandle,
+    _seen: [gpui::Subscription; 2],
+}
+
+impl Render for EditorWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        begin_view(window);
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus);
+        }
+        let app = self.app.clone();
+        let (page, question) = app.update(cx, |app, cx| (app.editor_page(window, cx), app.leaving_view(cx)));
+        sheet()
+            .id("editor-window")
+            .relative()
+            .track_focus(&self.focus)
+            // The question's keys come before the editor's.
+            .capture_any_mouse_down(|_, _, _| mouse_used())
+            .capture_key_down(move |e, w, cx| {
+                if walk(e, w, cx) || !for_control(e, w, cx) && app.update(cx, |app, cx| app.leaving_key(e, cx)) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(div().size_full().pl(px(10.0)).pr(px(8.0)).pt(px(8.0)).pb(px(6.0)).child(page))
+            .children(question)
     }
 }
 
 impl App {
-    fn app_settings_body(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette, part: usize) {
-        // As the About page: one card per setting. Settings shows one part at a time.
-        if part == 0 {
-        settings_switch(ui, pal, "\u{E921}", "Keep running in the tray when closed", "Closing the window leaves Sharecrab by the clock, where its hotkeys keep working.", &mut s.close_to_tray);
-        #[cfg(windows)]
-        {
-            // Read every time: Task Manager's Startup apps switch changes the same setting.
-            let mut v = crate::autostart::is_enabled();
-            if settings_switch(ui, pal, "\u{E7E8}", "Start with Windows", "It's also in Task Manager › Startup apps, where it can be switched too.", &mut v) {
-                crate::autostart::set_enabled(v);
-            }
-            settings_switch(ui, pal, "\u{E921}", "Start in the tray", "When it starts with Windows: quietly by the clock. Off: the window opens, in the middle of the screen.", &mut s.start_in_tray);
-            self.autostart = Some(v);
-            // Also read live: it's the same switch as in Windows Settings.
-            let mut free = crate::autostart::print_screen_is_free();
-            let sub = format!("Instead of Windows' Snipping Tool: the same switch as {PRINT_SCREEN_SETTING} in Windows Settings.");
-            if settings_switch(ui, pal, "\u{E765}", "Print Screen opens Sharecrab", &sub, &mut free) {
-                crate::autostart::set_print_screen_free(free);
-                crate::native::reload_hotkeys();
-            }
-        }
-        settings_switch(
-            ui,
-            pal,
-            "\u{E91B}",
-            "Picture in the corner after a screenshot",
-            "Shown a few seconds, longer while the pointer is on it. Click it to edit, right-click to close. It never takes the focus, so a fullscreen game stays fullscreen.",
-            &mut s.toast_preview,
-        );
-        settings_switch(ui, pal, "\u{EA8F}", "Notification after each capture", "A Windows notification; click it to open the file. Not for screenshots while the picture in the corner is on.", &mut s.show_notification);
-
-        }
-        if part == 1 {
-        about_card(ui, pal, "\u{E790}", "Theme", "Dark or light.", |ui| {
-            if crate::icons::selectable(ui, !s.dark_theme, "☀ Light").clicked() {
-                s.dark_theme = false;
-            }
-            if crate::icons::selectable(ui, s.dark_theme, "🌙 Dark").clicked() {
-                s.dark_theme = true;
-            }
+    /// Open a picture in the editor's window; one with unsaved edits there is asked about first.
+    fn open_editor(&mut self, ed: crate::editor::Editor, cx: &mut Context<Self>) {
+        let busy = self.editor.as_ref().is_some_and(|e| {
+            let e = e.read(cx);
+            e.unsaved() || e.pending.is_some()
         });
-
+        if busy {
+            self.ask_leave(Leave::Open(Box::new(ed)));
+        } else {
+            self.put_editor(ed, cx);
         }
-        if part == 2 {
-        let shown = s.screenshots_root().display().to_string();
-        about_card(ui, pal, "\u{E8B7}", "Screenshots folder", &shown, |ui| {
-            if !s.screenshots_folder.is_empty() && ui.button("Default").on_hover_text("Use Sharecrab's own folder again").clicked() {
-                s.screenshots_folder.clear();
-            }
-            if ui.button("Browse…").clicked() {
-                if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                    s.screenshots_folder = d.display().to_string();
-                }
-            }
-        });
-        let example = format!("A folder per month or day inside it; now: {}", crate::naming::expand_folder(&s.subfolder_pattern));
-        about_card(ui, pal, "\u{E8F4}", "Subfolders", &example, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.subfolder_pattern).desired_width(110.0));
-        });
-
-        }
-        if part == 3 {
-        settings_switch(ui, pal, "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", &mut s.auto_download_update);
-        settings_switch(ui, pal, "\u{E895}", "Update silently in the background", UPDATE_ITSELF_TEXT, &mut s.auto_install_update);
-        settings_switch(ui, pal, "\u{E945}", "Take test versions too", "Versions tried out before a release: new things arrive early, and so may bugs.", &mut s.check_prerelease);
-
-        }
-        if part == 4 {
-        #[cfg(windows)]
-        let open = crate::screens::toolbar_open();
-        #[cfg(not(windows))]
-        let open = false;
-        let toggle = about_card(ui, pal, "\u{E90F}", "Actions toolbar", "A small bar of buttons that stays on top; drag it by its dots, right-click closes it.", |ui| {
-            ui.button(if open { "Hide it" } else { "Show it" }).clicked()
-        });
-        if toggle {
-            self.run(Action::ActionsToolbar);
-        }
-        settings_card_below(ui, pal, "\u{E700}", "Buttons on the toolbar", "Changes show the next time the toolbar opens.", |ui| {
-            egui::Grid::new("bar-actions").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                for (i, a) in Action::ALL.iter().filter(|a| !matches!(a, Action::Exit | Action::ActionsToolbar | Action::DisableHotkeys)).enumerate() {
-                    let mut on = s.toolbar_actions.contains(a);
-                    if ui.checkbox(&mut on, a.label()).changed() {
-                        if on {
-                            s.toolbar_actions.push(*a);
-                        } else {
-                            s.toolbar_actions.retain(|x| x != a);
-                        }
-                    }
-                    if i % 2 == 1 {
-                        ui.end_row();
-                    }
-                }
-            });
-        });
-
-        }
-        if part == 5 {
-        let mut log_on = !s.disable_logging;
-        let log_changed = about_card(ui, pal, "\u{E7C3}", "Keep a log on this PC", "One file a month in Documents\\Sharecrab\\Logs: how Sharecrab started, its hotkeys, captures, uploads and problems. It never leaves this PC.", |ui| {
-            let changed = switch(ui, pal, &mut log_on).changed();
-            if ui.button("Open").on_hover_text("Open the log folder").clicked() {
-                let _ = std::fs::create_dir_all(crate::applog::folder());
-                tasks::open_path(&crate::applog::folder());
-            }
-            changed
-        });
-        if log_changed {
-            s.disable_logging = !log_on;
-            crate::applog::set_enabled(log_on);
-        }
-        let keep_sub = format!("Each save keeps the previous copy plus one a week, as ShareX; this keeps only the newest {} weekly ones.", s.backup_keep);
-        about_card(ui, pal, "\u{E81C}", "Clean up old weekly backups", &keep_sub, |ui| {
-            switch(ui, pal, &mut s.backup_cleanup);
-            ui.add_enabled(s.backup_cleanup, egui::DragValue::new(&mut s.backup_keep).range(1..=100));
-        });
-        settings_card_below(ui, pal, "\u{E74E}", "Back up or restore", "Settings and history in one file (it can hold upload keys: don't share it).", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Export settings and history…").clicked() {
-                    let t = crate::naming::now();
-                    let name = format!("Sharecrab-{:04}-{:02}-{:02}-backup.zip", t.year, t.month, t.day);
-                    s.save();
-                    if let Some(to) = rfd::FileDialog::new()
-                        .set_title("Save a Sharecrab backup")
-                        .set_file_name(name)
-                        .add_filter("Sharecrab backup", &["zip"])
-                        .save_file()
-                    {
-                        match crate::backup::export(&to, true) {
-                            Ok(what) => self.toast(
-                                format!("Saved {what} to {} — don't share it: it can hold upload keys.", to.display()),
-                                false,
-                            ),
-                            Err(e) => self.toast(format!("Couldn't save the backup: {e}"), true),
-                        }
-                    }
-                }
-                if ui.button("Import a backup…").clicked() {
-                    if let Some(from) = rfd::FileDialog::new()
-                        .set_title("Open a Sharecrab or ShareX backup")
-                        .add_filter("Backups", &["zip", "sxb"])
-                        .pick_file()
-                    {
-                        match crate::backup::read(&from) {
-                            Ok(Some(r)) => {
-                                if let Some(mut restored) = r.settings {
-                                    // Answered questions stay answered on this PC.
-                                    restored.sharex_import_asked = true;
-                                    *s = restored;
-                                }
-                                let mut added = 0;
-                                for it in r.history {
-                                    if !self.items.iter().any(|i| i.id == it.id || i.path.eq_ignore_ascii_case(&it.path)) {
-                                        self.items.push(it);
-                                        added += 1;
-                                    }
-                                }
-                                self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
-                                let mut oldest_first = self.items.clone();
-                                oldest_first.reverse();
-                                history::rewrite(&oldest_first);
-                                self.toast(format!("Backup restored: settings and {added} history items."), false);
-                            }
-                            // Not a Sharecrab backup: maybe one from ShareX.
-                            Ok(None) | Err(_) => self.offer_import(crate::sharex_import::read_backup(&from), false),
-                        }
-                    }
-                }
-                if ui.button("Open backup folder").clicked() {
-                    let d = crate::backup::dir();
-                    let _ = std::fs::create_dir_all(&d);
-                    tasks::open_path(&d);
-                }
-            });
-        });
-
-        }
-        if part == 6 {
-        settings_card_below(ui, pal, "\u{E8C8}", "Bring over a ShareX setup", "Settings, folders, hotkeys, online destinations, history and saved files.", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("From this PC's ShareX…").clicked() {
-                    match crate::sharex_import::find_local() {
-                        Some(dir) => self.offer_import(crate::sharex_import::read_folder(&dir), false),
-                        None => self.toast("ShareX isn't set up on this PC. Use a backup from another PC instead.", true),
-                    }
-                }
-                if ui.button("From another PC: backup file (.sxb)…").clicked() {
-                    if let Some(f) = rfd::FileDialog::new()
-                        .set_title("Pick a ShareX backup (ShareX › Application settings › Export backup)")
-                        .add_filter("ShareX backup", &["sxb", "zip"])
-                        .pick_file()
-                    {
-                        self.offer_import(crate::sharex_import::read_backup(&f), false);
-                    }
-                }
-                if ui.button("From a copied ShareX folder…").clicked() {
-                    if let Some(d) = rfd::FileDialog::new().set_title("Pick the ShareX folder (it holds ApplicationConfig.json)").pick_folder() {
-                        self.offer_import(crate::sharex_import::read_folder(&d), false);
-                    }
-                }
-            });
-        });
+        // Previews (pictures of the app) show the editor inside the main window.
+        if self.shot.is_some() {
+            self.go_now(Page::Editor);
+        } else {
+            self.show_editor(cx);
         }
     }
 
-    /// Offer to bring over a ShareX setup found in a folder or backup file.
-    fn offer_import(&mut self, found: Result<crate::sharex_import::Found, String>, automatic: bool) {
-        match found {
-            Ok(found) => {
-                let mut choices = crate::sharex_import::Choices::default();
-                // A backup from another PC points at folders that may not exist here.
-                choices.use_folder = found.folder.is_some();
-                // Suggested: move ShareX's screenshots folder over to Sharecrab's (a rename, with a
-                // link left behind). Other places are left where they are unless changed.
-                if let Some(shots) = found.folder.as_ref().map(|f| f.join("Screenshots")) {
-                    if found.locations.iter().any(|l| l.path == shots) {
-                        choices.transfer.push((shots, crate::sharex_import::FileAction::Move));
-                    }
-                }
-                self.import = Some(ImportPrompt { found, choices, running: false, automatic });
-            }
-            Err(e) => self.toast(format!("Couldn't read that ShareX setup: {e}"), true),
-        }
-    }
-
-    fn import_window(&mut self, ctx: &egui::Context, s: &mut Settings, pal: Palette) {
-        if let Some((done, skipped)) = self.import_report.clone() {
-            let mut open = true;
-            let mut close = false;
-            egui::Window::new("Your ShareX setup is here")
-                .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .order(egui::Order::Foreground)
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(480.0)
-                .show(ctx, |ui| {
-                    ui.set_width(480.0);
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for d in &done {
-                            crate::icons::label(ui, &format!("✔ {d}"), None);
-                        }
-                        if !skipped.is_empty() {
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new("Not brought over:").strong());
-                            for k in &skipped {
-                                ui.label(egui::RichText::new(format!("• {k}")).color(pal.weak));
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.vertical_centered(|ui| {
-                        if ui.add_sized([120.0, 30.0], egui::Button::new("Done")).clicked() {
-                            close = true;
-                        }
-                    });
-                });
-            if !open || close {
-                self.import_report = None;
-            }
-        }
-
-        let Some(p) = self.import.as_mut() else {
-            return;
-        };
-        let mut start = false;
-        let mut later = false;
-        let mut never = false;
-        egui::Window::new("Bring over your ShareX setup?")
-            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(470.0)
-            .show(ctx, |ui| {
-                ui.set_width(470.0);
-                ui.label(egui::RichText::new(format!("Found ShareX at {}", p.found.label)).color(pal.weak));
-                ui.label(format!("It has: {}.", p.found.summary()));
-                ui.add_space(6.0);
-                let c = &mut p.choices;
-                ui.add_enabled(p.found.app.is_some(), egui::Checkbox::new(&mut c.settings, "Settings: capture, image, file names, recording, text reading"));
-                let shots = p.found.folder.as_ref().map(|f| f.join("Screenshots"));
-                let moving_shots = shots
-                    .as_ref()
-                    .is_some_and(|s| c.transfer.iter().any(|t| &t.0 == s && t.1 == crate::sharex_import::FileAction::Move));
-                if moving_shots {
-                    // The folder becomes Sharecrab's, so new captures simply go there.
-                    c.use_folder = false;
-                    crate::icons::label(
-                        ui,
-                        &format!(
-                            "✔ New captures go to Sharecrab's folder ({}), together with your moved ShareX screenshots",
-                            c.own_folder.display()
-                        ),
-                        Some(pal.accent),
-                    );
-                } else {
-                    ui.add_enabled(
-                        p.found.app.is_some() && c.settings && p.found.folder.is_some(),
-                        egui::Checkbox::new(&mut c.use_folder, "Keep saving new captures in ShareX's screenshots folder"),
-                    );
-                }
-                ui.add_enabled(p.found.hotkeys.is_some(), egui::Checkbox::new(&mut c.hotkeys, "Hotkeys"));
-                ui.add_enabled(p.found.uploaders.is_some(), egui::Checkbox::new(&mut c.destinations, "Online destinations and custom uploaders"));
-                ui.add_enabled(p.found.history_db.is_some(), egui::Checkbox::new(&mut c.history, "History and saved files, with their online links"));
-                ui.add_space(6.0);
-                if p.found.locations.is_empty() {
-                    ui.label(egui::RichText::new("No saved files were found on this PC.").color(pal.weak));
-                } else {
-                    use crate::sharex_import::FileAction;
-                    ui.label(egui::RichText::new("Places where ShareX saved files:").strong());
-                    for loc in &p.found.locations {
-                        let current = c.transfer.iter().find(|t| t.0 == loc.path).map(|t| t.1).unwrap_or(FileAction::Leave);
-                        let mut pick = current;
-                        ui.horizontal(|ui| {
-                            ui.allocate_ui_with_layout(egui::vec2(280.0, 36.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                                ui.set_width(280.0);
-                                ui.add(egui::Label::new(loc.path.display().to_string()).truncate())
-                                    .on_hover_text(loc.path.display().to_string());
-                                ui.label(
-                                    egui::RichText::new(format!("{} files, {} · {}", loc.files, human_size(loc.bytes), loc.why))
-                                        .small()
-                                        .color(pal.weak),
-                                );
-                            });
-                            egui::ComboBox::from_id_salt(("place", loc.path.display().to_string()))
-                                .width(170.0)
-                                .selected_text(pick.label())
-                                .show_ui(ui, |ui| {
-                                    for a in [FileAction::Leave, FileAction::Copy, FileAction::Move] {
-                                        ui.selectable_value(&mut pick, a, a.label());
-                                    }
-                                });
-                        });
-                        if pick != current {
-                            c.transfer.retain(|t| t.0 != loc.path);
-                            if pick != FileAction::Leave {
-                                c.transfer.push((loc.path.clone(), pick));
-                            }
-                        }
-                    }
-                    let copy_bytes: u64 = p
-                        .found
-                        .locations
-                        .iter()
-                        .filter(|l| c.transfer.iter().any(|t| t.0 == l.path && t.1 == FileAction::Copy))
-                        .map(|l| l.bytes)
-                        .sum();
-                    let moving = c.transfer.iter().any(|t| t.1 == FileAction::Move);
-                    let mut notes = Vec::new();
-                    if c.transfer.is_empty() {
-                        notes.push("Files stay where they are and still show in your history.".to_string());
-                    }
-                    if copy_bytes > 0 {
-                        notes.push(format!("Copy: {} more disk space; ShareX keeps its own files.", human_size(copy_bytes)));
-                    }
-                    if moving {
-                        notes.push(
-                            "Move: the folder is renamed into Sharecrab (instant, no extra space). The files are no longer in two places."
-                                .to_string(),
-                        );
-                    }
-                    for n in notes {
-                        ui.label(egui::RichText::new(n).small().color(pal.weak));
-                    }
-                    if moving {
-                        ui.checkbox(
-                            &mut c.leave_link,
-                            "Leave a link at the old place so pinned folders, shortcuts and ShareX keep working",
-                        );
-                        if !c.leave_link {
-                            ui.label(
-                                egui::RichText::new("Without it, pins and shortcuts to the old folder break and ShareX loses these files.")
-                                    .small()
-                                    .color(Color32::from_rgb(0xE5, 0x73, 0x73)),
-                            );
-                        }
-                    }
-                }
-                ui.add_space(8.0);
-                if p.running {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Bringing it over…");
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        let n = if p.automatic { 3.0 } else { 2.0 };
-                        let w = n * 140.0 + (n - 1.0) * 8.0;
-                        ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                        if ui.add_sized([140.0, 30.0], egui::Button::new(egui::RichText::new("Bring it over").strong()).fill(pal.accent.gamma_multiply(0.55))).clicked() {
-                            start = true;
-                        }
-                        if ui.add_sized([140.0, 30.0], egui::Button::new("Not now")).clicked() {
-                            later = true;
-                        }
-                        if p.automatic && ui.add_sized([140.0, 30.0], egui::Button::new("Don't ask again")).clicked() {
-                            never = true;
-                        }
-                    });
-                }
-            });
-        if start {
-            p.running = true;
-            let found = p.found.clone();
-            let choices = p.choices.clone();
-            let current = s.clone();
-            let history = self.items.clone();
-            let shared = self.shared.clone();
-            std::thread::spawn(move || {
-                let out = crate::sharex_import::apply(&found, choices, &current, &history);
-                shared.send(Event::ShareXImported(Box::new(out)));
-            });
-        }
-        if later {
-            self.import = None;
-        }
-        if never {
-            s.sharex_import_asked = true;
-            self.import = None;
-        }
-    }
-
-    // ------------------------------------------------------------- editor
-
-    fn open_editor_file(&mut self, p: &Path) {
+    fn open_editor_file(&mut self, p: &Path, cx: &mut Context<Self>) {
         match image::open(p) {
-            Ok(img) => {
-                self.open_editor(crate::editor::Editor::new(img.to_rgba8(), Some(p.to_path_buf()), None));
-            }
+            Ok(img) => self.open_editor(crate::editor::Editor::new(img.to_rgba8(), Some(p.to_path_buf()), None), cx),
             Err(e) => self.toast(format!("Couldn't open the picture: {e}"), true),
         }
     }
 
-    fn editor_page(&mut self, ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-        if let Some(ed) = self.editor.as_mut() {
-            ed.bg_model = (!s.bg_model.trim().is_empty()).then(|| (PathBuf::from(s.bg_model.trim()), s.bg_gpu));
-            ed.guides = s.editor_guides;
-            let load = |v: &[[u8; 4]]| v.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect::<Vec<_>>();
-            ed.recent_colors = load(&s.editor_recent_colors);
-            ed.favorite_colors = load(&s.editor_favorite_colors);
+    fn put_editor(&mut self, mut ed: crate::editor::Editor, cx: &mut Context<Self>) {
+        self.drop_editor(cx);
+        let s = self.shared.settings();
+        let load = |v: &[[u8; 4]]| v.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect::<Vec<_>>();
+        ed.guides = s.editor_guides;
+        ed.recent_colors = load(&s.editor_recent_colors);
+        ed.favorite_colors = load(&s.editor_favorite_colors);
+        let ed = cx.new(|_| ed);
+        cx.subscribe(&ed, |app, ed, out, cx| {
+            app.editor_says(&ed, out, cx);
+            cx.notify();
+        })
+        .detach();
+        self.editor = Some(ed);
+    }
+
+    /// The editor goes, with its pictures on the graphics card.
+    fn show_qr(&mut self, qr: QrView, cx: &mut Context<Self>) {
+        if let Some(pic) = self.qr.replace(qr).and_then(|q| q.pic) {
+            pic.free(cx);
         }
-        let Some(mut ed) = self.editor.take() else {
-            ui.label(egui::RichText::new("No picture is open. Right-click a picture and choose \"Edit\", or use Tools › Open in image editor.").color(pal.weak));
-            if ui.button("Open a picture…").clicked() {
-                if let Some(f) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
-                    self.open_editor_file(&f);
+    }
+
+    fn drop_editor(&mut self, cx: &mut Context<Self>) {
+        if let Some(old) = self.editor.take() {
+            old.update(cx, |ed, cx| ed.free(cx));
+        }
+    }
+
+    /// Closed: its window goes too.
+    fn close_editor(&mut self, cx: &mut Context<Self>) {
+        self.drop_editor(cx);
+        self.leaving = None;
+        if let Some(w) = self.editor_window.take() {
+            close_window(w, cx);
+        }
+    }
+
+    /// The editor's window ("Sharecrab editor"), beside the main one under the same taskbar icon:
+    /// made, or brought forward when it's open. It opens even while the main window sits in the
+    /// tray. In front of everything; only a game that has the screen to itself (exclusive
+    /// fullscreen, which switching away would knock out) keeps it.
+    fn show_editor(&mut self, cx: &mut Context<Self>) {
+        if self.shot.is_some() || self.editor.is_none() {
+            return;
+        }
+        let app = cx.entity();
+        let comes = if crate::gamecap::exclusive_fullscreen() { Comes::Behind } else { Comes::InFront };
+        cx.defer(move |cx| {
+            if let Some(w) = app.read(cx).editor_window {
+                if comes == Comes::InFront {
+                    let _ = w.update(cx, |_, window, _| raise_window(hwnd_of(window)));
+                }
+                return;
+            }
+            let owner = app.clone();
+            let made = own_window(cx, &format!("{} editor", crate::APP_NAME), (1180.0, 800.0), Some((640.0, 420.0)), comes, move |window, cx| {
+                let app = owner.clone();
+                window.on_window_should_close(cx, move |_, cx| app.update(cx, |app, cx| app.editor_closing(cx)));
+                cx.new(|cx| EditorWindow {
+                    focus: cx.focus_handle(),
+                    _seen: [cx.observe(&owner, |_, _, cx| cx.notify()), cx.on_focus_lost(window, |_: &mut EditorWindow, window, cx| cx.defer_in(window, |view, window, cx| {
+                        window.focus(&view.focus);
+                        cx.notify();
+                    }))],
+                    app: owner,
+                })
+            });
+            app.update(cx, |app, _| app.editor_window = made.map(|w| w.into()));
+        });
+    }
+
+    /// The editor window's close button: closing it with changes that aren't saved asks first.
+    fn editor_closing(&mut self, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        if self.editor.as_ref().is_some_and(|e| e.read(cx).unsaved()) {
+            if self.leaving.is_none() {
+                self.ask_leave(Leave::Close);
+            }
+            return false;
+        }
+        self.drop_editor(cx);
+        self.leaving = None;
+        self.editor_window = None;
+        true
+    }
+
+    fn editor_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ed) = self.editor.clone() else {
+            let open = App::on(cx, |_, _, cx| {
+                ask(cx, || rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file(), |app, f, cx| app.open_editor_file(&f, cx));
+            });
+            return col()
+                .items_start()
+                .child(weak("No picture is open. Right-click a picture and choose \"Edit\", or use Tools › Open in image editor."))
+                .child(btn("Open a picture…").click(open))
+                .into_any_element();
+        };
+        // The model can be chosen while a picture is open.
+        let s = self.shared.settings();
+        ed.update(cx, |ed, _| ed.bg_model = (!s.bg_model.trim().is_empty()).then(|| (PathBuf::from(s.bg_model.trim()), s.bg_gpu)));
+        let title = ed.read(cx).title();
+        div().flex().flex_col().size_full().min_h_0().gap(px(4.0)).child(weak(title).flex_none()).child(div().flex_1().min_h_0().w_full().child(ed)).into_any_element()
+    }
+
+    /// What was chosen in the editor.
+    fn editor_says(&mut self, ed: &Entity<crate::editor::Editor>, out: &crate::editor::Outcome, cx: &mut Context<Self>) {
+        use crate::editor::Outcome;
+        match out {
+            Outcome::Remember => {
+                let (guides, recent, favorite) = {
+                    let e = ed.read(cx);
+                    let bytes = |v: &[Color32]| v.iter().map(|c| c.to_srgba_unmultiplied()).collect::<Vec<_>>();
+                    (e.guides, bytes(&e.recent_colors), bytes(&e.favorite_colors))
+                };
+                self.edit(cx, |s| {
+                    s.editor_guides = guides;
+                    s.editor_recent_colors = recent;
+                    s.editor_favorite_colors = favorite;
+                });
+            }
+            // Closing with edits that aren't saved: asked first.
+            Outcome::Close if ed.read(cx).unsaved() => self.ask_leave(Leave::Close),
+            out => {
+                // Closed (saved, or Close without changes): its window goes.
+                if !self.editor_outcome(ed, out, cx) {
+                    self.close_editor(cx);
                 }
             }
-            return;
-        };
-        ui.label(egui::RichText::new(ed.title()).color(pal.weak));
-        ed.keys_off = self.leaving.is_some();
-        let out = ed.ui(ui, pal.accent, pal.weak);
-        s.editor_guides = ed.guides;
-        s.editor_recent_colors = ed.recent_colors.iter().map(|c| c.to_srgba_unmultiplied()).collect();
-        s.editor_favorite_colors = ed.favorite_colors.iter().map(|c| c.to_srgba_unmultiplied()).collect();
-        let keep = match out {
-            None => true,
-            // Closing with edits that aren't saved: asked first.
-            Some(crate::editor::Outcome::Close) if ed.unsaved() => {
-                self.ask_leave(Leave::Close);
-                true
-            }
-            Some(o) => {
-                let ctx = ui.ctx().clone();
-                self.editor_outcome(&mut ed, o, s, &ctx)
-            }
-        };
-        // Closed (saved, or Close without changes): its window goes.
-        if keep {
-            self.editor = Some(ed);
         }
     }
 
     /// Do what was chosen in the editor. Returns whether the editor stays open.
-    fn editor_outcome(&mut self, ed: &mut crate::editor::Editor, out: crate::editor::Outcome, s: &Settings, ctx: &egui::Context) -> bool {
+    fn editor_outcome(&mut self, ed: &Entity<crate::editor::Editor>, out: &crate::editor::Outcome, cx: &mut Context<Self>) -> bool {
         use crate::editor::Outcome;
         match out {
             Outcome::Done(img) => {
-                if let Some(p) = ed.pending.clone() {
+                let (pending, source, edited) = {
+                    let e = ed.read(cx);
+                    (e.pending.clone(), e.source.clone(), e.unsaved())
+                };
+                if let Some(p) = pending {
                     // A new capture: now run the rest of the after-capture steps with the drawing in it.
-                    self.finish_capture(p, img, ed.unsaved());
+                    self.finish_capture(p, img.clone(), edited);
                     false
-                } else if let Some(path) = ed.source.clone() {
-                    match save_picture(&img, &path) {
+                } else if let Some(path) = source {
+                    match save_picture(img, &path) {
                         Ok(bytes) => {
-                            self.thumbs.forget(&path.to_string_lossy());
+                            self.thumbs.forget(&path.to_string_lossy(), cx);
                             if let Some(it) = self.items.iter_mut().find(|i| Path::new(&i.path) == path) {
                                 it.bytes = bytes;
                                 it.width = img.width();
                                 it.height = img.height();
                             }
                             // The edited picture is the one on the clipboard now.
-                            let copied = tasks::copy_image(&img).is_ok();
+                            let copied = tasks::copy_image(img).is_ok();
                             self.toast(format!("Saved {}{}", path.display(), if copied { " and copied" } else { "" }), false);
                             false
                         }
@@ -3282,41 +1884,26 @@ impl App {
                     }
                 } else {
                     // A picture from no file: saved as a new one.
-                    match self.save_new_picture(&img, s, "Edited") {
-                        Ok(item) => {
-                            let copied = tasks::copy_image(&img).is_ok();
-                            self.toast(format!("Saved as {}{}", item.file_name(), if copied { " and copied" } else { "" }), false);
-                            false
-                        }
-                        Err(e) => {
-                            self.toast(e, true);
-                            true
-                        }
-                    }
+                    !self.save_edited(img)
                 }
             }
             Outcome::SaveCopy(img) => {
-                match self.save_new_picture(&img, s, "Edited") {
-                    Ok(item) => {
-                        ed.mark_saved();
-                        let copied = tasks::copy_image(&img).is_ok();
-                        self.toast(format!("Saved as {}{}", item.file_name(), if copied { " and copied" } else { "" }), false);
-                    }
-                    Err(e) => self.toast(e, true),
+                if self.save_edited(img) {
+                    ed.update(cx, |ed, _| ed.mark_saved());
                 }
                 true
             }
             Outcome::Copy(img) => {
-                match tasks::copy_image(&img) {
+                match tasks::copy_image(img) {
                     Ok(()) => self.toast("Copied to clipboard", false),
                     Err(e) => self.toast(e, true),
                 }
                 true
             }
             Outcome::Upload(img) => {
-                match self.save_new_picture(&img, s, "Edited") {
+                match self.save_new_picture(img, "Edited") {
                     Ok(item) => {
-                        ed.mark_saved();
+                        ed.update(cx, |ed, _| ed.mark_saved());
                         tasks::start_upload(self.shared.clone(), item);
                     }
                     Err(e) => self.toast(e, true),
@@ -3324,10 +1911,26 @@ impl App {
                 true
             }
             Outcome::Pin(img) => {
-                self.add_pin(ctx, img);
+                self.add_pin(img.clone(), cx);
                 true
             }
+            Outcome::Remember => true,
             Outcome::Close => false,
+        }
+    }
+
+    /// Save the edited picture as a new one and copy it. Returns whether it was saved.
+    fn save_edited(&mut self, img: &image::RgbaImage) -> bool {
+        match self.save_new_picture(img, "Edited") {
+            Ok(item) => {
+                let copied = tasks::copy_image(img).is_ok();
+                self.toast(format!("Saved as {}{}", item.file_name(), if copied { " and copied" } else { "" }), false);
+                true
+            }
+            Err(e) => {
+                self.toast(e, true);
+                false
+            }
         }
     }
 
@@ -3342,102 +1945,16 @@ impl App {
         std::thread::spawn(move || tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps));
     }
 
-    /// The image editor in its own window ("Sharecrab editor"), beside the main one under the same
-    /// taskbar icon; it opens even while the main window sits in the tray. Closing it with changes
-    /// that aren't saved asks first.
-    fn editor_window(&mut self, ctx: &egui::Context, s: &mut Settings, pal: Palette) {
-        // Pictures of the app (previews) show the editor inside the main window.
-        if self.shot.is_some() {
-            self.leaving_window(ctx, s, pal);
-            return;
-        }
-        if self.editor.is_none() {
-            self.leaving = None;
-            self.editor_hwnd = 0;
-            return;
-        }
-        let title = format!("{} editor", crate::APP_NAME);
-        let (w, h) = (1180.0, 800.0);
-        // In front of everything, as when Windows opens something; only a game that has the
-        // screen to itself (exclusive fullscreen, which switching away would knock out) keeps it.
-        #[cfg(windows)]
-        let game = crate::gamecap::exclusive_fullscreen();
-        #[cfg(not(windows))]
-        let game = false;
-        let mut vb = egui::ViewportBuilder::default().with_title(title.clone()).with_inner_size([w, h]).with_min_inner_size([640.0, 420.0]).with_icon(app_icon()).with_taskbar(true);
-        if self.editor_hwnd == 0 {
-            // Opens in the middle of the screen the pointer is on.
-            #[cfg(windows)]
-            {
-                let m = crate::capture::cursor_monitor();
-                let scale = crate::capture::monitor_list().into_iter().find(|(r, _)| r.contains(m.x + 1, m.y + 1)).map(|(_, d)| d as f32 / 96.0).unwrap_or(1.0);
-                vb = vb.with_position([(m.x as f32 + m.w as f32 / 2.0) / scale - w / 2.0, (m.y as f32 + m.h as f32 / 2.0) / scale - h / 2.0]);
-            }
-            vb = vb.with_active(!game);
-        }
-        let id = egui::ViewportId::from_hash_of("image-editor");
-        let dark = s.dark_theme;
-        if !window_made(ctx, id, vb.clone()) {
-            return;
-        }
-        ctx.show_viewport_immediate(id, vb, |ui, _class| {
-            let vctx = ui.ctx().clone();
-            if vctx.input(|i| i.viewport().close_requested()) {
-                if self.editor.as_ref().is_some_and(|e| e.unsaved()) {
-                    vctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                    if self.leaving.is_none() {
-                        self.ask_leave(Leave::Close);
-                    }
-                } else {
-                    self.editor = None;
-                    self.leaving = None;
-                }
-            }
-            // The window, once made: in the app's colours and straight in front of every other
-            // window (unless a fullscreen game is in front).
-            #[cfg(windows)]
-            if self.editor_hwnd == 0 {
-                if let Some(hwnd) = own_window_by_title(&title) {
-                    style_title_bar(hwnd, dark);
-                    if !game {
-                        raise_window(hwnd);
-                    }
-                    self.editor_hwnd = hwnd;
-                    self.editor_focus = false;
-                }
-            }
-            #[cfg(not(windows))]
-            let _ = dark;
-            // Asked to show it again (already open): straight to the front.
-            if std::mem::take(&mut self.editor_focus) && !game {
-                vctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                vctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                #[cfg(windows)]
-                if self.editor_hwnd != 0 {
-                    raise_window(self.editor_hwnd);
-                }
-            }
-            if self.editor.is_some() {
-                egui::CentralPanel::default()
-                    .frame(Frame::NONE.fill(pal.panel).inner_margin(Margin { left: 10, right: 8, top: 8, bottom: 6 }))
-                    .show(ui, |ui| self.editor_page(ui, s, pal));
-                self.leaving_window(&vctx, s, pal);
-            }
-        });
-    }
-
     /// The editor has edits that aren't saved and is being left: two buttons, Discard and Save.
     /// Enter or Ctrl+S saves, D discards; Esc or a click beside it stays in the editor.
-    fn leaving_window(&mut self, ctx: &egui::Context, s: &mut Settings, pal: Palette) {
-        let Some(leave) = self.leaving.as_ref() else { return };
+    fn leaving_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let opening = matches!(self.leaving.as_ref()?, Leave::Open(_));
         let Some(ed) = self.editor.as_ref() else {
             self.leaving = None;
-            return;
+            return None;
         };
-        let opening = matches!(leave, Leave::Open(_));
-        let edited = ed.unsaved();
-        let (title, mut text, no, yes) = match (ed.pending.is_some(), edited) {
+        let ed = ed.read(cx);
+        let (title, mut body, no, yes) = match (ed.pending.is_some(), ed.unsaved()) {
             (true, true) => (
                 "Keep your edits on this capture?",
                 "Discarding the edits still finishes the capture, as it was taken.".to_string(),
@@ -3448,64 +1965,78 @@ impl App {
             (false, _) => ("Save your changes?", format!("{} has changes that aren't saved yet.", ed.title()), "Discard changes", "Save changes"),
         };
         if opening {
-            text.push_str(" Another picture opens after.");
+            body.push_str(" Another picture opens after.");
         }
-        let buttons = [(no, false), (yes, true)];
-        let (picked, close) = ask_modal(ctx, "leave-editor", pal, 440.0, |ui| {
-            ask_head(ui, pal, "\u{E74E}", title, &text);
-            ui.add_space(14.0);
-            ask_buttons(ui, &buttons)
-        });
-        let seen = std::mem::replace(&mut self.leaving_seen, true);
-        let (key_yes, key_no) = ctx.input(|i| (i.key_pressed(egui::Key::Enter) || (i.modifiers.command && i.key_pressed(egui::Key::S)), !i.modifiers.command && i.key_pressed(egui::Key::D)));
-        // 0 discard, 1 save, 2 stay.
-        let answer = match picked {
-            Some(0) => Some(0),
-            Some(_) => Some(1),
-            None if !seen => None,
-            None if key_yes => Some(1),
-            None if key_no => Some(0),
-            None if close && !opening => Some(2),
-            None => None,
-        };
-        let Some(answer) = answer else { return };
-        let Some(leave) = self.leaving.take() else { return };
-        let Some(mut ed) = self.editor.take() else { return };
-        match answer {
-            2 => {
-                self.editor = Some(ed);
+        let stay = App::on(cx, |app, _, _| app.stay_in_editor());
+        let answer = App::with(cx, |app, k: usize, _, cx| app.leave_editor(k == 1, cx));
+        Some(over("leave-editor", 440.0, stay, col().child(ask_head("\u{E74E}", title, body)).child(ask_buttons(&[(no, false), (yes, true)], answer))).into_any_element())
+    }
+
+    /// The question's keys. Returns whether one is open (the editor then gets none of them).
+    fn leaving_key(&mut self, e: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if self.leaving.is_none() || self.editor.is_none() {
+            return false;
+        }
+        let k = &e.keystroke;
+        // Alt+F4 is Windows'.
+        if k.modifiers.alt {
+            return false;
+        }
+        if !e.is_held {
+            match k.key.as_str() {
+                "enter" => self.leave_editor(true, cx),
+                "s" if k.modifiers.control => self.leave_editor(true, cx),
+                "d" if !k.modifiers.control => self.leave_editor(false, cx),
+                "escape" => self.stay_in_editor(),
+                _ => {}
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// Not with another picture waiting: that one needs an answer.
+    fn stay_in_editor(&mut self) {
+        if matches!(self.leaving, Some(Leave::Close)) {
+            self.leaving = None;
+        }
+    }
+
+    fn leave_editor(&mut self, save: bool, cx: &mut Context<Self>) {
+        let (Some(leave), Some(ed)) = (self.leaving.take(), self.editor.clone()) else { return };
+        if save {
+            // As it is before the typed text is put in: whether it was edited is asked of it later.
+            let img = ed.update(cx, |ed, _| ed.finish());
+            if self.editor_outcome(&ed, &crate::editor::Outcome::Done(img), cx) {
+                // Not saved (the reason is shown): stay, still asking when a picture waits.
+                if matches!(leave, Leave::Open(_)) {
+                    self.ask_leave(leave);
+                }
                 return;
             }
-            1 => {
-                let img = ed.finish();
-                if self.editor_outcome(&mut ed, crate::editor::Outcome::Done(img), s, ctx) {
-                    // Not saved (the reason is shown): stay, still asking when a picture waits.
-                    self.editor = Some(ed);
-                    if opening {
-                        self.ask_leave(leave);
-                    }
-                    return;
-                }
-            }
-            _ => {
-                // Left as it was: a waiting capture goes on without the edits.
-                if let (Some(p), true) = (ed.pending.clone(), edited) {
-                    self.finish_capture(p, ed.original_image(), false);
-                }
+        } else {
+            // Left as it was: a waiting capture goes on without the edits.
+            let e = ed.read(cx);
+            if let (Some(p), true) = (e.pending.clone(), e.unsaved()) {
+                self.finish_capture(p, e.original_image(), false);
             }
         }
         // Closed: the window goes. Another picture: it opens in the window.
-        if let Leave::Open(next) = leave {
-            self.editor = Some(*next);
-            self.editor_focus = true;
+        match leave {
+            Leave::Open(next) => {
+                self.put_editor(*next, cx);
+                self.show_editor(cx);
+            }
+            Leave::Close => self.close_editor(cx),
         }
     }
 
     /// Save a picture as a new capture in the screenshots folder and add it to the history.
-    fn save_new_picture(&mut self, img: &image::RgbaImage, s: &Settings, source: &str) -> Result<Item, String> {
-        let (bytes, ext) = tasks::encode(img, s)?;
+    fn save_new_picture(&mut self, img: &image::RgbaImage, source: &str) -> Result<Item, String> {
+        let s = self.shared.settings();
+        let (bytes, ext) = tasks::encode(img, &s)?;
         let info = crate::naming::NameInfo { width: img.width(), height: img.height(), ..Default::default() };
-        let path = tasks::new_path(s, &info, false, ext);
+        let path = tasks::new_path(&s, &info, false, ext);
         std::fs::write(&path, &bytes).map_err(|e| format!("Couldn't save: {e}"))?;
         let item = Item {
             id: history::new_id(),
@@ -3523,1740 +2054,6 @@ impl App {
         self.items.insert(0, item.clone());
         Ok(item)
     }
-
-    // ------------------------------------------------------------- pin to screen
-
-    fn add_pin(&mut self, ctx: &egui::Context, img: image::RgbaImage) {
-        let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-        let tex = ctx.load_texture(format!("pin-{}", self.next_pin), ci, crate::ui::PICTURE_TEXTURE);
-        // Large pictures start smaller so they fit on screen.
-        let monitor = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0)) * ctx.pixels_per_point();
-        let fit = (monitor.x * 0.6 / img.width() as f32).min(monitor.y * 0.6 / img.height() as f32).min(1.0);
-        self.pins.push(Pin { id: self.next_pin, img: Arc::new(img), tex, scale: fit.max(0.1), open: true });
-        self.next_pin += 1;
-    }
-
-    fn show_pins(&mut self, ctx: &egui::Context, pal: Palette) {
-        if self.pins.is_empty() {
-            return;
-        }
-        let ppp = ctx.pixels_per_point();
-        let mut save_req: Option<Arc<image::RgbaImage>> = None;
-        for pin in &mut self.pins {
-            let size = egui::vec2(pin.img.width() as f32 * pin.scale / ppp, pin.img.height() as f32 * pin.scale / ppp);
-            let id = egui::ViewportId::from_hash_of(("pin", pin.id));
-            let builder = egui::ViewportBuilder::default()
-                .with_title("Pinned picture")
-                .with_decorations(false)
-                .with_always_on_top()
-                .with_resizable(false)
-                .with_taskbar(false)
-                .with_inner_size(size);
-            let accent = pal.accent;
-            ctx.show_viewport_immediate(id, builder, |ui, _class| {
-                let rect = ui.max_rect();
-                ui.painter().image(pin.tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                ui.painter().rect_stroke(rect, CornerRadius::ZERO, Stroke::new(1.0, accent), StrokeKind::Inside);
-                let resp = ui.interact(rect, egui::Id::unique(("pin", pin.id)), Sense::click_and_drag());
-                if resp.drag_started() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                if resp.double_clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) || ui.input(|i| i.viewport().close_requested()) {
-                    pin.open = false;
-                }
-                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-                if resp.hovered() && scroll != 0.0 {
-                    pin.scale = (pin.scale * if scroll > 0.0 { 1.1 } else { 1.0 / 1.1 }).clamp(0.05, 4.0);
-                    let new = egui::vec2(pin.img.width() as f32 * pin.scale / ppp, pin.img.height() as f32 * pin.scale / ppp);
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(new));
-                }
-                resp.on_hover_text("Drag to move · scroll to zoom · double-click or Esc to close").context_menu(|ui| {
-                    if ui.button("Copy").clicked() {
-                        let _ = tasks::copy_image(&pin.img);
-                        ui.close();
-                    }
-                    if ui.button("Save as…").clicked() {
-                        save_req = Some(pin.img.clone());
-                        ui.close();
-                    }
-                    if ui.button("Actual size").clicked() {
-                        pin.scale = 1.0;
-                        let new = egui::vec2(pin.img.width() as f32 / ppp, pin.img.height() as f32 / ppp);
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(new));
-                        ui.close();
-                    }
-                    if ui.button("Close").clicked() {
-                        pin.open = false;
-                        ui.close();
-                    }
-                });
-            });
-        }
-        self.pins.retain(|p| p.open);
-        if let Some(img) = save_req {
-            if let Some(to) = rfd::FileDialog::new().add_filter("PNG picture", &["png"]).set_file_name("pinned.png").save_file() {
-                match img.save(&to) {
-                    Ok(()) => self.toast(format!("Saved {}", to.display()), false),
-                    Err(e) => self.toast(e.to_string(), true),
-                }
-            }
-        }
-    }
-
-    // ------------------------------------------------------------- QR codes and text upload
-
-    fn qr_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(q) = self.qr.as_mut() else { return };
-        if q.text != q.shown_for {
-            q.shown_for = q.text.clone();
-            q.img = if q.text.is_empty() { None } else { crate::extras::qr_image(&q.text, 8).ok() };
-            q.tex = q.img.as_ref().map(|img| {
-                let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-                ctx.load_texture("qr", ci, egui::TextureOptions::NEAREST)
-            });
-        }
-        let mut open = true;
-        let mut msg: Option<(String, bool)> = None;
-        egui::Window::new("QR code")
-            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(320.0);
-                if q.editable {
-                    ui.add(egui::TextEdit::multiline(&mut q.text).hint_text("Type a link or any text").desired_rows(2).desired_width(f32::INFINITY));
-                } else {
-                    ui.label(egui::RichText::new(&q.text).color(pal.weak));
-                }
-                ui.vertical_centered(|ui| match &q.tex {
-                    Some(t) => {
-                        ui.add(egui::Image::new((t.id(), egui::vec2(260.0, 260.0))));
-                    }
-                    None => {
-                        ui.label(egui::RichText::new("Type something to make a QR code.").color(pal.weak));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(q.img.is_some(), egui::Button::new("Copy picture")).clicked() {
-                        if let Some(img) = &q.img {
-                            msg = Some(match tasks::copy_image(img) {
-                                Ok(()) => ("QR code copied".into(), false),
-                                Err(e) => (e, true),
-                            });
-                        }
-                    }
-                    if ui.add_enabled(q.img.is_some(), egui::Button::new("Save…")).clicked() {
-                        if let (Some(img), Some(to)) = (&q.img, rfd::FileDialog::new().add_filter("PNG picture", &["png"]).set_file_name("qr-code.png").save_file()) {
-                            msg = Some(match img.save(&to) {
-                                Ok(()) => (format!("Saved {}", to.display()), false),
-                                Err(e) => (e.to_string(), true),
-                            });
-                        }
-                    }
-                    if ui.button("Copy text").clicked() {
-                        tasks::copy_text(&q.text);
-                        msg = Some(("Text copied".into(), false));
-                    }
-                });
-            });
-        if let Some((m, err)) = msg {
-            self.toast(m, err);
-        }
-        if !open {
-            self.qr = None;
-        }
-    }
-
-    fn text_upload_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(text) = self.text_upload.as_mut() else { return };
-        let mut open = true;
-        let mut send = false;
-        egui::Window::new("Upload text")
-            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(460.0);
-                ui.label(egui::RichText::new("Uploaded as a .txt file to your chosen destination.").color(pal.weak));
-                ui.add(egui::TextEdit::multiline(text).desired_rows(10).desired_width(f32::INFINITY));
-                if ui.add_enabled(!text.trim().is_empty(), egui::Button::new("Upload")).clicked() {
-                    send = true;
-                }
-            });
-        if send {
-            let t = self.text_upload.take().unwrap_or_default();
-            match crate::extras::text_file(&t) {
-                Ok(p) => self.upload_path(&p),
-                Err(e) => self.toast(e, true),
-            }
-        } else if !open {
-            self.text_upload = None;
-        }
-    }
-
-    fn link_upload_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(link) = self.link_upload.as_mut() else { return };
-        let mut open = true;
-        let mut send = false;
-        egui::Window::new("Upload from a link")
-            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(460.0);
-                ui.label(egui::RichText::new("The file the link points to is saved in your screenshots folder and uploaded to your chosen destination (up to 200 MB).").color(pal.weak));
-                let r = ui.add(egui::TextEdit::singleline(link).hint_text("https://{2026}").desired_width(f32::INFINITY));
-                let ok = link.trim().starts_with("http://") || link.trim().starts_with("https://");
-                if ui.add_enabled(ok, egui::Button::new("Upload")).clicked() || (ok && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                    send = true;
-                }
-            });
-        if send {
-            let l = self.link_upload.take().unwrap_or_default();
-            tasks::upload_from_link(self.shared.clone(), l.trim().to_string());
-        } else if !open {
-            self.link_upload = None;
-        }
-    }
-
-    fn upload_folder(&mut self, dir: PathBuf) {
-        let shared = self.shared.clone();
-        self.toast(format!("Packing {}…", dir.display()), false);
-        std::thread::spawn(move || match crate::extras::zip_folder(&dir) {
-            Ok(zip) => {
-                let item = Item {
-                    id: history::new_id(),
-                    kind: Kind::File,
-                    path: zip.to_string_lossy().into_owned(),
-                    time: crate::naming::now().text(),
-                    unix: crate::naming::unix_time(),
-                    url: String::new(),
-                    source: "Folder upload".into(),
-                    width: 0,
-                    height: 0,
-                    bytes: std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0),
-                };
-                shared.send(Event::Captured(item.clone()));
-                tasks::start_upload(shared, item);
-            }
-            Err(e) => shared.send(Event::Failed(format!("Couldn't pack the folder: {e}"))),
-        });
-    }
-
-    fn ocr_file(&mut self, p: &Path) {
-        match image::open(p) {
-            Ok(img) => tasks::start_ocr(self.shared.clone(), img.to_rgba8()),
-            Err(e) => self.toast(format!("Couldn't open the picture: {e}"), true),
-        }
-    }
-
-    /// Show the main window (it may be hidden in the tray) so a result can be seen.
-    fn bring_to_front(&mut self, ctx: &egui::Context) {
-        #[cfg(windows)]
-        unsafe {
-            if self.main_hwnd != 0 {
-                // Closed with X before: back in the middle of the screen.
-                if crate::native::take_center_next() {
-                    crate::native::center_window(self.main_hwnd as _);
-                }
-                // In front of every window, as when Windows opens something.
-                raise_window(self.main_hwnd);
-            }
-        }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-    }
-
-    /// Install the new version: the downloaded one, or download it first (the About page's card
-    /// fills as it comes). Sharecrab restarts with it, where its window is now.
-    fn install_update(&mut self, ctx: &egui::Context, s: &mut Settings) {
-        let (outer, inner, maxed) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect, i.viewport().maximized.unwrap_or(false)));
-        if let (Some(o), Some(n)) = (outer, inner) {
-            s.after_update_window = Some(vec![o.min.x, o.min.y, n.width(), n.height(), if maxed { 1.0 } else { 0.0 }]);
-            s.save();
-        }
-        self.update_hidden = true;
-        if let Some(v) = self.update_ready.clone() {
-            #[cfg(windows)]
-            if crate::updates::apply_pending(false) {
-                s.update_installed = Some(v);
-                s.save();
-                crate::native::ask_to_exit();
-            }
-            return;
-        }
-        let Some(r) = self.update.clone().filter(|r| r.setup.is_some()) else { return };
-        if crate::updates::can_self_update() {
-            // Download (the About page, or the lone update window, shows it filling), then the
-            // same quiet update as at a start.
-            self.update_downloading = true;
-            if self.update_alone {
-                self.update_hidden = false;
-            } else {
-                self.go(Page::About);
-            }
-            let shared = self.shared.clone();
-            std::thread::spawn(move || match crate::updates::download(&r, &crate::updates::folder()) {
-                Ok(_) => {
-                    #[cfg(windows)]
-                    if crate::updates::apply_pending(false) {
-                        let mut s = shared.settings();
-                        s.update_installed = Some(r.version.clone());
-                        s.save();
-                        crate::native::ask_to_exit();
-                        return;
-                    }
-                    shared.send(tasks::Event::Failed("Couldn't start the update.".into()));
-                }
-                Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
-            });
-        } else {
-            // Not the installed copy (the builder's test copy, or one run from elsewhere): its setup opens.
-            let shared = self.shared.clone();
-            std::thread::spawn(move || match crate::updates::download_and_run(&r) {
-                Ok(()) => shared.send(tasks::Event::Status("The new version's setup is open.".into())),
-                Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
-            });
-        }
-    }
-
-    /// A newer Sharecrab: a centered window says so, with Later and Install now. Inside the app's
-    /// window when it's open; on its own, in the middle of the screen, when Sharecrab is in the tray.
-    fn update_window(&mut self, ctx: &egui::Context, s: &mut Settings, pal: Palette) {
-        if self.update_hidden || (self.page == Page::About && !self.update_alone) {
-            return;
-        }
-        let version = match (&self.update_ready, &self.update) {
-            (Some(v), _) => v.clone(),
-            (None, Some(r)) if r.setup.is_some() => r.version.clone(),
-            _ => return,
-        };
-        let notes = self.update.as_ref().map(|r| r.notes.clone()).unwrap_or_default();
-        let (mut go, mut later) = (false, false);
-        if self.update_alone {
-            // Keep drawing while the app's own window stays hidden.
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-            let (w, h) = (460.0, 270.0);
-            let mut vb = egui::ViewportBuilder::default().with_title(UPDATE_TITLE).with_inner_size([w, h]).with_resizable(false).with_minimize_button(false).with_maximize_button(false);
-            #[cfg(windows)]
-            {
-                // The middle of the screen the pointer is on.
-                let m = crate::capture::cursor_monitor();
-                let scale = crate::capture::monitor_list().into_iter().find(|(r, _)| r.contains(m.x + 1, m.y + 1)).map(|(_, d)| d as f32 / 96.0).unwrap_or(1.0);
-                vb = vb.with_position([(m.x as f32 + m.w as f32 / 2.0) / scale - w / 2.0, (m.y as f32 + m.h as f32 / 2.0) / scale - h / 2.0]);
-            }
-            let downloading = self.update_downloading;
-            // Pictures and checks of the app: far off screen, never in front.
-            if self.shot.is_some() {
-                vb = vb.with_position([-20000.0, -20000.0]).with_active(false);
-                self.update_raised = true;
-            }
-            let id = egui::ViewportId::from_hash_of("update-alone");
-            if !window_made(ctx, id, vb.clone()) {
-                return;
-            }
-            // Once made: straight in front of every window.
-            #[cfg(windows)]
-            if !std::mem::replace(&mut self.update_raised, true) {
-                if let Some(h) = own_window_by_title(UPDATE_TITLE) {
-                    style_title_bar(h, s.dark_theme);
-                    raise_window(h);
-                } else {
-                    self.update_raised = false;
-                }
-            }
-            ctx.show_viewport_immediate(id, vb, |ctx, _| {
-                if ctx.input(|i| i.viewport().close_requested()) {
-                    later = true;
-                }
-                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pal.panel).inner_margin(egui::Margin::same(18))).show(ctx, |ui| {
-                    let (g, l) = update_popup_body(ui, pal, &version, &notes, downloading);
-                    go |= g;
-                    later |= l;
-                });
-                if downloading {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                }
-            });
-        } else {
-            // The same kind of question as the others (Esc or a click beside it: Later).
-            let ((g, l), away) = ask_modal(ctx, "update-popup", pal, 440.0, |ui| update_popup_body(ui, pal, &version, &notes, false));
-            go |= g;
-            later |= l || away;
-        }
-        if go {
-            self.install_update(ctx, s);
-        } else if later {
-            self.update_hidden = true;
-            self.update_alone = false;
-        }
-    }
-
-    /// Show the update window now when nothing fullscreen is in front (a game keeps its screen;
-    /// the notification and the tray dot tell instead).
-    fn show_update_window(&mut self, ctx: &egui::Context) {
-        self.update_hidden = false;
-        self.update_raised = false;
-        #[cfg(windows)]
-        if crate::gamecap::fullscreen_foreground().is_none() {
-            // In the tray: the window on its own; open: inside the app, brought forward.
-            let shown = self.main_hwnd != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.main_hwnd as _) } != 0;
-            if shown {
-                self.update_alone = false;
-                self.bring_to_front(ctx);
-            } else {
-                self.update_alone = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-                ctx.request_repaint();
-            }
-        }
-        #[cfg(not(windows))]
-        let _ = ctx;
-    }
-
-    /// ShareX's after-upload window: the file, its link, and what to do with it.
-    fn after_upload_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(view) = self.after_upload.as_mut() else { return };
-        let mut open = true;
-        let mut close = false;
-        egui::Window::new("Uploaded")
-            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(540.0);
-                if view.tex.is_none() && view.item.kind == Kind::Image {
-                    if let Ok(img) = image::open(&view.item.path) {
-                        let img = if img.width().max(img.height()) > 1600 { img.resize(1600, 1600, image::imageops::FilterType::Lanczos3) } else { img }.to_rgba8();
-                        view.tex = Some(ctx.load_texture("after-upload", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), crate::ui::PICTURE_TEXTURE));
-                    }
-                }
-                if let Some(tex) = &view.tex {
-                    let [w, h] = tex.size().map(|v| v as f32);
-                    let k = (540.0 / w).min(260.0 / h).min(1.0);
-                    ui.vertical_centered(|ui| {
-                        ui.add(egui::Image::new((tex.id(), egui::vec2(w * k, h * k))));
-                    });
-                }
-                ui.label(egui::RichText::new(view.item.file_name()).small().color(pal.weak));
-                let mut link = view.url.clone();
-                ui.add(egui::TextEdit::singleline(&mut link).desired_width(f32::INFINITY));
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Copy link").clicked() {
-                        tasks::copy_text(&view.url);
-                    }
-                    if ui.button("Open link").clicked() {
-                        tasks::open_url(&view.url);
-                    }
-                    if ui.button("QR code").clicked() {
-                        self.qr = Some(QrView::new(view.url.clone(), false));
-                    }
-                    if ui.button("Open file").clicked() {
-                        tasks::open_path(Path::new(&view.item.path));
-                    }
-                    if ui.button("Show in folder").clicked() {
-                        tasks::show_in_folder(Path::new(&view.item.path));
-                    }
-                    crate::icons::menu_button(ui, "Share \u{25BE}", |ui| {
-                        let s = self.shared.settings();
-                        for svc in settings::ShareService::ALL {
-                            if ui.button(svc.label()).clicked() {
-                                ui.close();
-                                if let Err(e) = tasks::share_link_with(&s, svc, &view.url) {
-                                    self.toasts_pending.push(format!("Couldn't share the link: {e}"));
-                                }
-                            }
-                        }
-                    });
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                });
-            });
-        for msg in std::mem::take(&mut self.toasts_pending) {
-            self.toast(msg, true);
-        }
-        if close || !open {
-            self.after_upload = None;
-        }
-    }
-
-    /// ShareX's after-capture window: the capture and its steps, changed before they run.
-    fn after_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(view) = self.after_view.as_mut() else { return };
-        let (mut go, mut cancel) = (false, false);
-        let mut open = true;
-        egui::Window::new("After capture")
-            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(600.0);
-                let img = &view.img;
-                let tex = view.tex.get_or_insert_with(|| {
-                    let shown = if img.width().max(img.height()) > 2048 { image::DynamicImage::ImageRgba8(img.clone()).resize(2048, 2048, image::imageops::FilterType::Lanczos3).to_rgba8() } else { img.clone() };
-                    ctx.load_texture("after-capture", egui::ColorImage::from_rgba_unmultiplied([shown.width() as usize, shown.height() as usize], shown.as_raw()), crate::ui::PICTURE_TEXTURE)
-                });
-                let (w, h) = (img.width() as f32, img.height() as f32);
-                let k = (600.0 / w).min(260.0 / h).min(1.0);
-                ui.vertical_centered(|ui| {
-                    ui.add(egui::Image::new((tex.id(), egui::vec2(w * k, h * k))));
-                });
-                ui.label(egui::RichText::new(format!("{} \u{00D7} {} pixels \u{00B7} tick what happens to it", img.width(), img.height())).small().color(pal.weak));
-                if let Some(steps) = view.pending.steps.as_mut() {
-                    egui::Grid::new("after-steps").num_columns(3).spacing([14.0, 4.0]).show(ui, |ui| {
-                        for (i, (label, on)) in steps.rows().into_iter().enumerate() {
-                            ui.checkbox(on, label);
-                            if i % 3 == 2 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.add_sized([110.0, 28.0], egui::Button::new(egui::RichText::new("Continue").strong()).fill(pal.accent.gamma_multiply(0.55))).clicked() {
-                        go = true;
-                    }
-                    if ui.add_sized([90.0, 28.0], egui::Button::new("Cancel")).clicked() {
-                        cancel = true;
-                    }
-                });
-            });
-        if go {
-            if let Some(v) = self.after_view.take() {
-                let steps = v.pending.steps.clone().unwrap_or_default();
-                if steps.pin {
-                    self.add_pin(ctx, v.img.clone());
-                }
-                if steps.annotate {
-                    self.open_editor(crate::editor::Editor::new(v.img, None, Some(v.pending)));
-                } else {
-                    let shared = self.shared.clone();
-                    let p = v.pending;
-                    std::thread::spawn(move || tasks::after_capture_with(&shared, v.img, p.info, p.window, &p.source, steps));
-                }
-            }
-        } else if cancel || !open {
-            self.after_view = None;
-            self.toast("Capture dropped.", false);
-        }
-    }
-
-    /// ShareX's before-upload window: the file that's about to go, to say yes or no.
-    fn before_upload_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(view) = self.before_view.as_mut() else { return };
-        let (mut go, mut cancel) = (false, false);
-        let mut open = true;
-        egui::Window::new("Upload this?")
-            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(520.0);
-                if view.tex.is_none() && view.item.kind == Kind::Image {
-                    if let Ok(img) = image::open(&view.item.path) {
-                        let img = if img.width().max(img.height()) > 1600 { img.resize(1600, 1600, image::imageops::FilterType::Lanczos3) } else { img }.to_rgba8();
-                        view.tex = Some(ctx.load_texture("before-upload", egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), crate::ui::PICTURE_TEXTURE));
-                    }
-                }
-                if let Some(tex) = &view.tex {
-                    let [w, h] = tex.size().map(|v| v as f32);
-                    let k = (520.0 / w).min(280.0 / h).min(1.0);
-                    ui.vertical_centered(|ui| {
-                        ui.add(egui::Image::new((tex.id(), egui::vec2(w * k, h * k))));
-                    });
-                }
-                ui.label(format!("{} \u{00B7} {}", view.item.file_name(), human_size(view.item.bytes)));
-                ui.label(egui::RichText::new(format!("to {}{}", self.shared.settings().service.short(), if view.delete { ", then deleted from this PC" } else { "" })).small().color(pal.weak));
-                ui.add_space(8.0);
-                match ask_buttons(ui, &[("Don't upload", false), ("Upload", true)]) {
-                    Some(0) => cancel = true,
-                    Some(_) => go = true,
-                    None => {}
-                }
-            });
-        if go {
-            if let Some(v) = self.before_view.take() {
-                tasks::start_upload_with(self.shared.clone(), v.item, v.delete);
-            }
-        } else if cancel || !open {
-            self.before_view = None;
-            self.toast("Not uploaded; the file is kept.", false);
-        }
-    }
-
-    /// What's on the clipboard, shown before it's uploaded (ShareX's clipboard upload with the
-    /// content viewer).
-    fn clip_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(view) = self.clip.as_mut() else {
-            return;
-        };
-        let mut open = true;
-        let (mut upload, mut cancel) = (false, false);
-        egui::Window::new("Upload from the clipboard")
-            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.set_width(580.0);
-                match &view.content {
-                    tasks::ClipContent::Picture(img) => {
-                        ui.label(egui::RichText::new(format!("Picture \u{00B7} {} \u{00D7} {} pixels", img.width(), img.height())).color(pal.weak));
-                        let tex = view.tex.get_or_insert_with(|| {
-                            // Big pictures are shown smaller (the graphics card has a size limit).
-                            let shown = if img.width().max(img.height()) > 4096 { image::DynamicImage::ImageRgba8(img.clone()).resize(4096, 4096, image::imageops::FilterType::Lanczos3).to_rgba8() } else { img.clone() };
-                            ctx.load_texture("clipboard-preview", egui::ColorImage::from_rgba_unmultiplied([shown.width() as usize, shown.height() as usize], shown.as_raw()), crate::ui::PICTURE_TEXTURE)
-                        });
-                        let (w, h) = (img.width() as f32, img.height() as f32);
-                        let k = (580.0 / w).min(380.0 / h).min(1.0);
-                        ui.vertical_centered(|ui| {
-                            ui.add(egui::Image::new((tex.id(), egui::vec2(w * k, h * k))));
-                        });
-                    }
-                    tasks::ClipContent::Text(text) => {
-                        ui.label(egui::RichText::new(format!("Text \u{00B7} {} characters \u{00B7} {} lines \u{00B7} uploaded as a .txt file", text.chars().count(), text.lines().count().max(1))).color(pal.weak));
-                        let shown: String = text.chars().take(50_000).collect();
-                        egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
-                            ui.add(egui::Label::new(egui::RichText::new(shown).monospace()).wrap().selectable(true));
-                        });
-                    }
-                    tasks::ClipContent::Files(list) => {
-                        let total: u64 = list.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
-                        ui.label(egui::RichText::new(format!("{} file{} \u{00B7} {}", list.len(), if list.len() == 1 { "" } else { "s" }, human_size(total))).color(pal.weak));
-                        egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
-                            for p in list {
-                                ui.horizontal(|ui| {
-                                    ui.label(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                                    ui.label(egui::RichText::new(human_size(std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))).small().color(pal.weak));
-                                })
-                                .response
-                                .on_hover_text(p.display().to_string());
-                            }
-                        });
-                    }
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.add_sized([110.0, 28.0], egui::Button::new(egui::RichText::new("Upload").strong()).fill(pal.accent.gamma_multiply(0.55))).clicked() {
-                        upload = true;
-                    }
-                    if ui.add_sized([90.0, 28.0], egui::Button::new("Cancel")).clicked() {
-                        cancel = true;
-                    }
-                    ui.label(egui::RichText::new(format!("to {}", self_dest(&self.shared))).small().color(pal.weak));
-                });
-            });
-        if upload {
-            if let Some(v) = self.clip.take() {
-                tasks::upload_content(&self.shared, v.content);
-                self.toast("Uploading\u{2026}", false);
-            }
-        } else if cancel || !open {
-            self.clip = None;
-        }
-    }
-
-    /// Centered window with the text that was read, ready to copy, search or translate.
-    fn ocr_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        let Some(view) = self.ocr.as_mut() else {
-            return;
-        };
-        let mut open = true;
-        let mut copy = false;
-        let mut go = false;
-        egui::Window::new(view.title)
-            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(520.0)
-            .show(ctx, |ui| {
-                ui.set_width(520.0);
-                let lines = view.text.lines().count().max(1);
-                let words = view.text.split_whitespace().count();
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{lines} line{} · {words} word{}{}",
-                        if lines == 1 { "" } else { "s" },
-                        if words == 1 { "" } else { "s" },
-                        if view.copied { " · already copied" } else { "" }
-                    ))
-                    .color(pal.weak),
-                );
-                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut view.text)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(8)
-                            .font(egui::TextStyle::Body),
-                    );
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.add_sized([110.0, 28.0], egui::Button::new(egui::RichText::new("Copy text").strong()).fill(pal.accent.gamma_multiply(0.55))).clicked() {
-                        copy = true;
-                    }
-                    ui.add_space(8.0);
-                    egui::ComboBox::from_id_salt("ocr-link")
-                        .width(160.0)
-                        .selected_text(crate::ocr::SERVICE_LINKS[view.link.min(5)].0)
-                        .show_ui(ui, |ui| {
-                            for (i, (name, _)) in crate::ocr::SERVICE_LINKS.iter().enumerate() {
-                                ui.selectable_value(&mut view.link, i, *name);
-                            }
-                        });
-                    if ui.button("Open").clicked() {
-                        go = true;
-                    }
-                });
-            });
-        if go {
-            let (_, tpl) = crate::ocr::SERVICE_LINKS[view.link.min(5)];
-            tasks::open_url(&crate::ocr::service_url(tpl, &view.text));
-        }
-        if copy {
-            tasks::copy_text(&view.text);
-            view.copied = true;
-            self.toast("Text copied", false);
-        }
-        if !open {
-            self.ocr = None;
-        }
-    }
-
-    /// A sign-in service: its app key, how to get one, and signing in or out.
-    fn cloud_settings(&mut self, ui: &mut egui::Ui, s: &mut Settings, svc: settings::Service, pal: Palette) {
-        let Some(k) = crate::cloud::kind(svc) else { return };
-        ui.label(egui::RichText::new(format!("Files go into your own {} and get a link anyone with it can open. {} wants each program registered once, free: ", k.name, k.name) + k.how).small().color(pal.weak));
-        ui.horizontal(|ui| {
-            if ui.small_button(format!("Open the {} page", k.name)).clicked() {
-                tasks::open_url(k.register);
-            }
-            if ui.small_button("Copy the redirect address").clicked() {
-                tasks::copy_text(crate::cloud::REDIRECT);
-            }
-        });
-        let key = match svc {
-            settings::Service::Dropbox => (&mut s.dropbox_app_key, "App key"),
-            settings::Service::OneDrive => (&mut s.onedrive_client_id, "Application (client) ID"),
-            _ => (&mut s.gdrive_client_id, "Client ID"),
-        };
-        ui.horizontal(|ui| {
-            ui.label(key.1);
-            ui.add(egui::TextEdit::singleline(key.0).desired_width(320.0));
-        });
-        if svc == settings::Service::GoogleDrive {
-            ui.horizontal(|ui| {
-                ui.label("Client secret");
-                ui.add(egui::TextEdit::singleline(&mut s.gdrive_client_secret).password(true).desired_width(320.0));
-            });
-        }
-        ui.horizontal(|ui| {
-            if crate::cloud::signed_in(svc) {
-                crate::icons::label(ui, &format!("✔ Signed in to {}", k.name), Some(pal.accent));
-                if ui.small_button("Sign out").clicked() {
-                    crate::cloud::sign_out(svc);
-                }
-            } else if ui.button(format!("Sign in to {}…", k.name)).on_hover_text("Opens the sign-in page in your browser; come back here when it says you're signed in.").clicked() {
-                let (shared, s) = (self.shared.clone(), s.clone());
-                self.toast(format!("Sign in to {} in your browser…", k.name), false);
-                std::thread::spawn(move || {
-                    shared.send(match crate::cloud::sign_in(&s, svc) {
-                        Ok(()) => Event::Status(format!("Signed in to {}.", svc.short())),
-                        Err(e) => Event::Failed(format!("Signing in to {} didn't work: {e}", svc.short())),
-                    });
-                });
-            }
-        });
-    }
-
-    /// Upload a tiny picture to the chosen destination and show the link.
-    fn test_button(&mut self, ui: &mut egui::Ui, s: &Settings, pal: Palette) {
-        ui.horizontal(|ui| {
-            if ui.button(format!("Test {} with a tiny picture", s.service.short())).clicked() {
-                let ready = if crate::cloud::kind(s.service).is_some() { Ok(()) } else { crate::upload::effective(s).map(|_| ()) };
-                match ready {
-                    Ok(()) => {
-                        self.upload_test = Some("Testing…".into());
-                        let shared = self.shared.clone();
-                        let s = s.clone();
-                        std::thread::spawn(move || {
-                            let p = std::env::temp_dir().join("sharecrab-test.png");
-                            let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([79, 195, 247, 255]));
-                            let msg = match img.save(&p).map_err(|e| e.to_string()).and_then(|_| crate::upload::send(&s, &p)) {
-                                Ok(url) => Event::Status(format!("Test worked: {url}")),
-                                Err(e) => Event::Failed(format!("Test failed: {e}")),
-                            };
-                            shared.send(msg);
-                        });
-                    }
-                    Err(e) => self.upload_test = Some(e),
-                }
-            }
-            if let Some(t) = &self.upload_test {
-                ui.label(egui::RichText::new(t).color(pal.weak));
-            }
-        });
-    }
-
-    fn history_window(&mut self, ui: &mut egui::Ui, pal: Palette) {
-        ui.horizontal(|ui| {
-            self.search_box(ui, 320.0, pal);
-            ui.label(egui::RichText::new(format!("{} items", self.items.len())).color(pal.weak));
-        });
-        ui.separator();
-        let rows: Vec<Item> = self.found().into_iter().take(2000).map(|i| self.items[i].clone()).collect();
-        let mut remove = None;
-        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("history").striped(true).num_columns(5).spacing([10.0, 6.0]).show(ui, |ui| {
-                ui.strong("When");
-                ui.strong("Name");
-                ui.strong("Kind");
-                ui.strong("Size");
-                ui.strong("Link");
-                ui.end_row();
-                for it in &rows {
-                    ui.label(&it.time);
-                    let r = ui
-                        .scope(|ui| {
-                            ui.set_max_width(230.0);
-                            ui.add(egui::Label::new(it.file_name()).truncate().sense(Sense::click()))
-                        })
-                        .inner;
-                    if r.double_clicked() {
-                        tasks::open_path(Path::new(&it.path));
-                    }
-                    let mut res = None;
-                    r.on_hover_text(&it.path).context_menu(|ui| res = self.item_menu(ui, it));
-                    if res.is_some() {
-                        remove = res;
-                    }
-                    ui.label(format!("{:?}", it.kind));
-                    ui.label(human_size(it.bytes));
-                    // Where the picture is kept: its online link, or its folder on this PC.
-                    if !it.url.is_empty() {
-                        crate::icons::hyperlink(ui, &format!("🌐 {}", short_link(&it.url)), &it.url).on_hover_text(&it.url);
-                    } else if it.exists() {
-                        // The last folders without the repeated "Screenshots", e.g.
-                        // "Sharecrab › 2026-11" or "From ShareX › 2026-11".
-                        let parts: Vec<String> = Path::new(&it.path)
-                            .parent()
-                            .map(|d| {
-                                d.components()
-                                    .rev()
-                                    .map(|c| c.as_os_str().to_string_lossy().trim_end_matches('\\').to_string())
-                                    .filter(|c| !c.eq_ignore_ascii_case("Screenshots"))
-                                    .take(2)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let folder = if parts.is_empty() {
-                            "folder".to_string()
-                        } else {
-                            parts.into_iter().rev().collect::<Vec<_>>().join(" › ")
-                        };
-                        let r = crate::icons::link(ui, &format!("📁 {folder}"))
-                            .on_hover_text(format!("{}\nClick to show it in its folder", it.path));
-                        if r.clicked() {
-                            tasks::show_in_folder(Path::new(&it.path));
-                        }
-                    } else {
-                        ui.label(egui::RichText::new("file moved or deleted").color(pal.weak));
-                    }
-                    ui.end_row();
-                }
-            });
-        });
-        if let Some((id, del)) = remove {
-            self.remove_item(id, del);
-        }
-    }
-
-    fn draw_toasts(&mut self, ctx: &egui::Context, pal: Palette) {
-        self.toasts.retain(|t| t.at.elapsed() < Duration::from_secs(if t.error { 8 } else { 4 }));
-        if self.toasts.is_empty() {
-            return;
-        }
-        egui::Area::new(egui::Id::unique("toasts"))
-            .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -14.0))
-            .interactable(false)
-            .show(ctx, |ui| {
-                for t in &self.toasts {
-                    Frame::new()
-                        .fill(if t.error { Color32::from_rgb(0x6B, 0x1F, 0x1F) } else { pal.tile_hover })
-                        .stroke(Stroke::new(1.0, pal.sep))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.set_max_width(380.0);
-                            ui.label(egui::RichText::new(&t.text).color(if t.error { Color32::WHITE } else { pal.text }));
-                        });
-                    ui.add_space(6.0);
-                }
-            });
-    }
-}
-
-// ------------------------------------------------------------- settings pages
-
-
-fn task_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette, part: usize) {
-    // Capture: one card per setting, as the About page. Settings shows one part at a time.
-    if part == 0 {
-    settings_switch(ui, pal, "\u{E962}", "Show the mouse pointer", "In screenshots.", &mut s.show_cursor);
-    settings_switch(
-        ui,
-        pal,
-        "\u{E740}",
-        "Never take me out of fullscreen games",
-        "With a fullscreen game in front nothing pops up: captures take the whole game screen, recordings record it, read through the graphics driver (no black screenshots).",
-        &mut s.never_leave_fullscreen,
-    );
-    about_card(ui, pal, "\u{E916}", "Delay before capture", "Time to get the screen ready after the hotkey.", |ui| {
-        ui.add(egui::DragValue::new(&mut s.capture_delay_secs).range(0.0..=60.0).speed(0.1).suffix(" s"));
-    });
-    settings_switch(
-        ui,
-        pal,
-        "\u{E73F}",
-        "Capture windows see-through, with their shadow",
-        "Active-window captures keep round corners see-through and the shadow around them (PNG). A plain backdrop shows behind the window a moment while it's taken.",
-        &mut s.window_transparent,
-    );
-    let mut fixed = s.custom_region.is_some();
-    let fixed_sub = match s.custom_region {
-        Some([x, y, w, h]) => format!("Used by the fixed-region hotkeys: {w}×{h} at ({x}, {y})."),
-        None => "Used by the fixed-region hotkeys; picked on screen the first time.".to_string(),
-    };
-    if settings_switch(ui, pal, "\u{E71E}", "Fixed region", &fixed_sub, &mut fixed) {
-        s.custom_region = if fixed { Some(s.last_region.unwrap_or([0, 0, 800, 600])) } else { None };
-    }
-    if s.custom_region.is_some() {
-        settings_card_below(ui, pal, "\u{E70F}", "Fixed region's place and size", "In screen pixels.", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let last = s.last_region;
-                if let Some(r) = s.custom_region.as_mut() {
-                    for (v, t) in r.iter_mut().zip(["x ", "y ", "width ", "height "]) {
-                        ui.add(egui::DragValue::new(v).prefix(t).range(if t.starts_with('w') || t.starts_with('h') { 2..=20_000 } else { -20_000..=20_000 }));
-                    }
-                    if last.is_some() && ui.small_button("Use the last region").clicked() {
-                        *r = last.unwrap_or(*r);
-                    }
-                }
-            });
-        });
-    }
-    about_card(ui, pal, "\u{E8FD}", "Scrolling capture", "Who scrolls the page; its bar can switch either way while it runs.", |ui| {
-        ui.selectable_value(&mut s.scroll_yourself, true, "I scroll myself");
-        ui.selectable_value(&mut s.scroll_yourself, false, "Sharecrab scrolls");
-    });
-    let auto_sub = format!("A capture every {} s{}.", s.auto_capture_secs, if s.auto_capture_last_region { " of the last region" } else { " of the whole screen" });
-    about_card(ui, pal, "\u{E72C}", "Auto capture", &auto_sub, |ui| {
-        ui.checkbox(&mut s.auto_capture_last_region, "last region");
-        ui.add(egui::DragValue::new(&mut s.auto_capture_secs).range(1..=86_400).suffix(" s"));
-    });
-    }
-    // After capture: one titled box per setting.
-    if part == 1 {
-        let pad_sub = format!("Space ({} px), round corners and a colour background around each capture, when Beautify is on in After capture tasks.", s.beautify_pad);
-        settings_card_below(ui, pal, "\u{E790}", "Beautify", &pad_sub, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Space around");
-                ui.add(egui::DragValue::new(&mut s.beautify_pad).range(0..=400).suffix(" px"));
-                ui.label("Corners");
-                ui.add(egui::DragValue::new(&mut s.beautify_radius).range(0.0..=200.0));
-                ui.label("Colours");
-                for c in &mut s.beautify_colours {
-                    ui.color_edit_button_srgb(c);
-                }
-            });
-        });
-        let effects = crate::imgtools::Effect::ALL;
-        let cur = effects[s.effect.min(effects.len() - 1)];
-        about_card(ui, pal, "\u{E91B}", "Image effect", "Applied to each capture when Image effect is on in After capture tasks.", |ui| {
-            egui::ComboBox::from_id_salt("capture-effect").selected_text(cur.label()).show_ui(ui, |ui| {
-                for (i, e) in effects.iter().enumerate() {
-                    ui.selectable_value(&mut s.effect, i, e.label());
-                }
-            });
-        });
-        if cur.has_strength() {
-            about_card(ui, pal, "\u{E9D2}", "Effect strength", "How strong the image effect is.", |ui| {
-                ui.add(egui::Slider::new(&mut s.effect_strength, -100.0..=100.0));
-            });
-        }
-        settings_card_below(ui, pal, "\u{E768}", "Actions", "Other programs run on each capture; %input is the file. Tick one to use it.", |ui| {
-            let mut remove = None;
-            for (i, a) in s.actions.iter_mut().enumerate() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut a.enabled, "");
-                    ui.add(egui::TextEdit::singleline(&mut a.name).desired_width(90.0).hint_text("name"));
-                    ui.add(egui::TextEdit::singleline(&mut a.program).desired_width(200.0).hint_text("program"));
-                    if ui.small_button("Choose\u{2026}").clicked() {
-                        if let Some(f) = rfd::FileDialog::new().add_filter("Programs", &["exe", "bat", "cmd"]).pick_file() {
-                            a.program = f.display().to_string();
-                        }
-                    }
-                    ui.add(egui::TextEdit::singleline(&mut a.args).desired_width(90.0).hint_text("\"%input\""));
-                    ui.checkbox(&mut a.hidden, "hidden");
-                    if ui.small_button("Remove").clicked() {
-                        remove = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = remove {
-                s.actions.remove(i);
-            }
-            if ui.button("Add an action").clicked() {
-                s.actions.push(settings::ExternalAction { name: String::new(), program: String::new(), args: "\"%input\"".into(), enabled: true, hidden: false });
-            }
-        });
-    }
-    // Image: one card per setting.
-    if part == 2 {
-    about_card(ui, pal, "\u{E91B}", "Picture format", "PNG and WebP are lossless: every pixel exactly as on the screen.", |ui| {
-        egui::ComboBox::from_id_salt("fmt").selected_text(s.image_format.label()).show_ui(ui, |ui| {
-            for f in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
-                ui.selectable_value(&mut s.image_format, f, f.label());
-            }
-        });
-    });
-    settings_switch(ui, pal, "\u{E74E}", "Make saved PNGs smaller in the background", "With oxipng, same pixels: about 19 % smaller here. Squeezed a few seconds later, checked pixel by pixel, then swapped in.", &mut s.shrink_png);
-    settings_switch(ui, pal, "\u{E945}", "Save PNGs faster", "Same picture, files about 10 % bigger (13 ms instead of 70 ms for a 1440p screenshot).", &mut s.fast_png);
-    settings_switch(ui, pal, "\u{E71E}", "Sharper pictures in the gallery", "Its small pictures kept as big as shown (up to 1920 pixels); the cache uses more disk space.", &mut s.sharp_gallery);
-    about_card(ui, pal, "\u{E790}", "JPEG quality", "For JPEG pictures; higher keeps more detail.", |ui| {
-        ui.add(egui::Slider::new(&mut s.jpeg_quality, 10..=100));
-    });
-    let jpeg_sub = format!("Off: every screenshot stays a lossless PNG. On: ones bigger than {} KB become a smaller JPEG (ShareX's default, for small uploads).", s.auto_jpeg_kb);
-    about_card(ui, pal, "\u{E8B7}", "Big screenshots as JPEG", &jpeg_sub, |ui| {
-        switch(ui, pal, &mut s.auto_jpeg);
-        ui.add(egui::DragValue::new(&mut s.auto_jpeg_kb).range(64..=65536).suffix(" KB"));
-    });
-    if s.auto_jpeg {
-        settings_switch(ui, pal, "\u{E9D2}", "Pick the JPEG quality that fits", "Tries 100 down to 70 to stay under the size.", &mut s.auto_jpeg_quality);
-    }
-    }
-    // File names: one titled box per setting.
-    if part == 3 {
-        let info = crate::naming::NameInfo { process: "firefox".into(), title: "Example".into(), width: 1920, height: 1080 };
-        let name_sub = format!("Now: {}.png", crate::naming::expand(&s.name_pattern, &info, 1));
-        about_card(ui, pal, "\u{E8AC}", "File name", &name_sub, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.name_pattern).desired_width(170.0));
-        });
-        let window_sub = format!("For active-window captures. Now: {}.png", crate::naming::expand(&s.name_pattern_window, &info, 1));
-        about_card(ui, pal, "\u{E737}", "Window capture's file name", &window_sub, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.name_pattern_window).desired_width(170.0));
-        });
-        settings_card_below(ui, pal, "\u{E946}", "Codes for names", "Put these in a name; they're filled in when the file is saved.", |ui| {
-            for line in [
-                "%ra{n}  random letters      %rn{n}  random digits",
-                "%y %mo %d  date      %h %mi %s %ms  time      %unix  seconds since 1970",
-                "%pn  program      %t  window title      %width %height  size",
-            ] {
-                ui.label(egui::RichText::new(line).small().color(pal.weak));
-            }
-        });
-    }
-    // AI analysis: one titled box per setting.
-    if part == 4 {
-        about_card(ui, pal, "\u{E909}", "Service address", "Any OpenAI-style service: OpenAI, OpenRouter, or one on this PC such as Ollama (http://localhost:11434/v1/chat/completions, no key), so nothing leaves the computer.", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.ai_endpoint).desired_width(220.0));
-        });
-        about_card(ui, pal, "\u{E945}", "Model", "Which of the service's models answers.", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.ai_model).desired_width(170.0));
-        });
-        about_card(ui, pal, "\u{E8BD}", "Question", "What the \"Analyse a part of the screen\" hotkey asks about that part.", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.ai_prompt).desired_width(220.0));
-        });
-        about_card(ui, pal, "\u{E8D7}", "Key", "Kept in Windows' Credential Manager, never in a file.", |ui| {
-            static KEY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-            if crate::analyze::has_key() && ui.small_button("Forget").clicked() {
-                let _ = crate::analyze::set_key("");
-            }
-            if let Ok(mut k) = KEY.lock() {
-                if ui.small_button("Keep").clicked() {
-                    let _ = crate::analyze::set_key(&k);
-                    k.clear();
-                }
-                ui.add(egui::TextEdit::singleline(&mut *k).password(true).hint_text(if crate::analyze::has_key() { "kept (type to replace)" } else { "none" }).desired_width(150.0));
-            }
-        });
-    }
-    // Text reading: one titled box per setting.
-    if part == 5 {
-        about_card(ui, pal, "\u{E8D2}", "Language", "Like en, de, fr or ja; empty reads in Windows' own language.", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.ocr_language).desired_width(80.0));
-        });
-        about_card(ui, pal, "\u{E71E}", "Enlarge first", "Small text is read better from a bigger picture.", |ui| {
-            ui.add(egui::Slider::new(&mut s.ocr_scale, 1.0..=4.0).step_by(0.5).suffix("×"));
-        });
-        settings_switch(ui, pal, "\u{E8FD}", "Put all text on one line", "Lines joined with spaces.", &mut s.ocr_single_line);
-        settings_switch(ui, pal, "\u{E8C8}", "Copy the text right away", "Straight to the clipboard when it's read.", &mut s.ocr_auto_copy);
-    }
-    let rec_preview = std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("recording");
-    if rec_preview {
-        s.webcam = true;
-        s.record_desktop_audio = true;
-    }
-    // Screen recording: one titled box per setting, in groups.
-    if part == 6 {
-        about_card(ui, pal, "\u{E714}", "Recorder", "Built-in: Windows' own H.264 encoder (MP4 and GIF, no ffmpeg needed). ffmpeg: more video formats.", |ui| {
-            ui.selectable_value(&mut s.recorder_native, false, "ffmpeg");
-            ui.selectable_value(&mut s.recorder_native, true, "Built-in");
-        });
-        if s.recorder_native {
-            let m = crate::capture::cursor_monitor();
-            let q_sub = if s.auto_bitrate {
-                format!("Fitted to the recording; this screen at {} frames: up to {} kbps. Uses the graphics card's encoder when there is one.", s.record_fps, settings::quality_bitrate_kbps(m.w, m.h, s.record_fps, s.video_quality))
-            } else {
-                "A fixed bitrate (the original's: 10000 kbps). Uses the graphics card's encoder when there is one.".to_string()
-            };
-            settings_card_below(ui, pal, "\u{E9D2}", "Quality", &q_sub, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut s.auto_bitrate, "Automatic").on_hover_text("1080p at 30 frames 10,000 kbps, 1440p at 30 15,500, 1440p at 60 31,000, 4K at 60 70,000. Still or simple pictures use much less.");
-                    if s.auto_bitrate {
-                        for (i, (name, _, _, measured)) in settings::VIDEO_QUALITY.iter().enumerate() {
-                            ui.selectable_value(&mut s.video_quality, i as u8, *name).on_hover_text(format!("Measured: {measured}. Still or simple pictures use far less."));
-                        }
-                    } else {
-                        ui.add(egui::DragValue::new(&mut s.native_bitrate_kbps).range(500..=100_000).speed(100).suffix(" kbps"));
-                    }
-                });
-            });
-        }
-        let found = crate::record::find_ffmpeg(&s.ffmpeg_path);
-        let ff_sub = match &found {
-            Some(p) => format!("Using {}", p.display()),
-            None if s.recorder_native => "Not found; not needed for the built-in recorder, only for other video formats.".to_string(),
-            None => "Not found: install it (winget install ffmpeg) or choose ffmpeg.exe.".to_string(),
-        };
-        about_card(ui, pal, "\u{E8B7}", "ffmpeg", &ff_sub, |ui| {
-            if ui.button("Browse…").clicked() {
-                if let Some(f) = rfd::FileDialog::new().add_filter("ffmpeg", &["exe"]).pick_file() {
-                    s.ffmpeg_path = f.display().to_string();
-                }
-            }
-            ui.add(egui::TextEdit::singleline(&mut s.ffmpeg_path).hint_text("found automatically").desired_width(150.0));
-        });
-
-        settings_heading(ui, "While recording");
-        settings_switch(ui, pal, "\u{E962}", "Show the mouse pointer", "In recordings.", &mut s.record_cursor);
-        settings_switch(ui, pal, "\u{E7B3}", "Highlight the mouse pointer", "A yellow ring around it, orange while a button is held, so clicks can be followed.", &mut s.record_highlight);
-        settings_switch(ui, pal, "\u{E769}", "Recording bar", "A small bar with the time, pause and stop. Kept out of recordings and screenshots; not shown over fullscreen games.", &mut s.record_bar);
-        about_card(ui, pal, "\u{E916}", "Start after", "A countdown before recording starts.", |ui| {
-            ui.add(egui::DragValue::new(&mut s.record_delay_secs).range(0..=60).custom_formatter(|v, _| if v < 1.0 { "right away".into() } else { format!("{v:.0} s") }));
-        });
-        about_card(ui, pal, "\u{E71A}", "Stop by itself after", "Recordings end on their own after this long.", |ui| {
-            ui.add(egui::DragValue::new(&mut s.record_length_secs).range(0..=86_400).custom_formatter(|v, _| if v < 1.0 { "never".into() } else { format!("{v:.0} s") }));
-        });
-        about_card(ui, pal, "\u{E706}", "HDR screens", "How an HDR screen's highlights become a normal video's colours.", |ui| {
-            egui::ComboBox::from_id_salt("hdr").width(200.0).selected_text(s.hdr_mode.label()).show_ui(ui, |ui| {
-                for m in crate::gpu::HdrMode::ALL {
-                    ui.selectable_value(&mut s.hdr_mode, m, m.label());
-                }
-            });
-        });
-        settings_switch(ui, pal, "\u{E91B}", "Exact copy", "Also keep each recording as an animated .webp beside it, every pixel 0 of 255 off (no sound; not for fullscreen games).", &mut s.exact_copy);
-
-        settings_heading(ui, "Webcam");
-        settings_card_below(ui, pal, "\u{E714}", "Webcam in recordings", "In a corner of videos and GIFs.", |ui| {
-            webcam_options(ui, s, pal);
-        });
-
-        settings_heading(ui, "Sound");
-        settings_switch(ui, pal, "\u{E767}", "Record desktop sound", "What the computer plays.", &mut s.record_desktop_audio);
-        if s.record_desktop_audio {
-            about_card(ui, pal, "\u{E767}", "Desktop volume", "How loud the desktop sound is in the recording.", |ui| {
-                ui.add(egui::Slider::new(&mut s.desktop_volume, 0..=400).logarithmic(true).suffix(" %"));
-            });
-        }
-        settings_card_below(ui, pal, "\u{E720}", "Microphone", "Recorded beside the desktop sound, each its own track in the MP4.", |ui| {
-            microphone_picker(ui, s, pal);
-            if !s.record_mic.is_empty() {
-                ui.add(egui::Slider::new(&mut s.mic_volume, 0..=400).logarithmic(true).suffix(" %").text("volume"));
-            }
-        });
-        let mut wav = s.audio_wav_files;
-        if settings_switch(ui, pal, "\u{E74E}", "Each sound as its own file too", "Saved as .wav beside the recording. GIFs have no sound.", &mut wav) && (s.record_desktop_audio || !s.record_mic.is_empty()) {
-            s.audio_wav_files = wav;
-        }
-
-        settings_heading(ui, "Video (ffmpeg)");
-        let codec_sub = if s.video_codec == "libvpx-vp9" {
-            "Saved as .webm.".to_string()
-        } else if !crate::record::codec_uses_crf(&s.video_codec) {
-            "Graphics-card encoders need a matching card and driver.".to_string()
-        } else {
-            "Used when ffmpeg records.".to_string()
-        };
-        about_card(ui, pal, "\u{E714}", "Encoder", &codec_sub, |ui| {
-            egui::ComboBox::from_id_salt("codec").width(200.0).selected_text(crate::record::codec_label(&s.video_codec)).show_ui(ui, |ui| {
-                for (c, label) in crate::record::VIDEO_CODECS {
-                    ui.selectable_value(&mut s.video_codec, c.to_string(), label);
-                }
-            });
-        });
-        about_card(ui, pal, "\u{E916}", "Frame rate", "Pictures a second.", |ui| {
-            ui.add(egui::DragValue::new(&mut s.record_fps).range(1..=120).suffix(" fps"));
-        });
-        let crf_codec = crate::record::codec_uses_crf(&s.video_codec);
-        if crf_codec {
-            about_card(ui, pal, "\u{E9D2}", "Size control", "By quality (CRF) or by bitrate.", |ui| {
-                ui.selectable_value(&mut s.record_use_bitrate, true, "Bitrate");
-                ui.selectable_value(&mut s.record_use_bitrate, false, "Quality (CRF)");
-            });
-        }
-        if crf_codec && !s.record_use_bitrate {
-            about_card(ui, pal, "\u{E790}", "Quality", "Lower is better and bigger.", |ui| {
-                ui.add(egui::Slider::new(&mut s.record_crf, 0..=51));
-            });
-        } else {
-            about_card(ui, pal, "\u{E9D2}", "Bitrate", "How much data a second of video gets.", |ui| {
-                ui.add(egui::DragValue::new(&mut s.record_bitrate_kbps).range(100..=100000).speed(50).suffix(" kbps"));
-            });
-        }
-        if crf_codec {
-            about_card(ui, pal, "\u{E945}", "Speed", "Faster saves time, slower makes smaller files.", |ui| {
-                egui::ComboBox::from_id_salt("preset").selected_text(s.record_preset.clone()).show_ui(ui, |ui| {
-                    for p in crate::record::presets() {
-                        ui.selectable_value(&mut s.record_preset, p.to_string(), *p);
-                    }
-                });
-            });
-        }
-
-        settings_heading(ui, "GIF");
-        about_card(ui, pal, "\u{E916}", "Frame rate", "Pictures a second in GIFs.", |ui| {
-            ui.add(egui::DragValue::new(&mut s.gif_fps).range(1..=60).suffix(" fps"));
-        });
-        about_card(ui, pal, "\u{E790}", "Colours from", "Where the GIF's 256 colours are picked from.", |ui| {
-            egui::ComboBox::from_id_salt("gif-stats").selected_text(stats_label(&s.gif_stats_mode)).show_ui(ui, |ui| {
-                for m in crate::record::GIF_STATS_MODES {
-                    ui.selectable_value(&mut s.gif_stats_mode, m.to_string(), stats_label(m));
-                }
-            });
-        });
-        about_card(ui, pal, "\u{E71E}", "Dithering", "How colours between the 256 are mixed.", |ui| {
-            egui::ComboBox::from_id_salt("gif-dither").selected_text(s.gif_dither.clone()).show_ui(ui, |ui| {
-                for d in crate::record::GIF_DITHERS {
-                    ui.selectable_value(&mut s.gif_dither, d.to_string(), d);
-                }
-            });
-        });
-        if s.gif_dither == "bayer" {
-            about_card(ui, pal, "\u{E71E}", "Bayer scale", "The dithering pattern's size.", |ui| {
-                ui.add(egui::Slider::new(&mut s.gif_bayer_scale, 0..=5));
-            });
-        }
-        let reset = about_card(ui, pal, "\u{E72C}", "Reset recording options", "The encoder, frame rates, quality and GIF settings back to how they started.", |ui| ui.button("Reset").clicked());
-        if reset {
-            let d = Settings::default();
-            s.video_codec = d.video_codec;
-            s.record_fps = d.record_fps;
-            s.record_crf = d.record_crf;
-            s.record_preset = d.record_preset;
-            s.record_use_bitrate = d.record_use_bitrate;
-            s.record_bitrate_kbps = d.record_bitrate_kbps;
-            s.gif_fps = d.gif_fps;
-            s.gif_stats_mode = d.gif_stats_mode;
-            s.gif_dither = d.gif_dither;
-            s.gif_bayer_scale = d.gif_bayer_scale;
-        }
-    }
-}
-
-/// Sharecrab's questions all look alike: an icon, a title and a line or two, centred, over
-/// centred buttons (the main one filled blue, on the right).
-fn ask_head(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, text: &str) {
-    ui.vertical_centered(|ui| {
-        ui.label(egui::RichText::new(icon).family(egui::FontFamily::Name(ICONS.into())).size(30.0).color(pal.accent));
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(title).size(18.0).strong());
-        ui.label(egui::RichText::new(text).color(pal.weak));
-    });
-}
-
-/// A question's buttons, centred: (label, main). Returns the one clicked.
-fn ask_buttons(ui: &mut egui::Ui, buttons: &[(&str, bool)]) -> Option<usize> {
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let widths: Vec<f32> = buttons
-        .iter()
-        .map(|(l, main)| (ui.painter().layout_no_wrap(l.to_string(), font.clone(), Color32::WHITE).size().x + 40.0).max(if *main { 140.0 } else { 110.0 }))
-        .collect();
-    let gap = 10.0;
-    let total = widths.iter().sum::<f32>() + gap * buttons.len().saturating_sub(1) as f32;
-    let mut picked = None;
-    ui.horizontal(|ui| {
-        ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
-        ui.spacing_mut().item_spacing.x = gap;
-        for (k, ((label, main), w)) in buttons.iter().zip(&widths).enumerate() {
-            let b = if *main {
-                egui::Button::new(egui::RichText::new(*label).strong().color(Color32::WHITE)).fill(ui.visuals().selection.bg_fill)
-            } else {
-                egui::Button::new(*label)
-            };
-            if ui.add_sized([*w, 32.0], b).clicked() {
-                picked = Some(k);
-            }
-        }
-    });
-    picked
-}
-
-/// A question in the middle of the app, the rest dimmed until it's answered. Returns what the
-/// contents returned, and whether it was waved away (Esc, or a click beside it).
-fn ask_modal<R>(ctx: &egui::Context, id: &str, pal: Palette, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> (R, bool) {
-    let frame = egui::Frame::NONE.fill(pal.panel).stroke(Stroke::new(1.0, pal.edge)).corner_radius(egui::CornerRadius::same(8)).inner_margin(Margin::same(18));
-    let r = egui::Modal::new(egui::Id::unique(id)).frame(frame).show(ctx, |ui| {
-        ui.set_width(width);
-        add(ui)
-    });
-    let close = r.should_close();
-    (r.inner, close)
-}
-
-/// The update window's inside: what's new, Later and Install now (or the download filling).
-/// Returns (install now, later).
-fn update_popup_body(ui: &mut egui::Ui, pal: Palette, version: &str, notes: &str, downloading: bool) -> (bool, bool) {
-    let (mut go, mut later) = (false, false);
-    ask_head(ui, pal, "\u{E896}", "Sharecrab has a new version", &format!("Version {version} is out; you have {}. Your settings and pictures are kept.", crate::updates::shown_version()));
-    if !notes.trim().is_empty() {
-        ui.add_space(6.0);
-        egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
-            ui.label(egui::RichText::new(notes).small());
-        });
-    }
-    ui.add_space(12.0);
-    if downloading {
-        // The download, filling from the left as on the About page.
-        let f = crate::updates::progress().and_then(|(_, f)| f).unwrap_or(0.0);
-        ui.add(egui::ProgressBar::new(f).fill(pal.accent.linear_multiply(0.6)).text(format!("Downloading\u{2026} {}%", (f * 100.0).round() as u32)));
-        return (false, false);
-    }
-    match ask_buttons(ui, &[("Later", false), ("Install now", true)]) {
-        Some(0) => later = true,
-        Some(_) => go = true,
-        None => {}
-    }
-    (go, later)
-}
-
-/// A heading over a group of boxes inside a part of Settings.
-fn settings_heading(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(12.0);
-    ui.label(egui::RichText::new(title).size(16.0).strong());
-    ui.add_space(4.0);
-}
-
-/// Cameras Windows knows, kept for this run (looked up when the webcam is switched on; no camera
-/// is started for that).
-static CAMS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
-
-fn webcam_options(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-    ui.checkbox(&mut s.webcam, "Show the webcam in recordings (video and GIF)");
-    if !s.webcam {
-        return;
-    }
-    let list = CAMS.lock().ok().and_then(|mut c| Some(c.get_or_insert_with(crate::webcam::cameras).clone())).unwrap_or_default();
-    ui.indent("webcam", |ui| {
-        egui::Grid::new("webcam-opts").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label("Camera");
-            ui.horizontal(|ui| {
-                let shown = if s.webcam_device.is_empty() { "First camera" } else { s.webcam_device.as_str() }.to_string();
-                egui::ComboBox::from_id_salt("cam").width(150.0).selected_text(shown).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut s.webcam_device, String::new(), "First camera");
-                    for c in &list {
-                        ui.selectable_value(&mut s.webcam_device, c.clone(), c);
-                    }
-                });
-                if ui.small_button("Look again").clicked() {
-                    let found = crate::webcam::cameras();
-                    if let Ok(mut c) = CAMS.lock() {
-                        *c = Some(found);
-                    }
-                }
-                if list.is_empty() {
-                    ui.label(egui::RichText::new("no camera connected").small().color(pal.weak));
-                }
-            });
-            ui.end_row();
-            ui.label("Where");
-            ui.horizontal_wrapped(|ui| {
-                for c in crate::webcam::Corner::ALL {
-                    ui.selectable_value(&mut s.webcam_corner, c, c.label());
-                }
-            });
-            ui.end_row();
-            ui.label("Shape");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut s.webcam_round, false, "Rectangle");
-                ui.selectable_value(&mut s.webcam_round, true, "Circle");
-                ui.checkbox(&mut s.webcam_mirror, "Mirrored");
-            });
-            ui.end_row();
-            ui.label("Size");
-            ui.add(egui::Slider::new(&mut s.webcam_width, 5..=100).suffix(" % of the width"));
-            ui.end_row();
-            ui.label("Distance to the edge");
-            ui.add(egui::DragValue::new(&mut s.webcam_margin).range(0..=500).suffix(" px"));
-            ui.end_row();
-        });
-    });
-}
-
-/// Microphones Windows knows, kept for this run (looked up when the picker is first opened).
-static MICS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
-
-fn microphone_picker(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-    ui.horizontal(|ui| {
-        ui.label("Microphone");
-        let list = MICS.lock().ok().and_then(|m| m.clone());
-        let shown = if s.record_mic.is_empty() { "None".to_string() } else { s.record_mic.clone() };
-        let r = egui::ComboBox::from_id_salt("mic").width(260.0).selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(&mut s.record_mic, String::new(), "None");
-            ui.selectable_value(&mut s.record_mic, settings::DEFAULT_MIC.to_string(), settings::DEFAULT_MIC);
-            for m in list.iter().flatten() {
-                ui.selectable_value(&mut s.record_mic, m.clone(), m);
-            }
-        });
-        if list.is_none() || r.response.clicked() && list.is_none() {
-            let found = crate::audio::microphones();
-            if let Ok(mut m) = MICS.lock() {
-                *m = Some(found);
-            }
-        }
-        if ui.small_button("Look again").clicked() {
-            let found = crate::audio::microphones();
-            if let Ok(mut m) = MICS.lock() {
-                *m = Some(found);
-            }
-        }
-        if list.as_ref().is_some_and(|l| l.is_empty()) {
-            ui.label(egui::RichText::new("none connected").color(pal.weak));
-        }
-    });
-}
-fn stats_label(m: &str) -> &'static str {
-    match m {
-        "diff" => "Changes between frames",
-        "single" => "Each frame separately",
-        _ => "The whole recording",
-    }
-}
-
-const KEYS: &[u32] = &[
-    0x2C, 0x13, 0x91, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A,
-    0x7B, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
-    0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A,
-];
-
-fn hotkey_settings(ui: &mut egui::Ui, s: &mut Settings, problems: &[String], pal: Palette) {
-    if !problems.is_empty() {
-        crate::icons::label(ui, &format!("⚠ Taken by another program: {}", problems.join(", ")), Some(Color32::from_rgb(0xE5, 0x73, 0x73)));
-        ui.label(
-            egui::RichText::new("Tip: Windows may use Print Screen for its own Snipping Tool (Settings › Accessibility › Keyboard).")
-                .small()
-                .color(pal.weak),
-        );
-        ui.add_space(4.0);
-    }
-    let mut remove = None;
-    // Rows repeating an earlier row's keys: only the first one works.
-    let repeats: Vec<Option<usize>> = s
-        .hotkeys
-        .iter()
-        .enumerate()
-        .map(|(i, hk)| (hk.key != 0).then(|| s.hotkeys[..i].iter().position(|o| o.key != 0 && o.combo() == hk.combo())).flatten())
-        .collect();
-    let first_labels: Vec<&'static str> = s.hotkeys.iter().map(|h| h.action.label()).collect();
-    egui::Grid::new("hotkeys").num_columns(8).spacing([8.0, 6.0]).show(ui, |ui| {
-        for (i, hk) in s.hotkeys.iter_mut().enumerate() {
-            egui::ComboBox::from_id_salt(("act", i)).width(200.0).selected_text(hk.action.label()).show_ui(ui, |ui| {
-                for a in Action::ALL {
-                    ui.selectable_value(&mut hk.action, a, a.label());
-                }
-            });
-            ui.checkbox(&mut hk.ctrl, "Ctrl");
-            ui.checkbox(&mut hk.alt, "Alt");
-            ui.checkbox(&mut hk.shift, "Shift");
-            ui.checkbox(&mut hk.win, "Win");
-            egui::ComboBox::from_id_salt(("key", i)).width(110.0).selected_text(settings::key_name(hk.key)).show_ui(ui, |ui| {
-                ui.selectable_value(&mut hk.key, 0, "None");
-                for k in KEYS {
-                    ui.selectable_value(&mut hk.key, *k, settings::key_name(*k));
-                }
-            });
-            if crate::icons::button(ui, "✖").on_hover_text("Remove").clicked() {
-                remove = Some(i);
-            }
-            match repeats.get(i).copied().flatten() {
-                Some(first) => {
-                    crate::icons::label(ui, &format!("⚠ Same keys as \"{}\"", first_labels[first]), Some(Color32::from_rgb(0xE5, 0x73, 0x73)));
-                }
-                None => {
-                    ui.label("");
-                }
-            }
-            ui.end_row();
-        }
-    });
-    if let Some(i) = remove {
-        s.hotkeys.remove(i);
-    }
-    ui.horizontal(|ui| {
-        if crate::icons::button(ui, "➕ Add").clicked() {
-            // A new row starts without keys, so it never clashes with one that already works.
-            s.hotkeys.push(Hotkey { action: Action::ActiveMonitor, ctrl: false, alt: false, shift: false, win: false, key: 0 });
-        }
-        if ui.button("Reset to defaults").clicked() {
-            s.hotkeys = settings::default_hotkeys();
-        }
-    });
-}
-
-fn kv_list(ui: &mut egui::Ui, id: &str, list: &mut Vec<(String, String)>) {
-    let mut remove = None;
-    egui::Grid::new(id).num_columns(3).spacing([6.0, 4.0]).show(ui, |ui| {
-        for (i, (k, v)) in list.iter_mut().enumerate() {
-            ui.add(egui::TextEdit::singleline(k).hint_text("name").desired_width(150.0));
-            ui.add(egui::TextEdit::singleline(v).hint_text("value").desired_width(240.0));
-            if crate::icons::button(ui, "✖").clicked() {
-                remove = Some(i);
-            }
-            ui.end_row();
-        }
-    });
-    if let Some(i) = remove {
-        list.remove(i);
-    }
-    if crate::icons::small_button(ui, "➕ Add").clicked() {
-        list.push((String::new(), String::new()));
-    }
-}
-
-fn uploader_settings(ui: &mut egui::Ui, s: &mut Settings, pal: Palette) {
-    ui.label(
-        egui::RichText::new("Send captures to your own server or any service that accepts a file upload (HTTP POST).")
-            .color(pal.weak),
-    );
-    ui.checkbox(&mut s.upload_image, "Upload every capture after it's taken");
-    egui::Grid::new("up").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-        ui.label("Name");
-        ui.add(egui::TextEdit::singleline(&mut s.uploader.name).desired_width(300.0));
-        ui.end_row();
-        ui.label("Request URL");
-        ui.add(egui::TextEdit::singleline(&mut s.uploader.request_url).hint_text("https://example.com/upload").desired_width(300.0));
-        ui.end_row();
-        ui.label("File form name");
-        ui.add(egui::TextEdit::singleline(&mut s.uploader.file_form_name).desired_width(120.0));
-        ui.end_row();
-        ui.label("Link from answer");
-        ui.add(egui::TextEdit::singleline(&mut s.uploader.url_template).desired_width(300.0));
-        ui.end_row();
-    });
-    ui.label(
-        egui::RichText::new("Use {response} for the whole answer, or {json:data.link} to read a field of a JSON answer.")
-            .small()
-            .color(pal.weak),
-    );
-    ui.collapsing("Headers", |ui| kv_list(ui, "headers", &mut s.uploader.headers));
-    ui.collapsing("Extra form fields", |ui| kv_list(ui, "args", &mut s.uploader.arguments));
-    s.uploader.enabled = !s.uploader.request_url.is_empty();
-}
-
-// ------------------------------------------------------------- small helpers
-
-/// A menu row that opens a page; marked while that page is showing.
-fn page_row(ui: &mut egui::Ui, pal: Palette, icon: &str, label: &str, current: bool) -> egui::Response {
-    if current {
-        let w = ui.available_width();
-        let top = ui.cursor().min;
-        let rect = Rect::from_min_size(top, egui::vec2(w, 30.0));
-        ui.painter().rect_filled(rect, CornerRadius::same(4), pal.hover);
-        ui.painter().rect_filled(
-            Rect::from_min_size(Pos2::new(rect.left(), rect.top() + 7.0), egui::vec2(3.0, 16.0)),
-            CornerRadius::same(2),
-            pal.accent,
-        );
-    }
-    row(ui, pal, icon, label.trim_end_matches("..."), false)
-}
-
-/// A card of the About page: an icon, a title with a line under it, and something on the right.
-fn about_card<R>(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: &str, right: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    about_card_filled(ui, pal, icon, title, sub, None, right)
-}
-
-/// A card whose background fills from the left up to `filled` (0..1), as a download goes.
-fn about_card_filled<R>(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: &str, filled: Option<f32>, right: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let mut out = None;
-    let mut under = None;
-    let card = egui::Frame::new()
-        .fill(pal.tile)
-        .stroke(Stroke::new(1.0, pal.sep))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            // A place under the text for the filling bar, drawn once the card's size is known.
-            under = Some(ui.painter().add(egui::Shape::Noop));
-            ui.set_width(ui.available_width());
-            // The right side's width as last drawn, so the text gets all the rest.
-            let width_id = ui.scope_id().with(("card-right", title));
-            let right_w = ui.ctx().data(|d| d.get_temp::<f32>(width_id)).unwrap_or(120.0);
-            let row = ui.horizontal(|ui| {
-                // Room for the icon; it's drawn once the card's height is known, in its middle.
-                ui.add_space(40.0);
-                ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - right_w - 16.0).max(120.0));
-                    ui.label(egui::RichText::new(title).size(14.5));
-                    ui.add(egui::Label::new(egui::RichText::new(sub).small().color(pal.weak)).wrap());
-                });
-                let side = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    out = Some(right(ui));
-                });
-                let used = side.response.rect.width();
-                if (used - right_w).abs() > 1.0 {
-                    ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
-                    ui.ctx().request_repaint();
-                }
-            });
-            let r = row.response.rect;
-            crate::icons::draw(ui.painter(), egui::pos2(r.left() + 12.0, r.center().y), icon, FontId::new(CARD_ICON, egui::FontFamily::Name(ICONS.into())), pal.text);
-        });
-    if let (Some(f), Some(idx)) = (filled, under) {
-        let r = card.response.rect.shrink(1.0);
-        let bar = egui::Rect::from_min_max(r.min, egui::pos2(r.left() + r.width() * f.clamp(0.0, 1.0), r.bottom()));
-        let round = CornerRadius { nw: 5, sw: 5, ne: if f >= 0.995 { 5 } else { 0 }, se: if f >= 0.995 { 5 } else { 0 } };
-        ui.painter().set(idx, egui::Shape::rect_filled(bar, round, pal.accent.linear_multiply(0.22)));
-    }
-    ui.add_space(6.0);
-    out.expect("the card's right side is drawn")
-}
-
-/// One setting as a card with an On/Off switch on the right. Returns whether it changed.
-fn settings_switch(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: &str, on: &mut bool) -> bool {
-    about_card(ui, pal, icon, title, sub, |ui| switch(ui, pal, on).changed())
-}
-
-/// A card whose controls sit under its title (a row of buttons, a list of choices).
-fn settings_card_below(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: &str, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(pal.tile)
-        .stroke(Stroke::new(1.0, pal.sep))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let head = ui.horizontal(|ui| {
-                ui.add_space(40.0);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(title).size(14.5));
-                    ui.add(egui::Label::new(egui::RichText::new(sub).small().color(pal.weak)).wrap());
-                });
-            });
-            let r = head.response.rect;
-            crate::icons::draw(ui.painter(), egui::pos2(r.left() + 12.0, r.center().y), icon, FontId::new(CARD_ICON, egui::FontFamily::Name(ICONS.into())), pal.text);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add_space(40.0);
-                ui.vertical(|ui| body(ui));
-            });
-        });
-    ui.add_space(6.0);
-}
-
-/// A card that opens something when clicked (the arrow on the right says so).
-fn about_link_card(ui: &mut egui::Ui, pal: Palette, icon: &str, title: &str, sub: &str) -> bool {
-    let before = ui.cursor().min;
-    about_card(ui, pal, icon, title, sub, |ui| {
-        ui.label(egui::RichText::new("\u{E8A7}").family(egui::FontFamily::Name(ICONS.into())).size(14.0).color(pal.weak));
-    });
-    let rect = egui::Rect::from_min_max(before, egui::pos2(ui.max_rect().right(), ui.cursor().min.y - 6.0));
-    let resp = ui.interact(rect, ui.scope_id().with(("about-link", title)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if resp.hovered() {
-        ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, pal.accent.gamma_multiply(0.6)), egui::StrokeKind::Inside);
-    }
-    resp.clicked()
-}
-
-/// An On/Off switch, as Windows settings have.
-fn switch(ui: &mut egui::Ui, pal: Palette, on: &mut bool) -> egui::Response {
-    let size = egui::vec2(40.0, 20.0);
-    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
-    if resp.clicked() {
-        *on = !*on;
-        resp.mark_changed();
-    }
-    let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-    let r = rect.height() / 2.0;
-    let fill = if *on { pal.accent } else { Color32::TRANSPARENT };
-    ui.painter().rect(rect, CornerRadius::same(r as u8), fill, Stroke::new(1.0, if *on { pal.accent } else { pal.weak }), egui::StrokeKind::Inside);
-    let x = egui::lerp((rect.left() + r)..=(rect.right() - r), t);
-    ui.painter().circle_filled(egui::pos2(x, rect.center().y), r * 0.6, if *on { pal.bg } else { pal.weak });
-    ui.label(if *on { "On" } else { "Off" });
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn row(ui: &mut egui::Ui, pal: Palette, icon: &str, label: &str, chevron: bool) -> egui::Response {
-    let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 30.0), Sense::click());
-    let painter = ui.painter();
-    if resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(4), pal.hover);
-    }
-    crate::icons::line(
-        painter,
-        rect.left() + 18.0,
-        rect.left() + 36.0,
-        rect.center().y,
-        (icon, FontId::new(16.0, egui::FontFamily::Name(ICONS.into())), pal.icon),
-        (label, FontId::proportional(14.0), pal.text),
-    );
-    if chevron {
-        let c = Pos2::new(rect.right() - 12.0, rect.center().y + crate::icons::cap_offset(painter, &FontId::proportional(14.0)));
-        let st = Stroke::new(1.4, pal.weak);
-        painter.line_segment([c + egui::vec2(-2.5, -4.5), c + egui::vec2(2.0, 0.0)], st);
-        painter.line_segment([c + egui::vec2(2.0, 0.0), c + egui::vec2(-2.5, 4.5)], st);
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn separator(ui: &mut egui::Ui, pal: Palette) {
-    let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 11.0), Sense::hover());
-    ui.painter().line_segment(
-        [Pos2::new(rect.left() + 6.0, rect.center().y), Pos2::new(rect.right() - 8.0, rect.center().y)],
-        Stroke::new(1.0, pal.sep),
-    );
-}
-
-fn elide(text: &str, ui: &egui::Ui, font: &FontId, max: f32) -> String {
-    let mut chars: Vec<char> = text.chars().collect();
-    while chars.len() > 4 {
-        chars.pop();
-        let t: String = chars.iter().collect::<String>() + "…";
-        let w = ui.painter().layout_no_wrap(t.clone(), font.clone(), Color32::WHITE).size().x;
-        if w <= max {
-            return t;
-        }
-    }
-    text.to_string()
 }
 
 /// Save a picture over a file, in that file's format. Returns the new size in bytes.
@@ -5294,9 +2091,6 @@ pub fn human_size(b: u64) -> String {
     }
 }
 
-#[allow(dead_code)]
-fn _unused(_: Vec2) {}
-
 /// "Bring over your ShareX setup?" with what was found and what to take.
 struct ImportPrompt {
     found: crate::sharex_import::Found,
@@ -5306,56 +2100,54 @@ struct ImportPrompt {
     automatic: bool,
 }
 
-/// A picture pinned on top of everything (ShareX "Pin to screen").
-struct Pin {
-    id: u64,
-    img: Arc<image::RgbaImage>,
-    tex: egui::TextureHandle,
-    scale: f32,
-    open: bool,
-}
-
 /// A QR code shown for a link or typed text.
 struct QrView {
     text: String,
     shown_for: String,
     img: Option<image::RgbaImage>,
-    tex: Option<egui::TextureHandle>,
+    pic: Option<Pic>,
     editable: bool,
 }
 
 impl QrView {
     fn new(text: String, editable: bool) -> QrView {
-        QrView { text, shown_for: String::from("\u{0}"), img: None, tex: None, editable }
+        QrView { text, shown_for: String::from("\u{0}"), img: None, pic: None, editable }
     }
 }
 
-/// The text read from a picture, shown for copying.
 /// The after-capture window's capture.
 struct AfterView {
     img: image::RgbaImage,
     pending: crate::editor::Pending,
-    tex: Option<egui::TextureHandle>,
 }
 
 /// The after-upload window's file and link.
 struct AfterUploadView {
     item: Item,
     url: String,
-    tex: Option<egui::TextureHandle>,
 }
 
 /// The before-upload window's file.
 struct BeforeView {
     item: Item,
     delete: bool,
-    tex: Option<egui::TextureHandle>,
 }
 
 /// The clipboard upload's preview.
 struct ClipView {
     content: tasks::ClipContent,
-    tex: Option<egui::TextureHandle>,
+    /// A text as it's shown, and what's said about it: counted once, it can be very long.
+    text: (String, String),
+}
+
+impl ClipView {
+    fn new(content: tasks::ClipContent) -> ClipView {
+        let text = match &content {
+            tasks::ClipContent::Text(t) => (t.chars().take(50_000).collect(), format!("Text · {} characters · {} lines · uploaded as a .txt file", t.chars().count(), t.lines().count().max(1))),
+            _ => Default::default(),
+        };
+        ClipView { content, text }
+    }
 }
 
 /// Where uploads go now, in words.
@@ -5364,6 +2156,7 @@ fn self_dest(shared: &Arc<Shared>) -> String {
     s.service.short().to_string()
 }
 
+/// The text read from a picture, shown for copying.
 struct OcrView {
     title: &'static str,
     text: String,
@@ -5449,44 +2242,31 @@ fn take_over_hotkeys(snipping: bool, sharex: bool) {
     let _ = (snipping, sharex);
 }
 
-/// Sharecrab's icon for its windows.
-pub fn app_icon() -> egui::IconData {
-    let size = 64;
+/// Colour the window's title bar to match the theme (Windows 10/11).
+pub fn style_title_bar(hwnd: isize, dark: bool) {
     #[cfg(windows)]
-    let rgba = crate::native::icon_rgba(size);
-    #[cfg(not(windows))]
-    let rgba = vec![0u8; (size * size * 4) as usize];
-    egui::IconData { rgba, width: size, height: size }
-}
-
-/// A window of this program with exactly this title.
-#[cfg(windows)]
-fn own_window_by_title(title: &str) -> Option<isize> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
-    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
-        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
-        if hwnd.is_null() {
-            return None;
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+        if hwnd == 0 {
+            return;
         }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        (pid == std::process::id()).then_some(hwnd as isize)
+        let on: i32 = dark as i32;
+        // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+        DwmSetWindowAttribute(hwnd as _, 20, &on as *const i32 as _, 4);
+        let p = if dark { DARK } else { LIGHT };
+        // COLORREF is 0x00BBGGRR. DWMWA_CAPTION_COLOR = 35, DWMWA_TEXT_COLOR = 36.
+        let caption: u32 = (p.bg.b() as u32) << 16 | (p.bg.g() as u32) << 8 | p.bg.r() as u32;
+        let text: u32 = (p.text.b() as u32) << 16 | (p.text.g() as u32) << 8 | p.text.r() as u32;
+        DwmSetWindowAttribute(hwnd as _, 35, &caption as *const u32 as _, 4);
+        DwmSetWindowAttribute(hwnd as _, 36, &text as *const u32 as _, 4);
     }
+    #[cfg(not(windows))]
+    let _ = (hwnd, dark);
 }
-
-/// How pictures are drawn: smooth, with mipmaps so a picture shown smaller than it is stays
-/// clear (no grain or shimmer) instead of skipping pixels.
-pub const PICTURE_TEXTURE: egui::TextureOptions = egui::TextureOptions {
-    magnification: egui::TextureFilter::Linear,
-    minification: egui::TextureFilter::Linear,
-    wrap_mode: egui::TextureWrapMode::ClampToEdge,
-    mipmap_mode: Some(egui::TextureFilter::Linear),
-};
 
 /// Bring one of this program's windows to the front (restored if minimised) and give it the focus.
 #[cfg(windows)]
-fn raise_window(hwnd: isize) {
+pub fn raise_window(hwnd: isize) {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -5513,35 +2293,15 @@ fn raise_window(hwnd: isize) {
     }
 }
 
-/// The lone update window's title (Sharecrab's own window is "Sharecrab").
-const UPDATE_TITLE: &str = if cfg!(debug_assertions) { "SharecrabDev update" } else { "Sharecrab update" };
-
-/// Whether a window of its own (a viewport) exists yet, and if not, have it made.
-///
-/// eframe makes a new window only while it handles the window system's events. While Sharecrab's
-/// window sits hidden in the tray, eframe draws from elsewhere, where a new window can't be made,
-/// and stops the program instead (this is what happened when an update was found at start-up).
-/// So a window that doesn't exist yet is asked for "deferred" (eframe makes those right after the
-/// frame, wherever it was drawn from), and drawn the usual way once eframe says it's there.
-fn window_made(ctx: &egui::Context, id: egui::ViewportId, builder: egui::ViewportBuilder) -> bool {
-    let exists = ctx.input(|i| i.raw.viewports.get(&id).is_some_and(|v| v.inner_rect.is_some()));
-    if !exists {
-        ctx.show_viewport_deferred(id, builder, |ui, _| ui.ctx().request_repaint_of(egui::ViewportId::ROOT));
-        ctx.request_repaint();
-    }
-    exists
-}
-
-/// The size of the icons on cards: one of the sizes Windows' icon font is designed on (as Windows'
-/// own settings cards use), so its lines fall on whole pixels.
-const CARD_ICON: f32 = 20.0;
-
 /// Windows' icon font is on this computer.
 #[cfg(test)]
 pub fn icon_font_present() -> bool {
     let dir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
     dir.join("segmdl2.ttf").exists() || dir.join("SegoeIcons.ttf").exists()
 }
+
+/// The lone update window's title (Sharecrab's own window is "Sharecrab").
+const UPDATE_TITLE: &str = if cfg!(debug_assertions) { "DevSharecrab update" } else { "Sharecrab update" };
 
 /// What "Update silently in the background" does, said on its switch.
 const UPDATE_ITSELF_TEXT: &str = "New versions install unseen while Sharecrab waits in the tray: no window, nothing on the screen, games included. Never during a recording or with a Sharecrab window open. It says so the next time you open it. Off: you choose Install now.";
@@ -5555,79 +2315,3637 @@ impl App {
     /// A downloaded update waiting, and Sharecrab updating by itself: installed now if nothing is
     /// going on that it would show on (its window in the tray, no recording, no editor, question or
     /// pinned picture open); otherwise looked at again in a minute.
-    fn silent_update(&mut self, ctx: &egui::Context) {
+    fn silent_update(&mut self, cx: &mut Context<Self>) {
         let Some(v) = self.update_ready.clone() else { return };
         // Started once: the setup is already replacing this copy.
         if self.update_started || !self.updates_itself() || self.update_downloading {
             return;
         }
-        #[cfg(windows)]
-        {
-            let window_open = self.main_hwnd != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.main_hwnd as _) } != 0;
-            let busy = window_open
-                || self.hidden_frames.is_some()
-                || self.recording
-                || self.editor.is_some()
-                || self.leaving.is_some()
-                || self.after_view.is_some()
-                || self.before_view.is_some()
-                || !self.pins.is_empty();
-            // (A game in front is fine: the install shows nothing and Sharecrab starts again hidden.)
-            if busy {
-                ctx.request_repaint_after(Duration::from_secs(60));
-                return;
-            }
-            // Said the next time the window opens; then the setup replaces this copy and starts
-            // the new one in the tray.
-            let mut s = self.shared.settings();
-            s.update_installed = Some(v.clone());
-            s.save();
-            if let Ok(mut g) = self.shared.settings.lock() {
-                g.update_installed = Some(v.clone());
-            }
-            if crate::updates::apply_pending(true) {
-                self.update_started = true;
-                crate::applog::line(&format!("Updating by itself to {v}"));
-                crate::native::ask_to_exit();
-            } else {
-                self.update_ready = None;
-            }
+        let busy = visible(self.hwnd)
+            || self.recording
+            || self.editor.is_some()
+            || self.leaving.is_some()
+            || self.reviews_open != 0
+            || self.after_view.is_some()
+            || self.before_view.is_some()
+            || !self.pins.is_empty();
+        // (A game in front is fine: the install shows nothing and Sharecrab starts again hidden.)
+        if busy {
+            return;
         }
-        #[cfg(not(windows))]
-        let _ = (v, ctx);
+        // Said the next time the window opens; then the setup replaces this copy and starts
+        // the new one in the tray.
+        self.edit(cx, |s| s.update_installed = Some(v.clone()));
+        if crate::updates::apply_pending(true) {
+            self.update_started = true;
+            crate::applog::line(&format!("Updating by itself to {v}"));
+            crate::native::ask_to_exit();
+        } else {
+            self.update_ready = None;
+        }
     }
 
-    /// Once the window is open after an update: "Sharecrab is updated", with an OK.
-    fn installed_window(&mut self, ctx: &egui::Context, pal: Palette) {
-        if self.installed_note.is_none() && self.shot.is_none() && self.hidden_frames.is_none() {
-            #[cfg(windows)]
-            let open = self.main_hwnd != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.main_hwnd as _) } != 0;
-            #[cfg(not(windows))]
-            let open = true;
-            if open {
-                let mut s = self.shared.settings();
-                if let Some(v) = s.update_installed.take() {
-                    s.save();
-                    if let Ok(mut g) = self.shared.settings.lock() {
-                        g.update_installed = None;
+    /// Once the window is open after an update, "Sharecrab is updated" is said there.
+    fn look_for_installed(&mut self) {
+        if self.installed_note.is_some() || self.shot.is_some() || !visible(self.hwnd) {
+            return;
+        }
+        let Some(v) = self.shared.settings.lock().ok().and_then(|mut s| s.update_installed.take()) else { return };
+        self.shared.settings().save();
+        self.installed_note = Some(v);
+    }
+
+    /// The version the update window offers, when there's one to offer.
+    fn offered(&self) -> Option<String> {
+        match (&self.update_ready, &self.update) {
+            (Some(v), _) => Some(v.clone()),
+            (None, Some(r)) if r.setup.is_some() => Some(r.version.clone()),
+            _ => None,
+        }
+    }
+
+    /// Install the new version: the downloaded one, or download it first (the About page's card
+    /// fills as it comes). Sharecrab restarts with it, where its window is now.
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        self.update_hidden = true;
+        let place = crate::native::place_of(self.hwnd);
+        self.edit(cx, |s| s.after_update_window = place);
+        self.install_now(cx);
+        cx.notify();
+    }
+
+    fn install_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = self.update_ready.clone() {
+            if crate::updates::apply_pending(false) {
+                self.edit(cx, |s| s.update_installed = Some(v));
+                crate::native::ask_to_exit();
+            }
+            return;
+        }
+        let Some(r) = self.update.clone().filter(|r| r.setup.is_some()) else { return };
+        let shared = self.shared.clone();
+        if crate::updates::can_self_update() {
+            // Download (the About page, or the lone update window, shows it filling), then the
+            // same quiet update as at a start.
+            self.update_downloading = true;
+            if self.update_window.is_some() {
+                self.update_hidden = false;
+            } else {
+                self.go(Page::About);
+            }
+            std::thread::spawn(move || match crate::updates::download(&r, &crate::updates::folder()) {
+                Ok(_) => {
+                    if crate::updates::apply_pending(false) {
+                        if let Ok(mut s) = shared.settings.lock() {
+                            s.update_installed = Some(r.version.clone());
+                            s.save();
+                        }
+                        crate::native::ask_to_exit();
+                        return;
                     }
-                    self.installed_note = Some(v);
+                    shared.send(tasks::Event::Failed("Couldn't start the update.".into()));
+                }
+                Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
+            });
+        } else if cfg!(debug_assertions) {
+            self.toast("The test build doesn't update: the setup would change the installed Sharecrab.", false);
+        } else {
+            // Not the installed copy (one run from elsewhere): its setup opens.
+            std::thread::spawn(move || match crate::updates::download_and_run(&r) {
+                Ok(()) => shared.send(tasks::Event::Status("The new version's setup is open.".into())),
+                Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
+            });
+        }
+    }
+
+    /// Show the update window now when nothing fullscreen is in front (a game keeps its screen;
+    /// the notification and the tray dot tell instead): on its own when Sharecrab is in the tray,
+    /// else inside the app, brought forward.
+    fn show_update_window(&mut self, cx: &mut Context<Self>) {
+        self.update_hidden = false;
+        if crate::gamecap::fullscreen_foreground().is_some() {
+            return;
+        }
+        if visible(self.hwnd) {
+            if let Some(w) = self.update_window.take() {
+                close_window(w, cx);
+            }
+            self.bring_to_front(cx);
+        } else if self.offered().is_some() {
+            self.open_update_window(cx);
+        }
+    }
+}
+
+/// The GPUI window runs its own event loop. Only a bounded preview goes over
+/// the anonymous pipe. The host retains the original and executes the steps.
+#[cfg(windows)]
+pub(crate) mod capture_review {
+    use crate::tasks::Steps;
+    use gpui::{
+        div, img, prelude::*, px, rgb, size, App, Application, Bounds, Context, ObjectFit,
+        RenderImage, StyledImage, Window, WindowBounds, WindowOptions,
+    };
+    use image::{Frame, RgbaImage};
+    use std::io::{self, Read, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
+
+    const MAX: u32 = 1600;
+    const APPROVED: i32 = 0x51a0_0000;
+    const MASK: i32 = (1 << 20) - 1;
+
+    fn encode(steps: &Steps) -> i32 {
+        let mut copy = steps.clone();
+        copy.rows()
+            .into_iter()
+            .enumerate()
+            .fold(APPROVED, |mask, (i, (_, v))| mask | (i32::from(*v) << i))
+    }
+    fn decode(code: i32) -> Option<Steps> {
+        if code & !MASK != APPROVED {
+            return None;
+        }
+        let mut steps = Steps::default();
+        for (i, (_, v)) in steps.rows().into_iter().enumerate() {
+            *v = code & (1 << i) != 0;
+        }
+        Some(steps)
+    }
+
+    fn send(
+        mut writer: impl Write,
+        original: &RgbaImage,
+        steps: &Steps,
+        dark: bool,
+    ) -> io::Result<()> {
+        let (w, h) = original.dimensions();
+        let scaled;
+        let preview = if w.max(h) > MAX {
+            let fit =
+                |x: u32| ((u64::from(x) * u64::from(MAX) / u64::from(w.max(h))) as u32).max(1);
+            scaled = image::imageops::thumbnail(original, fit(w), fit(h));
+            &scaled
+        } else {
+            original
+        };
+        for n in [
+            w,
+            h,
+            preview.width(),
+            preview.height(),
+            encode(steps) as u32,
+            u32::from(dark),
+        ] {
+            writer.write_all(&n.to_le_bytes())?;
+        }
+        writer.write_all(preview.as_raw())
+    }
+
+    fn read(mut reader: impl Read) -> Option<Review> {
+        let mut next = || {
+            let mut bytes = [0; 4];
+            reader.read_exact(&mut bytes).ok()?;
+            Some(u32::from_le_bytes(bytes))
+        };
+        let (w, h, pw, ph) = (next()?, next()?, next()?, next()?);
+        if pw == 0 || ph == 0 || pw > w.min(MAX) || ph > h.min(MAX) {
+            return None;
+        }
+        let steps = decode(next()? as i32)?;
+        let dark = next()? != 0;
+        let mut raw = vec![0; (pw * ph * 4) as usize];
+        reader.read_exact(&mut raw).ok()?;
+        for p in raw.chunks_exact_mut(4) {
+            p.swap(0, 2);
+        }
+        let frame = Frame::new(RgbaImage::from_raw(pw, ph, raw)?);
+        Some(Review {
+            image: Arc::new(RenderImage::new(vec![frame])),
+            w,
+            h,
+            steps,
+            dark,
+        })
+    }
+
+    pub fn ask(original: &RgbaImage, steps: &Steps, dark: bool) -> io::Result<Option<Steps>> {
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg("--capture-review")
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let result = send(child.stdin.take().unwrap(), original, steps, dark);
+        let status = child.wait()?;
+        result?;
+        match status.code() {
+            Some(0) => Ok(None),
+            Some(code) if decode(code).is_some() => Ok(decode(code)),
+            _ => Err(io::Error::other("The GPUI preview could not open.")),
+        }
+    }
+
+    struct Review {
+        image: Arc<RenderImage>,
+        w: u32,
+        h: u32,
+        steps: Steps,
+        dark: bool,
+    }
+    impl Render for Review {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (bg, tile, fg, weak, hover, selected, mark) = if self.dark {
+                (
+                    0x141920, 0x242c36, 0xf4f7fa, 0xb6c4d4, 0x354556, 0x173c51, 0x6bd1ff,
+                )
+            } else {
+                (
+                    0xf1f5f9, 0xffffff, 0x162331, 0x425468, 0xd7e7f4, 0xd9f0ff, 0x006493,
+                )
+            };
+            let mut groups = div().id("steps").flex_1().min_h_0().overflow_y_scroll();
+            let mut items = self.steps.clone();
+            let enabled = items.rows().iter().filter(|(_, on)| **on).count();
+            let labels = items.rows();
+            for (title, indices) in [
+                ("Picture", &[0usize, 1, 2, 4, 5][..]),
+                ("Files", &[6, 7, 8, 9, 13][..]),
+                ("Clipboard", &[3, 10, 11, 12][..]),
+                ("Analysis", &[14, 15, 16][..]),
+                ("Sharing", &[17, 18, 19][..]),
+            ] {
+                let mut grid = div().flex().flex_wrap().w_full().mb_2();
+                for &i in indices {
+                    let (name, on) = (&labels[i].0, *labels[i].1);
+                    let tick = div()
+                        .flex_none()
+                        .size(px(16.))
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(rgb(if on { mark } else { weak }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(on, |d| {
+                            d.child(div().rounded_sm().size(px(10.)).bg(rgb(mark)))
+                        });
+                    let cell = div()
+                        .id(("step", i))
+                        .cursor_pointer()
+                        .rounded_md()
+                        .px_2()
+                        .py_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .bg(rgb(if on { selected } else { tile }))
+                        .hover(move |d| d.bg(rgb(hover)))
+                        .child(tick)
+                        .child(*name)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            *view.steps.rows()[i].1 ^= true;
+                            cx.notify();
+                        }));
+                    grid = grid.child(div().w(gpui::relative(0.5)).p(px(2.)).child(cell));
+                }
+                groups = groups
+                    .child(div().text_color(rgb(weak)).mb_1().child(title))
+                    .child(grid);
+            }
+            let image = div()
+                .flex()
+                .flex_col()
+                .w(gpui::relative(0.37))
+                .h_full()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .bg(rgb(0x0e131a))
+                        .rounded_lg()
+                        .overflow_hidden()
+                        .child(
+                            img(self.image.clone())
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(weak))
+                        .child(format!("{} × {} pixels", self.w, self.h)),
+                );
+            let mut footer = div().flex().items_center().gap_2().child(
+                div()
+                    .flex_1()
+                    .text_color(rgb(weak))
+                    .child(format!("{enabled} selected for this capture")),
+            );
+            if self.steps.upload && self.steps.delete_after {
+                footer = footer.child(
+                    div()
+                        .text_color(rgb(if self.dark { 0xffb792 } else { 0xa33c00 }))
+                        .child("Deletes local file after upload"),
+                );
+            }
+            for (label, confirm) in [("Cancel", false), ("Continue", true)] {
+                footer = footer.child(
+                    div()
+                        .id(label)
+                        .cursor_pointer()
+                        .rounded_md()
+                        .px_4()
+                        .py_2()
+                        .bg(rgb(if confirm { 0x086b96 } else { tile }))
+                        .when(confirm, |d| d.text_color(rgb(0xffffff)))
+                        .hover(move |d| d.bg(rgb(if confirm { 0x087fb3 } else { hover })))
+                        .child(label)
+                        .on_click(cx.listener(move |view, _, window, _| {
+                            if confirm {
+                                std::process::exit(encode(&view.steps));
+                            }
+                            window.remove_window();
+                        })),
+                );
+            }
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .p_5()
+                .gap_3()
+                .font_family("Segoe UI")
+                .text_size(px(14.))
+                .bg(rgb(bg))
+                .text_color(rgb(fg))
+                .child(div().text_size(px(23.)).child("After capture"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .gap_4()
+                        .child(image)
+                        .child(groups),
+                )
+                .child(footer)
+        }
+    }
+
+    pub fn run() {
+        let Some(review) = read(io::stdin().lock()) else {
+            std::process::exit(2)
+        };
+        Application::new().run(move |cx: &mut App| {
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(980.), px(660.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(740.), px(430.))),
+                ..Default::default()
+            };
+            if cx
+                .open_window(options, move |window, cx| {
+                    window.set_window_title(&format!("After capture — {}", crate::APP_NAME));
+                    cx.new(|_| review)
+                })
+                .is_err()
+            {
+                std::process::exit(2);
+            }
+            cx.activate(true);
+        });
+    }
+
+    // Run in the packaged executable, including its Windows GUI subsystem.
+    pub fn check_input() -> i32 {
+        let Some(mut view) = read(io::stdin().lock()) else {
+            return 2;
+        };
+        if view.w == 2
+            && view.h == 3
+            && view.dark
+            && view.steps.rows().into_iter().all(|(_, flag)| *flag)
+            && view
+                .image
+                .as_bytes(0)
+                .is_some_and(|data| data[..4] == [30, 20, 10, 255])
+        {
+            42
+        } else {
+            3
+        }
+    }
+
+    fn check_pipe(original: &RgbaImage, steps: &Steps) -> io::Result<bool> {
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg("--check-review-input")
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let sent = send(child.stdin.take().unwrap(), original, steps, true);
+        let status = child.wait()?;
+        sent?;
+        Ok(status.code() == Some(42))
+    }
+
+    pub fn self_check() -> bool {
+        let mut steps = Steps::default();
+        for i in 0..20 {
+            *steps.rows()[i].1 = true;
+            if decode(encode(&steps)) != Some(steps.clone()) {
+                return false;
+            }
+        }
+        let mut bytes = Vec::new();
+        let original = RgbaImage::from_pixel(2, 3, image::Rgba([10, 20, 30, 255]));
+        check_pipe(&original, &steps).unwrap_or(false)
+            && send(&mut bytes, &original, &steps, true).is_ok()
+            && read(bytes.as_slice()).is_some_and(|view| {
+                view.w == 2
+                    && view.h == 3
+                    && view.steps == steps
+                    && view
+                        .image
+                        .as_bytes(0)
+                        .is_some_and(|data| data[..4] == [30, 20, 10, 255])
+            })
+            && read(&bytes[..bytes.len() - 1]).is_none()
+            && [0, 1, 2, -1].into_iter().all(|code| decode(code).is_none())
+    }
+}
+
+mod home {
+    //! The menu, the gallery, the history and the messages in the corner.
+
+    use super::*;
+    use crate::thumbs::Thumb;
+
+    /// Where the gallery and the history were scrolled to, and what's pressed.
+    #[derive(Default)]
+    pub(super) struct Seen {
+        gallery: gpui::UniformListScrollHandle,
+        history: gpui::UniformListScrollHandle,
+        /// How far Settings went sideways.
+        pub(super) sideways: gpui::ScrollHandle,
+        pressed: Option<Pos2>,
+        /// The capture whose right-click menu is open: it says nothing beside it.
+        menu: Option<u64>,
+    }
+
+    /// The history's columns (the link gets the rest), and how narrow it gets before it scrolls sideways.
+    const HISTORY_COLS: [f32; 4] = [135.0, 230.0, 45.0, 70.0];
+    const HISTORY_LEAST: f32 = 780.0;
+
+    type Lines = fn(&mut App, &mut Context<App>) -> Vec<Mi>;
+
+    /// A row of the menu that opens lines beside it, made when they're shown.
+    fn opens(cx: &Context<App>, icon: &str, label: &'static str, lines: Lines) -> Popup {
+        let this = cx.weak_entity();
+        popup(label, menu_row("row", icon, label, true), move |_, cx| {
+            let lines = this.update(cx, lines).unwrap_or_default();
+            div().min_w(px(220.0)).child(Menu(lines)).into_any_element()
+        })
+        .full()
+        .beside()
+    }
+
+    /// A line of a menu that does something to the app.
+    fn line(cx: &Context<App>, label: impl Into<String>, f: impl Fn(&mut App, &mut Context<App>) + 'static) -> Mi {
+        mi(label, App::on(cx, move |app, _, cx| f(app, cx)))
+    }
+
+    /// A line that runs one of Sharecrab's actions.
+    fn runs(cx: &Context<App>, label: &str, a: Action) -> Mi {
+        line(cx, label, move |app, _| app.run(a))
+    }
+
+    /// A setting to tick; the menu stays open.
+    fn box_line(cx: &Context<App>, label: &'static str, on: bool, set: fn(&mut Settings, bool)) -> Mi {
+        Mi::Any(check(label, on, label, App::put(cx, set)).into_any_element())
+    }
+
+    /// Ask for a picture file, then go on with it.
+    fn pick_picture(cx: &mut Context<App>, then: fn(&mut App, &Path, &mut Context<App>)) {
+        ask(cx, || rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file(), move |app, f, cx| then(app, &f, cx));
+    }
+
+    impl App {
+        // ------------------------------------------------------------- left menu
+
+        pub(super) fn menu(&mut self, s: &Settings, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+            let page = |to: Page, icon: &str, label: &'static str, here: bool| {
+                let go = App::on(cx, move |app, _, _| {
+                    if !here {
+                        app.go(to);
+                    }
+                });
+                page_row(label, icon, label, here).on_click(move |_, w, cx| go(w, cx))
+            };
+            let dir = s.screenshots_root();
+            let rows = div()
+                .flex()
+                .flex_col()
+                // Over the room kept for the scroll bar.
+                .mr(px(-12.0))
+                .child(page(Page::Home, Page::Home.icon(), Page::Home.title(), self.page == Page::Home))
+                .child(page(Page::History, Page::History.icon(), "History", self.page == Page::History))
+                .child(separator())
+                .child(opens(cx, "\u{E722}", "Capture", App::capture_menu))
+                .child(opens(cx, "\u{E898}", "Upload", App::upload_menu))
+                .child(opens(cx, "\u{E945}", "Workflows", App::workflow_menu))
+                .child(opens(cx, "\u{E90F}", "Tools", App::tools_menu))
+                .child(separator())
+                .child(opens(cx, "\u{E8B9}", "After capture tasks", App::after_capture_menu))
+                .child(opens(cx, "\u{E753}", "After upload tasks", App::after_upload_menu))
+                .child(opens(cx, "\u{E774}", "Destinations", App::destinations_menu))
+                .child(reach(menu_row("folder", "\u{E8B7}", "Screenshots folder...", false)).on_click(move |_, _, _| {
+                    let _ = std::fs::create_dir_all(&dir);
+                    tasks::open_path(&dir);
+                }))
+                .child(page(Page::Stats, "\u{E9D2}", "Stats...", self.page == Page::Stats))
+                .child(separator())
+                .child(opens(cx, "\u{EBE8}", "Debug", App::debug_menu))
+                // Settings and About in the last group, beside Debug (as ShareX's last group).
+                .child(page(Page::AppSettings, "\u{E713}", "Settings...", in_settings(self.page) && self.page != Page::About))
+                .child(page(Page::About, "\u{E946}", "About...", self.page == Page::About));
+            scroll("menu", rows).into_any_element()
+        }
+
+        fn after_capture_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
+            let s = self.shared.settings();
+            let thumbnail = row()
+                .child(check("thumbnail", s.save_thumbnail, "Save a thumbnail too, width", App::put(cx, |s, v| s.save_thumbnail = v)))
+                .child(num("thumbnail-width", s.thumbnail_width as f64, 16.0..=4000.0, App::put(cx, |s, v| s.thumbnail_width = v as u32)).suffix(" px").enabled(s.save_thumbnail).drag());
+            vec![
+                box_line(cx, "Show the quick task menu (choose each time)", s.quick_task_menu, |s, v| s.quick_task_menu = v),
+                box_line(cx, "Show the after-capture window", s.after_capture_window, |s, v| s.after_capture_window = v),
+                box_line(cx, "Beautify", s.beautify_image, |s, v| s.beautify_image = v),
+                box_line(cx, "Add image effect", s.add_effects, |s, v| s.add_effects = v),
+                Mi::Line,
+                box_line(cx, "Copy image to clipboard", s.copy_image, |s, v| s.copy_image = v),
+                box_line(cx, "Save image to file", s.save_image, |s, v| s.save_image = v),
+                box_line(cx, "Upload image to host", s.upload_image, |s, v| s.upload_image = v),
+                box_line(cx, "Copy file path to clipboard", s.copy_file_path, |s, v| s.copy_file_path = v),
+                box_line(cx, "Show file in folder", s.open_folder, |s, v| s.open_folder = v),
+                box_line(cx, "Copy file to clipboard", s.copy_file, |s, v| s.copy_file = v),
+                Mi::Any(thumbnail.into_any_element()),
+                box_line(cx, "Save with a \"Save as\" dialog", s.save_as_dialog, |s, v| s.save_as_dialog = v),
+                box_line(cx, "Open in image editor", s.open_editor, |s, v| s.open_editor = v),
+                box_line(cx, "Pin to screen", s.pin_to_screen, |s, v| s.pin_to_screen = v),
+                box_line(cx, "Print", s.print_image, |s, v| s.print_image = v),
+                box_line(cx, "Run other programs (actions)", s.run_actions, |s, v| s.run_actions = v),
+                box_line(cx, "Copy folder path to clipboard", s.copy_folder_path, |s, v| s.copy_folder_path = v),
+                box_line(cx, "Analyse the picture (AI)", s.analyze_image, |s, v| s.analyze_image = v),
+                box_line(cx, "Scan for QR codes", s.scan_qr, |s, v| s.scan_qr = v),
+                box_line(cx, "Read the text (OCR)", s.do_ocr, |s, v| s.do_ocr = v),
+                box_line(cx, "Ask before uploading", s.before_upload_window, |s, v| s.before_upload_window = v),
+                box_line(cx, "Delete the file after uploading", s.delete_after_upload, |s, v| s.delete_after_upload = v),
+                Mi::Head("Beautify, effect and actions: Task settings".into()),
+                Mi::Line,
+                box_line(cx, "Play capture sound", s.play_sound, |s, v| s.play_sound = v),
+                Mi::Line,
+                box_line(cx, "Show a notification", s.show_notification, |s, v| s.show_notification = v),
+            ]
+        }
+
+        fn after_upload_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
+            use settings::ShareService;
+            let s = self.shared.settings();
+            let services = ShareService::ALL.into_iter().map(|v| tick(v.label(), s.share_service == v, App::put(cx, move |s, _| s.share_service = v))).collect();
+            let mut out = vec![
+                box_line(cx, "Copy URL to clipboard", s.copy_url, |s, v| s.copy_url = v),
+                box_line(cx, "Open URL", s.open_url, |s, v| s.open_url = v),
+                box_line(cx, "Shorten URL (is.gd)", s.shorten_url, |s, v| s.shorten_url = v),
+                box_line(cx, "Show QR code", s.show_qr, |s, v| s.show_qr = v),
+                box_line(cx, "Show the after-upload window", s.after_upload_window, |s, v| s.after_upload_window = v),
+                box_line(cx, "Share the link with", s.share_url, |s, v| s.share_url = v),
+                sub(s.share_service.label(), services),
+            ];
+            if s.share_service == ShareService::Custom {
+                out.push(Mi::Any(field("share-custom", s.share_custom, App::put(cx, |s, v| s.share_custom = v)).hint("https://example.com/share?u={url}").width(260.0).into_any_element()));
+            }
+            if s.share_service == ShareService::Pushbullet {
+                out.push(Mi::Any(field("pushbullet", s.pushbullet_token, App::put(cx, |s, v| s.pushbullet_token = v)).password().hint("Pushbullet access token").width(260.0).into_any_element()));
+            }
+            out
+        }
+
+        fn destinations_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
+            use settings::Service;
+            let s = self.shared.settings();
+            let mut out = vec![tick("Keep on this computer only", !s.upload_image, App::put(cx, |s, _| s.upload_image = false)), Mi::Line, Mi::Head("Upload every capture to:".into())];
+            for svc in Service::ALL {
+                let label = if svc == Service::Custom && !s.uploader.request_url.is_empty() { format!("Custom uploader: {}", s.uploader.name) } else { svc.label().to_string() };
+                let needs_setup = (svc == Service::Imgur && s.imgur_client_id.trim().is_empty()) || (svc == Service::Custom && s.uploader.request_url.trim().is_empty());
+                let choose = line(cx, label, move |app, cx| {
+                    app.edit(cx, |s| {
+                        s.service = svc;
+                        s.upload_image = true;
+                    });
+                    if needs_setup {
+                        app.go(Page::Destinations);
+                    }
+                });
+                out.push(choose.chosen(s.upload_image && s.service == svc));
+            }
+            out.extend([Mi::Line, line(cx, "Destination settings…", |app, _| app.go(Page::Destinations))]);
+            out
+        }
+
+        fn debug_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
+            let mut out = Vec::new();
+            // Only in the test build (DevSharecrab): not part of what's published.
+            if cfg!(debug_assertions) {
+                out.push(line(cx, "Compare with ShareX…", |app, _| app.go(Page::Compare)));
+            }
+            out.extend([
+                line(cx, "Open data folder", |_, _| {
+                    let d = settings::data_dir();
+                    let _ = std::fs::create_dir_all(&d);
+                    tasks::open_path(&d);
+                }),
+                line(cx, "Open settings file", |app, _| {
+                    app.shared.settings().save();
+                    tasks::show_in_folder(&Settings::path());
+                }),
+                Mi::Line,
+                line(cx, "Copy a debug report", |app, _| {
+                    tasks::copy_text(&crate::applog::report(&app.shared.settings()));
+                    app.toast("Debug report copied: paste it into your message.", false);
+                })
+                .hint("Version, Windows, screens, the settings that matter (no keys, passwords or folders) and the log's last lines, ready to paste into a message or a GitHub issue."),
+                line(cx, "Save a debug report\u{2026}", |_, cx| {
+                    let name = format!("Sharecrab-debug-report-{}.txt", crate::naming::now().text().get(..10).unwrap_or("now"));
+                    ask(
+                        cx,
+                        move || rfd::FileDialog::new().set_file_name(&name).add_filter("Text", &["txt"]).save_file(),
+                        |app, f, _| match std::fs::write(&f, crate::applog::report(&app.shared.settings())) {
+                            Ok(()) => tasks::show_in_folder(&f),
+                            Err(e) => app.toast(format!("Couldn't save the report: {e}"), true),
+                        },
+                    );
+                }),
+                line(cx, "Open the log file", |_, _| {
+                    let p = crate::applog::path();
+                    if p.is_file() {
+                        tasks::show_in_folder(&p);
+                    } else {
+                        let _ = std::fs::create_dir_all(crate::applog::folder());
+                        tasks::open_path(&crate::applog::folder());
+                    }
+                }),
+                Mi::Line,
+                line(cx, "Re-register hotkeys", |_, _| crate::native::reload_hotkeys()),
+            ]);
+            out
+        }
+
+        fn capture_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
+            let mut out = vec![
+                runs(cx, "\u{E7F4}  Fullscreen", Action::Fullscreen),
+                runs(cx, "🗔  Active window", Action::ActiveWindow),
+                runs(cx, "\u{E977}  Active monitor", Action::ActiveMonitor),
+                runs(cx, "\u{F407}  Region", Action::Region),
+                runs(cx, "\u{F407}  Region on the live screen", Action::RegionLive),
+                runs(cx, "\u{E777}  Last region", Action::LastRegion),
+                runs(cx, "\u{E9A6}  Fixed region", Action::CustomRegion),
+                runs(cx, "\u{EC8F}  Scrolling capture", Action::ScrollingCapture),
+                runs(cx, "\u{E8D2}  Text (OCR)", Action::Ocr),
+            ];
+            let mut windows: Vec<Mi> = crate::capture::window_list()
+                .into_iter()
+                .map(|(hwnd, title)| {
+                    let shown = if title.chars().count() > 60 { title.chars().take(58).collect::<String>() + "…" } else { title.clone() };
+                    mi(shown, move |_, _| crate::native::run_window(hwnd)).hint(title)
+                })
+                .collect();
+            if windows.is_empty() {
+                windows.push(Mi::Head("No windows".into()));
+            }
+            out.push(sub("🗔  Window", windows));
+            let auto = if self.auto_capture { "⏹  Stop auto capture" } else { "\u{E823}  Auto capture" };
+            out.extend([runs(cx, auto, Action::AutoCapture).hint("A capture every few seconds (Task settings › Auto capture)"), Mi::Line]);
+            if self.recording {
+                out.push(runs(cx, "⏹  Stop screen recording", Action::StopRecording));
+            } else {
+                out.extend([
+                    runs(cx, "🎥  Screen recording", Action::RecordVideo),
+                    runs(cx, "\u{E8B2}  Screen recording (GIF)", Action::RecordGif),
+                    runs(cx, "🗔  Record the active window", Action::RecordActiveWindow).hint("The window that was in front before this menu, without picking an area"),
+                ]);
+            }
+            let now = self.shared.settings().capture_delay_secs;
+            let delays = [0.0f32, 1.0, 2.0, 3.0, 5.0, 10.0].map(|d| tick(if d == 0.0 { "No delay".to_string() } else { format!("{d} seconds") }, now == d, App::put(cx, move |s, _| s.capture_delay_secs = d)));
+            out.extend([Mi::Line, sub("⏱  Screenshot delay", delays.into())]);
+            out
+        }
+
+        fn upload_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
+            let last = self.items.iter().find(|i| i.exists()).cloned();
+            vec![
+                line(cx, "\u{E8A5}  Upload file...", |_, cx| {
+                    ask(cx, || rfd::FileDialog::new().set_title("Upload files").pick_files(), |app, files, _| files.iter().for_each(|f| app.upload_path(f)));
+                }),
+                runs(cx, "📋  Upload from clipboard\u{2026}", Action::ClipboardPreview).hint("Shows what's on the clipboard first; the hotkey can upload it straight away"),
+                line(cx, "\u{E70B}  Upload text...", |app, _| app.text_upload = Some(String::new())),
+                line(cx, "🔗  Upload from a link...", |app, _| {
+                    // A copied link is put in already.
+                    let copied = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
+                    let copied = copied.trim();
+                    app.link_upload = Some(if copied.starts_with("http") && !copied.contains(char::is_whitespace) { copied.to_string() } else { String::new() });
+                }),
+                line(cx, "📁  Upload folder...", |_, cx| {
+                    ask(cx, || rfd::FileDialog::new().set_title("Upload a folder (packed as .zip)").pick_folder(), |app, d, _| app.upload_folder(d));
+                }),
+                last_line(cx, "\u{E74A}  Upload last capture", last, |app, it, _| tasks::start_upload(app.shared.clone(), it.clone())),
+                Mi::Head("Tip: drop files on this window to upload them.".into()),
+            ]
+        }
+
+        fn workflow_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
+            let mut out: Vec<Mi> = self.shared.settings().hotkeys.iter().map(|hk| runs(cx, &format!("{}    {}", hk.action.label(), hk.text()), hk.action)).collect();
+            out.extend([Mi::Line, line(cx, "Edit hotkeys…", |app, _| app.go(Page::Hotkeys))]);
+            out
+        }
+
+        fn tools_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
+            let tool = |label: &str, t: crate::toolpage::Tool| {
+                line(cx, label, move |app, _| {
+                    app.tool_page.tool = t;
+                    app.go(Page::Tools);
+                })
+            };
+            let last = self.items.iter().find(|i| i.exists()).cloned();
+            let link = self.items.iter().find(|i| !i.url.is_empty()).cloned();
+            vec![
+                line(cx, "Image editor…", |app, cx| {
+                    if app.editor.is_some() {
+                        app.show_editor(cx);
+                    } else {
+                        pick_picture(cx, App::open_editor_file);
+                    }
+                }),
+                line(cx, "Image and file tools…", |app, _| app.go(Page::Tools)),
+                runs(cx, "Screen colour picker", Action::ColorPicker),
+                runs(cx, "Monitor test", Action::MonitorTest),
+                runs(cx, if crate::screens::highlighter_on() { "Pointer highlighter off" } else { "Pointer highlighter" }, Action::MouseHighlighter),
+                runs(cx, "Actions toolbar", Action::ActionsToolbar),
+                runs(cx, "Pin a part of the screen", Action::PinRegion),
+                runs(cx, "Analyse a part of the screen (AI)", Action::AnalyzeImage),
+                runs(cx, "Screen ruler", Action::Ruler).hint("Drag over what to measure; its size is shown and copied"),
+                runs(cx, if crate::rulerbar::ruler_open() { "Close the ruler bar" } else { "Ruler bar" }, Action::RulerBar).hint("A ruler that stays on top: drag it, R turns it, the wheel makes it longer"),
+                tool("Borderless windows\u{2026}", crate::toolpage::Tool::Borderless),
+                tool("Video converter\u{2026}", crate::toolpage::Tool::VideoConvert),
+                runs(cx, "Read QR code from screen", Action::QrScan),
+                line(cx, "Make a QR code…", |app, cx| app.show_qr(QrView::new(String::new(), true), cx)),
+                line(cx, "Pin a picture to the screen…", |_, cx| pick_picture(cx, App::pin_file)),
+                runs(cx, "Pin the copied picture", Action::PinClipboard),
+                line(cx, "Close all pinned pictures", |app, cx| app.close_pins(cx)).enabled(!self.pins.is_empty()),
+                Mi::Line,
+                runs(cx, "Capture text from the screen (OCR)", Action::Ocr),
+                line(cx, "Read text from a picture file…", |_, cx| pick_picture(cx, |app, f, _| app.ocr_file(f))),
+                Mi::Line,
+                last_line(cx, "Open last capture", last.clone(), |_, it, _| tasks::open_path(Path::new(&it.path))),
+                last_line(cx, "Show last capture in folder", last.clone(), |_, it, _| tasks::show_in_folder(Path::new(&it.path))),
+                last_line(cx, "Copy last picture again", last, |app, it, _| app.copy_picture(Path::new(&it.path))),
+                last_line(cx, "Copy last link", link, |app, it, _| {
+                    tasks::copy_text(&it.url);
+                    app.toast("Link copied", false);
+                }),
+            ]
+        }
+
+        fn copy_picture(&mut self, p: &Path) {
+            match image::open(p).map_err(|e| e.to_string()).and_then(|i| tasks::copy_image(&i.to_rgba8())) {
+                Ok(()) => self.toast("Copied to clipboard", false),
+                Err(e) => self.toast(e, true),
+            }
+        }
+
+        fn pin_file(&mut self, p: &Path, cx: &mut Context<Self>) {
+            match image::open(p) {
+                Ok(img) => self.add_pin(img.to_rgba8(), cx),
+                Err(e) => self.toast(e.to_string(), true),
+            }
+        }
+
+        // ------------------------------------------------------------- the gallery
+
+        pub(super) fn gallery(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+            // Preview: what the Capture and Upload menus hold.
+            if self.shot.is_some() && std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("menus") {
+                let mut lines = self.capture_menu(cx);
+                lines.extend(self.upload_menu(cx));
+                let p = pal();
+                return div().flex().child(div().min_w(px(252.0)).p(px(6.0)).rounded(px(6.0)).bg(p.window).border_1().border_color(p.button_hover).child(Menu(lines))).into_any_element();
+            }
+            if self.items.is_empty() {
+                return self.empty_state(s, cx);
+            }
+            self.captures(s, window, cx)
+        }
+
+        /// Every capture as a picture: search, size, and only the visible rows are drawn.
+        fn captures(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+            let found = self.found();
+            self.thumbs.sharp = s.sharp_gallery;
+            // Beside the menu, without the page's edges and the scroll bar.
+            let room = f32::from(window.viewport_size().width) - MENU_WIDTH - 24.0;
+            let w = tile_width(room, s.captures_size);
+            let n = if found.len() == self.items.len() { format!("{} items", found.len()) } else { format!("{} of {}", found.len(), self.items.len()) };
+            let bar = wrap()
+                .flex_none()
+                .mb(px(6.0))
+                .child(self.search_box((room - 420.0).clamp(150.0, 260.0), cx))
+                .child(weak(n).mr(px(6.0)))
+                .child(div().id("size").child(num("captures-size", w as f64, 120.0..=520.0, App::put(cx, |s, v| s.captures_size = v as f32)).bare(100.0)).tip("Picture size"))
+                .child(btn("As fits").choice(s.captures_size == 0.0).click(App::on(cx, |app, _, cx| app.edit(cx, |s| s.captures_size = 0.0))))
+                .child(btn("3 per row").choice(s.captures_size < 0.0).click(App::on(cx, |app, _, cx| app.edit(cx, |s| s.captures_size = -1.0))));
+            let page = div().flex().flex_col().size_full().min_h_0().child(bar);
+            if found.is_empty() {
+                return page.child(weak("Nothing matches the search.")).into_any_element();
+            }
+            let h = if w <= TILE_W { TILE_H } else { w * 0.78 + 26.0 };
+            let cols = (((room + TILE_GAP + 0.5) / (w + TILE_GAP)).floor() as usize).max(1);
+            let count = found.len().div_ceil(cols);
+            let rows = cx.processor(move |app, rows: std::ops::Range<usize>, window, cx| {
+                rows.map(|r| {
+                    let tiles: Vec<_> = found.iter().skip(r * cols).take(cols).filter_map(|i| app.items.get(*i).cloned()).collect();
+                    div().flex().gap(px(TILE_GAP)).h(px(h + TILE_GAP)).children(tiles.into_iter().map(|it| app.tile(it, w, h, window, cx)))
+                })
+                .collect()
+            });
+            let list = gpui::uniform_list("captures", count, rows).track_scroll(self.seen.gallery.clone()).size_full();
+            let at = self.seen.gallery.0.borrow().base_handle.clone();
+            page.child(div().relative().flex_1().min_h_0().w_full().child(list).child(scrollbar("captures-bar", &at))).into_any_element()
+        }
+
+        /// The search field, its magnifier in the middle of its height.
+        fn search_box(&self, width: f32, cx: &Context<Self>) -> Div {
+            div()
+                .relative()
+                .flex_none()
+                .child(field("filter", self.filter.clone(), App::with(cx, |app, t, _, _| app.filter = t)).hint("Search names, dates and links").width(width).left(29.0))
+                .child(div().absolute().left(px(9.5)).top_0().bottom_0().flex().items_center().child(icon("\u{E721}", 13.0, pal().weak)))
+        }
+
+        /// The items the search finds, newest first (their places in the list).
+        fn found(&self) -> Vec<usize> {
+            let f = self.filter.to_lowercase();
+            let fits = |i: &Item| f.is_empty() || i.path.to_lowercase().contains(&f) || i.time.contains(&f) || i.url.to_lowercase().contains(&f);
+            self.items.iter().enumerate().filter(|(_, i)| fits(i)).map(|(n, _)| n).collect()
+        }
+
+        fn empty_state(&mut self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {
+            let p = pal();
+            let keys = row()
+                .items_start()
+                .gap(px(28.0))
+                .w(px(400.0))
+                .p(px(16.0))
+                .rounded(px(8.0))
+                .bg(p.tile)
+                .child(col().flex_none().gap(px(8.0)).children(s.hotkeys.iter().map(|hk| strong(hk.text()).text_color(p.accent).whitespace_nowrap())))
+                .child(col().min_w_0().gap(px(8.0)).children(s.hotkeys.iter().map(|hk| text(hk.action.label()).truncate())));
+            let buttons = row()
+                .child(btn("Capture region").size(150.0, 32.0).click(App::on(cx, |app, _, _| app.run(Action::Region))))
+                .child(btn("Entire screen").size(150.0, 32.0).click(App::on(cx, |app, _, _| app.run(Action::Fullscreen))))
+                .child(btn("Upload a file").size(150.0, 32.0).click(App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().pick_file(), |app, f, _| app.upload_path(&f)))));
+            div()
+                .size_full()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(px(40.0))
+                .child(icon("\u{E722}", 54.0, p.accent))
+                .child(strong("No captures yet").text_size(px(22.0)).line_height(px(28.0)).mt(px(12.0)))
+                .child(weak("Your screenshots and recordings will appear here.").mt(px(10.0)).mb(px(18.0)))
+                .child(keys.flex_none())
+                .child(buttons.flex_none().mt(px(18.0)).mb(px(10.0)))
+                .child(weak("You can also drop files here to upload them.").text_size(px(13.0)))
+                .into_any_element()
+        }
+
+        /// One picture tile: click to pick, drag out to copy the file wherever it's dropped.
+        fn tile(&mut self, it: Item, w: f32, h: f32, window: &Window, cx: &mut Context<Self>) -> Popup {
+            let p = pal();
+            let (pic_w, pic_h) = (w - 6.0, h - 29.0);
+            let missing = !it.exists();
+            let mut shown = None;
+            if it.kind == Kind::Image && !missing {
+                if let Some(Thumb::Ready(pic)) = self.thumbs.get(&it.path, pic_w.max(pic_h) * window.scale_factor()) {
+                    let [iw, ih] = pic.size.map(|v| v as f32);
+                    let k = (pic_w / iw).min(pic_h / ih);
+                    shown = Some(pic.sized(iw * k, ih * k));
+                }
+            }
+            let inside = div().relative().w(px(pic_w)).h(px(pic_h)).flex().flex_col().items_center().justify_center();
+            let inside = match shown {
+                Some(pic) => inside.child(pic),
+                None => {
+                    let (glyph, says) = match it.kind {
+                        _ if missing => ("⚠", "File moved or deleted"),
+                        Kind::Video => ("▶", "Video"),
+                        Kind::Gif => ("\u{E8B2}", "GIF"),
+                        Kind::File => ("\u{E8A5}", "File"),
+                        Kind::Image => ("…", ""),
+                    };
+                    let says = weak(says).text_size(px(12.0)).h(px(15.0)).line_height(px(15.0));
+                    inside.rounded(px(2.0)).bg(p.bg.gamma_multiply(0.9)).pt(px(6.5)).gap(px(7.5)).child(icon(glyph, 30.0, p.weak)).child(says)
+                }
+            };
+            let badge = (!it.url.is_empty()).then(|| {
+                div().absolute().top(px(4.0)).right(px(4.0)).w(px(22.0)).h(px(18.0)).rounded(px(4.0)).bg(p.accent).flex().items_center().justify_center().child(icon("🔗", 11.0, Color32::WHITE))
+            });
+            let tip = format!(
+                "{}\n{} · {}{}{}",
+                it.path,
+                it.time,
+                human_size(it.bytes),
+                if it.url.is_empty() { String::new() } else { format!("\n{}", it.url) },
+                if missing { "" } else { "\nDrag it out to copy it into a folder, a chat or anywhere else" }
+            );
+            let picked = self.selected == Some(it.id);
+            let (this, id, path) = (cx.weak_entity(), it.id, PathBuf::from(&it.path));
+            let touch = pad(
+                "touch",
+                |_, _, _| {},
+                move |t, _, cx| {
+                    if t.press != Press::Over {
+                        let _ = this.update(cx, |app, cx| app.tile_touched(id, &path, t, cx));
+                    }
+                },
+            );
+            let face = div()
+                .id("tile")
+                .relative()
+                .flex_none()
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(4.0))
+                .bg(p.tile)
+                .hover(move |d| d.bg(p.tile_hover))
+                .child(div().absolute().top(px(6.0)).left(px(4.0)).right(px(4.0)).text_size(px(13.5)).line_height(px(18.0)).text_center().truncate().child(it.file_name()))
+                .child(div().absolute().top(px(26.0)).left(px(3.0)).child(inside.children(badge)))
+                // The edge over the picture's corners, then what takes the pointer.
+                .child(div().absolute().inset_0().rounded(px(4.0)).map(|d| if picked { d.border_2().border_color(p.accent) } else { d.border_1().border_color(p.edge) }))
+                .child(div().absolute().inset_0().child(touch));
+            self.with_menu(("item", id), face, tip, it, cx)
+        }
+
+        /// Something that stands for a capture: it says `tip`, and has the capture's menu on a right-click.
+        fn with_menu(&self, id: impl Into<ElementId>, face: Stateful<Div>, tip: String, it: Item, cx: &Context<Self>) -> Popup {
+            let (this, of) = (cx.weak_entity(), it.id);
+            let face = face.on_mouse_down(MouseButton::Right, cx.listener(move |app, _, _, cx| {
+                app.seen.menu = Some(of);
+                cx.notify();
+            }));
+            popup(id, face.tip(if self.seen.menu == Some(of) { String::new() } else { tip }), move |_, cx| Menu(this.update(cx, |app, cx| app.item_menu(it, cx)).unwrap_or_default()).into_any_element())
+                .right_click()
+                .closed(App::on(cx, move |app, _, _| {
+                    if app.seen.menu == Some(of) {
+                        app.seen.menu = None;
+                    }
+                }))
+        }
+
+        fn tile_touched(&mut self, id: u64, path: &Path, t: Touch, cx: &mut Context<Self>) {
+            match t.press {
+                Press::Down if t.button == MouseButton::Left => self.seen.pressed = Some(t.at),
+                Press::Down if t.button == MouseButton::Right => self.selected = Some(id),
+                Press::Drag if self.seen.pressed.is_some_and(|from| (t.at - from).length() > 6.0) => {
+                    self.seen.pressed = None;
+                    if path.exists() {
+                        self.drag_out(path.to_path_buf(), cx);
+                    }
+                }
+                Press::Up if self.seen.pressed.take().is_some() && t.rect.contains(t.at) => {
+                    self.selected = Some(id);
+                    if t.clicks == 2 && path.exists() {
+                        tasks::open_path(path);
+                    }
+                }
+                _ => return,
+            }
+            cx.notify();
+        }
+
+        /// Windows' own drag: dropped on a folder or a program, the file is copied there. It lasts
+        /// until it's dropped and the window is drawn meanwhile, so it starts once the app is free.
+        fn drag_out(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+            use crate::dragout::Outcome;
+            let hwnd = self.hwnd;
+            cx.spawn(async move |this, cx| {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let done = crate::dragout::files(hwnd, &[path]);
+                let _ = this.update(cx, |app, cx| {
+                    match done {
+                        Ok(Outcome::Copied) => app.toast(format!("{name} copied where you dropped it"), false),
+                        Ok(Outcome::Linked) => app.toast(format!("Shortcut to {name} made where you dropped it"), false),
+                        Ok(Outcome::OnItself | Outcome::Cancelled) => {}
+                        Err(e) => app.toast(format!("Couldn't drag it out: {e}"), true),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        fn item_menu(&mut self, it: Item, cx: &mut Context<Self>) -> Vec<Mi> {
+            let exists = it.exists();
+            let picture = exists && it.kind == Kind::Image;
+            // The link is the online address when uploaded, otherwise the file's place on this PC.
+            let online = !it.url.is_empty();
+            let it = std::rc::Rc::new(it);
+            let does = |label: &str, f: fn(&mut App, &Item, &mut Context<App>)| {
+                let it = it.clone();
+                line(cx, label, move |app, cx| f(app, &it, cx))
+            };
+            vec![
+                does("Open", |_, it, _| tasks::open_path(Path::new(&it.path))).enabled(exists),
+                does("Show in folder", |_, it, _| tasks::show_in_folder(Path::new(&it.path))).enabled(exists),
+                Mi::Line,
+                does("Copy image", |app, it, _| app.copy_picture(Path::new(&it.path))).enabled(picture),
+                does("Edit in image editor", |app, it, cx| app.open_editor_file(Path::new(&it.path), cx)).enabled(picture),
+                does("Pin to screen", |app, it, cx| app.pin_file(Path::new(&it.path), cx)).enabled(picture),
+                does("Show link as QR code", |app, it, cx| app.show_qr(QrView::new(it.url.clone(), false), cx)).enabled(online),
+                does("Read text (OCR)", |app, it, _| app.ocr_file(Path::new(&it.path))).enabled(picture),
+                does("Copy file path", |_, it, _| tasks::copy_text(&it.path)),
+                does(if online { "Copy link" } else { "Copy link (file location)" }, |_, it, _| tasks::copy_text(if it.url.is_empty() { &it.path } else { &it.url })).enabled(online || exists),
+                does(if online { "Open link" } else { "Open link (show in folder)" }, |_, it, _| if it.url.is_empty() { tasks::show_in_folder(Path::new(&it.path)) } else { tasks::open_url(&it.url) }).enabled(online || exists),
+                does("Upload", |app, it, _| tasks::start_upload(app.shared.clone(), it.clone())).enabled(exists),
+                Mi::Line,
+                does("Remove from history", |app, it, cx| app.remove_item(it.id, false, cx)),
+                does("Delete file", |app, it, cx| app.remove_item(it.id, true, cx)).enabled(exists),
+            ]
+        }
+
+        fn remove_item(&mut self, id: u64, delete_file: bool, cx: &mut Context<Self>) {
+            if let Some(pos) = self.items.iter().position(|i| i.id == id) {
+                let it = self.items.remove(pos);
+                if delete_file {
+                    let _ = std::fs::remove_file(&it.path);
+                }
+                self.thumbs.forget(&it.path, cx);
+                let mut all = self.items.clone();
+                all.reverse();
+                history::rewrite(&all);
+            }
+        }
+
+        // ------------------------------------------------------------- history
+
+        pub(super) fn history_page(&mut self, _s: &Settings, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+            let mut found = self.found();
+            found.truncate(2000);
+            let count = found.len() + 1;
+            let rows = cx.processor(move |app, rows: std::ops::Range<usize>, _, cx| {
+                rows.map(|n| match n.checked_sub(1) {
+                    None => history_row(n, ["When", "Name", "Kind", "Size", "Link"].map(|t| strong(t).into_any_element())),
+                    Some(i) => match found.get(i).and_then(|i| app.items.get(*i)).cloned() {
+                        Some(it) => app.history_item(n, it, cx),
+                        None => div().id(n),
+                    },
+                })
+                .collect()
+            });
+            let list = gpui::uniform_list("history", count, rows).track_scroll(self.seen.history.clone()).size_full();
+            let at = self.seen.history.0.borrow().base_handle.clone();
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_h_0()
+                .child(row().flex_none().child(self.search_box(320.0, cx)).child(weak(format!("{} items", self.items.len()))))
+                .child(rule().my(px(6.0)))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        // Sideways too in a narrow window.
+                        .child(div().id("sideways").size_full().overflow_x_scroll().map(|mut d| {
+                            d.style().restrict_scroll_to_axis = Some(true);
+                            d
+                        }).child(div().h_full().w_full().min_w(px(HISTORY_LEAST)).child(list)))
+                        .child(scrollbar("history-bar", &at)),
+                )
+                .into_any_element()
+        }
+
+        fn history_item(&self, n: usize, it: Item, cx: &Context<Self>) -> Stateful<Div> {
+            let path = it.path.clone();
+            let (open, shown) = (path.clone(), path.clone());
+            let name = div().id("name").w_full().truncate().child(it.file_name()).on_click(move |e, _, _| {
+                if e.click_count() == 2 {
+                    tasks::open_path(Path::new(&open));
+                }
+            });
+            // Where the picture is kept: its online link, or its folder on this PC.
+            let place = if !it.url.is_empty() {
+                hyperlink(&format!("🌐 {}", short_link(&it.url)), &it.url).tip(it.url.clone()).into_any_element()
+            } else if it.exists() {
+                let tip = format!("{path}\nClick to show it in its folder");
+                link("folder", &format!("📁 {}", folder_words(&path)), move |_, _| tasks::show_in_folder(Path::new(&shown))).tip(tip).into_any_element()
+            } else {
+                weak("file moved or deleted").into_any_element()
+            };
+            let (when, kind, size) = (text(it.time.clone()), text(format!("{:?}", it.kind)), text(human_size(it.bytes)));
+            let name = self.with_menu("menu", name, path, it, cx).full();
+            history_row(n, [when.into_any_element(), name.into_any_element(), kind.into_any_element(), size.into_any_element(), place])
+        }
+
+        // ------------------------------------------------------------- messages in the corner
+
+        pub(super) fn toasts_view(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
+            let p = pal();
+            div()
+                .absolute()
+                .right(px(14.0))
+                .bottom(px(20.0))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(12.0))
+                .children(self.toasts.iter().map(|t| {
+                    div()
+                        .max_w(px(404.0))
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(p.sep)
+                        .bg(if t.error { Color32::from_rgb(0x6B, 0x1F, 0x1F) } else { p.tile_hover })
+                        .text_color(if t.error { Color32::WHITE } else { p.text })
+                        .child(t.text.clone())
+                }))
+                .into_any_element()
+        }
+    }
+
+    /// A line about the newest capture (or link); greyed out without one.
+    fn last_line(cx: &Context<App>, label: &str, last: Option<Item>, f: fn(&mut App, &Item, &mut Context<App>)) -> Mi {
+        let there = last.is_some();
+        line(cx, label, move |app, cx| {
+            if let Some(it) = &last {
+                f(app, it, cx);
+            }
+        })
+        .enabled(there)
+    }
+
+    /// How wide a tile is: `chosen` points, 0 as fits, below 0 three in a row. The last two fill the
+    /// room exactly.
+    fn tile_width(room: f32, chosen: f32) -> f32 {
+        let filling = |n: f32| ((room - (n - 1.0) * TILE_GAP) / n).floor().max(120.0);
+        match chosen {
+            x if x > 0.0 => x.min(room.max(120.0)),
+            x if x < 0.0 => filling(3.0),
+            _ => filling(((room + TILE_GAP) / (TILE_W + TILE_GAP)).round().max(1.0)),
+        }
+    }
+
+    /// A row of the history, every other one a shade lighter.
+    fn history_row(n: usize, cells: [AnyElement; 5]) -> Stateful<Div> {
+        let shade = Color32::from_rgba_unmultiplied(255, 255, 255, if n % 2 == 1 { 5 } else { 0 });
+        div().id(n).flex().items_center().w_full().h(px(24.0)).gap(px(10.0)).bg(shade).whitespace_nowrap().children(cells.into_iter().enumerate().map(|(i, c)| {
+            let d = div().child(c);
+            match HISTORY_COLS.get(i) {
+                Some(w) => d.flex_none().w(px(*w)),
+                None => d.flex_1().min_w_0(),
+            }
+        }))
+    }
+
+    /// The last folders of a file without the repeated "Screenshots", e.g. "Sharecrab › 2026-11" or
+    /// "From ShareX › 2026-11".
+    fn folder_words(path: &str) -> String {
+        let Some(dir) = Path::new(path).parent() else { return "folder".into() };
+        let mut parts: Vec<String> = dir
+            .components()
+            .rev()
+            .map(|c| c.as_os_str().to_string_lossy().trim_end_matches('\\').to_string())
+            .filter(|c| !c.eq_ignore_ascii_case("Screenshots"))
+            .take(2)
+            .collect();
+        parts.reverse();
+        if parts.is_empty() { "folder".into() } else { parts.join(" › ") }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn folders_without_the_repeated_one() {
+            assert_eq!(folder_words(r"C:\Pics\Sharecrab\Screenshots\2026-11\a.png"), "Sharecrab › 2026-11");
+            assert_eq!(folder_words(r"C:\Sharecrab\Screenshots\a.png"), " › Sharecrab");
+            assert_eq!(folder_words("a.png"), "folder");
+        }
+
+        /// "As fits" and "3 per row" fill the width; a chosen size never gets wider than the room.
+        #[test]
+        fn tiles_fill_the_width() {
+            for room in [331.0f32, 700.0, 951.0, 2300.0] {
+                for chosen in [0.0, -1.0] {
+                    let w = tile_width(room, chosen);
+                    let cols = ((room + TILE_GAP + 0.5) / (w + TILE_GAP)).floor();
+                    let left = room - (cols * (w + TILE_GAP) - TILE_GAP);
+                    assert!(w == 120.0 || (0.0..cols.max(1.0)).contains(&left), "{room} {chosen}: {w}, {left} left");
+                }
+            }
+            assert_eq!(tile_width(300.0, 520.0), 300.0);
+            assert_eq!(tile_width(951.0, 260.0), 260.0);
+        }
+    }
+}
+
+mod pages {
+    //! The parts of Settings.
+
+    use super::*;
+    use crate::settings::{Hotkey, ImageFormat};
+
+    /// One of several to choose from, side by side.
+    fn pick(cx: &Context<App>, label: impl Into<SharedString>, on: bool, set: impl Fn(&mut Settings) + 'static) -> Btn {
+        let set = App::put(cx, move |s, ()| set(s));
+        btn(label).choice(on).click(move |w, cx| set((), w, cx))
+    }
+
+    /// A card with an On/Off switch that changes a setting.
+    fn toggle(cx: &Context<App>, id: &'static str, i: &str, title: &str, sub: &str, on: bool, set: impl Fn(&mut Settings, bool) + 'static) -> Div {
+        card_switch(id, i, title, sub, on, App::put(cx, set))
+    }
+
+    /// A slider on a card's right: its number is on its left.
+    fn side(n: Num) -> Div {
+        row().child(n.clone().drag()).child(n.bare(114.0))
+    }
+
+    /// A heading over a group of cards.
+    fn heading(title: &str) -> Div {
+        strong(title.to_string()).text_size(px(16.0)).mt(px(12.0)).mb(px(6.0))
+    }
+
+    impl App {
+        pub(super) fn settings_part(&mut self, show: Part, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+            let (id, body) = match show {
+                Part::General(k) => (("general", k), self.general_part(k, s, cx)),
+                Part::Task(k) => (("task", k), self.task_part(k, s, cx)),
+                Part::Page(p) => (("page", 0), self.page_part(p, s, window, cx)),
+            };
+            // Narrower than this, it goes sideways (the wheel still scrolls the whole part).
+            let mut d = div().id(id).w_full().overflow_x_scroll().track_scroll(&self.seen.sideways).child(body.min_w(px(420.0)));
+            d.style().restrict_scroll_to_axis = Some(true);
+            d.into_any_element()
+        }
+
+        fn general_part(&mut self, part: usize, s: &Settings, cx: &mut Context<Self>) -> Div {
+            match part {
+                0 => self.start_part(s, cx),
+                1 => div().child(card(
+                    "\u{E790}",
+                    "Theme",
+                    "Dark or light.",
+                    row().child(pick(cx, "🌙 Dark", s.dark_theme, |s| s.dark_theme = true)).child(pick(cx, "☀ Light", !s.dark_theme, |s| s.dark_theme = false)),
+                )),
+                2 => {
+                    let browse = App::on(cx, |_, _, cx| {
+                        ask(cx, || rfd::FileDialog::new().pick_folder(), |app, d, cx| app.edit(cx, |s| s.screenshots_folder = d.display().to_string()));
+                    });
+                    let own = App::on(cx, |app, _, cx| app.edit(cx, |s| s.screenshots_folder.clear()));
+                    let folder = row()
+                        .child(btn("Browse…").click(browse))
+                        .children((!s.screenshots_folder.is_empty()).then(|| btn("Default").tip("Use Sharecrab's own folder again").click(own)));
+                    let example = format!("A folder per month or day inside it; now: {}", crate::naming::expand_folder(&s.subfolder_pattern));
+                    div()
+                        .child(card("\u{E8B7}", "Screenshots folder", &s.screenshots_root().display().to_string(), folder))
+                        .child(card("\u{E8F4}", "Subfolders", &example, field("subfolders", s.subfolder_pattern.clone(), App::put(cx, |s, v| s.subfolder_pattern = v)).width(120.0)))
+                }
+                3 => div()
+                    .child(toggle(cx, "auto-download", "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", s.auto_download_update, |s, v| s.auto_download_update = v))
+                    .child(toggle(cx, "auto-install", "\u{E895}", "Update silently in the background", UPDATE_ITSELF_TEXT, s.auto_install_update, |s, v| s.auto_install_update = v))
+                    .child(toggle(cx, "test-versions", "\u{E945}", "Take test versions too", "Versions tried out before a release: new things arrive early, and so may bugs.", s.check_prerelease, |s, v| s.check_prerelease = v)),
+                4 => {
+                    let show = App::on(cx, |app, _, cx| {
+                        app.run(Action::ActionsToolbar);
+                        // It opens on its own thread: what the button says is read again shortly.
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_millis(400)).await;
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        })
+                        .detach();
+                    });
+                    let shown = Action::ALL.iter().filter(|a| !matches!(a, Action::Exit | Action::ActionsToolbar | Action::DisableHotkeys));
+                    let ticks = shown.map(|&a| {
+                        let set = App::put(cx, move |s, on| {
+                            s.toolbar_actions.retain(|x| *x != a);
+                            if on {
+                                s.toolbar_actions.push(a);
+                            }
+                        });
+                        div().w(gpui::relative(0.5)).child(check(a.label(), s.toolbar_actions.contains(&a), a.label(), set))
+                    });
+                    div()
+                        .child(card("\u{E90F}", "Actions toolbar", "A small bar of buttons that stays on top; drag it by its dots, right-click closes it.", btn(if crate::screens::toolbar_open() { "Hide it" } else { "Show it" }).click(show)))
+                        .child(card_below("\u{E700}", "Buttons on the toolbar", "Changes show the next time the toolbar opens.", div().flex().flex_wrap().gap_y(px(4.0)).children(ticks)))
+                }
+                5 => self.backup_part(s, cx),
+                _ => {
+                    let local = App::on(cx, |app, _, _| match crate::sharex_import::find_local() {
+                        Some(dir) => app.offer_import(crate::sharex_import::read_folder(&dir), false),
+                        None => app.toast("ShareX isn't set up on this PC. Use a backup from another PC instead.", true),
+                    });
+                    let file = App::on(cx, |_, _, cx| {
+                        let question = || {
+                            let f = rfd::FileDialog::new()
+                                .set_title("Pick a ShareX backup (ShareX › Application settings › Export backup)")
+                                .add_filter("ShareX backup", &["sxb", "zip"])
+                                .pick_file()?;
+                            Some(crate::sharex_import::read_backup(&f))
+                        };
+                        ask(cx, question, |app, found, _| app.offer_import(found, false));
+                    });
+                    let folder = App::on(cx, |_, _, cx| {
+                        let question = || Some(crate::sharex_import::read_folder(&rfd::FileDialog::new().set_title("Pick the ShareX folder (it holds ApplicationConfig.json)").pick_folder()?));
+                        ask(cx, question, |app, found, _| app.offer_import(found, false));
+                    });
+                    let buttons = wrap()
+                        .child(btn("From this PC's ShareX…").click(local))
+                        .child(btn("From another PC: backup file (.sxb)…").click(file))
+                        .child(btn("From a copied ShareX folder…").click(folder));
+                    div().child(card_below("\u{E8C8}", "Bring over a ShareX setup", "Settings, folders, hotkeys, online destinations, history and saved files.", buttons))
                 }
             }
         }
-        let Some(v) = self.installed_note.clone() else { return };
-        let text = format!("Sharecrab is updated to version {v}. Your settings and pictures are kept.");
-        let (picked, away) = ask_modal(ctx, "update-installed", pal, 420.0, |ui| {
-            ask_head(ui, pal, "\u{E930}", "Sharecrab is up to date", &text);
-            ui.add_space(14.0);
-            ask_buttons(ui, &[("See what's new", false), ("OK", true)])
-        });
-        if picked == Some(0) {
-            let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
-            tasks::open_url(&format!("{repo}/releases"));
+
+        /// General: the window, the viewer, starting with Windows, what's shown after a capture.
+        fn start_part(&mut self, s: &Settings, cx: &mut Context<Self>) -> Div {
+            let help = if crate::install::is_installed_copy() {
+                "Open images and videos here. Turn on to choose file types in Windows. Turn off to remove the viewer from Open with."
+            } else {
+                "Open images and videos here. Install Sharecrab to use this switch for Windows defaults."
+            };
+            let viewer = App::with(cx, |app, on: bool, _, cx| {
+                let guide = if !on && crate::install::is_installed_copy() { crate::associations::restore_guide() } else { None };
+                if crate::associations::toggle(on) {
+                    app.viewer_restore = guide;
+                    app.edit(cx, |s| s.internal_viewer = on);
+                } else {
+                    app.toast("Windows could not update the viewer registration. Try again.", true);
+                }
+            });
+            let guide = self.viewer_restore.as_ref().map(|guide| {
+                col().mb(px(6.0)).children(guide.lines().map(|l| text(l.to_string()))).child(div().flex().child(link("default-apps", "Windows Default Apps", |_, _| crate::associations::defaults())))
+            });
+            let open = App::on(cx, |_, _, cx| {
+                let question = || {
+                    crate::viewer::pick();
+                    None::<()>
+                };
+                ask(cx, question, |_, _, _| {});
+            });
+            // Read every time: Task Manager's Startup apps switch changes the same setting.
+            let starts = App::with(cx, |_, on, _, _| crate::autostart::set_enabled(on));
+            // Also read live: it's the same switch as in Windows Settings.
+            let print = App::with(cx, |_, free, _, _| {
+                crate::autostart::set_print_screen_free(free);
+                crate::native::reload_hotkeys();
+            });
+            let print_sub = format!("Instead of Windows' Snipping Tool: the same switch as {PRINT_SCREEN_SETTING} in Windows Settings.");
+            div()
+                // The test build is only there while its window is, and changes nothing in Windows.
+                .when(!cfg!(debug_assertions), |d| {
+                    d.child(toggle(cx, "to-tray", "\u{E921}", "Keep running in the tray when closed", "Closing the window leaves Sharecrab by the clock, where its hotkeys keep working.", s.close_to_tray, |s, v| s.close_to_tray = v))
+                        .child(text("Sharecrab Viewer").text_size(px(18.0)).line_height(px(24.0)).mb(px(6.0)))
+                        .child(card_switch("viewer", "\u{E8B9}", "Use the built-in viewer", help, s.internal_viewer, viewer))
+                        .children(guide)
+                        .child(div().flex().child(btn("Open a picture or video…").click(open)))
+                        .child(rule().my(px(8.0)))
+                        .child(card_switch("autostart", "\u{E7E8}", "Start with Windows", "It's also in Task Manager › Startup apps, where it can be switched too.", crate::autostart::is_enabled(), starts))
+                        .child(toggle(cx, "start-in-tray", "\u{E921}", "Start in the tray", "When it starts with Windows: quietly by the clock. Off: the window opens, in the middle of the screen.", s.start_in_tray, |s, v| s.start_in_tray = v))
+                        .child(card_switch("print-screen", "\u{E765}", "Print Screen opens Sharecrab", &print_sub, crate::autostart::print_screen_is_free(), print))
+                })
+                .child(toggle(
+                    cx,
+                    "corner-picture",
+                    "\u{E91B}",
+                    "Picture in the corner after a screenshot",
+                    "Shown a few seconds, longer while the pointer is on it. Click it to edit, right-click to close. It never takes the focus, so a fullscreen game stays fullscreen.",
+                    s.toast_preview,
+                    |s, v| s.toast_preview = v,
+                ))
+                .child(toggle(
+                    cx,
+                    "notification",
+                    "\u{EA8F}",
+                    "Notification after each capture",
+                    "A Windows notification; click it to open the file. Not for screenshots while the picture in the corner is on.",
+                    s.show_notification,
+                    |s, v| s.show_notification = v,
+                ))
         }
-        if picked.is_some() || away {
-            self.installed_note = None;
+
+        /// The log, and settings and history as one file.
+        fn backup_part(&mut self, s: &Settings, cx: &mut Context<Self>) -> Div {
+            let log = App::with(cx, |app, on: bool, _, cx| {
+                app.edit(cx, |s| s.disable_logging = !on);
+                crate::applog::set_enabled(on);
+            });
+            let open_log = btn("Open").tip("Open the log folder").click(|_, _| {
+                let _ = std::fs::create_dir_all(crate::applog::folder());
+                tasks::open_path(&crate::applog::folder());
+            });
+            let keep_sub = format!("Each save keeps the previous copy plus one a week, as ShareX; this keeps only the newest {} weekly ones.", s.backup_keep);
+            let keep = num("backup-keep", s.backup_keep as f64, 1.0..=100.0, App::put(cx, |s, v: f64| s.backup_keep = v as u32)).enabled(s.backup_cleanup);
+            let export = App::on(cx, |app, _, cx| {
+                let t = crate::naming::now();
+                let name = format!("Sharecrab-{:04}-{:02}-{:02}-backup.zip", t.year, t.month, t.day);
+                app.shared.settings().save();
+                let question = move || {
+                    let to = rfd::FileDialog::new().set_title("Save a Sharecrab backup").set_file_name(name).add_filter("Sharecrab backup", &["zip"]).save_file()?;
+                    Some((crate::backup::export(&to, true), to))
+                };
+                ask(cx, question, |app, (done, to), _| match done {
+                    Ok(what) => app.toast(format!("Saved {what} to {} — don't share it: it can hold upload keys.", to.display()), false),
+                    Err(e) => app.toast(format!("Couldn't save the backup: {e}"), true),
+                });
+            });
+            let import = App::on(cx, |_, _, cx| {
+                let question = || rfd::FileDialog::new().set_title("Open a Sharecrab or ShareX backup").add_filter("Backups", &["zip", "sxb"]).pick_file();
+                ask(cx, question, |app, from, cx| match crate::backup::read(&from) {
+                    Ok(Some(r)) => app.restore(r, cx),
+                    // Not a Sharecrab backup: maybe one from ShareX.
+                    Ok(None) | Err(_) => app.offer_import(crate::sharex_import::read_backup(&from), false),
+                });
+            });
+            let folder = btn("Open backup folder").click(|_, _| {
+                let d = crate::backup::dir();
+                let _ = std::fs::create_dir_all(&d);
+                tasks::open_path(&d);
+            });
+            div()
+                .child(card(
+                    "\u{E7C3}",
+                    "Keep a log on this PC",
+                    "One file a month in Documents\\Sharecrab\\Logs: how Sharecrab started, its hotkeys, captures, uploads and problems. It never leaves this PC.",
+                    row().child(open_log).child(switch("log", !s.disable_logging, log)),
+                ))
+                .child(card("\u{E81C}", "Clean up old weekly backups", &keep_sub, row().child(keep.drag()).child(switch("backup-cleanup", s.backup_cleanup, App::put(cx, |s, v| s.backup_cleanup = v)))))
+                .child(card_below(
+                    "\u{E74E}",
+                    "Back up or restore",
+                    "Settings and history in one file (it can hold upload keys: don't share it).",
+                    wrap().child(btn("Export settings and history…").click(export)).child(btn("Import a backup…").click(import)).child(folder),
+                ))
+        }
+
+        /// Settings and history from a backup; what's in the history already stays.
+        fn restore(&mut self, r: crate::backup::Restored, cx: &mut Context<Self>) {
+            if let Some(mut restored) = r.settings {
+                // Answered questions stay answered on this PC.
+                restored.sharex_import_asked = true;
+                self.edit(cx, |s| *s = restored);
+            }
+            let mut added = 0;
+            for it in r.history {
+                if !self.items.iter().any(|i| i.id == it.id || i.path.eq_ignore_ascii_case(&it.path)) {
+                    self.items.push(it);
+                    added += 1;
+                }
+            }
+            self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+            let mut oldest_first = self.items.clone();
+            oldest_first.reverse();
+            history::rewrite(&oldest_first);
+            self.toast(format!("Backup restored: settings and {added} history items."), false);
+        }
+    }
+
+    impl App {
+        fn task_part(&mut self, part: usize, s: &Settings, cx: &mut Context<Self>) -> Div {
+            match part {
+                0 => capture_part(s, cx),
+                1 => after_part(s, cx),
+                2 => {
+                    let formats = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP];
+                    let format = dropdown("format", formats.map(|f| f.label()), formats.iter().position(|f| *f == s.image_format), App::put(cx, move |s, i: usize| s.image_format = formats[i]));
+                    let quality = num("jpeg-quality", s.jpeg_quality as f64, 10.0..=100.0, App::put(cx, |s, v: f64| s.jpeg_quality = v as u8));
+                    let jpeg_sub = format!("Off: every screenshot stays a lossless PNG. On: ones bigger than {} KB become a smaller JPEG (ShareX's default, for small uploads).", s.auto_jpeg_kb);
+                    let big = num("jpeg-kb", s.auto_jpeg_kb as f64, 64.0..=65536.0, App::put(cx, |s, v: f64| s.auto_jpeg_kb = v as u32)).suffix(" KB").drag();
+                    div()
+                        .child(card("\u{E91B}", "Picture format", "PNG and WebP are lossless: every pixel exactly as on the screen.", format))
+                        .child(toggle(cx, "shrink-png", "\u{E74E}", "Make saved PNGs smaller in the background", "With oxipng, same pixels: about 19 % smaller here. Squeezed a few seconds later, checked pixel by pixel, then swapped in.", s.shrink_png, |s, v| s.shrink_png = v))
+                        .child(toggle(cx, "fast-png", "\u{E945}", "Save PNGs faster", "Same picture, files about 10 % bigger (13 ms instead of 70 ms for a 1440p screenshot).", s.fast_png, |s, v| s.fast_png = v))
+                        .child(toggle(cx, "sharp-gallery", "\u{E71E}", "Sharper pictures in the gallery", "Its small pictures kept as big as shown (up to 1920 pixels); the cache uses more disk space.", s.sharp_gallery, |s, v| s.sharp_gallery = v))
+                        .child(card("\u{E790}", "JPEG quality", "For JPEG pictures; higher keeps more detail.", side(quality)))
+                        .child(card("\u{E8B7}", "Big screenshots as JPEG", &jpeg_sub, row().child(big).child(switch("auto-jpeg", s.auto_jpeg, App::put(cx, |s, v| s.auto_jpeg = v)))))
+                        .children(s.auto_jpeg.then(|| toggle(cx, "auto-jpeg-quality", "\u{E9D2}", "Pick the JPEG quality that fits", "Tries 100 down to 70 to stay under the size.", s.auto_jpeg_quality, |s, v| s.auto_jpeg_quality = v)))
+                }
+                3 => {
+                    let info = crate::naming::NameInfo { process: "firefox".into(), title: "Example".into(), width: 1920, height: 1080 };
+                    let name_sub = format!("Now: {}.png", crate::naming::expand(&s.name_pattern, &info, 1));
+                    let window_sub = format!("For active-window captures. Now: {}.png", crate::naming::expand(&s.name_pattern_window, &info, 1));
+                    let codes = [
+                        "%ra{n}  random letters      %rn{n}  random digits",
+                        "%y %mo %d  date      %h %mi %s %ms  time      %unix  seconds since 1970",
+                        "%pn  program      %t  window title      %width %height  size",
+                    ];
+                    div()
+                        .child(card("\u{E8AC}", "File name", &name_sub, field("name-pattern", s.name_pattern.clone(), App::put(cx, |s, v| s.name_pattern = v)).width(180.0)))
+                        .child(card("\u{E737}", "Window capture's file name", &window_sub, field("window-pattern", s.name_pattern_window.clone(), App::put(cx, |s, v| s.name_pattern_window = v)).width(180.0)))
+                        .child(card_below("\u{E946}", "Codes for names", "Put these in a name; they're filled in when the file is saved.", col().children(codes.map(small))))
+                }
+                4 => {
+                    let typed = AI_KEY.lock().map(|k| k.clone()).unwrap_or_default();
+                    let has = crate::analyze::has_key();
+                    let key = row()
+                        .child(
+                            field("ai-key", typed, |v, _, _| {
+                                if let Ok(mut k) = AI_KEY.lock() {
+                                    *k = v;
+                                }
+                            })
+                            .password()
+                            .hint(if has { "kept (type to replace)" } else { "none" })
+                            .width(160.0),
+                        )
+                        .child(btn("Keep").small().click(App::on(cx, |_, _, _| {
+                            if let Ok(mut k) = AI_KEY.lock() {
+                                let _ = crate::analyze::set_key(&k);
+                                k.clear();
+                            }
+                        })))
+                        .children(has.then(|| {
+                            btn("Forget").small().click(App::on(cx, |_, _, _| {
+                                let _ = crate::analyze::set_key("");
+                            }))
+                        }));
+                    div()
+                        .child(card(
+                            "\u{E909}",
+                            "Service address",
+                            "Any OpenAI-style service: OpenAI, OpenRouter, or one on this PC such as Ollama (http://localhost:11434/v1/chat/completions, no key), so nothing leaves the computer.",
+                            field("ai-endpoint", s.ai_endpoint.clone(), App::put(cx, |s, v| s.ai_endpoint = v)).width(230.0),
+                        ))
+                        .child(card("\u{E945}", "Model", "Which of the service's models answers.", field("ai-model", s.ai_model.clone(), App::put(cx, |s, v| s.ai_model = v)).width(180.0)))
+                        .child(card("\u{E8BD}", "Question", "What the \"Analyse a part of the screen\" hotkey asks about that part.", field("ai-prompt", s.ai_prompt.clone(), App::put(cx, |s, v| s.ai_prompt = v)).width(230.0)))
+                        .child(card("\u{E8D7}", "Key", "Kept in Windows' Credential Manager, never in a file.", key))
+                }
+                5 => {
+                    let scale = num("ocr-scale", s.ocr_scale as f64, 1.0..=4.0, App::put(cx, |s, v: f64| s.ocr_scale = v as f32)).step(0.5).suffix("×");
+                    div()
+                        .child(card("\u{E8D2}", "Language", "Like en, de, fr or ja; empty reads in Windows' own language.", field("ocr-language", s.ocr_language.clone(), App::put(cx, |s, v| s.ocr_language = v)).width(90.0)))
+                        .child(card("\u{E71E}", "Enlarge first", "Small text is read better from a bigger picture.", side(scale)))
+                        .child(toggle(cx, "ocr-one-line", "\u{E8FD}", "Put all text on one line", "Lines joined with spaces.", s.ocr_single_line, |s, v| s.ocr_single_line = v))
+                        .child(toggle(cx, "ocr-copy", "\u{E8C8}", "Copy the text right away", "Straight to the clipboard when it's read.", s.ocr_auto_copy, |s, v| s.ocr_auto_copy = v))
+                }
+                // Pictures of this part show the webcam's and the sound's options too.
+                _ if self.shot.is_some() && std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("recording") => recording_part(&Settings { webcam: true, record_desktop_audio: true, ..s.clone() }, cx),
+                _ => recording_part(s, cx),
+            }
+        }
+    }
+
+    /// The analysis service's key while it's typed.
+    static AI_KEY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+    /// How captures are taken.
+    fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {
+        let delay = num("delay", s.capture_delay_secs as f64, 0.0..=60.0, App::put(cx, |s, v: f64| s.capture_delay_secs = v as f32)).step(0.1).suffix(" s").drag();
+        let fixed_sub = match s.custom_region {
+            Some([x, y, w, h]) => format!("Used by the fixed-region hotkeys: {w}×{h} at ({x}, {y})."),
+            None => "Used by the fixed-region hotkeys; picked on screen the first time.".to_string(),
+        };
+        let place = s.custom_region.map(|r| {
+            let parts = ["x ", "y ", "width ", "height "].into_iter().enumerate().map(|(i, t)| {
+                let set = App::put(cx, move |s, v: f64| {
+                    if let Some(r) = s.custom_region.as_mut() {
+                        r[i] = v as i32;
+                    }
+                });
+                num(format!("fixed-{i}"), r[i] as f64, if i > 1 { 2.0 } else { -20_000.0 }..=20_000.0, set).fmt(move |v| format!("{t}{v:.0}")).drag()
+            });
+            let last = s.last_region.map(|_| btn("Use the last region").small().click(App::on(cx, |app, _, cx| app.edit(cx, |s| s.custom_region = s.last_region))));
+            card_below("\u{E70F}", "Fixed region's place and size", "In screen pixels.", wrap().children(parts).children(last))
+        });
+        let auto_sub = format!("A capture every {} s{}.", s.auto_capture_secs, if s.auto_capture_last_region { " of the last region" } else { " of the whole screen" });
+        let every = num("auto-secs", s.auto_capture_secs as f64, 1.0..=86_400.0, App::put(cx, |s, v: f64| s.auto_capture_secs = v as u32)).suffix(" s").drag();
+        let last = check("auto-last", s.auto_capture_last_region, "last region", App::put(cx, |s, v| s.auto_capture_last_region = v));
+        div()
+            .child(toggle(cx, "show-cursor", "\u{E962}", "Show the mouse pointer", "In screenshots.", s.show_cursor, |s, v| s.show_cursor = v))
+            .child(toggle(
+                cx,
+                "stay-fullscreen",
+                "\u{E740}",
+                "Never take me out of fullscreen games",
+                "With a fullscreen game in front nothing pops up: captures take the whole game screen, recordings record it, read through the graphics driver (no black screenshots).",
+                s.never_leave_fullscreen,
+                |s, v| s.never_leave_fullscreen = v,
+            ))
+            .child(card("\u{E916}", "Delay before capture", "Time to get the screen ready after the hotkey.", delay))
+            .child(toggle(
+                cx,
+                "see-through",
+                "\u{E73F}",
+                "Capture windows see-through, with their shadow",
+                "Active-window captures keep round corners see-through and the shadow around them (PNG). A plain backdrop shows behind the window a moment while it's taken.",
+                s.window_transparent,
+                |s, v| s.window_transparent = v,
+            ))
+            .child(toggle(cx, "fixed-region", "\u{E71E}", "Fixed region", &fixed_sub, s.custom_region.is_some(), |s, on| s.custom_region = on.then(|| s.last_region.unwrap_or([0, 0, 800, 600]))))
+            .children(place)
+            .child(card(
+                "\u{E8FD}",
+                "Scrolling capture",
+                "Who scrolls the page; its bar can switch either way while it runs.",
+                row().child(pick(cx, "Sharecrab scrolls", !s.scroll_yourself, |s| s.scroll_yourself = false)).child(pick(cx, "I scroll myself", s.scroll_yourself, |s| s.scroll_yourself = true)),
+            ))
+            .child(card("\u{E72C}", "Auto capture", &auto_sub, row().child(every).child(last)))
+    }
+
+    /// What happens to a capture: Beautify, an effect, other programs.
+    fn after_part(s: &Settings, cx: &mut Context<App>) -> Div {
+        let pad_sub = format!("Space ({} px), round corners and a colour background around each capture, when Beautify is on in After capture tasks.", s.beautify_pad);
+        let space = num("beautify-pad", s.beautify_pad as f64, 0.0..=400.0, App::put(cx, |s, v: f64| s.beautify_pad = v as u32)).suffix(" px").drag();
+        let corners = num("beautify-corners", s.beautify_radius as f64, 0.0..=200.0, App::put(cx, |s, v: f64| s.beautify_radius = v as f32)).drag();
+        let colours = [0, 1].map(|i| colour(("beautify-colour", i), s.beautify_colours[i], App::put(cx, move |s, c| s.beautify_colours[i] = c)));
+        let beautify = wrap().child("Space around").child(space).child("Corners").child(corners).child("Colours").children(colours);
+        let effects = crate::imgtools::Effect::ALL;
+        let at = s.effect.min(effects.len() - 1);
+        let strength = effects[at].has_strength().then(|| {
+            let n = num("effect-strength", s.effect_strength as f64, -100.0..=100.0, App::put(cx, |s, v: f64| s.effect_strength = v as f32));
+            card("\u{E9D2}", "Effect strength", "How strong the image effect is.", side(n))
+        });
+        let actions = s.actions.iter().enumerate().map(|(i, a)| {
+            // Changes this action (it's still there when the change comes).
+            fn at<T: 'static>(cx: &Context<App>, i: usize, f: impl Fn(&mut settings::ExternalAction, T) + 'static) -> impl Fn(T, &mut Window, &mut Cx) + 'static {
+                App::put(cx, move |s, v| {
+                    if let Some(a) = s.actions.get_mut(i) {
+                        f(a, v);
+                    }
+                })
+            }
+            let choose = App::on(cx, move |_, _, cx| {
+                let question = || rfd::FileDialog::new().add_filter("Programs", &["exe", "bat", "cmd"]).pick_file();
+                ask(cx, question, move |app, f, cx| {
+                    app.edit(cx, |s| {
+                        if let Some(a) = s.actions.get_mut(i) {
+                            a.program = f.display().to_string();
+                        }
+                    });
+                });
+            });
+            wrap()
+                .child(check(("action-on", i), a.enabled, "", at(cx, i, |a, v| a.enabled = v)))
+                .child(field(format!("action-name-{i}"), a.name.clone(), at(cx, i, |a, v| a.name = v)).hint("name").width(100.0))
+                .child(field(format!("action-program-{i}"), a.program.clone(), at(cx, i, |a, v| a.program = v)).hint("program").width(210.0))
+                .child(btn("Choose…").id(("action-choose", i)).small().click(choose))
+                .child(field(format!("action-args-{i}"), a.args.clone(), at(cx, i, |a, v| a.args = v)).hint("\"%input\"").width(100.0))
+                .child(check(("action-hidden", i), a.hidden, "hidden", at(cx, i, |a, v| a.hidden = v)))
+                .child(btn("Remove").id(("action-remove", i)).small().click(App::on(cx, move |app, _, cx| app.edit(cx, |s| if i < s.actions.len() { s.actions.remove(i); }))))
+        });
+        let add = App::on(cx, |app, _, cx| {
+            app.edit(cx, |s| s.actions.push(settings::ExternalAction { name: String::new(), program: String::new(), args: "\"%input\"".into(), enabled: true, hidden: false }));
+        });
+        div()
+            .child(card_below("\u{E790}", "Beautify", &pad_sub, beautify))
+            .child(card(
+                "\u{E91B}",
+                "Image effect",
+                "Applied to each capture when Image effect is on in After capture tasks.",
+                dropdown("capture-effect", effects.iter().map(|e| e.label()), Some(at), App::put(cx, |s, i| s.effect = i)),
+            ))
+            .children(strength)
+            .child(card_below("\u{E768}", "Actions", "Other programs run on each capture; %input is the file. Tick one to use it.", col().children(actions).child(row().child(btn("Add an action").click(add)))))
+    }
+
+    /// A colour on a button that opens a small picker: red, green and blue, the hue, and the
+    /// saturation and brightness together.
+    fn colour(id: impl Into<ElementId>, c: [u8; 3], set: impl Fn([u8; 3], &mut Window, &mut Cx) + 'static) -> Popup {
+        let now = Color32::from_rgb(c[0], c[1], c[2]);
+        let face = div().w(px(40.0)).h(px(22.0)).rounded(px(4.0)).border_1().border_color(pal().weak).bg(now).cursor_pointer();
+        popup(id, face, move |window, cx| {
+            const W: f32 = 220.0;
+            let set = std::rc::Rc::new(set);
+            // The hue is kept here: a grey or a black has none of its own.
+            let kept = window.use_keyed_state("hsva", cx, |_, _| crate::colorpick::to_hsva(now));
+            if crate::colorpick::from_hsva(*kept.read(cx)) != now {
+                kept.update(cx, |k, _| *k = crate::colorpick::to_hsva(now));
+            }
+            let hsva = *kept.read(cx);
+            let [h, s, v, _] = hsva;
+            // A press or drag over an area changes what `f` says of where it is there (0..1 both ways).
+            let slide = |id: &'static str, spot: (f32, f32), f: fn([f32; 4], f32, f32) -> [f32; 4]| {
+                let (kept, set) = (kept.clone(), set.clone());
+                pad(
+                    id,
+                    move |b, r, _| {
+                        let at = pos2(r.left() + r.width() * spot.0, r.top() + r.height() * spot.1);
+                        b.ring(at, 6.0, 3.0, Color32::BLACK);
+                        b.ring(at, 6.0, 1.5, Color32::WHITE);
+                    },
+                    move |t, w, cx| {
+                        if matches!(t.press, Press::Down | Press::Drag) && t.button == MouseButton::Left {
+                            let x = ((t.at.x - t.rect.left()) / t.rect.width()).clamp(0.0, 1.0);
+                            let y = ((t.at.y - t.rect.top()) / t.rect.height()).clamp(0.0, 1.0);
+                            let new = f(*kept.read(cx), x, y);
+                            kept.update(cx, |k, _| *k = new);
+                            let c = crate::colorpick::from_hsva(new);
+                            set([c.r(), c.g(), c.b()], w, cx);
+                        }
+                    },
+                )
+            };
+            let fade = |angle: f32, a: Color32, b: Color32| gpui::linear_gradient(angle, gpui::linear_color_stop(a, 0.0), gpui::linear_color_stop(b, 1.0));
+            let hue = |k: f32| crate::colorpick::from_hsva([k, 1.0, 1.0, 1.0]);
+            let parts = ["R ", "G ", "B "].into_iter().enumerate().map(|(i, t)| {
+                let set = set.clone();
+                let change = move |v: f64, w: &mut Window, cx: &mut Cx| {
+                    let mut c = c;
+                    c[i] = v as u8;
+                    set(c, w, cx);
+                };
+                num(format!("part-{i}"), c[i] as f64, 0.0..=255.0, change).fmt(move |v| format!("{t}{v:.0}")).drag()
+            });
+            let rainbow = (0..6).map(|i| div().flex_1().h_full().bg(fade(90.0, hue(i as f32 / 6.0), hue((i + 1) as f32 / 6.0))));
+            col()
+                .w(px(W))
+                .child(row().gap(px(4.0)).children(parts).child(btn("📋").small().tip("Click to copy color values").click(move |_, _| tasks::copy_text(&format!("{}, {}, {}", c[0], c[1], c[2])))))
+                .child(div().h(px(20.0)).rounded(px(3.0)).bg(now))
+                .child(div().relative().h(px(18.0)).flex().children(rainbow).child(div().absolute().inset_0().child(slide("hue", (h, 0.5), |[_, s, v, a], x, _| [x, s, v, a]))))
+                .child(
+                    div()
+                        .relative()
+                        .h(px(W * 0.8))
+                        .bg(fade(90.0, Color32::WHITE, hue(h)))
+                        .child(div().absolute().inset_0().bg(fade(180.0, Color32::TRANSPARENT, Color32::BLACK)))
+                        .child(div().absolute().inset_0().child(slide("shade", (s, 1.0 - v), |[h, _, _, a], x, y| [h, x, 1.0 - y, a]))),
+                )
+                .into_any_element()
+        })
+    }
+
+    // ------------------------------------------------------------- screen recording
+
+    /// Cameras Windows knows, kept for this run (looked up when the webcam is switched on; no camera
+    /// is started for that).
+    static CAMS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+    /// Microphones Windows knows, kept for this run (looked up when the picker is first shown).
+    static MICS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+    /// A list kept in `at`, looked up the first time.
+    fn known(at: &std::sync::Mutex<Option<Vec<String>>>, look: fn() -> Vec<String>) -> Vec<String> {
+        at.lock().map(|mut l| l.get_or_insert_with(look).clone()).unwrap_or_default()
+    }
+
+    /// Looks the list up again.
+    fn look_again(cx: &Context<App>, id: &'static str, at: &'static std::sync::Mutex<Option<Vec<String>>>, look: fn() -> Vec<String>) -> Btn {
+        btn("Look again").id(id).small().click(App::on(cx, move |_, _, _| {
+            let found = look();
+            if let Ok(mut l) = at.lock() {
+                *l = Some(found);
+            }
+        }))
+    }
+
+    /// Choose one of these words; what's kept is the word, what's shown is its label.
+    fn choose(cx: &Context<App>, id: &'static str, all: Vec<(String, String)>, now: &str, set: impl Fn(&mut Settings, String) + 'static) -> Drop {
+        let at = all.iter().position(|(v, _)| v == now);
+        let (values, labels): (Vec<String>, Vec<String>) = all.into_iter().unzip();
+        dropdown(id, labels, at, App::put(cx, move |s, i: usize| set(s, values[i].clone()))).says(now.to_string())
+    }
+
+    fn named(v: &str, label: &str) -> (String, String) {
+        (v.to_string(), label.to_string())
+    }
+
+    /// A label with its control beside it, the controls under each other.
+    fn line(label: &'static str, wide: f32, inner: impl IntoElement) -> Div {
+        row().child(text(label).flex_none().w(px(wide))).child(div().flex_1().min_w_0().child(inner))
+    }
+
+    fn recording_part(s: &Settings, cx: &mut Context<App>) -> Div {
+        let recorder = row().child(pick(cx, "Built-in", s.recorder_native, |s| s.recorder_native = true)).child(pick(cx, "ffmpeg", !s.recorder_native, |s| s.recorder_native = false));
+        let found = crate::record::find_ffmpeg(&s.ffmpeg_path);
+        let ff_sub = match &found {
+            Some(p) => format!("Using {}", p.display()),
+            None if s.recorder_native => "Not found; not needed for the built-in recorder, only for other video formats.".to_string(),
+            None => "Not found: install it (winget install ffmpeg) or choose ffmpeg.exe.".to_string(),
+        };
+        let browse = App::on(cx, |_, _, cx| {
+            ask(cx, || rfd::FileDialog::new().add_filter("ffmpeg", &["exe"]).pick_file(), |app, f, cx| app.edit(cx, |s| s.ffmpeg_path = f.display().to_string()));
+        });
+        let ffmpeg = row()
+            .child(field("ffmpeg-path", s.ffmpeg_path.clone(), App::put(cx, |s, v| s.ffmpeg_path = v)).hint("found automatically").width(160.0))
+            .child(btn("Browse…").click(browse));
+        let delay = num("record-delay", s.record_delay_secs as f64, 0.0..=60.0, App::put(cx, |s, v: f64| s.record_delay_secs = v as u32)).fmt(|v| if v < 1.0 { "right away".into() } else { format!("{v:.0} s") });
+        let length = num("record-length", s.record_length_secs as f64, 0.0..=86_400.0, App::put(cx, |s, v: f64| s.record_length_secs = v as u32)).fmt(|v| if v < 1.0 { "never".into() } else { format!("{v:.0} s") });
+        let hdr = crate::gpu::HdrMode::ALL;
+        let hdr_mode = dropdown("hdr", hdr.iter().map(|m| m.label()), hdr.iter().position(|m| *m == s.hdr_mode), App::put(cx, move |s, i: usize| s.hdr_mode = hdr[i])).width(200.0);
+        div()
+            .child(card("\u{E714}", "Recorder", "Built-in: Windows' own H.264 encoder (MP4 and GIF, no ffmpeg needed). ffmpeg: more video formats.", recorder))
+            .children(s.recorder_native.then(|| native_quality(s, cx)))
+            .child(card("\u{E8B7}", "ffmpeg", &ff_sub, ffmpeg))
+            .child(heading("While recording"))
+            .child(toggle(cx, "record-cursor", "\u{E962}", "Show the mouse pointer", "In recordings.", s.record_cursor, |s, v| s.record_cursor = v))
+            .child(toggle(cx, "record-highlight", "\u{E7B3}", "Highlight the mouse pointer", "A yellow ring around it, orange while a button is held, so clicks can be followed.", s.record_highlight, |s, v| s.record_highlight = v))
+            .child(toggle(cx, "record-bar", "\u{E769}", "Recording bar", "A small bar with the time, pause and stop. Kept out of recordings and screenshots; not shown over fullscreen games.", s.record_bar, |s, v| s.record_bar = v))
+            .child(card("\u{E916}", "Start after", "A countdown before recording starts.", delay.drag()))
+            .child(card("\u{E71A}", "Stop by itself after", "Recordings end on their own after this long.", length.drag()))
+            .child(card("\u{E706}", "HDR screens", "How an HDR screen's highlights become a normal video's colours.", hdr_mode))
+            .child(toggle(cx, "exact-copy", "\u{E91B}", "Exact copy", "Also keep each recording as an animated .webp beside it, every pixel 0 of 255 off (no sound; not for fullscreen games).", s.exact_copy, |s, v| s.exact_copy = v))
+            .child(heading("Webcam"))
+            .child(card_below("\u{E714}", "Webcam in recordings", "In a corner of videos and GIFs.", webcam_options(s, cx)))
+            .child(heading("Sound"))
+            .child(sound_cards(s, cx))
+            .child(heading("Video (ffmpeg)"))
+            .child(video_cards(s, cx))
+            .child(heading("GIF"))
+            .child(gif_cards(s, cx))
+    }
+
+    /// The built-in recorder's quality: fitted to the recording, or a fixed bitrate.
+    fn native_quality(s: &Settings, cx: &mut Context<App>) -> Div {
+        let m = crate::capture::cursor_monitor();
+        let sub = if s.auto_bitrate {
+            format!("Fitted to the recording; this screen at {} frames: up to {} kbps. Uses the graphics card's encoder when there is one.", s.record_fps, settings::quality_bitrate_kbps(m.w, m.h, s.record_fps, s.video_quality))
+        } else {
+            "A fixed bitrate (the original's: 10000 kbps). Uses the graphics card's encoder when there is one.".to_string()
+        };
+        let auto = check("auto-bitrate", s.auto_bitrate, "Automatic", App::put(cx, |s, v| s.auto_bitrate = v)).tip("1080p at 30 frames 10,000 kbps, 1440p at 30 15,500, 1440p at 60 31,000, 4K at 60 70,000. Still or simple pictures use much less.");
+        let mut body = wrap().child(auto);
+        if s.auto_bitrate {
+            for (i, (name, _, _, measured)) in settings::VIDEO_QUALITY.iter().enumerate() {
+                body = body.child(pick(cx, *name, s.video_quality == i as u8, move |s| s.video_quality = i as u8).tip(format!("Measured: {measured}. Still or simple pictures use far less.")));
+            }
+        } else {
+            body = body.child(num("native-bitrate", s.native_bitrate_kbps as f64, 500.0..=100_000.0, App::put(cx, |s, v: f64| s.native_bitrate_kbps = v as u32)).speed(100.0).suffix(" kbps").drag());
+        }
+        card_below("\u{E9D2}", "Quality", &sub, body)
+    }
+
+    fn webcam_options(s: &Settings, cx: &mut Context<App>) -> Div {
+        let on = col().child(check("webcam", s.webcam, "Show the webcam in recordings (video and GIF)", App::put(cx, |s, v| s.webcam = v)));
+        if !s.webcam {
+            return on;
+        }
+        let list = known(&CAMS, crate::webcam::cameras);
+        let mut all = vec![named("", "First camera")];
+        all.extend(list.iter().map(|c| named(c, c)));
+        let mut camera = choose(cx, "camera", all, &s.webcam_device, |s, v| s.webcam_device = v).width(150.0);
+        if s.webcam_device.is_empty() {
+            camera = camera.says("First camera");
+        }
+        let camera = wrap().child(camera).child(look_again(cx, "cams-again", &CAMS, crate::webcam::cameras)).children(list.is_empty().then(|| small("no camera connected")));
+        let corners = wrap().children(crate::webcam::Corner::ALL.map(|c| pick(cx, c.label(), s.webcam_corner == c, move |s| s.webcam_corner = c)));
+        let shape = wrap()
+            .child(pick(cx, "Rectangle", !s.webcam_round, |s| s.webcam_round = false))
+            .child(pick(cx, "Circle", s.webcam_round, |s| s.webcam_round = true))
+            .child(check("webcam-mirror", s.webcam_mirror, "Mirrored", App::put(cx, |s, v| s.webcam_mirror = v)));
+        let size = num("webcam-width", s.webcam_width as f64, 5.0..=100.0, App::put(cx, |s, v: f64| s.webcam_width = v as u32)).suffix(" % of the width").slider(114.0);
+        let edge = num("webcam-margin", s.webcam_margin as f64, 0.0..=500.0, App::put(cx, |s, v: f64| s.webcam_margin = v as u32)).suffix(" px").drag();
+        let wide = 130.0;
+        on.child(
+            col()
+                .ml(px(8.0))
+                .pl(px(10.0))
+                .border_l_1()
+                .border_color(pal().sep)
+                .child(line("Camera", wide, camera))
+                .child(line("Where", wide, corners))
+                .child(line("Shape", wide, shape))
+                .child(line("Size", wide, size))
+                .child(line("Distance to the edge", wide, row().child(edge))),
+        )
+    }
+
+    fn sound_cards(s: &Settings, cx: &mut Context<App>) -> Div {
+        let desktop = s.record_desktop_audio.then(|| {
+            let n = num("desktop-volume", s.desktop_volume as f64, 0.0..=400.0, App::put(cx, |s, v: f64| s.desktop_volume = v as u32)).log().suffix(" %");
+            card("\u{E767}", "Desktop volume", "How loud the desktop sound is in the recording.", side(n))
+        });
+        let list = known(&MICS, crate::audio::microphones);
+        let mut all = vec![named("", "None"), named(settings::DEFAULT_MIC, settings::DEFAULT_MIC)];
+        all.extend(list.iter().map(|m| named(m, m)));
+        let mut mic = choose(cx, "mic", all, &s.record_mic, |s, v| s.record_mic = v).width(260.0);
+        if s.record_mic.is_empty() {
+            mic = mic.says("None");
+        }
+        let microphone = wrap().child("Microphone").child(mic).child(look_again(cx, "mics-again", &MICS, crate::audio::microphones)).children(list.is_empty().then(|| weak("none connected")));
+        let volume = (!s.record_mic.is_empty()).then(|| {
+            let n = num("mic-volume", s.mic_volume as f64, 0.0..=400.0, App::put(cx, |s, v: f64| s.mic_volume = v as u32)).log().suffix(" %");
+            row().child(n.slider(114.0)).child("volume")
+        });
+        // Only with a sound to save.
+        let wav = App::put(cx, |s, v| {
+            if s.record_desktop_audio || !s.record_mic.is_empty() {
+                s.audio_wav_files = v;
+            }
+        });
+        div()
+            .child(toggle(cx, "desktop-sound", "\u{E767}", "Record desktop sound", "What the computer plays.", s.record_desktop_audio, |s, v| s.record_desktop_audio = v))
+            .children(desktop)
+            .child(card_below("\u{E720}", "Microphone", "Recorded beside the desktop sound, each its own track in the MP4.", col().child(microphone).children(volume)))
+            .child(card_switch("wav-files", "\u{E74E}", "Each sound as its own file too", "Saved as .wav beside the recording. GIFs have no sound.", s.audio_wav_files, wav))
+    }
+
+    /// What ffmpeg records with.
+    fn video_cards(s: &Settings, cx: &mut Context<App>) -> Div {
+        let crf = crate::record::codec_uses_crf(&s.video_codec);
+        let codec_sub = if s.video_codec == "libvpx-vp9" {
+            "Saved as .webm."
+        } else if !crf {
+            "Graphics-card encoders need a matching card and driver."
+        } else {
+            "Used when ffmpeg records."
+        };
+        let codecs = crate::record::VIDEO_CODECS.iter().map(|(c, label)| named(c, label)).collect();
+        let codec = choose(cx, "codec", codecs, &s.video_codec, |s, v| s.video_codec = v).width(200.0).says(crate::record::codec_label(&s.video_codec));
+        let fps = num("record-fps", s.record_fps as f64, 1.0..=120.0, App::put(cx, |s, v: f64| s.record_fps = v as u32)).suffix(" fps").drag();
+        let control = crf.then(|| {
+            let by = row().child(pick(cx, "Quality (CRF)", !s.record_use_bitrate, |s| s.record_use_bitrate = false)).child(pick(cx, "Bitrate", s.record_use_bitrate, |s| s.record_use_bitrate = true));
+            card("\u{E9D2}", "Size control", "By quality (CRF) or by bitrate.", by)
+        });
+        let amount = if crf && !s.record_use_bitrate {
+            card("\u{E790}", "Quality", "Lower is better and bigger.", side(num("record-crf", s.record_crf as f64, 0.0..=51.0, App::put(cx, |s, v: f64| s.record_crf = v as u32))))
+        } else {
+            let n = num("record-bitrate", s.record_bitrate_kbps as f64, 100.0..=100_000.0, App::put(cx, |s, v: f64| s.record_bitrate_kbps = v as u32)).speed(50.0).suffix(" kbps");
+            card("\u{E9D2}", "Bitrate", "How much data a second of video gets.", n.drag())
+        };
+        let speed = crf.then(|| {
+            let all = crate::record::presets().iter().map(|p| named(p, p)).collect();
+            card("\u{E945}", "Speed", "Faster saves time, slower makes smaller files.", choose(cx, "preset", all, &s.record_preset, |s, v| s.record_preset = v))
+        });
+        div().child(card("\u{E714}", "Encoder", codec_sub, codec)).child(card("\u{E916}", "Frame rate", "Pictures a second.", fps)).children(control).child(amount).children(speed)
+    }
+
+    fn gif_cards(s: &Settings, cx: &mut Context<App>) -> Div {
+        let fps = num("gif-fps", s.gif_fps as f64, 1.0..=60.0, App::put(cx, |s, v: f64| s.gif_fps = v as u32)).suffix(" fps").drag();
+        let modes = crate::record::GIF_STATS_MODES.iter().map(|m| named(m, stats_label(m))).collect();
+        let dithers = crate::record::GIF_DITHERS.iter().map(|d| named(d, d)).collect();
+        let bayer = (s.gif_dither == "bayer").then(|| {
+            let n = num("gif-bayer", s.gif_bayer_scale as f64, 0.0..=5.0, App::put(cx, |s, v: f64| s.gif_bayer_scale = v as u32));
+            card("\u{E71E}", "Bayer scale", "The dithering pattern's size.", side(n))
+        });
+        let reset = App::put(cx, |s, ()| {
+            let d = Settings::default();
+            s.video_codec = d.video_codec;
+            s.record_fps = d.record_fps;
+            s.record_crf = d.record_crf;
+            s.record_preset = d.record_preset;
+            s.record_use_bitrate = d.record_use_bitrate;
+            s.record_bitrate_kbps = d.record_bitrate_kbps;
+            s.gif_fps = d.gif_fps;
+            s.gif_stats_mode = d.gif_stats_mode;
+            s.gif_dither = d.gif_dither;
+            s.gif_bayer_scale = d.gif_bayer_scale;
+        });
+        div()
+            .child(card("\u{E916}", "Frame rate", "Pictures a second in GIFs.", fps))
+            .child(card("\u{E790}", "Colours from", "Where the GIF's 256 colours are picked from.", choose(cx, "gif-stats", modes, &s.gif_stats_mode, |s, v| s.gif_stats_mode = v).says(stats_label(&s.gif_stats_mode))))
+            .child(card("\u{E71E}", "Dithering", "How colours between the 256 are mixed.", choose(cx, "gif-dither", dithers, &s.gif_dither, |s, v| s.gif_dither = v)))
+            .children(bayer)
+            .child(card("\u{E72C}", "Reset recording options", "The encoder, frame rates, quality and GIF settings back to how they started.", btn("Reset").click(move |w, cx| reset((), w, cx))))
+    }
+
+    fn stats_label(m: &str) -> &'static str {
+        match m {
+            "diff" => "Changes between frames",
+            "single" => "Each frame separately",
+            _ => "The whole recording",
+        }
+    }
+
+    // ------------------------------------------------------------- hotkeys, uploads, About
+
+    const KEYS: &[u32] = &[
+        0x2C, 0x13, 0x91, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A,
+        0x7B, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+        0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A,
+    ];
+
+    /// For each row, the earlier row with the same keys: only the first one works.
+    fn repeats(all: &[Hotkey]) -> Vec<Option<usize>> {
+        all.iter().enumerate().map(|(i, hk)| (hk.key != 0).then(|| all[..i].iter().position(|o| o.key != 0 && o.combo() == hk.combo())).flatten()).collect()
+    }
+
+    fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Context<App>) -> Div {
+        let taken = (!problems.is_empty()).then(|| {
+            col()
+                .mb(px(8.0))
+                .child(label(&format!("⚠ Taken by another program: {}", problems.join(", ")), RED))
+                .child(small("Tip: Windows may use Print Screen for its own Snipping Tool (Settings › Accessibility › Keyboard)."))
+        });
+        /// Changes one row (it's still there when the change comes).
+        fn at<T: 'static>(cx: &Context<App>, i: usize, f: impl Fn(&mut Hotkey, T) + 'static) -> impl Fn(T, &mut Window, &mut Cx) + 'static {
+            App::put(cx, move |s, v| {
+                if let Some(h) = s.hotkeys.get_mut(i) {
+                    f(h, v);
+                }
+            })
+        }
+        let keys: Vec<u32> = std::iter::once(0).chain(KEYS.iter().copied()).collect();
+        let key_names: Vec<SharedString> = keys.iter().map(|k| if *k == 0 { "None".into() } else { settings::key_name(*k).into() }).collect();
+        // Drawn as columns, each as wide as its widest.
+        let mut columns: [Div; 8] = std::array::from_fn(|i| if i < 7 { col().flex_none() } else { col().flex_1().min_w(px(150.0)) });
+        for (i, (hk, same)) in s.hotkeys.iter().zip(repeats(&s.hotkeys)).enumerate() {
+            let action = dropdown(format!("hotkey-action-{i}"), Action::ALL.iter().map(|a| a.label()), Action::ALL.iter().position(|a| *a == hk.action), at(cx, i, |h, k: usize| h.action = Action::ALL[k])).width(200.0);
+            let values = keys.clone();
+            let key = dropdown(format!("hotkey-key-{i}"), key_names.clone(), keys.iter().position(|k| *k == hk.key), at(cx, i, move |h, k: usize| h.key = values[k])).width(110.0).says(settings::key_name(hk.key));
+            let remove = btn("✖").id(("hotkey-remove", i)).tip("Remove").click(App::on(cx, move |app, _, cx| app.edit(cx, |s| if i < s.hotkeys.len() { s.hotkeys.remove(i); })));
+            let clash = same.map(|first| format!("⚠ Same keys as \"{}\"", s.hotkeys[first].action.label())).unwrap_or_default();
+            let cells = [
+                action.into_any_element(),
+                check(("ctrl", i), hk.ctrl, "Ctrl", at(cx, i, |h, v| h.ctrl = v)).into_any_element(),
+                check(("alt", i), hk.alt, "Alt", at(cx, i, |h, v| h.alt = v)).into_any_element(),
+                check(("shift", i), hk.shift, "Shift", at(cx, i, |h, v| h.shift = v)).into_any_element(),
+                check(("win", i), hk.win, "Win", at(cx, i, |h, v| h.win = v)).into_any_element(),
+                key.into_any_element(),
+                remove.into_any_element(),
+                div().id(("hotkey-same", i)).text_size(px(12.0)).line_height(px(13.0)).children(same.is_some().then(|| label(&clash, RED))).tip(clash).into_any_element(),
+            ];
+            columns = std::array::from_fn({
+                let mut pairs = columns.into_iter().zip(cells);
+                move |_| pairs.next().map(|(c, cell)| c.child(div().h(px(26.0)).flex().flex_col().justify_center().child(cell))).unwrap_or_else(div)
+            });
+        }
+        // A new row starts without keys, so it never clashes with one that already works.
+        let add = App::on(cx, |app, _, cx| app.edit(cx, |s| s.hotkeys.push(Hotkey { action: Action::ActiveMonitor, ctrl: false, alt: false, shift: false, win: false, key: 0 })));
+        let reset = App::on(cx, |app, _, cx| app.edit(cx, |s| s.hotkeys = settings::default_hotkeys()));
+        div()
+            .children(taken)
+            .child(div().flex().gap(px(8.0)).children(columns))
+            .child(row().mt(px(6.0)).child(btn("➕ Add").click(add)).child(btn("Reset to defaults").click(reset)))
+    }
+
+    /// One of several under each other, with a dot at the chosen one.
+    fn radio(id: impl Into<ElementId>, on: bool, s: &str, set: impl Fn(&mut Window, &mut Cx) + 'static) -> Stateful<Div> {
+        let p = pal();
+        let dot = div().flex().flex_none().items_center().justify_center().size(px(16.0)).rounded(px(8.0)).border_1().border_color(if on { p.accent } else { p.weak }).bg(p.field).children(on.then(|| div().size(px(8.0)).rounded(px(4.0)).bg(p.accent)));
+        reach(row().id(id).relative()).gap(px(6.0)).min_h(px(22.0)).cursor_pointer().child(dot).child(text(s.to_string())).on_click(move |_, w, cx| set(w, cx))
+    }
+
+    /// Names with values (headers, form fields), under a title that opens and closes them.
+    fn kv_list(title: &'static str, list: &[(String, String)], of: fn(&mut Settings) -> &mut Vec<(String, String)>, window: &mut Window, cx: &mut Context<App>) -> Div {
+        let open = window.use_keyed_state(title, cx, |_, _| false);
+        let shown = *open.read(cx);
+        let head = reach(row().id(title).relative()).min_h(px(22.0)).cursor_pointer().child(icon(if shown { "\u{E70D}" } else { "\u{E76C}" }, 10.0, pal().weak)).child(title).on_click(move |_, _, cx| {
+            open.update(cx, |o, cx| {
+                *o = !*o;
+                cx.notify();
+            })
+        });
+        let rows = list.iter().enumerate().map(|(i, (k, v))| {
+            let name = App::put(cx, move |s, t| {
+                if let Some(e) = of(s).get_mut(i) {
+                    e.0 = t;
+                }
+            });
+            let value = App::put(cx, move |s, t| {
+                if let Some(e) = of(s).get_mut(i) {
+                    e.1 = t;
+                }
+            });
+            row()
+                .gap(px(6.0))
+                .child(field(format!("{title}-name-{i}"), k.clone(), name).hint("name").width(160.0))
+                .child(field(format!("{title}-value-{i}"), v.clone(), value).hint("value").width(250.0))
+                .child(btn("✖").id(SharedString::from(format!("{title}-remove-{i}"))).click(App::on(cx, move |app, _, cx| app.edit(cx, |s| if i < of(s).len() { of(s).remove(i); }))))
+        });
+        let body = shown.then(|| {
+            let add = btn("➕ Add").id(SharedString::from(format!("{title}-add"))).small().click(App::on(cx, move |app, _, cx| app.edit(cx, |s| of(s).push((String::new(), String::new())))));
+            col().pl(px(18.0)).gap(px(4.0)).children(rows).child(row().child(add))
+        });
+        col().child(head).children(body)
+    }
+
+    impl App {
+        fn page_part(&mut self, page: Page, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Div {
+            match page {
+                Page::Hotkeys => hotkey_settings(s, &self.hotkey_problems, cx),
+                Page::Destinations => self.destinations(s, cx),
+                Page::CustomUploader => self.uploader_part(s, window, cx),
+                Page::About => self.about_part(s, window, cx),
+                _ => div(),
+            }
+        }
+
+        fn destinations(&mut self, s: &Settings, cx: &mut Context<Self>) -> Div {
+            let services = settings::Service::ALL.iter().enumerate().map(|(i, &svc)| radio(("service", i), s.service == svc, svc.label(), App::on(cx, move |app, _, cx| app.edit(cx, |s| s.service = svc))));
+            let more = match s.service {
+                settings::Service::Imgur => col()
+                    .child(row().child("Client ID").child(field("imgur-id", s.imgur_client_id.clone(), App::put(cx, |s, v| s.imgur_client_id = v)).hint("paste your Imgur Client ID").width(270.0)))
+                    .child(small("Free from Imgur: sign in, register an app (\"Anonymous usage without user authorization\"), copy its Client ID."))
+                    .child(
+                        row()
+                            .child(btn("Imgur API guide").small().tip("apidocs.imgur.com: how to get a Client ID").click(|_, _| tasks::open_url("https://apidocs.imgur.com/")))
+                            .child(btn("Register an app").small().tip("api.imgur.com/oauth2/addclient (sign in to Imgur first)").click(|_, _| tasks::open_url("https://api.imgur.com/oauth2/addclient"))),
+                    ),
+                settings::Service::Litterbox => col().child(wrap().child("Keep files for").children(["1h", "12h", "24h", "72h"].map(|t| pick(cx, t, s.litterbox_time == t, move |s| s.litterbox_time = t.to_string())))),
+                settings::Service::Catbox => col().child(small("Files stay online; anyone with the link can see them.")),
+                settings::Service::Uguu => col().child(small("Files are deleted after about 3 hours.")),
+                settings::Service::Vgyme => col().child(small("For pictures only.")),
+                settings::Service::Custom => col().child(row().child(btn("Custom uploader settings…").click(App::on(cx, |app, _, _| app.go(Page::CustomUploader))))),
+                svc => self.cloud_part(svc, s, cx),
+            };
+            col()
+                .child(weak("Where captures and files go when they're uploaded."))
+                .child(check("upload-all", s.upload_image, "Upload every capture after it's taken", App::put(cx, |s, v| s.upload_image = v)))
+                .child(gap(0.0))
+                .children(services)
+                .child(rule())
+                .child(more)
+                .child(rule())
+                .child(self.test_button(s, cx))
+        }
+
+        /// Google Drive, Dropbox, OneDrive: the person's own registration, and signing in.
+        fn cloud_part(&self, svc: settings::Service, s: &Settings, cx: &Context<Self>) -> Div {
+            let Some(k) = crate::cloud::kind(svc) else { return div() };
+            let register = k.register;
+            let help = format!("Files go into your own {} and get a link anyone with it can open. {} wants each program registered once, free: ", k.name, k.name) + k.how;
+            let (key, name, set): (&str, &str, fn(&mut Settings, String)) = match svc {
+                settings::Service::Dropbox => (&s.dropbox_app_key, "App key", |s, v| s.dropbox_app_key = v),
+                settings::Service::OneDrive => (&s.onedrive_client_id, "Application (client) ID", |s, v| s.onedrive_client_id = v),
+                _ => (&s.gdrive_client_id, "Client ID", |s, v| s.gdrive_client_id = v),
+            };
+            let secret = (svc == settings::Service::GoogleDrive)
+                .then(|| row().child("Client secret").child(field("cloud-secret", s.gdrive_client_secret.clone(), App::put(cx, |s, v| s.gdrive_client_secret = v)).password().width(330.0)));
+            let account = if crate::cloud::signed_in(svc) {
+                row().child(label(&format!("✔ Signed in to {}", k.name), pal().accent)).child(btn("Sign out").small().click(App::on(cx, move |_, _, _| crate::cloud::sign_out(svc))))
+            } else {
+                let sign_in = App::on(cx, move |app, _, _| {
+                    let (shared, s) = (app.shared.clone(), app.shared.settings());
+                    app.toast(format!("Sign in to {} in your browser…", k.name), false);
+                    std::thread::spawn(move || {
+                        shared.send(match crate::cloud::sign_in(&s, svc) {
+                            Ok(()) => Event::Status(format!("Signed in to {}.", svc.short())),
+                            Err(e) => Event::Failed(format!("Signing in to {} didn't work: {e}", svc.short())),
+                        });
+                    });
+                });
+                row().child(btn(format!("Sign in to {}…", k.name)).tip("Opens the sign-in page in your browser; come back here when it says you're signed in.").click(sign_in))
+            };
+            col()
+                .child(small(help))
+                .child(
+                    row()
+                        .child(btn(format!("Open the {} page", k.name)).small().click(move |_, _| tasks::open_url(register)))
+                        .child(btn("Copy the redirect address").small().click(|_, _| tasks::copy_text(crate::cloud::REDIRECT))),
+                )
+                .child(row().child(name.to_string()).child(field(format!("cloud-{}", svc.short()), key, App::put(cx, set)).width(330.0)))
+                .children(secret)
+                .child(account)
+        }
+
+        /// Upload a tiny picture to the chosen destination and show the link.
+        fn test_button(&self, s: &Settings, cx: &Context<Self>) -> Div {
+            let test = App::on(cx, |app, _, _| {
+                let s = app.shared.settings();
+                let ready = if crate::cloud::kind(s.service).is_some() { Ok(()) } else { crate::upload::effective(&s).map(|_| ()) };
+                if let Err(e) = ready {
+                    app.upload_test = Some(e);
+                    return;
+                }
+                app.upload_test = Some("Testing…".into());
+                let shared = app.shared.clone();
+                std::thread::spawn(move || {
+                    let p = std::env::temp_dir().join("sharecrab-test.png");
+                    let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([79, 195, 247, 255]));
+                    let msg = match img.save(&p).map_err(|e| e.to_string()).and_then(|_| crate::upload::send(&s, &p)) {
+                        Ok(url) => Event::Status(format!("Test worked: {url}")),
+                        Err(e) => Event::Failed(format!("Test failed: {e}")),
+                    };
+                    shared.send(msg);
+                });
+            });
+            wrap().child(btn(format!("Test {} with a tiny picture", s.service.short())).id("test-upload").click(test)).children(self.upload_test.clone().map(weak))
+        }
+
+        fn uploader_part(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Div {
+            let import = App::on(cx, |_, _, cx| {
+                ask(cx, || rfd::FileDialog::new().add_filter("Custom uploader", &["sxcu", "json"]).pick_file(), |app, f, cx| {
+                    match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| crate::upload::import_sxcu(&t)) {
+                        Ok(u) => {
+                            app.toast(format!("Imported \"{}\"", u.name), false);
+                            app.edit(cx, |s| {
+                                s.custom_uploaders.retain(|x| x.name != u.name);
+                                s.custom_uploaders.push(u.clone());
+                                s.uploader = u;
+                                s.service = settings::Service::Custom;
+                            });
+                        }
+                        Err(e) => app.toast(format!("Couldn't import: {e}"), true),
+                    }
+                });
+            });
+            let now = &s.uploader;
+            let saved = (s.custom_uploaders.len() > 1).then(|| {
+                let at = s.custom_uploaders.iter().position(|u| u.name == now.name && u.request_url == now.request_url);
+                let pick = App::put(cx, |s, i: usize| {
+                    if let Some(u) = s.custom_uploaders.get(i) {
+                        s.uploader = u.clone();
+                    }
+                });
+                row().child("Saved uploaders").child(dropdown("custom-list", s.custom_uploaders.iter().map(|u| u.name.clone()), at, pick).width(260.0).says(now.name.clone()))
+            });
+            let url = App::put(cx, |s, v: String| {
+                s.uploader.enabled = !v.is_empty();
+                s.uploader.request_url = v;
+            });
+            let wide = 110.0;
+            let usable = (s.service != settings::Service::Custom && !now.request_url.is_empty())
+                .then(|| row().child(btn("Use this uploader for uploads").click(App::on(cx, |app, _, cx| app.edit(cx, |s| s.service = settings::Service::Custom)))));
+            col()
+                .child(row().child(btn("📂 Import a ShareX uploader file (.sxcu)…").click(import)))
+                .children(saved)
+                .child(gap(0.0))
+                .child(weak("Send captures to your own server or any service that accepts a file upload (HTTP POST)."))
+                .child(check("upload-all", s.upload_image, "Upload every capture after it's taken", App::put(cx, |s, v| s.upload_image = v)))
+                .child(line("Name", wide, field("up-name", now.name.clone(), App::put(cx, |s, v| s.uploader.name = v)).width(310.0)))
+                .child(line("Request URL", wide, field("up-url", now.request_url.clone(), url).hint("https://example.com/upload").width(310.0)))
+                .child(line("File form name", wide, field("up-form", now.file_form_name.clone(), App::put(cx, |s, v| s.uploader.file_form_name = v)).width(130.0)))
+                .child(line("Link from answer", wide, field("up-link", now.url_template.clone(), App::put(cx, |s, v| s.uploader.url_template = v)).width(310.0)))
+                .child(small("Use {response} for the whole answer, or {json:data.link} to read a field of a JSON answer."))
+                .child(kv_list("Headers", &now.headers, |s| &mut s.uploader.headers, window, cx))
+                .child(kv_list("Extra form fields", &now.arguments, |s| &mut s.uploader.arguments, window, cx))
+                .child(rule())
+                .children(usable)
+                .child(self.test_button(s, cx))
+        }
+
+        /// About, as RustyFiles has it: the program and its version, updates, and GitHub.
+        fn about_part(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Div {
+            let built = |v: Option<&str>| v.filter(|c| !c.is_empty()).map(|c| format!(" \u{B7} {c}")).unwrap_or_default();
+            let version = format!("Version: {}{}{}", crate::updates::shown_version(), built(option_env!("SHARECRAB_COMMIT")), built(option_env!("SHARECRAB_BUILT")));
+            let size = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
+            let about = format!("{version} \u{B7} {}", human_size(size));
+            let copy = App::on(cx, move |app, _, _| {
+                tasks::copy_text(&format!("{} {version}", crate::APP_NAME));
+                app.toast("Version copied.", false);
+            });
+            let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
+            let licence = format!("Free software under the GNU GPL, version 3 or later ({}). Built with open-source parts under MIT, Apache-2.0, BSD, Zlib and similar licences.", env!("CARGO_PKG_LICENSE"));
+            let links = [
+                ("star", "\u{E734}", "Star it on GitHub", "If Sharecrab is useful to you, it helps others find it.", repo.to_string()),
+                ("report", "\u{EBE8}", "Report a problem or ask for something", "Tell what happened or what you'd like; it's read and answered there.", format!("{repo}/issues")),
+                ("releases", "\u{E8F1}", "Releases and what's new", "Every version with its download and notes.", format!("{repo}/releases")),
+                ("licence", "\u{E7C3}", "Code and licence", &licence, repo.to_string()),
+            ];
+            div()
+                .child(row().gap(px(10.0)).mt(px(8.0)).mb(px(12.0)).child(icon("\u{E722}", 34.0, pal().accent)).child(strong(crate::APP_NAME).text_size(px(28.0)).line_height(px(36.0))))
+                .child(card("\u{E8B7}", crate::APP_NAME, &about, btn("Copy").click(copy)))
+                .child(self.update_card(window, cx))
+                .child(toggle(cx, "auto-download", "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", s.auto_download_update, |s, v| s.auto_download_update = v))
+                .child(toggle(
+                    cx,
+                    "test-versions",
+                    "\u{E945}",
+                    "Take test versions too",
+                    "Versions tried out before a release: new things arrive early, and so may bugs. With this off, only releases are downloaded.",
+                    s.check_prerelease,
+                    |s, v| s.check_prerelease = v,
+                ))
+                .child(toggle(cx, "auto-install", "\u{E895}", "Update silently in the background", UPDATE_ITSELF_TEXT, s.auto_install_update, |s, v| s.auto_install_update = v))
+                .child(heading("GitHub"))
+                .children(links.map(|(id, i, title, sub, url)| link_card(id, i, title, sub, move |_, _| tasks::open_url(&url))))
+                .child(small(format!("Data folder: {}", settings::data_dir().display())).mt(px(14.0)))
+        }
+
+        /// What's known about updates, and the button for the next step.
+        fn update_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+            let downloading = crate::updates::progress();
+            let offered = self.offered();
+            let status = if let Some((v, frac)) = &downloading {
+                match frac {
+                    Some(f) => format!("Downloading: {v} \u{B7} {}%", (f * 100.0).round() as u32),
+                    None => format!("Downloading: {v}\u{2026}"),
+                }
+            } else if self.update_downloading {
+                "Downloading the update\u{2026} Sharecrab restarts by itself when it's ready.".to_string()
+            } else if self.update_checking {
+                "Checking\u{2026}".to_string()
+            } else if let Some(v) = &self.update_ready {
+                format!("Version {v} is downloaded. Install now restarts Sharecrab with it.")
+            } else if let Some(v) = &offered {
+                format!("Version {v} is available.")
+            } else {
+                self.update_note.clone().unwrap_or_else(|| "Checked on GitHub every hour.".to_string())
+            };
+            let busy = self.update_checking || self.update_downloading || downloading.is_some();
+            let button = if offered.is_some() {
+                // Filled blue, like the other main buttons.
+                btn(if self.update_ready.is_some() { "Install now" } else { "Download and install" }).main().click(App::on(cx, |app, _, cx| app.install_update(cx)))
+            } else {
+                btn("Check for updates").click(App::on(cx, |app, _, _| {
+                    app.update_checking = true;
+                    let shared = app.shared.clone();
+                    std::thread::spawn(move || crate::updates::look(&shared, false));
+                }))
+            }
+            .enabled(!busy);
+            let Some((_, frac)) = downloading else { return card("\u{E895}", "Updates", &status, button) };
+            // The card fills from the left as the download goes, gliding to each new amount.
+            let goal = frac.unwrap_or(0.0);
+            let glide = window.use_keyed_state("update-progress", cx, |_, _| (goal, goal, Instant::now()));
+            let shown = glide.update(cx, |(from, to, at), _| {
+                let shown = *from + (*to - *from) * (at.elapsed().as_secs_f32() / 0.4).min(1.0);
+                if *to != goal {
+                    (*from, *to, *at) = (shown, goal, Instant::now());
+                }
+                shown
+            });
+            window.request_animation_frame();
+            card_filled("\u{E896}", "Updates", &status, shown, button)
+        }
+    }
+
+    impl App {
+        /// Measure ShareX and Sharecrab side by side on this PC and show who does better where
+        /// (the test build only).
+        pub(super) fn compare_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+            use crate::compare::{Better, Has, AREAS};
+            let p = pal();
+            let (running, progress, report) = self.compare.as_ref().and_then(|s| s.lock().ok().map(|s| (s.running, s.progress.clone(), s.report.clone()))).unwrap_or_default();
+            let sharex_running = !crate::compare::sharex_running().is_empty();
+            let option = |id: &'static str, ok: bool, on: bool, says: &'static str, at: fn(&mut App) -> &mut bool| {
+                let c = check(id, on, says, App::with(cx, move |app, v, _, _| if ok { *at(app) = v }));
+                if ok { c } else { c.opacity(0.4).cursor_default() }
+            };
+            let run = App::on(cx, move |app, _, _| {
+                let st = Arc::new(std::sync::Mutex::new(CompareRun { running: true, ..Default::default() }));
+                app.compare = Some(st.clone());
+                let start = app.compare_start_sharex && !sharex_running;
+                let on_screen = app.compare_on_screen;
+                let wake = app.shared.wake.clone();
+                std::thread::spawn(move || {
+                    let say = |t: &str| {
+                        if let Ok(mut s) = st.lock() {
+                            s.progress = t.to_string();
+                        }
+                        wake.wake();
+                    };
+                    let report = crate::compare::run(start, on_screen, &say);
+                    if let Ok(mut s) = st.lock() {
+                        s.report = Some(report);
+                        s.running = false;
+                    }
+                    wake.wake();
+                });
+            });
+            let show = report.clone().map(|r| {
+                btn("Show the report…").tip("The report sits in one folder with the chart picture, screenshot, recordings and GIFs").click(App::on(cx, move |app, _, _| {
+                    // Kept with the pictures and videos it shows (they're replaced by the next run).
+                    let dir = r.folder.clone().unwrap_or_else(|| settings::data_dir().join("ShareX comparison"));
+                    let _ = std::fs::create_dir_all(&dir);
+                    let p = dir.join("report.md");
+                    match std::fs::write(&p, r.markdown()) {
+                        Ok(()) => tasks::show_in_folder(&p),
+                        Err(e) => app.toast(format!("Couldn't save the report: {e}"), true),
+                    }
+                }))
+            });
+            let page = col()
+                .child(weak(
+                    "Measures both programs on this PC: storage, speed, memory and processor use, picture quality and features. \
+                     It works in the background, so you can keep using the PC: a fixed test picture is saved and recorded by both programs' \
+                     encoders without being shown, and a few seconds of your screen are recorded quietly. It takes about half a minute. \
+                     Everything it makes is kept in one folder and replaced by the next run.",
+                ))
+                .child(
+                    option("start-sharex", !sharex_running && !running, self.compare_start_sharex, "Also start ShareX once to time its start (it's closed again afterwards)", |app| &mut app.compare_start_sharex)
+                        .mt(px(4.0))
+                        .tip(if sharex_running || running { "ShareX is running already: its memory and processor use are read from it as it is." } else { "" }),
+                )
+                .child(option("on-screen", !running, self.compare_on_screen, "Also screenshot the test picture on screen with both programs (fills the screen for a few seconds; any key or click stops it)", |app| {
+                    &mut app.compare_on_screen
+                }))
+                .child(
+                    wrap()
+                        .child(btn("Run the comparison").main().fill(p.accent.gamma_multiply(0.55)).enabled(!running).click(run))
+                        .children(show)
+                        // No spinner: its animation would count as Sharecrab's processor use.
+                        .children(running.then(|| weak(progress))),
+                );
+            let Some(report) = report else { return page.into_any_element() };
+            let (c, x, e, u) = report.tally();
+            let copied = report.clone();
+            let copy = App::on(cx, move |app, _, _| {
+                let mut files: Vec<PathBuf> = copied.folder.iter().map(|d| d.join("report.md")).collect();
+                files.extend(copied.media.iter().map(|(_, p)| p.clone()));
+                match tasks::copy_text_and_files(&copied.markdown(), &files) {
+                    Ok(()) => app.toast("Comparison copied, pictures and videos included.", false),
+                    Err(e) => app.toast(format!("Couldn't copy: {e}"), true),
+                }
+            });
+            let green = Color32::from_rgb(0x66, 0xBB, 0x6A);
+            let mut page = page
+                .child(strong(format!("Sharecrab better: {c}   ·   ShareX better: {x}   ·   even: {e}   ·   one side only: {u}")).text_size(px(15.0)).mt(px(6.0)))
+                .child(
+                    wrap()
+                        .child(small(format!("Measured {}", report.when)))
+                        // Everything (tables, charts as text bars, what isn't verified) as text to paste anywhere.
+                        .child(btn("📋 Copy all").small().tip("Copies the whole comparison: as text where you paste text, and with the chart picture, screenshot, recordings and GIFs where you paste files (a folder, a chat, an e-mail)").click(copy)),
+                );
+            if !report.charts.is_empty() {
+                page = page.child(section("Charts")).child(small("Each pair measured on this PC. The better bar is green.")).children(report.charts.iter().map(|c| compare_chart(c, green)));
+            }
+            if !report.formats.is_empty() {
+                let titles = ["Format", "File", "Compression", "Save time", "Exact pixels", "Closeness", "Colour error (ΔE)"];
+                let rows = report.formats.iter().map(|f| {
+                    vec![
+                        text(f.name.clone()).into_any_element(),
+                        text(human_size(f.bytes)).into_any_element(),
+                        text(format!("{:.1} : 1", f.ratio)).into_any_element(),
+                        text(format!("{:.0} ms", f.ms)).into_any_element(),
+                        text(format!("{:.2} %", f.exact * 100.0)).text_color(if f.exact >= 1.0 { green } else { RED }).into_any_element(),
+                        text(crate::compare::psnr_text(f.psnr)).into_any_element(),
+                        text(format!("{:.2}", f.de)).into_any_element(),
+                    ]
+                });
+                page = page
+                    .child(section("The test picture in each format"))
+                    .child(small("Saved by Sharecrab's own code; JPEG 90 is what ShareX switches to for big screenshots. Compression: how many times smaller than the raw picture."))
+                    .child(table(&[0.16, 0.12, 0.14, 0.12, 0.14, 0.13, 0.19], std::iter::once(titles.map(|t| strong(t).into_any_element()).into()).chain(rows)));
+            }
+            if !report.media.is_empty() {
+                page = page.child(section("Pictures and videos from the test"));
+                for (i, (what, path)) in report.media.iter().enumerate() {
+                    let size = std::fs::metadata(path).map(|m| human_size(m.len())).unwrap_or_else(|_| "gone".into());
+                    let path = path.clone();
+                    page = page.child(wrap().child(text(what.clone())).child(weak(size)).child(btn("Open").id(("media", i)).small().click(move |_, _| tasks::open_path(&path))));
+                }
+                if let Some(d) = report.folder.clone() {
+                    page = page.child(row().child(btn("Open the folder").small().click(move |_, _| tasks::open_path(&d))));
+                }
+            }
+            for area in AREAS {
+                let rows: Vec<_> = report.rows.iter().filter(|r| r.area == area).collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let rows = rows.into_iter().enumerate().map(|(i, r)| {
+                    let col = match r.better {
+                        Better::Sharecrab => green,
+                        Better::ShareX => RED,
+                        _ => p.weak,
+                    };
+                    vec![
+                        text(r.aspect.clone()).id(SharedString::from(format!("{area}-{i}"))).tip(r.how.clone()).into_any_element(),
+                        text(r.sharex.clone()).into_any_element(),
+                        text(r.sharecrab.clone()).into_any_element(),
+                        strong(r.better.label()).whitespace_nowrap().text_color(col).into_any_element(),
+                    ]
+                });
+                let titles = ["What", "ShareX", "Sharecrab", "Better"].map(|t| strong(t).into_any_element()).into();
+                page = page.child(section(area)).child(table(&[0.3, 0.26, 0.26, 0.18], std::iter::once(titles).chain(rows)));
+            }
+            let n = |h: Has| report.features.iter().filter(|f| f.1 == h).count();
+            let title = format!("All {} ShareX actions: {} in Sharecrab, {} partly, {} missing", report.features.len(), n(Has::Hotkey) + n(Has::InApp), n(Has::Partly), n(Has::Missing));
+            let features = fold("cmp-features", title, false, window, cx, || {
+                let rows = report.features.iter().map(|(name, has, note)| {
+                    let col = match has {
+                        Has::Hotkey | Has::InApp => green,
+                        Has::Partly => p.weak,
+                        Has::Missing => RED,
+                    };
+                    vec![text(*name).into_any_element(), text(has.label()).text_color(col).into_any_element(), weak(*note).into_any_element()]
+                });
+                table(&[0.36, 0.2, 0.44], rows)
+            });
+            let unverified = fold("cmp-unverified", format!("Not verified yet ({})", crate::compare::UNVERIFIED.len()), true, window, cx, || {
+                col().children(crate::compare::UNVERIFIED.iter().map(|(what, why)| flowing(&[(what, p.text, true), (why, p.weak, false)])))
+            });
+            page.child(features.mt(px(8.0)))
+                .children(report.notes.iter().map(|n| small(n.clone())))
+                .child(section("Where Sharecrab stands on everything else"))
+                .child(small("Points the tables above can't settle by measuring both programs: better, on par, worse, or honestly unknown."))
+                .children(crate::compare::STANDING.iter().map(|(what, v, why)| {
+                    let col = match *v {
+                        "better" => green,
+                        "worse" => RED,
+                        _ => p.weak,
+                    };
+                    flowing(&[(v, col, true), (what, p.text, true), (why, p.weak, false)])
+                }))
+                .child(unverified.mt(px(6.0)))
+                .into_any_element()
+        }
+    }
+
+    fn section(s: &'static str) -> Div {
+        text(s).text_size(px(18.0)).line_height(px(24.0)).mt(px(8.0))
+    }
+
+    /// Lines of cells, every other one marked; `wide` is each column's share of the width.
+    fn table(wide: &[f32], rows: impl Iterator<Item = Vec<AnyElement>>) -> Div {
+        div().flex().flex_col().children(rows.enumerate().map(|(i, cells)| {
+            let cells = cells.into_iter().zip(wide).map(|(c, w)| div().w(gpui::relative(*w)).min_w_0().child(c));
+            row().gap(px(14.0)).px(px(4.0)).py(px(3.0)).bg(if i % 2 == 1 { pal().tile } else { Color32::TRANSPARENT }).children(cells)
+        }))
+    }
+
+    /// Pieces of one text, each with its colour and whether it's bold, going on over the lines.
+    fn flowing(parts: &[(&str, Color32, bool)]) -> Div {
+        let mut all = String::new();
+        let mut looks = Vec::new();
+        for (s, c, bold) in parts {
+            let from = all.len();
+            all.push_str(s);
+            looks.push((from..all.len(), gpui::HighlightStyle { color: Some((*c).into()), font_weight: bold.then_some(gpui::FontWeight::BOLD), ..Default::default() }));
+            all.push_str("  ");
+        }
+        div().min_w_0().child(gpui::StyledText::new(all).with_highlights(looks))
+    }
+
+    /// A title that shows or hides what's under it.
+    fn fold(id: &'static str, title: String, open: bool, window: &mut Window, cx: &mut Cx, inside: impl FnOnce() -> Div) -> Div {
+        let st = window.use_keyed_state(id, cx, |_, _| open);
+        let open = *st.read(cx);
+        let head = row().id(id).cursor_pointer().child(icon(if open { "\u{E70D}" } else { "\u{E76C}" }, 10.0, pal().weak)).child(text(title));
+        let head = reach(head.relative()).on_click(move |_, _, cx| {
+            st.update(cx, |s, cx| {
+                *s = !*s;
+                cx.notify();
+            })
+        });
+        col().child(head).children(open.then(|| inside().pl(px(18.0))))
+    }
+
+    /// One chart: its title, then a bar for ShareX and one for Sharecrab, scaled to the larger.
+    fn compare_chart(c: &crate::compare::Chart, green: Color32) -> Div {
+        use crate::compare::Better;
+        let (p, better) = (pal(), c.better());
+        let hint = if c.lower_better { "smaller is better" } else { "bigger is better" };
+        let max = c.sharex.max(c.sharecrab).max(1e-9);
+        let bars = [("ShareX", c.sharex, Better::ShareX), ("Sharecrab", c.sharecrab, Better::Sharecrab)].map(|(name, v, side)| {
+            let best = better == side;
+            let bar = div().h_full().rounded(px(3.0)).w(gpui::relative((v / max) as f32)).min_w(px(if v > 0.0 { 3.0 } else { 0.0 })).bg(if best { green } else { p.weak.gamma_multiply(0.7) });
+            let value = if best { strong(c.value(v)).text_color(green) } else { text(c.value(v)) };
+            row()
+                .child(weak(name).flex_none().w(px(72.0)))
+                .child(div().flex_1().min_w(px(40.0)).h(px(16.0)).rounded(px(3.0)).bg(p.weak.gamma_multiply(0.12)).child(bar))
+                .child(value.flex_none().w(px(90.0)).whitespace_nowrap())
+        });
+        col().max_w(px(720.0)).my(px(4.0)).child(wrap().child(strong(c.title.clone())).child(small(format!("{} · {hint}", c.area)))).children(bars)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn repeated_hotkeys_point_at_the_first() {
+            let hk = |key, ctrl| Hotkey { action: Action::Region, ctrl, alt: false, shift: false, win: false, key };
+            // Rows without keys never clash.
+            assert_eq!(repeats(&[hk(0x2C, true), hk(0, true), hk(0x2C, false), hk(0x2C, true), hk(0, true), hk(0x2C, true)]), [None, None, None, Some(0), None, Some(0)]);
+        }
+    }
+}
+
+mod dialogs {
+    //! Questions and results over the page, and the small windows of their own.
+
+    use super::*;
+    use crate::sharex_import::FileAction;
+    use gpui::{Pixels, Point, WeakEntity, WindowKind};
+
+    const UPDATE_SIZE: (f32, f32) = (460.0, 270.0);
+
+    impl App {
+        /// Whether a question or result is open over the page (going back waits for it).
+        pub(super) fn dialog_open(&self) -> bool {
+            self.takeover.is_some()
+                || self.ocr.is_some()
+                || self.clip.is_some()
+                || self.after_view.is_some()
+                || self.after_upload.is_some()
+                || self.leaving.is_some()
+                || self.installed_note.is_some()
+                || self.update_over_page()
+                || self.over_questions()
+        }
+
+        /// One of those in front of the questions that Esc answers.
+        fn over_questions(&self) -> bool {
+            self.before_view.is_some() || self.qr.is_some() || self.text_upload.is_some() || self.link_upload.is_some() || self.import_report.is_some() || self.import.is_some()
+        }
+
+        /// What's open over the page, the one in front last.
+        pub(super) fn dialogs(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+            let all = [
+                self.takeover_view(cx),
+                self.ocr_view(cx),
+                self.clip_view(window, cx),
+                self.after_capture_view(window, cx),
+                self.after_upload_view(window, cx),
+                // Pictures of the app show the editor, and its question, inside the main window.
+                if self.shot.is_some() { self.leaving_view(cx) } else { None },
+                self.installed_view(cx),
+                self.update_view(cx),
+                self.before_upload_view(s, window, cx),
+                self.qr_view(window, cx),
+                self.text_upload_view(cx),
+                self.link_upload_view(cx),
+                self.import_report_view(cx),
+                self.import_view(window, cx),
+            ];
+            all.into_iter().flatten().collect()
+        }
+
+        /// The keys of what's open over the page. Esc answers the update questions (and the editor's);
+        /// the others wait for a button. Returns whether one took the key.
+        pub(super) fn dialog_key(&mut self, e: &gpui::KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+            if self.over_questions() {
+                return false;
+            }
+            if e.keystroke.key == "escape" {
+                if self.update_over_page() {
+                    self.update_hidden = true;
+                    return true;
+                }
+                if self.installed_note.take().is_some() {
+                    return true;
+                }
+            }
+            self.shot.is_some() && self.leaving_key(e, cx)
+        }
+
+        /// Say how something went: what was done, or why it couldn't be.
+        fn say(&mut self, r: Result<String, String>) {
+            match r {
+                Ok(m) => self.toast(m, false),
+                Err(e) => self.toast(e, true),
+            }
+        }
+
+        /// Ask where to save a picture, and save it there.
+        fn save_as(&mut self, img: Arc<image::RgbaImage>, name: &'static str, cx: &mut Context<Self>) {
+            let save = move || {
+                let to = rfd::FileDialog::new().add_filter("PNG picture", &["png"]).set_file_name(name).save_file()?;
+                Some(img.save(&to).map(|_| format!("Saved {}", to.display())).map_err(|e| e.to_string()))
+            };
+            ask(cx, save, |app, r, _| app.say(r));
+        }
+
+        // ------------------------------------------------------------- hotkeys taken by another program
+
+        /// Hotkeys are held by another program; offer to take them over.
+        fn takeover_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+            let t = self.takeover.clone()?;
+            let p = pal();
+            let mut who = Vec::new();
+            if t.snipping {
+                who.push("the Windows Snipping Tool (Print Screen key)");
+            }
+            if t.sharex {
+                who.push("ShareX, which is still running");
+            }
+            let why = if who.is_empty() {
+                "Another program is using them. Sharecrab can try to take them back, or you can pick other keys.".to_string()
+            } else {
+                format!("They're held by {}. Sharecrab can take them over for you.", who.join(" and "))
+            };
+            let settings = |_: &mut Window, _: &mut Cx| tasks::open_url_any(PRINT_SCREEN_SETTING_PAGE);
+            let mut body = col()
+                .items_center()
+                .text_center()
+                .child(strong("Hotkeys taken by another program").text_size(px(16.0)))
+                .child(icon("\u{E765}", 34.0, p.accent).my(px(4.0)))
+                .child(strong("These shortcuts can't be used right now:"))
+                .children(self.hotkey_problems.iter().map(|s| text(s.clone()).text_color(p.accent)))
+                .child(weak(why).max_w_full().mt(px(6.0)));
+            if t.tried {
+                body = body
+                    .child(text("Some keys are still taken. Windows may only free Print Screen after you sign out once, or switch this setting off:").max_w_full().text_color(RED).mt(px(4.0)))
+                    .child(reach(div().id("setting").relative()).max_w_full().text_color(p.accent).cursor_pointer().hover(|d| d.underline()).child(PRINT_SCREEN_SETTING).on_click(move |_, w, cx| settings(w, cx)).tip("Opens this page in Windows Settings"));
+            }
+            let wide = if t.tried { 104.0 } else { 130.0 };
+            let take = App::on(cx, move |app, _, _| {
+                if let Some(t) = app.takeover.as_mut() {
+                    t.tried = true;
+                }
+                app.toast("Taking the hotkeys over…", false);
+                take_over_hotkeys(t.snipping, t.sharex);
+            });
+            let pick = App::on(cx, |app, _, _| {
+                app.go(Page::Hotkeys);
+                app.takeover = None;
+            });
+            let mut buttons = row().justify_center().mt(px(10.0)).child(btn("Take them over").main().size(wide, 30.0).click(take));
+            if t.tried {
+                buttons = buttons.child(btn("Windows settings").size(wide, 30.0).tip(format!("Opens {PRINT_SCREEN_SETTING}.\nSwitch it off so Print Screen is free for Sharecrab.")).click(settings));
+            }
+            buttons = buttons.child(btn("Pick other keys").size(wide, 30.0).click(pick)).child(btn("Not now").size(wide, 30.0).click(App::on(cx, |app, _, _| app.takeover = None)));
+            Some(over("takeover", if t.tried { 500.0 } else { 440.0 }, |_, _| {}, body.child(buttons)).into_any_element())
+        }
+
+        // ------------------------------------------------------------- bringing a ShareX setup over
+
+        /// Offer to bring over a ShareX setup found in a folder or backup file.
+        pub(super) fn offer_import(&mut self, found: Result<crate::sharex_import::Found, String>, automatic: bool) {
+            match found {
+                Ok(found) => {
+                    let mut choices = crate::sharex_import::Choices::default();
+                    // A backup from another PC points at folders that may not exist here.
+                    choices.use_folder = found.folder.is_some();
+                    // Suggested: move ShareX's screenshots folder over to Sharecrab's (a rename, with a
+                    // link left behind). Other places are left where they are unless changed.
+                    if let Some(shots) = found.folder.as_ref().map(|f| f.join("Screenshots")) {
+                        if found.locations.iter().any(|l| l.path == shots) {
+                            choices.transfer.push((shots, FileAction::Move));
+                        }
+                    }
+                    self.import = Some(ImportPrompt { found, choices, running: false, automatic });
+                }
+                Err(e) => self.toast(format!("Couldn't read that ShareX setup: {e}"), true),
+            }
+        }
+
+        fn import_report_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+            let (done, skipped) = self.import_report.as_ref()?;
+            let mut list = col().children(done.iter().map(|d| label(&format!("✔ {d}"), pal().text)));
+            if !skipped.is_empty() {
+                list = list.child(strong("Not brought over:").mt(px(6.0))).children(skipped.iter().map(|k| weak(format!("• {k}"))));
+            }
+            let body = col().child(scroll("import-report-list", list).most(360.0)).child(row().justify_center().mt(px(6.0)).child(btn("Done").size(120.0, 30.0).click(App::on(cx, |app, _, _| app.import_report = None))));
+            Some(dialog("import-report", "Your ShareX setup is here", 480.0, App::on(cx, |app, _, _| app.import_report = None), body).into_any_element())
+        }
+
+        fn import_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+            let im = self.import.as_mut()?;
+            let moving_shots = im.found.folder.as_ref().map(|f| f.join("Screenshots")).is_some_and(|s| action_for(&im.choices.transfer, &s) == FileAction::Move);
+            if moving_shots {
+                // The folder becomes Sharecrab's, so new captures simply go there.
+                im.choices.use_folder = false;
+            }
+            let p = pal();
+            let (f, c) = (&im.found, &im.choices);
+            let tick = |id: &'static str, ok: bool, on: bool, s: &'static str, set: fn(&mut crate::sharex_import::Choices, bool)| {
+                if !ok {
+                    return check(id, on, s, |_, _, _| {}).opacity(0.4).cursor_default();
+                }
+                check(id, on, s, App::with(cx, move |app, v, _, _| {
+                    if let Some(im) = app.import.as_mut() {
+                        set(&mut im.choices, v);
+                    }
+                }))
+            };
+            let mut body = col()
+                .child(strong("Bring over your ShareX setup?").text_size(px(16.0)))
+                .child(weak(format!("Found ShareX at {}", f.label)))
+                .child(text(format!("It has: {}.", f.summary())).mb(px(6.0)))
+                .child(tick("import-settings", f.app.is_some(), c.settings, "Settings: capture, image, file names, recording, text reading", |c, v| c.settings = v));
+            body = if moving_shots {
+                body.child(label(&format!("✔ New captures go to Sharecrab's folder ({}), together with your moved ShareX screenshots", c.own_folder.display()), p.accent))
+            } else {
+                body.child(tick("import-folder", f.app.is_some() && c.settings && f.folder.is_some(), c.use_folder, "Keep saving new captures in ShareX's screenshots folder", |c, v| c.use_folder = v))
+            };
+            body = body
+                .child(tick("import-hotkeys", f.hotkeys.is_some(), c.hotkeys, "Hotkeys", |c, v| c.hotkeys = v))
+                .child(tick("import-destinations", f.uploaders.is_some(), c.destinations, "Online destinations and custom uploaders", |c, v| c.destinations = v))
+                .child(tick("import-history", f.history_db.is_some(), c.history, "History and saved files, with their online links", |c, v| c.history = v))
+                .child(gap(0.0));
+            if f.locations.is_empty() {
+                body = body.child(weak("No saved files were found on this PC."));
+            } else {
+                body = body.child(strong("Places where ShareX saved files:"));
+                for (i, loc) in f.locations.iter().enumerate() {
+                    let path = loc.path.display().to_string();
+                    let all = [FileAction::Leave, FileAction::Copy, FileAction::Move];
+                    let now = action_for(&c.transfer, &loc.path);
+                    let at = loc.path.clone();
+                    let pick = App::with(cx, move |app, k: usize, _, _| {
+                        if let Some(im) = app.import.as_mut() {
+                            set_action(&mut im.choices.transfer, &at, all[k]);
+                        }
+                    });
+                    let what = div().id(("place", i)).w(px(280.0)).min_w_0().child(div().w(px(280.0)).truncate().child(path.clone())).child(small(format!("{} files, {} · {}", loc.files, human_size(loc.bytes), loc.why))).tip(path);
+                    body = body.child(row().child(what).child(dropdown(format!("place-{i}"), all.map(|a| a.label()), all.iter().position(|a| *a == now), pick).width(170.0)));
+                }
+                let copy_bytes: u64 = f.locations.iter().filter(|l| action_for(&c.transfer, &l.path) == FileAction::Copy).map(|l| l.bytes).sum();
+                let moving = c.transfer.iter().any(|t| t.1 == FileAction::Move);
+                if c.transfer.is_empty() {
+                    body = body.child(small("Files stay where they are and still show in your history."));
+                }
+                if copy_bytes > 0 {
+                    body = body.child(small(format!("Copy: {} more disk space; ShareX keeps its own files.", human_size(copy_bytes))));
+                }
+                if moving {
+                    body = body
+                        .child(small("Move: the folder is renamed into Sharecrab (instant, no extra space). The files are no longer in two places."))
+                        .child(tick("import-link", true, c.leave_link, "Leave a link at the old place so pinned folders, shortcuts and ShareX keep working", |c, v| c.leave_link = v));
+                    if !c.leave_link {
+                        body = body.child(small("Without it, pins and shortcuts to the old folder break and ShareX loses these files.").text_color(RED));
+                    }
+                }
+            }
+            body = if im.running {
+                body.child(row().mt(px(8.0)).child(spinner(window)).child("Bringing it over…"))
+            } else {
+                let mut buttons = row().justify_center().mt(px(8.0)).child(btn("Bring it over").main().size(140.0, 30.0).click(App::on(cx, |app, _, _| app.bring_over()))).child(btn("Not now").size(140.0, 30.0).click(App::on(cx, |app, _, _| app.import = None)));
+                if im.automatic {
+                    buttons = buttons.child(btn("Don't ask again").size(140.0, 30.0).click(App::on(cx, |app, _, cx| {
+                        app.edit(cx, |s| s.sharex_import_asked = true);
+                        app.import = None;
+                    })));
+                }
+                body.child(buttons)
+            };
+            Some(over("import", 470.0, |_, _| {}, body).into_any_element())
+        }
+
+        fn bring_over(&mut self) {
+            let Some(im) = self.import.as_mut() else { return };
+            im.running = true;
+            let (found, choices, history, shared) = (im.found.clone(), im.choices.clone(), self.items.clone(), self.shared.clone());
+            std::thread::spawn(move || {
+                let out = crate::sharex_import::apply(&found, choices, &shared.settings(), &history);
+                shared.send(Event::ShareXImported(Box::new(out)));
+            });
+        }
+
+        // ------------------------------------------------------------- QR codes, uploading text, links and folders
+
+        fn qr_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+            let q = self.qr.as_mut()?;
+            if q.text != q.shown_for {
+                q.shown_for = q.text.clone();
+                q.img = if q.text.is_empty() { None } else { crate::extras::qr_image(&q.text, 8).ok() };
+                if let Some(old) = q.pic.take() {
+                    old.free(cx);
+                }
+                // Made in the size it's shown, so its squares stay sharp.
+                let side = (QR_SIDE * window.scale_factor()).round() as u32;
+                q.pic = q.img.as_ref().map(|img| Pic::exact(&image::imageops::resize(img, side, side, image::imageops::FilterType::Nearest)));
+            }
+            let top = if q.editable {
+                let set = App::with(cx, |app, t, _, _| {
+                    if let Some(q) = app.qr.as_mut() {
+                        q.text = t;
+                    }
+                });
+                field("qr-text", q.text.clone(), set).hint("Type a link or any text").rows(2, 8).into_any_element()
+            } else {
+                weak(q.text.clone()).into_any_element()
+            };
+            let there = q.img.is_some();
+            let copy = App::on(cx, |app, _, _| {
+                if let Some(img) = app.qr.as_ref().and_then(|q| q.img.as_ref()) {
+                    let r = tasks::copy_image(img).map(|_| "QR code copied".to_string());
+                    app.say(r);
+                }
+            });
+            let save = App::on(cx, |app, _, cx| {
+                if let Some(img) = app.qr.as_ref().and_then(|q| q.img.clone()) {
+                    app.save_as(Arc::new(img), "qr-code.png", cx);
+                }
+            });
+            let copy_text = App::on(cx, |app, _, _| {
+                if let Some(q) = &app.qr {
+                    tasks::copy_text(&q.text);
+                    app.toast("Text copied", false);
+                }
+            });
+            let body = col()
+                .child(top)
+                .child(row().justify_center().child(match &q.pic {
+                    Some(p) => p.sized(QR_SIDE, QR_SIDE),
+                    None => weak("Type something to make a QR code."),
+                }))
+                .child(row().child(btn("Copy picture").enabled(there).click(copy)).child(btn("Save…").enabled(there).click(save)).child(btn("Copy text").click(copy_text)));
+            let close = App::on(cx, |app, _, cx| {
+                if let Some(pic) = app.qr.take().and_then(|q| q.pic) {
+                    pic.free(cx);
+                }
+            });
+            Some(dialog("qr", "QR code", 320.0, close, body).into_any_element())
+        }
+
+        fn text_upload_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+            let t = self.text_upload.clone()?;
+            let send = App::on(cx, |app, _, _| match crate::extras::text_file(&app.text_upload.take().unwrap_or_default()) {
+                Ok(p) => app.upload_path(&p),
+                Err(e) => app.toast(e, true),
+            });
+            let body = col()
+                .child(weak("Uploaded as a .txt file to your chosen destination."))
+                .child(field("text-upload-text", t.clone(), App::with(cx, |app, t, _, _| app.text_upload = app.text_upload.is_some().then_some(t))).rows(10, 20))
+                .child(row().child(btn("Upload").enabled(!t.trim().is_empty()).click(send)));
+            Some(dialog("text-upload", "Upload text", 460.0, App::on(cx, |app, _, _| app.text_upload = None), body).into_any_element())
+        }
+
+        fn link_upload_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+            let link = self.link_upload.clone()?;
+            let ok = is_link(&link);
+            let body = col()
+                .child(weak("The file the link points to is saved in your screenshots folder and uploaded to your chosen destination (up to 200 MB)."))
+                .child(
+                    div()
+                        // Enter in the box uploads; leaving the box doesn't.
+                        .capture_key_down(cx.listener(|app, e: &gpui::KeyDownEvent, _, cx| {
+                            if e.keystroke.key == "enter" && app.link_upload.as_deref().is_some_and(is_link) {
+                                app.send_link();
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }))
+                        .child(field("link-upload-link", link, App::with(cx, |app, t, _, _| app.link_upload = app.link_upload.is_some().then_some(t))).hint("https://\u{2026}")),
+                )
+                .child(row().child(btn("Upload").enabled(ok).click(App::on(cx, |app, _, _| app.send_link()))));
+            Some(dialog("link-upload", "Upload from a link", 460.0, App::on(cx, |app, _, _| app.link_upload = None), body).into_any_element())
+        }
+
+        fn send_link(&mut self) {
+            if let Some(l) = self.link_upload.take() {
+                tasks::upload_from_link(self.shared.clone(), l.trim().to_string());
+            }
+        }
+
+        pub(super) fn upload_folder(&mut self, dir: PathBuf) {
+            let shared = self.shared.clone();
+            self.toast(format!("Packing {}…", dir.display()), false);
+            std::thread::spawn(move || match crate::extras::zip_folder(&dir) {
+                Ok(zip) => {
+                    let item = Item {
+                        id: history::new_id(),
+                        kind: Kind::File,
+                        path: zip.to_string_lossy().into_owned(),
+                        time: crate::naming::now().text(),
+                        unix: crate::naming::unix_time(),
+                        url: String::new(),
+                        source: "Folder upload".into(),
+                        width: 0,
+                        height: 0,
+                        bytes: std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0),
+                    };
+                    shared.send(Event::Captured(item.clone()));
+                    tasks::start_upload(shared, item);
+                }
+                Err(e) => shared.send(Event::Failed(format!("Couldn't pack the folder: {e}"))),
+            });
+        }
+
+        pub(super) fn ocr_file(&mut self, p: &Path) {
+            match image::open(p) {
+                Ok(img) => tasks::start_ocr(self.shared.clone(), img.to_rgba8()),
+                Err(e) => self.toast(format!("Couldn't open the picture: {e}"), true),
+            }
+        }
+
+        // ------------------------------------------------------------- updates
+
+        /// The update question is shown inside the app's window.
+        fn update_over_page(&self) -> bool {
+            !self.update_hidden && self.page != Page::About && self.update_window.is_none() && self.offered().is_some()
+        }
+
+        fn update_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+            let body = self.update_body(cx).filter(|_| self.update_over_page())?;
+            Some(over("update-popup", 440.0, App::on(cx, |app, _, _| app.update_hidden = true), body).into_any_element())
+        }
+
+        /// The update question's inside: what's new, Later and Install now (or, in the window of its
+        /// own, the download filling). None once it's put away.
+        fn update_body(&self, cx: &Context<Self>) -> Option<Div> {
+            let version = self.offered().filter(|_| !self.update_hidden)?;
+            let notes = self.update.as_ref().map(|r| r.notes.clone()).unwrap_or_default();
+            let said = format!("Version {version} is out; you have {}. Your settings and pictures are kept.", crate::updates::shown_version());
+            let mut body = col().child(ask_head("\u{E896}", "Sharecrab has a new version", said));
+            if !notes.trim().is_empty() {
+                body = body.child(div().flex().flex_col().min_h_0().mt(px(6.0)).child(scroll("update-notes", text(notes).text_size(px(SMALL))).most(110.0)));
+            }
+            Some(if self.update_downloading && self.update_window.is_some() {
+                // The download, filling from the left as on the About page.
+                let f = crate::updates::progress().and_then(|(_, f)| f).unwrap_or(0.0);
+                body.child(progress(f, format!("Downloading… {}%", (f * 100.0).round() as u32)).mt(px(12.0)))
+            } else {
+                let answer = App::with(cx, |app, k: usize, _, cx| if k == 1 { app.install_update(cx) } else { app.update_hidden = true });
+                body.child(ask_buttons(&[("Later", false), ("Install now", true)], answer))
+            })
+        }
+
+        /// The update question as a window of its own, for when Sharecrab is in the tray.
+        pub(super) fn open_update_window(&mut self, cx: &mut Context<Self>) {
+            let app = cx.entity();
+            let comes = if self.shot.is_some() { Comes::Aside } else { Comes::InFront };
+            cx.defer(move |cx| {
+                if let Some(w) = app.read(cx).update_window {
+                    if comes == Comes::InFront {
+                        let _ = w.update(cx, |_, window, _| raise_window(hwnd_of(window)));
+                    }
+                    return;
+                }
+                own_window(cx, UPDATE_TITLE, UPDATE_SIZE, None, comes, move |window, cx| {
+                    let me = window.window_handle();
+                    app.update(cx, |app, _| app.update_window = Some(me));
+                    let closing = app.clone();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        closing.update(cx, |app, _| app.update_hidden = true);
+                        true
+                    });
+                    cx.new(|cx| {
+                        cx.on_release(move |w: &mut UpdateWindow, cx| {
+                            w.app.update(cx, |app, cx| {
+                                if app.update_window == Some(me) {
+                                    app.update_window = None;
+                                    cx.notify();
+                                }
+                            })
+                        })
+                        .detach();
+                        UpdateWindow { _seen: cx.observe(&app, |_, _, cx| cx.notify()), app }
+                    })
+                });
+            });
+        }
+
+        /// After an update, once the window is open: "Sharecrab is up to date", with an OK.
+        fn installed_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+            let v = self.installed_note.as_ref()?;
+            let said = format!("Sharecrab is updated to version {v}. Your settings and pictures are kept.");
+            let answer = App::with(cx, |app, k: usize, _, _| {
+                if k == 0 {
+                    let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
+                    tasks::open_url(&format!("{repo}/releases"));
+                }
+                app.installed_note = None;
+            });
+            let body = col().child(ask_head("\u{E930}", "Sharecrab is up to date", said)).child(ask_buttons(&[("See what's new", false), ("OK", true)], answer));
+            Some(over("update-installed", 420.0, App::on(cx, |app, _, _| app.installed_note = None), body).into_any_element())
+        }
+
+        // ------------------------------------------------------------- before and after a capture or upload
+
+        /// ShareX's after-upload window: the file, its link, and what to do with it.
+        fn after_upload_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+            let v = self.after_upload.as_ref()?;
+            let button = |s: &'static str, act: fn(&mut App, &Item, &str)| {
+                btn(s).click(App::on(cx, move |app, _, _| {
+                    if let Some((item, url)) = app.after_upload.as_ref().map(|v| (v.item.clone(), v.url.clone())) {
+                        act(app, &item, &url);
+                    }
+                }))
+            };
+            let buttons = wrap()
+                .mt(px(6.0))
+                .child(button("Copy link", |_, _, url| tasks::copy_text(url)))
+                .child(button("Open link", |_, _, url| tasks::open_url(url)))
+                .child(button("QR code", |app, _, url| app.qr = Some(QrView::new(url.into(), false))))
+                .child(button("Open file", |_, item, _| tasks::open_path(Path::new(&item.path))))
+                .child(button("Show in folder", |_, item, _| tasks::show_in_folder(Path::new(&item.path))))
+                .child({
+                    let this = cx.weak_entity();
+                    let url = v.url.clone();
+                    menu_button("share", "Share \u{25BE}", move || {
+                        let one = |svc: settings::ShareService| {
+                            let (this, url) = (this.clone(), url.clone());
+                            mi(svc.label(), move |_, cx| {
+                                let _ = this.update(cx, |app, cx| {
+                                    if let Err(e) = tasks::share_link_with(&app.shared.settings(), svc, &url) {
+                                        app.toast(format!("Couldn't share the link: {e}"), true);
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                        };
+                        settings::ShareService::ALL.into_iter().map(one).collect()
+                    })
+                })
+                .child(btn("Close").id("close-upload").click(App::on(cx, |app, _, _| app.after_upload = None)));
+            let body = col()
+                .children((v.item.kind == Kind::Image).then(|| picture(Source::File(&v.item), (540.0, 260.0), window, cx)))
+                .child(small(v.item.file_name()))
+                .child(read_only(field("after-upload-link", v.url.clone(), |_, _, _| {})))
+                .child(buttons);
+            Some(dialog("after-upload", "Uploaded", 540.0, App::on(cx, |app, _, _| app.after_upload = None), body).into_any_element())
+        }
+
+        pub(super) fn apply_capture(&mut self, v: AfterView, cx: &mut Context<Self>) {
+            let steps = v.pending.steps.clone().unwrap_or_default();
+            if steps.pin {
+                self.add_pin(v.img.clone(), cx);
+            }
+            if steps.annotate {
+                self.open_editor(crate::editor::Editor::new(v.img, None, Some(v.pending)), cx);
+            } else {
+                let shared = self.shared.clone();
+                let p = v.pending;
+                std::thread::spawn(move || tasks::after_capture_with(&shared, v.img, p.info, p.window, &p.source, steps));
+            }
+        }
+
+        /// When the review window couldn't open, and for pictures of the app: the capture and its
+        /// steps, changed before they run.
+        fn after_capture_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+            let v = self.after_view.as_mut()?;
+            let mut body = col().child(picture(Source::Image(&v.img), (600.0, 260.0), window, cx)).child(small(format!("{} × {} pixels · tick what happens to it", v.img.width(), v.img.height())));
+            if let Some(steps) = v.pending.steps.as_mut() {
+                let mut columns = [(); 3].map(|_| col().gap(px(4.0)));
+                for (i, (name, on)) in steps.rows().into_iter().enumerate() {
+                    let set = App::with(cx, move |app, on, _, _| {
+                        if let Some(s) = app.after_view.as_mut().and_then(|v| v.pending.steps.as_mut()) {
+                            *s.rows()[i].1 = on;
+                        }
+                    });
+                    columns[i % 3].extend([check(("step", i), *on, name, set).into_any_element()]);
+                }
+                body = body.child(div().flex().gap(px(14.0)).children(columns));
+            }
+            let go = App::on(cx, |app, _, cx| {
+                if let Some(v) = app.after_view.take() {
+                    app.apply_capture(v, cx);
+                }
+            });
+            let body = body.child(row().mt(px(8.0)).child(btn("Continue").main().size(110.0, 28.0).click(go)).child(btn("Cancel").size(90.0, 28.0).click(App::on(cx, |app, _, _| app.drop_capture()))));
+            Some(dialog("after-capture", "After capture", 600.0, App::on(cx, |app, _, _| app.drop_capture()), body).into_any_element())
+        }
+
+        fn drop_capture(&mut self) {
+            self.after_view = None;
+            self.toast("Capture dropped.", false);
+        }
+
+        /// ShareX's before-upload window: the file that's about to go, to say yes or no.
+        fn before_upload_view(&self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+            let v = self.before_view.as_ref()?;
+            let answer = App::with(cx, |app, k: usize, _, _| {
+                if k == 0 {
+                    app.keep_file();
+                } else if let Some(v) = app.before_view.take() {
+                    tasks::start_upload_with(app.shared.clone(), v.item, v.delete);
+                }
+            });
+            let body = col()
+                .children((v.item.kind == Kind::Image).then(|| picture(Source::File(&v.item), (520.0, 280.0), window, cx)))
+                .child(text(format!("{} · {}", v.item.file_name(), human_size(v.item.bytes))))
+                .child(small(format!("to {}{}", s.service.short(), if v.delete { ", then deleted from this PC" } else { "" })))
+                .child(ask_buttons(&[("Don't upload", false), ("Upload", true)], answer));
+            Some(dialog("before-upload", "Upload this?", 520.0, App::on(cx, |app, _, _| app.keep_file()), body).into_any_element())
+        }
+
+        fn keep_file(&mut self) {
+            self.before_view = None;
+            self.toast("Not uploaded; the file is kept.", false);
+        }
+
+        /// What's on the clipboard, shown before it's uploaded (ShareX's clipboard upload with the
+        /// content viewer).
+        fn clip_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+            let v = self.clip.as_ref()?;
+            let body = match &v.content {
+                tasks::ClipContent::Picture(img) => col().child(weak(format!("Picture · {} × {} pixels", img.width(), img.height()))).child(picture(Source::Image(img), (580.0, 380.0), window, cx)),
+                tasks::ClipContent::Text(_) => {
+                    let (shown, said) = v.text.clone();
+                    col()
+                        .child(weak(said))
+                        .child(read_only(field("clip-text", shown, |_, _, _| {}).rows(1, 18)).font_family("Consolas"))
+                }
+                tasks::ClipContent::Files(list) => {
+                    let sizes: Vec<u64> = list.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).collect();
+                    let rows = list.iter().zip(&sizes).enumerate().map(|(i, (p, size))| {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        row().id(("clip-file", i)).child(text(name)).child(small(human_size(*size)).flex_none()).tip(p.display().to_string())
+                    });
+                    col().child(weak(format!("{} file{} · {}", list.len(), if list.len() == 1 { "" } else { "s" }, human_size(sizes.iter().sum())))).child(scroll("clip-files", col().children(rows)).most(340.0))
+                }
+            };
+            let upload = App::on(cx, |app, _, _| {
+                if let Some(v) = app.clip.take() {
+                    tasks::upload_content(&app.shared, v.content);
+                    app.toast("Uploading…", false);
+                }
+            });
+            let buttons = row()
+                .mt(px(8.0))
+                .child(btn("Upload").main().size(110.0, 28.0).click(upload))
+                .child(btn("Cancel").size(90.0, 28.0).click(App::on(cx, |app, _, _| app.clip = None)))
+                .child(small(format!("to {}", self_dest(&self.shared))));
+            Some(dialog("clip", "Upload from the clipboard", 580.0, App::on(cx, |app, _, _| app.clip = None), body.child(buttons)).into_any_element())
+        }
+
+        /// The text that was read, ready to copy, search or translate.
+        fn ocr_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+            let v = self.ocr.as_ref()?;
+            let lines = v.text.lines().count().max(1);
+            let words = v.text.split_whitespace().count();
+            let said = format!("{lines} line{} · {words} word{}{}", if lines == 1 { "" } else { "s" }, if words == 1 { "" } else { "s" }, if v.copied { " · already copied" } else { "" });
+            let typed = App::with(cx, |app, t, _, _| {
+                if let Some(v) = app.ocr.as_mut() {
+                    v.text = t;
+                }
+            });
+            let copy = App::on(cx, |app, _, _| {
+                if let Some(v) = app.ocr.as_mut() {
+                    tasks::copy_text(&v.text);
+                    v.copied = true;
+                    app.toast("Text copied", false);
+                }
+            });
+            let pick = App::with(cx, |app, k, _, _| {
+                if let Some(v) = app.ocr.as_mut() {
+                    v.link = k;
+                }
+            });
+            let open = App::on(cx, |app, _, _| {
+                if let Some(v) = &app.ocr {
+                    tasks::open_url(&crate::ocr::service_url(crate::ocr::SERVICE_LINKS[v.link].1, &v.text));
+                }
+            });
+            let body = col().child(weak(said)).child(field("ocr-text", v.text.clone(), typed).rows(8, 16)).child(
+                row()
+                    .mt(px(6.0))
+                    .child(btn("Copy text").main().size(110.0, 28.0).click(copy))
+                    .child(dropdown("ocr-link", crate::ocr::SERVICE_LINKS.map(|l| l.0), Some(v.link), pick).width(160.0))
+                    .child(btn("Open").click(open)),
+            );
+            Some(dialog("ocr", v.title, 520.0, App::on(cx, |app, _, _| app.ocr = None), body).into_any_element())
+        }
+
+        // ------------------------------------------------------------- pin to screen
+
+        /// Keep a picture on the screen, in front of everything, in a window of its own.
+        pub(super) fn add_pin(&mut self, img: image::RgbaImage, cx: &mut Context<Self>) {
+            let aside = self.shot.is_some();
+            let img = Arc::new(img);
+            let of = img.clone();
+            let made = cx.background_executor().spawn(async move { Pic::new(&of) });
+            cx.spawn(async move |this, cx| {
+                let pic = made.await;
+                let options = WindowOptions {
+                    titlebar: Some(TitlebarOptions { title: Some("Pinned picture".into()), ..Default::default() }),
+                    kind: WindowKind::PopUp,
+                    focus: false,
+                    show: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    ..Default::default()
+                };
+                let opened = cx.open_window(options, |window, cx| {
+                    let me = window.window_handle();
+                    let _ = this.update(cx, |app, _| app.pins.push(me));
+                    cx.new(|cx| {
+                        cx.on_release(move |pin: &mut Pin, cx| {
+                            let _ = pin.app.update(cx, |app, _| app.pins.retain(|p| *p != me));
+                        })
+                        .detach();
+                        Pin { app: this, img, pic, scale: 1.0, dpi: window.scale_factor(), hwnd: hwnd_of(window), held: None, focus: cx.focus_handle() }
+                    })
+                });
+                // Placed here, where nothing of the app is in use: the window tells it of its new size.
+                match opened {
+                    Ok(w) => {
+                        let place = w.update(cx, |pin, window, _| {
+                            window.focus(&pin.focus);
+                            pin.scale = first_scale(pin.img.dimensions(), screen_of(pin.hwnd));
+                            (pin.hwnd, pin.size())
+                        });
+                        if let Ok((hwnd, size)) = place {
+                            show_pin(hwnd, size, aside);
+                        }
+                    }
+                    Err(e) => crate::applog::line(&format!("Error: a pinned picture couldn't be opened: {e}")),
+                }
+            })
+            .detach();
+        }
+
+        pub(super) fn close_pins(&mut self, cx: &mut Context<Self>) {
+            for w in std::mem::take(&mut self.pins) {
+                close_window(w, cx);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- parts of the questions
+
+    /// How big a QR code is shown.
+    const QR_SIDE: f32 = 260.0;
+
+    fn is_link(s: &str) -> bool {
+        s.trim().starts_with("http://") || s.trim().starts_with("https://")
+    }
+
+    /// What's to happen to a place where ShareX saved files.
+    fn action_for(transfer: &[(PathBuf, FileAction)], place: &Path) -> FileAction {
+        transfer.iter().find(|t| t.0 == place).map(|t| t.1).unwrap_or(FileAction::Leave)
+    }
+
+    fn set_action(transfer: &mut Vec<(PathBuf, FileAction)>, place: &Path, a: FileAction) {
+        transfer.retain(|t| t.0 != place);
+        if a != FileAction::Leave {
+            transfer.push((place.into(), a));
+        }
+    }
+
+    /// Text to select and copy, not to change.
+    fn read_only(f: Field) -> Div {
+        div().w_full().capture_key_down(|e, _, cx| {
+            let k = &e.keystroke;
+            let copying = k.modifiers.control && matches!(k.key.as_str(), "a" | "c");
+            if !copying && !matches!(k.key.as_str(), "left" | "right" | "up" | "down" | "home" | "end" | "tab" | "escape") {
+                cx.stop_propagation();
+            }
+        })
+        .child(f)
+    }
+
+    /// Something is being done: an arc going round.
+    fn spinner(window: &mut Window) -> Div {
+        window.request_animation_frame();
+        let ms = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() % 1257;
+        let turn = ms as f32 / 200.0;
+        div().flex_none().size(px(16.0)).child(
+            gpui::canvas(|_, _, _| {}, move |b, _, window, cx| {
+                let c = Rect::from(b).center();
+                let arc: Vec<Pos2> = (0..=16).map(|i| c + Vec2::angled(turn + i as f32 * 0.28) * 6.5).collect();
+                Brush { window, cx }.path(&arc, false, 2.0, pal().text);
+            })
+            .size_full(),
+        )
+    }
+
+    enum Source<'a> {
+        File(&'a Item),
+        Image(&'a image::RgbaImage),
+    }
+
+    /// A question's picture, once it's made.
+    struct Shown(Option<Pic>);
+
+    /// The picture of a question, centred, at most this big. It's made once, off the window's thread
+    /// (its place is kept meanwhile), and leaves the graphics card when the question goes.
+    fn picture(from: Source, (w, h): (f32, f32), window: &mut Window, cx: &mut Cx) -> Div {
+        let (id, size): (ElementId, _) = match from {
+            Source::File(i) => (("file-picture", i.id).into(), (i.width, i.height)),
+            Source::Image(i) => (("picture", i.as_raw().as_ptr() as usize).into(), i.dimensions()),
+        };
+        let st = window.use_keyed_state(id, cx, |_, cx: &mut Context<Shown>| {
+            let made = match from {
+                Source::File(i) => {
+                    let path = i.path.clone();
+                    cx.background_executor().spawn(async move { image::open(path).ok().map(|i| shrunk(i, 1600)) })
+                }
+                Source::Image(i) => {
+                    let i = image::DynamicImage::ImageRgba8(i.clone());
+                    cx.background_executor().spawn(async move { Some(shrunk(i, 4096)) })
+                }
+            };
+            cx.spawn(async move |this, cx| {
+                let pic = made.await;
+                let _ = this.update(cx, |s, cx| {
+                    s.0 = pic;
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.on_release(|s, cx| {
+                if let Some(p) = &s.0 {
+                    p.free(cx);
+                }
+            })
+            .detach();
+            Shown(None)
+        });
+        let k = (w / size.0.max(1) as f32).min(h / size.1.max(1) as f32).min(1.0);
+        row().justify_center().child(match &st.read(cx).0 {
+            Some(p) => p.fit(w, h),
+            None => gap(size.1 as f32 * k),
+        })
+    }
+
+    /// No bigger than this across or down: the graphics card has a size limit.
+    fn shrunk(img: image::DynamicImage, most: u32) -> Pic {
+        let img = if img.width().max(img.height()) > most { img.resize(most, most, image::imageops::FilterType::Lanczos3) } else { img };
+        Pic::new(&img.to_rgba8())
+    }
+
+    // ------------------------------------------------------------- the update window on its own
+
+    struct UpdateWindow {
+        app: Entity<App>,
+        _seen: gpui::Subscription,
+    }
+
+    impl Render for UpdateWindow {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let (body, filling) = self.app.update(cx, |app, cx| (app.update_body(cx), app.update_downloading));
+            if body.is_none() {
+                // Answered, or said elsewhere.
+                window.defer(cx, |window, _| window.remove_window());
+            } else if filling {
+                window.request_animation_frame();
+            }
+            // (Long notes get the room that's left.)
+            sheet().p(px(18.0)).children(body.map(|b| b.h_full()))
+        }
+    }
+
+    // ------------------------------------------------------------- a picture pinned to the screen
+
+    struct Pin {
+        app: WeakEntity<App>,
+        img: Arc<image::RgbaImage>,
+        pic: Pic,
+        /// Screen pixels for each of the picture's.
+        scale: f32,
+        /// The screen's scale it was last sized on.
+        dpi: f32,
+        hwnd: isize,
+        /// Where it was pressed, until it's dragged or let go.
+        held: Option<Point<Pixels>>,
+        focus: FocusHandle,
+    }
+
+    impl Pin {
+        /// The window's size in screen pixels.
+        fn size(&self) -> (i32, i32) {
+            let side = |v: u32| ((v as f32 * self.scale).round() as i32).max(1);
+            (side(self.img.width()), side(self.img.height()))
+        }
+
+        /// Give the window its size, once the app is done with what it's doing.
+        fn resize(&self, cx: &mut Context<Self>) {
+            let (hwnd, (w, h)) = (self.hwnd, self.size());
+            cx.foreground_executor()
+                .spawn(async move {
+                    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER};
+                    unsafe { SetWindowPos(hwnd as _, std::ptr::null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+                })
+                .detach();
+            cx.notify();
+        }
+
+        fn menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            let hwnd = self.hwnd;
+            cx.spawn_in(window, async move |this, cx| {
+                let picked = pin_menu(hwnd);
+                let _ = this.update_in(cx, |pin, window, cx| match picked {
+                    1 => {
+                        let _ = tasks::copy_image(&pin.img);
+                    }
+                    2 => {
+                        let img = pin.img.clone();
+                        let _ = pin.app.update(cx, |app, cx| app.save_as(img, "pinned.png", cx));
+                    }
+                    3 => {
+                        pin.scale = 1.0;
+                        pin.resize(cx);
+                    }
+                    4 => window.remove_window(),
+                    _ => {}
+                });
+            })
+            .detach();
+        }
+    }
+
+    impl Render for Pin {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            // On a screen with another scale Windows resizes it: back to its own pixels.
+            if self.dpi != window.scale_factor() {
+                self.dpi = window.scale_factor();
+                self.resize(cx);
+            }
+            let size = window.viewport_size();
+            sheet()
+                .id("pin")
+                .relative()
+                .overflow_hidden()
+                .track_focus(&self.focus)
+                .on_key_down(|e, window, _| {
+                    if e.keystroke.key == "escape" {
+                        window.remove_window();
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, cx.listener(|pin, e: &gpui::MouseDownEvent, _, _| pin.held = Some(e.position)))
+                .on_mouse_move(cx.listener(|pin, e: &gpui::MouseMoveEvent, _, _| {
+                    let Some(from) = pin.held.filter(|_| e.pressed_button == Some(MouseButton::Left)) else { return };
+                    if Pos2::from(from).distance(e.position.into()) > 4.0 {
+                        pin.held = None;
+                        drag_window(pin.hwnd);
+                    }
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|pin, e: &gpui::MouseUpEvent, window, _| {
+                    pin.held = None;
+                    if e.click_count == 2 {
+                        window.remove_window();
+                    }
+                }))
+                .on_mouse_up(MouseButton::Right, cx.listener(|pin, _, window, cx| pin.menu(window, cx)))
+                .on_scroll_wheel(cx.listener(|pin, e: &gpui::ScrollWheelEvent, window, cx| {
+                    let by = f32::from(e.delta.pixel_delta(window.line_height()).y);
+                    if by != 0.0 {
+                        pin.scale = zoomed(pin.scale, by > 0.0);
+                        pin.resize(cx);
+                    }
+                }))
+                .child(self.pic.sized(size.width.into(), size.height.into()))
+                .child(div().absolute().inset_0().border_1().border_color(pal().accent))
+                .tip("Drag to move · scroll to zoom · double-click or Esc to close")
+        }
+    }
+
+    fn zoomed(scale: f32, up: bool) -> f32 {
+        (scale * if up { 1.1 } else { 1.0 / 1.1 }).clamp(0.05, 4.0)
+    }
+
+    /// Large pictures start smaller so they fit on the screen.
+    fn first_scale((w, h): (u32, u32), screen: crate::capture::Rect) -> f32 {
+        (screen.w as f32 * 0.6 / w as f32).min(screen.h as f32 * 0.6 / h as f32).clamp(0.1, 1.0)
+    }
+
+    /// The screen a window is on.
+    fn screen_of(hwnd: isize) -> crate::capture::Rect {
+        let mut r = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd as _, &mut r) };
+        crate::capture::monitor_list().into_iter().map(|(m, _)| m).find(|m| m.contains(r.left, r.top)).unwrap_or_else(crate::capture::cursor_monitor)
+    }
+
+    /// Only the picture, without a frame, in front of every window, where Windows puts new ones.
+    fn show_pin(hwnd: isize, (w, h): (i32, i32), aside: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_SHOWWINDOW, WS_CLIPSIBLINGS, WS_POPUP};
+        unsafe {
+            SetWindowLongPtrW(hwnd as _, GWL_STYLE, (WS_POPUP | WS_CLIPSIBLINGS) as isize);
+            SetWindowPos(hwnd as _, HWND_TOPMOST, 0, 0, w, h, SWP_NOMOVE | SWP_FRAMECHANGED | if aside { SWP_NOACTIVATE } else { SWP_SHOWWINDOW });
+            if aside {
+                show_aside(hwnd);
+            } else {
+                SetForegroundWindow(hwnd as _);
+            }
+        }
+    }
+
+    /// Windows moves the window with the pointer until the button is let go.
+    fn drag_window(hwnd: isize) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, HTCAPTION, SC_MOVE, WM_SYSCOMMAND};
+        unsafe {
+            ReleaseCapture();
+            PostMessageW(hwnd as _, WM_SYSCOMMAND, (SC_MOVE | HTCAPTION) as usize, 0);
+        }
+    }
+
+    /// A pinned picture's menu: one of Windows' own, as it can be bigger than the window. Returns which
+    /// was chosen, from 1 (0: none). It waits for the answer, so never call it while the app is in use.
+    fn pin_menu(hwnd: isize) -> i32 {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, TrackPopupMenu, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON};
+        let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        unsafe {
+            crate::native::match_windows_menu_theme();
+            let menu = CreatePopupMenu();
+            for (i, s) in ["Copy", "Save as…", "Actual size", "Close"].into_iter().enumerate() {
+                let s: Vec<u16> = s.encode_utf16().chain([0]).collect();
+                AppendMenuW(menu, MF_STRING, i + 1, s.as_ptr());
+            }
+            GetCursorPos(&mut at);
+            let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, hwnd as _, std::ptr::null());
+            DestroyMenu(menu);
+            picked
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_pin_starts_within_its_screen_and_zooms_within_limits() {
+            let screen = crate::capture::Rect { x: 0, y: 0, w: 1920, h: 1080 };
+            assert_eq!(first_scale((300, 200), screen), 1.0);
+            assert!((first_scale((3840, 1000), screen) - 0.3).abs() < 1e-6);
+            assert_eq!(first_scale((100_000, 10), screen), 0.1);
+            assert!((zoomed(1.0, true) - 1.1).abs() < 1e-6);
+            assert_eq!(zoomed(3.9, true), 4.0);
+            assert_eq!(zoomed(0.05, false), 0.05);
+        }
+
+        #[test]
+        fn a_place_left_alone_is_not_transferred() {
+            let (a, b) = (PathBuf::from("a"), PathBuf::from("b"));
+            let mut t = Vec::new();
+            set_action(&mut t, &a, FileAction::Copy);
+            set_action(&mut t, &b, FileAction::Move);
+            set_action(&mut t, &a, FileAction::Move);
+            assert_eq!(t.len(), 2);
+            assert!(action_for(&t, &a) == FileAction::Move);
+            set_action(&mut t, &a, FileAction::Leave);
+            assert!(t.len() == 1 && action_for(&t, &a) == FileAction::Leave);
+        }
+
+        #[test]
+        fn only_web_links_upload() {
+            assert!(is_link(" https://example.com/a.png "));
+            assert!(!is_link("example.com/a.png"));
         }
     }
 }

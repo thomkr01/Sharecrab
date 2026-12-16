@@ -2,7 +2,9 @@
 //! opacity, a box that reads every common way of writing a colour (hex, rgb, hsl, hsv, names),
 //! and the recent and favourite colours.
 
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use crate::icons::{geo::*, *};
+use gpui::{div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Bounds, ElementId, Entity, MouseButton, SharedString, Window};
+use std::rc::Rc;
 
 /// Most recent colours kept, and most favourites.
 pub const MAX_RECENT: usize = 12;
@@ -11,55 +13,127 @@ pub const MAX_FAVORITES: usize = 24;
 /// Previews (pictures of the app) show the panel open.
 pub static PREVIEW_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The panel's state while it's open (kept by egui between frames).
+/// How wide the wheel and the bars are.
+const WIDE: f32 = 236.0;
+
+/// The colours the panel offers again.
 #[derive(Clone, Default)]
+pub struct Kept {
+    pub recent: Vec<Color32>,
+    pub favorites: Vec<Color32>,
+}
+
+/// The panel's state while it's open.
+#[derive(Default)]
 struct PickState {
     hsva: [f32; 4],
     text: String,
     text_bad: bool,
-    open: bool,
     /// The colour when the panel opened (a changed one goes to the recent colours on closing).
     start: Option<Color32>,
-    /// The colour last shown, to notice a change made elsewhere (a swatch click).
+    /// The colour last shown, to notice a change made elsewhere.
     last: Option<Color32>,
 }
 
-/// The rainbow circle and its panel. Returns true when the colour changed.
-pub fn button(ui: &mut Ui, color: &mut Color32, recent: &mut Vec<Color32>, favorites: &mut Vec<Color32>) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    paint_button(ui.painter(), rect, resp.hovered());
-    let resp = resp.on_hover_text("More colours: a colour wheel, opacity, hex, RGB or HSL, and your recent and favourite colours");
-    let id = resp.id.with("colour-panel");
-    let mut st: PickState = ui.data(|d| d.get_temp(id)).unwrap_or_default();
-    let mut popup = egui::Popup::from_toggle_button_response(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(256.0);
-    if PREVIEW_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
-        popup = popup.open_memory(egui::SetOpenCommand::Bool(true));
+impl PickState {
+    /// Shown with this colour: just opened, or changed elsewhere, it starts from it.
+    fn show(&mut self, c: Color32) {
+        self.start.get_or_insert(c);
+        if self.last != Some(c) {
+            self.take(c);
+            self.text = hex(c);
+            self.text_bad = false;
+        }
     }
-    let mut changed = false;
-    // The popup itself opens and closes with the click (it has to be asked to show every frame).
-    let shown = popup.show(|ui| {
-        if !st.open || st.last != Some(*color) {
-            // Opened, or changed elsewhere: start from the colour as it is.
-            st.hsva = to_hsva(*color);
-            st.text = hex(*color);
-            st.text_bad = false;
-            if !st.open {
-                st.start = Some(*color);
+
+    fn take(&mut self, c: Color32) {
+        self.hsva = to_hsva(c);
+        self.last = Some(c);
+    }
+
+    /// Typed in the box: the colour, when it can be read.
+    fn typed(&mut self, t: String) -> Option<Color32> {
+        let c = parse(&t);
+        self.text_bad = c.is_none() && !t.trim().is_empty();
+        self.text = t;
+        if let Some(c) = c {
+            self.take(c);
+        }
+        c
+    }
+
+    /// Changed on the wheel or a bar; the text follows.
+    fn turned(&mut self, hsva: [f32; 4]) -> Color32 {
+        let c = from_hsva(hsva);
+        self.hsva = hsva;
+        self.last = Some(c);
+        self.text = hex(c);
+        self.text_bad = false;
+        c
+    }
+
+    /// Closed: a new colour goes to the front of the recent ones. True when it did.
+    fn close(&mut self, c: Color32, recent: &mut Vec<Color32>) -> bool {
+        self.last = None;
+        let new = self.start.take().is_some_and(|s| s != c);
+        if new {
+            remember(recent, c);
+        }
+        new
+    }
+}
+
+type Keep = Rc<dyn Fn(Vec<Color32>, Vec<Color32>, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+struct Picker {
+    id: SharedString,
+    color: Color32,
+    kept: Kept,
+    set: Set<Color32>,
+    keep: Keep,
+}
+
+/// The rainbow circle and its panel. `set` gets each new colour, `keep` the recent and favourite
+/// colours when they change.
+pub fn button(id: impl Into<SharedString>, color: Color32, kept: Kept, set: impl Fn(Color32, &mut Window, &mut App) + 'static, keep: impl Fn(Vec<Color32>, Vec<Color32>, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    Picker { id: id.into(), color, kept, set: Rc::new(set), keep: Rc::new(keep) }
+}
+
+impl RenderOnce for Picker {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let st = window.use_keyed_state(ElementId::Name(format!("{}-pick", self.id).into()), cx, |_, _| PickState::default());
+        // What it says would cover the open panel.
+        let says = if st.read(cx).start.is_none() { "More colours: a colour wheel, opacity, hex, RGB or HSL, and your recent and favourite colours" } else { "" };
+        let circle = div().id("circle").size(px(22.0)).tip(says).child(pad(
+            SharedString::from(format!("{}-circle", self.id)),
+            |b, r, over| {
+                // A small colour wheel: every hue around, white in the middle.
+                let rad = r.width() / 2.0 - 1.0;
+                paint_wheel(b, r.center(), rad, 1.0);
+                if over {
+                    b.ring(r.center(), rad + 0.5, 1.0, Color32::WHITE);
+                }
+            },
+            |_, _, _| {},
+        ));
+        let closed = {
+            let (st, color, kept, keep) = (st.clone(), self.color, self.kept.clone(), self.keep.clone());
+            move |w: &mut Window, cx: &mut App| {
+                let mut recent = kept.recent.clone();
+                if st.update(cx, |s, _| s.close(color, &mut recent)) {
+                    keep(recent, kept.favorites.clone(), w, cx);
+                }
             }
-        }
-        st.open = true;
-        changed = panel(ui, &mut st, color, recent, favorites);
-        st.last = Some(*color);
-    });
-    if shown.is_none() && st.open {
-        // Closed: a new colour goes to the front of the recent ones.
-        st.open = false;
-        if st.start.is_some_and(|s| s != *color) {
-            remember(recent, *color);
-        }
+        };
+        popup(self.id.clone(), circle, move |_, cx| {
+            st.update(cx, |s, _| s.show(self.color));
+            panel(self, st, cx)
+        })
+        .width(270.0)
+        .open(PREVIEW_OPEN.load(std::sync::atomic::Ordering::Relaxed))
+        .closed(closed)
     }
-    ui.data_mut(|d| d.insert_temp(id, st));
-    changed
 }
 
 /// Put a colour first among the recent ones.
@@ -69,267 +143,222 @@ pub fn remember(recent: &mut Vec<Color32>, c: Color32) {
     recent.truncate(MAX_RECENT);
 }
 
-fn paint_button(p: &egui::Painter, rect: Rect, hover: bool) {
-    // A small colour wheel: every hue around, white in the middle.
-    let r = rect.width() / 2.0 - 1.0;
-    paint_wheel(p, rect.center(), r, 1.0);
-    if hover {
-        p.circle_stroke(rect.center(), r + 0.5, Stroke::new(1.0, Color32::WHITE));
-    }
-}
-
-/// A grey checkerboard (what shows through a see-through colour), in a circle when given.
-fn checker(p: &egui::Painter, rect: Rect, cell: f32, circle: Option<f32>) {
+/// A grey checkerboard (what shows through a see-through colour).
+fn checker(b: &mut Brush, rect: Rect, cell: f32) {
     let (cols, rows) = ((rect.width() / cell).ceil() as i32, (rect.height() / cell).ceil() as i32);
     for y in 0..rows {
         for x in 0..cols {
-            let r = Rect::from_min_size(rect.min + Vec2::new(x as f32 * cell, y as f32 * cell), Vec2::splat(cell)).intersect(rect);
-            if let Some(rad) = circle {
-                if r.center().distance(rect.center()) > rad {
-                    continue;
-                }
-            }
-            let g = if (x + y) % 2 == 0 { 200 } else { 140 };
-            p.rect_filled(r, CornerRadius::ZERO, Color32::from_gray(g));
+            let r = Rect::from_min_size(rect.min + vec2(x as f32 * cell, y as f32 * cell), Vec2::splat(cell)).intersect(rect);
+            b.fill(r, 0.0, Color32::from_gray(if (x + y) % 2 == 0 { 200 } else { 140 }));
         }
     }
 }
 
-/// The panel. Returns true when the colour changed.
-fn panel(ui: &mut Ui, st: &mut PickState, color: &mut Color32, recent: &mut Vec<Color32>, favorites: &mut Vec<Color32>) -> bool {
-    let mut changed = false;
-    let weak = ui.visuals().weak_text_color();
+fn panel(p: Picker, st: Entity<PickState>, cx: &App) -> AnyElement {
+    let Picker { id, color, kept, set, keep } = p;
+    let (hsva, shown, bad, start) = {
+        let s = st.read(cx);
+        (s.hsva, s.text.clone(), s.text_bad, s.start.unwrap_or(color))
+    };
+    let [h, s, v, a] = hsva;
+    let name = |part: &str| SharedString::from(format!("{id}-{part}"));
+
     // The colour as it was and as it is now, the text box and the favourite star.
-    ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::new(44.0, 26.0), Sense::hover());
-        checker(ui.painter(), r, 6.0, None);
-        let half = r.width() / 2.0;
-        ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(half, r.height())), CornerRadius::ZERO, st.start.unwrap_or(*color));
-        ui.painter().rect_filled(Rect::from_min_size(r.min + Vec2::new(half, 0.0), Vec2::new(half, r.height())), CornerRadius::ZERO, *color);
-        let edit = egui::TextEdit::singleline(&mut st.text).desired_width(150.0).hint_text("#FF8800, rgb(255 136 0), hsl(32 100% 50%), orange");
-        let edit = if st.text_bad { edit.text_color(Color32::from_rgb(0xE5, 0x73, 0x73)) } else { edit };
-        let r = ui.add(edit).on_hover_text("Type a colour: hex (#F80, #FF8800, #FF880080), rgb(255, 136, 0), rgba(…, 0.5), hsl(32, 100%, 50%), hsv(32, 100%, 100%), a name, or three numbers");
-        if r.changed() {
-            match parse(&st.text) {
-                Some(c) => {
-                    *color = c;
-                    st.hsva = to_hsva(c);
-                    st.text_bad = false;
-                    changed = true;
-                }
-                None => st.text_bad = !st.text.trim().is_empty(),
+    let typed = {
+        let (st, set) = (st.clone(), set.clone());
+        move |t: String, w: &mut Window, cx: &mut App| {
+            let c = st.update(cx, |s, cx| {
+                cx.notify();
+                s.typed(t)
+            });
+            if let Some(c) = c {
+                set(c, w, cx);
             }
         }
-        let fav = favorites.contains(color);
-        let star = if fav { "★" } else { "☆" };
-        if ui.button(star).on_hover_text(if fav { "Remove from favourites" } else { "Add to favourites" }).clicked() {
+    };
+    let mut text_box = field(name("text"), shown, typed)
+        .width(150.0)
+        .hint("#FF8800, rgb(255 136 0), hsl(32 100% 50%), orange")
+        .tip("Type a colour: hex (#F80, #FF8800, #FF880080), rgb(255, 136, 0), rgba(…, 0.5), hsl(32, 100%, 50%), hsv(32, 100%, 100%), a name, or three numbers");
+    if bad {
+        text_box = text_box.color(RED);
+    }
+    let fav = kept.favorites.contains(&color);
+    let star = {
+        let (kept, keep) = (kept.clone(), keep.clone());
+        btn(if fav { "★" } else { "☆" }).id("star").tip(if fav { "Remove from favourites" } else { "Add to favourites" }).click(move |w, cx| {
+            let mut favorites = kept.favorites.clone();
             if fav {
-                favorites.retain(|c| c != color);
+                favorites.retain(|c| *c != color);
             } else {
-                favorites.push(*color);
+                favorites.push(color);
                 if favorites.len() > MAX_FAVORITES {
                     favorites.remove(0);
                 }
             }
-        }
-    });
-    ui.add_space(6.0);
-
-    // The wheel: hue around, strength out from the middle.
-    let d = 236.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click_and_drag());
-    let c = rect.center();
-    let rad = d / 2.0 - 4.0;
-    let [h, s, v, a] = st.hsva;
-    paint_wheel(ui.painter(), c, rad, v);
-    if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on()) {
-        let q = p - c;
-        st.hsva[0] = (-q.y).atan2(q.x).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
-        st.hsva[1] = (q.length() / rad).clamp(0.0, 1.0);
-        if st.hsva[2] < 0.05 {
-            // Picking a colour on the wheel while black: show it.
-            st.hsva[2] = 1.0;
-        }
-        changed = true;
-    }
-    let ang = st.hsva[0] * std::f32::consts::TAU;
-    let mark = c + Vec2::new(ang.cos(), -ang.sin()) * st.hsva[1] * rad;
-    ui.painter().circle_stroke(mark, 6.0, Stroke::new(2.0, Color32::WHITE));
-    ui.painter().circle_stroke(mark, 7.5, Stroke::new(1.0, Color32::BLACK));
-    let _ = (h, s);
-
-    // Brightness and opacity.
-    ui.add_space(4.0);
-    let bar = |ui: &mut Ui, label: &str, value: &mut f32, paint: &dyn Fn(&egui::Painter, Rect)| -> bool {
-        ui.label(egui::RichText::new(label).small().color(weak));
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(d, 16.0), Sense::click_and_drag());
-        paint(ui.painter(), r);
-        ui.painter().rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, Color32::from_gray(90)), StrokeKind::Outside);
-        let mut moved = false;
-        if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on()) {
-            *value = ((p.x - r.left()) / r.width()).clamp(0.0, 1.0);
-            moved = true;
-        }
-        let x = r.left() + *value * r.width();
-        ui.painter().rect_stroke(Rect::from_center_size(Pos2::new(x, r.center().y), Vec2::new(6.0, 20.0)), CornerRadius::same(2), Stroke::new(2.0, Color32::WHITE), StrokeKind::Middle);
-        moved
+            keep(kept.recent.clone(), favorites, w, cx);
+        })
     };
-    let [h, s, _, _] = st.hsva;
-    let mut v = st.hsva[2];
-    if bar(ui, "Brightness", &mut v, &|p, r| gradient(p, r, from_hsva([h, s, 0.0, 1.0]), from_hsva([h, s, 1.0, 1.0]))) {
-        st.hsva[2] = v;
-        changed = true;
-    }
-    let v = st.hsva[2];
-    let mut alpha = st.hsva[3];
-    if bar(ui, "Opacity", &mut alpha, &|p, r| {
-        checker(p, r, 8.0, None);
-        gradient(p, r, from_hsva([h, s, v, 0.0]), from_hsva([h, s, v, 1.0]));
-    }) {
-        st.hsva[3] = alpha;
-        changed = true;
-    }
-    let _ = a;
+    let both = gpui::canvas(
+        |_, _, _| {},
+        move |r, _, window, cx| {
+            let (r, mut b) = (Rect::from(r), Brush { window, cx });
+            checker(&mut b, r, 6.0);
+            let half = vec2(r.width() / 2.0, r.height());
+            b.fill(Rect::from_min_size(r.min, half), 0.0, start);
+            b.fill(Rect::from_min_size(r.min + vec2(half.x, 0.0), half), 0.0, color);
+        },
+    )
+    .size_full();
+    let top = row().child(div().flex_none().w(px(44.0)).h(px(26.0)).child(both)).child(text_box).child(star);
 
-    if changed {
-        let c = from_hsva(st.hsva);
-        if c != *color || parse(&st.text) != Some(c) {
-            *color = c;
-            // The text follows unless it's what was just typed.
-            if parse(&st.text) != Some(c) {
-                st.text = hex(c);
-                st.text_bad = false;
+    // Something pressed or dragged on the wheel or a bar gives a new colour.
+    let turn = |f: fn([f32; 4], &Touch) -> [f32; 4]| {
+        let (st, set) = (st.clone(), set.clone());
+        move |t: Touch, w: &mut Window, cx: &mut App| {
+            if matches!(t.press, Press::Down | Press::Drag) && t.button == MouseButton::Left {
+                let c = st.update(cx, |s, cx| {
+                    cx.notify();
+                    s.turned(f(s.hsva, &t))
+                });
+                set(c, w, cx);
             }
         }
-    }
+    };
+    // The wheel: hue around, strength out from the middle.
+    let rad = WIDE / 2.0 - 4.0;
+    let wheel = div().flex_none().size(px(WIDE)).child(pad(
+        name("wheel"),
+        move |b, r, _| {
+            paint_wheel(b, r.center(), rad, v);
+            let ang = h * std::f32::consts::TAU;
+            let mark = r.center() + vec2(ang.cos(), -ang.sin()) * s * rad;
+            b.ring(mark, 6.0, 2.0, Color32::WHITE);
+            b.ring(mark, 7.5, 1.0, Color32::BLACK);
+        },
+        turn(|[_, _, v, a], t| {
+            let q = t.at - t.rect.center();
+            let hue = (-q.y).atan2(q.x).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+            // Picking a colour on the wheel while black: show it.
+            [hue, (q.length() / (WIDE / 2.0 - 4.0)).clamp(0.0, 1.0), if v < 0.05 { 1.0 } else { v }, a]
+        }),
+    ));
+    // Brightness and opacity.
+    let bar = |label: &'static str, value: f32, see_through: bool, from: Color32, to: Color32, f: fn([f32; 4], &Touch) -> [f32; 4]| {
+        let paint = move |b: &mut Brush, r: Rect, _| {
+            if see_through {
+                checker(b, r, 8.0);
+            }
+            b.window.paint_quad(gpui::fill(Bounds::from(r), linear_gradient(90.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0))));
+            b.edge(r.expand(1.0), 3.0, 1.0, Color32::from_gray(90));
+            b.edge(Rect::from_center_size(pos2(r.left() + value * r.width(), r.center().y), vec2(8.0, 22.0)), 3.0, 2.0, Color32::WHITE);
+        };
+        col().gap(px(4.0)).child(small(label)).child(div().flex_none().w(px(WIDE)).h(px(16.0)).child(pad(name(label), paint, turn(f))))
+    };
 
     // The colour written every way, to copy.
-    ui.add_space(4.0);
     let [r8, g8, b8, a8] = color.to_srgba_unmultiplied();
     let (hh, ss, ll) = rgb_to_hsl(r8 as f32 / 255.0, g8 as f32 / 255.0, b8 as f32 / 255.0);
-    ui.label(
-        egui::RichText::new(format!(
-            "{}   rgb({r8}, {g8}, {b8})   hsl({:.0}, {:.0}%, {:.0}%)   opacity {:.0}%",
-            hex(*color),
-            hh * 360.0,
-            ss * 100.0,
-            ll * 100.0,
-            a8 as f32 / 2.55
-        ))
-        .small()
-        .color(weak),
-    );
+    let written = format!("{}   rgb({r8}, {g8}, {b8})\nhsl({:.0}, {:.0}%, {:.0}%)   opacity {:.0}%", hex(color), hh * 360.0, ss * 100.0, ll * 100.0, a8 as f32 / 2.55);
 
     // Recent and favourite colours.
-    let mut pick: Option<Color32> = None;
-    if !recent.is_empty() {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new("Recent").small().color(weak));
-        ui.horizontal_wrapped(|ui| {
-            for &c in recent.iter() {
-                if swatch(ui, c, c == *color).clicked() {
-                    pick = Some(c);
+    let pick = {
+        let (st, set) = (st.clone(), set.clone());
+        Rc::new(move |c: Color32, w: &mut Window, cx: &mut App| {
+            st.update(cx, |s, _| s.last = None);
+            set(c, w, cx);
+        })
+    };
+    let swatch = |part: &str, i: usize, c: Color32, away: Act| {
+        let pick = pick.clone();
+        let on = c == color;
+        div().id(name(&format!("{part}-{i}"))).flex_none().size(px(18.0)).child(pad(
+            name(&format!("{part}-{i}-pad")),
+            move |b, r, over| {
+                if c.a() < 255 {
+                    checker(b, r.shrink(1.0), 4.0);
                 }
-            }
-        });
-    }
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new("Favourites").small().color(weak));
-    ui.horizontal_wrapped(|ui| {
-        let mut remove = None;
-        for (i, &c) in favorites.iter().enumerate() {
-            let r = swatch(ui, c, c == *color).on_hover_text("Right-click to remove");
-            if r.clicked() {
-                pick = Some(c);
-            }
-            if r.secondary_clicked() {
-                remove = Some(i);
-            }
-        }
-        if let Some(i) = remove {
-            favorites.remove(i);
-        }
-        if favorites.is_empty() {
-            ui.label(egui::RichText::new("☆ adds the colour in use").small().color(weak));
-        }
+                b.fill(r.shrink(1.0), 3.0, c);
+                let edge = if on { pal().select() } else if over { Color32::WHITE } else { Color32::from_gray(70) };
+                b.edge(r, 4.0, if on { 2.0 } else { 1.0 }, edge);
+            },
+            move |t, w, cx| {
+                if t.press == Press::Up && t.rect.contains(t.at) {
+                    match t.button {
+                        MouseButton::Left => pick(c, w, cx),
+                        MouseButton::Right => away(w, cx),
+                        _ => {}
+                    }
+                }
+            },
+        ))
+    };
+    let recent = (!kept.recent.is_empty()).then(|| {
+        let all = kept.recent.iter().enumerate().map(|(i, &c)| swatch("recent", i, c, Rc::new(|_, _| {})));
+        col().gap(px(4.0)).child(small("Recent")).child(wrap().children(all))
     });
-    if let Some(c) = pick {
-        *color = c;
-        st.hsva = to_hsva(c);
-        st.text = hex(c);
-        st.text_bad = false;
-        changed = true;
-    }
-    changed
+    let all = kept.favorites.iter().enumerate().map(|(i, &c)| {
+        let (kept, keep) = (kept.clone(), keep.clone());
+        let away: Act = Rc::new(move |w, cx| {
+            let mut favorites = kept.favorites.clone();
+            favorites.remove(i);
+            keep(kept.recent.clone(), favorites, w, cx);
+        });
+        swatch("favourite", i, c, away).tip("Right-click to remove")
+    });
+    let favorites = wrap().children(all).children(kept.favorites.is_empty().then(|| small("☆ adds the colour in use")));
+    col()
+        .child(top)
+        .child(wheel)
+        .child(bar("Brightness", v, false, from_hsva([h, s, 0.0, 1.0]), from_hsva([h, s, 1.0, 1.0]), |[h, s, _, a], t| [h, s, share(t), a]))
+        .child(bar("Opacity", a, true, from_hsva([h, s, v, 0.0]), from_hsva([h, s, v, 1.0]), |[h, s, v, _], t| [h, s, v, share(t)]))
+        .child(field(name("written"), written, |_, _, _| {}).fixed().bare().rows(1, 3).font_size(SMALL).color(pal().weak))
+        .children(recent)
+        .child(col().gap(px(4.0)).child(small("Favourites")).child(favorites))
+        .into_any_element()
 }
 
-fn swatch(ui: &mut Ui, c: Color32, on: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-    checker(ui.painter(), r.shrink(1.0), 4.0, None);
-    ui.painter().rect_filled(r.shrink(1.0), CornerRadius::same(3), c);
-    let edge = if on { ui.visuals().selection.bg_fill } else if resp.hovered() { Color32::WHITE } else { Color32::from_gray(70) };
-    ui.painter().rect_stroke(r, CornerRadius::same(4), Stroke::new(if on { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
-    resp
+/// How far along a bar the pointer is (0..1).
+fn share(t: &Touch) -> f32 {
+    ((t.at.x - t.rect.left()) / t.rect.width()).clamp(0.0, 1.0)
 }
 
-fn paint_wheel(p: &egui::Painter, c: Pos2, rad: f32, v: f32) {
-    let mut mesh = egui::Mesh::default();
-    let (rings, segs) = (12u32, 96u32);
-    mesh.colored_vertex(c, from_hsva([0.0, 0.0, v, 1.0]));
-    for ring in 1..=rings {
-        let s = ring as f32 / rings as f32;
-        for k in 0..segs {
-            let t = k as f32 / segs as f32;
-            let a = t * std::f32::consts::TAU;
-            mesh.colored_vertex(c + Vec2::new(a.cos(), -a.sin()) * rad * s, from_hsva([t, s, v, 1.0]));
-        }
+/// Every hue around, its strength growing outwards from white, at this brightness.
+fn paint_wheel(b: &mut Brush, c: Pos2, rad: f32, v: f32) {
+    thread_local! {
+        /// The wheel at full brightness, for each size it's been shown at.
+        static WHEELS: std::cell::RefCell<Vec<Pic>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    let at = |ring: u32, k: u32| if ring == 0 { 0 } else { 1 + (ring - 1) * segs + (k % segs) };
-    for ring in 0..rings {
-        for k in 0..segs {
-            if ring == 0 {
-                mesh.add_triangle(0, at(1, k), at(1, k + 1));
-            } else {
-                mesh.add_triangle(at(ring, k), at(ring + 1, k), at(ring + 1, k + 1));
-                mesh.add_triangle(at(ring, k), at(ring + 1, k + 1), at(ring, k + 1));
-            }
+    let side = (rad * 2.0 * b.window.scale_factor()).round().max(1.0) as u32;
+    let pic = WHEELS.with_borrow_mut(|all| {
+        if let Some(p) = all.iter().find(|p| p.size[0] == side) {
+            return p.clone();
         }
-    }
-    p.add(egui::Shape::mesh(mesh));
-    p.circle_stroke(c, rad, Stroke::new(1.0, Color32::from_gray(80)));
-}
-
-/// Left to right from one colour to another.
-fn gradient(p: &egui::Painter, r: Rect, from: Color32, to: Color32) {
-    let mut mesh = egui::Mesh::default();
-    let n = 32;
-    let (a, b) = (from.to_srgba_unmultiplied(), to.to_srgba_unmultiplied());
-    for i in 0..=n {
-        let t = i as f32 / n as f32;
-        let mix = |k: usize| (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t).round() as u8;
-        let col = Color32::from_rgba_unmultiplied(mix(0), mix(1), mix(2), mix(3));
-        let x = r.left() + t * r.width();
-        mesh.colored_vertex(Pos2::new(x, r.top()), col);
-        mesh.colored_vertex(Pos2::new(x, r.bottom()), col);
-        if i > 0 {
-            let k = (i * 2) as u32;
-            mesh.add_triangle(k - 2, k - 1, k);
-            mesh.add_triangle(k - 1, k + 1, k);
-        }
-    }
-    p.add(egui::Shape::mesh(mesh));
+        let r = side as f32 / 2.0;
+        let img = image::RgbaImage::from_fn(side, side, |x, y| {
+            let q = vec2(x as f32 + 0.5 - r, y as f32 + 0.5 - r);
+            let hue = (-q.y).atan2(q.x).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+            image::Rgba(from_hsva([hue, (q.length() / r).min(1.0), 1.0, (r - q.length()).clamp(0.0, 1.0)]).to_srgba_unmultiplied())
+        });
+        all.push(Pic::exact(&img));
+        all[all.len() - 1].clone()
+    });
+    b.pic(Rect::from_center_size(c, Vec2::splat(rad * 2.0)), &pic, 0.0);
+    // Darker: black over it.
+    b.dot(c, rad, Color32::from_black_alpha(((1.0 - v) * 255.0).round() as u8));
+    b.ring(c, rad, 1.0, Color32::from_gray(80));
 }
 
 // ------------------------------------------------------------ colour arithmetic and reading
 
 /// Hue, saturation, value and alpha (all 0..1) of a colour.
-fn to_hsva(c: Color32) -> [f32; 4] {
+pub fn to_hsva(c: Color32) -> [f32; 4] {
     let [r, g, b, a] = c.to_srgba_unmultiplied();
     let (h, s, v) = rgb_to_hsv(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
     [h, s, v, a as f32 / 255.0]
 }
 
-fn from_hsva([h, s, v, a]: [f32; 4]) -> Color32 {
+pub fn from_hsva([h, s, v, a]: [f32; 4]) -> Color32 {
     let (r, g, b) = hsv_to_rgb(h, s, v);
     let q = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
     Color32::from_rgba_unmultiplied(q(r), q(g), q(b), q(a))
@@ -548,5 +577,32 @@ mod tests {
         assert_eq!(recent.len(), MAX_RECENT);
         assert_eq!(recent[0], Color32::from_rgb(5, 0, 0));
         assert_eq!(recent.iter().filter(|c| **c == Color32::from_rgb(5, 0, 0)).count(), 1);
+    }
+
+    /// What the rainbow circle's panel does: it opens with the colour in use, follows what's typed,
+    /// turned or chosen, and a new colour goes to the recent ones when it closes.
+    #[test]
+    fn rainbow_circle_opens_the_panel() {
+        let (red, orange) = (Color32::from_rgb(229, 57, 53), Color32::from_rgb(255, 136, 0));
+        let mut st = PickState::default();
+        let mut recent = vec![];
+        st.show(red);
+        assert_eq!((st.text.as_str(), st.start), ("#E53935", Some(red)));
+        assert!(!st.close(red, &mut recent) && recent.is_empty(), "nothing changed");
+        st.show(red);
+        assert_eq!(st.typed("rgb(255 136 0)".into()), Some(orange));
+        st.show(orange);
+        assert_eq!(st.text, "rgb(255 136 0)", "what's typed stays as typed");
+        assert!(st.typed("rgb(255".into()).is_none() && st.text_bad);
+        // Black keeps its hue on the wheel.
+        let [h, s, _, a] = st.hsva;
+        let black = st.turned([h, s, 0.0, a]);
+        st.show(black);
+        assert_eq!((st.text.as_str(), st.hsva[0]), ("#000000", h));
+        assert!(st.close(black, &mut recent));
+        assert_eq!(recent, [black]);
+        // Opened again, it starts from the colour then in use.
+        st.show(orange);
+        assert_eq!((st.text.as_str(), st.start), ("#FF8800", Some(orange)));
     }
 }

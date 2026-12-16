@@ -1,8 +1,12 @@
 //! The Image and file tools page: pick a tool, pick files, run. The work happens on a background
 //! thread; results are saved as new files beside the originals.
 
+use crate::colorpick::{from_hsva, to_hsva};
+use crate::icons::{geo::*, *};
 use crate::imgtools as it;
-use eframe::egui;
+use crate::settings::Settings;
+use crate::ui::{ask, App};
+use gpui::{canvas, div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App as Cx, Context, Div, ElementId, MouseButton, Window};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -151,7 +155,7 @@ pub struct ToolPage {
     hosts: String,
     net: crate::netmon::Monitor,
     /// Colour picker and link shortener.
-    colour: egui::Color32,
+    colour: Color32,
     link: String,
     /// Borderless windows: the windows (handle, title, program), when listed, and a problem.
     wins: Vec<(isize, String, String)>,
@@ -194,7 +198,7 @@ impl Default for ToolPage {
             model: (String::new(), true),
             hosts: String::new(),
             net: Default::default(),
-            colour: egui::Color32::from_rgb(0x4F, 0xC3, 0xF7),
+            colour: Color32::from_rgb(0x4F, 0xC3, 0xF7),
             link: String::new(),
             wins: Vec::new(),
             wins_at: None,
@@ -210,107 +214,96 @@ impl Default for ToolPage {
 }
 
 impl ToolPage {
-    pub fn add_files(&mut self, files: impl IntoIterator<Item = PathBuf>) {
-        if self.tool.one_file() {
-            self.files.clear();
-        }
-        self.files.extend(files);
-    }
-
-    pub fn show(&mut self, ui: &mut egui::Ui, s: &mut crate::settings::Settings) {
-        let before = self.tool;
-        egui::ComboBox::from_id_salt("which-tool").width(320.0).height(400.0).selected_text(self.tool.label()).show_ui(ui, |ui| {
-            for t in Tool::ALL {
-                ui.selectable_value(&mut self.tool, t, t.label());
-            }
-        });
-        if self.tool != before {
-            if let Ok(mut d) = self.done.lock() {
-                if !d.running {
-                    *d = Outcome::default();
+    /// The page: the chosen tool with its choices and result.
+    pub fn show(&mut self, s: &Settings, wake: &Wake, _: &mut Window, cx: &mut Context<App>) -> AnyElement {
+        let which = dropdown(
+            "which-tool",
+            Tool::ALL.map(Tool::label),
+            Tool::ALL.iter().position(|t| *t == self.tool),
+            put(cx, |t, i: usize| {
+                if t.tool == Tool::ALL[i] {
+                    return;
                 }
-            }
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if matches!(self.tool, Tool::Network | Tool::Colour | Tool::Shorten | Tool::Borderless) {
-            } else if self.tool.no_files() {
-                ui.label("Nothing to choose: press Run.");
-            } else if self.tool == Tool::FolderList {
-                if ui.button("Choose a folder…").clicked() {
-                    if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                        self.files = vec![d];
+                t.tool = Tool::ALL[i];
+                if let Ok(mut d) = t.done.lock() {
+                    if !d.running {
+                        *d = Outcome::default();
                     }
                 }
-            } else if ui.button("Choose files…").clicked() {
+            }),
+        )
+        .width(320.0);
+        let live = matches!(self.tool, Tool::Network | Tool::Colour | Tool::Shorten | Tool::Borderless);
+        let files = (!live).then(|| if self.tool.no_files() { text("Nothing to choose: press Run.") } else { wrap().child(self.choose(cx)).child(text("or drop them on the window")) });
+        let mut page = col()
+            .items_start()
+            .child(which)
+            .children(files.map(|d| d.mt(px(6.0))))
+            .children(self.files.iter().take(8).map(|f| small(f.display().to_string()).text_color(pal().text).max_w_full()))
+            .children((self.files.len() > 8).then(|| small(format!("… and {} more", self.files.len() - 8)).text_color(pal().text)))
+            .children(self.options(s, cx).map(|d| d.w_full().mt(px(6.0))))
+            .children(self.live(wake, cx).map(|d| d.mt(px(6.0))));
+        if matches!(self.tool, Tool::Network | Tool::Colour | Tool::Borderless) {
+            return page.into_any_element();
+        }
+        let Ok(d) = self.done.lock() else { return page.into_any_element() };
+        let w = wake.clone();
+        page = page
+            .child(div().mt(px(6.0)).child(btn("Run").enabled(!d.running && (!self.files.is_empty() || self.tool.no_files())).click(act(cx, move |t| t.run(w.clone())))))
+            .children(d.running.then(|| text("Working…")))
+            .children(d.error.clone().map(|e| text(e).text_color(RED)));
+        for (i, f) in d.files.iter().enumerate() {
+            let (a, b) = (f.clone(), f.clone());
+            page = page.child(
+                wrap()
+                    .child(text(f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+                    .child(btn("Open").id(("open", i)).small().click(move |_, _| crate::tasks::open_path(&a)))
+                    .child(btn("Show in folder").id(("folder", i)).small().click(move |_, _| crate::tasks::show_in_folder(&b))),
+            );
+        }
+        if !d.text.is_empty() {
+            let t = d.text.clone();
+            page = page
+                .child(btn("Copy").click(move |_, _| crate::tasks::copy_text(&t)))
+                .child(mono().w_full().child(field("tool-text", d.text.clone(), |_, _, _| {}).rows(1, usize::MAX).font_size(MONO).bare().fixed()));
+        }
+        page.into_any_element()
+    }
+
+    /// The button that asks for the files (or the folder).
+    fn choose(&self, cx: &Context<App>) -> Btn {
+        let tool = self.tool;
+        if tool == Tool::FolderList {
+            return btn("Choose a folder…").click(App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().pick_folder(), |app, d, _| app.tool_page.files = vec![d])));
+        }
+        btn("Choose files…").click(App::on(cx, move |_, _, cx| {
+            let question = move || {
                 let d = rfd::FileDialog::new();
-                let d = if self.tool.video() {
+                let d = if tool.video() {
                     d.add_filter("Videos", &["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm"])
-                } else if self.tool == Tool::GifTrim {
+                } else if tool == Tool::GifTrim {
                     d.add_filter("GIFs", &["gif"])
-                } else if self.tool.one_file() {
+                } else if tool.one_file() {
                     d
                 } else {
                     d.add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
                 };
-                if let Some(f) = d.pick_files() {
-                    self.files = f;
-                    if self.tool.one_file() {
-                        self.files.truncate(1);
-                    }
-                }
-            }
-            if !self.tool.no_files() {
-                ui.label("or drop them on the window");
-            }
-        });
-        for f in self.files.iter().take(8) {
-            ui.small(f.display().to_string());
-        }
-        if self.files.len() > 8 {
-            ui.small(format!("… and {} more", self.files.len() - 8));
-        }
-        ui.add_space(6.0);
-        self.options(ui, s);
-        ui.add_space(6.0);
-        if self.live(ui) {
-            return;
-        }
-        let running = self.done.lock().map(|d| d.running).unwrap_or(false);
-        if ui.add_enabled(!running && (!self.files.is_empty() || self.tool.no_files()), egui::Button::new("Run")).clicked() {
-            self.run(ui.ctx().clone());
-        }
-        let Ok(d) = self.done.lock() else { return };
-        if d.running {
-            ui.label("Working…");
-        }
-        if let Some(e) = &d.error {
-            ui.colored_label(egui::Color32::from_rgb(0xE5, 0x73, 0x73), e);
-        }
-        for f in &d.files {
-            ui.horizontal(|ui| {
-                ui.label(f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                if ui.small_button("Open").clicked() {
-                    crate::tasks::open_path(f);
-                }
-                if ui.small_button("Show in folder").clicked() {
-                    crate::tasks::show_in_folder(f);
+                d.pick_files()
+            };
+            ask(cx, question, |app, f, _| {
+                let t = &mut app.tool_page;
+                t.files = f;
+                if t.tool.one_file() {
+                    t.files.truncate(1);
                 }
             });
-        }
-        if !d.text.is_empty() {
-            if ui.button("Copy").clicked() {
-                crate::tasks::copy_text(&d.text);
-            }
-            egui::ScrollArea::vertical().id_salt("tool-text").show(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(&d.text).monospace()).selectable(true));
-            });
-        }
+        }))
     }
 
-    /// Tools that work here and now instead of with Run: true when it was one.
-    fn live(&mut self, ui: &mut egui::Ui) -> bool {
-        match self.tool {
+    /// What tools show that work here and now instead of with Run (the link shortener has both).
+    fn live(&mut self, wake: &Wake, cx: &mut Context<App>) -> Option<Div> {
+        let page = col().w_full().items_start();
+        Some(match self.tool {
             Tool::Network => {
                 if self.hosts.is_empty() {
                     #[cfg(windows)]
@@ -319,309 +312,218 @@ impl ToolPage {
                     let router = String::new();
                     self.hosts = format!("{router}Cloudflare = 1.1.1.1\nGoogle = 8.8.8.8");
                 }
-                ui.label("Places to watch, one per line (name = address):");
-                ui.add(egui::TextEdit::multiline(&mut self.hosts).desired_rows(3).desired_width(380.0));
-                if self.net.running() {
-                    if ui.button("Stop").clicked() {
-                        self.net.stop();
-                    }
-                } else if ui.button("Start").clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.net.start(&self.hosts, ctx);
-                }
+                let w = wake.clone();
+                let button = if self.net.running() { btn("Stop").click(act(cx, |t| t.net.stop())) } else { btn("Start").click(act(cx, move |t| t.net.start(&t.hosts, w.clone()))) };
                 let list = self.net.watches.lock().map(|w| w.clone()).unwrap_or_default();
-                for w in list {
-                    let (avg, lost) = w.summary();
-                    let now = match w.last() {
-                        Some(Some(ms)) => format!("{ms:.0} ms"),
-                        Some(None) => "no answer".into(),
-                        None => "\u{2026}".into(),
-                    };
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(format!("{}  ({})   now {now} \u{00B7} average {} \u{00B7} lost {:.0} %", w.name, w.host, avg.map(|a| format!("{a:.0} ms")).unwrap_or("\u{2014}".into()), lost * 100.0)).strong());
-                    // The last two minutes: a bar a second, red where nothing came back.
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(600.0), 46.0), egui::Sense::hover());
-                    let p = ui.painter();
-                    p.rect_filled(r, 4.0, ui.visuals().extreme_bg_color);
-                    let shown: Vec<Option<f32>> = w.answers.iter().rev().take(120).rev().copied().collect();
-                    let top = shown.iter().flatten().fold(20.0f32, |a, b| a.max(*b)) * 1.1;
-                    let bw = r.width() / 120.0;
-                    for (i, a) in shown.iter().enumerate() {
-                        let x = r.left() + i as f32 * bw;
-                        let (hgt, c) = match a {
-                            Some(ms) => (r.height() * (ms / top).clamp(0.04, 1.0), egui::Color32::from_rgb(0x4F, 0xC3, 0xF7)),
-                            None => (r.height(), egui::Color32::from_rgb(0xE5, 0x40, 0x40)),
-                        };
-                        p.rect_filled(egui::Rect::from_min_max(egui::pos2(x, r.bottom() - hgt), egui::pos2(x + bw - 1.0, r.bottom())), 0.0, c);
-                    }
-                }
-                true
+                page.child(text("Places to watch, one per line (name = address):"))
+                    .child(field("hosts", self.hosts.clone(), put(cx, |t, v| t.hosts = v)).rows(3, usize::MAX).width(380.0))
+                    .child(button)
+                    .children(list.into_iter().map(watched))
             }
             Tool::Colour => {
-                ui.horizontal(|ui| {
-                    egui::color_picker::color_picker_color32(ui, &mut self.colour, egui::color_picker::Alpha::Opaque);
-                    ui.vertical(|ui| {
-                        let [r, g, b, _] = self.colour.to_array();
-                        let (h, sat, v) = {
-                            let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
-                            let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
-                            let d = mx - mn;
-                            let h = if d == 0.0 { 0.0 } else if mx == r { 60.0 * ((g - b) / d).rem_euclid(6.0) } else if mx == g { 60.0 * ((b - r) / d + 2.0) } else { 60.0 * ((r - g) / d + 4.0) };
-                            (h, if mx == 0.0 { 0.0 } else { d / mx }, mx)
-                        };
-                        for text in [format!("#{r:02X}{g:02X}{b:02X}"), format!("rgb({r}, {g}, {b})"), format!("hsv({h:.0}, {:.0}%, {:.0}%)", sat * 100.0, v * 100.0)] {
-                            ui.horizontal(|ui| {
-                                ui.monospace(&text);
-                                if ui.small_button("Copy").clicked() {
-                                    crate::tasks::copy_text(&text);
-                                }
-                            });
-                        }
-                        let mut hex = format!("#{r:02X}{g:02X}{b:02X}");
-                        ui.horizontal(|ui| {
-                            ui.label("Type a colour");
-                            if ui.add(egui::TextEdit::singleline(&mut hex).desired_width(90.0)).changed() {
-                                if let Ok(v) = u32::from_str_radix(hex.trim().trim_start_matches('#'), 16) {
-                                    if hex.trim().trim_start_matches('#').len() == 6 {
-                                        self.colour = egui::Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
-                                    }
-                                }
-                            }
-                        });
-                        if ui.button("Pick a colour from the screen").clicked() {
-                            #[cfg(windows)]
-                            crate::native::run(crate::settings::Action::ColorPicker, true);
-                        }
-                    });
+                let [r, g, b, _] = self.colour.to_srgba_unmultiplied();
+                let [h, sat, v, _] = to_hsva(self.colour);
+                let hex = format!("#{r:02X}{g:02X}{b:02X}");
+                let ways = [hex.clone(), format!("rgb({r}, {g}, {b})"), format!("hsv({:.0}, {:.0}%, {:.0}%)", h * 360.0, sat * 100.0, v * 100.0)];
+                let typed = put(cx, |t, hex: String| {
+                    let hex = hex.trim().trim_start_matches('#');
+                    if let Some(v) = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6) {
+                        t.colour = Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+                    }
                 });
-                true
+                let ways = ways.into_iter().enumerate().map(|(i, way)| row().child(mono().child(way.clone())).child(btn("Copy").id(("copy", i)).small().click(move |_, _| crate::tasks::copy_text(&way))));
+                let pick = btn("Pick a colour from the screen").click(|_, _| {
+                    #[cfg(windows)]
+                    crate::native::run(crate::settings::Action::ColorPicker, true);
+                });
+                let beside = col().items_start().children(ways).child(row().child(text("Type a colour")).child(field("hex", hex, typed).width(90.0))).child(pick);
+                page.child(wrap().items_start().child(picker("colour", self.colour, put(cx, |t, c| t.colour = c))).child(beside))
             }
+            #[cfg(windows)]
             Tool::Borderless => {
-                #[cfg(windows)]
-                {
-                    // The list follows the windows that open and close.
-                    if self.wins_at.is_none_or(|t| t.elapsed().as_secs_f32() > 2.0) {
-                        self.wins = crate::capture::window_list().into_iter().map(|(h, t)| (h, t, crate::capture::window_info(h as _).process)).collect();
-                        self.wins_at = Some(std::time::Instant::now());
-                        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
-                    }
-                    ui.label("Borderless fills the window's monitor without its title bar and edges (good for games and videos in a window); Put the border back returns it exactly as it was.");
-                    ui.add_space(4.0);
-                    let mut err = None;
-                    egui::ScrollArea::vertical().id_salt("borderless-list").max_height(420.0).show(ui, |ui| {
-                        egui::Grid::new("borderless").num_columns(3).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
-                            for (hw, title, process) in &self.wins {
-                                let shown: String = if title.chars().count() > 60 { title.chars().take(58).collect::<String>() + "\u{2026}" } else { title.clone() };
-                                ui.horizontal(|ui| {
-                                    ui.label(shown).on_hover_text(title.as_str());
-                                    if !process.is_empty() {
-                                        ui.label(egui::RichText::new(process.as_str()).small().weak());
-                                    }
-                                });
-                                let on = crate::native::is_borderless(*hw);
-                                if ui.button(if on { "Put the border back" } else { "Make borderless" }).clicked() {
-                                    if let Err(e) = crate::native::set_borderless(*hw, !on) {
-                                        err = Some(e);
-                                    }
-                                }
-                                let mut top = crate::native::is_on_top(*hw);
-                                if ui.checkbox(&mut top, "Keep on top").changed() {
-                                    if let Err(e) = crate::native::set_on_top(*hw, top) {
-                                        err = Some(e);
-                                    }
-                                }
-                                ui.end_row();
+                // The list follows the windows that open and close.
+                if self.wins_at.is_none_or(|t| t.elapsed().as_secs_f32() > 2.0) {
+                    self.wins = crate::capture::window_list().into_iter().map(|(h, t)| (h, t, crate::capture::window_info(h as _).process)).collect();
+                    self.wins_at = Some(std::time::Instant::now());
+                    cx.spawn(async move |app, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(2100)).await;
+                        let _ = app.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
+                let rows: Vec<_> = self
+                    .wins
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (hw, title, process))| {
+                        let (hw, id) = (*hw, *hw as usize);
+                        let shown: String = if title.chars().count() > 60 { title.chars().take(58).collect::<String>() + "\u{2026}" } else { title.clone() };
+                        let on = crate::native::is_borderless(hw);
+                        let border = act(cx, move |t| {
+                            if let Err(e) = crate::native::set_borderless(hw, !on) {
+                                t.wins_note = Some(e);
                             }
                         });
-                    });
-                    if let Some(e) = err {
-                        self.wins_note = Some(e);
-                    }
-                    if let Some(e) = &self.wins_note {
-                        ui.colored_label(egui::Color32::from_rgb(0xE5, 0x73, 0x73), e);
-                    }
-                    ui.label(egui::RichText::new("The hotkey \"Make the active window borderless\" does the same for the window in front.").small().weak());
-                }
-                true
+                        let top = put(cx, move |t, top| {
+                            if let Err(e) = crate::native::set_on_top(hw, top) {
+                                t.wins_note = Some(e);
+                            }
+                        });
+                        row()
+                            .gap(px(12.0))
+                            .px(px(4.0))
+                            .py(px(3.0))
+                            .bg(if i % 2 == 1 { pal().tile } else { Color32::TRANSPARENT })
+                            .child(row().id(("window", id)).flex_1().min_w_0().child(div().min_w_0().truncate().child(shown)).children((!process.is_empty()).then(|| small(process.clone()).flex_none())).tip(title.clone()))
+                            .child(row().flex_none().w(px(150.0)).child(btn(if on { "Put the border back" } else { "Make borderless" }).id(("border", id)).click(border)))
+                            .child(check(("top", id), crate::native::is_on_top(hw), "Keep on top", top))
+                    })
+                    .collect();
+                page.child(text("Borderless fills the window's monitor without its title bar and edges (good for games and videos in a window); Put the border back returns it exactly as it was."))
+                    .child(scroll("borderless-list", div().flex().flex_col().children(rows)).most(420.0))
+                    .children(self.wins_note.clone().map(|e| text(e).text_color(RED)))
+                    .child(small("The hotkey \"Make the active window borderless\" does the same for the window in front."))
             }
             Tool::Shorten => {
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.link).hint_text("https://\u{2026}").desired_width(380.0));
-                    let ok = self.link.trim().starts_with("http");
-                    if ui.add_enabled(ok, egui::Button::new("Shorten")).clicked() {
-                        let (link, done, ctx) = (self.link.trim().to_string(), self.done.clone(), ui.ctx().clone());
-                        std::thread::spawn(move || {
-                            let mut out = Outcome::default();
-                            match crate::extras::shorten(&link) {
-                                Ok(s) => {
-                                    crate::tasks::copy_text(&s);
-                                    out.text = format!("{s}\n(copied)");
-                                }
-                                Err(e) => out.error = Some(e),
+                let w = wake.clone();
+                let shorten = act(cx, move |t| {
+                    let (link, done, wake) = (t.link.trim().to_string(), t.done.clone(), w.clone());
+                    std::thread::spawn(move || {
+                        let mut out = Outcome::default();
+                        match crate::extras::shorten(&link) {
+                            Ok(s) => {
+                                crate::tasks::copy_text(&s);
+                                out.text = format!("{s}\n(copied)");
                             }
-                            if let Ok(mut d) = done.lock() {
-                                *d = out;
-                            }
-                            ctx.request_repaint();
-                        });
-                    }
+                            Err(e) => out.error = Some(e),
+                        }
+                        if let Ok(mut d) = done.lock() {
+                            *d = out;
+                        }
+                        wake.wake();
+                    });
                 });
-                false
+                let link = field("link", self.link.clone(), put(cx, |t, v| t.link = v)).hint("https://\u{2026}").width(380.0);
+                page.child(wrap().child(link).child(btn("Shorten").enabled(self.link.trim().starts_with("http")).click(shorten)))
             }
-            _ => false,
-        }
+            _ => return None,
+        })
     }
 
-    fn options(&mut self, ui: &mut egui::Ui, s: &mut crate::settings::Settings) {
-        if self.tool == Tool::Background {
-            ui.horizontal(|ui| {
-                ui.label("Model");
-                ui.add(egui::TextEdit::singleline(&mut s.bg_model).hint_text("an .onnx file").desired_width(300.0));
-                if ui.button("Choose\u{2026}").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("Model", &["onnx"]).pick_file() {
-                        s.bg_model = f.display().to_string();
-                    }
-                }
-                ui.checkbox(&mut s.bg_gpu, "Use the graphics card");
-            });
-            #[cfg(windows)]
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Like ShareX, it runs a model you choose. A small free one (U\u{00B2}-Netp, 4.6 MB):").small());
-                if ui.small_button("Download it").clicked() {
-                    match crate::bgremove::download_small() {
-                        Ok(p) => s.bg_model = p.display().to_string(),
-                        Err(e) => {
-                            if let Ok(mut d) = self.done.lock() {
-                                d.error = Some(format!("Couldn't download the model: {e}"));
+    /// The tool's own choices.
+    fn options(&mut self, s: &Settings, cx: &mut Context<App>) -> Option<Div> {
+        let cx = &*cx;
+        let line = wrap();
+        let whole = |id: &'static str, v: u32, range: std::ops::RangeInclusive<f64>, at: fn(&mut ToolPage) -> &mut u32| num(id, v as f64, range, put(cx, move |t, v: f64| *at(t) = v as u32)).drag();
+        let seconds = |id: &'static str, v: f64, at: fn(&mut ToolPage) -> &mut f64| num(id, v, 0.0..=86_400.0, put(cx, move |t, v| *at(t) = v)).step(0.1).suffix(" s");
+        let (from, to) = (self.from, self.to);
+        let span = |d: Div| {
+            let to = seconds("to", to, |t| &mut t.to).fmt(|v| if v <= 0.0 { "the end".into() } else { format!("{v:.1} s") });
+            d.child(text("From")).child(seconds("from", from, |t| &mut t.from).drag()).child(text("to")).child(to.drag())
+        };
+        let rate = self.fps;
+        let fps = |most: f64| num("fps", rate, 1.0..=most, put(cx, |t, v| t.fps = v)).tenths().drag();
+        Some(match self.tool {
+            Tool::Background => {
+                self.model = (s.bg_model.trim().to_string(), s.bg_gpu);
+                let choose = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().add_filter("Model", &["onnx"]).pick_file(), |app, f, cx| app.edit(cx, |s| s.bg_model = f.display().to_string())));
+                let model = line
+                    .child(text("Model"))
+                    .child(field("model", s.bg_model.clone(), App::put(cx, |s, v| s.bg_model = v)).hint("an .onnx file").width(300.0))
+                    .child(btn("Choose\u{2026}").click(choose))
+                    .child(check("gpu", s.bg_gpu, "Use the graphics card", App::put(cx, |s, v| s.bg_gpu = v)));
+                #[cfg(windows)]
+                let model = {
+                    let download = App::on(cx, |_, _, cx| {
+                        crate::ui::in_background(cx, || Some(crate::bgremove::download_small()), |app, got, cx| match got {
+                            Ok(p) => app.edit(cx, |s| s.bg_model = p.display().to_string()),
+                            Err(e) => {
+                                if let Ok(mut d) = app.tool_page.done.lock() {
+                                    d.error = Some(format!("Couldn't download the model: {e}"));
+                                }
                             }
-                        }
-                    }
-                }
-            });
-            self.model = (s.bg_model.trim().to_string(), s.bg_gpu);
-            return;
-        }
-        ui.horizontal_wrapped(|ui| match self.tool {
-            Tool::Resize | Tool::Thumbnail => {
-                ui.label("Width");
-                ui.add(egui::DragValue::new(&mut self.w).range(0..=20_000));
-                ui.label("Height");
-                ui.add(egui::DragValue::new(&mut self.h).range(0..=20_000));
-                ui.small("0 keeps the shape");
+                        })
+                    });
+                    let says = small("Like ShareX, it runs a model you choose. A small free one (U\u{00B2}-Netp, 4.6 MB):").text_color(pal().text);
+                    col().child(model).child(wrap().child(says).child(btn("Download it").small().click(download)))
+                };
+                model
             }
-            Tool::Convert => {
-                for f in ["png", "jpg", "webp", "bmp", "gif"] {
-                    ui.selectable_value(&mut self.format, f, f.to_uppercase());
-                }
+            Tool::Resize | Tool::Thumbnail => line
+                .child(text("Width"))
+                .child(whole("width", self.w, 0.0..=20_000.0, |t| &mut t.w))
+                .child(text("Height"))
+                .child(whole("height", self.h, 0.0..=20_000.0, |t| &mut t.h))
+                .child(small("0 keeps the shape").text_color(pal().text)),
+            Tool::Convert => line.children(["png", "jpg", "webp", "bmp", "gif"].map(|f| btn(f.to_uppercase()).choice(self.format == f).click(act(cx, move |t| t.format = f)))),
+            Tool::Combine => line
+                .child(btn("Below each other").choice(self.vertical).click(act(cx, |t| t.vertical = true)))
+                .child(btn("Side by side").choice(!self.vertical).click(act(cx, |t| t.vertical = false)))
+                .child(text("Gap"))
+                .child(whole("gap", self.gap, 0.0..=500.0, |t| &mut t.gap)),
+            Tool::Split | Tool::VideoSheet => {
+                let most = if self.tool == Tool::Split { 50.0 } else { 10.0 };
+                line.child(text("Columns")).child(whole("cols", self.cols, 1.0..=most, |t| &mut t.cols)).child(text("Rows")).child(whole("rows", self.rows, 1.0..=most, |t| &mut t.rows))
             }
-            Tool::Combine => {
-                ui.selectable_value(&mut self.vertical, true, "Below each other");
-                ui.selectable_value(&mut self.vertical, false, "Side by side");
-                ui.label("Gap");
-                ui.add(egui::DragValue::new(&mut self.gap).range(0..=500));
-            }
-            Tool::Split => {
-                ui.label("Columns");
-                ui.add(egui::DragValue::new(&mut self.cols).range(1..=50));
-                ui.label("Rows");
-                ui.add(egui::DragValue::new(&mut self.rows).range(1..=50));
-            }
-            Tool::Watermark => {
-                ui.label("Text");
-                ui.text_edit_singleline(&mut self.text);
-                ui.label("Size");
-                ui.add(egui::DragValue::new(&mut self.size).range(8.0..=300.0));
-                ui.add(egui::Slider::new(&mut self.opacity, 0.1..=1.0).text("strength"));
-            }
-            Tool::Effects => {
-                egui::ComboBox::from_id_salt("which-effect").width(180.0).selected_text(self.effect.label()).show_ui(ui, |ui| {
-                    for e in it::Effect::ALL {
-                        ui.selectable_value(&mut self.effect, e, e.label());
-                    }
-                });
-                if self.effect.has_strength() {
-                    ui.add(egui::Slider::new(&mut self.strength, -100.0..=100.0).text("strength"));
-                }
-            }
-            Tool::Beautify => {
-                ui.label("Space around");
-                ui.add(egui::DragValue::new(&mut self.pad).range(0..=400));
-                ui.label("Corners");
-                ui.add(egui::DragValue::new(&mut self.radius).range(0.0..=200.0));
-                for c in &mut self.colours {
-                    ui.color_edit_button_srgb(c);
-                }
-            }
-            Tool::Compare => {
-                ui.label("Choose exactly two pictures of the same size.");
-            }
-            Tool::Hash => {
-                ui.label("Expected (optional)");
-                ui.text_edit_singleline(&mut self.expected);
-            }
-            Tool::VideoTrim | Tool::GifTrim | Tool::VideoGif => {
-                ui.label("From");
-                ui.add(egui::DragValue::new(&mut self.from).range(0.0..=86_400.0).speed(0.1).suffix(" s"));
-                ui.label("to");
-                ui.add(egui::DragValue::new(&mut self.to).range(0.0..=86_400.0).speed(0.1).custom_formatter(|v, _| if v <= 0.0 { "the end".into() } else { format!("{v:.1} s") }));
-                if self.tool == Tool::VideoGif {
-                    ui.label("Frames a second");
-                    ui.add(egui::DragValue::new(&mut self.fps).range(1.0..=50.0));
-                    ui.label("Width (0 = as it is)");
-                    ui.add(egui::DragValue::new(&mut self.w).range(0..=4000));
-                }
-            }
-            Tool::VideoSheet => {
-                ui.label("Columns");
-                ui.add(egui::DragValue::new(&mut self.cols).range(1..=10));
-                ui.label("Rows");
-                ui.add(egui::DragValue::new(&mut self.rows).range(1..=10));
-            }
+            Tool::Watermark => line
+                .child(text("Text"))
+                .child(field("text", self.text.clone(), put(cx, |t, v| t.text = v)).width(280.0))
+                .child(text("Size"))
+                .child(num("size", self.size as f64, 8.0..=300.0, put(cx, |t, v| t.size = v as f32)).tenths().drag())
+                .child(num("opacity", self.opacity as f64, 0.1..=1.0, put(cx, |t, v| t.opacity = v as f32)).step(0.01).fmt(|v| format!("{v:.2}")).slider(100.0))
+                .child(text("strength")),
+            Tool::Effects => line
+                .child(dropdown("which-effect", it::Effect::ALL.map(it::Effect::label), it::Effect::ALL.iter().position(|e| *e == self.effect), put(cx, |t, i: usize| t.effect = it::Effect::ALL[i])).width(180.0))
+                .when(self.effect.has_strength(), |d| d.child(num("strength", self.strength as f64, -100.0..=100.0, put(cx, |t, v| t.strength = v as f32)).tenths().slider(100.0)).child(text("strength"))),
+            Tool::Beautify => line
+                .child(text("Space around"))
+                .child(whole("pad", self.pad, 0.0..=400.0, |t| &mut t.pad))
+                .child(text("Corners"))
+                .child(num("radius", self.radius as f64, 0.0..=200.0, put(cx, |t, v| t.radius = v as f32)).tenths().drag())
+                .children(self.colours.iter().enumerate().map(|(i, [r, g, b])| {
+                    let c = Color32::from_rgb(*r, *g, *b);
+                    let set = put(cx, move |t, c: Color32| t.colours[i] = [c.r(), c.g(), c.b()]);
+                    let face = div().w(px(40.0)).h(px(18.0)).rounded(px(3.0)).bg(c).border_1().border_color(pal().button).cursor_pointer();
+                    popup(("colour", i), face, move |_, _| picker("pick", c, set).into_any_element())
+                })),
+            Tool::Compare => line.child(text("Choose exactly two pictures of the same size.")),
+            Tool::Hash => line.child(text("Expected (optional)")).child(field("expected", self.expected.clone(), put(cx, |t, v| t.expected = v)).width(280.0)),
+            Tool::VideoTrim | Tool::GifTrim => span(line),
+            Tool::VideoGif => span(line).child(text("Frames a second")).child(fps(50.0)).child(text("Width (0 = as it is)")).child(whole("width", self.w, 0.0..=4000.0, |t| &mut t.w)),
             #[cfg(windows)]
             Tool::VideoConvert => {
                 use crate::convert::{Format, QUALITY};
-                egui::ComboBox::from_id_salt("video-format").width(300.0).selected_text(Format::ALL[self.vformat].label()).show_ui(ui, |ui| {
-                    for (i, f) in Format::ALL.iter().enumerate() {
-                        ui.selectable_value(&mut self.vformat, i, f.label());
-                    }
-                });
                 let f = Format::ALL[self.vformat];
-                ui.label("Quality");
-                for (i, q) in QUALITY.iter().enumerate() {
-                    if !f.animation() {
-                        ui.selectable_value(&mut self.vquality, i, q.0);
-                    }
-                }
-                ui.end_row();
-                ui.label("Width (0 = as it is)");
-                ui.add(egui::DragValue::new(&mut self.vwidth).range(0..=8192));
-                ui.label("From");
-                ui.add(egui::DragValue::new(&mut self.from).range(0.0..=86_400.0).speed(0.1).suffix(" s"));
-                ui.label("to");
-                ui.add(egui::DragValue::new(&mut self.to).range(0.0..=86_400.0).speed(0.1).custom_formatter(|v, _| if v <= 0.0 { "the end".into() } else { format!("{v:.1} s") }));
-                if f.animation() {
-                    ui.label("Pictures a second");
-                    ui.add(egui::DragValue::new(&mut self.fps).range(1.0..=60.0));
-                } else {
-                    ui.checkbox(&mut self.sound, "Sound");
-                }
+                let first = line
+                    .child(dropdown("video-format", Format::ALL.map(Format::label), Some(self.vformat), put(cx, |t, i| t.vformat = i)).width(300.0))
+                    .child(text("Quality"))
+                    .when(!f.animation(), |d| d.children(QUALITY.iter().enumerate().map(|(i, q)| btn(q.0).choice(self.vquality == i).click(act(cx, move |t| t.vquality = i)))));
+                let then = span(wrap().child(text("Width (0 = as it is)")).child(whole("vwidth", self.vwidth, 0.0..=8192.0, |t| &mut t.vwidth)));
+                let mut then = if f.animation() { then.child(text("Pictures a second")).child(fps(60.0)) } else { then.child(check("sound", self.sound, "Sound", put(cx, |t, v| t.sound = v))) };
                 if f.needs_ffmpeg() {
                     self.ffmpeg = crate::record::find_ffmpeg(&s.ffmpeg_path);
-                    match &self.ffmpeg {
-                        Some(p) => ui.label(egui::RichText::new(format!("Made with ffmpeg: {}", p.display())).small()),
-                        None => ui.colored_label(egui::Color32::from_rgb(0xE5, 0x73, 0x73), "Needs ffmpeg, and none was found (Settings \u{203A} Recording). MP4, WMV, GIF, WebP and PNG need nothing."),
-                    };
+                    then = then.child(match &self.ffmpeg {
+                        Some(p) => small(format!("Made with ffmpeg: {}", p.display())).text_color(pal().text),
+                        None => text("Needs ffmpeg, and none was found (Settings \u{203A} Recording). MP4, WMV, GIF, WebP and PNG need nothing.").text_color(RED),
+                    });
                 }
+                col().child(first).child(then)
             }
-            Tool::Window => {
-                ui.selectable_value(&mut self.later, true, "The window in front 3 seconds after Run");
-                ui.selectable_value(&mut self.later, false, "Every window on screen");
-            }
-            _ => {}
-        });
+            Tool::Window => line
+                .child(btn("The window in front 3 seconds after Run").choice(self.later).click(act(cx, |t| t.later = true)))
+                .child(btn("Every window on screen").choice(!self.later).click(act(cx, |t| t.later = false))),
+            _ => return None,
+        })
     }
 
-    fn run(&mut self, ctx: egui::Context) {
+    pub fn add_files(&mut self, files: impl IntoIterator<Item = PathBuf>) {
+        if self.tool.one_file() {
+            self.files.clear();
+        }
+        self.files.extend(files);
+    }
+
+    fn run(&mut self, wake: Wake) {
         let done = self.done.clone();
         if let Ok(mut d) = done.lock() {
             *d = Outcome { running: true, ..Default::default() };
@@ -664,9 +566,143 @@ impl ToolPage {
             if let Ok(mut d) = done.lock() {
                 *d = out;
             }
-            ctx.request_repaint();
+            wake.wake();
         });
     }
+}
+
+/// What a button does to the tool page, and a control that gives a value.
+fn act(cx: &Context<App>, f: impl Fn(&mut ToolPage) + 'static) -> impl Fn(&mut Window, &mut Cx) + 'static {
+    App::on(cx, move |app, _, _| f(&mut app.tool_page))
+}
+fn put<T: 'static>(cx: &Context<App>, f: impl Fn(&mut ToolPage, T) + 'static) -> impl Fn(T, &mut Window, &mut Cx) + 'static {
+    App::with(cx, move |app, v, _, _| f(&mut app.tool_page, v))
+}
+
+const MONO: f32 = 13.0;
+/// Letters of one width.
+fn mono() -> Div {
+    div().font_family("Consolas").text_size(px(MONO))
+}
+
+/// One place of the network monitor: how it answers, and the last two minutes.
+fn watched(w: crate::netmon::Watch) -> Div {
+    let (avg, lost) = w.summary();
+    let now = match w.last() {
+        Some(Some(ms)) => format!("{ms:.0} ms"),
+        Some(None) => "no answer".into(),
+        None => "\u{2026}".into(),
+    };
+    let says = format!("{}  ({})   now {now} \u{00B7} average {} \u{00B7} lost {:.0} %", w.name, w.host, avg.map(|a| format!("{a:.0} ms")).unwrap_or("\u{2014}".into()), lost * 100.0);
+    let chart = canvas(
+        |_, _, _| {},
+        move |r, _, window, cx| {
+            let (mut b, r) = (Brush { window, cx }, Rect::from(r));
+            b.fill(r, 4.0, pal().field);
+            // A bar a second, red where nothing came back.
+            let shown = &w.answers[w.answers.len().saturating_sub(120)..];
+            let top = shown.iter().flatten().fold(20.0f32, |a, b| a.max(*b)) * 1.1;
+            let bw = r.width() / 120.0;
+            for (i, a) in shown.iter().enumerate() {
+                let x = r.left() + i as f32 * bw;
+                let (hgt, c) = match a {
+                    Some(ms) => (r.height() * (ms / top).clamp(0.04, 1.0), Color32::from_rgb(0x4F, 0xC3, 0xF7)),
+                    None => (r.height(), Color32::from_rgb(0xE5, 0x40, 0x40)),
+                };
+                b.fill(Rect::from_min_max(pos2(x, r.bottom() - hgt), pos2(x + bw - 1.0, r.bottom())), 0.0, c);
+            }
+        },
+    );
+    col().w_full().mt(px(6.0)).child(strong(says)).child(chart.w_full().max_w(px(600.0)).h(px(46.0)))
+}
+
+/// A colour to choose: its red, green and blue, a square of its shades, and the hues.
+#[derive(IntoElement)]
+struct Picker {
+    id: ElementId,
+    color: Color32,
+    set: Set<Color32>,
+}
+fn picker(id: impl Into<ElementId>, color: Color32, set: impl Fn(Color32, &mut Window, &mut Cx) + 'static) -> Picker {
+    Picker { id: id.into(), color, set: std::rc::Rc::new(set) }
+}
+impl RenderOnce for Picker {
+    fn render(self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        const WIDE: f32 = 100.0;
+        const TALL: f32 = 18.0;
+        let (color, set) = (self.color, self.set);
+        // Kept, as black and grey have no hue of their own.
+        let kept = window.use_keyed_state(self.id, cx, |_, _| to_hsva(color));
+        if from_hsva(*kept.read(cx)) != color {
+            kept.update(cx, |k, _| *k = to_hsva(color));
+        }
+        let [h, s, v, _] = *kept.read(cx);
+        let pure = from_hsva([h, 1.0, 1.0, 1.0]);
+        let part = |id: &'static str, name: &'static str, v: u8, with: fn(Color32, u8) -> Color32| {
+            let set = set.clone();
+            num(id, v as f64, 0.0..=255.0, move |v, w, cx| set(with(color, v as u8), w, cx)).speed(0.5).fmt(move |v| format!("{name} {v:.0}")).drag()
+        };
+        let numbers = row()
+            .child(btn("📋").tip("Click to copy color values").click(move |_, _| crate::tasks::copy_text(&format!("{}, {}, {}", color.r(), color.g(), color.b()))))
+            .child(part("red", "R", color.r(), |c, v| Color32::from_rgb(v, c.g(), c.b())))
+            .child(part("green", "G", color.g(), |c, v| Color32::from_rgb(c.r(), v, c.b())))
+            .child(part("blue", "B", color.b(), |c, v| Color32::from_rgb(c.r(), c.g(), v)));
+        // A press on an area: where it is (0..1 each way) changes the colour.
+        let pressed = |with: fn([f32; 4], f32, f32) -> [f32; 4]| {
+            let (kept, set) = (kept.clone(), set.clone());
+            move |t: Touch, w: &mut Window, cx: &mut Cx| {
+                if matches!(t.press, Press::Down | Press::Drag) && t.button == MouseButton::Left {
+                    let (x, y) = ((t.at.x - t.rect.left()) / t.rect.width(), (t.at.y - t.rect.top()) / t.rect.height());
+                    let k = with(*kept.read(cx), x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+                    kept.update(cx, |s, _| *s = k);
+                    set(from_hsva(k), w, cx);
+                }
+            }
+        };
+        let shades = pad(
+            "shades",
+            move |b, r, _| {
+                blend(b, r, 90.0, Color32::WHITE, pure);
+                blend(b, r, 180.0, Color32::from_black_alpha(0), Color32::BLACK);
+                let at = pos2(r.left() + s * r.width(), r.bottom() - v * r.height());
+                b.dot(at, WIDE / 12.0, color);
+                b.ring(at, WIDE / 12.0, 1.0, against(color));
+            },
+            pressed(|k, x, y| [k[0], x, 1.0 - y, 1.0]),
+        );
+        let hues = pad(
+            "hues",
+            move |b, r, _| {
+                let hue = |i: f32| from_hsva([i / 6.0, 1.0, 1.0, 1.0]);
+                let w = r.width() / 6.0;
+                for i in 0..6 {
+                    let i = i as f32;
+                    blend(b, Rect::from_min_size(pos2(r.left() + i * w, r.top()), vec2(w, r.height())), 90.0, hue(i), hue(i + 1.0));
+                }
+                let (x, k) = (r.left() + h * r.width(), r.height() / 4.0);
+                let mark = [pos2(x, r.center().y), pos2(x + k, r.bottom()), pos2(x - k, r.bottom())];
+                b.poly(&mark, pure);
+                b.path(&mark, true, 1.0, against(pure));
+            },
+            pressed(|k, x, _| [x, k[1], k[2], 1.0]),
+        );
+        col()
+            .items_start()
+            .child(numbers)
+            .child(div().id("chosen").w(px(WIDE)).h(px(TALL)).rounded(px(2.0)).bg(color).tip("Selected color"))
+            .child(div().size(px(WIDE)).child(shades))
+            .child(div().id("hue").w(px(WIDE)).h(px(TALL)).child(hues).tip("Hue"))
+    }
+}
+
+/// One colour going over into another (90: to the right, 180: down).
+fn blend(b: &mut Brush, r: Rect, angle: f32, from: Color32, to: Color32) {
+    b.window.paint_quad(gpui::fill(r, linear_gradient(angle, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0))));
+}
+
+/// Black or white, whichever shows on this colour.
+fn against(c: Color32) -> Color32 {
+    if 0.3 * c.r() as f32 + 0.59 * c.g() as f32 + 0.11 * c.b() as f32 > 186.0 { Color32::BLACK } else { Color32::WHITE }
 }
 
 struct Job {
@@ -875,5 +911,37 @@ impl Job {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run works on its own thread and leaves the new picture beside the original.
+    #[test]
+    fn runs_on_the_chosen_files() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-tools-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let from = dir.join("a.png");
+        RgbaImage::from_pixel(40, 20, image::Rgba([200, 10, 10, 255])).save(&from).unwrap();
+        let mut t = ToolPage { w: 20, ..Default::default() };
+        t.add_files([from.clone()]);
+        t.run(Wake::default());
+        let started = std::time::Instant::now();
+        while t.done.lock().unwrap().running {
+            assert!(started.elapsed().as_secs() < 20, "never done");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let d = t.done.lock().unwrap();
+        assert_eq!(d.error, None);
+        assert_eq!(image::image_dimensions(&d.files[0]).unwrap(), (20, 10));
+        assert!(from.exists());
+        // A tool for one file keeps only the last one given.
+        drop(d);
+        t.tool = Tool::Hash;
+        t.add_files([dir.join("b.png")]);
+        assert_eq!(t.files, [dir.join("b.png")]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

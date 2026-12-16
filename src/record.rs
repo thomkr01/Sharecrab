@@ -357,6 +357,10 @@ pub fn abort(shared: Arc<Shared>, mut rec: Recording) {
 
 pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        // One channel per toast. A click can arrive before or after finalization.
+        // Dropping the sender on any failure cancels the pending open.
+        #[cfg(windows)]
+        let ready = shared.settings().show_notification.then(|| crate::toast::recording(rec.gif));
         let was_native = rec.native.is_some();
         let exact_job = rec.native.as_ref().map(|n| n.exact_job());
         if was_native && rec.gif {
@@ -369,7 +373,11 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
                     d.dropped
                 ))),
                 Ok(_) => {}
-                Err(e) => shared.send(Event::Failed(format!("The recording couldn't be finished: {e}"))),
+                Err(e) => {
+                    shared.send(Event::Failed(format!("The recording couldn't be finished: {e}")));
+                    shared.send(Event::Recording(false));
+                    return;
+                }
             }
         }
         if let Some(child) = rec.child.as_mut() {
@@ -377,12 +385,16 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
                 let _ = stdin.write_all(b"q");
                 let _ = stdin.flush();
             }
-            let _ = child.wait();
+            if !child.wait().is_ok_and(|status| status.success()) {
+                shared.send(Event::Failed("The recording encoder failed.".into()));
+                shared.send(Event::Recording(false));
+                return;
+            }
         }
         let s = shared.settings();
         if rec.gif && !was_native {
             shared.send(Event::Status("Making the GIF…".into()));
-            if let Some(ffmpeg) = find_ffmpeg(&s.ffmpeg_path) {
+            let converted = find_ffmpeg(&s.ffmpeg_path).is_some_and(|ffmpeg| {
                 // The original's GIF conversion filter; defaults stats_mode=full,
                 // dither=sierra2_4a (GIFDither 5), bayer_scale=2, new=1.
                 let filter = gif_filter(&s.gif_stats_mode, &s.gif_dither, s.gif_bayer_scale);
@@ -394,11 +406,16 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
                     .arg(&rec.target)
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
-                let _ = no_window(&mut cmd).status();
+                no_window(&mut cmd).status().is_ok_and(|status| status.success())
+            });
+            if !converted {
+                shared.send(Event::Failed(format!("GIF conversion failed. Source kept at {}", rec.temp.display())));
+                shared.send(Event::Recording(false));
+                return;
             }
             let _ = std::fs::remove_file(&rec.temp);
         }
-        if !rec.target.is_file() {
+        if !rec.target.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
             shared.send(Event::Failed("The recording couldn't be saved.".into()));
             shared.send(Event::Recording(false));
             return;
@@ -422,6 +439,10 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
             height: rec.size.1,
             bytes,
         };
+        #[cfg(windows)]
+        if let Some(tx) = ready {
+            let _ = tx.send(rec.target.clone());
+        }
         // The recording itself goes to the clipboard, ready to paste into a chat, an e-mail or a
         // folder: "Copy image to clipboard" means the recording here (there's no picture to copy),
         // as does "Copy file to clipboard".

@@ -202,6 +202,42 @@ fn shortcut(lnk: &Path, target: &Path, description: &str) -> Result<(), String> 
     Ok(())
 }
 
+// Remember pre-existing shortcuts once. Never take a fresh snapshot on update.
+fn save_shortcuts(p: &Places) -> Result<(), String> {
+    if installed_version(p).is_some() { return Ok(()); }
+    for (path, name) in [(&p.start_menu, "StartMenuBefore"), (&p.desktop, "DesktopBefore")] {
+        if path.is_file() {
+            let prior = p.dir.join(name);
+            if crate::autostart::reg::get_dword(OWN_KEY, name) == Some(1) { continue; }
+            let mut input = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            let mut backup = std::fs::File::create_new(&prior).map_err(|e| format!("Could not back up {}: {e}", path.display()))?;
+            if std::io::copy(&mut input, &mut backup).is_err() || !crate::autostart::reg::set_dword(OWN_KEY, name, 1) {
+                drop(backup);
+                let _ = std::fs::remove_file(&prior);
+                return Err(format!("Could not save shortcut state for {}", path.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn restore_shortcuts(p: &Places) -> Result<(), String> {
+    use crate::autostart::reg;
+    for (path, name) in [(&p.start_menu, "StartMenuBefore"), (&p.desktop, "DesktopBefore")] {
+        if reg::get_dword(OWN_KEY, name) == Some(1) {
+            std::fs::copy(p.dir.join(name), path).map_err(|e| format!("Could not restore {}: {e}", path.display()))?;
+        } else if path.is_file() {
+            std::fs::remove_file(path).map_err(|e| format!("Could not remove {}: {e}", path.display()))?;
+        }
+    }
+    for name in ["StartMenuBefore", "DesktopBefore"] {
+        if reg::get_dword(OWN_KEY, name) == Some(1) {
+            let _ = std::fs::remove_file(p.dir.join(name));
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- install
 
 /// Install (or update) Sharecrab from the program file `from`. Returns the installed program.
@@ -211,9 +247,10 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     // Over an installed copy: an update, said when Sharecrab's window next opens.
     let updating = exe.is_file() && !same_path(from, &exe);
     // The installed copy, if running, is asked to close first (it's replaced). Other copies
-    // (the builder's SharecrabDev) are left alone.
+    // (the builder's DevSharecrab) are left alone.
     close_running(Some(&exe), std::time::Duration::from_secs(10));
     std::fs::create_dir_all(&p.dir).map_err(|e| format!("Couldn't make {}: {e}", p.dir.display()))?;
+    save_shortcuts(p)?;
     if !same_path(from, &exe) {
         let mut tries = 0;
         loop {
@@ -231,6 +268,8 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     shortcut(&p.start_menu, &exe, "Screenshots, recordings and uploads")?;
     if o.desktop {
         shortcut(&p.desktop, &exe, "Screenshots, recordings and uploads")?;
+    } else if reg::get_dword(OWN_KEY, "DesktopBefore") == Some(1) {
+        std::fs::copy(p.dir.join("DesktopBefore"), &p.desktop).map_err(|e| e.to_string())?;
     } else {
         let _ = std::fs::remove_file(&p.desktop);
     }
@@ -278,41 +317,50 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
 
 /// Take Sharecrab off (see the top of this file). `remove_data`: also its settings, history and
 /// thumbnails (never pictures or recordings). Returns what was done, in words.
-pub fn uninstall(p: &Places, remove_data: bool) -> Vec<String> {
+pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
     use crate::autostart::reg;
     let mut done = Vec::new();
     close_running(Some(&p.exe()), std::time::Duration::from_secs(10));
-    if reg::get_string(r"Software\Microsoft\Windows\CurrentVersion\Run", "Sharecrab").is_some() {
-        crate::autostart::remove_installed();
-        done.push("Taken off Startup apps".into());
+    // Keep the uninstaller and the baseline available if a registry write fails.
+    if !crate::autostart::remove_installed() || !crate::autostart::give_print_screen_back() ||
+        !crate::associations::unregister() {
+        return Err("Windows could not restore all settings. Sharecrab is still installed. Please retry uninstall.".into());
     }
-    crate::autostart::give_print_screen_back();
-    done.push("Print Screen given back to Windows".into());
+    done.push("Startup and Print Screen settings restored. Viewer registration removed.".into());
     let n = crate::cloud::forget_all();
     if n > 0 {
         done.push(format!("{n} saved sign-in(s) removed from Credential Manager"));
     }
-    for lnk in [&p.start_menu, &p.desktop] {
-        if std::fs::remove_file(lnk).is_ok() {
-            done.push(format!("Shortcut removed: {}", lnk.display()));
-        }
-    }
+    restore_shortcuts(p)?;
+    done.push("Previous desktop and Start menu shortcuts restored".into());
     reg::delete_tree(&p.uninstall_key);
     reg::delete_tree(OWN_KEY);
     done.push("Removed from Settings › Apps".into());
     // The program files (this program may be one of them when run from there: it goes later).
     let me = std::env::current_exe().ok();
-    if let Ok(list) = std::fs::read_dir(&p.dir) {
-        for f in list.flatten() {
-            let path = f.path();
-            if me.as_ref().is_some_and(|m| same_path(m, &path)) {
-                continue;
-            }
-            let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-        }
+    // Setup owns only its executable. Leave any user-supplied tools or media alone.
+    if !me.as_ref().is_some_and(|m| same_path(m, &p.exe())) {
+        let _ = std::fs::remove_file(p.exe());
     }
     let _ = std::fs::remove_dir(&p.dir);
     done.push(format!("Program removed from {}", p.dir.display()));
+    let cache = crate::updates::folder();
+    if let Ok(files) = std::fs::read_dir(&cache) {
+        for file in files.flatten() {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("Sharecrab-Setup-") && (name.ends_with(".exe") || name.ends_with(".exe.sha256")) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(&cache);
+    if let Some(parent) = cache.parent() {
+        for name in ["release.txt", "releases-cache.json"] {
+            let _ = std::fs::remove_file(parent.join(name));
+        }
+        let _ = std::fs::remove_dir(parent);
+    }
     if remove_data {
         let d = crate::settings::data_dir();
         for name in ["settings.json", "history.jsonl"] {
@@ -321,11 +369,24 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Vec<String> {
         for dir in ["Thumbnails", "Backup", "ShareX comparison"] {
             let _ = std::fs::remove_dir_all(d.join(dir));
         }
+        let _ = std::fs::remove_file(d.join("Models").join("u2netp.onnx"));
+        let _ = std::fs::remove_dir(d.join("Models"));
+        let logs = d.join("Logs");
+        if let Ok(files) = std::fs::read_dir(&logs) {
+            for file in files.flatten() {
+                let name = file.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("Sharecrab-Log-") && name.ends_with(".txt") {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(logs);
         done.push(format!("Settings and history removed (pictures and recordings kept in {})", d.display()));
     } else {
         done.push(format!("Settings, history, pictures and recordings kept in {}", crate::settings::data_dir().display()));
     }
-    done
+    Ok(done)
 }
 
 /// The installed program can't remove itself while it runs: a copy in the temp folder does the
@@ -360,240 +421,6 @@ pub fn remove_self_later() {
 pub enum Mode {
     Install,
     Uninstall,
-}
-
-enum Stage {
-    Ask,
-    Working,
-    Done(Result<Vec<String>, String>),
-}
-
-pub struct Wizard {
-    mode: Mode,
-    places: Places,
-    options: Options,
-    remove_data: bool,
-    stage: Stage,
-    result: std::sync::Arc<std::sync::Mutex<Option<Result<Vec<String>, String>>>>,
-    shot: Option<(PathBuf, u32)>,
-    installed: Option<PathBuf>,
-    /// The version installed before (an update), read when the window opened.
-    had: Option<String>,
-}
-
-impl Wizard {
-    pub fn new(mode: Mode, shot: Option<PathBuf>) -> Wizard {
-        let places = Places::standard();
-        let had = if matches!(mode, Mode::Install) { installed_version(&places) } else { None };
-        let options = if had.is_some() { Options::current(&places) } else { Options::default() };
-        Wizard {
-            had,
-            mode,
-            places,
-            // Over an installed copy, the ticks start as that copy has them (its desktop shortcut,
-            // starting with Windows, Print Screen), so updating changes none of them.
-            options,
-            remove_data: false,
-            stage: Stage::Ask,
-            result: Default::default(),
-            shot: shot.map(|p| (p, 0)),
-            installed: None,
-        }
-    }
-
-    fn start(&mut self, ctx: &eframe::egui::Context) {
-        self.stage = Stage::Working;
-        let (mode_install, places, options, remove_data, result, ctx) = (matches!(self.mode, Mode::Install), self.places.clone(), self.options, self.remove_data, self.result.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let r = if mode_install {
-                std::env::current_exe().map_err(|e| e.to_string()).and_then(|me| install(&places, &options, &me)).map(|exe| vec![format!("Installed in {}", exe.parent().unwrap_or(&exe).display())])
-            } else {
-                Ok(uninstall(&places, remove_data))
-            };
-            if let Ok(mut g) = result.lock() {
-                *g = Some(r);
-            }
-            ctx.request_repaint();
-        });
-    }
-}
-
-impl eframe::App for Wizard {
-    fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
-        use eframe::egui;
-        let ctx = ui.ctx().clone();
-        if let Some(r) = self.result.lock().ok().and_then(|mut g| g.take()) {
-            if let (Mode::Install, Ok(_)) = (&self.mode, &r) {
-                self.installed = Some(self.places.exe());
-            }
-            self.stage = Stage::Done(r);
-        }
-        let accent = egui::Color32::from_rgb(0x4F, 0xC3, 0xF7);
-        let weak = ui.visuals().weak_text_color();
-        ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
-        let install = matches!(self.mode, Mode::Install);
-        let had = self.had.clone();
-        let updating = had.as_deref().is_some_and(|v| !v.is_empty() && v != crate::VERSION);
-        // Buttons side by side in the middle of the window.
-        fn buttons(ui: &mut egui::Ui, list: &[(&str, f32, Option<egui::Color32>)]) -> Option<usize> {
-            let gap = 10.0;
-            let total: f32 = list.iter().map(|b| b.1).sum::<f32>() + gap * (list.len().saturating_sub(1)) as f32;
-            let mut hit = None;
-            ui.horizontal(|ui| {
-                ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
-                ui.spacing_mut().item_spacing.x = gap;
-                for (i, (label, w, fill)) in list.iter().enumerate() {
-                    let mut b = egui::Button::new(egui::RichText::new(*label).size(15.0).strong());
-                    if let Some(f) = fill {
-                        b = b.fill(*f);
-                    }
-                    if ui.add_sized([*w, 34.0], b).clicked() {
-                        hit = Some(i);
-                    }
-                }
-            });
-            hit
-        }
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(36, 26)).show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                let (glyph, colour) = match &self.stage {
-                    Stage::Done(Ok(_)) => ("\u{E73E}", egui::Color32::from_rgb(0x6C, 0xCB, 0x5F)),
-                    Stage::Done(Err(_)) => ("\u{E783}", egui::Color32::from_rgb(0xE5, 0x73, 0x73)),
-                    _ => ("\u{E722}", accent),
-                };
-                ui.label(egui::RichText::new(glyph).family(egui::FontFamily::Name(crate::ui::ICONS.into())).size(44.0).color(colour));
-                ui.add_space(6.0);
-                let title = match (&self.stage, install, updating) {
-                    (Stage::Done(Ok(_)), true, true) => "Sharecrab is updated",
-                    (Stage::Done(Ok(_)), true, false) => "Sharecrab is installed",
-                    (Stage::Done(Ok(_)), false, _) => "Sharecrab is uninstalled",
-                    (Stage::Done(Err(_)), _, _) => "Something went wrong",
-                    (_, true, true) => "Update Sharecrab",
-                    (_, true, false) => "Install Sharecrab",
-                    (_, false, _) => "Uninstall Sharecrab",
-                };
-                ui.label(egui::RichText::new(title).size(24.0).strong());
-                ui.add_space(4.0);
-                match &self.stage {
-                    Stage::Ask if install => {
-                        ui.label(match &had {
-                            Some(v) if crate::updates::newer(v, crate::VERSION) => format!("Newer version {v} is installed. This replaces it with version {}.", crate::VERSION),
-                            Some(v) if !v.is_empty() && v != crate::VERSION => format!("Version {v} is installed. This updates it to version {}.", crate::VERSION),
-                            Some(_) => format!("Version {} is already installed. This installs it again.", crate::VERSION),
-                            None => format!("Version {}", crate::VERSION),
-                        });
-                        ui.label(egui::RichText::new("Screenshots, screen recordings and sharing.").color(weak));
-                        ui.add_space(18.0);
-                        // The choices, left-aligned in a column in the middle.
-                        let col = 300.0;
-                        ui.horizontal(|ui| {
-                            ui.add_space(((ui.available_width() - col) / 2.0).max(0.0));
-                            ui.vertical(|ui| {
-                                ui.set_width(col);
-                                ui.spacing_mut().item_spacing.y = 10.0;
-                                ui.checkbox(&mut self.options.autostart, "Start Sharecrab when Windows starts");
-                                ui.checkbox(&mut self.options.print_screen, "Use the Print Screen key for Sharecrab");
-                                ui.checkbox(&mut self.options.desktop, "Add a shortcut to the desktop");
-                                ui.checkbox(&mut self.options.auto_update, "Update silently in the background");
-                            });
-                        });
-                        ui.add_space(22.0);
-                        let label = if updating { "Update" } else { "Install" };
-                        match buttons(ui, &[(label, 140.0, Some(accent.gamma_multiply(0.55))), ("Cancel", 110.0, None)]) {
-                            Some(0) => self.start(&ctx),
-                            Some(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                            None => {}
-                        }
-                        ui.add_space(14.0);
-                        ui.label(egui::RichText::new(if had.is_some() { "Your settings and pictures are kept." } else { "Only for you on this PC. No administrator rights needed." }).small().color(weak));
-                    }
-                    Stage::Ask => {
-                        ui.label("Sharecrab will be removed from this PC.");
-                        ui.label(egui::RichText::new("Windows settings it changed, like the Print Screen key, are put back.").color(weak));
-                        ui.add_space(10.0);
-                        ui.label(egui::RichText::new("Your pictures and recordings are kept.").strong());
-                        ui.add_space(14.0);
-                        ui.checkbox(&mut self.remove_data, "Also delete my Sharecrab settings and history");
-                        ui.add_space(22.0);
-                        match buttons(ui, &[("Uninstall", 140.0, Some(egui::Color32::from_rgb(0x8E, 0x3A, 0x3A))), ("Cancel", 110.0, None)]) {
-                            Some(0) => self.start(&ctx),
-                            Some(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                            None => {}
-                        }
-                    }
-                    Stage::Working => {
-                        ui.add_space(30.0);
-                        ui.spinner();
-                        ui.add_space(8.0);
-                        ui.label(if install {
-                            if updating {
-                                "Updating\u{2026}"
-                            } else {
-                                "Installing\u{2026}"
-                            }
-                        } else {
-                            "Uninstalling\u{2026}"
-                        });
-                    }
-                    Stage::Done(r) => {
-                        let r = r.clone();
-                        match &r {
-                            Ok(_) if install => {
-                                ui.label("Open it from the Start menu, or from its icon by the clock.");
-                            }
-                            Ok(_) => {
-                                ui.label("Your pictures and recordings are still in your Documents folder.");
-                            }
-                            Err(e) => {
-                                ui.label(egui::RichText::new(e).color(egui::Color32::from_rgb(0xE5, 0x73, 0x73)));
-                            }
-                        }
-                        ui.add_space(22.0);
-                        let exe = self.installed.clone();
-                        let pick = if exe.is_some() {
-                            buttons(ui, &[("Open Sharecrab", 160.0, Some(accent.gamma_multiply(0.55))), ("Close", 110.0, None)])
-                        } else {
-                            buttons(ui, &[("Close", 110.0, None)]).map(|_| 1)
-                        };
-                        if pick == Some(0) {
-                            if let Some(exe) = exe {
-                                let _ = std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn();
-                            }
-                        }
-                        if pick.is_some() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if let Ok(lines) = &r {
-                            ui.add_space(12.0);
-                            egui::CollapsingHeader::new(egui::RichText::new("Details").small().color(weak)).show(ui, |ui| {
-                                for l in lines {
-                                    ui.label(egui::RichText::new(l).small().color(weak));
-                                }
-                            });
-                        }
-                    }
-                }
-            });
-        });
-        // Pictures of the window for checking (never shown on screen).
-        if let Some((path, frames)) = self.shot.as_mut() {
-            *frames += 1;
-            ctx.request_repaint();
-            if *frames == 60 {
-                let path = path.clone();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
-                    let [w, h] = img.size;
-                    let raw: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
-                    if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, raw) {
-                        let _ = buf.save(&path);
-                    }
-                })));
-            }
-            if *frames > 90 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -643,5 +470,625 @@ mod tests {
         let p = Places::standard();
         assert!(p.dir.ends_with(r"Programs\Sharecrab"), "{}", p.dir.display());
         assert!(p.start_menu.to_string_lossy().contains("Programs"), "{}", p.start_menu.display());
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod associations {
+    //! Per-user viewer registration. Only Windows Settings changes the user's defaults.
+    use crate::autostart::reg;
+
+    pub const IMAGES: &[&str] = &[
+        "png", "apng", "jpg", "jpeg", "jfif", "bmp", "gif", "webp", "tif", "tiff", "ico", "tga", "ppm",
+        "pgm", "pbm", "pam", "pnm", "qoi", "hdr", "exr", "dds", "ff", "svg",
+    ];
+    pub const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "mkv", "3gp"];
+    const REGISTERED: &str = r"Software\RegisteredApplications";
+    const NAME: &str = "Sharecrab Viewer";
+    const CAP: &str = r"Software\Sharecrab\Capabilities";
+    const CLASS: &str = r"Software\Classes\Sharecrab.Media";
+    const BEFORE: &str = r"Software\Sharecrab\Capabilities\PreviousViewers";
+    const ID: &str = "Sharecrab.Media";
+
+    pub fn registered() -> bool {
+        reg::get_string(REGISTERED, NAME).as_deref() == Some(CAP)
+    }
+
+    pub fn defaults() {
+        let uri = if registered() {
+            "ms-settings:defaultapps?registeredAppUser=Sharecrab%20Viewer"
+        } else {
+            "ms-settings:defaultapps"
+        };
+        crate::opener::open(uri.as_ref());
+    }
+
+    fn refresh() {
+        use windows_sys::Win32::UI::Shell::*;
+        unsafe {
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
+    }
+
+    fn open_with(ext: &str) -> String {
+        format!(r"Software\Classes\.{ext}\OpenWithProgids")
+    }
+
+    pub fn needs_upgrade() -> bool {
+        !registered()
+            || IMAGES.iter().chain(VIDEOS).any(|ext| {
+                reg::get_string(BEFORE, ext).is_none()
+                    || reg::get_string(&open_with(ext), ID).is_none()
+                    || reg::get_string(&format!(r"{CAP}\FileAssociations"), &format!(".{ext}"))
+                        .as_deref()
+                        != Some(ID)
+            })
+    }
+
+    pub fn toggle(on: bool) -> bool {
+        if !crate::install::is_installed_copy() {
+            return true;
+        }
+        configure_installed(on)
+    }
+
+    /// Interactive setup runs from the download after copying the program.
+    pub fn configure_installed(on: bool) -> bool {
+        if on {
+            let first = !registered();
+            if !register() {
+                return false;
+            }
+            if first || !has_default() {
+                defaults();
+            }
+        } else {
+            let change = has_default();
+            if !unregister() {
+                return false;
+            }
+            if change {
+                defaults();
+            }
+        }
+        true
+    }
+
+    fn query(ext: &str, kind: i32) -> Option<String> {
+        use windows_sys::Win32::UI::Shell::*;
+        let input: Vec<_> = format!(".{ext}").encode_utf16().chain(Some(0)).collect();
+        let mut out = [0u16; 1024];
+        let mut len = out.len() as u32;
+        let result = unsafe {
+            AssocQueryStringW(
+                ASSOCF_NONE,
+                kind,
+                input.as_ptr(),
+                std::ptr::null(),
+                out.as_mut_ptr(),
+                &mut len,
+            )
+        };
+        if result != 0 || len < 2 || len as usize > out.len() {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&out[..len as usize - 1]))
+    }
+
+    fn ours(ext: &str) -> bool {
+        use windows_sys::Win32::UI::Shell::ASSOCSTR_PROGID;
+        query(ext, ASSOCSTR_PROGID)
+            .or_else(|| {
+                let key = format!(
+                    r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice"
+                );
+                reg::get_string(&key, "ProgId")
+            })
+            .is_some_and(|v| {
+                v.eq_ignore_ascii_case(ID) || v.eq_ignore_ascii_case(r"Applications\Sharecrab.exe")
+            })
+    }
+
+    fn has_default() -> bool {
+        IMAGES.iter().chain(VIDEOS).any(|ext| ours(ext))
+    }
+
+    // An empty value distinguishes an unknown prior app from an extension not yet saved.
+    fn remember_defaults() -> bool {
+        use windows_sys::Win32::UI::Shell::ASSOCSTR_FRIENDLYAPPNAME;
+        IMAGES.iter().chain(VIDEOS).all(|ext| {
+            if reg::get_string(BEFORE, ext).is_some() {
+                return true;
+            }
+            let name = if ours(ext) {
+                None
+            } else {
+                query(ext, ASSOCSTR_FRIENDLYAPPNAME)
+            };
+            reg::set_string(BEFORE, ext, name.as_deref().unwrap_or(""))
+        })
+    }
+
+    // Never suggest reverting a type the user already moved to another application.
+    pub fn restore_guide() -> Option<String> {
+        let mut groups = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for ext in IMAGES.iter().chain(VIDEOS).filter(|ext| ours(ext)) {
+            let app = reg::get_string(BEFORE, ext)
+                .filter(|a| !a.is_empty())
+                .unwrap_or_else(|| "Previous app unknown".into());
+            groups.entry(app).or_default().push(format!(".{ext}"));
+        }
+        if groups.is_empty() {
+            return None;
+        }
+        let mut guide = String::from("Choose your previous apps in Windows Default Apps.");
+        for (app, types) in groups {
+            guide.push_str(&format!("\n{app} — {}", types.join(", ")));
+        }
+        Some(guide)
+    }
+
+    fn register() -> bool {
+        let exe = crate::install::Places::standard().exe();
+        if !exe.is_file() {
+            return false;
+        }
+        if !remember_defaults() {
+            return false;
+        }
+        let command = format!("\"{}\" --view \"%1\"", exe.display());
+        let files = format!(r"{CAP}\FileAssociations");
+        let ok = reg::set_string(CLASS, "", NAME)
+            && reg::set_string(&format!(r"{CLASS}\shell"), "", "open")
+            && reg::set_string(&format!(r"{CLASS}\shell\open\command"), "", &command)
+            && reg::set_string(CAP, "ApplicationName", NAME)
+            && reg::set_string(
+                CAP,
+                "ApplicationDescription",
+                "View pictures and play videos with Sharecrab",
+            )
+            && IMAGES.iter().chain(VIDEOS).all(|ext| {
+                reg::set_string(&files, &format!(".{ext}"), ID)
+                    && reg::set_string(&open_with(ext), ID, "")
+            })
+            && reg::set_string(REGISTERED, NAME, CAP);
+        if !ok {
+            unregister();
+        }
+        refresh();
+        ok
+    }
+
+    pub fn unregister() -> bool {
+        if registered() {
+            reg::delete(REGISTERED, NAME);
+        }
+        let mut removed = true;
+        for ext in IMAGES.iter().chain(VIDEOS) {
+            let key = open_with(ext);
+            reg::delete(&key, ID);
+            removed &= reg::get_string(&key, ID).is_none();
+        }
+        reg::delete_tree(CAP);
+        reg::delete_tree(CLASS);
+        refresh();
+        removed
+            && !registered()
+            && reg::get_string(CLASS, "").is_none()
+            && reg::get_string(CAP, "ApplicationName").is_none()
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod setup {
+    //! Interactive setup. Silent updates continue to use the same installation routines.
+    use crate::{
+        associations,
+        install::{self, Mode, Options, Places},
+        settings::Settings,
+    };
+    use gpui::{
+        div, prelude::*, px, rgb, size, App, Application, Bounds, Context, Window, WindowBounds,
+        WindowOptions,
+    };
+    use std::path::PathBuf;
+
+    enum Stage {
+        Ask,
+        Working,
+        Done(Result<Vec<String>, String>),
+    }
+
+    #[derive(Clone, Copy)]
+    enum Action {
+        Start,
+        Close,
+        Open,
+        Defaults,
+        Startup,
+        Print,
+        Desktop,
+        Updates,
+        Viewer,
+        Data,
+    }
+
+    struct Setup {
+        installing: bool,
+        places: Places,
+        had: Option<String>,
+        options: Options,
+        viewer: bool,
+        remove_data: bool,
+        dark: bool,
+        stage: Stage,
+        preview: bool,
+        restore: Option<String>,
+    }
+
+    impl Setup {
+        fn new(mode: Mode, preview: bool) -> Self {
+            let places = Places::standard();
+            let installing = matches!(mode, Mode::Install);
+            let had = installing
+                .then(|| install::installed_version(&places))
+                .flatten();
+            let options = if had.is_some() {
+                Options::current(&places)
+            } else {
+                Options::default()
+            };
+            let settings = Settings::load();
+            Self {
+                installing,
+                places,
+                had,
+                options,
+                viewer: settings.internal_viewer || associations::registered(),
+                remove_data: false,
+                dark: settings.dark_theme,
+                stage: Stage::Ask,
+                preview,
+                restore: if !installing && associations::registered() {
+                    associations::restore_guide()
+                } else {
+                    None
+                },
+            }
+        }
+
+        fn start(&mut self, cx: &mut Context<Self>) {
+            if !matches!(self.stage, Stage::Ask) || self.preview {
+                return;
+            }
+            self.stage = Stage::Working;
+            let (installing, places, options, remove, viewer) = (
+                self.installing,
+                self.places.clone(),
+                self.options,
+                self.remove_data,
+                self.viewer,
+            );
+            let work = cx.background_spawn(async move {
+                if !installing { return install::uninstall(&places, remove); }
+                let me = std::env::current_exe().map_err(|e| e.to_string())?;
+                install::install(&places, &options, &me)?;
+                let guide = if !viewer && associations::registered() { associations::restore_guide() } else { None };
+                let mut settings = Settings::load();
+                if (viewer && associations::needs_upgrade()) || (!viewer && associations::registered()) {
+                    if !associations::configure_installed(viewer) {
+                        settings.internal_viewer = associations::registered();
+                        settings.save();
+                        return Err("Sharecrab was installed. Windows could not change the viewer registration. Try the viewer switch in Settings.".into());
+                    }
+                }
+                settings.internal_viewer = viewer;
+                settings.save();
+                let mut lines = vec![format!("Installed in {}", places.dir.display())];
+                lines.extend(guide);
+                Ok(lines)
+            });
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |view, cx| {
+                    view.stage = Stage::Done(result);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+            use Action::*;
+            if self.preview || matches!(self.stage, Stage::Working) {
+                return;
+            }
+            match action {
+                Close => window.remove_window(),
+                Start => self.start(cx),
+                Defaults => associations::defaults(),
+                Open => match std::process::Command::new(self.places.exe())
+                    .current_dir(&self.places.dir)
+                    .spawn()
+                {
+                    Ok(_) => window.remove_window(),
+                    Err(e) => self.stage = Stage::Done(Err(format!("Could not start Sharecrab. {e}"))),
+                },
+                Startup => self.options.autostart ^= true,
+                Print => self.options.print_screen ^= true,
+                Desktop => self.options.desktop ^= true,
+                Updates => self.options.auto_update ^= true,
+                Viewer => self.viewer ^= true,
+                Data => self.remove_data ^= true,
+            }
+            cx.notify();
+        }
+
+        fn button(
+            &self,
+            label: &'static str,
+            action: Action,
+            cx: &Context<Self>,
+        ) -> impl IntoElement + use<> {
+            let primary = matches!(action, Action::Start | Action::Open);
+            let danger = primary && !self.installing;
+            let (bg, hover) = if danger {
+                (0xb53642, 0xd1434e)
+            } else if primary {
+                (0x106790, 0x087ba9)
+            } else if self.dark {
+                (0x333841, 0x434a53)
+            } else {
+                (0xe4e9ef, 0xd4dce6)
+            };
+            div()
+                .id(label)
+                .cursor_pointer()
+                .px_4()
+                .py_2()
+                .rounded_md()
+                .bg(rgb(bg))
+                .text_color(rgb(if primary || self.dark {
+                    0xffffff
+                } else {
+                    0x18212b
+                }))
+                .hover(move |s| s.bg(rgb(hover)))
+                .child(label)
+                .on_click(cx.listener(move |view, _, w, cx| view.act(action, w, cx)))
+        }
+
+        fn choice(
+            &self,
+            label: &'static str,
+            on: bool,
+            action: Action,
+            cx: &Context<Self>,
+        ) -> impl IntoElement + use<> {
+            let bg = if self.dark { 0x272c33 } else { 0xffffff };
+            let hover = if self.dark { 0x303941 } else { 0xe3f2fb };
+            div()
+                .id(label)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(rgb(bg))
+                .hover(move |s| s.bg(rgb(hover)))
+                .child(label)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .w(px(36.))
+                        .h(px(20.))
+                        .px(px(3.))
+                        .rounded_full()
+                        .bg(rgb(if on { 0x087daf } else { 0x717882 }))
+                        .when(on, |d| d.justify_end())
+                        .child(div().size(px(14.)).rounded_full().bg(rgb(0xffffff))),
+                )
+                .on_click(cx.listener(move |view, _, w, cx| view.act(action, w, cx)))
+        }
+    }
+
+    impl Render for Setup {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use Action::*;
+            let (bg, fg, muted, accent) = if self.dark {
+                (0x191d22, 0xf4f6fa, 0xb5c1cd, 0x65cef7)
+            } else {
+                (0xf1f5f9, 0x182431, 0x495c6c, 0x00658c)
+            };
+            let updating = self
+                .had
+                .as_deref()
+                .is_some_and(|v| !v.is_empty() && v != crate::VERSION);
+            let verb = if !self.installing {
+                "Uninstall"
+            } else if updating {
+                "Update"
+            } else if self.had.is_some() {
+                "Reinstall"
+            } else {
+                "Install"
+            };
+            let title = match &self.stage {
+                Stage::Done(Ok(_)) if !self.installing => "Sharecrab removed".into(),
+                Stage::Done(Ok(_)) => "Sharecrab is ready".into(),
+                Stage::Done(Err(_)) => "Setup needs attention".into(),
+                _ => format!("{verb} Sharecrab"),
+            };
+            let mut page = div()
+                .id("setup")
+                .size_full()
+                .overflow_y_scroll()
+                .bg(rgb(bg))
+                .text_color(rgb(fg))
+                .text_size(px(15.))
+                .font_family("Segoe UI")
+                .p_6()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(accent))
+                        .child(format!("Sharecrab   /   {}", crate::VERSION)),
+                )
+                .child(div().mt_2().mb_3().text_size(px(26.)).child(title));
+            let mut body = div().flex().flex_col().gap_2().w_full();
+            let mut actions = div().flex().gap_2().justify_end().mt_5();
+            match &self.stage {
+                Stage::Ask => {
+                    if self.installing {
+                        let info = match &self.had {
+                            Some(v) if crate::updates::newer(v, crate::VERSION) => {
+                                format!("This replaces newer version {v} with {}.", crate::VERSION)
+                            }
+                            Some(v) if updating => format!(
+                                "Updating from {v} to {}. Your settings and captures are kept.",
+                                crate::VERSION
+                            ),
+                            Some(_) => {
+                                "This version is already installed. Your captures are kept.".into()
+                            }
+                            None => "Install for your Windows account. No administrator rights needed."
+                                .into(),
+                        };
+                        body = body.child(div().mb_2().text_color(rgb(muted)).child(info))
+                            .child(self.choice("Start Sharecrab when Windows starts",self.options.autostart,Startup,cx))
+                            .child(self.choice("Use the Print Screen key for Sharecrab",self.options.print_screen,Print,cx))
+                            .child(self.choice("Add a desktop shortcut",self.options.desktop,Desktop,cx))
+                            .child(self.choice("Update silently in the background",self.options.auto_update,Updates,cx))
+                            .child(self.choice("Use the built-in viewer",self.viewer,Viewer,cx))
+                            .child(div().text_sm().text_color(rgb(muted)).child("Turn on to open images and videos in Sharecrab. Windows lets you choose which file types open here by default."));
+                    } else {
+                        body = body.child("Your pictures and recordings are kept. Sharecrab removes its shortcuts and viewer registration and restores saved Windows settings.");
+                        if associations::registered() {
+                            body = body
+                                .child(self.restore.clone().unwrap_or_else(|| {
+                                    "You can review file associations before uninstalling.".into()
+                                }))
+                                .child(self.button("Change Windows default apps", Defaults, cx));
+                        }
+                        body = body.child(self.choice(
+                            "Remove settings, history, logs and model",
+                            self.remove_data,
+                            Data,
+                            cx,
+                        ));
+                    }
+                    actions = actions
+                        .child(self.button("Cancel", Close, cx))
+                        .child(self.button(verb, Start, cx));
+                }
+                Stage::Working => {
+                    body = body.child(if self.installing {
+                        "Installing Sharecrab…"
+                    } else {
+                        "Removing Sharecrab…"
+                    })
+                }
+                Stage::Done(result) => {
+                    match result {
+                        Ok(lines) => {
+                            if !self.installing {
+                                body = body.child("Your pictures and recordings were kept.");
+                            }
+                            for line in lines {
+                                body = body.child(div().text_color(rgb(muted)).child(line.clone()));
+                            }
+                        }
+                        Err(e) => body = body.child(e.clone()),
+                    }
+                    actions = actions.child(self.button("Close", Close, cx));
+                    if self.installing && result.is_ok() {
+                        actions = actions.child(self.button("Open Sharecrab", Open, cx));
+                    }
+                }
+            }
+            page = page.child(body).child(actions);
+            page
+        }
+    }
+
+    pub fn run(mode: Mode, shot: Option<PathBuf>) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        Application::new().run(move |cx: &mut App| {
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(536.), px(524.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                focus: shot.is_none(),
+                window_min_size: Some(size(px(440.), px(380.))),
+                ..Default::default()
+            };
+            let preview = shot.is_some();
+            if let Err(err) = cx.open_window(options, move |window, cx| {
+                let setup = Setup::new(mode, preview);
+                window.set_window_title(if setup.installing {
+                    "Sharecrab Setup"
+                } else {
+                    "Uninstall Sharecrab"
+                });
+                let view = cx.new(|_| setup);
+                let weak = view.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    weak.upgrade()
+                        .is_none_or(|v| !matches!(v.read(cx).stage, Stage::Working))
+                });
+                if let Some(path) = shot {
+                    let hwnd =
+                        HasWindowHandle::window_handle(window)
+                            .ok()
+                            .and_then(|h| match h.as_raw() {
+                                RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+                                _ => None,
+                            });
+                    cx.spawn(async move |cx| {
+                        gpui::Timer::after(std::time::Duration::from_millis(600)).await;
+                        if let Some(handle) = hwnd {
+                            let h = handle as *mut std::ffi::c_void;
+                            if let Some(img) = crate::capture::window_rect(h)
+                                .and_then(|r| crate::capture::print_window(h, r, false))
+                            {
+                                let _ = img.save(path);
+                            }
+                        }
+                        let _ = cx.update(|cx| cx.quit());
+                    })
+                    .detach();
+                }
+                view
+            }) {
+                let msg = format!("Could not open Sharecrab setup. {err}\0")
+                    .encode_utf16()
+                    .collect::<Vec<_>>();
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                        std::ptr::null_mut(),
+                        msg.as_ptr(),
+                        std::ptr::null(),
+                        0x10,
+                    );
+                }
+                cx.quit();
+            } else if !preview {
+                cx.activate(true);
+            }
+        });
     }
 }

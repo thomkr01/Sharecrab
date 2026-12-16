@@ -339,6 +339,7 @@ pub struct Settings {
     /// The capture's picture in the corner of the screen for a few seconds (ShareX's toast);
     /// clicking it opens the editor. It never takes the focus.
     pub toast_preview: bool,
+    pub internal_viewer: bool,
     /// Started with Windows: stay in the tray (else the window opens, centered).
     pub start_in_tray: bool,
     /// The image editor's guidelines: things being placed or moved line up with the others.
@@ -702,6 +703,7 @@ impl Default for Settings {
             close_to_tray: true,
             show_notification: true,
             toast_preview: true,
+            internal_viewer: false,
             start_in_tray: true,
             editor_guides: true,
             editor_recent_colors: Vec::new(),
@@ -860,7 +862,6 @@ pub fn default_hotkeys() -> Vec<Hotkey> {
     ]
 }
 
-/// The app's own folder: Documents\Sharecrab.
 /// The folder is Sharecrab's own screenshots folder, or a link (junction) that leads there.
 pub fn leads_to_own_screenshots(p: &Path) -> bool {
     let own = data_dir().join("Screenshots");
@@ -870,9 +871,9 @@ pub fn leads_to_own_screenshots(p: &Path) -> bool {
     }
 }
 
+/// The app's own folder: Documents\Sharecrab. The test build uses it too.
 pub fn data_dir() -> PathBuf {
-    let base = documents_dir().unwrap_or_else(|| std::env::temp_dir());
-    base.join("Sharecrab")
+    documents_dir().unwrap_or_else(std::env::temp_dir).join("Sharecrab")
 }
 
 fn documents_dir() -> Option<PathBuf> {
@@ -1020,6 +1021,8 @@ impl Settings {
     }
 
     pub fn save(&self) {
+        #[cfg(windows)]
+        crate::viewer::set_preferred(self.internal_viewer);
         let path = Self::path();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);

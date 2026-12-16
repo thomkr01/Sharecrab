@@ -103,8 +103,8 @@ pub fn make_sized(w: u32, h: u32) -> RgbaImage {
     ];
     let mut pm = tiny_skia::Pixmap::new(w, h).expect("pixmap");
     for (text, size, c, y) in lines {
-        let pos = eframe::egui::Pos2::new(672.0 * w as f32 / 1280.0, y * scale);
-        crate::editor::draw_text(&mut pm, pos, text, eframe::egui::Color32::from_rgb(c[0], c[1], c[2]), (size * scale).round(), false);
+        let pos = crate::icons::geo::Pos2::new(672.0 * w as f32 / 1280.0, y * scale);
+        crate::editor::draw_text(&mut pm, pos, text, crate::icons::geo::Color32::from_rgb(c[0], c[1], c[2]), (size * scale).round(), false);
     }
     for (i, p) in pm.data().chunks_exact(4).enumerate() {
         let a = p[3] as u32;
@@ -136,7 +136,7 @@ pub fn moving(game: bool, w: u32, h: u32, n: u32) -> Vec<RgbaImage> {
         pm.fill(tiny_skia::Color::from_rgba8(30, 30, 34, 255));
         for i in 0..(sh / 24) {
             let s = format!("{i:03}  The quick brown fox jumps over the lazy dog - settings, history, upload, region {}", i * 7919);
-            crate::editor::draw_text(&mut pm, eframe::egui::Pos2::new(20.0, (i * 24) as f32), &s, eframe::egui::Color32::from_rgb(220, 220, 220), 17.0, false);
+            crate::editor::draw_text(&mut pm, crate::icons::geo::Pos2::new(20.0, (i * 24) as f32), &s, crate::icons::geo::Color32::from_rgb(220, 220, 220), 17.0, false);
         }
         match RgbaImage::from_raw(sw, sh, pm.take()) {
             Some(i) => i,

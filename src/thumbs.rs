@@ -2,12 +2,12 @@
 //! Each one is kept on disk once made (lossless WebP in the data folder's Thumbnails), so
 //! opening the history again reads a small file instead of decoding every full screenshot.
 
-use eframe::egui::{self, ColorImage, TextureHandle};
+use crate::icons::{Pic, Wake};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub enum Thumb {
-    Ready(TextureHandle, [usize; 2]),
+    Ready(Pic),
     Failed,
 }
 
@@ -19,7 +19,7 @@ pub struct Thumbs {
     pixels: usize,
     pending: HashSet<(u32, String)>,
     tx: Sender<(u32, String)>,
-    rx: Receiver<((u32, String), Option<ColorImage>)>,
+    rx: Receiver<((u32, String), Option<Pic>)>,
 }
 
 /// The usual size of the small pictures, and the bigger ones kept for sharp gallery pictures.
@@ -105,8 +105,12 @@ fn prune(dir: &std::path::Path) {
     }
 }
 
+fn pixels(p: &Pic) -> usize {
+    p.size[0] as usize * p.size[1] as usize
+}
+
 impl Thumbs {
-    pub fn new(ctx: egui::Context) -> Thumbs {
+    pub fn new(wake: Wake) -> Thumbs {
         let (tx, job_rx) = channel::<(u32, String)>();
         let (done_tx, rx) = channel();
         let job_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));
@@ -114,37 +118,38 @@ impl Thumbs {
         for n in 0..workers {
             let job_rx = job_rx.clone();
             let done_tx = done_tx.clone();
-            let ctx = ctx.clone();
+            let wake = wake.clone();
             std::thread::Builder::new()
                 .name(format!("thumbnails-{n}"))
                 .spawn(move || loop {
                     let job = job_rx.lock().ok().and_then(|r| r.recv().ok());
                     let Some((side, path)) = job else { break };
-                    let img = make(&path, side).map(|t| ColorImage::from_rgba_unmultiplied([t.width() as usize, t.height() as usize], t.as_raw()));
+                    let img = make(&path, side).map(|t| Pic::new(&t));
                     let _ = done_tx.send(((side, path), img));
-                    ctx.request_repaint();
+                    wake.wake();
                 })
                 .ok();
         }
         Thumbs { map: HashMap::new(), sharp: false, order: VecDeque::new(), pixels: 0, pending: HashSet::new(), tx, rx }
     }
 
-    pub fn poll(&mut self, ctx: &egui::Context) {
+    /// Take in the ones made since the last time.
+    pub fn poll(&mut self, cx: &mut gpui::App) {
         while let Ok((key, img)) = self.rx.try_recv() {
             self.pending.remove(&key);
             let t = match img {
-                Some(img) => {
-                    let size = img.size;
-                    self.pixels += size[0] * size[1];
-                    Thumb::Ready(ctx.load_texture(format!("{} at {}", key.1, key.0), img, crate::ui::PICTURE_TEXTURE), size)
+                Some(pic) => {
+                    self.pixels += pixels(&pic);
+                    Thumb::Ready(pic)
                 }
                 None => Thumb::Failed,
             };
             self.map.insert(key.clone(), t);
             self.order.push_back(key);
             while self.pixels > MAX_PIXELS && self.order.len() > 1 {
-                if let Some(Thumb::Ready(_, s)) = self.order.pop_front().and_then(|old| self.map.remove(&old)) {
-                    self.pixels = self.pixels.saturating_sub(s[0] * s[1]);
+                if let Some(Thumb::Ready(old)) = self.order.pop_front().and_then(|old| self.map.remove(&old)) {
+                    self.pixels = self.pixels.saturating_sub(pixels(&old));
+                    old.free(cx);
                 }
             }
         }
@@ -166,10 +171,11 @@ impl Thumbs {
         self.map.get(&(other, path.to_string()))
     }
 
-    pub fn forget(&mut self, path: &str) {
+    pub fn forget(&mut self, path: &str, cx: &mut gpui::App) {
         for s in SIZES {
-            if let Some(Thumb::Ready(_, size)) = self.map.remove(&(s, path.to_string())) {
-                self.pixels = self.pixels.saturating_sub(size[0] * size[1]);
+            if let Some(Thumb::Ready(old)) = self.map.remove(&(s, path.to_string())) {
+                self.pixels = self.pixels.saturating_sub(pixels(&old));
+                old.free(cx);
             }
         }
     }

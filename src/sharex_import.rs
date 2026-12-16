@@ -113,10 +113,7 @@ pub fn find_locations(found: &Found) -> Vec<Location> {
     let own = std::fs::canonicalize(crate::settings::data_dir()).ok();
     roots
         .into_iter()
-        .filter(|(p, _)| match (&own, std::fs::canonicalize(p)) {
-            (Some(o), Ok(c)) => !c.starts_with(o),
-            _ => true,
-        })
+        .filter(|(p, _)| std::fs::canonicalize(p).map_or(true, |c| !own.as_ref().is_some_and(|o| c.starts_with(o))))
         .map(|(path, why)| {
             let files = media_files(&path);
             Location { files: files.len(), bytes: files.iter().map(|f| f.1).sum(), path, why }

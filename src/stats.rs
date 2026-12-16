@@ -3,12 +3,19 @@
 //! history on this PC.
 
 use crate::history::{Item, Kind};
-use crate::icons;
-use crate::stats_filter::{size_of, Filter, Pick};
+use crate::icons::{check, col, geo::*, icon, pad, pal, row, scroll, small, strong, text_font, weak, wrap, At, Brush, Press, Tipped, SMALL};
 use crate::settings::Settings;
-use crate::ui::{human_size, Palette, ICONS};
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontFamily, FontId, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
+use crate::stats_filter::{does, host_name, menu, size_of, Change, Filter, Pick};
+use crate::ui::{human_size, App, Palette};
+use gpui::{
+    anchored, canvas, deferred, div, linear_color_stop, linear_gradient, point, prelude::*, px, quad, relative, AnyElement, App as Cx, BorderStyle, Bounds, Context, Corners, CursorStyle, Div, ElementId, MouseButton, ScrollHandle,
+    SharedString, Stateful, Task, Window,
+};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 enum Span {
@@ -48,7 +55,10 @@ pub struct StatsPage {
     span: Span,
     pub filter: Filter,
     key: (usize, u64, usize),
-    recs: Vec<Rec>,
+    recs: Rc<Vec<Rec>>,
+    worked: Rc<RefCell<Option<(Key, Rc<Numbers>)>>>,
+    pointer: Rc<Pointer>,
+    scroll: ScrollHandle,
 }
 
 pub const KINDS: [&str; 4] = ["Screenshots", "Videos", "GIFs and exact copies", "Other files"];
@@ -285,321 +295,278 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-fn small() -> FontId {
-    FontId::proportional(11.0)
-}
-
 // ---------------------------------------------------------------- diagrams
 
-/// Upright bars or a growing area, with an axis; hovering shows the value.
-fn time_chart(ui: &mut Ui, pal: &Palette, b: &[Bucket], look: Shape1, space: bool) -> Option<usize> {
-    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click());
-    let p = ui.painter_at(rect);
-    let mut sum = 0.0;
-    let vals: Vec<f64> = b
-        .iter()
-        .map(|x| {
-            sum += x.2;
-            if look == Shape1::Total { sum } else { x.2 }
-        })
-        .collect();
+/// Which part of a diagram is at a point.
+type Hit = Box<dyn Fn(Pos2) -> Option<usize>>;
+
+/// What a diagram is drawn from.
+enum Plot {
+    Time { names: Vec<String>, vals: Vec<f64>, look: Shape1, space: bool },
+    Ring { parts: Vec<(String, f64)>, space: bool, middle: &'static str },
+    Bars { parts: Vec<(String, f64)>, space: bool, coloured: bool },
+    Hours([[f64; 24]; 7]),
+    Year { days: Vec<f64>, first: i64 },
+}
+
+const TINY: f32 = 11.0;
+
+impl Plot {
+    /// Draws it; `at` is the pointer when it's on it. Gives back where its parts are.
+    fn draw(&self, b: &mut Brush, r: Rect, at: Option<Pos2>, pal: &Palette) -> Hit {
+        match self {
+            Plot::Time { names, vals, look, space } => time_chart(b, r, at, pal, names, vals, *look, *space),
+            Plot::Ring { parts, space, middle } => ring(b, r, at, pal, parts, *space, middle),
+            Plot::Bars { parts, space, coloured } => bars(b, r, at, pal, parts, *space, *coloured),
+            Plot::Hours(cells) => hours_map(b, r, at, pal, cells),
+            Plot::Year { days, first } => year_map(b, r, at, pal, days, *first),
+        }
+    }
+
+    fn empty(&self) -> bool {
+        matches!(self, Plot::Ring { parts, .. } | Plot::Bars { parts, .. } if parts.iter().all(|p| p.1 <= 0.0))
+    }
+}
+
+/// Upright bars or a growing area, with an axis.
+fn time_chart(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, names: &[String], vals: &[f64], look: Shape1, space: bool) -> Hit {
     let max = vals.iter().copied().fold(0.0, f64::max);
     let marks = ticks(max, space);
     let top = marks.last().copied().unwrap_or(1.0).max(1e-9);
-    let left = marks.iter().map(|m| p.layout_no_wrap(value(*m, space), small(), pal.weak).size().x).fold(0.0, f32::max) + 8.0;
+    let left = marks.iter().map(|m| b.measure(&value(*m, space), TINY).x).fold(0.0, f32::max) + 8.0;
     let plot = Rect::from_min_max(rect.min + Vec2::new(left, 8.0), rect.max - Vec2::new(4.0, 20.0));
     let y = |v: f64| plot.bottom() - (v / top) as f32 * plot.height();
     for m in &marks {
-        p.line_segment([Pos2::new(plot.left(), y(*m)), Pos2::new(plot.right(), y(*m))], Stroke::new(1.0, pal.sep));
-        p.text(Pos2::new(plot.left() - 6.0, y(*m)), Align2::RIGHT_CENTER, value(*m, space), small(), pal.weak);
+        b.line(Pos2::new(plot.left(), y(*m)), Pos2::new(plot.right(), y(*m)), 1.0, pal.sep);
+        b.text(Pos2::new(plot.left() - 6.0, y(*m)), At::RightMid, &value(*m, space), TINY, pal.weak);
     }
-    let n = b.len().max(1);
+    let n = vals.len().max(1);
     let w = plot.width() / n as f32;
-    let hover = resp.hover_pos().filter(|q| plot.x_range().contains(q.x)).map(|q| (((q.x - plot.left()) / w) as usize).min(n - 1));
+    let hit = move |q: Pos2| (rect.contains(q) && q.x >= plot.left() && q.x <= plot.right()).then(|| (((q.x - plot.left()) / w) as usize).min(n - 1));
+    let hover = at.and_then(hit);
     let x = |i: usize| plot.left() + (i as f32 + 0.5) * w;
     if look == Shape1::Bars {
-        for (i, v) in vals.iter().enumerate() {
-            if *v > 0.0 {
-                let half = (w * 0.36).min(24.0);
-                let r = Rect::from_min_max(Pos2::new(x(i) - half, y(*v).min(plot.bottom() - 2.0)), Pos2::new(x(i) + half, plot.bottom()));
-                let c = if hover == Some(i) { mix(pal.accent, pal.text, 0.35) } else { pal.accent };
-                p.rect_filled(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, c);
-            }
+        for (i, v) in vals.iter().enumerate().filter(|v| *v.1 > 0.0) {
+            let half = (w * 0.36).min(24.0);
+            let r = Rect::from_min_max(Pos2::new(x(i) - half, y(*v).min(plot.bottom() - 2.0)), Pos2::new(x(i) + half, plot.bottom()));
+            let c = if hover == Some(i) { mix(pal.accent, pal.text, 0.35) } else { pal.accent };
+            let round = px(3.0f32.min(r.height()));
+            let corners = Corners { top_left: round, top_right: round, ..Default::default() };
+            b.window.paint_quad(quad(Bounds::from(r), corners, c, px(0.0), Color32::TRANSPARENT, BorderStyle::Solid));
         }
     } else if n > 1 {
         let pts: Vec<Pos2> = vals.iter().enumerate().map(|(i, v)| Pos2::new(x(i), y(*v))).collect();
-        let mut m = Mesh::default();
-        for q in &pts {
-            m.colored_vertex(*q, pal.accent.gamma_multiply(0.35));
-            m.colored_vertex(Pos2::new(q.x, plot.bottom()), pal.accent.gamma_multiply(0.05));
+        // Under the line in upright strips two screen pixels wide, each fading out downwards.
+        let one = 2.0 / b.window.scale_factor();
+        let fade = linear_gradient(180.0, linear_color_stop(pal.accent.gamma_multiply(0.35), 0.0), linear_color_stop(pal.accent.gamma_multiply(0.05), 1.0));
+        let mut from = (pts[0].x / one).round() * one;
+        while from < pts[n - 1].x {
+            let along = ((from + one / 2.0 - pts[0].x) / w).clamp(0.0, (n - 1) as f32);
+            let i = (along as usize).min(n - 2);
+            let high = pts[i].lerp(pts[i + 1], along - i as f32).y;
+            if high < plot.bottom() {
+                let strip = Rect::from_min_max(Pos2::new(from, high), Pos2::new(from + one, plot.bottom()));
+                b.window.paint_quad(quad(Bounds::from(strip), px(0.0), fade, px(0.0), Color32::TRANSPARENT, BorderStyle::Solid));
+            }
+            from += one;
         }
-        for i in 0..pts.len() as u32 - 1 {
-            m.add_triangle(i * 2, i * 2 + 1, i * 2 + 2);
-            m.add_triangle(i * 2 + 1, i * 2 + 2, i * 2 + 3);
-        }
-        p.add(Shape::mesh(m));
-        p.add(Shape::line(pts.clone(), Stroke::new(2.0, pal.accent)));
+        b.path(&pts, false, 2.0, pal.accent);
         for (i, q) in pts.iter().enumerate() {
             if n <= 31 || hover == Some(i) {
-                p.circle_filled(*q, if hover == Some(i) { 5.0 } else { 2.5 }, pal.accent);
+                b.dot(*q, if hover == Some(i) { 5.0 } else { 2.5 }, pal.accent);
             }
         }
     }
     // As many names as fit.
-    let widest = b.iter().map(|x| p.layout_no_wrap(x.0.clone(), small(), pal.weak).size().x).fold(1.0, f32::max) + 10.0;
+    let widest = names.iter().map(|x| b.measure(x, TINY).x).fold(1.0, f32::max) + 10.0;
     let every = ((widest / w).ceil() as usize).max(1);
-    for (i, x1) in b.iter().enumerate() {
+    for (i, name) in names.iter().enumerate() {
         if (n - 1 - i) % every == 0 {
-            p.text(Pos2::new(x(i), plot.bottom() + 5.0), Align2::CENTER_TOP, &x1.0, small(), pal.weak);
+            b.text(Pos2::new(x(i), plot.bottom() + 5.0), At::MidTop, name, TINY, pal.weak);
         }
     }
-    if let Some(i) = hover {
-        let t = format!("{}\n{}", b[i].1, if look == Shape1::Total { format!("{} up to here", plural(vals[i], space)) } else { plural(vals[i], space) });
-        let clicked = resp.clicked();
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text_at_pointer(t);
-        if clicked {
-            return Some(i);
-        }
+    if max <= 0.0 && hover.is_none() {
+        b.text(plot.center(), At::Mid, "Nothing in this time", 13.0, pal.weak);
     }
-    if max <= 0.0 {
-        p.text(plot.center(), Align2::CENTER_CENTER, "Nothing in this time", FontId::proportional(13.0), pal.weak);
-    }
-    None
+    Box::new(hit)
 }
 
 /// A ring with its names and shares beside it.
-fn ring(ui: &mut Ui, pal: &Palette, parts: &[(String, f64)], space: bool, middle: &str) -> Option<usize> {
+fn ring(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, parts: &[(String, f64)], space: bool, middle: &str) -> Hit {
     let total: f64 = parts.iter().map(|p| p.1).sum();
-    if total <= 0.0 {
-        ui.label(egui::RichText::new("Nothing yet").color(pal.weak));
-        return None;
-    }
-    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click());
-    let each = (rect.height() / parts.len() as f32).clamp(16.0, 24.0);
-    let rows = parts.len() as f32 * each;
-    let p = ui.painter_at(rect);
+    let count = parts.len();
+    let each = (rect.height() / count as f32).clamp(16.0, 24.0);
+    let rows = count as f32 * each;
     let d = (rect.height() - 12.0).min(rect.width() * 0.42).clamp(60.0, 300.0);
     let c = Pos2::new(rect.left() + d / 2.0 + 6.0, rect.center().y);
     let (thick, r) = (d * 0.17, d / 2.0 - d * 0.085);
     let names = c.x + d / 2.0 + 24.0;
-    let row = |i: usize| Rect::from_min_size(Pos2::new(names - 8.0, rect.center().y - rows / 2.0 + i as f32 * each), Vec2::new(rect.right() - names + 8.0, each));
-    // What the pointer is on: a part of the ring or its name.
-    let mut on = None;
-    if let Some(q) = resp.hover_pos() {
-        let v = q - c;
-        if (v.length() - r).abs() < thick / 2.0 + 2.0 {
-            let turn = (v.x.atan2(-v.y) as f64 / std::f64::consts::TAU).rem_euclid(1.0) * total;
-            let mut a = 0.0;
-            on = parts.iter().position(|x| {
-                a += x.1;
-                turn < a
-            });
-        } else {
-            on = (0..parts.len()).find(|i| row(*i).contains(q));
-        }
-    }
-    // The colours meet exactly: one mesh, each part from its start angle to its end angle, worked
-    // out from the running total (the last ends at exactly a full turn, where the first starts).
-    // Neighbours share the very same edge points, so there's no gap and no overlap; only the
-    // ring's outer and inner rims get a soft edge, a pixel wide.
+    let row = move |i: usize| Rect::from_min_size(Pos2::new(names - 8.0, rect.center().y - rows / 2.0 + i as f32 * each), Vec2::new(rect.right() - names + 8.0, each));
     let spans = ring_spans(&parts.iter().map(|x| x.1).collect::<Vec<_>>());
-    let feather = 1.0 / ui.ctx().pixels_per_point();
-    let colours: Vec<(usize, f64, f64, f32, Color32)> = spans
-        .iter()
-        .map(|&(i, a, b)| (i, a, b, if on == Some(i) { thick + 6.0 } else { thick }, colour(i, pal)))
-        .collect();
-    p.add(Shape::mesh(ring_mesh(c, r, &colours, feather)));
+    // What the pointer is on: a part of the ring or its name.
+    let hit = {
+        let spans = spans.clone();
+        move |q: Pos2| {
+            let v = q - c;
+            if (v.length() - r).abs() < thick / 2.0 + 2.0 {
+                let turn = (v.x.atan2(-v.y) as f64 / std::f64::consts::TAU).rem_euclid(1.0);
+                spans.iter().find(|s| turn < s.2).map(|s| s.0)
+            } else {
+                (0..count).find(|i| row(*i).contains(q))
+            }
+        }
+    };
+    let on = at.and_then(&hit);
+    for &(i, from, to) in &spans {
+        b.poly(&ring_part(c, r, from, to, if on == Some(i) { thick + 6.0 } else { thick }), colour(i, pal));
+    }
     let (big, below) = match on {
         Some(i) => (format!("{:.0} %", parts[i].1 * 100.0 / total), value(parts[i].1, space)),
         None => (value(total, space), middle.to_string()),
     };
-    p.text(c - Vec2::new(0.0, 7.0), Align2::CENTER_CENTER, big, FontId::proportional((d * 0.11).clamp(13.0, 24.0)), pal.text);
-    p.text(c + Vec2::new(0.0, 13.0), Align2::CENTER_CENTER, below, small(), pal.weak);
+    b.text(c - Vec2::new(0.0, 7.0), At::Mid, &big, (d * 0.11).clamp(13.0, 24.0), pal.text);
+    b.text(c + Vec2::new(0.0, 13.0), At::Mid, &below, TINY, pal.weak);
     for (i, (name, v)) in parts.iter().enumerate() {
         let q = row(i);
         if on == Some(i) {
-            p.rect_filled(q, CornerRadius::same(4), pal.hover);
+            b.fill(q, 4.0, pal.hover);
         }
-        let font = FontId::proportional(13.0);
-        let y = q.center().y + icons::cap_offset(&p, &font);
-        p.rect_filled(Rect::from_center_size(Pos2::new(names + 5.0, y), Vec2::splat(10.0)), CornerRadius::same(3), colour(i, pal));
+        let y = q.center().y;
+        b.fill(Rect::from_center_size(Pos2::new(names + 5.0, y), Vec2::splat(10.0)), 3.0, colour(i, pal));
         let share = format!("{}   {:.0} %", value(*v, space), v * 100.0 / total);
-        let wr = p.text(Pos2::new(q.right() - 6.0, q.center().y), Align2::RIGHT_CENTER, share, font.clone(), pal.weak);
-        fitted(&p, Pos2::new(names + 18.0, q.center().y), name, font, pal.text, wr.left() - names - 26.0);
+        let wr = b.text(Pos2::new(q.right() - 6.0, y), At::RightMid, &share, 13.0, pal.weak);
+        fitted(b, Pos2::new(names + 18.0, y), name, 13.0, pal.text, wr.left() - names - 26.0);
     }
-    let i = on?;
-    let clicked = resp.clicked();
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text_at_pointer(&parts[i].0);
-    clicked.then_some(i)
+    Box::new(hit)
 }
 
-fn fitted(p: &egui::Painter, at: Pos2, text: &str, font: FontId, color: Color32, room: f32) {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(20.0));
-    let g = p.layout_job(job);
-    p.galley(Pos2::new(at.x, at.y - g.size().y / 2.0), g, color);
+/// Text that ends in dots when there's no room for all of it.
+fn fitted(b: &mut Brush, at: Pos2, text: &str, size: f32, color: Color32, room: f32) {
+    let room = room.max(20.0);
+    if b.measure(text, size).x <= room {
+        b.text(at, At::LeftMid, text, size, color);
+        return;
+    }
+    let all: Vec<char> = text.chars().collect();
+    let cut = |n: usize| all[..n].iter().collect::<String>() + "\u{2026}";
+    let (mut fits, mut over) = (0, all.len());
+    while over - fits > 1 {
+        let n = (fits + over) / 2;
+        if b.measure(&cut(n), size).x <= room { fits = n } else { over = n }
+    }
+    b.text(at, At::LeftMid, &cut(fits), size, color);
 }
 
-/// Lying bars, one per name. Gives back the one that was clicked.
-fn bars(ui: &mut Ui, pal: &Palette, parts: &[(String, f64)], space: bool, coloured: bool, hint: Option<&str>) -> Option<usize> {
+/// Lying bars, one per name.
+fn bars(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, parts: &[(String, f64)], space: bool, coloured: bool) -> Hit {
     let max = parts.iter().map(|p| p.1).fold(0.0, f64::max);
-    if max <= 0.0 {
-        ui.label(egui::RichText::new("Nothing yet").color(pal.weak));
-        return None;
-    }
-    let total: f64 = parts.iter().map(|p| p.1).sum();
-    let names = (ui.available_width() * 0.36).min(230.0);
-    let mut hit = None;
-    let each = (ui.available_height() / parts.len() as f32).clamp(18.0, 34.0);
+    let names = (rect.width() * 0.36).min(230.0);
+    let count = parts.len();
+    let each = (rect.height() / count as f32).clamp(18.0, 34.0);
     let thick = (each * 0.52).clamp(9.0, 16.0);
+    let hit = move |q: Pos2| rect.contains(q).then(|| ((q.y - rect.top()) / each) as usize).filter(|i| *i < count);
+    let on = at.and_then(hit);
     for (i, (name, v)) in parts.iter().enumerate() {
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), each), Sense::click());
-        let p = ui.painter_at(r);
-        if resp.hovered() {
-            p.rect_filled(r, CornerRadius::same(4), pal.hover);
+        let r = Rect::from_min_size(rect.min + Vec2::new(0.0, i as f32 * each), Vec2::new(rect.width(), each));
+        if on == Some(i) {
+            b.fill(r, 4.0, pal.hover);
         }
-        let font = FontId::proportional(13.0);
-        fitted(&p, Pos2::new(r.left() + 4.0, r.center().y), name, font.clone(), pal.text, names - 10.0);
+        fitted(b, Pos2::new(r.left() + 4.0, r.center().y), name, 13.0, pal.text, names - 10.0);
         let room = (r.width() - names - 64.0).max(20.0);
         let full = Rect::from_min_size(Pos2::new(r.left() + names, r.center().y - thick / 2.0), Vec2::new(room, thick));
-        p.rect_filled(full, CornerRadius::same(4), pal.tile);
-        let bar = Rect::from_min_size(full.min, Vec2::new((room * (*v / max) as f32).max(3.0), thick));
-        p.rect_filled(bar, CornerRadius::same(4), if coloured { colour(i, pal) } else { pal.accent });
-        p.text(Pos2::new(full.right() + 8.0, r.center().y), Align2::LEFT_CENTER, value(*v, space), font, pal.weak);
-        let tip = match hint {
-            Some(h) => format!("{name}\n{}\n{h}", value(*v, space)),
-            None => format!("{name}\n{} ({:.1} %)", plural(*v, space), v * 100.0 / total),
-        };
-        let clicked = resp.clicked();
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text_at_pointer(tip);
-        if clicked {
-            hit = Some(i);
+        b.fill(full, 4.0, pal.tile);
+        b.fill(Rect::from_min_size(full.min, Vec2::new((room * (*v / max) as f32).max(3.0), thick)), 4.0, if coloured { colour(i, pal) } else { pal.accent });
+        b.text(Pos2::new(full.right() + 8.0, r.center().y), At::LeftMid, &value(*v, space), 13.0, pal.weak);
+    }
+    Box::new(hit)
+}
+
+/// Squares in columns and rows from `o`: which one is at a point.
+fn square(o: Pos2, cell: Vec2, columns: usize, rows: usize, q: Pos2) -> Option<(usize, usize)> {
+    let v = q - o;
+    (v.x >= 0.0 && v.y >= 0.0 && v.x < columns as f32 * cell.x && v.y < rows as f32 * cell.y).then(|| ((v.x / cell.x) as usize, (v.y / cell.y) as usize))
+}
+
+/// Weekdays down, hours across.
+fn hours_map(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, cells: &[[f64; 24]; 7]) -> Hit {
+    // Fills the card: squares where there's room, else taller or wider ones.
+    let cell = Vec2::new(((rect.width() - 32.0) / 24.0).max(4.0), ((rect.height() - 18.0) / 7.0).clamp(8.0, 56.0));
+    let max = cells.iter().flatten().copied().fold(0.0, f64::max);
+    let o = rect.min + Vec2::new(32.0, ((rect.height() - 18.0 - cell.y * 7.0) / 2.0).max(0.0));
+    let hit = move |q: Pos2| square(o, cell, 24, 7, q).map(|(h, d)| d * 24 + h);
+    let on = at.and_then(hit);
+    for (d, row) in cells.iter().enumerate() {
+        b.text(Pos2::new(rect.left(), o.y + (d as f32 + 0.5) * cell.y), At::LeftMid, WEEKDAYS[d], TINY, pal.weak);
+        for (h, v) in row.iter().enumerate() {
+            let r = Rect::from_min_size(o + Vec2::new(h as f32 * cell.x, d as f32 * cell.y), cell).shrink(1.0);
+            b.fill(r, 3.0, heat(*v, max, pal));
+            if on == Some(d * 24 + h) {
+                b.edge(r.expand(1.5), 4.5, 1.5, pal.text);
+            }
         }
     }
-    hit
+    for h in (0..24).step_by(3) {
+        b.text(Pos2::new(o.x + (h as f32 + 0.5) * cell.x, o.y + cell.y * 7.0 + 4.0), At::MidTop, &format!("{h:02}"), TINY, pal.weak);
+    }
+    Box::new(hit)
+}
+
+/// The last year, a square a day.
+fn year_map(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, amounts: &[f64], first: i64) -> Hit {
+    let wide = ((rect.width() - 32.0) / 53.0).max(3.0);
+    let cell = Vec2::new(wide, ((rect.height() - 22.0) / 7.0).clamp(4.0, (wide * 2.2).max(14.0)));
+    let o = rect.min + Vec2::new(32.0, 18.0 + ((rect.height() - 22.0 - cell.y * 7.0) / 2.0).max(0.0));
+    let max = amounts.iter().copied().fold(0.0, f64::max);
+    let count = amounts.len();
+    let hit = move |q: Pos2| square(o, cell, 53, 7, q).map(|(w, d)| w * 7 + d).filter(|i| *i < count);
+    let on = at.and_then(hit);
+    for d in [0, 2, 4, 6] {
+        b.text(Pos2::new(rect.left(), o.y + (d as f32 + 0.5) * cell.y), At::LeftMid, WEEKDAYS[d], 10.0, pal.weak);
+    }
+    let mut last = 0;
+    for (i, v) in amounts.iter().enumerate() {
+        let (col, row) = (i / 7, i % 7);
+        let day = first + i as i64;
+        let (_, m, _) = date(day);
+        if row == 0 && m != last {
+            // Not over the edge, and not onto the month before it.
+            if col < 51 && (last != 0 || date(day + 14).1 == m) {
+                b.text(Pos2::new(o.x + col as f32 * cell.x, o.y - 18.0), At::LeftTop, MONTHS[(m - 1) as usize], 10.0, pal.weak);
+            }
+            last = m;
+        }
+        let r = Rect::from_min_size(o + Vec2::new(col as f32 * cell.x, row as f32 * cell.y), cell).shrink(if cell.x < 7.0 { 0.5 } else { 1.0 });
+        b.fill(r, 2.0, heat(*v, max, pal));
+        if on == Some(i) {
+            b.edge(r.expand(1.5), 3.5, 1.5, pal.text);
+        }
+    }
+    Box::new(hit)
+}
+
+/// A button of a row of choices, without what it does.
+pub fn face(id: impl Into<ElementId>, on: bool, text: impl Into<SharedString>) -> Stateful<Div> {
+    let p = pal();
+    let d = div().id(id).flex().flex_none().items_center().h(px(28.0)).px(px(12.0)).rounded(px(6.0)).text_size(px(13.0)).whitespace_nowrap().cursor_pointer().child(text.into());
+    if on { d.bg(mix(p.bg, p.accent, 0.55)) } else { d.bg(p.tile).hover(move |s| s.bg(p.tile_hover)) }
+}
+
+/// A button of a row of choices.
+pub fn pick(id: impl Into<ElementId>, on: bool, text: impl Into<SharedString>, act: impl Fn(&mut Window, &mut Cx) + 'static) -> Stateful<Div> {
+    crate::icons::reach(face(id, on, text).relative()).on_click(move |_, w, cx| act(w, cx))
 }
 
 fn heat(v: f64, max: f64, pal: &Palette) -> Color32 {
     if v <= 0.0 { pal.tile } else { mix(pal.tile, pal.accent, 0.22 + 0.78 * (v / max.max(1e-9)).sqrt() as f32) }
 }
 
-/// Weekdays down, hours across.
-fn hours_map(ui: &mut Ui, pal: &Palette, cells: &[[f64; 24]; 7], space: bool) -> Option<(usize, usize)> {
-    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click());
-    // Fills the card: squares where there's room, else taller or wider ones.
-    let cell = Vec2::new(((rect.width() - 32.0) / 24.0).max(4.0), ((rect.height() - 18.0) / 7.0).clamp(8.0, 56.0));
-    let p = ui.painter_at(rect);
-    let max = cells.iter().flatten().copied().fold(0.0, f64::max);
-    let o = rect.min + Vec2::new(32.0, ((rect.height() - 18.0 - cell.y * 7.0) / 2.0).max(0.0));
-    let on = resp.hover_pos().map(|q| (q - o) / cell).filter(|q| q.x >= 0.0 && q.y >= 0.0 && q.x < 24.0 && q.y < 7.0).map(|q| (q.x as usize, q.y as usize));
-    for (d, row) in cells.iter().enumerate() {
-        p.text(Pos2::new(rect.left(), o.y + (d as f32 + 0.5) * cell.y), Align2::LEFT_CENTER, WEEKDAYS[d], small(), pal.weak);
-        for (h, v) in row.iter().enumerate() {
-            let r = Rect::from_min_size(o + Vec2::new(h as f32, d as f32) * cell, cell).shrink(1.0);
-            p.rect_filled(r, CornerRadius::same(3), heat(*v, max, pal));
-            if on == Some((h, d)) {
-                p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.5, pal.text), egui::StrokeKind::Outside);
-            }
-        }
-    }
-    for h in (0..24).step_by(3) {
-        p.text(Pos2::new(o.x + (h as f32 + 0.5) * cell.x, o.y + cell.y * 7.0 + 4.0), Align2::CENTER_TOP, format!("{h:02}"), small(), pal.weak);
-    }
-    let (h, d) = on?;
-    let clicked = resp.clicked();
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text_at_pointer(format!("{} {h:02}:00\u{2013}{:02}:00\n{}", WEEKDAYS[d], h + 1, plural(cells[d][h], space)));
-    clicked.then_some((d, h))
-}
-
-/// The last year, a square a day.
-fn year_map(ui: &mut Ui, pal: &Palette, per_day: &HashMap<i64, f64>, today: i64, space: bool) -> Option<i64> {
-    let (rect, resp) = ui.allocate_exact_size(ui.available_size() - Vec2::new(0.0, 20.0), Sense::click());
-    let wide = ((rect.width() - 32.0) / 53.0).max(3.0);
-    let cell = Vec2::new(wide, ((rect.height() - 22.0) / 7.0).clamp(4.0, (wide * 2.2).max(14.0)));
-    let p = ui.painter_at(rect);
-    let o = rect.min + Vec2::new(32.0, 18.0 + ((rect.height() - 22.0 - cell.y * 7.0) / 2.0).max(0.0));
-    let first = today - weekday(today) as i64 - 52 * 7;
-    let max = (first..=today).filter_map(|d| per_day.get(&d)).copied().fold(0.0, f64::max);
-    let on = resp
-        .hover_pos()
-        .map(|q| (q - o) / cell)
-        .filter(|q| q.x >= 0.0 && q.y >= 0.0 && q.x < 53.0 && q.y < 7.0)
-        .map(|q| first + q.x as i64 * 7 + q.y as i64)
-        .filter(|d| *d <= today);
-    for d in [0, 2, 4, 6] {
-        p.text(Pos2::new(rect.left(), o.y + (d as f32 + 0.5) * cell.y), Align2::LEFT_CENTER, WEEKDAYS[d], FontId::proportional(10.0), pal.weak);
-    }
-    let mut last = 0;
-    for day in first..=today {
-        let (col, row) = ((day - first) / 7, (day - first) % 7);
-        let (_, m, _) = date(day);
-        if row == 0 && m != last {
-            // Not over the edge, and not onto the month before it.
-            if col < 51 && (last != 0 || date(day + 14).1 == m) {
-                p.text(Pos2::new(o.x + col as f32 * cell.x, o.y - 18.0), Align2::LEFT_TOP, MONTHS[(m - 1) as usize], FontId::proportional(10.0), pal.weak);
-            }
-            last = m;
-        }
-        let r = Rect::from_min_size(o + Vec2::new(col as f32, row as f32) * cell, cell).shrink(if cell.x < 7.0 { 0.5 } else { 1.0 });
-        p.rect_filled(r, CornerRadius::same(2), heat(per_day.get(&day).copied().unwrap_or(0.0), max, pal));
-        if on == Some(day) {
-            p.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.5, pal.text), egui::StrokeKind::Outside);
-        }
-    }
-    let mut hit = None;
-    if let Some(d) = on {
-        hit = resp.clicked().then_some(d);
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text_at_pointer(format!("{}\n{}", day_text(d), plural(per_day.get(&d).copied().unwrap_or(0.0), space)));
-    }
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(egui::RichText::new("Less").small().color(pal.weak));
-        for k in [0.0, 0.1, 0.35, 0.65, 1.0] {
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
-            ui.painter().rect_filled(r, CornerRadius::same(2), heat(k, 1.0, pal));
-        }
-        ui.label(egui::RichText::new("More").small().color(pal.weak));
-    });
-    hit
-}
-
-/// A button of a row of choices.
-pub fn pick(ui: &mut Ui, pal: &Palette, on: bool, text: &str) -> Response {
-    let font = FontId::proportional(13.0);
-    let w = ui.painter().layout_no_wrap(text.into(), font.clone(), pal.text).size().x;
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(w + 24.0, 28.0), Sense::click());
-    let fill = if on { mix(pal.bg, pal.accent, 0.55) } else if resp.hovered() { pal.tile_hover } else { pal.tile };
-    ui.painter().rect_filled(r, CornerRadius::same(6), fill);
-    ui.painter().text(Pos2::new(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, text, font, pal.text);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn choices<T: PartialEq + Copy>(ui: &mut Ui, pal: &Palette, now: &mut T, all: &[(T, &str)]) {
-    for (v, t) in all {
-        if pick(ui, pal, *now == *v, t).clicked() {
-            *now = *v;
-        }
-    }
-    ui.add_space(10.0);
-}
-
 const CARD_H: f32 = 52.0;
-
-fn card(ui: &mut Ui, pal: &Palette, w: f32, big: &str, below: &str) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(w, CARD_H), Sense::hover());
-    let p = ui.painter_at(r);
-    p.rect_filled(r, CornerRadius::same(8), pal.tile);
-    fitted(&p, Pos2::new(r.left() + 12.0, r.top() + 19.0), big, FontId::proportional(18.0), pal.text, w - 20.0);
-    fitted(&p, Pos2::new(r.left() + 12.0, r.top() + 39.0), below, FontId::proportional(11.5), pal.weak, w - 20.0);
-}
 
 // ---------------------------------------------------------------- the page
 
 /// The diagrams in the order they're shown, and how many columns each takes when there are that
 /// many: the wide ones fill two.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Chart {
     Time,
     Total,
@@ -694,74 +661,59 @@ fn flip(list: &mut Vec<String>, id: String) {
     }
 }
 
-/// Which diagrams are shown, which come first, and in how many columns.
-fn diagrams_menu(ui: &mut Ui, pal: &Palette, s: &mut Settings) {
-    ui.set_max_width(280.0);
-    ui.strong("Columns");
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        for (n, t) in [(0, "As fits"), (1, "1"), (2, "2"), (3, "3"), (4, "4")] {
-            if pick(ui, pal, s.stats_columns == n, t).clicked() {
-                s.stats_columns = n;
-            }
-        }
-    });
-    ui.add_space(6.0);
-    ui.strong("Show, and pin to the top");
-    let order = shown(&s.stats_pinned, &[]);
-    let high = (ui.ctx().content_rect().height() - 300.0).clamp(120.0, 400.0);
-    egui::ScrollArea::vertical().max_height(high).show(ui, |ui| {
-    for c in order {
-        let id = c.id();
-        ui.horizontal(|ui| {
-            ui.set_min_width(250.0);
-            let mut on = !s.stats_hidden.contains(&id);
-            if ui.checkbox(&mut on, c.name()).changed() {
-                flip(&mut s.stats_hidden, id.clone());
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let at = s.stats_pinned.iter().position(|p| *p == id);
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(24.0, 20.0), Sense::click());
-                tool(ui, pal, r, &resp, PIN, at.is_some());
-                let tip = if at.is_some() { "Unpin" } else { "Pin to the top" };
-                if resp.on_hover_text(tip).clicked() {
-                    flip(&mut s.stats_pinned, id.clone());
-                }
-                if let Some(i) = at {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(24.0, 20.0), Sense::click());
-                    if i > 0 {
-                        tool(ui, pal, r, &resp, "\u{E70E}", false);
-                        if resp.on_hover_text("Further up").clicked() {
-                            s.stats_pinned.swap(i, i - 1);
-                        }
-                    }
-                }
-            });
-        });
-    }
-    });
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if pick(ui, pal, false, "Show all").clicked() {
-            s.stats_hidden.clear();
-        }
-        if pick(ui, pal, false, "Unpin all").clicked() {
-            s.stats_pinned.clear();
-        }
-    });
-}
-
 const PIN: &str = "\u{E718}";
 const HIDE: &str = "\u{ED1A}";
 
 /// A small icon button.
-fn tool(ui: &Ui, pal: &Palette, r: Rect, resp: &Response, icon: &str, on: bool) {
-    if resp.hovered() {
-        ui.painter().rect_filled(r, CornerRadius::same(4), pal.sep);
+fn tool(id: &'static str, i: &str, on: bool, pal: &Palette, tip: &'static str, act: impl Fn(&mut Window, &mut Cx) + 'static) -> Stateful<Div> {
+    let (over, text) = (pal.sep, pal.text);
+    let shown = icon(i, 13.0, pal.text).text_color(if on { pal.accent } else { pal.weak });
+    let shown = if on { shown } else { shown.group_hover("tool", move |s| s.text_color(text)) };
+    crate::icons::reach(div().id(id).relative()).group("tool").flex().flex_none().w(px(24.0)).h(px(20.0)).items_center().justify_center().rounded(px(4.0)).cursor_default().hover(move |s| s.bg(over)).child(shown).on_click(move |_, w, cx| act(w, cx)).tip(tip)
+}
+
+/// Changes the settings (through `App::edit`).
+type Put = Rc<dyn Fn(Box<dyn FnOnce(&mut Settings)>, &mut Window, &mut Cx)>;
+
+fn puts(put: &Put, f: impl Fn(&mut Settings) + Clone + 'static) -> impl Fn(&mut Window, &mut Cx) + 'static {
+    let put = put.clone();
+    move |w, cx| {
+        let f = f.clone();
+        put(Box::new(move |s| f(s)), w, cx)
     }
-    let c = if on { pal.accent } else if resp.hovered() { pal.text } else { pal.weak };
-    icons::draw(ui.painter(), r.center(), icon, FontId::new(13.0, FontFamily::Name(ICONS.into())), c);
+}
+
+/// Which diagrams are shown, which come first, and in how many columns.
+fn diagrams_menu(choice: &Choice, put: &Put, window: &Window) -> Div {
+    let p = pal();
+    let columns = [(0, "As fits"), (1, "1"), (2, "2"), (3, "3"), (4, "4")].map(|(n, t)| pick(t, choice.columns == n, t, puts(put, move |s| s.stats_columns = n)));
+    let lines = shown(&choice.pinned, &[]).into_iter().map(|c| {
+        let id = c.id();
+        let at = choice.pinned.iter().position(|p| *p == id);
+        let hide = puts(put, {
+            let id = id.clone();
+            move |s| flip(&mut s.stats_hidden, id.clone())
+        });
+        let up = at.map(|i| {
+            let place = div().flex_none().w(px(24.0));
+            if i > 0 { place.child(tool("up", "\u{E70E}", false, &p, "Further up", puts(put, move |s| if i < s.stats_pinned.len() { s.stats_pinned.swap(i, i - 1) }))) } else { place }
+        });
+        let on = !choice.hidden.contains(&id);
+        row()
+            .id(c.name())
+            .w(px(250.0))
+            .child(div().flex_1().min_w_0().child(check("show", on, c.name(), move |_, w, cx| hide(w, cx))))
+            .children(up)
+            .child(tool("pin", PIN, at.is_some(), &p, if at.is_some() { "Unpin" } else { "Pin to the top" }, puts(put, move |s| flip(&mut s.stats_pinned, id.clone()))))
+    });
+    let high = (f32::from(window.viewport_size().height) - 300.0).clamp(120.0, 400.0);
+    col()
+        .max_w(px(280.0))
+        .child(strong("Columns").whitespace_nowrap())
+        .child(row().gap(px(3.0)).children(columns))
+        .child(strong("Show, and pin to the top").whitespace_nowrap().mt(px(6.0)))
+        .child(scroll("stats-diagrams", col().gap(px(3.0)).children(lines)).most(high))
+        .child(row().gap(px(4.0)).mt(px(6.0)).child(pick("show-all", false, "Show all", puts(put, |s| s.stats_hidden.clear()))).child(pick("unpin-all", false, "Unpin all", puts(put, |s| s.stats_pinned.clear()))))
 }
 
 /// The rows of diagrams for a number of columns: (diagram, columns it takes). A row that would
@@ -795,129 +747,330 @@ fn row_height(room: f32, count: usize) -> f32 {
     ((room + GAP) / fit as f32 - GAP).clamp(200.0, 460.0)
 }
 
+/// How the person wants the diagrams.
+#[derive(Clone)]
+struct Choice {
+    columns: u32,
+    pinned: Vec<String>,
+    hidden: Vec<String>,
+}
+
+/// Where the pointer is on the diagrams.
+#[derive(Default)]
+struct Pointer {
+    /// It moved here, over this diagram and part, with the page scrolled this far.
+    at: Cell<Option<(Chart, Option<usize>, Pos2, f32)>>,
+    pressed: Cell<Option<usize>>,
+    /// The diagram whose card it's on.
+    card: Cell<Option<Chart>>,
+    /// What a part says is shown once the pointer has rested, then goes along with it.
+    tip: Cell<bool>,
+    resting: RefCell<Option<Task<()>>>,
+    /// Where the parts of the diagrams are, as drawn last.
+    hits: RefCell<HashMap<Chart, Hit>>,
+}
+
+impl Pointer {
+    fn part(&self, c: Chart, q: Pos2) -> Option<usize> {
+        self.hits.borrow().get(&c).and_then(|h| h(q))
+    }
+
+    /// It moved: draw again when it came to another part, or takes a tip along.
+    fn moved(self: &Rc<Self>, c: Chart, q: Pos2, scrolled: f32, window: &mut Window, cx: &mut Cx) {
+        let now = Some((c, self.part(c, q), q, scrolled));
+        let before = self.at.replace(now);
+        if self.tip.get() || before.map(|b| (b.0, b.1)) != now.map(|b| (b.0, b.1)) {
+            window.refresh();
+        }
+        if !self.tip.get() {
+            let this = self.clone();
+            *self.resting.borrow_mut() = Some(window.spawn(cx, async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let _ = cx.update(|window, _| {
+                    this.tip.set(true);
+                    window.refresh();
+                });
+            }));
+        }
+    }
+}
+
+/// What the numbers are worked out from: worked out again only when one of these changes.
+#[derive(Clone, PartialEq)]
+struct Key {
+    items: (usize, u64, usize),
+    filter: Filter,
+    by_space: bool,
+    span: Span,
+    today: i64,
+    /// How many names fit in a ring's card and in one with bars.
+    names: (usize, usize),
+}
+
+/// What a click on a part of a diagram does.
+#[derive(Clone)]
+enum Act {
+    Pick(Pick),
+    Show(PathBuf),
+    Nothing,
+}
+
+/// A diagram, worked out: what's beside its name, and what each part says and does.
+struct Drawing {
+    title: String,
+    side: String,
+    plot: Plot,
+    parts: Vec<(String, Act)>,
+}
+
+/// Everything on the page, worked out.
+struct Numbers {
+    cards: [(String, &'static str); 8],
+    charts: Vec<Rc<Drawing>>,
+    notes: Vec<String>,
+}
+
 impl StatsPage {
-    pub fn show(&mut self, ui: &mut Ui, pal: &Palette, items: &[Item], s: &mut Settings) {
+    /// The page: the filters and the diagrams.
+    pub fn show(&mut self, s: &Settings, items: &[Item], window: &mut Window, cx: &mut Context<App>) -> AnyElement {
         let key = (items.len(), items.iter().map(|i| i.bytes).fold(0u64, u64::wrapping_add), items.iter().filter(|i| !i.url.is_empty()).count());
         if key != self.key || self.recs.len() != items.len() {
-            self.recs = records(items);
+            self.recs = Rc::new(records(items));
             self.key = key;
         }
         if self.recs.is_empty() {
-            ui.add_space(20.0);
-            ui.label(egui::RichText::new("No captures yet. The diagrams fill up as you take screenshots and recordings.").color(pal.weak));
-            return;
+            return weak("No captures yet. The diagrams fill up as you take screenshots and recordings.").pt(px(20.0)).into_any_element();
         }
         let n = crate::naming::now();
         let today = days(n.year as i64, n.month as i64, n.day as i64);
+        let set: Change = Rc::new(App::with(cx, |app, f: Box<dyn FnOnce(&mut Filter)>, _, _| app.refilter(f)));
+        let put: Put = Rc::new(App::with(cx, |app, f: Box<dyn FnOnce(&mut Settings)>, _, cx| app.edit(cx, f)));
+        let choice = Choice { columns: s.stats_columns, pinned: s.stats_pinned.clone(), hidden: s.stats_hidden.clone() };
         // Preview of the filter menus' contents, for checking how they look.
         if std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("stats-menus") {
-            self.filter.preview(ui, pal, &self.recs, today);
-            ui.add_space(10.0);
-            egui::Frame::menu(ui.style()).show(ui, |ui| diagrams_menu(ui, pal, s));
-            return;
+            let p = pal();
+            let [dates, times] = self.filter.preview(&set, today);
+            let menus = [dates, times, diagrams_menu(&choice, &put, window)];
+            return col().items_start().gap(px(10.0)).children(menus.map(|m| div().p(px(6.0)).rounded(px(6.0)).bg(p.window).border_1().border_color(p.button_hover).child(m))).into_any_element();
         }
         // What every diagram counts, how far back the time ones look, and the filters. Always in reach.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-            choices(ui, pal, &mut self.by_space, &[(false, "Captures"), (true, "Space")]);
-            // With dates picked, the time diagrams show exactly those.
-            if self.filter.range.is_none() {
-                choices(ui, pal, &mut self.span, &[(Span::Days, "30 days"), (Span::Weeks, "26 weeks"), (Span::Months, "12 months"), (Span::Years, "Years")]);
+        let mut bar = wrap().flex_none().gap(px(4.0));
+        for (v, t) in [(false, "Captures"), (true, "Space")] {
+            bar = bar.child(pick(t, self.by_space == v, t, App::on(cx, move |app, _, _| app.stats_page.by_space = v)));
+        }
+        bar = bar.child(div().w(px(6.0)));
+        // With dates picked, the time diagrams show exactly those.
+        if self.filter.range.is_none() {
+            for (v, t) in [(Span::Days, "30 days"), (Span::Weeks, "26 weeks"), (Span::Months, "12 months"), (Span::Years, "Years")] {
+                bar = bar.child(pick(t, self.span == v, t, App::on(cx, move |app, _, _| app.stats_page.span = v)));
             }
-            ui.label(egui::RichText::new("Filter").color(pal.weak));
-            self.filter.bar(ui, pal, &self.recs, today);
-            ui.add_space(10.0);
-            crate::stats_filter::menu(ui, pal, "Diagrams", 0, |ui| diagrams_menu(ui, pal, s));
+            bar = bar.child(div().w(px(6.0)));
+        }
+        let (mine, change) = (choice.clone(), put.clone());
+        bar = bar.child(weak("Filter")).children(self.filter.bar(&set, &self.recs, today)).child(div().w(px(6.0))).child(menu("Diagrams", 0, move |w, _| diagrams_menu(&mine, &change, w).into_any_element()));
+        let view = View {
+            recs: self.recs.clone(),
+            key: Key { items: self.key, filter: self.filter.clone(), by_space: self.by_space, span: self.span, today, names: (0, 0) },
+            worked: self.worked.clone(),
+            pointer: self.pointer.clone(),
+            scroll: self.scroll.clone(),
+            choice,
+            set: set.clone(),
+            put,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .child(bar)
+            .children(self.filter.any().then(|| wrap().flex_none().gap(px(4.0)).pt(px(4.0)).children(self.filter.chips(&set))))
+            // How many columns and rows fit is known once its place is.
+            .child(div().flex_1().min_h_0().mt(px(4.0)).child(
+                canvas(
+                    move |b, window, cx| {
+                        let mut page = view.page(b.into(), window);
+                        page.prepaint_as_root(b.origin, b.size.into(), window, cx);
+                        page
+                    },
+                    |_, mut page, window, cx| page.paint(window, cx),
+                )
+                .size_full(),
+            ))
+            .into_any_element()
+    }
+}
+
+/// The part of the page under the filters.
+struct View {
+    recs: Rc<Vec<Rec>>,
+    key: Key,
+    worked: Rc<RefCell<Option<(Key, Rc<Numbers>)>>>,
+    pointer: Rc<Pointer>,
+    scroll: ScrollHandle,
+    choice: Choice,
+    set: Change,
+    put: Put,
+}
+
+impl View {
+    fn page(mut self, place: Rect, window: &Window) -> AnyElement {
+        if !self.recs.iter().any(|r| self.key.filter.keeps(r)) {
+            return weak("Nothing matches all of these filters.").pt(px(20.0)).into_any_element();
+        }
+        let p = pal();
+        let width = place.width() - 12.0;
+        let per = [8usize, 4, 2].into_iter().find(|n| (width + GAP) / *n as f32 - GAP >= 118.0).unwrap_or(2);
+        let strip = (8 / per) as f32 * (CARD_H + GAP) - GAP;
+        let fit = (((width + GAP) / (COLUMN + GAP)) as usize).clamp(1, 4);
+        // A chosen number of columns holds while they stay readable.
+        let most = (((width + GAP) / (200.0 + GAP)) as usize).clamp(1, 4);
+        let columns = if self.choice.columns > 0 { (self.choice.columns as usize).min(most) } else { fit };
+        let all = rows(columns, &shown(&self.choice.pinned, &self.choice.hidden));
+        let h = row_height(place.height() - strip - GAP - 4.0, all.len());
+        // How many names fit in what's left of a card.
+        let fits = |each: f32| (((h - 68.0) / each) as usize).clamp(3, 14);
+        self.key.names = (fits(20.0).min(8), fits(22.0));
+        let numbers = self.numbers();
+        let one = (width - GAP * (columns - 1) as f32) / columns as f32;
+        let card = |(big, below): &(String, &'static str)| {
+            col()
+                .flex_1()
+                .min_w_0()
+                .h(px(CARD_H))
+                .gap(px(0.0))
+                .px(px(12.0))
+                .pt(px(8.0))
+                .rounded(px(8.0))
+                .bg(p.tile)
+                .child(div().truncate().text_size(px(18.0)).line_height(px(22.0)).child(big.clone()))
+                .child(div().truncate().text_size(px(11.5)).line_height(px(17.0)).text_color(p.weak).child(*below))
+        };
+        let cards = numbers.cards.chunks(per).map(|line| div().flex().gap(px(GAP)).children(line.iter().map(card)));
+        let hidden = all.is_empty().then(|| weak("All diagrams are hidden; the Diagrams button at the top shows them again."));
+        let lines = all.into_iter().map(|line| div().flex().gap(px(GAP)).children(line.into_iter().map(|(c, n)| self.card(c, &numbers.charts[c as usize], one * n as f32 + GAP * (n - 1) as f32, h))));
+        let notes = numbers.notes.iter().map(|t| small(t.clone()));
+        let body = col()
+            .w(px(width))
+            .gap(px(GAP))
+            .children(cards)
+            .children(hidden)
+            .children(lines)
+            .child(col().gap(px(4.0)).pb(px(14.0)).children(notes));
+        div().size_full().child(scroll("stats", body).handle(&self.scroll)).children(self.tip(&numbers, window)).into_any_element()
+    }
+
+    /// The numbers, worked out again when what they come from has changed.
+    fn numbers(&self) -> Rc<Numbers> {
+        let mut kept = self.worked.borrow_mut();
+        if let Some((_, n)) = kept.as_ref().filter(|k| k.0 == self.key) {
+            return n.clone();
+        }
+        let k = &self.key;
+        let look = Look { recs: self.recs.iter().filter(|r| k.filter.keeps(r)).collect(), by_space: k.by_space, span: k.span, range: k.filter.range, today: k.today };
+        let copies: Vec<u64> = look.recs.iter().filter(|r| r.copy).map(|r| r.bytes).collect();
+        let mut notes = vec!["Click a part of a diagram to filter by it; the buttons at the top take filters away again.".to_string(), "Sizes are those noted in the history; files moved or deleted since are still counted. A program's name is in the file name when its window was captured.".to_string()];
+        if !copies.is_empty() {
+            notes.insert(0, format!("{} captures are on this PC twice, in different folders; the second copies take {}. They count as one capture each.", copies.len(), human_size(copies.iter().sum())));
+        }
+        let n = Rc::new(Numbers { cards: look.numbers(), charts: CHARTS.iter().map(|c| Rc::new(look.chart(*c, k.names))).collect(), notes });
+        *kept = Some((k.clone(), n.clone()));
+        n
+    }
+
+    fn card(&self, c: Chart, d: &Rc<Drawing>, w: f32, h: f32) -> AnyElement {
+        let p = pal();
+        let inside = Palette { bg: p.tile, tile: mix(p.tile, p.text, 0.08), hover: mix(p.tile, p.text, 0.05), sep: mix(p.tile, p.text, 0.12), ..p };
+        // Pointing at a diagram shows its pin and hide buttons; a pinned one always its pin.
+        let pinned = self.choice.pinned.contains(&c.id());
+        let over = self.pointer.card.get() == Some(c);
+        let tools = if over { 50.0 } else if pinned { 26.0 } else { 0.0 };
+        let hide = over.then(|| tool("hide", HIDE, false, &inside, "Hide this diagram (the Diagrams button shows it again)", puts(&self.put, move |s| s.stats_hidden.push(c.id()))));
+        let pin = (tools > 0.0).then(|| tool("pin", PIN, pinned, &inside, if pinned { "Unpin" } else { "Pin to the top" }, puts(&self.put, move |s| flip(&mut s.stats_pinned, c.id()))));
+        let title = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(px(24.0))
+            .pb(px(6.0))
+            .gap(px(8.0))
+            .child(div().flex_1().min_w_0().truncate().child(d.title.clone()))
+            .child(div().flex_none().mr(px(tools)).text_size(px(TINY)).text_color(p.weak).child(d.side.clone()));
+        let legend = matches!(d.plot, Plot::Year { .. }).then(|| {
+            let word = |t: &'static str| div().text_size(px(TINY)).text_color(p.weak).child(t);
+            row().flex_none().h(px(20.0)).gap(px(4.0)).child(word("Less")).children([0.0, 0.1, 0.35, 0.65, 1.0].map(|k| div().size(px(11.0)).rounded(px(2.0)).bg(heat(k, 1.0, &inside)))).child(word("More"))
         });
-        if self.filter.any() {
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                self.filter.chips(ui, pal);
-            });
-        }
-        ui.add_space(4.0);
-        let recs: Vec<&Rec> = self.recs.iter().filter(|r| self.filter.keeps(r)).collect();
-        if recs.is_empty() {
-            ui.add_space(20.0);
-            ui.label(egui::RichText::new("Nothing matches all of these filters.").color(pal.weak));
-            return;
-        }
-        let look = Look { recs, by_space: self.by_space, span: self.span, range: self.filter.range, today };
-        let mut picked: Option<Pick> = None;
-        let room = ui.available_height();
-        egui::ScrollArea::vertical().id_salt("stats").auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(GAP, 0.0);
-            let width = ui.available_width() - 12.0;
-            let strip = look.numbers(ui, pal, width);
-            ui.add_space(GAP);
-            let fit = (((width + GAP) / (COLUMN + GAP)) as usize).clamp(1, 4);
-            // A chosen number of columns holds while they stay readable.
-            let most = (((width + GAP) / (200.0 + GAP)) as usize).clamp(1, 4);
-            let columns = if s.stats_columns > 0 { (s.stats_columns as usize).min(most) } else { fit };
-            let list = shown(&s.stats_pinned, &s.stats_hidden);
-            let all = rows(columns, &list);
-            if all.is_empty() {
-                ui.label(egui::RichText::new("All diagrams are hidden; the Diagrams button at the top shows them again.").color(pal.weak));
-            }
-            let h = row_height(room - strip - GAP - 4.0, all.len());
-            let one = (width - GAP * (columns - 1) as f32) / columns as f32;
-            let inside = Palette { bg: pal.tile, tile: mix(pal.tile, pal.text, 0.08), hover: mix(pal.tile, pal.text, 0.05), sep: mix(pal.tile, pal.text, 0.12), ..*pal };
-            for row in all {
-                let (line, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
-                ui.add_space(GAP);
-                if !ui.is_rect_visible(line) {
-                    continue;
+        let pointer = self.pointer.clone();
+        div()
+            .id(SharedString::from(c.id()))
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(w))
+            .h(px(h))
+            .px(px(12.0))
+            .py(px(10.0))
+            .rounded(px(8.0))
+            .bg(p.tile)
+            .on_hover(move |on, window, _| {
+                if *on || pointer.card.get() == Some(c) {
+                    pointer.card.set(on.then_some(c));
+                    window.refresh();
                 }
-                let mut x = line.left();
-                for (c, n) in row {
-                    let w = one * n as f32 + GAP * (n - 1) as f32;
-                    let r = Rect::from_min_size(Pos2::new(x, line.top()), Vec2::new(w, h));
-                    x += w + GAP;
-                    ui.painter().rect_filled(r, CornerRadius::same(8), pal.tile);
-                    let mut part = ui.new_child(egui::UiBuilder::new().id_salt(format!("{c:?}")).max_rect(r.shrink2(Vec2::new(12.0, 10.0))).layout(egui::Layout::top_down(egui::Align::LEFT)));
-                    part.set_clip_rect(r.intersect(ui.clip_rect()));
-                    part.spacing_mut().item_spacing = Vec2::ZERO;
-                    // Pointing at a diagram shows its pin and hide buttons; a pinned one always its pin.
-                    let pinned = s.stats_pinned.contains(&c.id());
-                    let over = ui.rect_contains_pointer(r);
-                    let tools = if over { 50.0 } else if pinned { 26.0 } else { 0.0 };
-                    if let Some(p) = look.chart(&mut part, &inside, c, tools) {
-                        picked = Some(p);
-                    }
-                    if tools > 0.0 {
-                        let place = |i: f32| Rect::from_min_size(Pos2::new(r.right() - 32.0 - i * 24.0, r.top() + 9.0), Vec2::new(24.0, 20.0));
-                        let resp = ui.interact(place(0.0), ui.scope_id().with(("pin", c.id())), Sense::click());
-                        tool(ui, &inside, place(0.0), &resp, PIN, pinned);
-                        if resp.on_hover_text(if pinned { "Unpin" } else { "Pin to the top" }).clicked() {
-                            flip(&mut s.stats_pinned, c.id());
-                        }
-                        if over {
-                            let resp = ui.interact(place(1.0), ui.scope_id().with(("hide", c.id())), Sense::click());
-                            tool(ui, &inside, place(1.0), &resp, HIDE, false);
-                            if resp.on_hover_text("Hide this diagram (the Diagrams button shows it again)").clicked() {
-                                s.stats_hidden.push(c.id());
-                            }
-                        }
+            })
+            .child(title)
+            .child(if d.plot.empty() { weak("Nothing yet") } else { div().flex_1().min_h_0().child(self.drawn(c, d, inside)) })
+            .children(legend)
+            .child(div().absolute().top(px(9.0)).right(px(8.0)).flex().children(hide).children(pin))
+            .into_any_element()
+    }
+
+    /// A diagram, with what pointing at it and clicking it do.
+    fn drawn(&self, c: Chart, d: &Rc<Drawing>, pal: Palette) -> impl IntoElement {
+        let (seen, plot) = (self.pointer.clone(), d.clone());
+        let (pointer, d, set, scroll) = (self.pointer.clone(), d.clone(), self.set.clone(), self.scroll.clone());
+        let on = self.pointer.at.get().is_some_and(|a| a.0 == c && a.1.is_some());
+        pad(
+            "plot",
+            move |b, r, over| {
+                // Not what's scrolled out of sight.
+                if Rect::from(b.window.content_mask().bounds).intersects(r) {
+                    let at = over.then(|| b.window.mouse_position().into());
+                    let hit = plot.plot.draw(b, r, at, &pal);
+                    seen.hits.borrow_mut().insert(c, hit);
+                }
+            },
+            move |t, window, cx| match t.press {
+                Press::Over => pointer.moved(c, t.at, scroll.offset().y.into(), window, cx),
+                Press::Down if t.button == MouseButton::Left => pointer.pressed.set(pointer.part(c, t.at)),
+                Press::Up if t.button == MouseButton::Left => {
+                    let part = pointer.part(c, t.at).filter(|i| pointer.pressed.take() == Some(*i));
+                    match part.and_then(|i| d.parts.get(i)).map(|x| x.1.clone()) {
+                        Some(Act::Pick(p)) => does(&set, move |f| f.pick(p.clone()))(window, cx),
+                        Some(Act::Show(path)) => crate::tasks::show_in_folder(&path),
+                        _ => {}
                     }
                 }
-            }
-            let mut notes = vec!["Click a part of a diagram to filter by it; the buttons at the top take filters away again.".to_string(), "Sizes are those noted in the history; files moved or deleted since are still counted. A program's name is in the file name when its window was captured.".to_string()];
-            let copies = look.recs.iter().filter(|r| r.copy).count();
-            if copies > 0 {
-                let b: u64 = look.recs.iter().filter(|r| r.copy).map(|r| r.bytes).sum();
-                notes.insert(0, format!("{copies} captures are on this PC twice, in different folders; the second copies take {}. They count as one capture each.", human_size(b)));
-            }
-            for t in notes {
-                ui.label(egui::RichText::new(t).small().color(pal.weak));
-                ui.add_space(4.0);
-            }
-            ui.add_space(10.0);
-        });
-        drop(look);
-        if let Some(p) = picked {
-            self.filter.pick(p);
-        }
+                _ => {}
+            },
+        )
+        .cursor(if on { CursorStyle::PointingHand } else { CursorStyle::Arrow })
+    }
+
+    /// What the part under the pointer says, beside the pointer.
+    fn tip(&self, numbers: &Numbers, window: &Window) -> Option<AnyElement> {
+        let here = |a: &(Chart, Option<usize>, Pos2, f32)| a.2 == window.mouse_position().into() && a.3 == f32::from(self.scroll.offset().y);
+        let part = self.pointer.at.get().filter(here).and_then(|(c, _, q, _)| Some((c, self.pointer.part(c, q)?, q)));
+        let Some((c, i, q)) = part else {
+            self.pointer.tip.set(false);
+            return None;
+        };
+        let says = numbers.charts[c as usize].parts.get(i).filter(|_| self.pointer.tip.get())?.0.clone();
+        let p = pal();
+        let said = div().max_w(px(380.0)).px(px(9.0)).py(px(6.0)).rounded(px(5.0)).bg(p.window).border_1().border_color(p.button_hover).font_family(text_font()).text_size(px(SMALL)).line_height(relative(1.3)).child(says);
+        // Beside the pointer, not under it.
+        Some(deferred(anchored().position(q.into()).offset(point(px(8.0), px(14.0))).snap_to_window_with_margin(px(8.0)).child(said)).with_priority(1).into_any_element())
     }
 }
 
@@ -931,8 +1084,8 @@ struct Look<'a> {
 }
 
 impl Look<'_> {
-    /// The numbers at the top: as many beside each other as fit. Gives back their height.
-    fn numbers(&self, ui: &mut Ui, pal: &Palette, width: f32) -> f32 {
+    /// The numbers at the top.
+    fn numbers(&self) -> [(String, &'static str); 8] {
         let today = self.today;
         let bytes: u64 = self.recs.iter().map(|x| x.bytes).sum();
         let r: Vec<&Rec> = self.recs.iter().copied().filter(|x| !x.copy).collect();
@@ -941,7 +1094,7 @@ impl Look<'_> {
         let average = if sized.is_empty() { "\u{2014}".to_string() } else { human_size(sized.iter().sum::<u64>() / sized.len() as u64) };
         let (streak, longest) = streaks(r.iter().filter_map(|x| x.day), today);
         let d = |n: i64| if n == 1 { "1 day".to_string() } else { format!("{n} days") };
-        let cards = [
+        [
             (r.len().to_string(), "captures in all"),
             (since(7).to_string(), "in the last 7 days"),
             (since(1).to_string(), "today"),
@@ -950,27 +1103,11 @@ impl Look<'_> {
             (r.iter().filter(|x| !x.host.is_empty()).count().to_string(), "uploaded"),
             (d(streak), "in a row right now"),
             (d(longest), "longest in a row"),
-        ];
-        let per = [8usize, 4, 2].into_iter().find(|n| (width + GAP) / *n as f32 - GAP >= 118.0).unwrap_or(2);
-        let w = (width - GAP * (per - 1) as f32) / per as f32;
-        let mut height = 0.0;
-        for (i, row) in cards.chunks(per).enumerate() {
-            if i > 0 {
-                ui.add_space(GAP);
-                height += GAP;
-            }
-            ui.horizontal(|ui| {
-                for (big, below) in row {
-                    card(ui, pal, w, big, below);
-                }
-            });
-            height += CARD_H;
-        }
-        height
+        ]
     }
 
-    /// Draw one diagram; what was clicked in it, to filter by.
-    fn chart(&self, ui: &mut Ui, pal: &Palette, c: Chart, tools: f32) -> Option<Pick> {
+    /// Work out one diagram; `ring_names` and `bar_names` fit in a card.
+    fn chart(&self, c: Chart, (ring_names, bar_names): (usize, usize)) -> Drawing {
         // Up to today, or the dates picked.
         let today = self.range.map(|(_, b)| b.min(self.today)).unwrap_or(self.today);
         let first = self.range.map(|(a, _)| {
@@ -983,13 +1120,6 @@ impl Look<'_> {
         let amount = |r: &Rec| if space { r.bytes as f64 } else { f64::from(u8::from(!r.copy)) };
         let dated = || -> Vec<(i64, f64)> { self.recs.iter().filter_map(|r| r.day.map(|d| (d, amount(r)))).collect() };
         let what = if space { "space" } else { "captures" };
-        let middle = if space { "in all" } else { "captures" };
-        let title = |ui: &mut Ui, t: &str, side: &str| {
-            let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
-            let p = ui.painter();
-            let s = p.text(Pos2::new(r.right() - tools, r.top() + 9.0), Align2::RIGHT_CENTER, side, small(), pal.weak);
-            fitted(p, Pos2::new(r.left(), r.top() + 9.0), t, FontId::proportional(14.0), pal.text, s.left() - r.left() - 8.0);
-        };
         let names = |f: &dyn Fn(&Rec) -> &str, most: usize| -> Vec<(String, f64)> {
             let mut list = totals(self.recs.iter().map(|r| (f(r), amount(r))), most);
             list.retain(|x| x.1 > 0.0);
@@ -1013,112 +1143,91 @@ impl Look<'_> {
             (Span::Months, _) => "by month",
             (Span::Years, _) => "by year",
         };
-        // A name that stands for itself (not "All others").
-        let named = |list: &[(String, f64)], i: Option<usize>| i.and_then(|i| list.get(i)).map(|x| x.0.clone()).filter(|n| n != OTHERS);
-        // How many names fit in what's left of the card.
-        let fits = |ui: &Ui, each: f32| (((ui.available_height() - 24.0) / each) as usize).clamp(3, 14);
+        let drawing = |side: String, plot: Plot, parts: Vec<(String, Act)>| Drawing { title: c.name().into(), side, plot, parts };
+        // Upright bars: each says its full name and value.
+        let upright = |side: &str, b: Vec<Bucket>, space: bool, act: &dyn Fn(usize) -> Pick| {
+            let parts = b.iter().enumerate().map(|(i, x)| (format!("{}\n{}", x.1, plural(x.2, space)), Act::Pick(act(i)))).collect();
+            let (names, vals) = b.into_iter().map(|x| (x.0, x.2)).unzip();
+            drawing(side.into(), Plot::Time { names, vals, look: Shape1::Bars, space }, parts)
+        };
+        // A name stands for itself, but not "All others".
+        let acts = |l: &[(String, f64)], act: &dyn Fn(String) -> Option<Pick>| -> Vec<Act> { l.iter().map(|x| Some(x.0.clone()).filter(|n| n != OTHERS).and_then(act).map_or(Act::Nothing, Act::Pick)).collect() };
+        let ring = |l: Vec<(String, f64)>, act: &dyn Fn(String) -> Option<Pick>| {
+            let parts = l.iter().map(|x| x.0.clone()).zip(acts(&l, act)).collect();
+            drawing(what.into(), Plot::Ring { parts: l, space, middle: if space { "in all" } else { "captures" } }, parts)
+        };
+        let lying = |l: Vec<(String, f64)>, act: &dyn Fn(String) -> Option<Pick>| {
+            let total: f64 = l.iter().map(|p| p.1).sum();
+            let parts = l.iter().map(|(name, v)| format!("{name}\n{} ({:.1} %)", plural(*v, space), v * 100.0 / total)).zip(acts(&l, act)).collect();
+            drawing(what.into(), Plot::Bars { parts: l, space, coloured: true }, parts)
+        };
         match c {
             Chart::Time => {
                 let b = buckets(&dated(), steps, today, first);
-                let best = b.iter().max_by(|a, b| a.2.total_cmp(&b.2)).filter(|x| x.2 > 0.0);
-                title(ui, &format!("Over time ({span})"), &best.map(|x| format!("most: {}, {}", x.0, value(x.2, space))).unwrap_or_default());
-                time_chart(ui, pal, &b, Shape1::Bars, space).map(|i| Pick::Days(b[i].3.0, b[i].3.1))
+                let best = b.iter().max_by(|a, b| a.2.total_cmp(&b.2)).filter(|x| x.2 > 0.0).map(|x| format!("most: {}, {}", x.0, value(x.2, space))).unwrap_or_default();
+                let ranges: Vec<_> = b.iter().map(|x| x.3).collect();
+                Drawing { title: format!("Over time ({span})"), ..upright(&best, b, space, &|i| Pick::Days(ranges[i].0, ranges[i].1)) }
             }
             Chart::Total => {
                 let list = dated();
-                let mut b = buckets(&list, steps, today, first);
+                let b = buckets(&list, steps, today, first);
                 // The running total starts with everything from before.
-                let before = list.iter().filter(|x| x.0 <= today).map(|x| x.1).sum::<f64>() - b.iter().map(|x| x.2).sum::<f64>();
-                if let Some(f) = b.first_mut() {
-                    f.2 += before;
-                }
-                title(ui, "Running total", what);
-                time_chart(ui, pal, &b, Shape1::Total, space).map(|i| Pick::Days(b[i].3.0, b[i].3.1))
+                let mut sum = list.iter().filter(|x| x.0 <= today).map(|x| x.1).sum::<f64>() - b.iter().map(|x| x.2).sum::<f64>();
+                let vals: Vec<f64> = b
+                    .iter()
+                    .map(|x| {
+                        sum += x.2;
+                        sum
+                    })
+                    .collect();
+                let parts = b.iter().zip(&vals).map(|(x, v)| (format!("{}\n{} up to here", x.1, plural(*v, space)), Act::Pick(Pick::Days(x.3.0, x.3.1)))).collect();
+                drawing(what.into(), Plot::Time { names: b.into_iter().map(|x| x.0).collect(), vals, look: Shape1::Total, space }, parts)
             }
-            Chart::ProgramRing => {
-                title(ui, "Programs, shares", what);
-                let n = fits(ui, 20.0).min(8);
-                let l = names(&|r| r.program.as_str(), n);
-                named(&l, ring(ui, pal, &l, space, middle)).map(Pick::Program)
-            }
-            Chart::ProgramBars => {
-                title(ui, "Programs", what);
-                let n = fits(ui, 22.0);
-                let l = names(&|r| r.program.as_str(), n);
-                named(&l, bars(ui, pal, &l, space, true, None)).map(Pick::Program)
-            }
+            Chart::ProgramRing => ring(names(&|r| r.program.as_str(), ring_names), &|n| Some(Pick::Program(n))),
+            Chart::ProgramBars => lying(names(&|r| r.program.as_str(), bar_names), &|n| Some(Pick::Program(n))),
             Chart::Week => {
-                title(ui, "Through the week", what);
-                hours_map(ui, pal, &cells(), space).map(|(d, h)| Pick::Moment(d, h))
+                let cells = cells();
+                let parts = (0..7 * 24).map(|i| (i / 24, i % 24)).map(|(d, h)| (format!("{} {h:02}:00\u{2013}{:02}:00\n{}", WEEKDAYS[d], h + 1, plural(cells[d][h], space)), Act::Pick(Pick::Moment(d, h)))).collect();
+                drawing(what.into(), Plot::Hours(cells), parts)
             }
             Chart::Hours => {
                 let c = cells();
-                title(ui, "Hours of the day", what);
-                let b: Vec<Bucket> = (0..24).map(|h| (format!("{h:02}"), format!("{h:02}:00\u{2013}{:02}:00", h + 1), c.iter().map(|d| d[h]).sum(), (0, 0))).collect();
-                time_chart(ui, pal, &b, Shape1::Bars, space).map(Pick::Hour)
+                upright(what, (0..24).map(|h| (format!("{h:02}"), format!("{h:02}:00\u{2013}{:02}:00", h + 1), c.iter().map(|d| d[h]).sum(), (0, 0))).collect(), space, &Pick::Hour)
             }
             Chart::Days => {
                 let c = cells();
-                title(ui, "Days of the week", what);
                 let full = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-                let b: Vec<Bucket> = (0..7).map(|d| (WEEKDAYS[d].into(), full[d].into(), c[d].iter().sum(), (0, 0))).collect();
-                time_chart(ui, pal, &b, Shape1::Bars, space).map(Pick::Weekday)
+                upright(what, (0..7).map(|d| (WEEKDAYS[d].into(), full[d].into(), c[d].iter().sum(), (0, 0))).collect(), space, &Pick::Weekday)
             }
             Chart::Calendar => {
                 let mut per: HashMap<i64, f64> = HashMap::new();
                 for (d, v) in dated() {
                     *per.entry(d).or_default() += v;
                 }
-                let best = per.iter().max_by(|a, b| a.1.total_cmp(b.1).then(a.0.cmp(b.0)));
-                title(ui, "The last year, day by day", &best.map(|(d, v)| format!("busiest: {}, {}", day_text(*d), value(*v, space))).unwrap_or_default());
-                year_map(ui, pal, &per, today, space).map(|d| Pick::Days(d, d))
+                let best = per.iter().max_by(|a, b| a.1.total_cmp(b.1).then(a.0.cmp(b.0))).map(|(d, v)| format!("busiest: {}, {}", day_text(*d), value(*v, space))).unwrap_or_default();
+                let first = today - weekday(today) as i64 - 52 * 7;
+                let amounts: Vec<f64> = (first..=today).map(|d| per.get(&d).copied().unwrap_or(0.0)).collect();
+                let parts = (first..).zip(&amounts).map(|(d, v)| (format!("{}\n{}", day_text(d), plural(*v, space)), Act::Pick(Pick::Days(d, d)))).collect();
+                drawing(best, Plot::Year { days: amounts, first }, parts)
             }
-            Chart::Kinds => {
-                title(ui, "Kinds", what);
-                let l = names(&|r| KINDS[r.kind], 4);
-                named(&l, ring(ui, pal, &l, space, middle)).and_then(|n| KINDS.iter().position(|k| *k == n)).map(Pick::Kind)
-            }
-            Chart::Formats => {
-                title(ui, "File formats", what);
-                let n = fits(ui, 20.0).min(8);
-                let l = names(&|r| r.format.as_str(), n);
-                named(&l, ring(ui, pal, &l, space, middle)).map(Pick::Format)
-            }
-            Chart::How => {
-                title(ui, "How captured", what);
-                let n = fits(ui, 22.0);
-                let l = names(&|r| r.source.as_str(), n);
-                named(&l, bars(ui, pal, &l, space, true, None)).map(Pick::Source)
-            }
-            Chart::Where => {
-                title(ui, "Online or here", what);
-                let n = fits(ui, 22.0);
-                const HERE: &str = "Only on this PC";
-                let l = names(&|r| if r.host.is_empty() { HERE } else { r.host.as_str() }, n);
-                named(&l, bars(ui, pal, &l, space, true, None)).map(|n| Pick::Host(if n == HERE { String::new() } else { n }))
-            }
+            Chart::Kinds => ring(names(&|r| KINDS[r.kind], 4), &|n| KINDS.iter().position(|k| *k == n).map(Pick::Kind)),
+            Chart::Formats => ring(names(&|r| r.format.as_str(), ring_names), &|n| Some(Pick::Format(n))),
+            Chart::How => lying(names(&|r| r.source.as_str(), bar_names), &|n| Some(Pick::Source(n))),
+            Chart::Where => lying(names(&|r| host_name(&r.host), bar_names), &|n| Some(Pick::Host(if n == host_name("") { String::new() } else { n }))),
             Chart::Sizes => {
                 let mut counts = [0f64; 8];
                 for r in self.recs.iter().filter(|r| r.bytes > 0 && !r.copy) {
                     counts[size_of(r.bytes)] += 1.0;
                 }
-                title(ui, "How big captures are", "captures up to this size");
-                let b: Vec<Bucket> = (0..8).map(|i| (SIZES[i].1.to_string(), SIZES[i].2.to_string(), counts[i], (0, 0))).collect();
-                time_chart(ui, pal, &b, Shape1::Bars, false).map(Pick::Size)
+                upright("captures up to this size", (0..8).map(|i| (SIZES[i].1.to_string(), SIZES[i].2.to_string(), counts[i], (0, 0))).collect(), false, &Pick::Size)
             }
             Chart::Biggest => {
-                title(ui, "Biggest files", "click to show in folder");
                 let mut big: Vec<&Rec> = self.recs.iter().copied().filter(|r| r.bytes > 0 && !r.copy).collect();
                 big.sort_by(|a, b| b.bytes.cmp(&a.bytes));
-                big.truncate(fits(ui, 22.0));
-                let parts: Vec<(String, f64)> = big
-                    .iter()
-                    .map(|r| (std::path::Path::new(&r.path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), r.bytes as f64))
-                    .collect();
-                if let Some(i) = bars(ui, pal, &parts, true, false, Some("Click to show it in its folder")) {
-                    crate::tasks::show_in_folder(std::path::Path::new(&big[i].path));
-                }
-                None
+                big.truncate(bar_names);
+                let name = |r: &Rec| std::path::Path::new(&r.path).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                let parts = big.iter().map(|r| (format!("{}\n{}\nClick to show it in its folder", name(r), human_size(r.bytes)), Act::Show(PathBuf::from(&r.path)))).collect();
+                drawing("click to show in folder".into(), Plot::Bars { parts: big.iter().map(|r| (name(r), r.bytes as f64)).collect(), space: true, coloured: false }, parts)
             }
         }
     }
@@ -1264,15 +1373,13 @@ fn ring_point(c: Pos2, turn: f64, radius: f32) -> Pos2 {
     c + Vec2::new(t.sin() as f32, -t.cos() as f32) * radius
 }
 
-/// Half of one colour and half of the other.
-fn half_and_half(a: Color32, b: Color32) -> Color32 {
-    let (x, y) = (a.to_array(), b.to_array());
-    Color32::from_rgba_premultiplied(
-        ((x[0] as u16 + y[0] as u16 + 1) / 2) as u8,
-        ((x[1] as u16 + y[1] as u16 + 1) / 2) as u8,
-        ((x[2] as u16 + y[2] as u16 + 1) / 2) as u8,
-        ((x[3] as u16 + y[3] as u16 + 1) / 2) as u8,
-    )
+/// The outline of a part of the ring: along its outside, and back along its inside. Its corners come
+/// from its start and end turn only, so two parts that meet share exactly the same points.
+fn ring_part(c: Pos2, r: f32, from: f64, to: f64, thick: f32) -> Vec<Pos2> {
+    let (outer, inner) = (r + thick / 2.0, r - thick / 2.0);
+    let steps = ring_steps(from, to, outer);
+    let turn = |k: usize| if k == steps { to } else { from + (to - from) * k as f64 / steps as f64 };
+    (0..=steps).map(|k| ring_point(c, turn(k), outer)).chain((0..=steps).rev().map(|k| ring_point(c, turn(k), inner))).collect()
 }
 
 /// How many steps a part of the ring takes: about one every 2 points along its outside.
@@ -1280,82 +1387,12 @@ fn ring_steps(a: f64, b: f64, outer: f32) -> usize {
     (((b - a) * std::f64::consts::TAU * outer as f64 / 2.0).ceil() as usize).max(1)
 }
 
-/// The ring as one mesh: each part (index, start, end, thickness, colour) a band between its start
-/// and end angles. A part's edge points come from its start and end turn only, so two parts that
-/// meet share exactly the same points: no gap, no overlap. The outer and inner rims fade out over
-/// `feather` (a pixel) so the circle is smooth.
-fn ring_mesh(c: Pos2, r: f32, parts: &[(usize, f64, f64, f32, Color32)], feather: f32) -> egui::Mesh {
-    let mut mesh = egui::Mesh::default();
-    for m in ring_part_meshes(c, r, parts, feather) {
-        mesh.append(m);
-    }
-    mesh
-}
-
-/// The ring's parts, each its own mesh (in order).
-fn ring_part_meshes(c: Pos2, r: f32, parts: &[(usize, f64, f64, f32, Color32)], feather: f32) -> Vec<egui::Mesh> {
-    let mut out = Vec::new();
-    let clear = Color32::TRANSPARENT;
-    let n = parts.len();
-    for (j, &(_, a, b, thick, col)) in parts.iter().enumerate() {
-        let mut mesh = egui::Mesh::default();
-        let (ro, ri) = (r + thick / 2.0, r - thick / 2.0);
-        // Where two colours meet, they blend over one pixel across the dividing line (half on
-        // each side): the line is straight and smooth, and still nothing shows through. At the
-        // line itself both parts use the same half-and-half colour, so they join seamlessly.
-        let (prev, next) = (parts[(j + n - 1) % n].4, parts[(j + 1) % n].4);
-        let (start_col, end_col) = if n > 1 { (half_and_half(prev, col), half_and_half(col, next)) } else { (col, col) };
-        // Half a pixel, as a turn, at a given radius (smaller turns further out); kept within a
-        // third of a thin part.
-        let half = |radius: f32| ((feather as f64 / 2.0) / (radius.max(0.5) as f64 * std::f64::consts::TAU)).min((b - a) / 3.0);
-        let inner = (ri - feather).max(0.0);
-        let radii = [ro + feather, ro, ri, inner];
-        // Columns across the band: (turn, how many half pixels to step from it, colour).
-        let mut columns: Vec<(f64, f64, Color32)> = Vec::new();
-        columns.push((a, 0.0, start_col));
-        if n > 1 {
-            columns.push((a, 1.0, col));
-        }
-        let steps = ring_steps(a, b, ro + feather);
-        let widest = half(inner);
-        for k in 1..steps {
-            let t = a + (b - a) * k as f64 / steps as f64;
-            if n == 1 || (t > a + widest && t < b - widest) {
-                columns.push((t, 0.0, col));
-            }
-        }
-        if n > 1 {
-            columns.push((b, -1.0, col));
-        }
-        columns.push((b, 0.0, end_col));
-        let first = mesh.vertices.len() as u32;
-        for &(t, side, colr) in &columns {
-            for (k, &radius) in radii.iter().enumerate() {
-                let turn = t + side * half(radius);
-                let shade = if k == 0 || k == 3 { clear } else { colr };
-                mesh.colored_vertex(ring_point(c, turn, radius), shade);
-            }
-        }
-        let steps = columns.len() - 1;
-        for k in 0..steps as u32 {
-            let s = first + k * 4;
-            let n = s + 4;
-            for band in 0..3 {
-                mesh.add_triangle(s + band, s + band + 1, n + band + 1);
-                mesh.add_triangle(s + band, n + band + 1, n + band);
-            }
-        }
-        out.push(mesh);
-    }
-    out
-}
-
 #[cfg(test)]
 mod ring_tests {
     use super::*;
 
-    /// Each part starts at exactly the turn the one before ends; together a full turn; in the mesh
-    /// the parts' meeting points are the very same points.
+    /// Each part starts at exactly the turn the one before ends; together a full turn; the
+    /// outlines' meeting points are the very same points.
     #[test]
     fn ring_parts_meet_exactly() {
         let values = [404.0, 231.0, 55.0, 26.0, 9.0, 6.0, 0.0, 2.0, 4.0];
@@ -1372,47 +1409,23 @@ mod ring_tests {
             assert!(((b - a) - values[i] / total).abs() < 1e-12, "each part's share");
         }
         let c = Pos2::new(100.0, 100.0);
-        let parts: Vec<_> = spans.iter().map(|&(i, a, b)| (i, a, b, 20.0f32, Color32::from_gray(i as u8 * 20 + 40))).collect();
-        let mesh = ring_mesh(c, 60.0, &parts, 1.0);
-        // Where one part ends the next starts: the same points, the same blended colour.
-        let pieces = ring_part_meshes(c, 60.0, &parts, 1.0);
-        for k in 0..pieces.len() {
-            let next = (k + 1) % pieces.len();
-            let end = &pieces[k].vertices[pieces[k].vertices.len() - 4..];
-            let start = &pieces[next].vertices[..4];
-            for j in 0..4 {
-                assert_eq!(end[j].pos, start[j].pos, "part {k} meets part {next} exactly");
-                assert_eq!(end[j].color, start[j].color, "the same blend on both sides of the line");
-            }
-            // A pixel's blend across the line: the next column is half a pixel along.
-            let into = pieces[next].vertices[5].pos;
-            let at = start[1].pos;
-            // (Less on a part thinner than a pixel and a half, so the blend fits inside it.)
-            let d = into.distance(at);
-            assert!(d > 0.0 && d < 0.55, "half a pixel: {d}");
-            let (_, a, b, _, _) = parts[next];
-            if (b - a) * std::f64::consts::TAU * 70.0 > 3.0 {
-                assert!((d - 0.5).abs() < 0.05, "half a pixel: {d}");
-            }
+        let parts: Vec<Vec<Pos2>> = spans.iter().map(|&(_, a, b)| ring_part(c, 60.0, a, b, 20.0)).collect();
+        for (k, part) in parts.iter().enumerate() {
+            let next = &parts[(k + 1) % parts.len()];
+            let n = part.len() / 2;
+            assert_eq!((part[n - 1], part[n]), (next[0], next[next.len() - 1]), "part {k} meets the next exactly");
         }
-        // Drawn: every pixel in the middle of the band is covered by exactly one part.
-        let tri_has = |p: Pos2| {
-            mesh.indices
-                .chunks(3)
-                .filter(|t| {
-                    let [a, b, c] = [0, 1, 2].map(|k| mesh.vertices[t[k] as usize].pos);
-                    let s = |p1: Pos2, p2: Pos2, p3: Pos2| (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
-                    let (d1, d2, d3) = (s(p, a, b), s(p, b, c), s(p, c, a));
-                    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
-                    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-                    !(neg && pos) && mesh.vertices[t[0] as usize].color != Color32::TRANSPARENT && mesh.vertices[t[1] as usize].color != Color32::TRANSPARENT
-                })
-                .count()
+        // Drawn: every point in the middle of the band is in exactly one part.
+        let inside = |part: &[Pos2], p: Pos2| {
+            let crossed = |i: usize| {
+                let (a, b) = (part[i], part[(i + 1) % part.len()]);
+                (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x
+            };
+            (0..part.len()).filter(|i| crossed(*i)).count() % 2 == 1
         };
         for k in 0..720 {
-            let t = (k as f64 + 0.37) / 720.0 * std::f64::consts::TAU;
-            let p = c + Vec2::new(t.sin() as f32, -t.cos() as f32) * 60.0;
-            assert!(tri_has(p) >= 1, "a gap at {k}/720 of a turn");
+            let p = ring_point(c, (k as f64 + 0.37) / 720.0, 60.0);
+            assert_eq!(parts.iter().filter(|x| inside(x, p)).count(), 1, "a gap or an overlap at {k}/720 of a turn");
         }
     }
 }

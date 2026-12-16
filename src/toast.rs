@@ -265,3 +265,28 @@ mod tests {
         assert_eq!(card(&small, (400, 225), 2).0, (104, 54));
     }
 }
+
+/// Give each recording its own receiver so a slow GIF cannot open another capture.
+pub fn recording(gif: bool) -> std::sync::mpsc::Sender<std::path::PathBuf> {
+    use crate::icons::geo::{pos2, Color32};
+    let (tx, rx) = std::sync::mpsc::channel::<std::path::PathBuf>();
+    if let Some(mut pm) = tiny_skia::Pixmap::new(300, 76) {
+        pm.fill(tiny_skia::Color::from_rgba8(24, 32, 46, 255));
+        let title = if gif { "Saving GIF" } else { "Saving video" };
+        crate::editor::draw_text(&mut pm, pos2(18.0, 10.0), title, Color32::WHITE, 22.0, false);
+        crate::editor::draw_text(&mut pm, pos2(18.0, 40.0), "Click to open when ready", Color32::LIGHT_BLUE, 18.0, false);
+        if let Some(img) = image::RgbaImage::from_raw(300, 76, pm.take()) {
+            let rx = std::sync::Mutex::new(Some(rx));
+            show(img, Box::new(move || {
+                if let Some(rx) = rx.lock().ok().and_then(|mut slot| slot.take()) {
+                    std::thread::spawn(move || {
+                        if let Ok(path) = rx.recv() {
+                            crate::tasks::open_path(&path);
+                        }
+                    });
+                }
+            }));
+        }
+    }
+    tx
+}
