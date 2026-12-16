@@ -418,13 +418,13 @@ mod tests {
     fn filters_keep_what_they_say() {
         let mon = days(2026, 11, 23);
         let a = rec("firefox", Some(mon), 19, 100_000);
-        let b = rec("claude", Some(mon + 1), 2, 3_000_000);
+        let b = rec("paint", Some(mon + 1), 2, 3_000_000);
         let c = rec("firefox", None, 0, 10);
         let mut f = Filter::default();
         assert!(!f.any() && [&a, &b, &c].iter().all(|r| f.keeps(r)));
         f.pick(Pick::Program("firefox".into()));
         assert!(f.any() && f.keeps(&a) && !f.keeps(&b) && f.keeps(&c));
-        f.pick(Pick::Program("claude".into()));
+        f.pick(Pick::Program("paint".into()));
         assert!(f.keeps(&b), "two programs: either");
         f.pick(Pick::Days(mon, mon));
         assert!(f.keeps(&a) && !f.keeps(&b) && !f.keeps(&c), "both filters must hold");

@@ -17,8 +17,8 @@ pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, Stri
 }
 
 /// The pictures of a video, from `start` seconds for `secs` (or to the end), at most `fps` a second,
-/// made at most `width` wide. Each with its time in 100 ns from the first.
-pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, mut each: impl FnMut(RgbaImage, i64) -> Result<(), String>) -> Result<(), String> {
+/// cut to `crop` and made at most `width` wide. Each with its time in 100 ns from the first.
+pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, crop: Option<(u32, u32, u32, u32)>, mut each: impl FnMut(RgbaImage, i64) -> Result<(), String>) -> Result<(), String> {
     let _s = mf::Session::start()?;
     let (begin, until) = ((start * S) as i64, if secs > 0.0 { ((start + secs) * S) as i64 } else { i64::MAX });
     let step = (S / fps.max(0.1)) as i64;
@@ -37,7 +37,11 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, m
         while next <= t + 10_000 {
             next += step;
         }
-        let Some(img) = RgbaImage::from_raw(w, h, rgba) else { return true };
+        let Some(mut img) = RgbaImage::from_raw(w, h, rgba) else { return true };
+        if let Some((x, y, cw, ch)) = crop {
+            img = image::imageops::crop_imm(&img, x, y, cw, ch).to_image();
+        }
+        let (w, h) = img.dimensions();
         let img = if width > 0 && w > width {
             image::imageops::resize(&img, width, ((h as u64 * width as u64) / w as u64).max(1) as u32, image::imageops::FilterType::Lanczos3)
         } else {
@@ -58,11 +62,18 @@ fn bgrx(img: &RgbaImage) -> Vec<u8> {
 }
 
 /// A part of a video as a GIF (colours for the whole GIF, as recordings get).
-pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u32) -> Result<String, String> {
+pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u32, edit: &mf::Edit) -> Result<String, String> {
+    let begin = (start * S) as i64;
+    let (skip_from, skip_to) = edit.skip.unwrap_or((i64::MAX, i64::MAX));
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
     let mut end = 0i64;
     let mut count = 0;
-    frames(from, start, secs, fps, width, |img, t| {
+    frames(from, start, secs, fps, width, edit.crop, |img, t| {
+        edit.at.store(begin + t, std::sync::atomic::Ordering::Relaxed);
+        if (skip_from..skip_to).contains(&(begin + t)) {
+            return Ok(());
+        }
+        let t = if begin + t >= skip_to { t - (skip_to - skip_from) } else { t };
         let r = match rec.as_mut() {
             Some(r) => r,
             None => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),
@@ -75,6 +86,29 @@ pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u3
     let mut rec = rec.ok_or("no pictures in that part of the video")?;
     rec.finish(to, end, true)?;
     Ok(format!("{count} pictures, {:.1} s.", end as f64 / S))
+}
+
+/// Save `start`..`end` seconds of a video as a new file beside it, an "mp4" or a "gif" (15 pictures
+/// a second, at most 1280 wide). No other file is changed, and it's there only when it's whole.
+pub fn export(from: &Path, ext: &str, start: f64, end: f64, sound: bool, edit: &mf::Edit) -> Result<std::path::PathBuf, String> {
+    let made = std::env::temp_dir().join(format!("sharecrab-{:x}.{ext}", crate::naming::random_u64()));
+    let done = if ext == "gif" {
+        to_gif(from, &made, start, end - start, 15.0, 1280, edit).map(|_| ())
+    } else {
+        mf::Session::start().and_then(|_s| mf::transcode(from, &made, mf::Codec::H264, crate::convert::QUALITY[2].1, 0, (start * S) as i64, (end * S) as i64, sound, edit).map(|_| ()))
+    };
+    let done = done.and_then(|()| {
+        let to = crate::imgtools::beside(from, "edited", ext);
+        match std::fs::rename(&made, &to).or_else(|_| std::fs::copy(&made, &to).map(|_| ())) {
+            Ok(()) => Ok(to),
+            Err(e) => {
+                let _ = std::fs::remove_file(&to);
+                Err(format!("Couldn't save it: {e}"))
+            }
+        }
+    });
+    let _ = std::fs::remove_file(&made);
+    done
 }
 
 /// A sheet of pictures from across a video, with their times.
@@ -91,7 +125,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
     // One picture at the middle of each equal part.
     for k in 0..n {
         let at = length as f64 / S * (k as f64 + 0.5) / n as f64;
-        frames(from, at, 0.5, 1.0, 480, |img, t| {
+        frames(from, at, 0.5, 1.0, 480, None, |img, t| {
             shots.push((img, (at * S) as i64 + t));
             Err(String::new()) // one is enough
         })
@@ -176,9 +210,68 @@ mod tests {
         let length = { let _s = mf::Session::start().unwrap(); mf::duration(&cut).unwrap() } as f64 / S;
         assert!((0.9..=2.1).contains(&length), "{length} s");
         let gif = dir.join("out.gif");
-        eprintln!("{}", to_gif(&src, &gif, 0.5, 1.0, 10.0, 160).unwrap());
+        eprintln!("{}", to_gif(&src, &gif, 0.5, 1.0, 10.0, 160, &Default::default()).unwrap());
         let n = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(std::fs::File::open(&gif).unwrap())).unwrap().into_frames().count();
         assert!((8..=11).contains(&n), "{n} pictures");
+        // A jump shows the picture at that time.
+        let mut shown = None;
+        playback::play(&src, 2.6, |t, out| match out {
+            playback::Output::Picture { .. } => { shown = Some(t); false }
+            _ => true,
+        })
+        .unwrap();
+        assert!(shown.is_some_and(|t| (2.59..2.64).contains(&t)), "{shown:?}");
+        // What the decoder here can't read is played by Windows, from any time, and can be edited.
+        let wmv = dir.join("other.wmv");
+        {
+            let _s = mf::Session::start().unwrap();
+            mf::transcode(&src, &wmv, mf::Codec::Wmv, 0.4, 0, 0, 0, true, &Default::default()).unwrap();
+        }
+        let (mut times, mut samples) = (Vec::new(), 0);
+        playback::play(&wmv, 1.0, |t, out| {
+            match out {
+                playback::Output::Picture { width, height, bgra } => {
+                    assert_eq!((width, height, bgra.len()), (320, 240, 320 * 240 * 4));
+                    times.push(t);
+                }
+                playback::Output::Sound(a) => samples += a.samples.len(),
+                _ => {}
+            }
+            true
+        })
+        .unwrap();
+        assert!((55..=62).contains(&times.len()) && times[0] > 0.95 && times.windows(2).all(|t| t[1] > t[0]), "{times:?}");
+        assert!((150_000..=200_000).contains(&samples), "{samples}");
+        // (Graphics cards' encoders refuse pictures this small.)
+        export(&wmv, "mp4", 1.0, 2.0, true, &mf::Edit { crop: Some((0, 0, 48, 48)), ..Default::default() }).unwrap();
+        // 0.5 to 2.5 s without 1 to 1.5 s, the left half of the picture: the pictures and the
+        // sound after the cut come right after those before it.
+        let edit = mf::Edit { crop: Some((0, 20, 160, 100)), skip: Some((10_000_000, 15_000_000)), ..Default::default() };
+        for (name, sound) in [("in (edited).mp4", true), ("in (edited 2).mp4", false), ("in (edited).gif", true)] {
+            let to = export(&src, &name[name.len() - 3..], 0.5, 2.5, sound, &edit).unwrap();
+            assert_eq!(to, dir.join(name));
+            if name.ends_with("gif") {
+                let all = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(std::fs::File::open(&to).unwrap())).unwrap().into_frames().collect_frames().unwrap();
+                assert_eq!(all[0].buffer().dimensions(), (160, 100));
+                let ms: u32 = all.iter().map(|f| f.delay().numer_denom_ms()).map(|(n, d)| n / d).sum();
+                assert!((1400..=1600).contains(&ms), "{ms} ms");
+                continue;
+            }
+            assert_eq!(std::fs::read(&to).unwrap().windows(4).any(|b| b == b"soun"), sound, "{name}");
+            let _s = mf::Session::start().unwrap();
+            let mut seen: Vec<(i64, u8)> = Vec::new();
+            mf::decode(&to, |px, w, h, t| {
+                assert_eq!((w, h), (160, 100));
+                seen.push((t, px[2]));
+            })
+            .unwrap();
+            // (Blue tells which picture it was: two steps each.)
+            assert!((44..=46).contains(&seen.len()), "{} pictures", seen.len());
+            assert!(seen.windows(2).all(|p| (300_000..=370_000).contains(&(p[1].0 - p[0].0))), "{seen:?}");
+            assert!(seen[0].1.abs_diff(30) < 8 && seen[14].1.abs_diff(58) < 8 && seen[15].1.abs_diff(90) < 8, "{seen:?}");
+            let long = mf::duration(&to).unwrap() as f64 / S;
+            assert!((1.4..=1.6).contains(&long), "{name}: {long} s");
+        }
         let short = dir.join("short.gif");
         eprintln!("{}", gif_trim(&gif, &short, 0.3, 0.6).unwrap());
         let sheet_file = dir.join("sheet.png");
@@ -199,8 +292,9 @@ pub(crate) mod playback {
     use std::{collections::VecDeque, path::Path};
     use symphonia::core::{
         codecs::video::well_known::{extra_data::VIDEO_EXTRA_DATA_ID_AVC_DECODER_CONFIG, CODEC_ID_H264},
-        formats::{probe::Hint, TrackType},
+        formats::{probe::Hint, FormatReader, SeekMode, SeekTo, TrackType},
         io::MediaSourceStream,
+        units::{TimeBase, Timestamp},
     };
 
     pub struct Audio {
@@ -247,9 +341,83 @@ pub(crate) mod playback {
         })
     }
 
-    /// Stop when the receiver is dropped or replaced. Decode from the start when
-    /// jumping, since an arbitrary compressed sample may reference earlier frames.
+    /// A picture that needs no earlier one (an IDR).
+    fn is_key(data: &[u8], length: usize) -> bool {
+        let mut at = 0;
+        while let Some(head) = data.get(at..at + length) {
+            let size = head.iter().fold(0usize, |n, b| n << 8 | *b as usize);
+            if data.get(at + length).is_some_and(|b| b & 0x1F == 5) {
+                return true;
+            }
+            at = at.saturating_add(length).saturating_add(size);
+        }
+        false
+    }
+
+    /// Go to the last key picture at or before `start` seconds; to the beginning when none is found.
+    /// True: it's at a key picture.
+    fn jump(reader: &mut dyn FormatReader, id: u32, clock: TimeBase, length: usize, start: f64) -> Result<bool, String> {
+        let secs = |t: Timestamp| clock.calc_time_saturating(t).as_secs_f64();
+        let unit = secs(Timestamp::new(1_000_000)) / 1e6;
+        for back in [1., 4., 16., 64.] {
+            if unit <= 0. || start <= back / 4. {
+                break;
+            }
+            let ts = Timestamp::new(((start - back).max(0.) / unit) as i64);
+            if reader.seek(SeekMode::Accurate, SeekTo::Timestamp { ts, track_id: id }).is_err() {
+                break;
+            }
+            let mut key = None;
+            while let Ok(Some(packet)) = reader.next_packet() {
+                if packet.track_id != id {
+                    continue;
+                }
+                if secs(packet.pts) > start {
+                    break;
+                }
+                if is_key(&packet.data, length) {
+                    key = Some(packet.pts);
+                }
+            }
+            if let Some(ts) = key {
+                if reader.seek(SeekMode::Accurate, SeekTo::Timestamp { ts, track_id: id }).is_ok() {
+                    return Ok(true);
+                }
+                break;
+            }
+        }
+        reader.seek(SeekMode::Accurate, SeekTo::Timestamp { ts: Timestamp::new(0), track_id: id }).map(|_| false).map_err(|e| e.to_string())
+    }
+
+    /// H.264 with more pixels than this is too slow for the decoder here, so Windows plays it.
+    /// (u32::MAX: the decoder here plays every size.)
+    const LARGE: u32 = 1280 * 720;
+    const TOO_LARGE: &str = "Too large for the decoder here";
+
+    /// Play with the decoder here, or with Windows' own for what it can't read and for large
+    /// video. Stops when the receiver is dropped or replaced.
     pub fn play(path: &Path, start: f64, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
+        let shown = std::cell::Cell::new(false);
+        let mut emit = |t, out| {
+            shown.set(shown.get() || matches!(out, Output::Picture { .. }));
+            emit(t, out)
+        };
+        let here = play_here(path, start, LARGE, &mut emit);
+        let large = matches!(&here, Err(e) if e == TOO_LARGE);
+        if here.is_ok() || shown.get() {
+            return here;
+        }
+        let windows = crate::rec_native::mf::play(path, start, &mut emit);
+        if windows.is_err() && large && !shown.get() {
+            // (Unless nobody waits for it any more.)
+            return if emit(start, Output::Progress) { play_here(path, start, u32::MAX, emit) } else { Ok(()) };
+        }
+        windows
+    }
+
+    /// H.264. A jump decodes from the key picture before it, since other pictures are built on
+    /// earlier ones.
+    fn play_here(path: &Path, start: f64, largest: u32, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let source = MediaSourceStream::new(Box::new(file), Default::default());
         let mut reader = symphonia::default::get_probe()
@@ -265,6 +433,10 @@ pub(crate) mod playback {
                     .is_some_and(|v| v.codec == CODEC_ID_H264)
             })
             .ok_or("This viewer needs an H.264 video track.")?;
+        let video = track.codec_params.as_ref().and_then(|c| c.video());
+        if video.is_some_and(|v| v.width.unwrap_or(0) as u32 * v.height.unwrap_or(0) as u32 > largest) {
+            return Err(TOO_LARGE.into());
+        }
         let id = track.id;
         let clock = track.time_base.ok_or("Missing video time base")?;
         let extra = track
@@ -291,9 +463,11 @@ pub(crate) mod playback {
                 .ok()?;
             Some((t.id, t.time_base?, decoder))
         });
-        if audio_track.is_some() && audio.is_none() {
-            emit(start, Output::SilentTrack);
+        if audio_track.is_some() && audio.is_none() && !emit(start, Output::SilentTrack) {
+            return Ok(());
         }
+        // After a jump, pictures before the key picture can't be decoded.
+        let mut keyed = start <= 0. || !jump(reader.as_mut(), id, clock, length, start)?;
         let mut sounds = VecDeque::<(f64, Audio)>::new();
         let mut count = 0;
         let mut show = |frame: Frame, pts: f64, sounds: &mut VecDeque<(f64, Audio)>| -> Result<bool, String> {
@@ -316,6 +490,10 @@ pub(crate) mod playback {
         let mut decoded = 0;
         while let Some(packet) = reader.next_packet().map_err(|e| e.to_string())? {
             if packet.track_id == id {
+                keyed = keyed || is_key(&packet.data, length);
+                if !keyed {
+                    continue;
+                }
                 let pts = clock.calc_time_saturating(packet.pts).as_secs_f64();
                 if stamps.len() >= 256 {
                     return Err("Too many packets without a picture".into());
@@ -374,6 +552,52 @@ pub(crate) mod playback {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Windows plays large H.264: the same pictures at the same times as the decoder here.
+        #[test]
+        fn large_video_looks_the_same() {
+            use crate::rec_native::mf;
+            let file = std::env::temp_dir().join(format!("sharecrab-large-{}.mp4", crate::naming::random_u64()));
+            let (w, h) = (1920u32, 1080u32);
+            {
+                let _s = mf::Session::start().unwrap();
+                let wr = mf::Writer::new(&file, w, h, 30, 20_000, 0).unwrap();
+                for i in 0..30i64 {
+                    let px: Vec<u8> = (0..w * h).flat_map(|p| [(i * 8) as u8, (p % w / 8) as u8, 60, 255]).collect();
+                    wr.write(&px, i * 333_333, 333_333).unwrap();
+                }
+                wr.finish().unwrap();
+            }
+            assert_eq!(play_here(&file, 0., LARGE, |_, _| true), Err(TOO_LARGE.into()));
+            for start in [0., 0.5] {
+                let (mut here, mut windows) = (Vec::new(), Vec::new());
+                let keep = |all: &mut Vec<_>, t, out| {
+                    if let Output::Picture { width, height, bgra } = out {
+                        assert_eq!((width, height), (w, h));
+                        all.push((t, bgra.chunks_exact(4).step_by(9973).map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>()));
+                    }
+                    true
+                };
+                play_here(&file, start, u32::MAX, |t, out| keep(&mut here, t, out)).unwrap();
+                play(&file, start, |t, out| keep(&mut windows, t, out)).unwrap();
+                assert!(here.len() >= 14 && here.len() == windows.len(), "{} {}", here.len(), windows.len());
+                for ((t, a), (u, b)) in here.iter().zip(&windows) {
+                    assert!((t - u).abs() < 0.002, "{t} {u}");
+                    let off = a.iter().zip(b).flat_map(|(a, b)| (0..3).map(|c| a[c].abs_diff(b[c]))).max();
+                    assert!(off < Some(8), "{off:?} at {t}");
+                }
+            }
+            let _ = std::fs::remove_file(&file);
+        }
+
+        #[test]
+        fn key_pictures_are_found() {
+            assert!(is_key(&[0, 0, 0, 2, 9, 16, 0, 0, 0, 2, 101, 184], 4));
+            assert!(!is_key(&[0, 0, 0, 2, 9, 48, 0, 0, 0, 2, 97, 224], 4));
+            // Cut short.
+            assert!(!is_key(&[255, 255, 255, 255, 9], 4) && !is_key(&[0, 0], 4));
+        }
+
         #[test]
         #[ignore = "requires local test clips as documented in README.md"]
         fn avc_b_frames_and_audio_in_display_order() {

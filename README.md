@@ -42,21 +42,29 @@ from the uninstaller before removal. Sharecrab leaves Photos installed.
 Portable copies use the switch only for files opened inside Sharecrab.
 You can open a file directly with `Sharecrab.exe "C:\Pictures\example.jpg"`.
 
-Select **Edit** on a still image to adjust light, contrast, colour, warmth or sharpness.
-Rotate, mirror, flip, undo, redo or reset before choosing **Save PNG copy**.
-The copy is saved beside the original. **Done** hides the controls. Closing the viewer
-discards unsaved changes. The screenshot editor still handles annotations and cropping.
+Use the arrows at the sides, or the Left and Right keys, to see the other pictures and
+videos in the folder, sorted by name. Select **Edit photo** to open a still picture in the
+image editor. **Open file location** shows the file in its folder. Pictures and videos are
+always in the center and as large as the window allows.
+
+Keys in the viewer: F11 or a double-click switches full screen on and off, and Esc leaves it.
+For a video, F also switches full screen, and Space plays and pauses. Ctrl+C copies the
+picture at full size. Delete moves the file to the Recycle Bin after a question.
+
+Select **Edit video** to change a video. Drag the ends of the time line to trim it. **Cut out
+a part** marks a part in red, which is left out. **Crop** keeps the part of the picture that you
+mark. **Sound on** switches the sound off in the new file. Save the result as a new MP4, or as a
+GIF with 15 pictures a second and a width of 1280 at most. The original video does not change.
 
 The GPUI viewer uses Rust decoders and needs no separate VLC or FFmpeg installation.
 
 - Pictures include JPEG, PNG, APNG, GIF, WebP, BMP, TIFF, ICO, SVG, TGA, PNM, QOI,
   OpenEXR, HDR, DDS and farbfeld. SVG external files are disabled. Large images and
   animations have memory limits. GIFs stream through a bounded frame queue.
-- The first video decoder handles H.264/AVC tracks with AVC configuration in MP4 and
-  Matroska containers. M4V, MOV and 3GP files work only with compatible tracks.
-  Audio uses the first default track and supports mono or stereo playback, including AAC.
-  HEVC, VP9, AV1 and protected content are unsupported. Seeking decodes from the beginning
-  and can take time on long recordings.
+- Video files: MP4, M4V, MOV, MKV, 3GP, WebM, WMV, AVI, MPG, MPEG and M2TS. Sharecrab decodes
+  H.264 up to 1280 x 720 in MP4 and Matroska files. For larger H.264 and for other video, such as
+  HEVC, VP9, AV1 and WMV, it uses the decoders that Windows has. Some of these are free extensions in the Microsoft Store.
+  Protected content is unsupported. Seeking decodes from the key picture before the chosen time.
 
 ## Capturing
 

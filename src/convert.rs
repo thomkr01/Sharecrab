@@ -103,7 +103,7 @@ pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
             };
             let _s = mf::Session::start()?;
             let end = if o.end > o.start { (o.end * S) as i64 } else { 0 };
-            let t = mf::transcode(from, to, codec, bpp, o.width, (o.start * S) as i64, end, o.sound)?;
+            let t = mf::transcode(from, to, codec, bpp, o.width, (o.start * S) as i64, end, o.sound, &mf::Edit::default())?;
             Ok(format!(
                 "{} \u{00D7} {} at {} pictures a second, {:.1} s, {} kbps{}. Encoder: {}.",
                 t.width,
@@ -120,7 +120,7 @@ pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
             let mut rec: Option<crate::gifrec::GifRecorder> = None;
             let (mut end, mut count) = (0i64, 0u32);
             let fps = o.fps.clamp(1.0, 60.0);
-            crate::vidtools::frames(from, o.start, secs, fps, o.width, |img, t| {
+            crate::vidtools::frames(from, o.start, secs, fps, o.width, None, |img, t| {
                 let r = match rec.as_mut() {
                     Some(r) => r,
                     None if o.format == Format::Gif => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),

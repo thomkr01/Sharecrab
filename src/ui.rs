@@ -187,6 +187,8 @@ pub struct App {
     settings_part: usize,
     settings_search: String,
     before_view: Option<BeforeView>,
+    /// "Delete file" is being asked about.
+    deleting: Option<Item>,
     editor: Option<Entity<crate::editor::Editor>>,
     /// The editor's own window.
     editor_window: Option<AnyWindowHandle>,
@@ -418,6 +420,7 @@ impl App {
             settings_part: 0,
             settings_search: String::new(),
             before_view: None,
+            deleting: None,
             editor: None,
             editor_window: None,
             pins: Vec::new(),
@@ -970,10 +973,7 @@ impl App {
                         self.show_update_window(cx);
                     }
                 }
-                Event::EditFile(p) => {
-                    self.open_editor_file(&p, cx);
-                    self.bring_to_front(cx);
-                }
+                Event::EditFile(p) => self.open_editor_file(&p, cx),
                 Event::OpenAbout => {
                     // The About page's update card says the rest (no extra window on top).
                     self.update_hidden = true;
@@ -1712,9 +1712,13 @@ impl App {
     }
 
     fn open_editor_file(&mut self, p: &Path, cx: &mut Context<Self>) {
-        match image::open(p) {
-            Ok(img) => self.open_editor(crate::editor::Editor::new(img.to_rgba8(), Some(p.to_path_buf()), None), cx),
-            Err(e) => self.toast(format!("Couldn't open the picture: {e}"), true),
+        match crate::viewer::still(p) {
+            // Kinds that can't hold the edited picture (an SVG): "Save" makes a new picture.
+            Ok(img) => self.open_editor(crate::editor::Editor::new(img, saved_as(p).map(|_| p.to_path_buf()), None), cx),
+            Err(e) => {
+                self.toast(format!("Couldn't open the picture: {e}"), true);
+                self.bring_to_front(cx);
+            }
         }
     }
 
@@ -2056,16 +2060,51 @@ impl App {
     }
 }
 
-/// Save a picture over a file, in that file's format. Returns the new size in bytes.
+/// The format an edited picture is saved over this file in; None: that kind can't hold one.
+fn saved_as(path: &Path) -> Option<image::ImageFormat> {
+    use image::ImageFormat::*;
+    let format = image::ImageFormat::from_path(path).ok()?;
+    matches!(format, Png | Jpeg | WebP | Bmp | Tiff | Tga | Qoi).then_some(format)
+}
+
+/// Save a picture over a file, in that file's format. Returns the new size in bytes. The file is
+/// only touched once the new picture is ready.
 fn save_picture(img: &image::RgbaImage, path: &Path) -> Result<u64, String> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
-    let result = if ext == "jpg" || ext == "jpeg" {
-        image::DynamicImage::ImageRgba8(img.clone()).to_rgb8().save(path)
+    let format = saved_as(path).ok_or("this kind of file can't be saved")?;
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let result = if format == image::ImageFormat::Jpeg {
+        image::DynamicImage::ImageRgba8(img.clone()).to_rgb8().write_to(&mut bytes, format)
     } else {
-        img.save(path)
+        img.write_to(&mut bytes, format)
     };
     result.map_err(|e| e.to_string())?;
-    Ok(std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
+    let bytes = bytes.into_inner();
+    std::fs::write(path, &bytes).map_err(|e| e.to_string())?;
+    Ok(bytes.len() as u64)
+}
+
+/// Every kind offered for saving over really works.
+#[cfg(test)]
+#[test]
+fn edited_pictures_are_saved_over() {
+    let img = image::RgbaImage::from_pixel(300, 20, image::Rgba([9, 8, 7, 200]));
+    let file = |ext: &str| std::env::temp_dir().join(format!("sharecrab-save-{}.{ext}", std::process::id()));
+    for ext in crate::associations::IMAGES {
+        let p = file(ext);
+        std::fs::write(&p, "before").unwrap();
+        match saved_as(&p) {
+            Some(_) => {
+                assert!(save_picture(&img, &p).is_ok(), "{ext}");
+                assert_eq!(crate::viewer::still(&p).unwrap().dimensions(), (300, 20), "{ext}");
+            }
+            None => {
+                assert!(save_picture(&img, &p).is_err());
+                assert_eq!(std::fs::read(&p).unwrap(), b"before", "{ext}");
+            }
+        }
+        let _ = std::fs::remove_file(&p);
+    }
+    assert!(saved_as(&file("jfif")).is_some() && saved_as(&file("svg")).is_none());
 }
 
 /// A link without "https://" and cut to a readable length.
@@ -3381,17 +3420,27 @@ mod home {
                 does(if online { "Open link" } else { "Open link (show in folder)" }, |_, it, _| if it.url.is_empty() { tasks::show_in_folder(Path::new(&it.path)) } else { tasks::open_url(&it.url) }).enabled(online || exists),
                 does("Upload", |app, it, _| tasks::start_upload(app.shared.clone(), it.clone())).enabled(exists),
                 Mi::Line,
-                does("Remove from history", |app, it, cx| app.remove_item(it.id, false, cx)),
-                does("Delete file", |app, it, cx| app.remove_item(it.id, true, cx)).enabled(exists),
+                does("Remove from history", |app, it, cx| app.remove_item(it.id, cx)),
+                does("Delete file", |app, it, _| app.deleting = Some(it.clone())).enabled(exists),
             ]
         }
 
-        fn remove_item(&mut self, id: u64, delete_file: bool, cx: &mut Context<Self>) {
+        pub(super) fn delete_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+            let answer = App::with(cx, |app, yes: bool, _, cx| app.delete_file(yes, cx));
+            Some(ask_delete(&self.deleting.as_ref()?.file_name(), answer).into_any_element())
+        }
+
+        /// The question's answer. The file leaves the list once it's gone.
+        pub(super) fn delete_file(&mut self, yes: bool, cx: &mut Context<Self>) {
+            let Some(it) = self.deleting.take().filter(|_| yes) else { return };
+            let owner = self.hwnd;
+            let id = it.id;
+            in_background(cx, move || crate::viewer::recycle(Path::new(&it.path), owner).then_some(()), move |app, (), cx| app.remove_item(id, cx));
+        }
+
+        fn remove_item(&mut self, id: u64, cx: &mut Context<Self>) {
             if let Some(pos) = self.items.iter().position(|i| i.id == id) {
                 let it = self.items.remove(pos);
-                if delete_file {
-                    let _ = std::fs::remove_file(&it.path);
-                }
                 self.thumbs.forget(&it.path, cx);
                 let mut all = self.items.clone();
                 all.reverse();
@@ -3705,13 +3754,6 @@ mod pages {
             let guide = self.viewer_restore.as_ref().map(|guide| {
                 col().mb(px(6.0)).children(guide.lines().map(|l| text(l.to_string()))).child(div().flex().child(link("default-apps", "Windows Default Apps", |_, _| crate::associations::defaults())))
             });
-            let open = App::on(cx, |_, _, cx| {
-                let question = || {
-                    crate::viewer::pick();
-                    None::<()>
-                };
-                ask(cx, question, |_, _, _| {});
-            });
             // Read every time: Task Manager's Startup apps switch changes the same setting.
             let starts = App::with(cx, |_, on, _, _| crate::autostart::set_enabled(on));
             // Also read live: it's the same switch as in Windows Settings.
@@ -3727,7 +3769,6 @@ mod pages {
                         .child(text("Sharecrab Viewer").text_size(px(18.0)).line_height(px(24.0)).mb(px(6.0)))
                         .child(card_switch("viewer", "\u{E8B9}", "Use the built-in viewer", help, s.internal_viewer, viewer))
                         .children(guide)
-                        .child(div().flex().child(btn("Open a picture or video…").click(open)))
                         .child(rule().my(px(8.0)))
                         .child(card_switch("autostart", "\u{E7E8}", "Start with Windows", "It's also in Task Manager › Startup apps, where it can be switched too.", crate::autostart::is_enabled(), starts))
                         .child(toggle(cx, "start-in-tray", "\u{E921}", "Start in the tray", "When it starts with Windows: quietly by the clock. Off: the window opens, in the middle of the screen.", s.start_in_tray, |s, v| s.start_in_tray = v))
@@ -3738,7 +3779,7 @@ mod pages {
                     "corner-picture",
                     "\u{E91B}",
                     "Picture in the corner after a screenshot",
-                    "Shown a few seconds, longer while the pointer is on it. Click it to edit, right-click to close. It never takes the focus, so a fullscreen game stays fullscreen.",
+                    "Shown a few seconds, longer while the pointer is on it. Click it to edit, right-click to close. Not shown over a fullscreen or borderless program.",
                     s.toast_preview,
                     |s, v| s.toast_preview = v,
                 ))
@@ -4932,6 +4973,7 @@ mod dialogs {
                 || self.leaving.is_some()
                 || self.installed_note.is_some()
                 || self.update_over_page()
+                || self.deleting.is_some()
                 || self.over_questions()
         }
 
@@ -4958,13 +5000,22 @@ mod dialogs {
                 self.link_upload_view(cx),
                 self.import_report_view(cx),
                 self.import_view(window, cx),
+                self.delete_view(cx),
             ];
             all.into_iter().flatten().collect()
         }
 
         /// The keys of what's open over the page. Esc answers the update questions (and the editor's);
         /// the others wait for a button. Returns whether one took the key.
-        pub(super) fn dialog_key(&mut self, e: &gpui::KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        pub(super) fn dialog_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+            if self.deleting.is_some() {
+                let yes = e.keystroke.key == "enter";
+                let takes = (yes || e.keystroke.key == "escape") && !for_control(e, window, cx);
+                if takes && !e.is_held && !e.keystroke.modifiers.modified() {
+                    self.delete_file(yes, cx);
+                }
+                return takes;
+            }
             if self.over_questions() {
                 return false;
             }

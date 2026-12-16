@@ -3111,7 +3111,7 @@ mod tests {
 }
 
 pub(crate) mod photo_edit {
-    //! Non-destructive adjustments shared by the annotation editor and the GPUI viewer.
+    //! Non-destructive adjustments for the editor.
     use crate::imgtools::{adjust, Adjust};
     use image::{imageops, RgbaImage};
 

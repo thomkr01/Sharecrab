@@ -665,31 +665,74 @@ pub(crate) mod viewer {
             .is_ok()
     }
 
+    fn known(path: &Path) -> bool {
+        let ext = extension(path);
+        IMAGES.iter().chain(VIDEOS).any(|e| ext == *e)
+    }
+
     pub fn supported_file(path: &Path) -> bool {
-        path.extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| {
-                IMAGES
-                    .iter()
-                    .chain(VIDEOS)
-                    .any(|e| ext.eq_ignore_ascii_case(e))
-            })
-            && path.is_file()
+        known(path) && path.is_file()
+    }
+
+    /// The pictures and videos in this file's folder, in the order Windows sorts names. The file
+    /// itself has its place among them also when it's gone.
+    fn folder_files(path: &Path) -> Vec<PathBuf> {
+        let wide = |p: &PathBuf| -> Vec<u16> {
+            p.file_name().unwrap_or_default().to_string_lossy().encode_utf16().chain([0]).collect()
+        };
+        let Some(entries) = path.parent().and_then(|d| std::fs::read_dir(d).ok()) else { return Vec::new() };
+        let mut files: Vec<_> = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| e.path()).filter(|p| known(p)).map(|p| (wide(&p), p)).collect();
+        if !files.iter().any(|(_, p)| p.file_name() == path.file_name()) {
+            files.push((wide(&path.to_path_buf()), path.to_path_buf()));
+        }
+        files.sort_by(|a, b| unsafe { windows_sys::Win32::UI::Shell::StrCmpLogicalW(a.0.as_ptr(), b.0.as_ptr()) }.cmp(&0));
+        files.into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// The next (or previous) file in the folder; after the last comes the first.
+    fn neighbour(path: &Path, forward: bool) -> Option<PathBuf> {
+        let files = folder_files(path);
+        let at = files.iter().position(|p| p.file_name() == path.file_name())?;
+        let to = if forward { at + 1 } else { at + files.len() - 1 } % files.len();
+        (to != at).then(|| files[to].clone())
+    }
+
+    /// Open a picture of any kind the viewer knows in the running Sharecrab's editor, or start it.
+    fn edit(path: &Path) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg("--edit").arg(path).spawn();
+        }
+    }
+
+    /// Into the Recycle Bin. Where there is none (a USB stick, a network folder), Windows asks
+    /// before it deletes for good; it also says what went wrong. True: the file is gone.
+    pub fn recycle(path: &Path, owner: isize) -> bool {
+        // A thread of its own: Windows may ask something there.
+        std::thread::scope(|s| s.spawn(|| recycle_here(path, owner)).join().unwrap_or(false))
+    }
+
+    fn recycle_here(path: &Path, owner: isize) -> bool {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
+        let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+        unsafe {
+            let com = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+            let mut job: SHFILEOPSTRUCTW = std::mem::zeroed();
+            job.hwnd = owner as _;
+            job.wFunc = FO_DELETE;
+            job.pFrom = from.as_ptr();
+            job.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
+            let done = SHFileOperationW(&mut job) == 0;
+            if com {
+                CoUninitialize();
+            }
+            done && !path.exists()
+        }
     }
 
     pub fn open_preferred(path: &Path) -> bool {
         PREFERRED.load(Ordering::Relaxed) && supported_file(path) && launch(path)
-    }
-
-    pub fn pick() {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Pictures", IMAGES)
-            .add_filter("Videos", VIDEOS)
-            .add_filter("All files", &["*"])
-            .pick_file()
-        {
-            launch(&path);
-        }
     }
 
     const LIMIT: u64 = 512 * 1024 * 1024;
@@ -773,8 +816,17 @@ pub(crate) mod viewer {
         Ok(vec![Frame::new(picture.into_rgba8())])
     }
 
-    fn picture(path: &Path, ext: &str) -> Result<Arc<RenderImage>, String> {
-        let mut data = decode(path, ext)?;
+    fn extension(path: &Path) -> String {
+        path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase()
+    }
+
+    /// A picture for the editor (an animation's first frame).
+    pub fn still(path: &Path) -> Result<image::RgbaImage, String> {
+        Ok(decode(path, &extension(path))?.swap_remove(0).into_buffer())
+    }
+
+    fn picture(path: &Path) -> Result<Arc<RenderImage>, String> {
+        let mut data = decode(path, &extension(path))?;
         for frame in &mut data {
             for p in frame.buffer_mut().pixels_mut() {
                 p.0.swap(0, 2);
@@ -851,6 +903,8 @@ pub(crate) mod viewer {
         started: Option<Instant>,
         offset: f64,
         paused: bool,
+        /// Paused after a jump: its first picture is still to come.
+        waiting: bool,
         muted: bool,
         ended: bool,
         status: String,
@@ -882,6 +936,7 @@ pub(crate) mod viewer {
                 started: None,
                 offset,
                 paused: false,
+                waiting: false,
                 muted: false,
                 ended: false,
                 status: "Loading…".into(),
@@ -890,14 +945,24 @@ pub(crate) mod viewer {
         fn time(&self) -> f64 {
             self.offset + self.started.map_or(0., |at| at.elapsed().as_secs_f64())
         }
+        /// Go to `time` and play from there, or show only its picture. What's shown stays until then.
+        fn seek(&mut self, time: f64, play: bool) {
+            let mut next = Self::open(self.path.clone(), time);
+            next.frame = self.frame.take();
+            next.muted = self.muted;
+            (next.paused, next.waiting) = (!play, !play);
+            *self = next;
+        }
         fn control(&mut self, action: &str, window: &mut Window) {
             match action {
                 "Play / pause" if !self.ended => {
                     self.paused = !self.paused;
+                    // After a jump the clock starts with the first picture.
+                    let waited = std::mem::take(&mut self.waiting);
                     if self.paused {
                         self.offset = self.time();
                         self.started = None;
-                    } else if self.frame.is_some() {
+                    } else if self.frame.is_some() && !waited {
                         self.started = Some(Instant::now());
                     }
                     if let Some(speaker) = &self.speaker {
@@ -925,8 +990,16 @@ pub(crate) mod viewer {
                 }
             }
         }
+        fn picture(&mut self, width: u32, height: u32, bgra: Vec<u8>, window: &mut Window) {
+            if let Some(pixels) = image::RgbaImage::from_raw(width, height, bgra) {
+                let frame = Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
+                if let Some(old) = self.frame.replace(frame) {
+                    let _ = window.drop_image(old);
+                }
+            }
+        }
         fn tick(&mut self, window: &mut Window) {
-            if self.paused || self.ended {
+            if (self.paused && !self.waiting) || self.ended {
                 return;
             }
             window.request_animation_frame();
@@ -940,6 +1013,7 @@ pub(crate) mod viewer {
                             self.offset = self.time();
                             self.started = None;
                             self.ended = true;
+                            self.waiting = false;
                             self.status = if let Ok(Err(e)) = end {
                                 e
                             } else {
@@ -955,6 +1029,14 @@ pub(crate) mod viewer {
                 }
                 if matches!(output, Output::SilentTrack) {
                     self.status = "Unsupported audio".into();
+                    continue;
+                }
+                if self.waiting {
+                    if let Output::Picture { width, height, bgra } = output {
+                        self.picture(width, height, bgra, window);
+                        self.waiting = false;
+                        return;
+                    }
                     continue;
                 }
                 if self.started.is_none() {
@@ -977,14 +1059,7 @@ pub(crate) mod viewer {
                         width,
                         height,
                         bgra,
-                    } => {
-                        if let Some(pixels) = image::RgbaImage::from_raw(width, height, bgra) {
-                            let frame = Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
-                            if let Some(old) = self.frame.replace(frame) {
-                                let _ = window.drop_image(old);
-                            }
-                        }
-                    }
+                    } => self.picture(width, height, bgra, window),
                     Output::Sound(audio) if !self.muted => {
                         if self.speaker.is_none() {
                             self.speaker = Speaker::new(&audio);
@@ -1001,287 +1076,522 @@ pub(crate) mod viewer {
         }
     }
 
-    pub(crate) mod adjust {
-        use super::*;
-        use crate::photo_edit::{Recipe, Turn};
-        use image::RgbaImage;
+    enum Media {
+        Video(Video),
+        Picture(Arc<RenderImage>),
+        Note(String),
+    }
 
-        pub(super) struct Photo {
-            original: Arc<RenderImage>,
-            pub image: Arc<RenderImage>,
-            retired: Option<Arc<RenderImage>>,
-            source: PathBuf,
-            pub editing: bool,
-            pub busy: bool,
-            status: String,
-            history: Vec<Recipe>,
-            pos: usize,
+    /// What's dragged on the time line.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Grip {
+        Start,
+        End,
+        CutStart,
+        CutEnd,
+        Now,
+    }
+
+    /// Editing a video. Nothing is changed until it's saved as a new file. Times in seconds.
+    struct Edit {
+        length: f64,
+        start: f64,
+        end: f64,
+        cut: Option<(f64, f64)>,
+        /// The part of the picture that's kept (left, top, right, bottom; 0 to 1).
+        crop: Option<[f32; 4]>,
+        /// The crop button is on: a drag on the picture marks what's kept.
+        cropping: bool,
+        grip: Option<Grip>,
+        anchor: (f32, f32),
+        /// Where the time line's pointer wants to be; the newest one counts.
+        want: Option<f64>,
+        /// Saving: how far it is (100 ns, in the video's own time).
+        saving: Option<Arc<std::sync::atomic::AtomicI64>>,
+        note: String,
+    }
+
+    /// The shortest part that can be kept or cut out.
+    const SHORT: f64 = 0.1;
+    /// The smallest crop in pixels: encoders take no less.
+    const SMALL: u32 = 48;
+
+    impl Edit {
+        fn new(length: f64) -> Self {
+            Self { length, start: 0., end: length, cut: None, crop: None, cropping: false, grip: None, anchor: (0., 0.), want: None, saving: None, note: String::new() }
         }
 
-        #[derive(Clone, Copy)]
-        enum Edit {
-            Level(usize, f32),
-            Transform(Turn),
-            Reset,
-            Undo,
-            Redo,
-            Save,
+        /// The grip nearest to `t`, when it's within `reach`.
+        fn nearest(&self, t: f64, reach: f64) -> Grip {
+            let cut = self.cut.map(|(a, b)| [(Grip::CutStart, a), (Grip::CutEnd, b)]);
+            [(Grip::Start, self.start), (Grip::End, self.end)]
+                .into_iter()
+                .chain(cut.into_iter().flatten())
+                .map(|(g, at)| (g, (at - t).abs()))
+                .filter(|(_, d)| *d <= reach)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(Grip::Now, |(g, _)| g)
         }
 
-        fn rgba(frame: &RenderImage) -> RgbaImage {
-            let size = frame.size(0);
-            let mut data = frame.as_bytes(0).unwrap().to_vec();
-            for p in data.chunks_exact_mut(4) {
-                p.swap(0, 2);
+        /// Move what's held to `t`, as far as the others let it. Where it is then.
+        fn drag(&mut self, grip: Grip, t: f64) -> f64 {
+            let (first, last) = self.cut.unwrap_or((self.end, self.start));
+            let between = |low: f64, high: f64| t.clamp(low, high.max(low));
+            match grip {
+                Grip::Start => {
+                    self.start = between(0., first - SHORT);
+                    self.start
+                }
+                Grip::End => {
+                    self.end = between(last + SHORT, self.length);
+                    self.end
+                }
+                Grip::CutStart => {
+                    let at = between(self.start + SHORT, last - SHORT);
+                    self.cut = Some((at, last));
+                    at
+                }
+                Grip::CutEnd => {
+                    let at = between(first + SHORT, self.end - SHORT);
+                    self.cut = Some((first, at));
+                    at
+                }
+                Grip::Now => between(0., self.length),
             }
-            RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, data).unwrap()
         }
 
-        fn save_copy(source: &Path, frame: &RenderImage) -> Result<PathBuf, String> {
-            use std::io::{BufWriter, Write};
-            let path = crate::imgtools::beside(source, "edited", "png");
-            let file = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
-            let mut out = BufWriter::new(file);
-            let result = rgba(frame)
-                .write_to(&mut out, image::ImageFormat::Png)
-                .map_err(|e| e.to_string())
-                .and_then(|_| out.flush().map_err(|e| e.to_string()));
-            drop(out);
-            if let Err(e) = result {
-                let _ = std::fs::remove_file(&path);
-                return Err(e);
-            }
-            Ok(path)
+        /// The middle third of what's kept is cut out, to be moved from there; or nothing is.
+        fn switch_cut(&mut self) {
+            let third = (self.end - self.start) / 3.;
+            self.cut = if self.cut.is_some() || third < SHORT { None } else { Some((self.start + third, self.end - third)) };
         }
 
-        impl Photo {
-            pub fn new(image: Arc<RenderImage>, source: PathBuf) -> Self {
-                Self {
-                    original: image.clone(),
-                    image,
-                    source,
-                    retired: None,
-                    editing: false,
-                    busy: false,
-                    status: String::new(),
-                    history: vec![Recipe::default()],
-                    pos: 0,
+        fn kept(&self) -> f64 {
+            self.end - self.start - self.cut.map_or(0., |(a, b)| b - a)
+        }
+
+        /// The crop in pixels, even as the encoders need them.
+        fn crop_pixels(&self, width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
+            let [l, t, r, b] = self.crop?;
+            let at = |v: f32, size: u32| (v * size as f32).round() as u32;
+            let (x, y) = (at(l, width).min(width.saturating_sub(SMALL)), at(t, height).min(height.saturating_sub(SMALL)));
+            let (w, h) = ((at(r, width).max(x) - x).max(SMALL) & !1, (at(b, height).max(y) - y).max(SMALL) & !1);
+            (w + x <= width && h + y <= height).then_some((x, y, w, h))
+        }
+    }
+
+    fn clock(t: f64) -> String {
+        format!("{}:{:04.1}", (t / 60.) as u32, t % 60.)
+    }
+
+    struct Viewer {
+        path: PathBuf,
+        /// A video is being edited.
+        edit: Option<Edit>,
+        media: Media,
+        /// A picture is being read. One at a time: stepping fast doesn't pile up work.
+        loading: bool,
+        /// "Delete this file?" is being asked.
+        asking: bool,
+        /// Pictures no longer shown, to be taken off the graphics card.
+        retired: Vec<Arc<RenderImage>>,
+        focus: gpui::FocusHandle,
+    }
+
+    impl Viewer {
+        fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+            let focus = cx.focus_handle();
+            window.focus(&focus);
+            let mut viewer = Self { path, edit: None, media: Media::Note(String::new()), loading: false, asking: false, retired: Vec::new(), focus };
+            viewer.load(window, cx);
+            viewer
+        }
+
+        fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            let path = self.path.clone();
+            self.edit = None;
+            window.set_window_title(&format!(
+                "{} — Sharecrab Viewer",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            let media = if !path.is_file() {
+                Media::Note("File not found".into())
+            } else if VIDEOS.contains(&extension(&path).as_str()) || is_gif(&path) {
+                Media::Video(Video::open(path, 0.))
+            } else {
+                if !self.loading {
+                    self.loading = true;
+                    let job = cx.background_spawn({
+                        let path = path.clone();
+                        async move { picture(&path) }
+                    });
+                    cx.spawn_in(window, async move |this, cx| {
+                        let loaded = job.await;
+                        let _ = this.update_in(cx, |view, window, cx| {
+                            view.loading = false;
+                            if view.path == path {
+                                view.show(loaded.map(Media::Picture).unwrap_or_else(Media::Note));
+                                cx.notify();
+                            } else if !matches!(view.media, Media::Video(_)) {
+                                // Another file was chosen meanwhile.
+                                view.load(window, cx);
+                            }
+                        });
+                    })
+                    .detach();
                 }
+                // What was shown stays until the next picture is there; a video stops.
+                match &self.media {
+                    Media::Video(_) => Media::Note(String::new()),
+                    _ => return,
+                }
+            };
+            self.show(media);
+            cx.notify();
+        }
+
+        fn show(&mut self, media: Media) {
+            match std::mem::replace(&mut self.media, media) {
+                Media::Picture(old) => self.retired.push(old),
+                Media::Video(old) => self.retired.extend(old.frame),
+                Media::Note(_) => {}
             }
-            pub fn release_old(&mut self, w: &mut Window) {
-                if let Some(old) = self.retired.take() {
-                    let _ = w.drop_image(old);
-                }
+        }
+
+        fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+            if let Some(path) = neighbour(&self.path, forward) {
+                self.path = path;
+                self.load(window, cx);
             }
-            fn edit(&mut self, action: Edit, cx: &mut Context<Viewer>) {
-                if self.busy {
-                    return;
-                }
-                let mut next = self.history[self.pos];
-                let old = self.pos;
-                match action {
-                    Edit::Undo if self.pos > 0 => self.pos -= 1,
-                    Edit::Redo if self.pos + 1 < self.history.len() => self.pos += 1,
-                    Edit::Undo | Edit::Redo => return,
-                    Edit::Reset => next = Recipe::default(),
-                    Edit::Transform(t) => next.turn(t),
-                    Edit::Level(i, step) => {
-                        let a = &mut next.levels;
-                        let v = &mut [
-                            &mut a.light,
-                            &mut a.contrast,
-                            &mut a.colour,
-                            &mut a.warmth,
-                            &mut a.sharpness,
-                        ][i];
-                        **v = (**v + step).clamp(if i == 4 { 0. } else { -100. }, 100.);
+        }
+
+        /// The shown picture at its full size, from its file.
+        fn copy(&self, window: &mut Window, cx: &mut Context<Self>) {
+            let path = self.path.clone();
+            let job = cx.background_spawn(async move { still(&path).and_then(|p| crate::tasks::copy_image(&p)) });
+            cx.spawn_in(window, async move |_, cx| {
+                let title = job.await.map_or_else(|e| format!("Couldn't copy: {e}"), |()| "Copied to clipboard".into());
+                let _ = cx.update(|window, _| window.set_window_title(&title));
+            })
+            .detach();
+        }
+
+        fn answer(&mut self, delete: bool, window: &mut Window, cx: &mut Context<Self>) {
+            self.asking = false;
+            window.focus(&self.focus);
+            cx.notify();
+            if !delete {
+                return;
+            }
+            let (path, owner) = (self.path.clone(), crate::ui::hwnd_of(window));
+            let job = cx.background_spawn({
+                let path = path.clone();
+                async move { recycle(&path, owner) }
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let gone = job.await;
+                let _ = this.update_in(cx, |view, window, cx| {
+                    if gone && view.path == path {
+                        view.path = neighbour(&path, true).unwrap_or(path);
+                        view.load(window, cx);
                     }
-                    Edit::Save => {
-                        self.busy = true;
-                        self.status = "Saving…".into();
-                        let path = self.source.clone();
-                        let frame = self.image.clone();
-                        let job = cx.background_spawn(async move { save_copy(&path, &frame) });
-                        cx.spawn(async move |this, cx| {
-                            let result = job.await;
-                            let _ = this.update(cx, |view, cx| {
-                                if let Media::Picture(photo) = &mut view.media {
-                                    photo.busy = false;
-                                    photo.status = match result {
-                                        Ok(p) => format!("Saved {}", p.display()),
-                                        Err(e) => format!("Could not save. {e}"),
-                                    };
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .detach();
-                        cx.notify();
-                        return;
-                    }
-                }
-                if self.pos == old {
-                    if next == self.history[old] {
-                        return;
-                    }
-                    self.history.truncate(old + 1);
-                    self.history.push(next);
-                    self.pos += 1;
-                }
-                let recipe = self.history[self.pos];
-                let original = self.original.clone();
-                self.busy = true;
-                self.status = "Updating…".into();
-                let job = cx.background_spawn(async move {
-                    if recipe == Recipe::default() {
-                        return original;
-                    }
-                    let mut pixels = recipe.apply(rgba(&original));
-                    for p in pixels.pixels_mut() {
-                        p.0.swap(0, 2);
-                    }
-                    Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
                 });
-                cx.spawn(async move |this, cx| {
-                    let updated = job.await;
-                    let _ = this.update(cx, |view, cx| {
-                        if let Media::Picture(photo) = &mut view.media {
-                            photo.retired = Some(std::mem::replace(&mut photo.image, updated));
-                            photo.status.clear();
-                            photo.busy = false;
+            })
+            .detach();
+        }
+
+        fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            let path = self.path.clone();
+            let job = cx.background_spawn({
+                let path = path.clone();
+                async move {
+                    use crate::rec_native::mf;
+                    let _s = mf::Session::start().ok()?;
+                    mf::duration(&path).map(|t| t as f64 / 1e7).filter(|t| *t > SHORT * 3.)
+                }
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let length = job.await;
+                let _ = this.update_in(cx, |view, window, cx| {
+                    if view.path != path {
+                        return;
+                    }
+                    let Media::Video(video) = &mut view.media else { return };
+                    match length {
+                        Some(length) => {
+                            let at = if video.ended { 0. } else { video.time().min(length - 0.05) };
+                            video.seek(at, false);
+                            view.edit = Some(Edit::new(length));
+                        }
+                        None => window.set_window_title("Windows can't edit this video"),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        /// Play from here, over the cut part, up to the end of what's kept; or pause.
+        fn edit_play(&mut self, window: &mut Window) {
+            let (Some(edit), Media::Video(video)) = (&self.edit, &mut self.media) else { return };
+            let at = video.time();
+            if video.paused || video.ended {
+                let inside = !video.ended && at >= edit.start && at < edit.end - 0.05;
+                video.seek(if inside { at } else { edit.start }, true);
+            } else {
+                video.control("Play / pause", window);
+            }
+        }
+
+        /// Where the picture is while editing: what the time line wants, and what isn't kept.
+        fn edit_tick(&mut self, window: &mut Window) {
+            let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
+            if edit.saving.is_some() {
+                window.request_animation_frame();
+            }
+            if !video.waiting {
+                if let Some(t) = edit.want.take() {
+                    video.seek(t.min(edit.length - 0.05).max(0.), false);
+                    window.request_animation_frame();
+                }
+            }
+            if video.paused || video.ended {
+                return;
+            }
+            let t = video.time();
+            if t >= edit.end {
+                video.control("Play / pause", window);
+            } else if let Some((_, to)) = edit.cut.filter(|(a, b)| (*a..*b).contains(&t)) {
+                video.seek(to, true);
+            }
+        }
+
+        fn save_edit(&mut self, ext: &str, window: &mut Window, cx: &mut Context<Self>) {
+            let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
+            let Some(size) = video.frame.as_ref().map(|f| f.size(0)) else { return };
+            if !video.paused && !video.ended {
+                video.control("Play / pause", window);
+            }
+            let units = |t: f64| (t * 1e7) as i64;
+            let how = crate::rec_native::mf::Edit {
+                crop: edit.crop_pixels(size.width.0 as u32, size.height.0 as u32),
+                skip: edit.cut.map(|(a, b)| (units(a), units(b))),
+                at: Arc::new(std::sync::atomic::AtomicI64::new(units(edit.start))),
+            };
+            edit.saving = Some(how.at.clone());
+            edit.note.clear();
+            let (from, ext) = (self.path.clone(), ext.to_string());
+            let (start, end, sound) = (edit.start, edit.end, !video.muted);
+            let job = cx.background_spawn(async move { crate::vidtools::export(&from, &ext, start, end, sound, &how) });
+            cx.spawn_in(window, async move |this, cx| {
+                let done = job.await;
+                let _ = this.update_in(cx, |view, window, cx| {
+                    match done {
+                        // The new file is shown.
+                        Ok(to) => {
+                            view.path = to;
+                            view.load(window, cx);
+                        }
+                        Err(e) => {
+                            if let Some(edit) = &mut view.edit {
+                                edit.saving = None;
+                                edit.note = e;
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        /// The time line: what's kept is blue, what's cut out is red.
+        fn time_line(&self, edit: &Edit, now: f64, cx: &mut Context<Self>) -> impl IntoElement {
+            use crate::icons::{geo::*, pad, At, Press, Touch};
+            const SIDE: f32 = 16.;
+            let (length, start, end, cut) = (edit.length, edit.start, edit.end, edit.cut);
+            let says = match &edit.saving {
+                Some(at) => {
+                    let t = at.load(Ordering::Relaxed) as f64 / 1e7;
+                    format!("Saving… {:.0} %", ((t - start) / (end - start)).clamp(0., 1.) * 100.)
+                }
+                None if !edit.note.is_empty() => edit.note.clone(),
+                None if edit.cropping && edit.crop.is_none() => "Drag on the picture to mark what is kept".into(),
+                None => format!("{} to {}   New length {}", clock(start), clock(end), clock(edit.kept())),
+            };
+            let view = cx.weak_entity();
+            div().h(px(58.)).flex_none().bg(rgb(0x192433)).child(pad(
+                "time-line",
+                move |b, r, _| {
+                    let x = |t: f64| r.left() + SIDE + (t / length) as f32 * (r.width() - SIDE * 2.);
+                    let bar = |a: f64, b: f64| Rect::from_min_max(pos2(x(a), r.top() + 12.), pos2(x(b), r.top() + 28.));
+                    let (blue, red, white) = (Color32::from_rgb(0x3d, 0x8b, 0xd9), Color32::from_rgb(0xa8, 0x3c, 0x3c), Color32::from_rgb(0xf1, 0xf5, 0xfa));
+                    b.fill(bar(0., length), 3., Color32::from_rgb(0x2b, 0x35, 0x42));
+                    b.fill(bar(start, end), 0., blue);
+                    if let Some((from, to)) = cut {
+                        b.fill(bar(from, to), 0., red);
+                    }
+                    for t in [Some(start), Some(end), cut.map(|c| c.0), cut.map(|c| c.1)].into_iter().flatten() {
+                        b.fill(Rect::from_center_size(pos2(x(t), r.top() + 20.), vec2(8., 26.)), 3., white);
+                    }
+                    b.line(pos2(x(now), r.top() + 4.), pos2(x(now), r.top() + 36.), 2., Color32::from_rgb(0xff, 0xd2, 0x4d));
+                    b.text(pos2(r.left() + SIDE, r.top() + 39.), At::LeftTop, &says, 13., white);
+                },
+                move |t: Touch, _, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        let (Some(edit), Media::Video(video)) = (&mut view.edit, &mut view.media) else { return };
+                        if edit.saving.is_some() {
+                            return;
+                        }
+                        let wide = (t.rect.width() - SIDE * 2.).max(1.) as f64;
+                        let at = (t.at.x - t.rect.left() - SIDE) as f64 / wide * edit.length;
+                        match t.press {
+                            Press::Down => edit.grip = Some(edit.nearest(at, 9. / wide * edit.length)),
+                            Press::Drag => {}
+                            Press::Up | Press::Over => {
+                                edit.grip = None;
+                                return;
+                            }
+                        }
+                        if let Some(grip) = edit.grip {
+                            edit.want = Some(edit.drag(grip, at));
+                            video.paused = true;
                             cx.notify();
                         }
                     });
-                })
-                .detach();
-                cx.notify();
-            }
+                },
+            ))
+        }
 
-            pub fn panel(&self, cx: &Context<Viewer>) -> impl IntoElement + use<> {
-                let button = |id: usize, name: &'static str, op: Edit, enabled: bool| {
-                    let active = enabled && !self.busy;
-                    div()
-                        .id(("adjust", id))
-                        .rounded_md()
-                        .px_2()
-                        .py_1()
-                        .bg(rgb(if id == 20 { 0x11658b } else { 0x293b51 }))
-                        .child(name)
-                        .when(!active, |d| d.opacity(0.45))
-                        .when(active, |d| {
-                            d.cursor_pointer()
-                                .hover(|s| s.bg(rgb(0x365579)))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    if let Media::Picture(p) = &mut v.media {
-                                        p.edit(op, cx)
+        /// The crop on the picture, which is `width` by `height` and as big as fits.
+        fn crop_box(&self, edit: &Edit, width: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+            use crate::icons::{geo::*, pad, Press, Touch};
+            let crop = edit.crop;
+            let place = move |r: Rect| {
+                let k = (r.width() / width).min(r.height() / height);
+                Rect::from_center_size(r.center(), vec2(width * k, height * k))
+            };
+            let view = cx.weak_entity();
+            div().absolute().inset_0().occlude().child(
+                pad(
+                    "crop",
+                    move |b, r, _| {
+                        let Some([x0, y0, x1, y1]) = crop else { return };
+                        let p = place(r);
+                        let at = |x: f32, y: f32| pos2(p.left() + x * p.width(), p.top() + y * p.height());
+                        let kept = Rect::from_min_max(at(x0, y0), at(x1, y1));
+                        let dim = Color32::from_black_alpha(150);
+                        b.fill(Rect::from_min_max(p.min, pos2(p.right(), kept.top())), 0., dim);
+                        b.fill(Rect::from_min_max(pos2(p.left(), kept.bottom()), p.max), 0., dim);
+                        b.fill(Rect::from_min_max(pos2(p.left(), kept.top()), kept.left_bottom()), 0., dim);
+                        b.fill(Rect::from_min_max(kept.right_top(), pos2(p.right(), kept.bottom())), 0., dim);
+                        b.edge(kept, 0., 2., Color32::from_rgb(0xff, 0xd2, 0x4d));
+                    },
+                    move |t: Touch, _, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            let Some(edit) = view.edit.as_mut().filter(|e| e.saving.is_none()) else { return };
+                            let p = place(t.rect);
+                            let (x, y) = (((t.at.x - p.left()) / p.width()).clamp(0., 1.), ((t.at.y - p.top()) / p.height()).clamp(0., 1.));
+                            match t.press {
+                                Press::Down => edit.anchor = (x, y),
+                                Press::Drag => {
+                                    let (ax, ay) = edit.anchor;
+                                    let new = [ax.min(x), ay.min(y), ax.max(x), ay.max(y)];
+                                    // A click, or a slip of the hand, marks nothing.
+                                    if (new[2] - new[0]) * width >= SMALL as f32 && (new[3] - new[1]) * height >= SMALL as f32 {
+                                        edit.crop = Some(new);
+                                        cx.notify();
                                     }
-                                }))
-                        })
-                };
-                let row = || div().flex().items_center().gap_2();
-                let mut panel = div()
-                    .id("photo-adjust")
-                    .w(px(274.))
-                    .flex_none()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .bg(rgb(0x142032))
-                    .p_4()
-                    .text_sm()
-                    .child(div().text_lg().mb_3().child("Adjust picture"))
-                    .child(
-                        row()
-                            .mb_2()
-                            .child(button(10, "Turn left", Edit::Transform(Turn::Left), true))
-                            .child(button(11, "Turn right", Edit::Transform(Turn::Right), true)),
-                    )
-                    .child(
-                        row()
-                            .mb_4()
-                            .child(button(12, "Mirror", Edit::Transform(Turn::Mirror), true))
-                            .child(button(
-                                13,
-                                "Flip vertical",
-                                Edit::Transform(Turn::Flip),
-                                true,
-                            )),
-                    );
-                let a = self.history[self.pos].levels;
-                for (i, (label, value)) in [
-                    ("Light", a.light),
-                    ("Contrast", a.contrast),
-                    ("Colour", a.colour),
-                    ("Warmth", a.warmth),
-                    ("Sharpness", a.sharpness),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    panel = panel.child(
-                        row()
-                            .mb_2()
-                            .child(div().flex_1().child(label))
-                            .child(button(
-                                i * 2,
-                                "−",
-                                Edit::Level(i, -10.),
-                                value > if i == 4 { 0. } else { -100. },
-                            ))
-                            .child(div().w(px(38.)).text_center().child(format!("{value:.0}")))
-                            .child(button(i * 2 + 1, "+", Edit::Level(i, 10.), value < 100.)),
-                    );
+                                }
+                                Press::Up | Press::Over => {}
+                            }
+                        });
+                    },
+                )
+                .cursor(gpui::CursorStyle::Crosshair),
+            )
+        }
+
+        /// The buttons while a video is edited.
+        fn edit_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+            let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
+            if edit.saving.is_some() {
+                return;
+            }
+            match action {
+                "Play / pause" => self.edit_play(window),
+                "Sound on" | "Sound off" => video.control("Mute", window),
+                "Cut out a part" | "Keep all parts" => edit.switch_cut(),
+                "Crop" => edit.cropping = true,
+                "Whole picture" => (edit.cropping, edit.crop) = (false, None),
+                "Save as MP4" => self.save_edit("mp4", window, cx),
+                "Save as GIF" => self.save_edit("gif", window, cx),
+                _ => self.edit = None,
+            }
+        }
+
+        fn key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+            let k = &e.keystroke;
+            let plain = !e.is_held && !k.modifiers.modified();
+            if self.asking {
+                match k.key.as_str() {
+                    "enter" if plain => self.answer(true, window, cx),
+                    "escape" if plain => self.answer(false, window, cx),
+                    _ => {}
                 }
-                panel
-                    .child(
-                        row()
-                            .mt_4()
-                            .child(button(14, "Undo", Edit::Undo, self.pos > 0))
-                            .child(button(
-                                15,
-                                "Redo",
-                                Edit::Redo,
-                                self.pos + 1 < self.history.len(),
-                            ))
-                            .child(button(
-                                16,
-                                "Reset",
-                                Edit::Reset,
-                                self.history[self.pos] != Recipe::default(),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .mt_4()
-                            .child(button(20, "Save PNG copy", Edit::Save, true)),
-                    )
-                    .child(
-                        div()
-                            .mt_2()
-                            .text_color(rgb(0xb2c7dc))
-                            .child(if self.status.is_empty() {
-                                "Saved beside the original. Closing the window discards unsaved edits."
-                                    .into()
-                            } else {
-                                self.status.clone()
-                            }),
-                    )
+                return;
+            }
+            if self.edit.is_some() {
+                match k.key.as_str() {
+                    "escape" if plain && window.is_fullscreen() => window.toggle_fullscreen(),
+                    "escape" if plain => self.edit_action("Cancel", window, cx),
+                    "f11" | "f" if plain => window.toggle_fullscreen(),
+                    "space" if plain => self.edit_action("Play / pause", window, cx),
+                    _ => {}
+                }
+                cx.notify();
+                return;
+            }
+            match k.key.as_str() {
+                "left" => self.step(false, window, cx),
+                "right" => self.step(true, window, cx),
+                "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
+                "f11" if plain => window.toggle_fullscreen(),
+                // While the next picture is read, another one is still shown: neither key then.
+                "delete" if plain && !self.loading && self.path.is_file() => {
+                    self.asking = true;
+                    cx.notify();
+                }
+                "c" if k.modifiers.control && !e.is_held && !self.loading && !VIDEOS.contains(&extension(&self.path).as_str()) => self.copy(window, cx),
+                key => {
+                    if let Media::Video(video) = &mut self.media {
+                        match key {
+                            "f" if plain => window.toggle_fullscreen(),
+                            "space" if plain => {
+                                video.control("Play / pause", window);
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
         }
     }
 
-    enum Media {
-        Video(Video),
-        Picture(adjust::Photo),
-        Error(String),
-    }
-    struct Viewer {
-        media: Media,
-        fit: bool,
-    }
     impl Render for Viewer {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let mut panel = None;
+            crate::icons::begin_view(window);
+            for old in self.retired.drain(..) {
+                let _ = window.drop_image(old);
+            }
+            self.edit_tick(window);
             let mut stage = div()
+                .on_mouse_down(gpui::MouseButton::Left, |e, window, _| {
+                    if e.click_count == 2 {
+                        window.toggle_fullscreen();
+                    }
+                })
                 .min_w_0()
                 .flex_1()
                 .min_h_0()
@@ -1319,49 +1629,58 @@ pub(crate) mod viewer {
                     if is_gif(&video.path) {
                         &["Play / pause"]
                     } else {
-                        &["-10s", "Play / pause", "+10s", "Mute"]
+                        &["-10s", "Play / pause", "+10s", "Mute", "Edit video"]
                     }
                 }
-                Media::Picture(state) => {
-                    state.release_old(window);
-                    if state.editing {
-                        panel = Some(state.panel(cx));
-                    }
-                    let image = &state.image;
-                    let photo = img(image.clone()).id("photo");
-                    stage = if self.fit {
-                        stage.child(photo.size_full().object_fit(ObjectFit::Contain))
-                    } else {
-                        let size = image.size(0);
-                        let scale = window.scale_factor();
-                        let actual = photo
-                            .w(px(size.width.0 as f32 / scale))
-                            .h(px(size.height.0 as f32 / scale))
-                            .flex_none();
-                        stage.child(div().id("pan").size_full().overflow_scroll().child(actual))
-                    };
+                Media::Picture(image) => {
+                    // (An id of its own: an animation's place in its frames is kept under it.)
+                    let photo = img(image.clone()).id(("photo", Arc::as_ptr(image) as usize));
+                    stage = stage.child(photo.size_full().object_fit(ObjectFit::Contain));
                     if image.frame_count() != 1 {
-                        &["Fit", "Actual size"]
-                    } else if state.editing {
-                        &["Fit", "Actual size", "Done"]
+                        &[]
                     } else {
-                        &["Fit", "Actual size", "Edit"]
+                        &["Edit photo"]
                     }
                 }
-                Media::Error(reason) => {
-                    stage = stage.child(div().p_6().child(reason.clone()));
+                Media::Note(text) => {
+                    stage = stage.child(div().p_6().child(text.clone()));
                     &[]
                 }
             };
+            let video = match &self.media {
+                Media::Video(video) => Some((video.time(), video.muted, video.frame.as_ref().map(|f| f.size(0)))),
+                _ => None,
+            };
+            let (mut line, mut crop, mut editing) = (None, None, None);
+            if let (Some(edit), Some((now, muted, size))) = (&self.edit, video) {
+                line = Some(self.time_line(edit, edit.want.unwrap_or(now).min(edit.length), cx).into_any_element());
+                crop = size.filter(|_| edit.cropping).map(|s| self.crop_box(edit, s.width.0 as f32, s.height.0 as f32, cx).into_any_element());
+                editing = Some([
+                    "Play / pause",
+                    if muted { "Sound off" } else { "Sound on" },
+                    if edit.cut.is_some() { "Keep all parts" } else { "Cut out a part" },
+                    if edit.cropping { "Whole picture" } else { "Crop" },
+                    "Save as MP4",
+                    "Save as GIF",
+                    "Cancel",
+                ]);
+            }
+            let shown: Vec<&'static str> = match editing {
+                Some(all) => all.to_vec(),
+                None => actions.iter().copied().chain(["Full screen", "Open file location"]).collect(),
+            };
+            let editing = editing.is_some();
             let mut bar = div()
-                .h(px(BAR))
+                .min_h(px(BAR))
+                .flex_wrap()
+                .py_1()
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
                 .gap_2()
                 .bg(rgb(0x192433));
-            for &action in actions.iter().chain(["Full screen", "Open…"].iter()) {
+            for action in shown {
                 bar = bar.child(
                     div()
                         .id(action)
@@ -1374,15 +1693,11 @@ pub(crate) mod viewer {
                         .child(action)
                         .on_click(cx.listener(move |view, _, window, cx| {
                             match action {
+                                _ if editing => view.edit_action(action, window, cx),
+                                "Edit video" => view.start_edit(window, cx),
                                 "Full screen" => window.toggle_fullscreen(),
-                                "Open…" => pick(),
-                                "Edit" | "Done" => {
-                                    if let Media::Picture(p) = &mut view.media {
-                                        p.editing = !p.editing;
-                                    }
-                                }
-                                "Fit" => view.fit = true,
-                                "Actual size" => view.fit = false,
+                                "Open file location" => crate::tasks::show_in_folder(&view.path),
+                                "Edit photo" => edit(&view.path),
                                 _ => {
                                     if let Media::Video(video) = &mut view.media {
                                         video.control(action, window);
@@ -1393,29 +1708,70 @@ pub(crate) mod viewer {
                         })),
                 );
             }
+            let arrow = |id: &'static str, sign: &'static str, forward: bool| {
+                div()
+                    .id(id)
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .my_auto()
+                    .h(px(72.))
+                    .w(px(44.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .rounded_md()
+                    .text_2xl()
+                    .bg(gpui::rgba(0x192433b0))
+                    .hover(|s| s.bg(rgb(0x365579)))
+                    .child(sign)
+                    .on_click(cx.listener(move |view, _, window, cx| view.step(forward, window, cx)))
+            };
+            let question = self.asking.then(|| {
+                use crate::icons::{ask_delete, pal, text_font, BODY};
+                let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+                let view = cx.weak_entity();
+                div()
+                    .absolute()
+                    .inset_0()
+                    .font_family(text_font())
+                    .text_size(px(BODY))
+                    .text_color(pal().text)
+                    .child(ask_delete(&name, move |yes, window, cx| {
+                        let _ = view.update(cx, |view, cx| view.answer(yes, window, cx));
+                    }))
+            });
             div()
+                .relative()
                 .size_full()
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::key))
                 .flex()
                 .flex_col()
                 .bg(rgb(0x0c1119))
                 .text_color(rgb(0xf1f5fa))
-                .child(div().flex().flex_1().min_h_0().child(stage).children(panel))
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(stage)
+                        .when(!editing, |d| {
+                            d.child(arrow("previous", "‹", false).left(px(12.))).child(arrow("next", "›", true).right(px(12.)))
+                        })
+                        .children(crop),
+                )
+                .children(line)
                 .child(bar)
+                .children(question)
         }
     }
 
     pub fn run(path: PathBuf) {
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let video = VIDEOS.contains(&ext.as_str()) || is_gif(&path);
-        let photo = if !video && path.is_file() {
-            Some(picture(&path, &ext))
-        } else {
-            None
-        };
+        let path = std::path::absolute(&path).unwrap_or(path);
         Application::new().run(move |cx: &mut App| {
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
@@ -1429,32 +1785,53 @@ pub(crate) mod viewer {
                 window_min_size: Some(size(px(600.), px(390.))),
                 ..Default::default()
             };
-            if cx
-                .open_window(options, move |window, cx| {
-                    window.set_window_title(&format!(
-                        "{} — Sharecrab Viewer",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    ));
-                    let media = match photo {
-                        Some(result) => result
-                            .map(|frame| Media::Picture(adjust::Photo::new(frame, path.clone())))
-                            .unwrap_or_else(Media::Error),
-                        None if path.is_file() => Media::Video(Video::open(path, 0.)),
-                        None => Media::Error("File not found".into()),
-                    };
-                    let viewer = cx.new(|_| Viewer { media, fit: true });
-                    let weak = viewer.downgrade();
-                    window.on_window_should_close(cx, move |_, cx| {
-                        weak.upgrade()
-                            .is_none_or(|v| !matches!(&v.read(cx).media, Media::Picture(p) if p.busy))
-                    });
-                    viewer
-                })
-                .is_err()
-            {
+            if cx.open_window(options, move |window, cx| cx.new(|cx| Viewer::new(path, window, cx))).is_err() {
                 cx.quit();
             }
             cx.activate(true);
         });
+    }
+
+    #[test]
+    fn video_edit_stays_in_order() {
+        let mut e = Edit::new(10.);
+        assert!(e.nearest(0.05, 0.1) == Grip::Start && e.nearest(9.95, 0.1) == Grip::End && e.nearest(5., 0.1) == Grip::Now);
+        e.drag(Grip::Start, 1.);
+        e.drag(Grip::End, 7.);
+        e.switch_cut();
+        assert_eq!((e.cut, e.kept()), (Some((3., 5.)), 4.));
+        assert!(e.nearest(3.05, 0.1) == Grip::CutStart);
+        // Nothing goes past its neighbour, nor out of the video.
+        assert_eq!(e.drag(Grip::Start, 9.), 2.9);
+        assert_eq!(e.drag(Grip::End, 0.), 5.1);
+        assert_eq!(e.drag(Grip::End, 99.), 10.);
+        assert_eq!(e.drag(Grip::CutStart, 0.), 3.);
+        assert_eq!(e.drag(Grip::CutEnd, 99.), 9.9);
+        e.switch_cut();
+        assert_eq!(e.cut, None);
+        assert_eq!(e.drag(Grip::Start, 99.), 9.9);
+        assert_eq!(e.crop_pixels(160, 96), None);
+        e.crop = Some([0.25, 0.5, 1., 1.]);
+        assert_eq!(e.crop_pixels(160, 96), Some((40, 48, 120, 48)));
+        e.crop = Some([0.999, 0.999, 1., 1.]);
+        assert_eq!(e.crop_pixels(161, 97), Some((113, 49, 48, 48)));
+    }
+
+    /// The folder's pictures and videos come one after the other as Windows sorts them, round and
+    /// round; other files are passed over.
+    #[test]
+    fn steps_through_the_folder() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-viewer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["shot 10.png", "shot 2.JPG", "clip.mp4", "notes.txt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let step = |from: &str, forward| neighbour(&dir.join(from), forward).map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        assert_eq!(step("clip.mp4", true).as_deref(), Some("shot 2.JPG"));
+        assert_eq!(step("shot 2.JPG", true).as_deref(), Some("shot 10.png"));
+        assert_eq!(step("shot 10.png", true).as_deref(), Some("clip.mp4"));
+        assert_eq!(step("clip.mp4", false).as_deref(), Some("shot 10.png"));
+        assert_eq!(step("gone.png", true).as_deref(), Some("shot 2.JPG"), "deleted while it was shown");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
