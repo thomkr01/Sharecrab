@@ -1,10 +1,23 @@
 //! Filters of the Stats page: which captures the diagrams look at. Each is set from its own menu,
 //! or by clicking a part of a diagram; every one in use shows as a small button that removes it.
 
-use crate::stats::{date, day_text, days, pick, weekday, Rec, KINDS, MONTHS, SIZES, WEEKDAYS};
-use crate::ui::Palette;
-use eframe::egui::{self, Align2, CornerRadius, FontId, Pos2, Sense, Ui, Vec2};
+use crate::icons::{btn, check, col, field, pal, popup, row, rule, scroll, small, strong, Tipped};
+use crate::stats::{date, day_text, days, face, pick, weekday, Rec, KINDS, MONTHS, SIZES, WEEKDAYS};
+use gpui::{div, prelude::*, px, AnyElement, App, Div, SharedString, Window};
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
+
+/// Changes the filter (through `App::refilter`).
+pub type Change = Rc<dyn Fn(Box<dyn FnOnce(&mut Filter)>, &mut Window, &mut App)>;
+
+/// What a click does to the filter.
+pub fn does(set: &Change, f: impl Fn(&mut Filter) + Clone + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
+    let set = set.clone();
+    move |w, cx| {
+        let f = f.clone();
+        set(Box::new(move |x| f(x)), w, cx)
+    }
+}
 
 /// One thing to filter by (clicked in a diagram or picked from a menu).
 #[derive(Clone, PartialEq, Debug)]
@@ -142,175 +155,175 @@ impl Filter {
         v
     }
 
-    /// The filter menus, and a button for each filter in use.
-    pub fn bar(&mut self, ui: &mut Ui, pal: &Palette, all: &[Rec], today: i64) {
-        let dates = menu(ui, pal, "Dates", self.range.is_some() as usize, |ui| self.dates(ui, pal, today));
-        if dates {
-            self.ending = false;
-        }
-        menu(ui, pal, "Times", (self.hours != 0) as usize + (self.weekdays != 0) as usize, |ui| self.times(ui, pal));
-        let count = |f: &dyn Fn(&Rec) -> String| -> Vec<(String, usize)> {
-            let mut m: HashMap<String, usize> = HashMap::new();
-            for r in all.iter().filter(|r| !r.copy) {
-                *m.entry(f(r)).or_default() += 1;
-            }
-            let mut v: Vec<_> = m.into_iter().collect();
-            v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            v
+    /// The filter menus.
+    pub fn bar(&self, set: &Change, all: &Rc<Vec<Rec>>, today: i64) -> Vec<AnyElement> {
+        // What each menu needs when it's open.
+        let mine = || (self.clone(), set.clone(), all.clone());
+        // What was searched for goes when a menu closes.
+        let forget = || does(set, |f| f.search.clear());
+        let texts = |name: &'static str, on: usize, of: fn(&Rec) -> &str, has: fn(&Filter) -> &BTreeSet<String>, pick: fn(String) -> Pick| {
+            let (f, set, all) = mine();
+            menu(name, on, move |_, _| list(&f, &set, count(&all, of), has, pick).into_any_element()).closed(forget()).into_any_element()
         };
-        let mut picks = Vec::new();
-        let mut search = std::mem::take(&mut self.search);
-        menu(ui, pal, "Programs", self.programs.len(), |ui| {
-            list(ui, &count(&|r| r.program.clone()), &mut search, |v| self.programs.contains(v), |v| picks.push(Pick::Program(v.into())), |v| v);
-        });
-        menu(ui, pal, "Types", self.kinds.count_ones() as usize + self.formats.len(), |ui| {
-            ui.strong("Kinds");
-            for (i, name) in KINDS.iter().enumerate() {
-                let n = all.iter().filter(|r| !r.copy && r.kind == i).count();
-                let mut on = self.kinds & (1 << i) != 0;
-                if (n > 0 || on) && ui.checkbox(&mut on, format!("{name}  ({n})")).changed() {
-                    picks.push(Pick::Kind(i));
-                }
-            }
-            ui.separator();
-            ui.strong("File formats");
-            list(ui, &count(&|r| r.format.clone()), &mut String::new(), |v| self.formats.contains(v), |v| picks.push(Pick::Format(v.into())), |v| v);
-        });
-        menu(ui, pal, "How captured", self.sources.len(), |ui| {
-            list(ui, &count(&|r| r.source.clone()), &mut String::new(), |v| self.sources.contains(v), |v| picks.push(Pick::Source(v.into())), |v| v);
-        });
-        menu(ui, pal, "Online or here", self.hosts.len(), |ui| {
-            list(ui, &count(&|r| r.host.clone()), &mut String::new(), |v| self.hosts.contains(v), |v| picks.push(Pick::Host(v.into())), host_name);
-        });
-        menu(ui, pal, "Size", self.sizes.count_ones() as usize, |ui| {
-            for (i, s) in SIZES.iter().enumerate() {
-                let n = all.iter().filter(|r| !r.copy && size_of(r.bytes) == i).count();
-                let mut on = self.sizes & (1 << i) != 0;
-                if ui.checkbox(&mut on, format!("{}  ({n})", s.2)).changed() {
-                    picks.push(Pick::Size(i));
-                }
-            }
-        });
-        self.search = search;
-        for p in picks {
-            self.pick(p);
-        }
+        vec![
+            {
+                let (f, set, _) = mine();
+                let done = does(&set, |f| f.ending = false);
+                menu("Dates", self.range.is_some() as usize, move |_, _| f.dates(&set, today).into_any_element()).closed(done).into_any_element()
+            },
+            {
+                let (f, set, _) = mine();
+                menu("Times", (self.hours != 0) as usize + (self.weekdays != 0) as usize, move |_, _| f.times(&set).into_any_element()).into_any_element()
+            },
+            texts("Programs", self.programs.len(), |r| &r.program, |f| &f.programs, Pick::Program),
+            {
+                let (f, set, all) = mine();
+                menu("Types", self.kinds.count_ones() as usize + self.formats.len(), move |_, _| {
+                    let kinds = KINDS.iter().enumerate().filter_map(|(i, name)| {
+                        let n = all.iter().filter(|r| !r.copy && r.kind == i).count();
+                        let on = f.kinds & (1 << i) != 0;
+                        (n > 0 || on).then(|| line(&set, on, format!("{name}  ({n})"), Pick::Kind(i)))
+                    });
+                    let formats = list(&f, &set, count(&all, |r| &r.format), |f| &f.formats, Pick::Format);
+                    col().gap(px(3.0)).child(strong("Kinds").whitespace_nowrap()).children(kinds).child(rule().my(px(3.0))).child(strong("File formats").whitespace_nowrap()).child(formats).into_any_element()
+                })
+                .closed(forget())
+                .into_any_element()
+            },
+            texts("How captured", self.sources.len(), |r| &r.source, |f| &f.sources, Pick::Source),
+            texts("Online or here", self.hosts.len(), |r| &r.host, |f| &f.hosts, Pick::Host),
+            {
+                let (f, set, all) = mine();
+                menu("Size", self.sizes.count_ones() as usize, move |_, _| {
+                    let sizes = SIZES.iter().enumerate().map(|(i, s)| {
+                        let n = all.iter().filter(|r| !r.copy && size_of(r.bytes) == i).count();
+                        line(&set, f.sizes & (1 << i) != 0, format!("{}  ({n})", s.2), Pick::Size(i))
+                    });
+                    col().gap(px(3.0)).children(sizes).into_any_element()
+                })
+                .into_any_element()
+            },
+        ]
     }
 
     /// The bigger menus drawn in place.
-    pub fn preview(&mut self, ui: &mut Ui, pal: &Palette, _all: &[Rec], today: i64) {
+    pub fn preview(&mut self, set: &Change, today: i64) -> [Div; 2] {
         self.range = Some((today - 12, today - 6));
-        egui::Frame::menu(ui.style()).show(ui, |ui| self.dates(ui, pal, today));
-        ui.add_space(10.0);
         self.weekdays = 0x60;
         self.hours = 0xFC_0000;
-        egui::Frame::menu(ui.style()).show(ui, |ui| self.times(ui, pal));
+        [self.dates(set, today), self.times(set)]
     }
 
     /// The filters in use; clicking one takes it away.
-    pub fn chips(&mut self, ui: &mut Ui, pal: &Palette) {
-        let mut away = Vec::new();
-        for (text, picks) in self.in_use() {
-            if pick(ui, pal, true, &format!("{text}   \u{00D7}")).on_hover_text("Take this filter away").clicked() {
-                away = picks;
-            }
-        }
-        for p in away {
-            self.pick(p);
-        }
-        if pick(ui, pal, false, "Clear all filters").clicked() {
-            self.clear();
-        }
+    pub fn chips(&self, set: &Change) -> Vec<AnyElement> {
+        let mut v: Vec<AnyElement> = self
+            .in_use()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (text, picks))| {
+                let away = does(set, move |f| picks.iter().for_each(|p| f.pick(p.clone())));
+                pick(("chip", i), true, format!("{text}   \u{00D7}"), away).tip("Take this filter away").into_any_element()
+            })
+            .collect();
+        v.push(pick("clear-filters", false, "Clear all filters", does(set, Filter::clear)).into_any_element());
+        v
     }
 
-    fn dates(&mut self, ui: &mut Ui, pal: &Palette, today: i64) {
+    fn dates(&self, set: &Change, today: i64) -> Div {
+        let p = pal();
         let (y, m, _) = date(today);
         let first = days(y, m, 1);
         let before = date(first - 1);
         let quick = [
-            ("Today", (today, today)),
-            ("Yesterday", (today - 1, today - 1)),
-            ("Last 7 days", (today - 6, today)),
-            ("Last 30 days", (today - 29, today)),
-            ("This month", (first, today)),
-            ("Last month", (days(before.0, before.1, 1), first - 1)),
-            ("This year", (days(y, 1, 1), today)),
-            ("Last year", (days(y - 1, 1, 1), days(y, 1, 1) - 1)),
+            ("Today", Some((today, today))),
+            ("Yesterday", Some((today - 1, today - 1))),
+            ("Last 7 days", Some((today - 6, today))),
+            ("Last 30 days", Some((today - 29, today))),
+            ("This month", Some((first, today))),
+            ("Last month", Some((days(before.0, before.1, 1), first - 1))),
+            ("This year", Some((days(y, 1, 1), today))),
+            ("Last year", Some((days(y - 1, 1, 1), days(y, 1, 1) - 1))),
+            ("All time", None),
         ];
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.set_width(96.0);
-                for (t, r) in quick {
-                    if ui.selectable_label(self.range == Some(r), t).clicked() {
-                        self.range = Some(r);
-                        self.ending = false;
-                        let (y, m, _) = date(r.1);
-                        self.month = Some(y * 12 + m - 1);
-                    }
-                }
-                if ui.selectable_label(self.range.is_none(), "All time").clicked() {
-                    self.range = None;
-                    self.ending = false;
+        let quick = quick.map(|(t, r)| {
+            let act = does(set, move |f| {
+                f.range = r;
+                f.ending = false;
+                if let Some((_, b)) = r {
+                    let (y, m, _) = date(b);
+                    f.month = Some(y * 12 + m - 1);
                 }
             });
-            ui.separator();
-            ui.vertical(|ui| {
-                let mut month = self.month.unwrap_or(y * 12 + m - 1);
-                ui.horizontal(|ui| {
-                    if ui.button("\u{2039}").clicked() {
-                        month -= 1;
-                    }
-                    ui.add_sized([130.0, 22.0], egui::Label::new(egui::RichText::new(format!("{} {}", MONTHS[month.rem_euclid(12) as usize], month.div_euclid(12))).strong()));
-                    if ui.add_enabled(month < y * 12 + m - 1, egui::Button::new("\u{203A}")).clicked() {
-                        month += 1;
-                    }
-                });
-                self.month = Some(month);
-                self.calendar(ui, pal, month, today);
-                ui.label(egui::RichText::new(if self.ending { "Now click the last day." } else { "Click the first day, then the last." }).small().color(pal.weak));
-            });
+            let d = div().id(t).px(px(4.0)).py(px(1.0)).rounded(px(4.0)).cursor_pointer().child(t);
+            let d = if self.range == r { d.bg(p.select()) } else { d.hover(move |s| s.bg(p.button)) };
+            d.on_click(move |_, w, cx| act(w, cx))
         });
+        let now = y * 12 + m - 1;
+        let month = self.month.unwrap_or(now);
+        let turn = |by: i64| does(set, move |f| f.month = Some(month + by));
+        div()
+            .flex()
+            .gap(px(8.0))
+            .child(col().flex_none().w(px(96.0)).gap(px(2.0)).children(quick))
+            .child(div().flex_none().w(px(1.0)).bg(p.sep))
+            .child(
+                col()
+                    .flex_none()
+                    .child(
+                        row()
+                            .child(btn("\u{2039}").click(turn(-1)))
+                            .child(strong(format!("{} {}", MONTHS[month.rem_euclid(12) as usize], month.div_euclid(12))).w(px(130.0)).text_center())
+                            .child(btn("\u{203A}").enabled(month < now).click(turn(1))),
+                    )
+                    .child(self.calendar(set, month, today))
+                    .child(small(if self.ending { "Now click the last day." } else { "Click the first day, then the last." })),
+            )
     }
 
     /// A month to click days in.
-    fn calendar(&mut self, ui: &mut Ui, pal: &Palette, month: i64, today: i64) {
-        let cell = 26.0;
+    fn calendar(&self, set: &Change, month: i64, today: i64) -> Div {
+        let p = pal();
+        let cell = || div().flex().flex_none().size(px(26.0)).items_center().justify_center();
         let first = days(month.div_euclid(12), month.rem_euclid(12) + 1, 1);
         let start = first - weekday(first) as i64;
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(cell * 7.0, cell * 7.0), Sense::click());
-        let p = ui.painter();
-        for (i, d) in WEEKDAYS.iter().enumerate() {
-            p.text(Pos2::new(r.left() + (i as f32 + 0.5) * cell, r.top() + cell / 2.0), Align2::CENTER_CENTER, &d[..2], FontId::proportional(11.0), pal.weak);
-        }
-        let at = |q: Pos2| {
-            let (x, y) = (((q.x - r.left()) / cell) as i64, ((q.y - r.top()) / cell) as i64 - 1);
-            ((0..7).contains(&x) && (0..6).contains(&y)).then(|| start + y * 7 + x).filter(|d| *d <= today)
-        };
-        let hover = resp.hover_pos().and_then(at);
-        for i in 0..42 {
-            let d = start + i;
+        let day = |d: i64| {
             let (_, m, n) = date(d);
-            let c = Pos2::new(r.left() + ((i % 7) as f32 + 0.5) * cell, r.top() + ((i / 7) as f32 + 1.5) * cell);
             let inside = self.range.is_some_and(|(a, b)| d >= a && d <= b);
-            let square = egui::Rect::from_center_size(c, Vec2::splat(cell - 2.0));
+            let this = m == month.rem_euclid(12) + 1;
+            let mut square = div().id(d as usize).flex().size(px(24.0)).items_center().justify_center().rounded(px(4.0)).text_color(if d > today || !this { p.weak.gamma_multiply(0.6) } else { p.text }).child(n.to_string());
             if inside {
-                p.rect_filled(square, CornerRadius::same(4), pal.accent.gamma_multiply(0.55));
-            } else if hover == Some(d) {
-                p.rect_filled(square, CornerRadius::same(4), pal.hover);
+                square = square.bg(p.accent.gamma_multiply(0.55));
+            } else if d <= today {
+                square = square.hover(move |s| s.bg(p.hover));
             }
             if d == today {
-                p.rect_stroke(square, CornerRadius::same(4), egui::Stroke::new(1.0, pal.accent), egui::StrokeKind::Inside);
+                square = square.border_1().border_color(p.accent);
             }
-            let this = m == month.rem_euclid(12) + 1;
-            let col = if d > today || !this { pal.weak.gamma_multiply(0.6) } else { pal.text };
-            p.text(c, Align2::CENTER_CENTER, n.to_string(), FontId::proportional(12.0), col);
-        }
-        if resp.clicked() {
-            if let Some(d) = resp.interact_pointer_pos().and_then(at) {
-                self.click_day(d);
+            if d <= today {
+                let act = does(set, move |f| f.click_day(d));
+                square = square.on_click(move |_, w, cx| act(w, cx));
             }
-        }
+            cell().child(square)
+        };
+        div()
+            .text_size(px(12.0))
+            .child(div().flex().text_size(px(11.0)).text_color(p.weak).children(WEEKDAYS.map(|d| cell().child(&d[..2]))))
+            .children((0..6).map(|w| div().flex().children((0..7).map(|i| day(start + w * 7 + i)))))
+    }
+
+    fn times(&self, set: &Change) -> Div {
+        let line = || row().gap(px(3.0));
+        let day = |(i, d): (usize, &'static str)| pick(("day", i), self.weekdays & (1 << i) != 0, d, does(set, move |f| f.weekdays ^= 1 << i));
+        let some_days = |(t, b): (&'static str, u32)| pick(t, self.weekdays == b, t, does(set, move |f| f.weekdays = b));
+        let part = |(t, b): (&'static str, u32)| pick(t, self.hours == b, t, does(set, move |f| f.hours = b));
+        let hour = |h: usize| pick(("hour", h), self.hours & (1 << h) != 0, format!("{h:02}"), does(set, move |f| f.hours ^= 1 << h));
+        col()
+            .child(strong("Days of the week").whitespace_nowrap())
+            .child(line().children(WEEKDAYS.into_iter().enumerate().map(day)))
+            .child(line().children([("Weekdays", 0x1F), ("Weekend", 0x60), ("All days", 0)].map(some_days)))
+            .child(strong("Hours").whitespace_nowrap().mt(px(6.0)))
+            .child(line().children([("Night 0\u{2013}6", 0x3F), ("Morning 6\u{2013}12", 0xFC0), ("Afternoon 12\u{2013}18", 0x3_F000), ("Evening 18\u{2013}24", 0xFC_0000), ("All", 0)].map(part)))
+            .children((0..2).map(|r| line().children((r * 12..r * 12 + 12).map(hour))))
     }
 
     fn click_day(&mut self, d: i64) {
@@ -325,52 +338,9 @@ impl Filter {
             }
         }
     }
-
-    fn times(&mut self, ui: &mut Ui, pal: &Palette) {
-        ui.strong("Days of the week");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            for (i, d) in WEEKDAYS.iter().enumerate() {
-                if pick(ui, pal, self.weekdays & (1 << i) != 0, d).clicked() {
-                    self.weekdays ^= 1 << i;
-                }
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            for (t, b) in [("Weekdays", 0x1F), ("Weekend", 0x60), ("All days", 0)] {
-                if pick(ui, pal, self.weekdays == b, t).clicked() {
-                    self.weekdays = b;
-                }
-            }
-        });
-        ui.add_space(8.0);
-        ui.strong("Hours");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            for (t, b) in [("Night 0\u{2013}6", 0x3Fu32), ("Morning 6\u{2013}12", 0xFC0), ("Afternoon 12\u{2013}18", 0x3_F000), ("Evening 18\u{2013}24", 0xFC_0000), ("All", 0)] {
-                if pick(ui, pal, self.hours == b, t).clicked() {
-                    self.hours = b;
-                }
-            }
-        });
-        ui.add_space(4.0);
-        for row in 0..2 {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                for h in row * 12..row * 12 + 12 {
-                    if pick(ui, pal, self.hours & (1 << h) != 0, &format!("{h:02}")).clicked() {
-                        self.hours ^= 1 << h;
-                    }
-                }
-            });
-            ui.add_space(3.0);
-        }
-    }
 }
 
-fn host_name(h: &str) -> &str {
+pub fn host_name(h: &str) -> &str {
     if h.is_empty() { "Only on this PC" } else { h }
 }
 
@@ -397,32 +367,43 @@ fn hours_text(bits: u32) -> String {
     v.join(", ")
 }
 
-/// A button that opens a menu which stays open while things are picked. True on opening it.
-pub fn menu(ui: &mut Ui, pal: &Palette, name: &str, on: usize, add: impl FnOnce(&mut Ui)) -> bool {
+/// A button that opens a menu which stays open while things are picked.
+pub fn menu(name: &'static str, on: usize, inside: impl FnOnce(&mut Window, &mut App) -> AnyElement + 'static) -> crate::icons::Popup {
     let text = if on > 0 { format!("{name} ({on})  \u{2304}") } else { format!("{name}  \u{2304}") };
-    let resp = pick(ui, pal, on > 0, &text);
-    egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_min_width(180.0);
-        add(ui);
-    });
-    resp.clicked()
+    popup(name, face("face", on > 0, text), move |w, cx| div().min_w(px(180.0)).child(inside(w, cx)).into_any_element())
 }
 
-fn list(ui: &mut Ui, all: &[(String, usize)], search: &mut String, on: impl Fn(&str) -> bool, mut picked: impl FnMut(&str), name: impl Fn(&str) -> &str) {
-    if all.len() > 10 {
-        ui.add(egui::TextEdit::singleline(search).hint_text("Search").desired_width(200.0));
-    } else {
-        search.clear();
+/// How often each name is there, most first.
+fn count(all: &[Rec], of: fn(&Rec) -> &str) -> Vec<(String, usize)> {
+    let mut m: HashMap<&str, usize> = HashMap::new();
+    for r in all.iter().filter(|r| !r.copy) {
+        *m.entry(of(r)).or_default() += 1;
     }
-    let find = search.to_lowercase();
-    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-        for (v, n) in all.iter().filter(|x| find.is_empty() || x.0.to_lowercase().contains(&find)) {
-            let mut b = on(v);
-            if ui.checkbox(&mut b, format!("{}  ({n})", name(v))).changed() {
-                picked(v);
-            }
-        }
+    let mut v: Vec<_> = m.into_iter().map(|(k, n)| (k.to_string(), n)).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v
+}
+
+/// A thing to tick in a menu.
+fn line(set: &Change, on: bool, text: String, p: Pick) -> AnyElement {
+    let act = does(set, move |f| f.pick(p.clone()));
+    check(SharedString::from(text.clone()), on, text, move |_, w, cx| act(w, cx)).into_any_element()
+}
+
+/// Names to tick; many of them can be searched.
+fn list(f: &Filter, set: &Change, all: Vec<(String, usize)>, has: fn(&Filter) -> &BTreeSet<String>, pick: fn(String) -> Pick) -> Div {
+    let many = all.len() > 10;
+    let find = if many { f.search.to_lowercase() } else { String::new() };
+    let lines: Vec<AnyElement> = all
+        .into_iter()
+        .filter(|x| find.is_empty() || x.0.to_lowercase().contains(&find))
+        .map(|(v, n)| line(set, has(f).contains(&v), format!("{}  ({n})", host_name(&v)), pick(v)))
+        .collect();
+    let search = many.then(|| {
+        let set = set.clone();
+        field("stats-search", f.search.clone(), move |t, w, cx| set(Box::new(move |f| f.search = t), w, cx)).hint("Search").width(200.0)
     });
+    col().children(search).child(scroll("stats-names", col().gap(px(3.0)).children(lines)).most(300.0))
 }
 
 #[cfg(test)]

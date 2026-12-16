@@ -815,7 +815,7 @@ pub fn run(start_sharex: bool, on_screen: bool, say: &dyn Fn(&str)) -> Report {
 
 /// The charts drawn into one picture (dark, like the app), for the report and for pasting.
 pub fn charts_picture(charts: &[Chart]) -> image::RgbaImage {
-    use eframe::egui::{Color32, Pos2};
+    use crate::icons::geo::{Color32, Pos2};
     let (w, row_h, top) = (900u32, 84u32, 16u32);
     let h = top + row_h * charts.len() as u32 + 8;
     let Some(mut pm) = tiny_skia::Pixmap::new(w, h) else { return image::RgbaImage::new(1, 1) };
@@ -1425,7 +1425,7 @@ fn gif_frames(w: u32, h: u32) -> Vec<Vec<u8>> {
     pm.fill(tiny_skia::Color::from_rgba8(30, 30, 34, 255));
     for i in 0..(h * 2 / 22) {
         let text = format!("{i:03}  The quick brown fox jumps over the lazy dog, line {}", i * 7919);
-        crate::editor::draw_text(&mut pm, eframe::egui::Pos2::new(16.0, (i * 22) as f32), &text, eframe::egui::Color32::from_rgb(225, 225, 225), 16.0, false);
+        crate::editor::draw_text(&mut pm, crate::icons::geo::Pos2::new(16.0, (i * 22) as f32), &text, crate::icons::geo::Color32::from_rgb(225, 225, 225), 16.0, false);
     }
     (0..45u32)
         .map(|n| {

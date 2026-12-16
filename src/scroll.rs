@@ -3,19 +3,20 @@
 //! rows that stay put at the top and bottom (headers, footers) are kept only once.
 //!
 //! Pages change a little while they scroll: the thin scroll bar of browsers fades in at the edge,
-//! headers get a shadow, links under the pointer light up. So rows are compared in 8 parts across
+//! headers get a shadow, links under the pointer light up. So rows are compared in 16 parts across
 //! (leaving out the edges, where scroll bars are) and count as the same when most of their parts
 //! with something in them are equal; the offset is the one most rows agree on.
 
 use image::RgbaImage;
 
-const PARTS: usize = 8;
+const PARTS: usize = 16;
 
 /// A row: a number for each part across (equal parts, equal numbers) and which parts have detail.
 #[derive(Clone, PartialEq)]
 struct Row {
     parts: [u64; PARTS],
     detail: [bool; PARTS],
+    tone: [u16; PARTS],
     /// The first pixel left of the parts (a plain row's colour).
     colour: [u8; 4],
 }
@@ -28,7 +29,11 @@ impl Row {
 
 /// Columns left out at each edge (scroll bars live there).
 fn margin(w: usize) -> usize {
-    if w < 120 { 0 } else { (w / 30).clamp(20, 40) }
+    if w < 120 {
+        0
+    } else {
+        (w / 30).clamp(20, 40)
+    }
 }
 
 fn rows(img: &RgbaImage) -> Vec<Row> {
@@ -38,14 +43,23 @@ fn rows(img: &RgbaImage) -> Vec<Row> {
     img.as_raw()
         .chunks_exact(w * 4)
         .map(|r| {
-            let mut row = Row { parts: [0; PARTS], detail: [false; PARTS], colour: [r[m * 4], r[m * 4 + 1], r[m * 4 + 2], r[m * 4 + 3]] };
+            let mut row = Row {
+                parts: [0; PARTS],
+                detail: [false; PARTS],
+                tone: [0; PARTS],
+                colour: [r[m * 4], r[m * 4 + 1], r[m * 4 + 2], r[m * 4 + 3]],
+            };
             for p in 0..PARTS {
                 let (a, b) = (m + inner * p / PARTS, m + inner * (p + 1) / PARTS);
                 let px = &r[a * 4..b.max(a + 1).min(w) * 4];
                 let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                for byte in px {
-                    h = (h ^ *byte as u64).wrapping_mul(0x100_0000_01b3);
+                let mut sum = 0u64;
+                for pixel in px.chunks_exact(4) {
+                    let word = u32::from_le_bytes(pixel.try_into().unwrap());
+                    h = (h ^ word as u64).wrapping_mul(0x100_0000_01b3);
+                    sum += u64::from(pixel[0]) + 2 * u64::from(pixel[1]) + u64::from(pixel[2]);
                 }
+                row.tone[p] = (sum / (px.len() / 4) as u64) as u16;
                 row.parts[p] = h;
                 row.detail[p] = px.chunks_exact(4).any(|q| q != &px[..4]);
             }
@@ -57,36 +71,157 @@ fn rows(img: &RgbaImage) -> Vec<Row> {
 /// Two rows show the same thing: plain rows exactly, others in at least 3 of every 4 parts that
 /// have something in them.
 fn same(x: &Row, y: &Row) -> bool {
-    let looked: Vec<usize> = (0..PARTS).filter(|p| x.detail[*p] || y.detail[*p]).collect();
-    if looked.is_empty() {
-        return x.parts == y.parts;
+    let mut looked = 0;
+    let mut equal = 0;
+    for p in 0..PARTS {
+        if x.detail[p] || y.detail[p] {
+            looked += 1;
+            equal += (x.parts[p] == y.parts[p]) as usize;
+        }
     }
-    let equal = looked.iter().filter(|p| x.parts[**p] == y.parts[**p]).count();
-    equal * 4 >= looked.len() * 3
+    if looked == 0 {
+        x.parts == y.parts
+    } else {
+        equal * 4 >= looked * 3
+    }
 }
 
-/// Nothing moved between the two pictures.
-fn unmoved(a: &[Row], b: &[Row]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y))
-}
-
-/// How the second picture follows the first: rows fixed at the top and bottom, and how far the
-/// rest moved up. None when nothing moved (the end of the page) or no match was found.
-pub fn movement(a: &RgbaImage, b: &RgbaImage) -> Option<(usize, usize, usize)> {
-    if a.dimensions() != b.dimensions() {
+/// Vote on displacement using distinctive parts of rows that actually changed.
+/// A fixed navigation pane cannot outvote a moving column. Repeated stripes and
+/// blank areas provide no unique anchor, so leave them to the full comparison.
+fn anchored_shift(a: &[Row], b: &[Row]) -> Option<(i32, bool)> {
+    let h = a.len();
+    let mut votes = vec![0usize; 2 * h + 1];
+    let mut evidence = vec![0usize; 2 * h + 1];
+    let mut seen = vec![usize::MAX; 2 * h + 1];
+    let mut index = std::collections::HashMap::with_capacity(h * PARTS);
+    for (i, row) in a.iter().enumerate() {
+        for p in 0..PARTS {
+            if row.detail[p] {
+                index
+                    .entry((p, row.parts[p]))
+                    .and_modify(|at| *at = h)
+                    .or_insert(i);
+            }
+        }
+    }
+    for (j, row) in b.iter().enumerate() {
+        for p in 0..PARTS {
+            if !row.detail[p] || row.parts[p] == a[j].parts[p] {
+                continue;
+            }
+            let Some(&i) = index.get(&(p, row.parts[p])) else {
+                continue;
+            };
+            if i == h {
+                continue;
+            }
+            let bin = h + i - j;
+            votes[bin] += 1;
+            if seen[bin] != j {
+                seen[bin] = j;
+                evidence[bin] += 1;
+            }
+        }
+    }
+    let (best, &count) = votes.iter().enumerate().max_by_key(|(_, n)| **n)?;
+    if evidence[best] < 8 || count * 2 <= votes.iter().sum::<usize>() {
         return None;
     }
-    let (ra, rb) = (rows(a), rows(b));
+    let dy = best as i32 - h as i32;
+    let (a, b) = if dy > 0 { (a, b) } else { (b, a) };
+    let d = dy.unsigned_abs() as usize;
+    let (mut matches, mut total) = (0, 0);
+    for i in 0..h - d {
+        for p in 0..PARTS {
+            if b[i].parts[p] == a[i].parts[p] || (!b[i].detail[p] && !a[i + d].detail[p]) {
+                continue;
+            }
+            total += 1;
+            matches += usize::from(b[i].parts[p] == a[i + d].parts[p]);
+        }
+    }
+    (matches >= 8 && matches * 2 >= total).then_some((dy, matches * 10 >= total * 9))
+}
+
+/// Subpixel text and driver colour rounding can change every exact hash.
+/// Use the tonal pattern only when many *changed* rows support a clear winner.
+fn soft_shift(a: &[Row], b: &[Row]) -> Option<i32> {
+    let mut anchors = Vec::new();
+    for (i, (old, new)) in a.iter().zip(b).enumerate() {
+        let mut active = [false; PARTS];
+        let mut count = 0;
+        for (p, on) in active.iter_mut().enumerate() {
+            *on = old.tone[p].abs_diff(new.tone[p]) > 24;
+            count += usize::from(*on);
+        }
+        if count >= 3 {
+            anchors.push((i, active, count));
+        }
+    }
+    let mut votes = vec![0usize; 2 * a.len() + 1];
+    let step = anchors.len().div_ceil(160).max(1);
+    for (i, active, count) in anchors.iter().step_by(step) {
+        for (j, row) in a.iter().enumerate() {
+            let mut bad = 0;
+            for p in 0..PARTS {
+                if active[p] && row.tone[p].abs_diff(b[*i].tone[p]) > 10 {
+                    bad += 1;
+                    if bad * 5 > *count {
+                        break;
+                    }
+                }
+            }
+            if bad * 5 <= *count {
+                votes[a.len() + j - *i] += 1;
+            }
+        }
+    }
+    let mut best = (0.0, 0);
+    let mut runner = 0.0f64;
+    for (bin, &score) in votes.iter().enumerate() {
+        if score < 10 {
+            continue;
+        }
+        let dy = bin as i32 - a.len() as i32;
+        let possible = anchors
+            .iter()
+            .step_by(step)
+            .filter(|(i, _, _)| (0..a.len() as i32).contains(&(*i as i32 + dy)))
+            .count();
+        if score * 3 < possible * 2 {
+            continue;
+        }
+        let quality = score as f64 / (possible as f64 + 3.);
+        if quality > best.0 {
+            runner = best.0;
+            best = (quality, dy);
+        } else {
+            runner = runner.max(quality);
+        }
+    }
+    (best.0 > runner + 0.04).then_some(best.1)
+}
+
+/// Signed change in page position. Compare both directions using the same row hashes.
+fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
     let h = ra.len();
-    let top = (0..h).take_while(|i| same(&ra[*i], &rb[*i])).count();
+    let top = (0..h).take_while(|i| ra[*i].parts == rb[*i].parts).count();
     if top == h {
-        return None;
+        return Some((0, 0, 0));
     }
-    let mut bottom = (0..h).rev().take_while(|i| same(&ra[*i], &rb[*i])).count();
+    let mut bottom = (0..h)
+        .rev()
+        .take_while(|i| ra[*i].parts == rb[*i].parts)
+        .count();
     // Blank rows look alike everywhere: blank rows in the page's own background colour at the
     // edge of the moving part are page, not a fixed header or footer. (Solid bars in another
     // colour stay fixed.)
-    let background: Vec<[u8; 4]> = ra[top..h - bottom].iter().filter(|r| r.plain()).map(|r| r.colour).collect();
+    let background: Vec<[u8; 4]> = ra[top..h - bottom]
+        .iter()
+        .filter(|r| r.plain())
+        .map(|r| r.colour)
+        .collect();
     let page_blank = |r: &Row| r.plain() && background.contains(&r.colour);
     while bottom > 0 && page_blank(&ra[h - bottom]) && page_blank(&rb[h - bottom]) {
         bottom -= 1;
@@ -96,84 +231,177 @@ pub fn movement(a: &RgbaImage, b: &RgbaImage) -> Option<(usize, usize, usize)> {
         top -= 1;
     }
     let (lo, hi) = (top, h - bottom);
-    let need = ((hi - lo) / 10).max(8);
+    let anchor = anchored_shift(&ra[lo..hi], &rb[lo..hi]);
+    if let Some((dy, true)) = anchor {
+        return Some((top, bottom, dy));
+    }
+    if let Some(dy) = soft_shift(&ra[lo..hi], &rb[lo..hi]) {
+        return Some((top, bottom, dy));
+    }
+    if let Some((dy, _)) = anchor {
+        return Some((top, bottom, dy));
+    }
+    let need = ((hi - lo) / 10).clamp(8, 24);
     // (score, dy, rows agreeing)
-    let mut best: Option<(f64, usize, usize)> = None;
-    for dy in 1..(hi - lo) {
-        // Row i of the new picture is row i + dy of the old one.
-        let (mut agree, mut looked) = (0usize, 0usize);
-        for i in lo..hi - dy {
-            if rb[i].plain() && ra[i + dy].plain() {
-                continue; // plain rows match anywhere: they don't count
+    let mut best: Option<(f64, i32, usize)> = None;
+    for (ra, rb, sign) in [(ra, rb, 1), (rb, ra, -1)] {
+        for dy in 1..(hi - lo) {
+            // Row i of the new picture is row i + dy of the old one.
+            let (mut agree, mut looked) = (0usize, 0usize);
+            for i in lo..hi - dy {
+                if rb[i].plain() && ra[i + dy].plain() {
+                    continue; // plain rows match anywhere: they don't count
+                }
+                looked += 1;
+                agree += same(&rb[i], &ra[i + dy]) as usize;
             }
-            looked += 1;
-            agree += same(&rb[i], &ra[i + dy]) as usize;
-        }
-        if looked < need || agree < 8 {
-            continue;
-        }
-        let score = agree as f64 / looked as f64;
-        if score >= 0.6 && best.is_none_or(|b| score > b.0 + 1e-9 || ((score - b.0).abs() <= 1e-9 && agree > b.2)) {
-            best = Some((score, dy, agree));
+            if looked < need || agree < 8 {
+                continue;
+            }
+            let score = agree as f64 / looked as f64;
+            if score >= 0.6
+                && best.is_none_or(|b| {
+                    score > b.0 + 1e-9 || ((score - b.0).abs() <= 1e-9 && agree > b.2)
+                })
+            {
+                best = Some((score, sign * dy as i32, agree));
+            }
         }
     }
     best.map(|b| (top, bottom, b.1))
 }
 
+/// The rows that show the scrolled page, from two pictures of the screen around it: its first row
+/// and the one after its last. Rows that only changed by themselves don't count.
+pub fn page_rows(before: &RgbaImage, after: &RgbaImage) -> Option<(i32, i32)> {
+    if before == after {
+        return None;
+    }
+    let (a, b) = (rows(before), rows(after));
+    let (_, _, dy) = movement(&a, &b)?;
+    let n = b.len() as i32;
+    let moved = |y: &i32| {
+        let from = y + dy;
+        (0..n).contains(&from) && !same(&b[*y as usize], &a[*y as usize]) && same(&b[*y as usize], &a[from as usize])
+    };
+    let (first, last) = ((0..n).find(moved)?, (0..n).rfind(moved)?);
+    // The rows that just came into view have nothing to compare with.
+    Some((first + dy.min(0), last + 1 + dy.max(0)))
+}
+
 /// Joins pictures into one long one.
 pub struct Stitch {
-    body: Vec<u8>,
-    w: u32,
-    /// Rows at the bottom that stay put (a footer): left off until the end.
-    footer: Option<RgbaImage>,
+    body: std::collections::VecDeque<u8>,
     last: RgbaImage,
+    hashes: Vec<Row>,
+    position: i32,
+    pub above: u32,
+    pub below: u32,
+    pub upward: bool,
+    /// The page moves left and right: the pictures are joined with rows and columns swapped.
+    pub sideways: bool,
     pub shots: usize,
+}
+
+/// Rows become columns and columns rows.
+pub fn turned(img: &RgbaImage) -> RgbaImage {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let src = img.as_raw();
+    let mut out = vec![0u8; src.len()];
+    // In small squares: much faster than whole long columns.
+    for y0 in (0..h).step_by(32) {
+        for x0 in (0..w).step_by(32) {
+            for y in y0..(y0 + 32).min(h) {
+                for x in x0..(x0 + 32).min(w) {
+                    let (from, to) = ((y * w + x) * 4, (x * h + y) * 4);
+                    out[to..to + 4].copy_from_slice(&src[from..from + 4]);
+                }
+            }
+        }
+    }
+    RgbaImage::from_raw(h as u32, w as u32, out).unwrap_or_default()
 }
 
 impl Stitch {
     pub fn new(first: RgbaImage) -> Stitch {
-        Stitch { body: first.as_raw().clone(), w: first.width(), footer: None, last: first, shots: 1 }
+        Stitch {
+            body: first.as_raw().clone().into(),
+            hashes: rows(&first),
+            last: first,
+            position: 0,
+            above: 0,
+            below: 0,
+            upward: false,
+            sideways: false,
+            shots: 1,
+        }
     }
 
-    /// The picture joined last.
     pub fn last(&self) -> &RgbaImage {
         &self.last
     }
 
-    pub fn height(&self) -> u32 {
-        (self.body.len() / (self.w as usize * 4)) as u32
+    /// Captured rows now beyond the view's top and bottom.
+    pub fn beyond(&self) -> (i32, i32) {
+        (self.above as i32 + self.position, self.below as i32 - self.position)
     }
 
-    /// Add the next picture; how many new rows it brought (0: nothing moved, None: no match).
+    pub fn height(&self) -> u32 {
+        self.last.height() + self.above + self.below
+    }
+
+    /// Add the next picture. The first move decides the direction: sideways only when Shift was
+    /// held (`shift`) and the page did move that way. From then on the pictures come turned.
+    pub fn join(&mut self, next: RgbaImage, shift: bool) -> Option<u32> {
+        if shift && !self.sideways && self.shots == 1 {
+            let mut across = Stitch::new(turned(&self.last));
+            across.sideways = true;
+            if let Some(moved @ 1..) = across.add(turned(&next)) {
+                *self = across;
+                return Some(moved);
+            }
+        }
+        self.add(next)
+    }
+
+    /// Follow the viewport even on a reversal. Only add pixels beyond the visited range.
+    /// Return travel distance so automatic scrolling can cross previously captured rows.
     pub fn add(&mut self, next: RgbaImage) -> Option<u32> {
-        let (_, bottom, dy) = match movement(&self.last, &next) {
-            Some(m) => m,
-            None if unmoved(&rows(&self.last), &rows(&next)) => return Some(0),
-            None => return None,
-        };
-        let row = self.w as usize * 4;
-        let h = next.height() as usize;
-        if self.footer.is_none() && bottom > 0 {
-            // The first time the footer shows up: take it off the end for now.
-            let cut = self.body.len() - bottom * row;
-            self.body.truncate(cut);
+        if next.dimensions() != self.last.dimensions() {
+            return None;
         }
-        if bottom > 0 {
-            self.footer = Some(image::imageops::crop_imm(&next, 0, (h - bottom) as u32, self.w, bottom as u32).to_image());
+        let hashes = rows(&next);
+        let (top, bottom, dy) = movement(&self.hashes, &hashes)?;
+        if dy == 0 {
+            return Some(0);
         }
+        self.position += dy;
+        self.upward = dy < 0;
+        let stride = next.width() as usize * 4;
         let raw = next.as_raw();
-        self.body.extend_from_slice(&raw[(h - bottom - dy) * row..(h - bottom) * row]);
+        if self.position < -(self.above as i32) {
+            let extra = (-self.position) as u32 - self.above;
+            self.above += extra;
+            self.body.drain(..top * stride);
+            for &byte in raw[..(top + extra as usize) * stride].iter().rev() {
+                self.body.push_front(byte);
+            }
+        } else if self.position > self.below as i32 {
+            let extra = self.position as u32 - self.below;
+            self.below += extra;
+            self.body.truncate(self.body.len() - bottom * stride);
+            self.body
+                .extend(&raw[raw.len() - (bottom + extra as usize) * stride..]);
+        }
+        self.hashes = hashes;
         self.last = next;
         self.shots += 1;
-        Some(dy as u32)
+        Some(dy.unsigned_abs())
     }
 
-    pub fn finish(mut self) -> RgbaImage {
-        if let Some(f) = &self.footer {
-            self.body.extend_from_slice(f.as_raw());
-        }
-        let h = self.height();
-        RgbaImage::from_raw(self.w, h, self.body).unwrap_or_default()
+    pub fn finish(self) -> RgbaImage {
+        let long = RgbaImage::from_raw(self.last.width(), self.height(), self.body.into()).unwrap_or_default();
+        if self.sideways { turned(&long) } else { long }
     }
 }
 
@@ -186,8 +414,17 @@ mod tests {
     #[test]
     fn pages_are_joined_exactly() {
         let (w, view, page_h) = (120u32, 200u32, 900u32);
-        let noise = |x: u32, y: u32| ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(97) >> 9) as u8;
-        let page = RgbaImage::from_fn(w, page_h, |x, y| image::Rgba([noise(x, y), (y % 251) as u8, if y % 40 < 3 { 255 } else { 30 }, 255]));
+        let noise = |x: u32, y: u32| {
+            ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(97) >> 9) as u8
+        };
+        let page = RgbaImage::from_fn(w, page_h, |x, y| {
+            image::Rgba([
+                noise(x, y),
+                (y % 251) as u8,
+                if y % 40 < 3 { 255 } else { 30 },
+                255,
+            ])
+        });
         let (head, foot) = (24u32, 16u32);
         let shot = |at: u32| {
             RgbaImage::from_fn(w, view, |x, y| {
@@ -201,7 +438,11 @@ mod tests {
             })
         };
         let inner = view - head - foot;
-        let mut s = Stitch::new(shot(0));
+        let mut s = Stitch::new(shot(135));
+        for offset in [60, 120, 45, 0] {
+            s.add(shot(offset)).unwrap();
+        }
+        assert_eq!((s.above, s.below), (135, 0));
         let mut at = 0;
         for step in [37u32, 90, 5, 120, 61, 140, 2] {
             at = (at + step).min(page_h - inner);
@@ -220,20 +461,62 @@ mod tests {
         assert_eq!(out.get_pixel(0, 0).0, [200, 10, 10, 255]);
         assert_eq!(out.get_pixel(0, out.height() - 1).0, [10, 200, 10, 255]);
     }
-    /// Scrolling by hand: a jump too big to join and a scroll back up give no join (the bar asks
-    /// to scroll back); once the page overlaps again it carries on, and the result is
-    /// still exactly the page.
+    /// Around a page with a toolbar above (where something blinks) and a bar below, scrolled
+    /// either way: only the page's rows are found.
+    #[test]
+    fn page_is_found_on_the_screen() {
+        let noise = |x: u32, y: u32| ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(97) >> 9) as u8;
+        let screen = |at: u32, blink: u8| {
+            RgbaImage::from_fn(90, 400, |x, y| match y {
+                0..60 => image::Rgba([40, y as u8, if y == 20 { blink } else { 0 }, 255]),
+                360.. => image::Rgba([9, 9, y as u8, 255]),
+                _ => image::Rgba([noise(x, at + y), (at + y) as u8, 90, 255]),
+            })
+        };
+        assert_eq!(page_rows(&screen(100, 0), &screen(150, 200)), Some((60, 360)));
+        assert_eq!(page_rows(&screen(150, 0), &screen(100, 200)), Some((60, 360)));
+        assert_eq!(page_rows(&screen(100, 0), &screen(100, 0)), None);
+    }
+
+    /// A wide page scrolled right and back past the start with Shift: joined exactly.
+    /// When the page moves up and down all the same, it's joined as always.
+    #[test]
+    fn wide_pages_are_joined_sideways() {
+        let noise = |x: u32, y: u32| ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(97) >> 9) as u8;
+        let page = RgbaImage::from_fn(900, 900, |x, y| image::Rgba([noise(x, y), (x % 251) as u8, (y % 241) as u8, 255]));
+        let shot = |x: u32, y: u32| image::imageops::crop_imm(&page, x, y, 240, 150).to_image();
+        let mut s = Stitch::new(shot(200, 0));
+        assert_eq!(s.join(shot(260, 0), true), Some(60));
+        assert!(s.sideways && !s.upward);
+        for x in [340, 250, 120, 60] {
+            assert!(s.join(turned(&shot(x, 0)), true).is_some());
+        }
+        assert!(s.upward);
+        assert_eq!(s.beyond(), (0, 280));
+        assert_eq!(s.finish(), image::imageops::crop_imm(&page, 60, 0, 520, 150).to_image());
+        let mut s = Stitch::new(shot(0, 100));
+        assert_eq!(s.join(shot(0, 150), true), Some(50));
+        assert!(!s.sideways);
+        assert_eq!(s.finish(), image::imageops::crop_imm(&page, 0, 100, 240, 200).to_image());
+    }
+
+    /// A gap does not discard the last viewport. Backtracking adds no duplicate rows.
     #[test]
     fn scrolling_by_hand_recovers() {
         let (w, view, page_h) = (100u32, 180u32, 1200u32);
-        let noise = |x: u32, y: u32| ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(97) >> 9) as u8;
-        let page = RgbaImage::from_fn(w, page_h, |x, y| image::Rgba([noise(x, y), (y % 251) as u8, 90, 255]));
+        let noise = |x: u32, y: u32| {
+            ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(97) >> 9) as u8
+        };
+        let page = RgbaImage::from_fn(w, page_h, |x, y| {
+            image::Rgba([noise(x, y), (y % 251) as u8, 90, 255])
+        });
         let shot = |at: u32| image::imageops::crop_imm(&page, 0, at, w, view).to_image();
         let mut s = Stitch::new(shot(0));
         assert!(s.add(shot(60)).is_some());
         assert_eq!(s.add(shot(60 + view + 40)), None, "too far: no join");
-        assert_eq!(s.add(shot(30)), None, "scrolled up: no join");
-        assert_eq!(s.last(), &shot(60), "what's joined is kept");
+        assert_eq!(s.add(shot(30)), Some(30), "backtrack");
+        assert_eq!(s.last(), &shot(30));
+        assert_eq!(s.add(shot(60)), Some(30));
         assert!(s.add(shot(60 + view - 20)).is_some(), "overlapping again");
         let mut at = 60 + view - 20;
         while at < page_h - view {
@@ -251,26 +534,44 @@ mod tests {
     #[test]
     fn browser_changes_while_scrolling() {
         let (w, view, page_h, head) = (400u32, 300u32, 1500u32, 30u32);
-        let noise = |x: u32, y: u32| ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(97) >> 9) as u8;
+        let noise = |x: u32, y: u32| {
+            ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(97) >> 9) as u8
+        };
         // Text-like rows: short lines on some rows, blank gaps between paragraphs.
         let page = RgbaImage::from_fn(w, page_h, |x, y| {
             let line = y / 18;
             let len = 60 + (line * 37 % 300);
-            if y % 18 < 12 && x > 24 && x < 24 + len && line % 7 != 6 { image::Rgba([noise(x, y) / 2, noise(x, y) / 3, 40, 255]) } else { image::Rgba([250, 250, 250, 255]) }
+            if y % 18 < 12 && x > 24 && x < 24 + len && line % 7 != 6 {
+                image::Rgba([noise(x, y) / 2, noise(x, y) / 3, 40, 255])
+            } else {
+                image::Rgba([250, 250, 250, 255])
+            }
         });
         let shot = |at: u32, n: usize| {
             RgbaImage::from_fn(w, view, |x, y| {
                 if y < head {
                     // The header: a shadow at its bottom once the page has scrolled.
-                    if n > 0 && y >= head - 4 { image::Rgba([180, 180, 180, 255]) } else { image::Rgba([40, 90, 160, 255]) }
+                    if n > 0 && y >= head - 4 {
+                        image::Rgba([180, 180, 180, 255])
+                    } else {
+                        image::Rgba([40, 90, 160, 255])
+                    }
                 } else if n > 0 && x >= w - 10 {
                     // The scroll bar, faded in, its thumb where the page is.
                     let thumb = head + at * (view - head) / page_h;
-                    if y >= thumb && y < thumb + 40 { image::Rgba([120, 120, 120, 255]) } else { image::Rgba([235, 235, 235, 255]) }
+                    if y >= thumb && y < thumb + 40 {
+                        image::Rgba([120, 120, 120, 255])
+                    } else {
+                        image::Rgba([235, 235, 235, 255])
+                    }
                 } else {
                     let mut p = *page.get_pixel(x, at + y - head);
                     // Links under the pointer light up (a band across the middle, every other shot).
-                    if n % 2 == 1 && (150..168).contains(&y) && (150..250).contains(&x) && p[2] == 40 {
+                    if n % 2 == 1
+                        && (150..168).contains(&y)
+                        && (150..250).contains(&x)
+                        && p[2] == 40
+                    {
                         p = image::Rgba([0, 0, 255, 255]);
                     }
                     p
@@ -291,8 +592,100 @@ mod tests {
         assert_eq!(out.height(), head + page_h, "joined length");
         for y in 0..page_h {
             for x in [30, 120, 300] {
-                assert_eq!(out.get_pixel(x, head + y), page.get_pixel(x, y), "row {y}, column {x}");
+                assert_eq!(
+                    out.get_pixel(x, head + y),
+                    page.get_pixel(x, y),
+                    "row {y}, column {x}"
+                );
             }
         }
+    }
+
+    #[test]
+    fn narrow_moving_column_between_fixed_sidebars() {
+        let shot = |offset: u32| {
+            RgbaImage::from_fn(400, 240, |x, y| {
+                let line = if (160..230).contains(&x) && (20..220).contains(&y) {
+                    offset + y
+                } else {
+                    y
+                };
+                image::Rgba([
+                    (line * 37 + x) as u8,
+                    (x * line) as u8,
+                    (line / 7) as u8,
+                    255,
+                ])
+            })
+        };
+        let mut s = Stitch::new(shot(160));
+        for offset in [110, 60, 0, 90, 170, 260, 360] {
+            assert!(s.add(shot(offset)).unwrap() > 0);
+        }
+        assert_eq!((s.above, s.below), (160, 200));
+        let out = s.finish();
+        assert_eq!(out.height(), 600);
+        for y in 20..580 {
+            assert_eq!(out.get_pixel(180, y)[0], (y * 37 + 180) as u8);
+        }
+        assert_eq!(out.get_pixel(180, 599), shot(360).get_pixel(180, 239));
+    }
+
+    #[test]
+    fn short_text_on_sparse_page() {
+        let page = RgbaImage::from_fn(280, 600, |x, y| {
+            if y % 75 < 10 && (55..135).contains(&x) {
+                image::Rgba([(x * y) as u8, y as u8, 10, 255])
+            } else {
+                image::Rgba([250, 250, 250, 255])
+            }
+        });
+        let shot = |at| image::imageops::crop_imm(&page, 0, at, 280, 300).to_image();
+        let mut s = Stitch::new(shot(0));
+        for at in [150, 300] {
+            assert_eq!(s.add(shot(at)), Some(150));
+        }
+        assert_eq!(s.finish(), page);
+    }
+
+    #[test]
+    fn intermediate_frames_bridge_a_fast_gesture() {
+        let page = RgbaImage::from_fn(168, 880, |x, y| {
+            image::Rgba([x as u8, (y * 11) as u8, (y / 5) as u8, 255])
+        });
+        let shot = |at| image::imageops::crop_imm(&page, 0, at, 168, 160).to_image();
+        let mut s = Stitch::new(shot(0));
+        assert_eq!(s.add(shot(720)), None);
+        for at in (24..=720).step_by(24) {
+            assert_eq!(s.add(shot(at)), Some(24));
+        }
+        assert_eq!(s.finish(), page);
+    }
+
+    #[test]
+    fn minor_colour_drift_during_capture() {
+        let shot = |offset: u32, delta: u8| {
+            RgbaImage::from_fn(340, 220, |x, y| {
+                let v =
+                    ((x / 20 * 37 + (y + offset) * 53 + (y + offset) / 7 * 23) % 220) as u8 + delta;
+                image::Rgba([v, v, v, 255])
+            })
+        };
+        let mut s = Stitch::new(shot(100, 0));
+        assert_eq!(s.add(shot(42, 1)), Some(58));
+        assert_eq!(s.add(shot(160, 2)), Some(118));
+        assert_eq!(s.height(), 338);
+    }
+
+    #[test]
+    fn blinking_cursor_is_not_scrolling() {
+        let a = RgbaImage::from_fn(300, 200, |x, y| image::Rgba([x as u8, y as u8, 10, 255]));
+        let mut b = a.clone();
+        for y in 37..55 {
+            b.put_pixel(80, y, image::Rgba([0, 0, 0, 255]));
+        }
+        let mut s = Stitch::new(a);
+        assert_eq!(s.add(b).unwrap_or(0), 0);
+        assert_eq!(s.height(), 200);
     }
 }

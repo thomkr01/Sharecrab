@@ -2192,7 +2192,7 @@ mod tests {
             pm.fill(tiny_skia::Color::from_rgba8(30, 30, 34, 255));
             for i in 0..(h * 2 / 24) {
                 let s = format!("{i:03}  The quick brown fox jumps over the lazy dog - settings, history, upload, region {}", i * 7919);
-                crate::editor::draw_text(&mut pm, eframe::egui::Pos2::new(20.0, (i * 24) as f32), &s, eframe::egui::Color32::from_rgb(220, 220, 220), 17.0, false);
+                crate::editor::draw_text(&mut pm, crate::icons::geo::Pos2::new(20.0, (i * 24) as f32), &s, crate::icons::geo::Color32::from_rgb(220, 220, 220), 17.0, false);
             }
             let text = RgbaImage::from_raw(w, h * 2, pm.data().to_vec()).unwrap();
             let hash = |x: u32, y: u32| ((x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177) >> 16) as u8;
@@ -2557,7 +2557,7 @@ mod tests {
         let mut pm = tiny_skia::Pixmap::new(w, h * 2).unwrap();
         pm.fill(tiny_skia::Color::from_rgba8(30, 30, 34, 255));
         for i in 0..(h * 2 / 24) {
-            crate::editor::draw_text(&mut pm, eframe::egui::Pos2::new(20.0, (i * 24) as f32), &format!("{i:03}  The quick brown fox jumps over the lazy dog - {}", i * 7919), eframe::egui::Color32::from_rgb(220, 220, 220), 17.0, false);
+            crate::editor::draw_text(&mut pm, crate::icons::geo::Pos2::new(20.0, (i * 24) as f32), &format!("{i:03}  The quick brown fox jumps over the lazy dog - {}", i * 7919), crate::icons::geo::Color32::from_rgb(220, 220, 220), 17.0, false);
         }
         let text = RgbaImage::from_raw(w, h * 2, pm.data().to_vec()).unwrap();
         let game = RgbaImage::from_fn(w + 400, h * 2, |x, y| {

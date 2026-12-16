@@ -84,7 +84,7 @@ impl Monitor {
     }
 
     /// Start watching these places (\"name = address\" or just an address, one per line).
-    pub fn start(&mut self, list: &str, ctx: eframe::egui::Context) {
+    pub fn start(&mut self, list: &str, wake: crate::icons::Wake) {
         self.stop();
         let watches: Vec<Watch> = list
             .lines()
@@ -116,7 +116,7 @@ impl Monitor {
                         }
                     }
                 }
-                ctx.request_repaint();
+                wake.wake();
                 std::thread::sleep(std::time::Duration::from_millis(1000).saturating_sub(started.elapsed()));
             }
         });

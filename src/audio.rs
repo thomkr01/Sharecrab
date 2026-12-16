@@ -716,3 +716,104 @@ mod tests {
         }
     }
 }
+
+#[cfg(windows)]
+pub(crate) mod speaker {
+    //! Submit already decoded PCM to the Windows audio device. All device and
+    //! buffer ownership stays on the viewer thread.
+    use crate::playback::Audio;
+    use std::collections::VecDeque;
+    use windows_sys::Win32::Media::Audio::*;
+
+    const SIZE: u32 = std::mem::size_of::<WAVEHDR>() as u32;
+    struct Block {
+        header: WAVEHDR,
+        _samples: Vec<i16>,
+    }
+
+    pub struct Speaker {
+        device: HWAVEOUT,
+        queue: VecDeque<Box<Block>>,
+        format: (u32, u16),
+    }
+
+    impl Speaker {
+        pub fn new(audio: &Audio) -> Option<Self> {
+            let (rate, channels) = (audio.rate, audio.channels);
+            if !(1..=2).contains(&channels) || !(8000..=192000).contains(&rate) {
+                return None;
+            }
+            let fmt = WAVEFORMATEX {
+                wFormatTag: 1,
+                nChannels: channels,
+                nSamplesPerSec: rate,
+                nAvgBytesPerSec: rate * u32::from(channels) * 2,
+                nBlockAlign: channels * 2,
+                wBitsPerSample: 16,
+                cbSize: 0,
+            };
+            let mut device = std::ptr::null_mut();
+            let ok = unsafe { waveOutOpen(&mut device, WAVE_MAPPER, &fmt, 0, 0, 0) } == 0;
+            ok.then(|| Self {
+                device,
+                queue: VecDeque::new(),
+                format: (rate, channels),
+            })
+        }
+        pub fn pause(&self, paused: bool) {
+            unsafe {
+                if paused {
+                    waveOutPause(self.device);
+                } else {
+                    waveOutRestart(self.device);
+                }
+            }
+        }
+        fn reclaim(&mut self) {
+            while let Some(block) = self.queue.front_mut() {
+                // The driver refuses unprepare until the buffer has been returned.
+                if unsafe { waveOutUnprepareHeader(self.device, &raw mut block.header, SIZE) } != 0 {
+                    break;
+                }
+                self.queue.pop_front();
+            }
+        }
+        pub fn write(&mut self, mut audio: Audio) {
+            self.reclaim();
+            if self.queue.len() >= 64 || self.format != (audio.rate, audio.channels) || audio.samples.is_empty() {
+                return;
+            }
+            let header = WAVEHDR {
+                lpData: audio.samples.as_mut_ptr().cast(),
+                dwBufferLength: (audio.samples.len() * 2) as u32,
+                ..Default::default()
+            };
+            let mut b = Box::new(Block {
+                header,
+                _samples: audio.samples,
+            });
+            unsafe {
+                if waveOutPrepareHeader(self.device, &raw mut b.header, SIZE) != 0 {
+                    return;
+                }
+                waveOutWrite(self.device, &raw mut b.header, SIZE);
+            }
+            self.queue.push_back(b);
+        }
+    }
+    impl Drop for Speaker {
+        fn drop(&mut self) {
+            unsafe {
+                waveOutReset(self.device);
+            }
+            self.reclaim();
+            // Even a faulty driver must never retain pointers to freed buffers.
+            for b in self.queue.drain(..) {
+                Box::leak(b);
+            }
+            unsafe {
+                waveOutClose(self.device);
+            }
+        }
+    }
+}

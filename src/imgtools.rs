@@ -143,10 +143,10 @@ pub fn watermark(img: &RgbaImage, text: &str, size: f32, opacity: f32) -> Option
     let margin = size * 0.6;
     // Measured by drawing: the text is centred on a point that keeps it inside the margin.
     let width = text.chars().count() as f32 * size * 0.55;
-    let pos = eframe::egui::Pos2::new(img.width() as f32 - margin - width / 2.0, img.height() as f32 - margin - size / 2.0);
+    let pos = crate::icons::geo::Pos2::new(img.width() as f32 - margin - width / 2.0, img.height() as f32 - margin - size / 2.0);
     let d = (size / 18.0).max(1.0);
-    crate::editor::draw_text(&mut pm, eframe::egui::Pos2::new(pos.x + d, pos.y + d), text, eframe::egui::Color32::BLACK, size, true);
-    crate::editor::draw_text(&mut pm, pos, text, eframe::egui::Color32::WHITE, size, true);
+    crate::editor::draw_text(&mut pm, crate::icons::geo::Pos2::new(pos.x + d, pos.y + d), text, crate::icons::geo::Color32::BLACK, size, true);
+    crate::editor::draw_text(&mut pm, pos, text, crate::icons::geo::Color32::WHITE, size, true);
     let mut out = img.clone();
     for (d, s) in out.pixels_mut().zip(pm.data().chunks_exact(4)) {
         let cover = s[3] as u32 * a as u32 / 255;
@@ -628,5 +628,833 @@ mod corner_tests {
         }
         // The colours stay; only how see-through they are changes.
         assert_eq!(&img.get_pixel(0, 0).0[..3], &[10, 20, 30]);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod viewer {
+    //! The viewer has its own event loop. Opening a file never starts a second tray
+    //! host, runs setup, or changes startup or hotkey preferences.
+    use crate::associations::{IMAGES, VIDEOS};
+    use gpui::{
+        div, img, prelude::*, px, rgb, size, App, Application, Bounds, Context, ObjectFit, RenderImage,
+        StyledImage, Window, WindowBounds, WindowOptions,
+    };
+    use image::{AnimationDecoder, Frame, ImageDecoder};
+
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::{
+        io::BufReader,
+        path::{Path, PathBuf},
+        sync::Arc,
+    };
+    static PREFERRED: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_preferred(on: bool) {
+        PREFERRED.store(on, Ordering::Relaxed);
+    }
+
+    fn launch(path: &Path) -> bool {
+        std::env::current_exe()
+            .and_then(|exe| {
+                std::process::Command::new(exe)
+                    .arg("--view")
+                    .arg(path)
+                    .spawn()
+            })
+            .is_ok()
+    }
+
+    pub fn supported_file(path: &Path) -> bool {
+        path.extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| {
+                IMAGES
+                    .iter()
+                    .chain(VIDEOS)
+                    .any(|e| ext.eq_ignore_ascii_case(e))
+            })
+            && path.is_file()
+    }
+
+    pub fn open_preferred(path: &Path) -> bool {
+        PREFERRED.load(Ordering::Relaxed) && supported_file(path) && launch(path)
+    }
+
+    pub fn pick() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Pictures", IMAGES)
+            .add_filter("Videos", VIDEOS)
+            .add_filter("All files", &["*"])
+            .pick_file()
+        {
+            launch(&path);
+        }
+    }
+
+    const LIMIT: u64 = 512 * 1024 * 1024;
+
+    fn frames(input: image::Frames<'_>) -> Result<Vec<Frame>, String> {
+        let mut result = Vec::new();
+        let mut left = LIMIT;
+        for frame in input {
+            let frame = frame.map_err(|e| e.to_string())?;
+            left = left
+                .checked_sub(frame.buffer().as_raw().len() as u64)
+                .ok_or("Animation exceeds the 512 MiB decoded frame limit")?;
+            result.push(frame);
+        }
+        if result.is_empty() {
+            return Err("Empty animation".into());
+        }
+        Ok(result)
+    }
+
+    fn decode(path: &Path, ext: &str) -> Result<Vec<Frame>, String> {
+        let file = || {
+            std::fs::File::open(path)
+                .map(BufReader::new)
+                .map_err(|e| e.to_string())
+        };
+        match ext {
+            "svg" => {
+                let mut options = resvg::usvg::Options::default();
+                // SVG files opened from Explorer must not read linked local files.
+                options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+                options.fontdb_mut().load_system_fonts();
+                let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                let tree = resvg::usvg::Tree::from_data(&bytes, &options).map_err(|e| e.to_string())?;
+                let size = tree.size().to_int_size();
+                let (w, h) = (size.width(), size.height());
+                if u64::from(w) * u64::from(h) > LIMIT / 4 {
+                    return Err("SVG is too large".into());
+                }
+                let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or("Invalid SVG dimensions")?;
+                resvg::render(&tree, Default::default(), &mut pixmap.as_mut());
+                let mut raw = pixmap.take();
+                for pixel in raw.chunks_exact_mut(4) {
+                    let alpha = u16::from(pixel[3]);
+                    if alpha != 0 {
+                        for channel in &mut pixel[..3] {
+                            *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                        }
+                    }
+                }
+                return Ok(vec![Frame::new(
+                    image::RgbaImage::from_raw(w, h, raw).ok_or("Invalid SVG")?,
+                )]);
+            }
+            "webp" => {
+                let d = image::codecs::webp::WebPDecoder::new(file()?).map_err(|e| e.to_string())?;
+                if d.has_animation() {
+                    return frames(d.into_frames());
+                }
+            }
+            "png" | "apng" => {
+                let d = image::codecs::png::PngDecoder::new(file()?).map_err(|e| e.to_string())?;
+                if d.is_apng().unwrap_or(false) {
+                    return frames(d.apng().map_err(|e| e.to_string())?.into_frames());
+                }
+            }
+            _ => {}
+        }
+        let mut decoder = image::ImageReader::open(path)
+            .map_err(|e| e.to_string())?
+            .with_guessed_format()
+            .map_err(|e| e.to_string())?
+            .into_decoder()
+            .map_err(|e| e.to_string())?;
+        let orientation = decoder.orientation().map_err(|e| e.to_string())?;
+        if decoder.total_bytes() > LIMIT {
+            return Err("Image exceeds the decoded size limit".into());
+        }
+        let mut picture = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+        picture.apply_orientation(orientation);
+        Ok(vec![Frame::new(picture.into_rgba8())])
+    }
+
+    fn picture(path: &Path, ext: &str) -> Result<Arc<RenderImage>, String> {
+        let mut data = decode(path, ext)?;
+        for frame in &mut data {
+            for p in frame.buffer_mut().pixels_mut() {
+                p.0.swap(0, 2);
+            }
+        }
+        Ok(Arc::new(RenderImage::new(data)))
+    }
+
+    const BAR: f32 = 60.;
+    use crate::playback::Output;
+    use crate::speaker::Speaker;
+    use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
+    use std::time::Instant;
+
+    type Message = Result<(f64, Output), String>;
+
+    // A screen recording can represent gigabytes of uncompressed GIF frames.
+    // Only keep the current frame and a short queue, even for looping files.
+    fn stream_gif(path: &Path, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
+        let mut pts = 0.;
+        let mut loops = 0u32;
+        loop {
+            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            let decoder =
+                image::codecs::gif::GifDecoder::new(BufReader::new(file)).map_err(|e| e.to_string())?;
+            if decoder.total_bytes() > LIMIT / 8 {
+                return Err("GIF frame exceeds memory budget".into());
+            }
+            let repeat = decoder.loop_count();
+            let mut count = 0;
+            for frame in decoder.into_frames() {
+                let frame = frame.map_err(|e| e.to_string())?;
+                let (num, den) = frame.delay().numer_denom_ms();
+                let mut pixels = frame.into_buffer();
+                let (width, height) = pixels.dimensions();
+                for p in pixels.pixels_mut() {
+                    p.0.swap(0, 2);
+                }
+                if !emit(
+                    pts,
+                    Output::Picture {
+                        width,
+                        height,
+                        bgra: pixels.into_raw(),
+                    },
+                ) {
+                    return Ok(());
+                }
+                pts += (num as f64 / den as f64 / 1000.).max(0.01);
+                count += 1;
+            }
+            if count == 0 {
+                return Err("Empty GIF".into());
+            }
+            loops += 1;
+            if count == 1 || matches!(repeat,image::metadata::LoopCount::Finite(n) if loops >= n.get())
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    fn is_gif(path: &Path) -> bool {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+    }
+
+    struct Video {
+        path: PathBuf,
+        rx: Receiver<Message>,
+        pending: Option<(f64, Output)>,
+        frame: Option<Arc<RenderImage>>,
+        speaker: Option<Speaker>,
+        started: Option<Instant>,
+        offset: f64,
+        paused: bool,
+        muted: bool,
+        ended: bool,
+        status: String,
+    }
+
+    impl Video {
+        fn open(path: PathBuf, offset: f64) -> Self {
+            // Backpressure caps the number of full-size decoded frames. Replacing
+            // the receiver on seek/close also cancels its decoder.
+            let (tx, rx) = sync_channel(5);
+            let source = path.clone();
+            std::thread::spawn(move || {
+                let emit = |pts, data| tx.send(Ok((pts, data))).is_ok();
+                let result = if is_gif(&source) {
+                    stream_gif(&source, emit)
+                } else {
+                    crate::playback::play(&source, offset, emit)
+                };
+                if let Err(e) = result {
+                    let _ = tx.send(Err(e));
+                }
+            });
+            Self {
+                path,
+                rx,
+                pending: None,
+                frame: None,
+                speaker: None,
+                started: None,
+                offset,
+                paused: false,
+                muted: false,
+                ended: false,
+                status: "Loading…".into(),
+            }
+        }
+        fn time(&self) -> f64 {
+            self.offset + self.started.map_or(0., |at| at.elapsed().as_secs_f64())
+        }
+        fn control(&mut self, action: &str, window: &mut Window) {
+            match action {
+                "Play / pause" if !self.ended => {
+                    self.paused = !self.paused;
+                    if self.paused {
+                        self.offset = self.time();
+                        self.started = None;
+                    } else if self.frame.is_some() {
+                        self.started = Some(Instant::now());
+                    }
+                    if let Some(speaker) = &self.speaker {
+                        speaker.pause(self.paused);
+                    }
+                }
+                "Mute" => {
+                    self.muted = !self.muted;
+                    if self.muted {
+                        self.speaker = None;
+                    }
+                }
+                _ => {
+                    let time = match action {
+                        "-10s" => (self.time() - 10.).max(0.),
+                        "+10s" => self.time() + 10.,
+                        _ => 0.,
+                    };
+                    if let Some(frame) = self.frame.take() {
+                        let _ = window.drop_image(frame);
+                    }
+                    let mut next = Self::open(self.path.clone(), time);
+                    next.muted = self.muted;
+                    *self = next;
+                }
+            }
+        }
+        fn tick(&mut self, window: &mut Window) {
+            if self.paused || self.ended {
+                return;
+            }
+            window.request_animation_frame();
+            for _ in 0..128 {
+                let (pts, output) = match self.pending.take() {
+                    Some(v) => v,
+                    None => match self.rx.try_recv() {
+                        Ok(Ok(v)) => v,
+                        Err(TryRecvError::Empty) => return,
+                        end => {
+                            self.offset = self.time();
+                            self.started = None;
+                            self.ended = true;
+                            self.status = if let Ok(Err(e)) = end {
+                                e
+                            } else {
+                                "Finished".into()
+                            };
+                            return;
+                        }
+                    },
+                };
+                if matches!(output, Output::Progress) {
+                    self.status = format!("Seeking… {:.1}s", pts);
+                    continue;
+                }
+                if matches!(output, Output::SilentTrack) {
+                    self.status = "Unsupported audio".into();
+                    continue;
+                }
+                if self.started.is_none() {
+                    self.started = Some(Instant::now());
+                    if self.status == "Loading…" || self.status.starts_with("Seeking") {
+                        self.status.clear();
+                    }
+                }
+                let early = if matches!(output, Output::Sound(_)) {
+                    0.12
+                } else {
+                    0.
+                };
+                if pts > self.time() + early {
+                    self.pending = Some((pts, output));
+                    return;
+                }
+                match output {
+                    Output::Picture {
+                        width,
+                        height,
+                        bgra,
+                    } => {
+                        if let Some(pixels) = image::RgbaImage::from_raw(width, height, bgra) {
+                            let frame = Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
+                            if let Some(old) = self.frame.replace(frame) {
+                                let _ = window.drop_image(old);
+                            }
+                        }
+                    }
+                    Output::Sound(audio) if !self.muted => {
+                        if self.speaker.is_none() {
+                            self.speaker = Speaker::new(&audio);
+                        }
+                        if let Some(speaker) = &mut self.speaker {
+                            speaker.write(audio);
+                        } else {
+                            self.status = "No audio output".into();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub(crate) mod adjust {
+        use super::*;
+        use crate::photo_edit::{Recipe, Turn};
+        use image::RgbaImage;
+
+        pub(super) struct Photo {
+            original: Arc<RenderImage>,
+            pub image: Arc<RenderImage>,
+            retired: Option<Arc<RenderImage>>,
+            source: PathBuf,
+            pub editing: bool,
+            pub busy: bool,
+            status: String,
+            history: Vec<Recipe>,
+            pos: usize,
+        }
+
+        #[derive(Clone, Copy)]
+        enum Edit {
+            Level(usize, f32),
+            Transform(Turn),
+            Reset,
+            Undo,
+            Redo,
+            Save,
+        }
+
+        fn rgba(frame: &RenderImage) -> RgbaImage {
+            let size = frame.size(0);
+            let mut data = frame.as_bytes(0).unwrap().to_vec();
+            for p in data.chunks_exact_mut(4) {
+                p.swap(0, 2);
+            }
+            RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, data).unwrap()
+        }
+
+        fn save_copy(source: &Path, frame: &RenderImage) -> Result<PathBuf, String> {
+            use std::io::{BufWriter, Write};
+            let path = crate::imgtools::beside(source, "edited", "png");
+            let file = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
+            let mut out = BufWriter::new(file);
+            let result = rgba(frame)
+                .write_to(&mut out, image::ImageFormat::Png)
+                .map_err(|e| e.to_string())
+                .and_then(|_| out.flush().map_err(|e| e.to_string()));
+            drop(out);
+            if let Err(e) = result {
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
+            Ok(path)
+        }
+
+        impl Photo {
+            pub fn new(image: Arc<RenderImage>, source: PathBuf) -> Self {
+                Self {
+                    original: image.clone(),
+                    image,
+                    source,
+                    retired: None,
+                    editing: false,
+                    busy: false,
+                    status: String::new(),
+                    history: vec![Recipe::default()],
+                    pos: 0,
+                }
+            }
+            pub fn release_old(&mut self, w: &mut Window) {
+                if let Some(old) = self.retired.take() {
+                    let _ = w.drop_image(old);
+                }
+            }
+            fn edit(&mut self, action: Edit, cx: &mut Context<Viewer>) {
+                if self.busy {
+                    return;
+                }
+                let mut next = self.history[self.pos];
+                let old = self.pos;
+                match action {
+                    Edit::Undo if self.pos > 0 => self.pos -= 1,
+                    Edit::Redo if self.pos + 1 < self.history.len() => self.pos += 1,
+                    Edit::Undo | Edit::Redo => return,
+                    Edit::Reset => next = Recipe::default(),
+                    Edit::Transform(t) => next.turn(t),
+                    Edit::Level(i, step) => {
+                        let a = &mut next.levels;
+                        let v = &mut [
+                            &mut a.light,
+                            &mut a.contrast,
+                            &mut a.colour,
+                            &mut a.warmth,
+                            &mut a.sharpness,
+                        ][i];
+                        **v = (**v + step).clamp(if i == 4 { 0. } else { -100. }, 100.);
+                    }
+                    Edit::Save => {
+                        self.busy = true;
+                        self.status = "Saving…".into();
+                        let path = self.source.clone();
+                        let frame = self.image.clone();
+                        let job = cx.background_spawn(async move { save_copy(&path, &frame) });
+                        cx.spawn(async move |this, cx| {
+                            let result = job.await;
+                            let _ = this.update(cx, |view, cx| {
+                                if let Media::Picture(photo) = &mut view.media {
+                                    photo.busy = false;
+                                    photo.status = match result {
+                                        Ok(p) => format!("Saved {}", p.display()),
+                                        Err(e) => format!("Could not save. {e}"),
+                                    };
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                        cx.notify();
+                        return;
+                    }
+                }
+                if self.pos == old {
+                    if next == self.history[old] {
+                        return;
+                    }
+                    self.history.truncate(old + 1);
+                    self.history.push(next);
+                    self.pos += 1;
+                }
+                let recipe = self.history[self.pos];
+                let original = self.original.clone();
+                self.busy = true;
+                self.status = "Updating…".into();
+                let job = cx.background_spawn(async move {
+                    if recipe == Recipe::default() {
+                        return original;
+                    }
+                    let mut pixels = recipe.apply(rgba(&original));
+                    for p in pixels.pixels_mut() {
+                        p.0.swap(0, 2);
+                    }
+                    Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
+                });
+                cx.spawn(async move |this, cx| {
+                    let updated = job.await;
+                    let _ = this.update(cx, |view, cx| {
+                        if let Media::Picture(photo) = &mut view.media {
+                            photo.retired = Some(std::mem::replace(&mut photo.image, updated));
+                            photo.status.clear();
+                            photo.busy = false;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+
+            pub fn panel(&self, cx: &Context<Viewer>) -> impl IntoElement + use<> {
+                let button = |id: usize, name: &'static str, op: Edit, enabled: bool| {
+                    let active = enabled && !self.busy;
+                    div()
+                        .id(("adjust", id))
+                        .rounded_md()
+                        .px_2()
+                        .py_1()
+                        .bg(rgb(if id == 20 { 0x11658b } else { 0x293b51 }))
+                        .child(name)
+                        .when(!active, |d| d.opacity(0.45))
+                        .when(active, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(rgb(0x365579)))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    if let Media::Picture(p) = &mut v.media {
+                                        p.edit(op, cx)
+                                    }
+                                }))
+                        })
+                };
+                let row = || div().flex().items_center().gap_2();
+                let mut panel = div()
+                    .id("photo-adjust")
+                    .w(px(274.))
+                    .flex_none()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .bg(rgb(0x142032))
+                    .p_4()
+                    .text_sm()
+                    .child(div().text_lg().mb_3().child("Adjust picture"))
+                    .child(
+                        row()
+                            .mb_2()
+                            .child(button(10, "Turn left", Edit::Transform(Turn::Left), true))
+                            .child(button(11, "Turn right", Edit::Transform(Turn::Right), true)),
+                    )
+                    .child(
+                        row()
+                            .mb_4()
+                            .child(button(12, "Mirror", Edit::Transform(Turn::Mirror), true))
+                            .child(button(
+                                13,
+                                "Flip vertical",
+                                Edit::Transform(Turn::Flip),
+                                true,
+                            )),
+                    );
+                let a = self.history[self.pos].levels;
+                for (i, (label, value)) in [
+                    ("Light", a.light),
+                    ("Contrast", a.contrast),
+                    ("Colour", a.colour),
+                    ("Warmth", a.warmth),
+                    ("Sharpness", a.sharpness),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    panel = panel.child(
+                        row()
+                            .mb_2()
+                            .child(div().flex_1().child(label))
+                            .child(button(
+                                i * 2,
+                                "−",
+                                Edit::Level(i, -10.),
+                                value > if i == 4 { 0. } else { -100. },
+                            ))
+                            .child(div().w(px(38.)).text_center().child(format!("{value:.0}")))
+                            .child(button(i * 2 + 1, "+", Edit::Level(i, 10.), value < 100.)),
+                    );
+                }
+                panel
+                    .child(
+                        row()
+                            .mt_4()
+                            .child(button(14, "Undo", Edit::Undo, self.pos > 0))
+                            .child(button(
+                                15,
+                                "Redo",
+                                Edit::Redo,
+                                self.pos + 1 < self.history.len(),
+                            ))
+                            .child(button(
+                                16,
+                                "Reset",
+                                Edit::Reset,
+                                self.history[self.pos] != Recipe::default(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .mt_4()
+                            .child(button(20, "Save PNG copy", Edit::Save, true)),
+                    )
+                    .child(
+                        div()
+                            .mt_2()
+                            .text_color(rgb(0xb2c7dc))
+                            .child(if self.status.is_empty() {
+                                "Saved beside the original. Closing the window discards unsaved edits."
+                                    .into()
+                            } else {
+                                self.status.clone()
+                            }),
+                    )
+            }
+        }
+    }
+
+    enum Media {
+        Video(Video),
+        Picture(adjust::Photo),
+        Error(String),
+    }
+    struct Viewer {
+        media: Media,
+        fit: bool,
+    }
+    impl Render for Viewer {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut panel = None;
+            let mut stage = div()
+                .min_w_0()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden();
+            let actions: &[&'static str] = match &mut self.media {
+                Media::Video(video) => {
+                    video.tick(window);
+                    if let Some(frame) = &video.frame {
+                        stage = stage.child(
+                            img(frame.clone())
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        );
+                    } else {
+                        stage = stage.child(div().p_6().child(video.status.clone()));
+                    }
+                    let seconds = video.time() as u64;
+                    let state = if video.paused {
+                        "Paused"
+                    } else if video.muted {
+                        "Muted"
+                    } else {
+                        &video.status
+                    };
+                    window.set_window_title(&format!(
+                        "{}  {:02}:{:02}  {}",
+                        video.path.file_name().unwrap_or_default().to_string_lossy(),
+                        seconds / 60,
+                        seconds % 60,
+                        state
+                    ));
+                    if is_gif(&video.path) {
+                        &["Play / pause"]
+                    } else {
+                        &["-10s", "Play / pause", "+10s", "Mute"]
+                    }
+                }
+                Media::Picture(state) => {
+                    state.release_old(window);
+                    if state.editing {
+                        panel = Some(state.panel(cx));
+                    }
+                    let image = &state.image;
+                    let photo = img(image.clone()).id("photo");
+                    stage = if self.fit {
+                        stage.child(photo.size_full().object_fit(ObjectFit::Contain))
+                    } else {
+                        let size = image.size(0);
+                        let scale = window.scale_factor();
+                        let actual = photo
+                            .w(px(size.width.0 as f32 / scale))
+                            .h(px(size.height.0 as f32 / scale))
+                            .flex_none();
+                        stage.child(div().id("pan").size_full().overflow_scroll().child(actual))
+                    };
+                    if image.frame_count() != 1 {
+                        &["Fit", "Actual size"]
+                    } else if state.editing {
+                        &["Fit", "Actual size", "Done"]
+                    } else {
+                        &["Fit", "Actual size", "Edit"]
+                    }
+                }
+                Media::Error(reason) => {
+                    stage = stage.child(div().p_6().child(reason.clone()));
+                    &[]
+                }
+            };
+            let mut bar = div()
+                .h(px(BAR))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .bg(rgb(0x192433));
+            for &action in actions.iter().chain(["Full screen", "Open…"].iter()) {
+                bar = bar.child(
+                    div()
+                        .id(action)
+                        .cursor_pointer()
+                        .rounded_md()
+                        .px_3()
+                        .py_2()
+                        .bg(rgb(0x293b51))
+                        .hover(|s| s.bg(rgb(0x365579)))
+                        .child(action)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            match action {
+                                "Full screen" => window.toggle_fullscreen(),
+                                "Open…" => pick(),
+                                "Edit" | "Done" => {
+                                    if let Media::Picture(p) = &mut view.media {
+                                        p.editing = !p.editing;
+                                    }
+                                }
+                                "Fit" => view.fit = true,
+                                "Actual size" => view.fit = false,
+                                _ => {
+                                    if let Media::Video(video) = &mut view.media {
+                                        video.control(action, window);
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(0x0c1119))
+                .text_color(rgb(0xf1f5fa))
+                .child(div().flex().flex_1().min_h_0().child(stage).children(panel))
+                .child(bar)
+        }
+    }
+
+    pub fn run(path: PathBuf) {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let video = VIDEOS.contains(&ext.as_str()) || is_gif(&path);
+        let photo = if !video && path.is_file() {
+            Some(picture(&path, &ext))
+        } else {
+            None
+        };
+        Application::new().run(move |cx: &mut App| {
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(600.), px(390.))),
+                ..Default::default()
+            };
+            if cx
+                .open_window(options, move |window, cx| {
+                    window.set_window_title(&format!(
+                        "{} — Sharecrab Viewer",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                    let media = match photo {
+                        Some(result) => result
+                            .map(|frame| Media::Picture(adjust::Photo::new(frame, path.clone())))
+                            .unwrap_or_else(Media::Error),
+                        None if path.is_file() => Media::Video(Video::open(path, 0.)),
+                        None => Media::Error("File not found".into()),
+                    };
+                    let viewer = cx.new(|_| Viewer { media, fit: true });
+                    let weak = viewer.downgrade();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        weak.upgrade()
+                            .is_none_or(|v| !matches!(&v.read(cx).media, Media::Picture(p) if p.busy))
+                    });
+                    viewer
+                })
+                .is_err()
+            {
+                cx.quit();
+            }
+            cx.activate(true);
+        });
     }
 }

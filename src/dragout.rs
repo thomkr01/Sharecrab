@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::ptr::null_mut;
 use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Foundation::*;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::System::Ole::{OleInitialize, DROPEFFECT_COPY, DROPEFFECT_LINK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT};
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -43,18 +43,13 @@ pub enum Outcome {
     Cancelled,
 }
 
-/// When a drag of ours was last dropped on our own window (ms since 1970): the files Windows hands
-/// that window then are ours coming back, and are ignored.
-static OWN_DROP: AtomicU64 = AtomicU64::new(0);
+/// While a drag of ours runs: the files Windows hands our own window then are ours coming back,
+/// and are ignored.
+static DRAGGING: AtomicBool = AtomicBool::new(false);
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
-/// True (once) when files just dropped on Sharecrab are its own drag coming back.
+/// True when files just dropped on Sharecrab are its own drag coming back.
 pub fn take_own_drop() -> bool {
-    let at = OWN_DROP.swap(0, Ordering::SeqCst);
-    at != 0 && now_ms().saturating_sub(at) < 3000
+    DRAGGING.load(Ordering::SeqCst)
 }
 
 /// The files as one shell data object (what Explorer hands over when dragging files).
@@ -104,14 +99,15 @@ pub fn files(hwnd: isize, paths: &[PathBuf]) -> Result<Outcome, String> {
         let mut effect = 0u32;
         // No drop source of ours: Windows supplies the standard one, with its drag picture. Copy,
         // or a shortcut where the target offers one (never a move: the original stays here).
+        DRAGGING.store(true, Ordering::SeqCst);
         let hr = SHDoDragDrop(hwnd as HWND, obj as _, null_mut(), DROPEFFECT_COPY | DROPEFFECT_LINK, &mut effect);
+        DRAGGING.store(false, Ordering::SeqCst);
         release(obj);
         // Where it was let go: on our own window it means nothing.
         let mut p = POINT { x: 0, y: 0 };
         GetCursorPos(&mut p);
         let under = GetAncestor(WindowFromPoint(p), GA_ROOT);
         if hr == DRAGDROP_S_DROP && !under.is_null() && under == GetAncestor(hwnd as HWND, GA_ROOT) {
-            OWN_DROP.store(now_ms(), Ordering::SeqCst);
             return Ok(Outcome::OnItself);
         }
         match hr {

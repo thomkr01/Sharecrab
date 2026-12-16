@@ -225,9 +225,9 @@ pub fn kept(name: &str) -> Option<String> {
             return None;
         }
         let c = &*p;
-        let t = String::from_utf8_lossy(std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize)).into_owned();
+        let t = if c.CredentialBlobSize == 0 { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize)).into_owned() };
         CredFree(p as _);
-        (!t.is_empty()).then_some(t)
+        Some(t).filter(|t| !t.is_empty())
     }
 }
 

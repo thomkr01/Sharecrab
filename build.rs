@@ -98,8 +98,10 @@ fn main() {
     // (taken again whenever the code changes).
     println!("cargo:rerun-if-changed=src");
     // A new commit changes the branch's ref (HEAD itself only names the branch).
-    println!("cargo:rerun-if-changed=.git/HEAD");
-    println!("cargo:rerun-if-changed=.git/packed-refs");
+    // (A file that isn't there would make every build start over.)
+    for f in [".git/HEAD", ".git/packed-refs"].iter().filter(|f| std::path::Path::new(f).exists()) {
+        println!("cargo:rerun-if-changed={f}");
+    }
     if let Some(r) = std::fs::read_to_string(".git/HEAD").ok().and_then(|h| h.trim().strip_prefix("ref: ").map(str::to_string)) {
         println!("cargo:rerun-if-changed=.git/{r}");
     }
@@ -124,18 +126,33 @@ fn main() {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let ico = out.join("sharecrab.ico");
     std::fs::write(&ico, ico_bytes(&[16, 20, 24, 32, 40, 48, 64, 128, 256])).unwrap();
-    // The test build ("dev" profile) is named SharecrabDev; the release build, which the installer
+    // The test build ("dev" profile) is named DevSharecrab; the release build, which the installer
     // installs, stays Sharecrab.
-    let name = if std::env::var("PROFILE").as_deref() == Ok("release") { "Sharecrab" } else { "SharecrabDev" };
+    let name = if std::env::var("PROFILE").as_deref() == Ok("release") { "Sharecrab" } else { "DevSharecrab" };
     let mut res = winresource::WindowsResource::new();
-    res.set_icon(ico.to_str().unwrap())
+    // GPUI imports TaskDialogIndirect from Windows Common Controls v6. Every screen's own scale.
+    let manifest = out.join("Sharecrab.manifest");
+    std::fs::write(&manifest, r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#).expect("Could not write the Windows application manifest");
+    res.set_manifest_file(manifest.to_str().unwrap())
+        .set_icon(ico.to_str().unwrap())
         .set("FileDescription", name)
         .set("ProductName", name)
         .set("CompanyName", "Sharecrab")
         .set("LegalCopyright", "Sharecrab")
         .set("OriginalFilename", "sharecrab.exe");
-    // A missing resource compiler shouldn't stop the build; the program then has no icon.
-    if let Err(e) = res.compile() {
-        println!("cargo:warning=Windows icon and name not added: {e}");
-    }
+    res.compile().expect("Failed to embed the required Windows manifest and resources");
 }

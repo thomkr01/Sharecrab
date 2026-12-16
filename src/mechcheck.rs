@@ -327,7 +327,7 @@ fn measure(name: &str, ctx: &mut Ctx) -> Option<(String, String)> {
         "ocr engine" => {
             let mut pm = tiny_skia::Pixmap::new(420, 60)?;
             pm.fill(tiny_skia::Color::WHITE);
-            crate::editor::draw_text(&mut pm, eframe::egui::Pos2::new(10.0, 10.0), "Sharecrab reads 2048", eframe::egui::Color32::BLACK, 28.0, false);
+            crate::editor::draw_text(&mut pm, crate::icons::geo::Pos2::new(10.0, 10.0), "Sharecrab reads 2048", crate::icons::geo::Color32::BLACK, 28.0, false);
             let img = RgbaImage::from_raw(420, 60, pm.take())?;
             let got = crate::ocr::read_text(&img, &s.ocr_language, s.ocr_scale, false).unwrap_or_default();
             (if got.contains("Sharecrab") { "Windows.Media.Ocr (built into Windows)".into() } else { got.clone() }, format!("a rendered line read back by the build: \"{}\"", got.trim()))

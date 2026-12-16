@@ -6,7 +6,8 @@
 use crate::capture::Rect;
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -17,6 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub enum Command {
     /// Switch between Sharecrab scrolling and scrolling yourself.
     Switch,
+    Reverse,
     Done,
     Cancel,
 }
@@ -29,6 +31,7 @@ pub fn take() -> Option<Command> {
         1 => Some(Command::Switch),
         2 => Some(Command::Done),
         3 => Some(Command::Cancel),
+        4 => Some(Command::Reverse),
         _ => None,
     }
 }
@@ -44,15 +47,15 @@ thread_local! {
 
 const H: i32 = 38;
 const TEXT_W: i32 = 300;
-const BUTTONS: [i32; 3] = [126, 70, 76];
+const BUTTONS: [i32; 4] = [126, 70, 76, 86];
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// The buttons' words.
-pub fn labels(auto: bool) -> [&'static str; 3] {
-    [if auto { "I'll scroll" } else { "Scroll for me" }, "Done", "Cancel"]
+pub fn labels(auto: bool) -> [&'static str; 4] {
+    [if auto { "I'll scroll" } else { "Scroll for me" }, "Done", "Cancel", "Reverse"]
 }
 
 /// The text on the bar.
@@ -108,13 +111,68 @@ pub unsafe fn show(area: Rect, auto: bool) -> Option<HWND> {
 
 /// The outline around the area being captured, as a picked window is outlined: a blue frame just
 /// outside the area, left out of every picture (Windows keeps it out) and letting clicks and the
-/// mouse wheel through to the page.
-pub unsafe fn outline(area: Rect) -> Option<HWND> {
-    const EDGE: i32 = 3;
-    let (x, y, w, h) = (area.x - EDGE, area.y - EDGE, area.w + 2 * EDGE, area.h + 2 * EDGE);
-    if w <= 2 * EDGE || h <= 2 * EDGE {
+/// mouse wheel through to the page. It has its own thread, so it glides at the screen's own pace
+/// however long joining a picture takes. Dropped: gone.
+pub struct Outline {
+    goal: Arc<Mutex<Rect>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// How thick the frame is.
+const EDGE: i32 = 3;
+/// How long the frame takes to cover about two thirds of the way to where it's going.
+const GLIDE: f32 = 0.07;
+
+/// Rows and columns swapped: what's said here about up and down then holds for left and right.
+pub fn turned(r: Rect) -> Rect {
+    Rect { x: r.y, y: r.x, w: r.h, h: r.w }
+}
+
+/// `sideways`: its left and right edges move instead of the top and bottom.
+pub fn outline(area: Rect, monitor: Rect, sideways: bool) -> Option<Outline> {
+    if area.w <= 0 || area.h <= 0 {
         return None;
     }
+    let goal = Arc::new(Mutex::new(area));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (g, s) = (goal.clone(), stop.clone());
+    let thread = std::thread::Builder::new().name("scroll outline".into()).spawn(move || unsafe { glide(area, monitor, sideways, &g, &s) }).ok()?;
+    Some(Outline { goal, stop, thread: Some(thread) })
+}
+
+impl Outline {
+    /// Glide to this area (only the edges it was made for move).
+    pub fn go(&self, to: Rect) {
+        *self.goal.lock().unwrap_or_else(|e| e.into_inner()) = to;
+    }
+}
+
+impl Drop for Outline {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// One edge a moment later: part of the way there, and exactly there once it's close.
+fn step(now: f32, goal: f32, dt: f32) -> f32 {
+    let next = now + (goal - now) * (1.0 - (-dt / GLIDE).exp());
+    if (goal - next).abs() < 0.5 { goal } else { next }
+}
+
+/// The outline's thread. Its window covers all the room the frame can grow into and never moves;
+/// only the rows that change are drawn again.
+unsafe fn glide(area: Rect, monitor: Rect, sideways: bool, goal: &Mutex<Rect>, stop: &AtomicBool) {
+    let turn = |r: Rect| if sideways { turned(r) } else { r };
+    let (area, monitor) = (turn(area), turn(monitor));
+    let top = monitor.y.min(area.y - EDGE);
+    let bottom = (monitor.y + monitor.h).max(area.y + area.h + EDGE);
+    // How far across and along the moving edges go, and the window as it is on the screen.
+    let (across, along) = (area.w + 2 * EDGE, bottom - top);
+    let Rect { x, y, w, h } = turn(Rect { x: area.x - EDGE, y: top, w: across, h: along });
     let hinst = GetModuleHandleW(null());
     let class = wide("SharecrabScrollOutline");
     let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: hinst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
@@ -134,15 +192,13 @@ pub unsafe fn outline(area: Rect) -> Option<HWND> {
         null(),
     );
     if hwnd.is_null() {
-        return None;
+        return;
     }
     // Never in the picture; without that it isn't shown at all.
     if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
         DestroyWindow(hwnd);
-        return None;
+        return;
     }
-    // The frame: a dark line outside, the accent blue inside it, the area itself clear.
-    let px = frame_pixels(w, h, EDGE);
     let screen = GetDC(null_mut());
     let dc = CreateCompatibleDC(screen);
     let mut bmi: BITMAPINFO = std::mem::zeroed();
@@ -155,38 +211,105 @@ pub unsafe fn outline(area: Rect) -> Option<HWND> {
     let mut bits: *mut std::ffi::c_void = null_mut();
     let bmp = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
     if !bmp.is_null() && !bits.is_null() {
-        std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u8, px.len());
+        let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
         let old = SelectObject(dc, bmp as _);
-        let size = SIZE { cx: w, cy: h };
-        let src = POINT { x: 0, y: 0 };
-        let dst = POINT { x, y };
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-        UpdateLayeredWindow(hwnd, screen, &dst, &size, dc, &src, 0, &blend, ULW_ALPHA);
+        // The moving edges: the frame's first row and the one after its last, in the window.
+        let rows = |r: (f32, f32)| (r.0.round() as i32 - EDGE - top, r.1.round() as i32 + EDGE - top);
+        let show = |px: &mut [u8], frame: (i32, i32), from: i32, to: i32| {
+            let (from, to) = (from.clamp(0, along), to.clamp(0, along));
+            let part = turn(Rect { x: 0, y: from, w: across, h: to - from });
+            paint_frame(px, w, turn(Rect { x: 0, y: frame.0, w: across, h: frame.1 - frame.0 }), part);
+            GdiFlush();
+            let size = SIZE { cx: w, cy: h };
+            let src = POINT { x: 0, y: 0 };
+            let dst = POINT { x, y };
+            let dirty = RECT { left: part.x, top: part.y, right: part.x + part.w, bottom: part.y + part.h };
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let info = UPDATELAYEREDWINDOWINFO {
+                cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                hdcDst: screen,
+                pptDst: &dst,
+                psize: &size,
+                hdcSrc: dc,
+                pptSrc: &src,
+                crKey: 0,
+                pblend: &blend,
+                dwFlags: ULW_ALPHA,
+                prcDirty: &dirty,
+            };
+            UpdateLayeredWindowIndirect(hwnd, &info);
+        };
+        let mut at = (area.y as f32, (area.y + area.h) as f32);
+        let mut drawn = rows(at);
+        show(px, drawn, 0, along);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let mut last = std::time::Instant::now();
+        while !stop.load(Ordering::SeqCst) {
+            let mut m: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&m);
+            }
+            let to = turn(*goal.lock().unwrap_or_else(|e| e.into_inner()));
+            let to = (to.y as f32, (to.y + to.h) as f32);
+            // The screen's next picture; nothing to move, or no such pace to follow: a short rest.
+            if at == to || windows_sys::Win32::Graphics::Dwm::DwmFlush() != 0 {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            let dt = last.elapsed().as_secs_f32().min(0.05);
+            last = std::time::Instant::now();
+            at = (step(at.0, to.0, dt), step(at.1, to.1, dt));
+            let new = rows(at);
+            if new != drawn {
+                let (mut from, mut until) = (along, 0);
+                if new.0 != drawn.0 {
+                    from = new.0.min(drawn.0);
+                    until = new.0.max(drawn.0) + EDGE;
+                }
+                if new.1 != drawn.1 {
+                    from = from.min(new.1.min(drawn.1) - EDGE);
+                    until = until.max(new.1.max(drawn.1));
+                }
+                show(px, new, from, until);
+                drawn = new;
+            }
+        }
         SelectObject(dc, old);
+    }
+    if !bmp.is_null() {
         DeleteObject(bmp as _);
     }
     DeleteDC(dc);
     ReleaseDC(null_mut(), screen);
-    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    Some(hwnd)
+    DestroyWindow(hwnd);
 }
 
-/// The outline's pixels (premultiplied BGRA): `edge` pixels of frame around a clear middle.
-pub fn frame_pixels(w: i32, h: i32, edge: i32) -> Vec<u8> {
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h {
-        for x in 0..w {
-            let d = x.min(y).min(w - 1 - x).min(h - 1 - y);
-            if d >= edge {
-                continue;
-            }
-            let i = ((y * w + x) * 4) as usize;
+/// Where the captured part of the page is on the screen: it moves with the page, as far as the
+/// page shows (`page`, its first row and the one after its last). `above` and `below` are the
+/// captured rows now beyond the area's top and bottom.
+pub fn extent(area: Rect, page: (i32, i32), above: i32, below: i32) -> Rect {
+    let end = area.y + area.h;
+    let top = (area.y - above).max(page.0.min(area.y));
+    let bottom = (end + below).min(page.1.max(end));
+    Rect { y: top, h: bottom - top, ..area }
+}
+
+/// Draw a part of the outline's window (premultiplied BGRA, `w` wide): `EDGE` pixels of `frame`
+/// around a clear middle, nothing outside it.
+fn paint_frame(px: &mut [u8], w: i32, frame: Rect, part: Rect) {
+    for y in part.y..part.y + part.h {
+        let row = &mut px[(y * w * 4) as usize..][..(w * 4) as usize];
+        let dy = (y - frame.y).min(frame.y + frame.h - 1 - y);
+        for x in part.x..part.x + part.w {
+            let d = (x - frame.x).min(frame.x + frame.w - 1 - x).min(dy);
             // Outermost pixel dark (seen on light pages), the rest the accent blue.
-            let (b, g, r) = if d == 0 { (0x20, 0x20, 0x20) } else { (0xF7, 0xC3, 0x4F) };
-            px[i..i + 4].copy_from_slice(&[b, g, r, 255]);
+            let colour = match d {
+                0 => [0x20, 0x20, 0x20, 255],
+                1..EDGE => [0xF7, 0xC3, 0x4F, 255],
+                _ => [0; 4],
+            };
+            row[(x * 4) as usize..][..4].copy_from_slice(&colour);
         }
     }
-    px
 }
 
 /// New text or mode; redrawn only when it changed.
@@ -308,15 +431,65 @@ mod tests {
 
     /// The outline: a frame around a clear middle (the captured area shows through untouched).
     #[test]
+    fn moving_edge_tracks_scroll() {
+        let area = Rect { x: 40, y: 300, w: 400, h: 300 };
+        let page = (100, 900);
+        let edges = |above, below| { let r = extent(area, page, above, below); (r.y, r.y + r.h) };
+        assert_eq!(edges(0, 0), (300, 600));
+        assert_eq!(edges(120, 0), (180, 600), "scrolled down: the start goes up with the page");
+        assert_eq!(edges(5000, 0), (100, 600), "and stays where the page ends");
+        assert_eq!(edges(0, 120), (300, 720), "scrolled up: the end goes down");
+        assert_eq!(edges(0, 5000), (300, 900));
+        assert_eq!(extent(area, (300, 600), 50, 50), area, "nothing known beyond the area");
+    }
+
+    #[test]
     fn outline_frames_a_clear_middle() {
         let (w, h) = (40, 30);
-        let px = frame_pixels(w, h, 3);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        paint_frame(&mut px, w, Rect { x: 0, y: 0, w, h }, Rect { x: 0, y: 0, w, h });
         let at = |x: i32, y: i32| &px[((y * w + x) * 4) as usize..][..4];
         assert_eq!(at(0, 0), &[0x20, 0x20, 0x20, 255], "dark outer line");
         assert_eq!(at(1, 15), &[0xF7, 0xC3, 0x4F, 255], "blue frame");
         assert_eq!(at(39, 29), &[0x20, 0x20, 0x20, 255]);
         assert_eq!(at(3, 3), &[0, 0, 0, 0], "the area itself clear");
         assert_eq!(at(20, 15), &[0, 0, 0, 0]);
+    }
+
+    /// Moving the frame redraws only some rows (or columns), and leaves just what drawing it all would.
+    #[test]
+    fn moved_frame_leaves_nothing_behind() {
+        for turn in [|r: Rect| r, turned] {
+            let all = turn(Rect { x: 0, y: 0, w: 30, h: 90 });
+            let rows = |from: i32, to: i32| turn(Rect { x: 0, y: from, w: 30, h: to - from });
+            let whole = |frame| {
+                let mut px = vec![7u8; (all.w * all.h * 4) as usize];
+                paint_frame(&mut px, all.w, frame, all);
+                px
+            };
+            let mut px = whole(rows(40, 60));
+            paint_frame(&mut px, all.w, rows(40, 75), rows(60 - EDGE, 75));
+            assert!(px == whole(rows(40, 75)), "grown down");
+            paint_frame(&mut px, all.w, rows(22, 75), rows(22, 40 + EDGE));
+            assert!(px == whole(rows(22, 75)), "grown up");
+        }
+    }
+
+    /// The frame nears its goal in small, ever shorter steps, never past it, and arrives.
+    #[test]
+    fn glides_to_its_goal() {
+        let (mut at, mut last_step) = (0.0f32, f32::MAX);
+        for _ in 0..60 {
+            let next = step(at, 100.0, 1.0 / 60.0);
+            assert!(next >= at && next <= 100.0);
+            if next < 100.0 {
+                assert!(next - at < last_step);
+                last_step = next - at;
+            }
+            at = next;
+        }
+        assert_eq!(at, 100.0);
+        assert!(step(0.0, 100.0, 1.0 / 60.0) < 25.0, "no jump");
     }
 
     #[test]
@@ -329,6 +502,7 @@ mod tests {
         assert_eq!(button_at(TEXT_W + 1, 1.0), Some(0));
         assert_eq!(button_at(TEXT_W + BUTTONS[0] + 1, 1.0), Some(1));
         assert_eq!(button_at(TEXT_W + BUTTONS[0] + BUTTONS[1] + 1, 1.0), Some(2));
+        assert_eq!(button_at(TEXT_W + 273, 1.0), Some(3));
         assert_eq!(button_at(5, 1.0), None);
     }
 }

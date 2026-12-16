@@ -259,7 +259,7 @@ unsafe fn draw() {
             drawn.push(hl);
             drawn.push(vl);
         }
-        let hint = " Live screen: drag to select an area (keep holding and turn the wheel to scroll it)  \u{00B7}  click a window  \u{00B7}  Enter = whole screen  \u{00B7}  Esc = cancel ";
+        let hint = " Live screen: drag to select an area (keep holding and turn the wheel to scroll it, with Shift sideways)  \u{00B7}  click a window  \u{00B7}  Enter = whole screen  \u{00B7}  Esc = cancel ";
         let mon = crate::capture::cursor_monitor();
         let wdt = measure(st, hint) + 8;
         drawn.push(label(st, mon.x - st.origin.x + (mon.w - wdt) / 2, mon.y - st.origin.y + 16, hint));
