@@ -1,7 +1,8 @@
 //! The small picture of a capture in the corner of the screen, as ShareX's toast window: shown for
 //! a few seconds (longer while the pointer is on it), then it fades away. Clicking it opens the
 //! picture in the editor; a right-click closes it. Unlike ShareX's it never takes the focus (it
-//! can't pull a fullscreen game out of fullscreen): it's only shown, on top.
+//! can't pull a fullscreen game out of fullscreen): it's only shown, on top. Never over a fullscreen
+//! or borderless program.
 
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -86,6 +87,11 @@ pub fn close() {
     }
 }
 
+/// A fullscreen or borderless program in front fills this monitor: no toast over it.
+fn covered(m: &RECT) -> bool {
+    crate::gamecap::filled_monitor().is_some_and(|f| f.x < m.right && f.y < m.bottom && f.x + f.w > m.left && f.y + f.h > m.top)
+}
+
 unsafe fn run(img: image::RgbaImage, on_click: Box<dyn Fn() + Send>) {
     let hinst = GetModuleHandleW(null());
     let class = wide(CLASS);
@@ -109,6 +115,10 @@ unsafe fn run(img: image::RgbaImage, on_click: Box<dyn Fn() + Send>) {
     let mut mi: MONITORINFO = std::mem::zeroed();
     mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
     if GetMonitorInfoW(mon, &mut mi) == 0 {
+        return;
+    }
+    if covered(&mi.rcMonitor) {
+        crate::applog::line("Toast not shown: a fullscreen program is in front.");
         return;
     }
     let mut dpi_x = 96u32;
@@ -198,6 +208,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             GetCursorPos(&mut pt);
             let mut r: RECT = std::mem::zeroed();
             GetWindowRect(hwnd, &mut r);
+            // A fullscreen program came to the front after it was shown.
+            if covered(&r) {
+                DestroyWindow(hwnd);
+                return 0;
+            }
             let over = pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
             let alpha = TOAST.with(|t| {
                 let mut t = t.borrow_mut();

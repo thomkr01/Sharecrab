@@ -482,7 +482,7 @@ pub(crate) mod associations {
         "png", "apng", "jpg", "jpeg", "jfif", "bmp", "gif", "webp", "tif", "tiff", "ico", "tga", "ppm",
         "pgm", "pbm", "pam", "pnm", "qoi", "hdr", "exr", "dds", "ff", "svg",
     ];
-    pub const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "mkv", "3gp"];
+    pub const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "mkv", "3gp", "webm", "wmv", "avi", "mpg", "mpeg", "m2ts"];
     const REGISTERED: &str = r"Software\RegisteredApplications";
     const NAME: &str = "Sharecrab Viewer";
     const CAP: &str = r"Software\Sharecrab\Capabilities";

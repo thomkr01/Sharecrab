@@ -540,12 +540,23 @@ pub(crate) mod mf {
         pub encoder: String,
     }
 
+    /// What else `transcode` changes. Times are the source's, in 100 ns.
+    #[derive(Default)]
+    pub struct Edit {
+        /// The part of the picture that's kept (x, y, width, height).
+        pub crop: Option<(u32, u32, u32, u32)>,
+        /// Left out, picture and sound; what follows comes right after.
+        pub skip: Option<(i64, i64)>,
+        /// How far it is.
+        pub at: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    }
+
     /// Encode the part of a video from `start` to `end` (100 ns; end <= start = to the end) again
     /// as `codec`, at most `width` wide (0 = as it is), `bpp` bits per pixel, with its first sound
     /// track (any rate or channels, made 48 kHz stereo) when `sound`. Pictures are cut exactly at
     /// `start`, not at the key picture before it.
     #[allow(clippy::too_many_arguments)]
-    pub fn transcode(from: &std::path::Path, to: &std::path::Path, codec: Codec, bpp: f64, width: u32, start: i64, end: i64, sound: bool) -> Result<Transcoded, String> {
+    pub fn transcode(from: &std::path::Path, to: &std::path::Path, codec: Codec, bpp: f64, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Result<Transcoded, String> {
         let e = |e: windows::core::Error| e.to_string();
         unsafe {
             let mut attrs: Option<IMFAttributes> = None;
@@ -569,35 +580,17 @@ pub(crate) mod mf {
             let size = cur.GetUINT64(&MF_MT_FRAME_SIZE).map_err(e)?;
             let (fw, fh) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
             let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(fw as i32 * 4);
-            let area = shown_area(&reader, vs, &cur, fw, fh);
-            let (w, h) = (area.2, area.3);
-            // The sound as floats (or 16-bit) at whatever rate it has.
-            let mut audio: Option<(crate::audio::Converter, bool)> = None;
-            if sound && reader.SetStreamSelection(au, true).is_ok() {
-                for (sub, float) in [(MFAudioFormat_Float, true), (MFAudioFormat_PCM, false)] {
-                    let Ok(t) = MFCreateMediaType() else { continue };
-                    let _ = t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
-                    let _ = t.SetGUID(&MF_MT_SUBTYPE, &sub);
-                    if !float {
-                        let _ = t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-                    }
-                    if reader.SetCurrentMediaType(au, None, &t).is_ok() {
-                        if let Ok(c) = reader.GetCurrentMediaType(au) {
-                            let bits = c.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(if float { 32 } else { 16 });
-                            if (float && bits == 32) || (!float && bits == 16) {
-                                let r = c.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(48_000);
-                                let ch = c.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2) as usize;
-                                let mask = c.GetUINT32(&MF_MT_AUDIO_CHANNEL_MASK).unwrap_or(0);
-                                audio = Some((crate::audio::Converter::new(r, ch, mask), float));
-                                break;
-                            }
-                        }
-                    }
+            let mut area = shown_area(&reader, vs, &cur, fw, fh);
+            if let Some((x, y, w, h)) = edit.crop {
+                if w == 0 || h == 0 || x + w > area.2 || y + h > area.3 {
+                    return Err("that part isn't inside the picture".into());
                 }
-                if audio.is_none() {
-                    let _ = reader.SetStreamSelection(au, false);
-                }
+                area = (area.0 + x, area.1 + y, w, h);
             }
+            let (w, h) = (area.2, area.3);
+            let (skip_from, skip_to) = edit.skip.unwrap_or((i64::MAX, i64::MAX));
+            let skipped = skip_to - skip_from;
+            let mut audio = if sound { sound_reader(&reader, au) } else { None };
             // Even sizes (the encoders need them), never wider than asked.
             let (mut ow, mut oh) = if width > 0 && width < w { (width, ((h as u64 * width as u64) / w as u64) as u32) } else { (w, h) };
             ow = (ow & !1).max(2);
@@ -614,11 +607,11 @@ pub(crate) mod mf {
             let mut last = 0i64;
             let mut at_sample: Option<u64> = None;
             let mut open = 1 + tracks;
+            let mut at = 0i64;
             let mut held: Option<(Vec<u8>, i64)> = None;
             while open > 0 {
-                let (mut idx, mut flags, mut time) = (0u32, 0u32, 0i64);
-                let mut sample: Option<IMFSample> = None;
-                reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(e)?;
+                let Some((idx, flags, time, sample)) = next_sample(&reader, at)? else { break };
+                at = at.max(time);
                 let video = idx == vidx;
                 let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (end > start && time >= end);
                 if ended {
@@ -629,9 +622,11 @@ pub(crate) mod mf {
                 let Some(s) = sample else { continue };
                 if video {
                     // Pictures before the start (decoding begins at the key picture before it).
-                    if time + frame / 2 < start {
+                    if time + frame / 2 < start || (skip_from..skip_to).contains(&(time + frame / 2)) {
                         continue;
                     }
+                    edit.at.store(time, std::sync::atomic::Ordering::Relaxed);
+                    let time = if time + frame / 2 >= skip_to { time - skipped } else { time };
                     let b = *base.get_or_insert(time);
                     let mut px = cut(pixels(&s, fw, fh, stride)?, fw, area);
                     if (ow, oh) != (w, h) {
@@ -651,21 +646,18 @@ pub(crate) mod mf {
                     if time < b {
                         continue;
                     }
-                    let buf = s.ConvertToContiguousBuffer().map_err(e)?;
-                    let mut p: *mut u8 = std::ptr::null_mut();
-                    let mut len = 0u32;
-                    buf.Lock(&mut p, None, Some(&mut len)).map_err(e)?;
-                    let bytes = std::slice::from_raw_parts(p, len as usize);
-                    let floats: Vec<f32> = if *float {
-                        bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
-                    } else {
-                        bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect()
-                    };
-                    let _ = buf.Unlock();
+                    let floats = sound_floats(&s, *float)?;
                     let out = conv.run(&floats);
                     let first = *at_sample.get_or_insert(((time - b) as u64 * crate::audio::RATE as u64) / 10_000_000);
-                    writer.write_audio(0, first, &out)?;
-                    at_sample = Some(first + out.len() as u64 / 2);
+                    let until = first + out.len() as u64 / 2;
+                    let sample = |t: i64| ((t.saturating_sub(b).max(0) as u128 * crate::audio::RATE as u128) / 10_000_000) as u64;
+                    let (gone_from, gone_to) = (sample(skip_from).clamp(first, until), sample(skip_to).clamp(first, until));
+                    writer.write_audio(0, first, &out[..(gone_from - first) as usize * 2])?;
+                    if gone_to < until {
+                        let gap = if gone_to >= sample(skip_to) { sample(skip_to) - sample(skip_from) } else { 0 };
+                        writer.write_audio(0, gone_to - gap, &out[(gone_to - first) as usize * 2..])?;
+                    }
+                    at_sample = Some(until);
                 }
             }
             if let Some((prev, pt)) = held.take() {
@@ -679,6 +671,178 @@ pub(crate) mod mf {
             let encoder = writer.encoder_name();
             writer.finish()?;
             Ok(Transcoded { width: ow, height: oh, fps, kbps, length: last, sound: tracks > 0, encoder })
+        }
+    }
+
+    /// The next sample of any stream: (stream, flags, time, sample). `seen` is how far it was read:
+    /// some WebM files end in an error instead of an end, which is then taken as one (None).
+    unsafe fn next_sample(reader: &IMFSourceReader, seen: i64) -> Result<Option<(u32, u32, i64, Option<IMFSample>)>, String> {
+        let (mut idx, mut flags, mut time) = (0u32, 0u32, 0i64);
+        let mut sample: Option<IMFSample> = None;
+        match reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample)) {
+            Ok(()) if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 => Err("Windows couldn't read the video further.".into()),
+            Ok(()) => Ok(Some((idx, flags, time, sample))),
+            Err(_) if seen > 0 && reader_length(reader).is_some_and(|all| seen + 5_000_000 >= all) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Read a sound stream as floats (or 16-bit, when false) at whatever rate it has; the converter
+    /// makes it 48 kHz stereo. None: there's no sound, or Windows can't read it.
+    unsafe fn sound_reader(reader: &IMFSourceReader, au: u32) -> Option<(crate::audio::Converter, bool)> {
+        reader.SetStreamSelection(au, true).ok()?;
+        for (sub, float) in [(MFAudioFormat_Float, true), (MFAudioFormat_PCM, false)] {
+            let Ok(t) = MFCreateMediaType() else { continue };
+            let _ = t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+            let _ = t.SetGUID(&MF_MT_SUBTYPE, &sub);
+            if !float {
+                let _ = t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+            }
+            if reader.SetCurrentMediaType(au, None, &t).is_ok() {
+                if let Ok(c) = reader.GetCurrentMediaType(au) {
+                    let bits = c.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(if float { 32 } else { 16 });
+                    if (float && bits == 32) || (!float && bits == 16) {
+                        let r = c.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(48_000);
+                        let ch = c.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2) as usize;
+                        let mask = c.GetUINT32(&MF_MT_AUDIO_CHANNEL_MASK).unwrap_or(0);
+                        return Some((crate::audio::Converter::new(r, ch, mask), float));
+                    }
+                }
+            }
+        }
+        let _ = reader.SetStreamSelection(au, false);
+        None
+    }
+
+    unsafe fn sound_floats(s: &IMFSample, float: bool) -> Result<Vec<f32>, String> {
+        let e = |e: windows::core::Error| e.to_string();
+        let buf = s.ConvertToContiguousBuffer().map_err(e)?;
+        let mut p: *mut u8 = std::ptr::null_mut();
+        let mut len = 0u32;
+        buf.Lock(&mut p, None, Some(&mut len)).map_err(e)?;
+        let bytes = std::slice::from_raw_parts(p, len as usize);
+        let floats = if float {
+            bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+        } else {
+            bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect()
+        };
+        let _ = buf.Unlock();
+        Ok(floats)
+    }
+
+    /// Play a video with Windows' decoders, from `start` seconds, as `playback::play` does: on the
+    /// graphics card when possible, without it otherwise.
+    pub fn play(path: &std::path::Path, start: f64, mut emit: impl FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
+        let _s = Session::start()?;
+        if let Some((_device, gpu)) = gpu_manager() {
+            let mut shown = false;
+            let done = play_with(path, start, Some(&gpu), &mut |t, out| {
+                shown |= matches!(out, crate::playback::Output::Picture { .. });
+                emit(t, out)
+            });
+            if done.is_ok() || shown {
+                return done;
+            }
+        }
+        play_with(path, start, None, &mut emit)
+    }
+
+    fn play_with(path: &std::path::Path, start: f64, gpu: Option<&IMFDXGIDeviceManager>, emit: &mut dyn FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
+        use crate::playback::{Audio, Output};
+        let e = |e: windows::core::Error| e.to_string();
+        unsafe {
+            let mut attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attrs, 3).map_err(e)?;
+            let attrs = attrs.ok_or("no attributes")?;
+            if let Some(gpu) = gpu {
+                attrs.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, gpu).map_err(e)?;
+                attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(e)?;
+                attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1).map_err(e)?;
+            } else {
+                attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
+            }
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(|_| "Windows can't read this kind of video.")?;
+            let vs = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            let au = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+            let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
+            reader.SetStreamSelection(vs, true).map_err(|_| "There is no picture in this file.")?;
+            let vidx = reader_index(&reader, MFMediaType_Video);
+            let want = MFCreateMediaType().map_err(e)?;
+            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(e)?;
+            want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(e)?;
+            reader.SetCurrentMediaType(vs, None, &want).map_err(|_| "Windows has no decoder for this video.")?;
+            let has_sound = reader.GetNativeMediaType(au, 0).is_ok();
+            let mut audio = sound_reader(&reader, au);
+            if has_sound && audio.is_none() && !emit(start, Output::SilentTrack) {
+                return Ok(());
+            }
+            let shape = || -> Result<_, String> {
+                let cur = reader.GetCurrentMediaType(vs).map_err(e)?;
+                let size = cur.GetUINT64(&MF_MT_FRAME_SIZE).map_err(e)?;
+                let (w, h) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
+                let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
+                Ok((w, h, stride, shown_area(&reader, vs, &cur, w, h)))
+            };
+            let (mut w, mut h, mut stride, mut area) = shape()?;
+            if start > 0. {
+                // (A file that can't jump is read from its beginning up to there.)
+                let _ = reader.SetCurrentPosition(&GUID::zeroed(), &position((start * 1e7) as i64));
+            }
+            let mut sounds = std::collections::VecDeque::<(f64, Audio)>::new();
+            let mut open = 1 + usize::from(audio.is_some());
+            let mut shown = false;
+            let mut seen = 0i64;
+            while open > 0 {
+                let Some((idx, flags, time, sample)) = next_sample(&reader, seen)? else { break };
+                seen = seen.max(time);
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    let _ = reader.SetStreamSelection(idx, false);
+                    open -= 1;
+                    continue;
+                }
+                if idx == vidx && flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                    (w, h, stride, area) = shape()?;
+                }
+                let Some(s) = sample else { continue };
+                let t = time as f64 / 1e7;
+                if idx == vidx {
+                    // (Times are rounded: a picture within 1 ms of the start counts as on it.)
+                    if t + 0.001 < start {
+                        if !emit(t, Output::Progress) {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    while sounds.front().is_some_and(|(at, _)| *at <= t + 0.10) {
+                        let Some((at, block)) = sounds.pop_front() else { break };
+                        if !emit(at, Output::Sound(block)) {
+                            return Ok(());
+                        }
+                    }
+                    let mut bgra = cut(pixels(&s, w, h, stride)?, w, area);
+                    for p in bgra.chunks_exact_mut(4) {
+                        p[3] = 255;
+                    }
+                    shown = true;
+                    if !emit(t, Output::Picture { width: area.2, height: area.3, bgra }) {
+                        return Ok(());
+                    }
+                } else if let Some((conv, float)) = audio.as_mut() {
+                    if t >= start && sounds.len() < 512 {
+                        let samples = conv.run(&sound_floats(&s, *float)?);
+                        sounds.push_back((t, Audio { samples, channels: 2, rate: crate::audio::RATE }));
+                    }
+                }
+            }
+            if !shown {
+                return Err("Past the end of the video".into());
+            }
+            for (at, block) in sounds {
+                if !emit(at, Output::Sound(block)) {
+                    break;
+                }
+            }
+            Ok(())
         }
     }
 
@@ -821,8 +985,9 @@ pub(crate) mod mf {
                 let mut attrs: Option<IMFAttributes> = None;
                 MFCreateAttributes(&mut attrs, 4).map_err(|e| e.to_string())?;
                 let attrs = attrs.ok_or("no attributes")?;
-                // Use the graphics card's encoder when there is one.
-                let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
+                // Use the graphics card's encoder when there is one. They refuse very small pictures
+                // (NVIDIA's below 145 x 49), some only once the first one comes.
+                let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, u32::from(w >= 160 && h >= 64));
                 if setup.low_latency {
                     let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
                 }
@@ -1028,10 +1193,13 @@ pub(crate) mod mf {
     /// How long a video lasts (100 ns units), when it says.
     pub fn duration(path: &std::path::Path) -> Option<i64> {
         unsafe {
-            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).ok()?;
-            let pv = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION).ok()?;
-            Some(pv.Anonymous.Anonymous.Anonymous.uhVal as i64)
+            reader_length(&MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).ok()?)
         }
+    }
+
+    unsafe fn reader_length(reader: &IMFSourceReader) -> Option<i64> {
+        let pv = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION).ok()?;
+        Some(pv.Anonymous.Anonymous.Anonymous.uhVal as i64)
     }
 
     /// Copy the part of a video from `start` to `end` (100 ns) into a new MP4 without encoding
@@ -2304,7 +2472,10 @@ mod tests {
         assert!(n >= 1);
         // Pictures are taken at least every 0.5 s, so the last one starts after 1.4 s.
         assert!(last >= 14_000_000, "video ends too early: last picture at {} ms", last / 10_000);
-        assert_eq!(done.frames + done.unchanged + done.dropped >= 50, true);
+        // No moment is missing up to the last picture, 30 a second. (Counted from the first one: on
+        // a busy computer the recording starts a little later.)
+        let (moments, wanted) = (done.frames + done.unchanged + done.dropped, last as u64 * 30 / 10_000_000);
+        assert!(moments as u64 + 2 >= wanted, "{moments} moments, {wanted} wanted");
     }
 
     /// A GIF lasts as long as what was recorded, at any frame rate.
@@ -2477,7 +2648,9 @@ mod tests {
             let shown = image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames().collect_frames().unwrap();
             let secs: f64 = shown.iter().map(|f| { let (n, d) = f.delay().numer_denom_ms(); n as f64 / d as f64 / 1000.0 }).sum();
             eprintln!("gif {gif}: {} frames in the recording, {} in the exact copy, {secs:.2} s", done.frames, shown.len());
-            assert!(shown.len() >= 15 && (0.85..1.2).contains(&secs));
+            // As long as the recording itself (on a busy computer that starts a little later).
+            let length = (done.frames + done.unchanged + done.dropped) as f64 / 30.0;
+            assert!(shown.len() >= 15 && (secs - length).abs() < 0.15, "{secs:.2} s, the recording {length:.2} s");
             // The part outside the camera against the screen itself, as Windows gives it.
             let same = |a: &image::RgbaImage, b: &image::RgbaImage| (0..200u32).flat_map(|y| (150..320u32).map(move |x| (x, y))).filter(|(x, y)| a.get_pixel(*x, *y).0[..3] == b.get_pixel(*x, *y).0[..3]).count();
             let best = screens.iter().flat_map(|s| shown.iter().map(move |f| (s, f))).map(|(s, f)| same(s, f.buffer())).max().unwrap();

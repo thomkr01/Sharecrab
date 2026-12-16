@@ -2499,6 +2499,16 @@ pub fn ask_buttons(buttons: &[(&'static str, bool)], on: impl Fn(usize, &mut Win
     }))
 }
 
+/// Asked before a file goes to the Recycle Bin. A press beside it is a no.
+pub fn ask_delete(name: &str, answer: impl Fn(bool, &mut Window, &mut App) + 'static) -> Over {
+    let answer = Rc::new(answer);
+    let no = answer.clone();
+    let body = col()
+        .child(ask_head("\u{E74D}", "Are you sure?", format!("{name} goes to the Recycle Bin.")))
+        .child(ask_buttons(&[("Cancel", false), ("Delete", true)], move |k, w, cx| answer(k == 1, w, cx)));
+    over("delete-file", 400.0, move |w, cx| no(false, w, cx), body)
+}
+
 /// A bar that fills from the left (0..1), with its text.
 pub fn progress(f: f32, s: impl Into<SharedString>) -> Div {
     let p = pal();

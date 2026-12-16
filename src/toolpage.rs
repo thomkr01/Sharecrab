@@ -800,7 +800,7 @@ impl Job {
             Tool::VideoGif => {
                 let to = it::beside(first, "GIF", "gif");
                 let secs = if self.to > self.from { self.to - self.from } else { 0.0 };
-                out.text = crate::vidtools::to_gif(first, &to, self.from, secs, self.fps, self.w)?;
+                out.text = crate::vidtools::to_gif(first, &to, self.from, secs, self.fps, self.w, &Default::default())?;
                 out.files.push(to);
                 Ok(())
             }

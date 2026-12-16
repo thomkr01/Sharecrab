@@ -205,6 +205,13 @@ fn main() -> Ended {
             return Ok(());
         }
     }
+    // `--edit <picture>` (the viewer's Edit): opened in the running Sharecrab's editor, or in this one.
+    #[cfg(windows)]
+    let edit = (std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--edit"))).then(|| std::env::args_os().nth(2)).flatten().map(PathBuf::from);
+    #[cfg(windows)]
+    if edit.as_ref().is_some_and(|p| native::edit_in_running(p)) {
+        return Ok(());
+    }
     trace("process started");
     let args: Vec<String> = std::env::args().collect();
     // `--compare <report.md> [--start-sharex]`: run the ShareX comparison and write the report.
@@ -228,7 +235,7 @@ fn main() -> Ended {
         return Ok(());
     }
     #[cfg(windows)]
-    if let Some(r) = install_or_uninstall(&args) {
+    if let Some(r) = edit.is_none().then(|| install_or_uninstall(&args)).flatten() {
         return r;
     }
     let bench = args.iter().any(|a| a == "--bench-start");
@@ -260,10 +267,23 @@ fn main() -> Ended {
     }
 
     #[cfg(windows)]
+    if edit.is_some() {
+        minimized = true; // Only the editor's window comes up.
+    }
+    #[cfg(windows)]
     // Started by the person: the running Sharecrab shows its window. Started for the tray, by
     // Windows or by an update: it stays out of sight (nothing may come up over a game).
     let quiet_start = minimized || args.iter().any(|a| a == "--after-update" || a == "--minimized" || a == "--tray");
     if shot.is_none() && !bench && native::signal_existing_instance(!quiet_start) {
+        if let Some(p) = &edit {
+            // That copy is still starting: the picture waits for it.
+            for _ in 0..50 {
+                if native::edit_in_running(p) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
         return Ok(());
     }
     // Nothing is installed without the person saying so ("Install now" on the About page).
@@ -329,6 +349,10 @@ fn main() -> Ended {
     if shot.is_none() && !bench {
         native::spawn(shared.clone());
         updates::start(shared.clone());
+    }
+    #[cfg(windows)]
+    if let Some(p) = edit {
+        shared.send(tasks::Event::EditFile(p));
     }
     trace("opening the window");
     gpui::Application::new().run(move |cx| ui::start(cx, shared, rx, shot, opens));

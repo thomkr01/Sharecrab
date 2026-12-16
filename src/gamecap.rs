@@ -9,6 +9,40 @@
 use crate::capture::Rect;
 use image::RgbaImage;
 
+/// The monitor the window in front fills, if it does: fullscreen, and every borderless window.
+/// Some games (World of Tanks) keep the style of a title bar on their borderless window, so
+/// `fullscreen_foreground` doesn't know them. A maximised window isn't one.
+#[cfg(windows)]
+pub fn filled_monitor() -> Option<Rect> {
+    fullscreen_foreground().or_else(|| unsafe {
+        let fg = windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+        if fg.is_null() { None } else { filled_by(fg) }
+    })
+}
+
+/// The monitor that the inside of a window (no title bar, no edges) covers completely.
+#[cfg(windows)]
+unsafe fn filled_by(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<Rect> {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let mut class = [0u16; 64];
+    let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+    let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
+    if IsZoomed(hwnd) != 0 || class == "Progman" || class == "WorkerW" {
+        return None;
+    }
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let (mut c, mut p): (RECT, POINT) = (std::mem::zeroed(), std::mem::zeroed());
+    if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 || GetClientRect(hwnd, &mut c) == 0 || ClientToScreen(hwnd, &mut p) == 0 {
+        return None;
+    }
+    let m = mi.rcMonitor;
+    (p.x <= m.left && p.y <= m.top && p.x + c.right >= m.right && p.y + c.bottom >= m.bottom)
+        .then_some(Rect { x: m.left, y: m.top, w: m.right - m.left, h: m.bottom - m.top })
+}
+
 /// The monitor a fullscreen program in front covers, if one is in front.
 #[cfg(windows)]
 pub fn fullscreen_foreground() -> Option<Rect> {
@@ -214,6 +248,23 @@ pub fn ddagrab_output(_target: Rect) -> Option<u32> {
 
 #[cfg(all(test, windows))]
 mod tests {
+    /// Windows that are never shown: one with a title bar doesn't fill the screen, one as
+    /// large as the screen without one does, a smaller one doesn't.
+    #[test]
+    fn only_a_borderless_window_fills_the_screen() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let m = crate::capture::monitors()[0];
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        for (style, h, fills) in [(WS_POPUP, m.h, true), (WS_OVERLAPPEDWINDOW, m.h, false), (WS_POPUP, m.h - 48, false)] {
+            unsafe {
+                let w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), std::ptr::null(), style, m.x, m.y, m.w, h, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+                assert!(!w.is_null());
+                assert_eq!(super::filled_by(w), fills.then_some(m), "{style:x} {h}");
+                DestroyWindow(w);
+            }
+        }
+    }
+
     /// Reads the primary monitor through the driver (falls back quietly where not supported).
     #[test]
     fn driver_capture_matches_monitor() {
