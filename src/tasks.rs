@@ -34,8 +34,8 @@ pub enum Event {
     CaptureReviewed(Box<(RgbaImage, crate::editor::Pending, std::io::Result<Option<Steps>>)>),
     /// A newer Sharecrab is on GitHub.
     UpdateAvailable(Box<crate::updates::Release>),
-    /// A newer Sharecrab is downloaded and waits for Install now (its version).
-    UpdateReady(String),
+    /// A newer Sharecrab is downloaded and waits for Install now.
+    UpdateReady(Box<crate::updates::Release>),
     /// Show the About page (its update card): the update notification or the tray icon was clicked.
     OpenAbout,
     /// Open this picture in the editor (its toast was clicked).

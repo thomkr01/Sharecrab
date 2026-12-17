@@ -21,10 +21,12 @@ struct At {
 }
 
 impl RecClock {
-    /// Start counting (only the first call does).
+    /// Start counting (only the first call does). A pause from before now counts from now.
     pub fn begin(&self) {
-        if let Ok(mut a) = self.at.lock() {
-            a.start.get_or_insert_with(Instant::now);
+        let Ok(mut a) = self.at.lock() else { return };
+        if a.start.is_none() {
+            let now = Instant::now();
+            *a = At { start: Some(now), since: a.since.map(|_| now), away: Duration::ZERO };
         }
     }
 
@@ -62,6 +64,19 @@ impl RecClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Paused before the first picture: what passed before the start isn't taken off afterwards.
+    #[test]
+    fn a_pause_before_the_start_costs_nothing() {
+        let c = RecClock::default();
+        c.set_paused(true);
+        std::thread::sleep(Duration::from_millis(150));
+        c.begin();
+        assert_eq!(c.elapsed(), Duration::ZERO);
+        c.set_paused(false);
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(c.elapsed() >= Duration::from_millis(55), "{:?}", c.elapsed());
+    }
 
     #[test]
     fn pauses_are_left_out() {

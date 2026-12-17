@@ -360,6 +360,9 @@ pub struct Settings {
     /// Missing from an older file means false (not the new-settings value).
     #[serde(default)]
     pub lossless_default_applied: bool,
+    /// The hotkey for reading text was added once to settings saved before it.
+    #[serde(default)]
+    pub text_hotkey_added: bool,
     pub auto_jpeg_kb: u32,
     pub auto_jpeg_quality: bool,
     pub show_cursor: bool,
@@ -415,8 +418,6 @@ pub struct Settings {
     /// Wait this long before recording, and stop by itself after this long (0 = off).
     pub record_delay_secs: u32,
     pub record_length_secs: u32,
-    /// Captures page: picture width; 0 = as many as fit, below 0 = three side by side.
-    pub captures_size: f32,
     /// Stats page: diagrams shown first (in this order), not shown, and columns (0 = as many as fit).
     pub stats_pinned: Vec<String>,
     pub stats_hidden: Vec<String>,
@@ -449,6 +450,8 @@ pub struct Settings {
     /// Print Screen was taken from the Snipping Tool once, at first start (so switching it back
     /// in Windows Settings is respected afterwards).
     pub print_screen_claimed: bool,
+    /// Windows asked once whether hotkeys may work over programs that run as administrator.
+    pub admin_keys_asked: bool,
     pub ffmpeg_path: String,
     pub record_fps: u32,
     pub gif_fps: u32,
@@ -719,6 +722,7 @@ impl Default for Settings {
             auto_jpeg: false,
             fast_png: false,
             lossless_default_applied: true,
+            text_hotkey_added: true,
             auto_jpeg_kb: 2048,
             auto_jpeg_quality: false,
             show_cursor: true,
@@ -757,7 +761,6 @@ impl Default for Settings {
             record_bar: true,
             record_delay_secs: 0,
             record_length_secs: 0,
-            captures_size: 0.0,
             stats_pinned: Vec::new(),
             stats_hidden: Vec::new(),
             stats_columns: 0,
@@ -778,6 +781,7 @@ impl Default for Settings {
             never_leave_fullscreen: true,
             autostart_listed: false,
             print_screen_claimed: false,
+            admin_keys_asked: false,
             ffmpeg_path: String::new(),
             record_fps: 30,
             gif_fps: 15,
@@ -859,7 +863,12 @@ pub fn default_hotkeys() -> Vec<Hotkey> {
         Hotkey::new(Action::ActiveWindow, false, true, false, VK_SNAPSHOT),
         Hotkey::new(Action::RecordVideo, false, false, true, VK_SNAPSHOT),
         Hotkey::new(Action::RecordGif, true, false, true, VK_SNAPSHOT),
+        text_hotkey(),
     ]
+}
+
+fn text_hotkey() -> Hotkey {
+    Hotkey::new(Action::Ocr, true, true, false, VK_SNAPSHOT)
 }
 
 /// The folder is Sharecrab's own screenshots folder, or a link (junction) that leads there.
@@ -995,10 +1004,24 @@ impl Settings {
             s.lossless_default_applied = true;
             changed = true;
         }
+        changed |= s.add_text_hotkey(crate::native::hotkey_free);
         if changed {
             s.save();
         }
         s
+    }
+
+    /// Settings saved before the hotkey for reading text get it once, unless its keys are in use,
+    /// here or in another program (`free` asks Windows).
+    fn add_text_hotkey(&mut self, free: fn(&Hotkey) -> bool) -> bool {
+        if std::mem::replace(&mut self.text_hotkey_added, true) {
+            return false;
+        }
+        let new = text_hotkey();
+        if !self.hotkeys.iter().any(|h| h.combo() == new.combo()) && free(&new) {
+            self.hotkeys.push(new);
+        }
+        true
     }
 
     /// Give later rows that repeat an earlier row's keys no key ("None"). True when any changed.
@@ -1095,6 +1118,29 @@ mod tests {
         // Settings saved by the version with 6,000: automatic now, and 10,000 again without it.
         let old: Settings = serde_json::from_str(r#"{"native_bitrate_kbps": 6000}"#).unwrap();
         assert!(old.auto_bitrate && !old.bitrate_restored);
+    }
+
+    #[test]
+    fn older_settings_get_the_text_hotkey_once() {
+        let mut old: Settings = serde_json::from_str("{}").unwrap();
+        old.hotkeys = vec![Hotkey::new(Action::Region, true, false, false, VK_SNAPSHOT)];
+        assert!(old.add_text_hotkey(|_| true));
+        assert_eq!(old.hotkeys.iter().map(|h| h.action).collect::<Vec<_>>(), [Action::Region, Action::Ocr]);
+        // Removed later, it stays away.
+        old.hotkeys.pop();
+        assert!(!old.add_text_hotkey(|_| true));
+        assert_eq!(old.hotkeys.len(), 1);
+        // Keys that already do something else keep doing it.
+        old.hotkeys = vec![Hotkey::new(Action::Region, true, true, false, VK_SNAPSHOT)];
+        old.text_hotkey_added = false;
+        old.add_text_hotkey(|_| true);
+        assert_eq!(old.hotkeys.len(), 1);
+        // Nor are keys taken that another program has.
+        old.hotkeys.clear();
+        old.text_hotkey_added = false;
+        old.add_text_hotkey(|_| false);
+        assert!(old.hotkeys.is_empty());
+        assert!(default_hotkeys().iter().any(|h| h.action == Action::Ocr) && Settings::default().text_hotkey_added);
     }
 
     #[test]

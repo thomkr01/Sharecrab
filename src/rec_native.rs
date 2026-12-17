@@ -791,6 +791,8 @@ pub(crate) mod mf {
             let mut sounds = std::collections::VecDeque::<(f64, Audio)>::new();
             let mut open = 1 + usize::from(audio.is_some());
             let mut shown = false;
+            // The last picture before `start`: the one to show when no other comes after it.
+            let mut before = None;
             let mut seen = 0i64;
             while open > 0 {
                 let Some((idx, flags, time, sample)) = next_sample(&reader, seen)? else { break };
@@ -808,6 +810,7 @@ pub(crate) mod mf {
                 if idx == vidx {
                     // (Times are rounded: a picture within 1 ms of the start counts as on it.)
                     if t + 0.001 < start {
+                        before = Some(s);
                         if !emit(t, Output::Progress) {
                             return Ok(());
                         }
@@ -835,7 +838,14 @@ pub(crate) mod mf {
                 }
             }
             if !shown {
-                return Err("Past the end of the video".into());
+                let s = before.ok_or("Past the end of the video")?;
+                let mut bgra = cut(pixels(&s, w, h, stride)?, w, area);
+                for p in bgra.chunks_exact_mut(4) {
+                    p[3] = 255;
+                }
+                if !emit(start, Output::Picture { width: area.2, height: area.3, bgra }) {
+                    return Ok(());
+                }
             }
             for (at, block) in sounds {
                 if !emit(at, Output::Sound(block)) {
@@ -1564,6 +1574,18 @@ impl Duplicator {
         self.painter.as_mut()
     }
 
+    /// The older screen copy's picture as the newest one. While nothing at all moves on the
+    /// screen, the driver gives none, not even a first one. The driver's next one replaces it.
+    fn stand_in(&mut self) -> bool {
+        let Some(mut g) = crate::capture::GdiGrabber::new(self.area.w, self.area.h) else { return false };
+        let px = g.grab(self.origin.0, self.origin.1, false);
+        if self.screen_hdr.is_some() {
+            crate::applog::line("Recording: nothing moves, so the first picture has Windows' normal colours instead of HDR.");
+        }
+        unsafe { self.ctx.UpdateSubresource(&self.latest, 0, None, px.as_ptr() as *const _, self.area.w as u32 * 4, 0) };
+        true
+    }
+
     /// Copy the area's newest picture (top-down B,G,R,X rows) into `dst`.
     fn read(&mut self, dst: &mut [u8]) -> bool {
         if !self.has_copy {
@@ -1847,6 +1869,10 @@ fn record_direct(
     let mut pace = Pace::new(frame);
     let mut last_time: i64 = -1;
     let mut last_taken: Option<Instant> = None;
+    // A moment for the driver's first picture. (A game's is always waited for: the older way
+    // gives black.)
+    let mut stood_in = false;
+    let stand_in_at = Instant::now() + Duration::from_millis(100);
     let mut pending: Option<(windows::Win32::Media::MediaFoundation::IMFSample, i64)> = None;
     let mut count = 0u64;
     let mut result: Result<(), String> = Ok(());
@@ -1873,7 +1899,10 @@ fn record_direct(
         let ring_now = ring_place(extras.highlight, d.origin);
         changed |= ring_now != ring_was;
         let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
-        if !d.has_copy || (!changed && !refresh) {
+        if !d.has_copy && !stood_in && !game && Instant::now() >= stand_in_at {
+            stood_in = d.stand_in();
+        }
+        if !(d.has_copy || stood_in) || (!changed && !refresh) {
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
         }
@@ -2140,7 +2169,6 @@ fn encode_mp4(
             return Err(e);
         }
     };
-    clock.begin();
     let _ = ready.send(Ok(writer.encoder_name()));
     let duration = 10_000_000 / fps as i64;
     let mut count = 0u64;
@@ -2148,9 +2176,11 @@ fn encode_mp4(
     // Each picture is written once the next one (or the end) arrives, lasting exactly until
     // then: unchanged moments cost nothing and the video still shows them.
     let mut pending: Option<Frame> = None;
-    // Sound starts with the picture (the capture thread starts right after this is ready).
+    // Sound starts with the first picture: the clock runs from when the screen can be read, which
+    // takes a moment.
     let (sound_tx, sound_rx) = std::sync::mpsc::channel::<crate::audio::Chunk>();
-    let sound = (!audio.sources().is_empty()).then(|| crate::audio::start(&audio, clock.clone(), sound_tx, Some(out.with_extension(""))));
+    let mut start_sound = (!audio.sources().is_empty()).then(|| || crate::audio::start(&audio, clock, sound_tx, Some(out.with_extension(""))));
+    let mut sound = None;
     loop {
         let f = match frames.recv_timeout(Duration::from_millis(20)) {
             Ok(f) => f,
@@ -2162,6 +2192,9 @@ fn encode_mp4(
             }
             Err(_) => break,
         };
+        if let Some(start) = start_sound.take() {
+            sound = Some(start());
+        }
         for c in sound_rx.try_iter() {
             let _ = writer.write_audio(c.track, c.start, &c.samples);
         }
@@ -2249,6 +2282,15 @@ fn encode_gif(
 mod tests {
     use super::*;
 
+    /// Until `ms` are recorded. (On a busy computer a recording starts a little after `start`.)
+    fn record(rec: &NativeRec, ms: u64) {
+        let since = Instant::now();
+        while rec.clock.elapsed() < Duration::from_millis(ms) {
+            assert!(since.elapsed() < Duration::from_secs(20), "the recording doesn't run");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Encode a known pattern with the Windows encoder, decode it, and check it's the right way up.
     #[test]
     fn encodes_and_decodes_h264() {
@@ -2302,7 +2344,7 @@ mod tests {
             return;
         };
         eprintln!("encoder: {}", rec.encoder_name);
-        std::thread::sleep(Duration::from_millis(1500));
+        record(&rec, 1500);
         let screen = crate::capture::grab(area, false).unwrap();
         let done = rec.finish().unwrap();
         eprintln!("{} encoded, {} unchanged, {} dropped", done.frames, done.unchanged, done.dropped);
@@ -2332,7 +2374,7 @@ mod tests {
         let out = dir.join("clip.mp4");
         let plan = crate::audio::AudioPlan { mic: Some(String::new()), desktop: true, wav_files: true, ..Default::default() };
         let rec = start_av(area, 30, false, false, out.clone(), 4000, false, plan).unwrap();
-        std::thread::sleep(Duration::from_millis(1500));
+        record(&rec, 1500);
         rec.finish().unwrap();
         let bytes = std::fs::read(&out).unwrap();
         let count = |tag: &[u8]| bytes.windows(4).filter(|w| *w == tag).count();
@@ -2429,7 +2471,9 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(got, "no picture from the graphics card");
+        if !got {
+            return eprintln!("not compared: nothing moves on the screen, so the graphics card gives no picture");
+        }
         // Something on screen may change between the two pictures: compare a few times and
         // keep the best (each try reads both as close together as possible).
         let mut g = crate::capture::GdiGrabber::new(area.w, area.h).unwrap();
@@ -2455,7 +2499,7 @@ mod tests {
         let region = Rect { x: m.x, y: m.y, w: 320, h: 240 };
         let out = std::env::temp_dir().join(format!("sharecrab-still-{}.mp4", crate::naming::random_u64()));
         let rec = start(region, 30, false, false, out.clone(), 4000, false).unwrap();
-        std::thread::sleep(Duration::from_millis(2000));
+        record(&rec, 2000);
         let done = rec.finish().unwrap();
         eprintln!("{} encoded, {} unchanged, {} dropped", done.frames, done.unchanged, done.dropped);
         let mut last = 0i64;
@@ -2496,6 +2540,33 @@ mod tests {
         }
     }
 
+    /// The frame rates in Settings: with something new to show at every moment, the video has that
+    /// many pictures a second.
+    #[test]
+    fn videos_have_the_chosen_frame_rate() {
+        let m = crate::capture::cursor_monitor();
+        let area = Rect { x: m.x, y: m.y, w: 640, h: 360 };
+        for fps in [24u32, 30, 60] {
+            let plan = crate::webcam::CamPlan { device: String::new(), corner: crate::webcam::Corner::TopLeft, round: false, width: 30, margin: 8, mirror: false };
+            let cam = crate::webcam::Camera::made_up(plan, (640, 360), |i| ([(i * 9) as u8, 200, 30, 255].repeat(160 * 90), 160, 90));
+            let extras = Extras { camera: Some(Arc::new(cam)), ..Default::default() };
+            let out = std::env::temp_dir().join(format!("sharecrab-rate-{}.mp4", crate::naming::random_u64()));
+            let rec = start_with(area, fps, false, false, out.clone(), 8000, false, Default::default(), extras).unwrap();
+            record(&rec, 2000);
+            rec.finish().unwrap();
+            let mut times = Vec::new();
+            {
+                let _s = mf::Session::start().unwrap();
+                mf::decode(&out, |_, _, _, t| times.push(t)).unwrap();
+            }
+            let _ = std::fs::remove_file(&out);
+            let rate = (times.len() - 1) as f64 * 1e7 / (times[times.len() - 1] - times[0]) as f64;
+            eprintln!("{fps} chosen: {} pictures, {rate:.1} a second", times.len());
+            // (A busy computer may miss some.)
+            assert!((0.75..1.1).contains(&(rate / fps as f64)), "{fps} chosen, {rate:.1} in the video");
+        }
+    }
+
     /// A pause isn't in the video: one second, a pause, half a second more lasts 1.5 seconds.
     #[test]
     fn pauses_are_not_in_the_video() {
@@ -2504,11 +2575,11 @@ mod tests {
         for gif in [false, true] {
             let out = std::env::temp_dir().join(format!("sharecrab-pause-{}.{}", crate::naming::random_u64(), if gif { "gif" } else { "mp4" }));
             let rec = start(region, 30, false, false, out.clone(), 4000, gif).unwrap();
-            std::thread::sleep(Duration::from_millis(1000));
+            record(&rec, 1000);
             rec.clock.set_paused(true);
             std::thread::sleep(Duration::from_millis(1200));
             rec.clock.set_paused(false);
-            std::thread::sleep(Duration::from_millis(500));
+            record(&rec, 1500);
             let kept = rec.clock.elapsed().as_secs_f64();
             rec.finish().unwrap();
             assert!((1.2..1.8).contains(&kept), "{kept:.2} s on the clock");
@@ -2545,7 +2616,7 @@ mod tests {
             let extras = Extras { camera: Some(Arc::new(cam)), ..Default::default() };
             let out = std::env::temp_dir().join(format!("sharecrab-cam-{}.{}", crate::naming::random_u64(), if direct { "mp4" } else { "gif" }));
             let rec = start_with(area, 30, true, false, out.clone(), 8000, !direct, Default::default(), extras).unwrap();
-            std::thread::sleep(Duration::from_millis(800));
+            record(&rec, 800);
             rec.finish().unwrap();
             let img = if direct {
                 last_frame(&out).unwrap()
@@ -2632,6 +2703,7 @@ mod tests {
             let cam = crate::webcam::Camera::made_up(plan, (320, 200), |i| ([(i * 9) as u8, 200, 30, 255].repeat(160 * 90), 160, 90));
             let extras = Extras { camera: Some(Arc::new(cam)), exact: Some(exact.clone()), ..Default::default() };
             let rec = start_with(area, 30, false, false, out.clone(), 8000, gif, Default::default(), extras).unwrap();
+            record(&rec, 1);
             // The screen is in use: pictures of several moments to compare with.
             let screens: Vec<_> = (0..8)
                 .map(|_| {
@@ -2855,7 +2927,7 @@ mod tests {
             let out = std::env::temp_dir().join(format!("sharecrab-screen-{}.{}", crate::naming::random_u64(), if gif { "gif" } else { "mp4" }));
             let rec = start(region, if gif { 15 } else { 30 }, true, false, out.clone(), 4000, gif).unwrap();
             eprintln!("encoder: {}", rec.encoder_name);
-            std::thread::sleep(Duration::from_millis(700));
+            record(&rec, 700);
             let done = rec.finish().unwrap();
             eprintln!("{} frames written, {} dropped", done.frames, done.dropped);
             assert!(done.frames >= 1);

@@ -636,8 +636,9 @@ pub(crate) mod viewer {
     //! The viewer has its own event loop. Opening a file never starts a second tray
     //! host, runs setup, or changes startup or hotkey preferences.
     use crate::associations::{IMAGES, VIDEOS};
+    use crate::icons::{geo::Color32, icon, text_font, Tipped, BODY};
     use gpui::{
-        div, img, prelude::*, px, rgb, size, App, Application, Bounds, Context, ObjectFit, RenderImage,
+        div, img, prelude::*, px, rgb, size, App, Bounds, Context, ObjectFit, RenderImage,
         StyledImage, Window, WindowBounds, WindowOptions,
     };
     use image::{AnimationDecoder, Frame, ImageDecoder};
@@ -894,12 +895,21 @@ pub(crate) mod viewer {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
     }
 
+    /// How long a video is, if Windows can read it.
+    fn seconds(path: &Path) -> Option<f64> {
+        use crate::rec_native::mf;
+        let _s = mf::Session::start().ok()?;
+        mf::duration(path).map(|t| t as f64 / 1e7).filter(|t| *t > 0.)
+    }
+
     struct Video {
         path: PathBuf,
         rx: Receiver<Message>,
         pending: Option<(f64, Output)>,
         frame: Option<Arc<RenderImage>>,
         speaker: Option<Speaker>,
+        /// How long the video is, once that's been looked up.
+        length: Arc<std::sync::OnceLock<f64>>,
         started: Option<Instant>,
         offset: f64,
         paused: bool,
@@ -907,6 +917,8 @@ pub(crate) mod viewer {
         waiting: bool,
         muted: bool,
         ended: bool,
+        /// How many pictures were shown since it was opened here.
+        pictures: usize,
         status: String,
     }
 
@@ -933,12 +945,14 @@ pub(crate) mod viewer {
                 pending: None,
                 frame: None,
                 speaker: None,
+                length: Arc::default(),
                 started: None,
                 offset,
                 paused: false,
                 waiting: false,
                 muted: false,
                 ended: false,
+                pictures: 0,
                 status: "Loading…".into(),
             }
         }
@@ -950,10 +964,11 @@ pub(crate) mod viewer {
             let mut next = Self::open(self.path.clone(), time);
             next.frame = self.frame.take();
             next.muted = self.muted;
+            next.length = self.length.clone();
             (next.paused, next.waiting) = (!play, !play);
             *self = next;
         }
-        fn control(&mut self, action: &str, window: &mut Window) {
+        fn control(&mut self, action: &str) {
             match action {
                 "Play / pause" if !self.ended => {
                     self.paused = !self.paused;
@@ -962,7 +977,9 @@ pub(crate) mod viewer {
                     if self.paused {
                         self.offset = self.time();
                         self.started = None;
-                    } else if self.frame.is_some() && !waited {
+                        // Paused before the first picture from here came: it's still shown.
+                        self.waiting = self.pictures == 0;
+                    } else if self.pictures > 0 && !waited {
                         self.started = Some(Instant::now());
                     }
                     if let Some(speaker) = &self.speaker {
@@ -977,20 +994,17 @@ pub(crate) mod viewer {
                 }
                 _ => {
                     let time = match action {
-                        "-10s" => (self.time() - 10.).max(0.),
-                        "+10s" => self.time() + 10.,
+                        "-10 s" => (self.time() - 10.).max(0.),
+                        // Not past the end: there is no picture there.
+                        "+10 s" => (self.time() + 10.).min(self.length.get().map_or(f64::MAX, |l| (l - 0.05).max(0.))),
                         _ => 0.,
                     };
-                    if let Some(frame) = self.frame.take() {
-                        let _ = window.drop_image(frame);
-                    }
-                    let mut next = Self::open(self.path.clone(), time);
-                    next.muted = self.muted;
-                    *self = next;
+                    self.seek(time, !self.paused || self.ended);
                 }
             }
         }
         fn picture(&mut self, width: u32, height: u32, bgra: Vec<u8>, window: &mut Window) {
+            self.pictures += 1;
             if let Some(pixels) = image::RgbaImage::from_raw(width, height, bgra) {
                 let frame = Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
                 if let Some(old) = self.frame.replace(frame) {
@@ -1035,6 +1049,7 @@ pub(crate) mod viewer {
                     if let Output::Picture { width, height, bgra } = output {
                         self.picture(width, height, bgra, window);
                         self.waiting = false;
+                        self.status.clear();
                         return;
                     }
                     continue;
@@ -1184,6 +1199,30 @@ pub(crate) mod viewer {
         format!("{}:{:04.1}", (t / 60.) as u32, t % 60.)
     }
 
+    const WHITE: Color32 = Color32::from_rgb(0xf1, 0xf5, 0xfa);
+
+    /// A button at the bottom: an icon, a word, or both.
+    struct Tool {
+        action: &'static str,
+        icon: &'static str,
+        word: &'static str,
+        tip: &'static str,
+        main: bool,
+    }
+
+    impl Tool {
+        fn new(action: &'static str, icon: &'static str, tip: &'static str) -> Self {
+            Self { action, icon, word: "", tip, main: false }
+        }
+        fn word(self, word: &'static str) -> Self {
+            Self { word, ..self }
+        }
+        /// The round one that stands out.
+        fn main(self) -> Self {
+            Self { main: true, ..self }
+        }
+    }
+
     struct Viewer {
         path: PathBuf,
         /// A video is being edited.
@@ -1193,6 +1232,8 @@ pub(crate) mod viewer {
         loading: bool,
         /// "Delete this file?" is being asked.
         asking: bool,
+        /// The last click was on the picture itself.
+        clicked: bool,
         /// Pictures no longer shown, to be taken off the graphics card.
         retired: Vec<Arc<RenderImage>>,
         focus: gpui::FocusHandle,
@@ -1201,8 +1242,8 @@ pub(crate) mod viewer {
     impl Viewer {
         fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
             let focus = cx.focus_handle();
-            window.focus(&focus);
-            let mut viewer = Self { path, edit: None, media: Media::Note(String::new()), loading: false, asking: false, retired: Vec::new(), focus };
+            window.focus(&focus, cx);
+            let mut viewer = Self { path, edit: None, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), focus };
             viewer.load(window, cx);
             viewer
         }
@@ -1217,7 +1258,12 @@ pub(crate) mod viewer {
             let media = if !path.is_file() {
                 Media::Note("File not found".into())
             } else if VIDEOS.contains(&extension(&path).as_str()) || is_gif(&path) {
-                Media::Video(Video::open(path, 0.))
+                let video = Video::open(path.clone(), 0.);
+                if !is_gif(&path) {
+                    let length = video.length.clone();
+                    std::thread::spawn(move || seconds(&path).map(|t| length.set(t)));
+                }
+                Media::Video(video)
             } else {
                 if !self.loading {
                     self.loading = true;
@@ -1278,7 +1324,7 @@ pub(crate) mod viewer {
 
         fn answer(&mut self, delete: bool, window: &mut Window, cx: &mut Context<Self>) {
             self.asking = false;
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
             cx.notify();
             if !delete {
                 return;
@@ -1304,11 +1350,7 @@ pub(crate) mod viewer {
             let path = self.path.clone();
             let job = cx.background_spawn({
                 let path = path.clone();
-                async move {
-                    use crate::rec_native::mf;
-                    let _s = mf::Session::start().ok()?;
-                    mf::duration(&path).map(|t| t as f64 / 1e7).filter(|t| *t > SHORT * 3.)
-                }
+                async move { seconds(&path).filter(|t| *t > SHORT * 3.) }
             });
             cx.spawn_in(window, async move |this, cx| {
                 let length = job.await;
@@ -1332,14 +1374,14 @@ pub(crate) mod viewer {
         }
 
         /// Play from here, over the cut part, up to the end of what's kept; or pause.
-        fn edit_play(&mut self, window: &mut Window) {
+        fn edit_play(&mut self) {
             let (Some(edit), Media::Video(video)) = (&self.edit, &mut self.media) else { return };
             let at = video.time();
             if video.paused || video.ended {
                 let inside = !video.ended && at >= edit.start && at < edit.end - 0.05;
                 video.seek(if inside { at } else { edit.start }, true);
             } else {
-                video.control("Play / pause", window);
+                video.control("Play / pause");
             }
         }
 
@@ -1360,7 +1402,7 @@ pub(crate) mod viewer {
             }
             let t = video.time();
             if t >= edit.end {
-                video.control("Play / pause", window);
+                video.control("Play / pause");
             } else if let Some((_, to)) = edit.cut.filter(|(a, b)| (*a..*b).contains(&t)) {
                 video.seek(to, true);
             }
@@ -1370,7 +1412,7 @@ pub(crate) mod viewer {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
             let Some(size) = video.frame.as_ref().map(|f| f.size(0)) else { return };
             if !video.paused && !video.ended {
-                video.control("Play / pause", window);
+                video.control("Play / pause");
             }
             let units = |t: f64| (t * 1e7) as i64;
             let how = crate::rec_native::mf::Edit {
@@ -1519,15 +1561,32 @@ pub(crate) mod viewer {
                 return;
             }
             match action {
-                "Play / pause" => self.edit_play(window),
-                "Sound on" | "Sound off" => video.control("Mute", window),
-                "Cut out a part" | "Keep all parts" => edit.switch_cut(),
+                "Play / pause" => self.edit_play(),
+                "Mute" => video.control("Mute"),
+                "Cut" => edit.switch_cut(),
                 "Crop" => edit.cropping = true,
                 "Whole picture" => (edit.cropping, edit.crop) = (false, None),
                 "Save as MP4" => self.save_edit("mp4", window, cx),
                 "Save as GIF" => self.save_edit("gif", window, cx),
                 _ => self.edit = None,
             }
+        }
+
+        /// A button was pressed.
+        fn press(&mut self, action: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+            match action {
+                _ if self.edit.is_some() => self.edit_action(action, window, cx),
+                "Edit video" => self.start_edit(window, cx),
+                "Edit photo" => edit(&self.path),
+                "Full screen" => window.toggle_fullscreen(),
+                "Open file location" => crate::tasks::show_in_folder(&self.path),
+                _ => {
+                    if let Media::Video(video) = &mut self.media {
+                        video.control(action);
+                    }
+                }
+            }
+            cx.notify();
         }
 
         fn key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1556,7 +1615,7 @@ pub(crate) mod viewer {
                 "left" => self.step(false, window, cx),
                 "right" => self.step(true, window, cx),
                 "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
-                "f11" if plain => window.toggle_fullscreen(),
+                "f11" | "f" if plain => window.toggle_fullscreen(),
                 // While the next picture is read, another one is still shown: neither key then.
                 "delete" if plain && !self.loading && self.path.is_file() => {
                     self.asking = true;
@@ -1565,13 +1624,9 @@ pub(crate) mod viewer {
                 "c" if k.modifiers.control && !e.is_held && !self.loading && !VIDEOS.contains(&extension(&self.path).as_str()) => self.copy(window, cx),
                 key => {
                     if let Media::Video(video) = &mut self.media {
-                        match key {
-                            "f" if plain => window.toggle_fullscreen(),
-                            "space" if plain => {
-                                video.control("Play / pause", window);
-                                cx.notify();
-                            }
-                            _ => {}
+                        if key == "space" && plain {
+                            video.control("Play / pause");
+                            cx.notify();
                         }
                     }
                 }
@@ -1587,19 +1642,27 @@ pub(crate) mod viewer {
             }
             self.edit_tick(window);
             let mut stage = div()
-                .on_mouse_down(gpui::MouseButton::Left, |e, window, _| {
-                    if e.click_count == 2 {
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|view, e: &gpui::MouseDownEvent, window, _| {
+                    // Both clicks on the picture: the first one may have been on the play button.
+                    if e.click_count == 1 {
+                        view.clicked = true;
+                    } else if std::mem::take(&mut view.clicked) {
                         window.toggle_fullscreen();
                     }
-                })
+                }))
                 .min_w_0()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .items_center()
                 .justify_center()
+                .relative()
                 .overflow_hidden();
-            let actions: &[&'static str] = match &mut self.media {
+            let editing = self.edit.is_some();
+            // At the bottom: what it says and the buttons on the left, in the middle and on the right.
+            let mut says = String::new();
+            let (mut left, mut middle, mut right) = (Vec::new(), Vec::new(), Vec::new());
+            match &mut self.media {
                 Media::Video(video) => {
                     video.tick(window);
                     if let Some(frame) = &video.frame {
@@ -1611,103 +1674,121 @@ pub(crate) mod viewer {
                     } else {
                         stage = stage.child(div().p_6().child(video.status.clone()));
                     }
-                    let seconds = video.time() as u64;
-                    let state = if video.paused {
-                        "Paused"
-                    } else if video.muted {
-                        "Muted"
+                    let gif = is_gif(&video.path);
+                    let still = video.paused || video.ended;
+                    let play = Tool::new("Play / pause", if still { "\u{E768}" } else { "\u{E769}" }, "Play or pause (Space)").main();
+                    let sound = Tool::new("Mute", if video.muted { "\u{E74F}" } else { "\u{E767}" }, "Sound on or off");
+                    if let Some(edit) = &self.edit {
+                        left.extend([play, sound]);
+                        middle.push(if edit.cut.is_some() { Tool::new("Cut", "\u{E8C6}", "").word("Keep all parts") } else { Tool::new("Cut", "\u{E8C6}", "").word("Cut out a part") });
+                        middle.push(if edit.cropping { Tool::new("Whole picture", "\u{E7A8}", "").word("Whole picture") } else { Tool::new("Crop", "\u{E7A8}", "").word("Crop") });
+                        right.extend(["Save as MP4", "Save as GIF", "Cancel"].map(|word| Tool::new(word, "", "").word(word)));
+                    } else if gif {
+                        // A GIF of one picture has nothing to play.
+                        if !video.ended || video.pictures > 1 {
+                            middle.push(play);
+                        }
                     } else {
-                        &video.status
-                    };
-                    window.set_window_title(&format!(
-                        "{}  {:02}:{:02}  {}",
-                        video.path.file_name().unwrap_or_default().to_string_lossy(),
-                        seconds / 60,
-                        seconds % 60,
-                        state
-                    ));
-                    if is_gif(&video.path) {
-                        &["Play / pause"]
-                    } else {
-                        &["-10s", "Play / pause", "+10s", "Mute", "Edit video"]
+                        let whole = |t: f64| format!("{}:{:02}", t as u64 / 60, t as u64 % 60);
+                        says = match video.length.get() {
+                            Some(&length) => format!("{} / {}", whole(if video.ended { length } else { video.time().min(length) }), whole(length)),
+                            None => whole(video.time()),
+                        };
+                        middle.push(Tool::new("-10 s", "", "Back 10 seconds").word("\u{2212}10 s"));
+                        middle.push(play);
+                        middle.push(Tool::new("+10 s", "", "Forward 10 seconds").word("+10 s"));
+                        right.push(sound);
+                        right.push(Tool::new("Edit video", "\u{E70F}", "").word("Edit video"));
+                    }
+                    if video.frame.is_some() && !matches!(video.status.as_str(), "" | "Finished" | "Loading…") {
+                        says = format!("{says}  {}", video.status);
+                    }
+                    // Stopped: a large play button in the middle. (While editing it would be in the way.)
+                    if video.frame.is_some() && !editing && (video.paused || video.ended && !gif) {
+                        let big = div()
+                            .id("play-here")
+                            .occlude()
+                            .size(px(112.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(gpui::rgba(0x0c1119c8))
+                            .border_2()
+                            .border_color(rgb(0xf1f5fa))
+                            .hover(|s| s.bg(rgb(0x365579)))
+                            // The triangle looks centred a little to the right.
+                            .child(icon("\u{E768}", 48., WHITE).ml(px(6.)))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.clicked = false;
+                                view.press("Play / pause", window, cx);
+                            }));
+                        stage = stage.child(div().absolute().inset_0().flex().items_center().justify_center().child(big));
                     }
                 }
                 Media::Picture(image) => {
                     // (An id of its own: an animation's place in its frames is kept under it.)
                     let photo = img(image.clone()).id(("photo", Arc::as_ptr(image) as usize));
                     stage = stage.child(photo.size_full().object_fit(ObjectFit::Contain));
-                    if image.frame_count() != 1 {
-                        &[]
-                    } else {
-                        &["Edit photo"]
+                    if image.frame_count() == 1 {
+                        right.push(Tool::new("Edit photo", "\u{E70F}", "").word("Edit photo"));
                     }
                 }
-                Media::Note(text) => {
-                    stage = stage.child(div().p_6().child(text.clone()));
-                    &[]
-                }
-            };
+                Media::Note(text) => stage = stage.child(div().p_6().child(text.clone())),
+            }
+            if !editing {
+                right.push(Tool::new("Full screen", if window.is_fullscreen() { "\u{E73F}" } else { "\u{E740}" }, "Full screen (F11)"));
+                right.push(Tool::new("Open file location", "\u{E8B7}", "Open file location"));
+            }
             let video = match &self.media {
-                Media::Video(video) => Some((video.time(), video.muted, video.frame.as_ref().map(|f| f.size(0)))),
+                Media::Video(video) => Some((video.time(), video.frame.as_ref().map(|f| f.size(0)))),
                 _ => None,
             };
-            let (mut line, mut crop, mut editing) = (None, None, None);
-            if let (Some(edit), Some((now, muted, size))) = (&self.edit, video) {
+            let (mut line, mut crop) = (None, None);
+            if let (Some(edit), Some((now, size))) = (&self.edit, video) {
                 line = Some(self.time_line(edit, edit.want.unwrap_or(now).min(edit.length), cx).into_any_element());
                 crop = size.filter(|_| edit.cropping).map(|s| self.crop_box(edit, s.width.0 as f32, s.height.0 as f32, cx).into_any_element());
-                editing = Some([
-                    "Play / pause",
-                    if muted { "Sound off" } else { "Sound on" },
-                    if edit.cut.is_some() { "Keep all parts" } else { "Cut out a part" },
-                    if edit.cropping { "Whole picture" } else { "Crop" },
-                    "Save as MP4",
-                    "Save as GIF",
-                    "Cancel",
-                ]);
             }
-            let shown: Vec<&'static str> = match editing {
-                Some(all) => all.to_vec(),
-                None => actions.iter().copied().chain(["Full screen", "Open file location"]).collect(),
-            };
-            let editing = editing.is_some();
-            let mut bar = div()
-                .min_h(px(BAR))
-                .flex_wrap()
-                .py_1()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .bg(rgb(0x192433));
-            for action in shown {
-                bar = bar.child(
+            let group = |tools: Vec<Tool>| {
+                div().flex().flex_none().items_center().gap_1().children(tools.into_iter().map(|tool| {
+                    let action = tool.action;
+                    let (back, over) = if tool.main { (rgb(0x2f74b8), rgb(0x3d8bd9)) } else { (gpui::rgba(0), rgb(0x365579)) };
                     div()
                         .id(action)
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .h(px(40.))
+                        .min_w(px(40.))
+                        .when(!tool.word.is_empty(), |d| d.px_3())
+                        .map(|d| if tool.main { d.rounded_full() } else { d.rounded_md() })
                         .cursor_pointer()
-                        .rounded_md()
-                        .px_3()
-                        .py_2()
-                        .bg(rgb(0x293b51))
-                        .hover(|s| s.bg(rgb(0x365579)))
-                        .child(action)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            match action {
-                                _ if editing => view.edit_action(action, window, cx),
-                                "Edit video" => view.start_edit(window, cx),
-                                "Full screen" => window.toggle_fullscreen(),
-                                "Open file location" => crate::tasks::show_in_folder(&view.path),
-                                "Edit photo" => edit(&view.path),
-                                _ => {
-                                    if let Media::Video(video) = &mut view.media {
-                                        video.control(action, window);
-                                    }
-                                }
-                            }
-                            cx.notify();
-                        })),
-                );
-            }
+                        .whitespace_nowrap()
+                        .bg(back)
+                        .hover(move |s| s.bg(over))
+                        .when(!tool.icon.is_empty(), |d| d.child(icon(tool.icon, 16., WHITE)))
+                        .when(!tool.word.is_empty(), |d| d.child(tool.word))
+                        .on_click(cx.listener(move |view, _, window, cx| view.press(action, window, cx)))
+                        .tip(tool.tip)
+                }))
+            };
+            // The sides are equally wide, so the middle stays in the middle.
+            let bar = div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .min_h(px(BAR))
+                .px_3()
+                .py_1()
+                .bg(rgb(0x192433))
+                .child(div().flex().flex_1().items_center().child(group(left)).child(div().min_w_0().truncate().text_color(rgb(0xb4c0ce)).child(says)))
+                .child(group(middle))
+                .child(div().flex().flex_1().justify_end().child(group(right)));
             let arrow = |id: &'static str, sign: &'static str, forward: bool| {
                 div()
                     .id(id)
@@ -1730,14 +1811,12 @@ pub(crate) mod viewer {
                     .on_click(cx.listener(move |view, _, window, cx| view.step(forward, window, cx)))
             };
             let question = self.asking.then(|| {
-                use crate::icons::{ask_delete, pal, text_font, BODY};
+                use crate::icons::{ask_delete, pal};
                 let name = self.path.file_name().unwrap_or_default().to_string_lossy();
                 let view = cx.weak_entity();
                 div()
                     .absolute()
                     .inset_0()
-                    .font_family(text_font())
-                    .text_size(px(BODY))
                     .text_color(pal().text)
                     .child(ask_delete(&name, move |yes, window, cx| {
                         let _ = view.update(cx, |view, cx| view.answer(yes, window, cx));
@@ -1751,6 +1830,8 @@ pub(crate) mod viewer {
                 .flex()
                 .flex_col()
                 .bg(rgb(0x0c1119))
+                .font_family(text_font())
+                .text_size(px(BODY))
                 .text_color(rgb(0xf1f5fa))
                 .child(
                     div()
@@ -1772,8 +1853,8 @@ pub(crate) mod viewer {
 
     pub fn run(path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
-        Application::new().run(move |cx: &mut App| {
-            cx.on_window_closed(|cx| {
+        crate::icons::run(move |cx: &mut App| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
@@ -1785,10 +1866,12 @@ pub(crate) mod viewer {
                 window_min_size: Some(size(px(600.), px(390.))),
                 ..Default::default()
             };
-            if cx.open_window(options, move |window, cx| cx.new(|cx| Viewer::new(path, window, cx))).is_err() {
-                cx.quit();
-            }
-            cx.activate(true);
+            let made = cx.open_window(options, move |window, cx| cx.new(|cx| Viewer::new(path, window, cx)));
+            cx.spawn(async move |cx| {
+                let made = made.await;
+                cx.update(|cx| if made.is_err() { cx.quit() } else { cx.activate(true) });
+            })
+            .detach();
         });
     }
 

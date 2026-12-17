@@ -354,9 +354,15 @@ pub(crate) mod playback {
         false
     }
 
-    /// Go to the last key picture at or before `start` seconds; to the beginning when none is found.
-    /// True: it's at a key picture.
-    fn jump(reader: &mut dyn FormatReader, id: u32, clock: TimeBase, length: usize, start: f64) -> Result<bool, String> {
+    fn reader(path: &Path) -> Result<Box<dyn FormatReader>, String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let source = MediaSourceStream::new(Box::new(file), Default::default());
+        symphonia::default::get_probe().probe(&Hint::new(), source, Default::default(), Default::default()).map_err(|e| format!("Unsupported container: {e}"))
+    }
+
+    /// A reader at the last key picture at or before `start` seconds, if one is found. It's a new
+    /// one: an MP4 reader that came to the end of the file once fails when it gets there again.
+    fn jump(path: &Path, mut reader: Box<dyn FormatReader>, id: u32, clock: TimeBase, length: usize, start: f64) -> Result<(Box<dyn FormatReader>, bool), String> {
         let secs = |t: Timestamp| clock.calc_time_saturating(t).as_secs_f64();
         let unit = secs(Timestamp::new(1_000_000)) / 1e6;
         for back in [1., 4., 16., 64.] {
@@ -380,13 +386,14 @@ pub(crate) mod playback {
                 }
             }
             if let Some(ts) = key {
-                if reader.seek(SeekMode::Accurate, SeekTo::Timestamp { ts, track_id: id }).is_ok() {
-                    return Ok(true);
+                let mut fresh = self::reader(path)?;
+                if fresh.seek(SeekMode::Accurate, SeekTo::Timestamp { ts, track_id: id }).is_ok() {
+                    return Ok((fresh, true));
                 }
                 break;
             }
         }
-        reader.seek(SeekMode::Accurate, SeekTo::Timestamp { ts: Timestamp::new(0), track_id: id }).map(|_| false).map_err(|e| e.to_string())
+        Ok((self::reader(path)?, false))
     }
 
     /// H.264 with more pixels than this is too slow for the decoder here, so Windows plays it.
@@ -418,11 +425,7 @@ pub(crate) mod playback {
     /// H.264. A jump decodes from the key picture before it, since other pictures are built on
     /// earlier ones.
     fn play_here(path: &Path, start: f64, largest: u32, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let source = MediaSourceStream::new(Box::new(file), Default::default());
-        let mut reader = symphonia::default::get_probe()
-            .probe(&Hint::new(), source, Default::default(), Default::default())
-            .map_err(|e| format!("Unsupported container: {e}"))?;
+        let mut reader = reader(path)?;
         let track = reader
             .tracks()
             .iter()
@@ -467,11 +470,18 @@ pub(crate) mod playback {
             return Ok(());
         }
         // After a jump, pictures before the key picture can't be decoded.
-        let mut keyed = start <= 0. || !jump(reader.as_mut(), id, clock, length, start)?;
+        let mut keyed = true;
+        if start > 0. {
+            let (there, at_key) = jump(path, reader, id, clock, length, start)?;
+            (reader, keyed) = (there, !at_key);
+        }
         let mut sounds = VecDeque::<(f64, Audio)>::new();
         let mut count = 0;
+        // The last picture before `start`: the one to show when no other comes after it.
+        let mut before = None;
         let mut show = |frame: Frame, pts: f64, sounds: &mut VecDeque<(f64, Audio)>| -> Result<bool, String> {
             if pts < start {
+                before = Some(frame);
                 return Ok(emit(pts, Output::Progress));
             }
             count += 1;
@@ -539,7 +549,10 @@ pub(crate) mod playback {
             return Err("No decodable frames".into());
         }
         if count == 0 {
-            return Err("Past the end of the video".into());
+            let last = before.ok_or("Past the end of the video")?;
+            if !emit(start, convert(last)?) {
+                return Ok(());
+            }
         }
         for (t, block) in sounds {
             if !emit(t, Output::Sound(block)) {
@@ -552,6 +565,25 @@ pub(crate) mod playback {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// A still screen gets a picture every half second. Close to the end, the last one is shown.
+        #[test]
+        fn last_picture_lasts_to_the_end() {
+            let file = std::env::temp_dir().join(format!("sharecrab-last-{}.mp4", crate::naming::random_u64()));
+            crate::rec_native::encode_still(&image::RgbaImage::from_pixel(640, 360, image::Rgba([30, 200, 20, 255])), &file, 3.0, 30, 4000).unwrap();
+            for windows in [false, true] {
+                let mut times = Vec::new();
+                let emit = |t, out| {
+                    if matches!(out, Output::Picture { .. }) {
+                        times.push(t);
+                    }
+                    true
+                };
+                let done = if windows { crate::rec_native::mf::play(&file, 2.9, emit) } else { play_here(&file, 2.9, u32::MAX, emit) };
+                assert_eq!((done, times), (Ok(()), vec![2.9]), "with Windows' decoder: {windows}");
+            }
+            let _ = std::fs::remove_file(&file);
+        }
 
         /// Windows plays large H.264: the same pictures at the same times as the decoder here.
         #[test]

@@ -5,13 +5,25 @@ use geo::*;
 use gpui::{
     anchored, canvas, deferred, div, point, prelude::*, px, quad, relative, size, AnyElement, App, BorderStyle, Bounds, BoxShadow, ClickEvent, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, GlobalElementId, HitboxBehavior, KeyDownEvent, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    Pixels, Point, RenderImage, ScrollHandle, ScrollWheelEvent, SharedString, Stateful, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
+    Pixels, Point, RenderImage, ScrollEvent, ScrollHandle, SharedString, Stateful, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// GPUI on Windows, for every process that shows its windows.
+pub fn run(start: impl FnOnce(&mut App) + 'static) {
+    let windows = gpui_platform_windows::WindowsPlatform::new(false).expect("the window system couldn't start");
+    gpui::Application::new_inaccessible(Rc::new(windows)).run(|cx| {
+        // Text in shades of its own colour, without coloured edges.
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+        // The pointer stays in sight while typing.
+        cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
+        start(cx)
+    });
+}
 
 pub type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type Set<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
@@ -354,7 +366,7 @@ impl Brush<'_> {
             At::MidTop => at - vec2(d.x / 2.0, 0.0),
             At::RightMid => at - vec2(d.x, d.y / 2.0),
         };
-        let _ = line.paint(min.into(), px(d.y), self.window, self.cx);
+        let _ = line.paint(min.into(), px(d.y), TextAlign::Left, None, self.window, self.cx);
         Rect::from_min_size(min, d)
     }
 
@@ -367,12 +379,12 @@ impl Brush<'_> {
         let w: f32 = if own { size } else { line.width.into() };
         let corner = at - vec2(w, size) / 2.0;
         let corner = pos2((corner.x * k).round() / k, (corner.y * k).round() / k);
-        let _ = line.paint(corner.into(), px(size), self.window, self.cx);
+        let _ = line.paint(corner.into(), px(size), TextAlign::Left, None, self.window, self.cx);
     }
 
     pub fn pic(&mut self, r: Rect, pic: &Pic, round: f32) {
         let img = pic.at(r.width() * self.window.scale_factor());
-        let _ = self.window.paint_image(r.into(), px(round).into(), img, 0, false);
+        let _ = self.window.paint_image(r.into(), r.into(), px(round).into(), img, 0, false);
     }
 
     /// Draw only inside `r`.
@@ -707,8 +719,8 @@ pub fn reach(d: Stateful<Div>) -> Stateful<Div> {
         .tab_index(0)
         .child(canvas(move |b, _, _| spot.set(b), |_, _, _, _| {}).absolute().inset_0())
         // A click leaves the keyboard with the window.
-        .on_mouse_down(MouseButton::Left, |_, w, _| {
-            w.blur();
+        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            w.blur(cx);
             w.prevent_default();
         })
         // Pressed when the key comes up: nothing else is to act on it going down.
@@ -729,7 +741,7 @@ fn shows(d: Stateful<Div>, h: &ScrollHandle) -> Stateful<Div> {
         let (room, off, near) = (h.bounds(), h.offset(), px(8.0));
         let up = (b.bottom() + near - room.bottom()).min(b.top() - near - room.top()).max(px(0.0));
         let down = (room.top() + near - b.top()).max(px(0.0));
-        let to = point(off.x, (off.y - up + down).max(-h.max_offset().height).min(px(0.0)));
+        let to = point(off.x, (off.y - up + down).max(-h.max_offset().y).min(px(0.0)));
         if to != off {
             h.set_offset(to);
             w.refresh();
@@ -756,7 +768,7 @@ fn in_front(id: String, menu: bool, window: &mut Window, cx: &mut App) -> FocusH
     });
     let h = h.read(cx).clone();
     if fresh.get() && by_keys() {
-        window.focus(&h);
+        window.focus(&h, cx);
     }
     let w = window.window_handle().window_id();
     FRONT.with(|f| f.borrow_mut().push((w, h.clone(), menu)));
@@ -786,9 +798,9 @@ pub fn walk(e: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
     let mut first = None;
     loop {
         if back {
-            window.focus_prev();
+            window.focus_prev(cx);
         } else {
-            window.focus_next();
+            window.focus_next(cx);
         }
         let Some(now) = window.focused(cx) else { break };
         if front.as_ref().is_none_or(|f| f.0 != now && f.0.contains(&now, window)) {
@@ -797,8 +809,8 @@ pub fn walk(e: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
         // Once round: there's nothing in front to come to.
         if first.as_ref() == Some(&now) {
             match &was {
-                Some(h) => window.focus(h),
-                None => window.blur(),
+                Some(h) => window.focus(h, cx),
+                None => window.blur(cx),
             }
             break;
         }
@@ -1169,7 +1181,7 @@ struct FieldState {
     marked: Option<Range<usize>>,
     scroll: Point<Pixels>,
     /// Each line's first byte and its laid-out text.
-    lines: Vec<(usize, WrappedLine)>,
+    lines: Vec<(usize, Rc<WrappedLine>)>,
     /// What those lines were laid out from.
     laid: Option<Laid>,
     bounds: Bounds<Pixels>,
@@ -1333,7 +1345,7 @@ impl RenderOnce for Field {
         });
         let focus = st.read(cx).focus.clone();
         if fresh.get() && start {
-            window.focus(&focus);
+            window.focus(&focus, cx);
         }
         let focused = focus.is_focused(window);
         let key = {
@@ -1348,7 +1360,7 @@ impl RenderOnce for Field {
             let st = st.clone();
             move |e: &MouseDownEvent, w: &mut Window, cx: &mut App| {
                 st.update(cx, |s, cx| {
-                    w.focus(&s.focus);
+                    w.focus(&s.focus, cx);
                     let i = s.index_at(e.position);
                     match e.click_count {
                         0 | 1 => {
@@ -1372,7 +1384,7 @@ impl RenderOnce for Field {
         let wheel = {
             let st = st.clone();
             let multi = self.rows.is_some();
-            move |e: &ScrollWheelEvent, _: &mut Window, cx: &mut App| {
+            move |e: &ScrollEvent, _: &mut Window, cx: &mut App| {
                 if multi && st.update(cx, |s, cx| s.wheel(e.delta.pixel_delta(s.line_h).y, cx)) {
                     cx.stop_propagation();
                 }
@@ -1393,9 +1405,9 @@ impl RenderOnce for Field {
             TEXT.with(|t| *t.borrow_mut() = Some(focus.clone()));
             // A press anywhere else leaves it.
             let focus = focus.clone();
-            d = d.on_mouse_down_out(move |_, w, _| {
+            d = d.on_mouse_down_out(move |_, w, cx| {
                 if focus.is_focused(w) {
-                    w.blur();
+                    w.blur(cx);
                 }
             });
         }
@@ -1408,7 +1420,7 @@ impl RenderOnce for Field {
                 }
             })
             .on_mouse_down(MouseButton::Left, down)
-            .on_scroll_wheel(wheel)
+            .on_scroll(wheel)
             .child(FieldText { st, hint: self.hint, rows: self.rows })
             .tip(self.tip)
     }
@@ -1565,7 +1577,7 @@ impl FieldState {
             }
             "enter" if self.multi => self.put(self.sel.clone(), "\n", window, cx),
             // Leaving it says it's done.
-            "enter" | "escape" => window.blur(),
+            "enter" | "escape" => window.blur(cx),
             "a" if ctrl => {
                 self.sel = 0..self.text.len();
                 self.reversed = false;
@@ -1720,7 +1732,7 @@ struct FieldText {
     rows: Option<(usize, usize)>,
 }
 
-fn lay_out(t: &str, marked: Option<Range<usize>>, wide: Option<Pixels>, window: &mut Window) -> Vec<(usize, WrappedLine)> {
+fn lay_out(t: &str, marked: Option<Range<usize>>, wide: Option<Pixels>, window: &mut Window) -> Vec<(usize, Rc<WrappedLine>)> {
     let style = window.text_style();
     let run = |len, under: bool| TextRun {
         len,
@@ -1742,21 +1754,14 @@ fn lay_out(t: &str, marked: Option<Range<usize>>, wide: Option<Pixels>, window: 
         .map(|l| {
             let at = from;
             from += l.len() + 1;
-            (at, l)
+            (at, Rc::new(l))
         })
         .collect()
 }
 
-impl IntoElement for FieldText {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui::Element for FieldText {
     type RequestLayoutState = ();
-    type PrepaintState = Vec<(usize, WrappedLine)>;
+    type PrepaintState = Vec<(usize, Rc<WrappedLine>)>;
     fn id(&self) -> Option<ElementId> {
         None
     }
@@ -1851,7 +1856,7 @@ impl gpui::Element for FieldText {
                 let look = window.text_style();
                 let run = TextRun { len: self.hint.len(), font: look.font(), color: p.weak.gamma_multiply(0.75).into(), background_color: None, underline: None, strikethrough: None };
                 let fs = look.font_size.to_pixels(window.rem_size());
-                let _ = window.text_system().shape_line(self.hint.clone(), fs, &[run], None).paint(b.origin, lh, window, cx);
+                let _ = window.text_system().shape_line(self.hint.clone(), fs, &[run], None).paint(b.origin, lh, TextAlign::Left, None, window, cx);
             }
             let mut y = px(0.0);
             for (_, l) in lines.iter() {
@@ -2045,7 +2050,7 @@ impl RenderOnce for Popup {
         }
         if at.is_none() {
             if let Some(h) = st.update(cx, |s, _| s.back.take()).filter(|_| by_keys()) {
-                window.focus(&h);
+                window.focus(&h, cx);
             }
         }
         if let Some(at) = at {
@@ -2067,7 +2072,7 @@ impl RenderOnce for Popup {
                 .bg(p.window)
                 .border_1()
                 .border_color(p.button_hover)
-                .shadow(vec![BoxShadow { color: Color32::from_black_alpha(90).into(), offset: point(px(0.0), px(4.0)), blur_radius: px(14.0), spread_radius: px(0.0) }])
+                .shadow(vec![BoxShadow { color: Color32::from_black_alpha(90).into(), offset: point(px(0.0), px(4.0)), blur_radius: px(14.0), spread_radius: px(0.0), inset: false }])
                 .text_color(p.text)
                 .cursor(CursorStyle::Arrow)
                 .child(inside)
@@ -2225,7 +2230,7 @@ impl RenderOnce for Menu {
                             // Moved up when it would go below the window.
                             let spot = div().absolute().top(px(-7.0));
                             let panel = anchored().snap_to_window_with_margin(px(8.0)).child(panel);
-                            if left { spot.left_0().child(panel.anchor(gpui::Corner::TopRight)) } else { spot.left(relative(1.0)).child(panel) }
+                            if left { spot.left_0().child(panel.anchor(gpui::Anchor::TopRight)) } else { spot.left(relative(1.0)).child(panel) }
                         });
                     }
                     c.child(r)
@@ -2372,14 +2377,14 @@ impl RenderOnce for Bar {
         let side = self.sideways;
         let parts = move |h: &ScrollHandle, r: Rect| {
             let (b, m, o) = (h.bounds().size, h.max_offset(), h.offset());
-            let (track, page, most, at) = if side { (r.width(), b.width, m.width, o.x) } else { (r.height(), b.height, m.height, o.y) };
+            let (track, page, most, at) = if side { (r.width(), b.width, m.x, o.x) } else { (r.height(), b.height, m.y, o.y) };
             thumb(track, page.into(), most.into(), (-at).into()).map(|(y, l)| (y, l, f32::from(most)))
         };
         let (a, h) = (self.h.clone(), self.h);
         let place = div().absolute().bottom_0().right_0();
         let place = if side { place.left_0().h(px(10.0)) } else { place.top_0().w(px(10.0)) };
         // What's under it isn't pressed with it.
-        let place = if side && a.max_offset().width > px(0.0) { place.occlude() } else { place };
+        let place = if side && a.max_offset().x > px(0.0) { place.occlude() } else { place };
         place.child(pad(
             self.id,
             move |b, r, over| {

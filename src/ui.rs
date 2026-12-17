@@ -319,15 +319,20 @@ pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option
         crate::trace("window and graphics ready");
         cx.new(|cx| App::new(window, cx, shared, rx, shot))
     });
-    let window = match made {
-        Ok(w) => w,
+    cx.spawn(async move |cx| match made.await {
+        Ok(window) => drop(window.update(cx, |app, window, cx| app.placed((w, h), aside, opens, window, cx))),
         Err(e) => {
             crate::applog::line(&format!("Error: the window couldn't be opened: {e}"));
-            return cx.quit();
+            cx.update(|cx| cx.quit());
         }
-    };
-    let _ = window.update(cx, |app, window, cx| {
-        let hwnd = app.hwnd;
+    })
+    .detach();
+}
+
+impl App {
+    /// The main window is made: put it in its place and start.
+    fn placed(&mut self, (w, h): (f32, f32), aside: bool, opens: Opens, window: &mut Window, cx: &mut Context<App>) {
+        let hwnd = self.hwnd;
         if matches!(opens, Opens::Hidden) {
             crate::native::center_next_show();
         }
@@ -343,11 +348,9 @@ pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option
                 }
             }
         });
-        app.begin(window, cx);
-    });
-}
+        self.begin(window, cx);
+    }
 
-impl App {
     fn new(window: &mut Window, cx: &mut Context<App>, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>) -> App {
         let hwnd = hwnd_of(window);
         let s = shared.settings();
@@ -377,11 +380,11 @@ impl App {
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| this.update(cx, |app, cx| app.closing(cx)).unwrap_or(true));
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         // What had the keyboard is gone: the window has it, so its keys keep working.
         cx.on_focus_lost(window, |_, window, cx| {
             cx.defer_in(window, |app, window, cx| {
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 cx.notify();
             });
         })
@@ -957,8 +960,11 @@ impl App {
                         }
                     }
                 }
-                Event::UpdateReady(v) => {
+                Event::UpdateReady(r) => {
                     self.update_checking = false;
+                    let v = r.version.clone();
+                    // Its notes, for the update question.
+                    self.update = Some(*r);
                     let new = self.update_ready.as_deref() != Some(v.as_str());
                     // Updating by itself: no window or notice; it installs quietly (see silent_update).
                     if self.updates_itself() {
@@ -1386,7 +1392,7 @@ impl Render for App {
         let s = self.shared.settings();
         let p = pal();
         if window.focused(cx).is_none() {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         self.toasts.retain(|t| t.at.elapsed() < t.lasts());
         if (!self.toasts.is_empty() || self.recording) && !self.ticking {
@@ -1485,7 +1491,7 @@ fn preview_input(step: &str) -> Vec<Played> {
             Played::Pointer(WM_LBUTTONUP, 0, b),
         ],
         "wheel" => vec![moved, Played::Pointer(WM_MOUSEWHEEL, ((nth(2) * 120.0) as i16 as u16 as usize) << 16, a)],
-        "key" => Keystroke::parse(rest.trim()).into_iter().map(Played::Key).collect(),
+        "key" => Keystroke::parse_with_os(rest.trim(), gpui::OperatingSystem::Windows).into_iter().map(Played::Key).collect(),
         "type" => rest.chars().map(|c| Played::Key(Keystroke { modifiers: Modifiers::default(), key: c.to_lowercase().to_string(), key_char: Some(c.to_string()) })).collect(),
         _ => Vec::new(),
     }
@@ -1613,11 +1619,17 @@ enum Comes {
 }
 
 /// Open a window of its own in the middle of the screen the pointer is on. Call it from
-/// `cx.defer`: it's drawn at once, and what it draws reads the app.
-fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32), least: Option<(f32, f32)>, comes: Comes, make: impl FnOnce(&mut Window, &mut Cx) -> Entity<V>) -> Option<gpui::WindowHandle<V>> {
+/// `cx.defer`: what it draws reads the app. Asked again while it's being opened, nothing more happens.
+fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32), least: Option<(f32, f32)>, comes: Comes, make: impl FnOnce(&mut Window, &mut Cx) -> Entity<V> + 'static) {
+    thread_local!(static OPENING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) });
+    let title = title.to_string();
+    if OPENING.with_borrow(|o| o.contains(&title)) {
+        return;
+    }
+    OPENING.with_borrow_mut(|o| o.push(title.clone()));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, gpui::size(px(w), px(h)), cx))),
-        titlebar: Some(TitlebarOptions { title: Some(title.to_string().into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions { title: Some(title.clone().into()), ..Default::default() }),
         // Made hidden, then put in its place.
         focus: false,
         show: false,
@@ -1630,25 +1642,29 @@ fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32), least: Op
         style_title_bar(hwnd_of(window), pal().dark);
         make(window, cx)
     });
-    match made {
-        Ok(win) => {
-            let hwnd = win.update(cx, |_, window, _| hwnd_of(window)).unwrap_or(0);
-            outside(cx, move || unsafe {
-                use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
-                crate::native::center_window_sized(hwnd as _, (w, h));
-                match comes {
-                    Comes::InFront => raise_window(hwnd),
-                    Comes::Behind => drop(ShowWindow(hwnd as _, SW_SHOWNOACTIVATE)),
-                    Comes::Aside => show_aside(hwnd),
-                }
-            });
-            Some(win)
+    cx.spawn(async move |cx| {
+        let made = made.await;
+        OPENING.with_borrow_mut(|o| o.retain(|t| *t != title));
+        let hwnd = match made {
+            Ok(win) => match win.update(cx, |_, window, _| hwnd_of(window)) {
+                Ok(hwnd) => hwnd,
+                // It's closed already.
+                Err(_) => return,
+            },
+            Err(e) => return crate::applog::line(&format!("Error: the window \"{title}\" couldn't be opened: {e}")),
+        };
+        // Placed here, where nothing of the app is in use: the window tells it of its new size.
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+            crate::native::center_window_sized(hwnd as _, (w, h));
+            match comes {
+                Comes::InFront => raise_window(hwnd),
+                Comes::Behind => drop(ShowWindow(hwnd as _, SW_SHOWNOACTIVATE)),
+                Comes::Aside => show_aside(hwnd),
+            }
         }
-        Err(e) => {
-            crate::applog::line(&format!("Error: the window \"{title}\" couldn't be opened: {e}"));
-            None
-        }
-    }
+    })
+    .detach();
 }
 
 /// Close a window of its own once it's done with what it's doing.
@@ -1671,7 +1687,7 @@ impl Render for EditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         begin_view(window);
         if window.focused(cx).is_none() {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         let app = self.app.clone();
         let (page, question) = app.update(cx, |app, cx| (app.editor_page(window, cx), app.leaving_view(cx)));
@@ -1778,19 +1794,24 @@ impl App {
                 return;
             }
             let owner = app.clone();
-            let made = own_window(cx, &format!("{} editor", crate::APP_NAME), (1180.0, 800.0), Some((640.0, 420.0)), comes, move |window, cx| {
+            own_window(cx, &format!("{} editor", crate::APP_NAME), (1180.0, 800.0), Some((640.0, 420.0)), comes, move |window, cx| {
                 let app = owner.clone();
+                let me = window.window_handle();
+                // Closed again while its window was being made.
+                if app.read(cx).editor.is_none() {
+                    close_window(me, cx);
+                }
+                app.update(cx, |app, _| app.editor_window = app.editor.is_some().then_some(me));
                 window.on_window_should_close(cx, move |_, cx| app.update(cx, |app, cx| app.editor_closing(cx)));
                 cx.new(|cx| EditorWindow {
                     focus: cx.focus_handle(),
                     _seen: [cx.observe(&owner, |_, _, cx| cx.notify()), cx.on_focus_lost(window, |_: &mut EditorWindow, window, cx| cx.defer_in(window, |view, window, cx| {
-                        window.focus(&view.focus);
+                        window.focus(&view.focus, cx);
                         cx.notify();
                     }))],
                     app: owner,
                 })
             });
-            app.update(cx, |app, _| app.editor_window = made.map(|w| w.into()));
         });
     }
 
@@ -2332,13 +2353,6 @@ pub fn raise_window(hwnd: isize) {
     }
 }
 
-/// Windows' icon font is on this computer.
-#[cfg(test)]
-pub fn icon_font_present() -> bool {
-    let dir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
-    dir.join("segmdl2.ttf").exists() || dir.join("SegoeIcons.ttf").exists()
-}
-
 /// The lone update window's title (Sharecrab's own window is "Sharecrab").
 const UPDATE_TITLE: &str = if cfg!(debug_assertions) { "DevSharecrab update" } else { "Sharecrab update" };
 
@@ -2381,6 +2395,7 @@ impl App {
             crate::native::ask_to_exit();
         } else {
             self.update_ready = None;
+            self.update = None;
         }
     }
 
@@ -2482,7 +2497,7 @@ impl App {
 pub(crate) mod capture_review {
     use crate::tasks::Steps;
     use gpui::{
-        div, img, prelude::*, px, rgb, size, App, Application, Bounds, Context, ObjectFit,
+        div, img, prelude::*, px, rgb, size, App, Bounds, Context, ObjectFit,
         RenderImage, StyledImage, Window, WindowBounds, WindowOptions,
     };
     use image::{Frame, RgbaImage};
@@ -2735,8 +2750,8 @@ pub(crate) mod capture_review {
         let Some(review) = read(io::stdin().lock()) else {
             std::process::exit(2)
         };
-        Application::new().run(move |cx: &mut App| {
-            cx.on_window_closed(|cx| {
+        crate::icons::run(move |cx: &mut App| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
                 }
@@ -2748,16 +2763,17 @@ pub(crate) mod capture_review {
                 window_min_size: Some(size(px(740.), px(430.))),
                 ..Default::default()
             };
-            if cx
-                .open_window(options, move |window, cx| {
-                    window.set_window_title(&format!("After capture — {}", crate::APP_NAME));
-                    cx.new(|_| review)
-                })
-                .is_err()
-            {
-                std::process::exit(2);
-            }
-            cx.activate(true);
+            let made = cx.open_window(options, move |window, cx| {
+                window.set_window_title(&format!("After capture — {}", crate::APP_NAME));
+                cx.new(|_| review)
+            });
+            cx.spawn(async move |cx| {
+                if made.await.is_err() {
+                    std::process::exit(2);
+                }
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
         });
     }
 
@@ -3189,22 +3205,19 @@ mod home {
             self.captures(s, window, cx)
         }
 
-        /// Every capture as a picture: search, size, and only the visible rows are drawn.
+        /// Every capture as a picture: search, and only the visible rows are drawn.
         fn captures(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
             let found = self.found();
             self.thumbs.sharp = s.sharp_gallery;
             // Beside the menu, without the page's edges and the scroll bar.
             let room = f32::from(window.viewport_size().width) - MENU_WIDTH - 24.0;
-            let w = tile_width(room, s.captures_size);
+            let w = tile_width(room);
             let n = if found.len() == self.items.len() { format!("{} items", found.len()) } else { format!("{} of {}", found.len(), self.items.len()) };
             let bar = wrap()
                 .flex_none()
                 .mb(px(6.0))
-                .child(self.search_box((room - 420.0).clamp(150.0, 260.0), cx))
-                .child(weak(n).mr(px(6.0)))
-                .child(div().id("size").child(num("captures-size", w as f64, 120.0..=520.0, App::put(cx, |s, v| s.captures_size = v as f32)).bare(100.0)).tip("Picture size"))
-                .child(btn("As fits").choice(s.captures_size == 0.0).click(App::on(cx, |app, _, cx| app.edit(cx, |s| s.captures_size = 0.0))))
-                .child(btn("3 per row").choice(s.captures_size < 0.0).click(App::on(cx, |app, _, cx| app.edit(cx, |s| s.captures_size = -1.0))));
+                .child(self.search_box((room - 120.0).clamp(150.0, 260.0), cx))
+                .child(weak(n));
             let page = div().flex().flex_col().size_full().min_h_0().child(bar);
             if found.is_empty() {
                 return page.child(weak("Nothing matches the search.")).into_any_element();
@@ -3219,7 +3232,7 @@ mod home {
                 })
                 .collect()
             });
-            let list = gpui::uniform_list("captures", count, rows).track_scroll(self.seen.gallery.clone()).size_full();
+            let list = gpui::uniform_list("captures", count, rows).track_scroll(&self.seen.gallery).size_full();
             let at = self.seen.gallery.0.borrow().base_handle.clone();
             page.child(div().relative().flex_1().min_h_0().w_full().child(list).child(scrollbar("captures-bar", &at))).into_any_element()
         }
@@ -3464,7 +3477,7 @@ mod home {
                 })
                 .collect()
             });
-            let list = gpui::uniform_list("history", count, rows).track_scroll(self.seen.history.clone()).size_full();
+            let list = gpui::uniform_list("history", count, rows).track_scroll(&self.seen.history).size_full();
             let at = self.seen.history.0.borrow().base_handle.clone();
             div()
                 .flex()
@@ -3550,15 +3563,10 @@ mod home {
         .enabled(there)
     }
 
-    /// How wide a tile is: `chosen` points, 0 as fits, below 0 three in a row. The last two fill the
-    /// room exactly.
-    fn tile_width(room: f32, chosen: f32) -> f32 {
-        let filling = |n: f32| ((room - (n - 1.0) * TILE_GAP) / n).floor().max(120.0);
-        match chosen {
-            x if x > 0.0 => x.min(room.max(120.0)),
-            x if x < 0.0 => filling(3.0),
-            _ => filling(((room + TILE_GAP) / (TILE_W + TILE_GAP)).round().max(1.0)),
-        }
+    /// How wide a tile is: as many as fit side by side, filling the room exactly.
+    fn tile_width(room: f32) -> f32 {
+        let n = ((room + TILE_GAP) / (TILE_W + TILE_GAP)).round().max(1.0);
+        ((room - (n - 1.0) * TILE_GAP) / n).floor().max(120.0)
     }
 
     /// A row of the history, every other one a shade lighter.
@@ -3599,19 +3607,14 @@ mod home {
             assert_eq!(folder_words("a.png"), "folder");
         }
 
-        /// "As fits" and "3 per row" fill the width; a chosen size never gets wider than the room.
         #[test]
         fn tiles_fill_the_width() {
             for room in [331.0f32, 700.0, 951.0, 2300.0] {
-                for chosen in [0.0, -1.0] {
-                    let w = tile_width(room, chosen);
-                    let cols = ((room + TILE_GAP + 0.5) / (w + TILE_GAP)).floor();
-                    let left = room - (cols * (w + TILE_GAP) - TILE_GAP);
-                    assert!(w == 120.0 || (0.0..cols.max(1.0)).contains(&left), "{room} {chosen}: {w}, {left} left");
-                }
+                let w = tile_width(room);
+                let cols = ((room + TILE_GAP + 0.5) / (w + TILE_GAP)).floor();
+                let left = room - (cols * (w + TILE_GAP) - TILE_GAP);
+                assert!((0.0..cols.max(1.0)).contains(&left), "{room}: {w}, {left} left");
             }
-            assert_eq!(tile_width(300.0, 520.0), 300.0);
-            assert_eq!(tile_width(951.0, 260.0), 260.0);
         }
     }
 }
@@ -4188,12 +4191,17 @@ mod pages {
         let ffmpeg = row()
             .child(field("ffmpeg-path", s.ffmpeg_path.clone(), App::put(cx, |s, v| s.ffmpeg_path = v)).hint("found automatically").width(160.0))
             .child(btn("Browse…").click(browse));
+        const RATES: [u32; 3] = [24, 30, 60];
+        let rates = row().children(RATES.map(|n| pick(cx, format!("{n} FPS"), s.record_fps == n, move |s| s.record_fps = n)));
+        // An imported setting can have another one.
+        let rate_sub = if RATES.contains(&s.record_fps) { "Pictures a second in videos. More is smoother and makes bigger files.".to_string() } else { format!("Pictures a second in videos. Now {}.", s.record_fps) };
         let delay = num("record-delay", s.record_delay_secs as f64, 0.0..=60.0, App::put(cx, |s, v: f64| s.record_delay_secs = v as u32)).fmt(|v| if v < 1.0 { "right away".into() } else { format!("{v:.0} s") });
         let length = num("record-length", s.record_length_secs as f64, 0.0..=86_400.0, App::put(cx, |s, v: f64| s.record_length_secs = v as u32)).fmt(|v| if v < 1.0 { "never".into() } else { format!("{v:.0} s") });
         let hdr = crate::gpu::HdrMode::ALL;
         let hdr_mode = dropdown("hdr", hdr.iter().map(|m| m.label()), hdr.iter().position(|m| *m == s.hdr_mode), App::put(cx, move |s, i: usize| s.hdr_mode = hdr[i])).width(200.0);
         div()
             .child(card("\u{E714}", "Recorder", "Built-in: Windows' own H.264 encoder (MP4 and GIF, no ffmpeg needed). ffmpeg: more video formats.", recorder))
+            .child(card("\u{E916}", "Frame rate", &rate_sub, rates))
             .children(s.recorder_native.then(|| native_quality(s, cx)))
             .child(card("\u{E8B7}", "ffmpeg", &ff_sub, ffmpeg))
             .child(heading("While recording"))
@@ -4311,7 +4319,6 @@ mod pages {
         };
         let codecs = crate::record::VIDEO_CODECS.iter().map(|(c, label)| named(c, label)).collect();
         let codec = choose(cx, "codec", codecs, &s.video_codec, |s, v| s.video_codec = v).width(200.0).says(crate::record::codec_label(&s.video_codec));
-        let fps = num("record-fps", s.record_fps as f64, 1.0..=120.0, App::put(cx, |s, v: f64| s.record_fps = v as u32)).suffix(" fps").drag();
         let control = crf.then(|| {
             let by = row().child(pick(cx, "Quality (CRF)", !s.record_use_bitrate, |s| s.record_use_bitrate = false)).child(pick(cx, "Bitrate", s.record_use_bitrate, |s| s.record_use_bitrate = true));
             card("\u{E9D2}", "Size control", "By quality (CRF) or by bitrate.", by)
@@ -4326,7 +4333,7 @@ mod pages {
             let all = crate::record::presets().iter().map(|p| named(p, p)).collect();
             card("\u{E945}", "Speed", "Faster saves time, slower makes smaller files.", choose(cx, "preset", all, &s.record_preset, |s, v| s.record_preset = v))
         });
-        div().child(card("\u{E714}", "Encoder", codec_sub, codec)).child(card("\u{E916}", "Frame rate", "Pictures a second.", fps)).children(control).child(amount).children(speed)
+        div().child(card("\u{E714}", "Encoder", codec_sub, codec)).children(control).child(amount).children(speed)
     }
 
     fn gif_cards(s: &Settings, cx: &mut Context<App>) -> Div {
@@ -5369,7 +5376,7 @@ mod dialogs {
         /// own, the download filling). None once it's put away.
         fn update_body(&self, cx: &Context<Self>) -> Option<Div> {
             let version = self.offered().filter(|_| !self.update_hidden)?;
-            let notes = self.update.as_ref().map(|r| r.notes.clone()).unwrap_or_default();
+            let notes = self.update.as_ref().filter(|r| r.version == version).map(|r| r.notes.clone()).unwrap_or_default();
             let said = format!("Version {version} is out; you have {}. Your settings and pictures are kept.", crate::updates::shown_version());
             let mut body = col().child(ask_head("\u{E896}", "Sharecrab has a new version", said));
             if !notes.trim().is_empty() {
@@ -5653,10 +5660,10 @@ mod dialogs {
                     })
                 });
                 // Placed here, where nothing of the app is in use: the window tells it of its new size.
-                match opened {
+                match opened.await {
                     Ok(w) => {
-                        let place = w.update(cx, |pin, window, _| {
-                            window.focus(&pin.focus);
+                        let place = w.update(cx, |pin, window, cx| {
+                            window.focus(&pin.focus, cx);
                             pin.scale = first_scale(pin.img.dimensions(), screen_of(pin.hwnd));
                             (pin.hwnd, pin.size())
                         });
@@ -5893,7 +5900,11 @@ mod dialogs {
                     }
                 }))
                 .on_mouse_up(MouseButton::Right, cx.listener(|pin, _, window, cx| pin.menu(window, cx)))
-                .on_scroll_wheel(cx.listener(|pin, e: &gpui::ScrollWheelEvent, window, cx| {
+                .on_scroll(cx.listener(|pin, e: &gpui::ScrollEvent, window, cx| {
+                    // The wheel only: a finger's swipe would zoom on and on.
+                    if e.source == gpui::ScrollSource::Touch {
+                        return;
+                    }
                     let by = f32::from(e.delta.pixel_delta(window.line_height()).y);
                     if by != 0.0 {
                         pin.scale = zoomed(pin.scale, by > 0.0);
