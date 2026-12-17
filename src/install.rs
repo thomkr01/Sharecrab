@@ -5,6 +5,7 @@
 //! administrator is needed: the program goes to %LOCALAPPDATA%\Programs\Sharecrab, a Start menu
 //! shortcut (and a desktop one if wanted) is made, and it is listed in Settings › Apps (and
 //! "Add or remove programs") with an uninstaller.
+//! (Only the helper for hotkeys over administrator programs needs one, once: see adminkeys in native.rs.)
 //!
 //! Uninstalling puts back what Sharecrab changed in Windows: starting with Windows is taken off,
 //! the Print Screen key goes back to Windows (as it was before Sharecrab, or Windows' default),
@@ -65,15 +66,22 @@ enum KnownFolder {
     LocalAppData,
     Programs,
     Desktop,
+    ProgramFiles,
+}
+
+/// Where programs for all users go: only an administrator can change what's there.
+pub fn program_files() -> Option<PathBuf> {
+    known_folder(KnownFolder::ProgramFiles)
 }
 
 fn known_folder(which: KnownFolder) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs};
+    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_Programs};
     let id = match which {
         KnownFolder::LocalAppData => &FOLDERID_LocalAppData,
         KnownFolder::Programs => &FOLDERID_Programs,
         KnownFolder::Desktop => &FOLDERID_Desktop,
+        KnownFolder::ProgramFiles => &FOLDERID_ProgramFiles,
     };
     unsafe {
         let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
@@ -336,6 +344,9 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
     reg::delete_tree(&p.uninstall_key);
     reg::delete_tree(OWN_KEY);
     done.push("Removed from Settings › Apps".into());
+    if same_path(&p.exe(), &Places::standard().exe()) {
+        crate::native::adminkeys::remove();
+    }
     // The program files (this program may be one of them when run from there: it goes later).
     let me = std::env::current_exe().ok();
     // Setup owns only its executable. Leave any user-supplied tools or media alone.
@@ -693,7 +704,7 @@ pub(crate) mod setup {
         settings::Settings,
     };
     use gpui::{
-        div, prelude::*, px, rgb, size, App, Application, Bounds, Context, Window, WindowBounds,
+        div, prelude::*, px, rgb, size, App, Bounds, Context, Window, WindowBounds,
         WindowOptions,
     };
     use std::path::PathBuf;
@@ -1022,8 +1033,8 @@ pub(crate) mod setup {
 
     pub fn run(mode: Mode, shot: Option<PathBuf>) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        Application::new().run(move |cx: &mut App| {
-            cx.on_window_closed(|cx| {
+        crate::icons::run(move |cx: &mut App| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
                 }
@@ -1037,7 +1048,7 @@ pub(crate) mod setup {
                 ..Default::default()
             };
             let preview = shot.is_some();
-            if let Err(err) = cx.open_window(options, move |window, cx| {
+            let made = cx.open_window(options, move |window, cx| {
                 let setup = Setup::new(mode, preview);
                 window.set_window_title(if setup.installing {
                     "Sharecrab Setup"
@@ -1059,7 +1070,7 @@ pub(crate) mod setup {
                                 _ => None,
                             });
                     cx.spawn(async move |cx| {
-                        gpui::Timer::after(std::time::Duration::from_millis(600)).await;
+                        cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
                         if let Some(handle) = hwnd {
                             let h = handle as *mut std::ffi::c_void;
                             if let Some(img) = crate::capture::window_rect(h)
@@ -1068,12 +1079,19 @@ pub(crate) mod setup {
                                 let _ = img.save(path);
                             }
                         }
-                        let _ = cx.update(|cx| cx.quit());
+                        cx.update(|cx| cx.quit());
                     })
                     .detach();
                 }
                 view
-            }) {
+            });
+            cx.spawn(async move |cx| {
+                let Err(err) = made.await else {
+                    if !preview {
+                        cx.update(|cx| cx.activate(true));
+                    }
+                    return;
+                };
                 let msg = format!("Could not open Sharecrab setup. {err}\0")
                     .encode_utf16()
                     .collect::<Vec<_>>();
@@ -1085,10 +1103,9 @@ pub(crate) mod setup {
                         0x10,
                     );
                 }
-                cx.quit();
-            } else if !preview {
-                cx.activate(true);
-            }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
         });
     }
 }

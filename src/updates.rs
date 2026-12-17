@@ -245,8 +245,8 @@ fn get_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
     }
 }
 
-/// The API's last answer is kept with its ETag: asking again with it costs nothing from the hourly
-/// allowance when nothing changed (GitHub answers 304).
+/// The API's last answer is kept with its ETag: when nothing changed, GitHub answers 304 and
+/// doesn't send it again (it still counts as one of the 60 questions an hour).
 fn api_cache() -> PathBuf {
     folder().parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir).join("releases-cache.json")
 }
@@ -398,7 +398,7 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
                 // Already downloaded and checked this run: nothing to read or download again.
                 static READY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
                 if READY.lock().ok().is_some_and(|v| v.as_deref() == Some(r.version.as_str())) && folder().join(format!("Sharecrab-Setup-{}.exe", r.version)).is_file() {
-                    shared.send(Event::UpdateReady(r.version.clone()));
+                    shared.send(Event::UpdateReady(Box::new(r)));
                     return;
                 }
                 match download(&r, &folder()) {
@@ -407,7 +407,7 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
                             *v = Some(r.version.clone());
                         }
                         crate::applog::line(&format!("Update {} downloaded: {}", r.version, f.display()));
-                        shared.send(Event::UpdateReady(r.version.clone()));
+                        shared.send(Event::UpdateReady(Box::new(r)));
                         return;
                     }
                     Err(e) => crate::applog::line(&format!("Update {} not downloaded: {e}", r.version)),
@@ -430,9 +430,19 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
     }
 }
 
-/// Check soon after start and then every hour. Each check is one small question to GitHub that
-/// costs next to nothing when nothing changed (GitHub answers "not modified" to the kept answer),
-/// made at background priority so it never competes with what the person is doing.
+/// The thread that checks, once it runs.
+static CHECKER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+
+/// Check now instead of at the next hour: the window was opened.
+pub fn check_now() {
+    if let Some(t) = CHECKER.get() {
+        t.unpark();
+    }
+}
+
+/// Check soon after start, every hour and when the window opens (check_now). Each check is one
+/// small question to GitHub (answered "not modified" when nothing changed), made at background
+/// priority so it never competes with what the person is doing.
 pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
     // The builder's test copy (DevSharecrab) never checks by itself: its update window would
     // pop up beside the installed Sharecrab's.
@@ -447,15 +457,18 @@ pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
             use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
             SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
         }
+        let _ = CHECKER.set(std::thread::current());
         // Soon after every start (a fresh start shows the update window when there is one), then
         // every hour.
-        std::thread::sleep(Duration::from_secs(5));
+        std::thread::park_timeout(Duration::from_secs(5));
         loop {
             let s = shared.settings();
             if (s.auto_check_update || s.auto_download_update || s.auto_install_update) && repository(&s).is_some() {
                 look(&shared, true);
             }
-            std::thread::sleep(Duration::from_secs(3600));
+            // At most one check a minute, however often the window opens (GitHub allows 60 an hour).
+            std::thread::sleep(Duration::from_secs(60));
+            std::thread::park_timeout(Duration::from_secs(3540));
         }
     });
 }

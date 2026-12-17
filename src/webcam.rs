@@ -251,7 +251,7 @@ impl Camera {
                 let (px, w, h) = next(i);
                 *l.lock().unwrap() = Some(Arc::new(prepare(&p, &px, w, h, rec)));
                 i = q.fetch_add(1, Ordering::SeqCst) + 1;
-                std::thread::sleep(std::time::Duration::from_millis(33));
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
         });
         Camera { plan, stop, seq, latest, thread: Some(thread) }

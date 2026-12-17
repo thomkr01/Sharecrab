@@ -1568,11 +1568,11 @@ impl Editor {
         }
     }
 
-    fn cursor(&self) -> CursorStyle {
+    fn cursor(&self) -> Option<CursorStyle> {
         if self.turning() {
-            return CursorStyle::None;
+            return None;
         }
-        match self.tool {
+        Some(match self.tool {
             Tool::Text => CursorStyle::IBeam,
             Tool::Select => match (&self.sel_drag, self.pointer) {
                 (Some(SelDrag::Move { .. }), _) => CursorStyle::ClosedHand,
@@ -1588,14 +1588,21 @@ impl Editor {
                 },
             },
             _ => CursorStyle::Crosshair,
-        }
+        })
     }
 }
 
 /// GPUI shows a plain arrow for the moving and corner cursors on Windows: show Windows' own.
-fn own_cursor(c: CursorStyle) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{LoadCursorW, SetCursor, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENWSE};
+/// None hides it.
+fn own_cursor(c: Option<CursorStyle>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{LoadCursorW, SetCursor, IDC_ARROW, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENWSE};
+    let Some(c) = c else {
+        unsafe { SetCursor(std::ptr::null_mut()) };
+        return;
+    };
     let name = match c {
+        // Back in sight at once after it was hidden.
+        CursorStyle::Arrow => IDC_ARROW,
         CursorStyle::OpenHand | CursorStyle::ClosedHand => IDC_SIZEALL,
         CursorStyle::ResizeUpLeftDownRight => IDC_SIZENWSE,
         CursorStyle::ResizeUpRightDownLeft => IDC_SIZENESW,
@@ -2076,7 +2083,7 @@ impl Render for Editor {
         let first = self.focus.is_none();
         let (focus, text_focus) = self.focus.get_or_insert_with(|| (cx.focus_handle(), cx.focus_handle())).clone();
         if first || window.focused(cx).is_none_or(|f| f == text_focus || f.contains(&focus, window)) {
-            window.focus(if self.typing.is_some() { &text_focus } else { &focus });
+            window.focus(if self.typing.is_some() { &text_focus } else { &focus }, cx);
         }
 
         let ed = cx.entity();
@@ -2095,7 +2102,7 @@ impl Render for Editor {
                 cx.notify();
             }
         });
-        let canvas = popup("editor-menu", pad("editor-canvas", paint, touch).cursor(self.cursor()), move |_, cx| ed.update(cx, |e, cx| e.context_menu(cx))).right_click().full();
+        let canvas = popup("editor-menu", pad("editor-canvas", paint, touch).cursor(self.cursor().unwrap_or_default()), move |_, cx| ed.update(cx, |e, cx| e.context_menu(cx))).right_click().full();
 
         let (text, text_keys) = (text_focus.clone(), text_focus.clone());
         div()
@@ -2676,7 +2683,7 @@ mod tests {
         point(e, Press::Up, MouseButton::Left, b);
     }
 
-    fn key(e: &mut Editor, k: &str) -> Option<Outcome> {
+    fn key(e: &mut Editor, k: &'static str) -> Option<Outcome> {
         let typing = e.typing.is_some();
         e.key(&Keystroke::parse(k).unwrap(), typing, None).1
     }

@@ -12,6 +12,9 @@ an existing ShareX setup (settings, hotkeys, destinations and history).
    (a desktop one if you tick it), and it's listed in **Settings › Apps**.
    You choose whether it starts with Windows and whether the Print Screen key goes to Sharecrab
    instead of Windows' Snipping Tool.
+   If your account is an administrator, Windows asks for permission once after the first start.
+   This is for a small helper in `C:\Program Files\Sharecrab`, so that hotkeys also work when a
+   program that runs as administrator is in front. Select No, and Sharecrab works without it.
 3. **Just run it** starts Sharecrab from the download without installing anything.
 
 Running the setup again over an installed Sharecrab updates it; settings and pictures stay.
@@ -45,10 +48,14 @@ You can open a file directly with `Sharecrab.exe "C:\Pictures\example.jpg"`.
 Use the arrows at the sides, or the Left and Right keys, to see the other pictures and
 videos in the folder, sorted by name. Select **Edit photo** to open a still picture in the
 image editor. **Open file location** shows the file in its folder. Pictures and videos are
-always in the center and as large as the window allows.
+always in the center and as large as the window allows. The buttons at the bottom change with
+the type of file.
 
-Keys in the viewer: F11 or a double-click switches full screen on and off, and Esc leaves it.
-For a video, F also switches full screen, and Space plays and pauses. Ctrl+C copies the
+GIFs and videos play when you open them. One button plays and pauses. While a GIF or a video is
+paused, a large play button shows in the center. For a video, the bar also shows the time and the length.
+
+Keys in the viewer: F, F11 or a double-click switches full screen on and off, and Esc leaves it.
+Space plays and pauses a GIF or a video. Ctrl+C copies the
 picture at full size. Delete moves the file to the Recycle Bin after a question.
 
 Select **Edit video** to change a video. Drag the ends of the time line to trim it. **Cut out
@@ -68,6 +75,9 @@ The GPUI viewer uses Rust decoders and needs no separate VLC or FFmpeg installat
 
 ## Capturing
 
+Select 24, 30 or 60 FPS for videos in **Settings › Screen recording › Frame rate**. GIFs have their
+own frame rate on the same page.
+
 Scroll either way while dragging a region. Hold **Shift** while you scroll to capture a
 wide page from side to side. The outline follows the captured part of
 the page for as long as it shows on the screen. The bar reports the true pixel height. Backtracking
@@ -84,6 +94,7 @@ still appears on completion.
 Sharecrab changed in Windows:
 
 - Sharecrab's startup entry removed or its saved previous value restored
+- the helper for hotkeys and its scheduled task removed (Windows asks for permission)
 - previous Print Screen setting restored if Sharecrab changed it
 - Sharecrab Viewer registration and downloaded updates removed
 - sign-ins Sharecrab kept in Credential Manager removed;
@@ -143,4 +154,4 @@ Documents\Sharecrab\Logs. Uploads go only where you choose.
 Sharecrab is free software under the GNU General Public License, version 3 or later
 ([LICENSE](LICENSE)): anyone may use, change and share it, and shared
 changes stay open too. It's built with open-source Rust crates under MIT, Apache-2.0,
-BSD, Zlib and similar licences (each is listed with its licence in `Cargo.lock` and on crates.io).
+BSD, Zlib and similar licences ([CREDITS.md](CREDITS.md) lists each one with its licence).

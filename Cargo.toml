@@ -30,7 +30,9 @@ md-5 = "0.11.0"
 kamadak-exif = "0.6.2"
 
 [target.'cfg(windows)'.dependencies]
-gpui = { version = "=0.2.2", default-features = false }
+gpui = { version = "=0.3.0", default-features = false }
+# Not through gpui_platform: that puts its own manifest into the program, beside ours (build.rs).
+gpui_platform_windows = { version = "=0.3.0", default-features = false, features = ["d3d11"] }
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts"] }
 rust_h264 = "0.6.1"
 symphonia = {version="0.6.1",default-features=false,features=["aac","mkv","isomp4","mp3","pcm","alac","flac","vorbis"]}
@@ -88,6 +90,10 @@ opt-level = 3
 # oxipng compresses with libdeflate (C). This stand-in does the same job in Rust.
 [patch.crates-io]
 libdeflater = { path = "crates/libdeflater" }
+# gpui 0.3.0 with fixes for Windows: nothing runs while no window needs a frame, and the graphics
+# card is let go of while no window is shown.
+gpui = { git = "https://github.com/thomkr01/gpui", rev = "cde15d2b1a3e7c200d32ba8badfa45b29d7117ba" }
+gpui_platform_windows = { git = "https://github.com/thomkr01/gpui", rev = "cde15d2b1a3e7c200d32ba8badfa45b29d7117ba" }
 
 [dev-dependencies]
 # Only to check Sharecrab's own SQLite reader against SQLite itself; not in the program.
