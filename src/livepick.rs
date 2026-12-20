@@ -60,6 +60,7 @@ pub unsafe fn pick(origin: Rect, windows: Vec<Rect>) -> Option<Rect> {
     let wc = WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hinst, lpszClassName: class.as_ptr(), hCursor: LoadCursorW(null_mut(), IDC_CROSS), ..std::mem::zeroed() };
     RegisterClassW(&wc);
     SCROLL.with(|s| s.set(None));
+    crate::capture::clicked(None);
     if !begin(origin, windows) {
         return None;
     }
@@ -320,6 +321,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     selection(st)
                 } else {
                     st.start = None;
+                    crate::capture::clicked(Some((x + st.origin.x, y + st.origin.y)));
                     hover(st).or(Some(Rect { x: 0, y: 0, w: st.w, h: st.h }))
                 };
                 match sel.filter(|s| s.w > 0 && s.h > 0) {

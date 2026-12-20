@@ -153,6 +153,19 @@ fn main() {
         .set("ProductName", name)
         .set("CompanyName", "Sharecrab")
         .set("LegalCopyright", "Sharecrab")
-        .set("OriginalFilename", "sharecrab.exe");
+        .set("OriginalFilename", "sharecrab.exe")
+        // Number 2: the name that the key helper gets when it is set up (native.rs, `give_name`).
+        .append_rc_content(&format!(
+            r#"2 VERSIONINFO
+BEGIN
+BLOCK "StringFileInfo" BEGIN BLOCK "000004b0" BEGIN
+VALUE "FileDescription", "{name} hotkey helper"
+VALUE "ProductName", "{name}"
+VALUE "CompanyName", "Sharecrab"
+END END
+BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x0, 0x04b0 END
+END
+"#
+        ));
     res.compile().expect("Failed to embed the required Windows manifest and resources");
 }

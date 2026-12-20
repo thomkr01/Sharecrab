@@ -178,7 +178,7 @@ type Ended = Result<(), String>;
 
 fn main() -> Ended {
     #[cfg(windows)]
-    if let Some(code) = native::adminkeys::command(&std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()) {
+    if let Some(code) = native::adminkeys::command() {
         std::process::exit(code);
     }
     #[cfg(windows)]
@@ -352,7 +352,6 @@ fn main() -> Ended {
     #[cfg(windows)]
     if shot.is_none() && !bench {
         native::spawn(shared.clone());
-        native::adminkeys::start(shared.clone());
         updates::start(shared.clone());
     }
     #[cfg(windows)]

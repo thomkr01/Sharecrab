@@ -31,6 +31,8 @@ pub const WM_EXIT_APP: u32 = WM_APP + 6;
 pub const WM_KEY_COMBO: u32 = WM_APP + 7;
 /// Listen for key presses (raw input) again, once the window system runs.
 pub const WM_LISTEN_KEYS: u32 = WM_APP + 8;
+/// The key helper has started and listens (see adminkeys).
+pub const WM_KEY_HELPER_UP: u32 = WM_APP + 9;
 
 /// Ask a running Sharecrab to quit (it finishes recordings first).
 pub fn ask_to_exit() {
@@ -90,7 +92,7 @@ pub fn auto_capture_on() -> bool {
 const WM_TRAY: u32 = WM_APP + 100;
 // The test build has its own, so it runs beside the installed Sharecrab without waking or closing it.
 /// The helper window's name: the test build's, then the released one's.
-pub const HOST_CLASSES: [&str; 2] = ["SharecrabDevHost", "SharecrabHost"];
+const HOST_CLASSES: [&str; 2] = ["SharecrabDevHost", "SharecrabHost"];
 const HOST_CLASS: &str = HOST_CLASSES[if cfg!(debug_assertions) { 0 } else { 1 }];
 const REGION_CLASS: &str = "SharecrabRegion";
 
@@ -170,7 +172,7 @@ struct Host {
     registered: Vec<i32>,
     recording: Option<crate::record::Recording>,
     /// A recording that starts in a moment: its area, GIF or not, when.
-    pending: Option<(Rect, bool, std::time::Instant)>,
+    pending: Option<(Rect, bool, Option<capture::PickedWindow>, std::time::Instant)>,
     /// Recordings still being written after they were stopped.
     finishing: Vec<std::thread::JoinHandle<()>>,
     busy: bool,
@@ -241,9 +243,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
     crate::trace("tray icon added");
     register_hotkeys(hwnd);
     crate::trace("hotkeys registered");
-    if !cfg!(debug_assertions) {
-        register_raw_keys(hwnd);
-    }
+    register_raw_keys(hwnd);
     // The actions toolbar, when it was open last time.
     let s = shared.settings();
     if s.toolbar_open {
@@ -271,6 +271,53 @@ pub fn hotkey_free(hk: &crate::settings::Hotkey) -> bool {
     unsafe { RegisterHotKey(null_mut(), ID, mods_of(hk), hk.key) != 0 && UnregisterHotKey(null_mut(), ID) != 0 }
 }
 
+/// The test build asks the installed Sharecrab to look at its hotkeys again: it sees the test build
+/// and lets go of them, before this returns. (Sharecrab 0.3.1 and older keep them.)
+unsafe fn borrow_from_installed() {
+    if cfg!(debug_assertions) {
+        let installed = FindWindowW(wide(HOST_CLASSES[1]).as_ptr(), null());
+        if !installed.is_null() && SendMessageTimeoutW(installed, WM_RELOAD_HOTKEYS, 0, 0, SMTO_ABORTIFHUNG, 5000, null_mut()) == 0 {
+            // Busy (finishing a recording, say): asked again until it answers or has ended.
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                reload_hotkeys();
+            });
+        }
+    }
+}
+
+/// In the installed Sharecrab: the test build runs, so the hotkeys are its until it ends, however it
+/// ends. Then they are registered here again.
+unsafe fn lent_to_test_build() -> bool {
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE};
+    static LENT_TO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if cfg!(debug_assertions) {
+        return false;
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(FindWindowW(wide(HOST_CLASSES[0]).as_ptr(), null()), &mut pid);
+    if pid == 0 {
+        return false;
+    }
+    if LENT_TO.load(Ordering::SeqCst) == pid {
+        return true;
+    }
+    let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+    if process.is_null() {
+        return false;
+    }
+    LENT_TO.store(pid, Ordering::SeqCst);
+    crate::applog::line("Hotkeys lent to DevSharecrab until it ends");
+    let process = process as isize;
+    std::thread::spawn(move || {
+        WaitForSingleObject(process as HANDLE, INFINITE);
+        CloseHandle(process as HANDLE);
+        LENT_TO.store(0, Ordering::SeqCst);
+        reload_hotkeys();
+    });
+    true
+}
+
 unsafe fn register_hotkeys(hwnd: HWND) {
     let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|h| h.shared.clone())) else {
         return;
@@ -282,6 +329,8 @@ unsafe fn register_hotkeys(hwnd: HWND) {
             }
         }
     });
+    let lent = lent_to_test_build();
+    borrow_from_installed();
     let settings = shared.settings();
     let mut problems = Vec::new();
     let mut ok = Vec::new();
@@ -289,7 +338,7 @@ unsafe fn register_hotkeys(hwnd: HWND) {
     for (i, hk) in settings.hotkeys.iter().enumerate() {
         // A row repeating an earlier row's keys is Sharecrab's own clash, not another
         // program's: the earlier row keeps the keys (Hotkey settings points the repeat out).
-        if hk.key == 0 || used.contains(&hk.combo()) {
+        if lent || hk.key == 0 || used.contains(&hk.combo()) {
             continue;
         }
         if HOTKEYS_OFF.load(Ordering::SeqCst) && hk.action != Action::DisableHotkeys {
@@ -298,8 +347,7 @@ unsafe fn register_hotkeys(hwnd: HWND) {
         used.push(hk.combo());
         let mods = mods_of(hk);
         let id = i as i32 + 1;
-        // The test build takes its keys in `take_key`: registered, the installed Sharecrab couldn't.
-        if cfg!(debug_assertions) || RegisterHotKey(hwnd, id, mods, hk.key) != 0 {
+        if RegisterHotKey(hwnd, id, mods, hk.key) != 0 {
             ok.push(id);
             crate::applog::line(&format!("Hotkey registered: {}, {}", hk.text(), hk.action.label()));
         } else {
@@ -310,13 +358,12 @@ unsafe fn register_hotkeys(hwnd: HWND) {
     // The same keys for key presses Windows reports (only those Windows gave us, so nothing
     // another program owns is taken).
     if let Ok(mut c) = COMBOS.lock() {
-        let before = std::mem::take(&mut *c);
         *c = ok
             .iter()
             .filter_map(|&id| settings.hotkeys.get(id as usize - 1).map(|hk| (id as usize, hk.key, (hk.ctrl as u8 * M_CTRL) | (hk.alt as u8 * M_ALT) | (hk.shift as u8 * M_SHIFT) | (hk.win as u8 * M_WIN))))
             .collect();
-        adminkeys::publish(hwnd, &before, &c);
     }
+    adminkeys::update(hwnd, &shared, COMBOS.lock().map(|c| c.clone()).unwrap_or_default());
     HOST.with(|h| {
         if let Some(host) = h.borrow_mut().as_mut() {
             host.registered = ok;
@@ -389,12 +436,12 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             register_hotkeys(hwnd);
             0
         }
+        WM_KEY_HELPER_UP => {
+            adminkeys::is_up();
+            0
+        }
         WM_LISTEN_KEYS => {
-            // (Not the test build: with its window in front, Windows would then leave out its
-            // keyboard hook, and the installed Sharecrab would get the keys.)
-            if !cfg!(debug_assertions) {
-                register_raw_keys(hwnd);
-            }
+            register_raw_keys(hwnd);
             0
         }
         WM_INPUT => {
@@ -961,30 +1008,6 @@ fn combo_press(vk: u32, scan: u32, extended: bool, down: bool) -> Option<usize> 
     COMBOS.lock().ok()?.iter().find(|(_, k, m)| *k == vk && *m == mods).map(|(row, _, _)| *row)
 }
 
-/// The test build runs beside the installed Sharecrab, which holds the same hotkeys. So it takes
-/// its keys here, before any other program gets them: true means nobody else is told. Windows
-/// removes the hook when the program ends, however it ends, and the keys are the installed one's
-/// again.
-unsafe fn take_key(k: &KBDLLHOOKSTRUCT, down: bool) -> bool {
-    static TAKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    // As they are now: a key let go on the lock screen isn't told.
-    let held = |vk: u16, bit: u8| if GetAsyncKeyState(vk as i32) < 0 { bit } else { 0 };
-    HELD_MODS.store(held(VK_CONTROL, M_CTRL) | held(VK_MENU, M_ALT) | held(VK_SHIFT, M_SHIFT) | held(VK_LWIN, M_WIN) | held(VK_RWIN, M_WIN), Ordering::SeqCst);
-    if let Some(row) = combo_press(k.vkCode, k.scanCode, k.flags & LLKHF_EXTENDED != 0, down) {
-        TAKEN.store(k.vkCode, Ordering::SeqCst);
-        PostMessageW(HOST_HWND.load(Ordering::SeqCst) as HWND, WM_KEY_COMBO, row, 0);
-        return true;
-    }
-    // Held or let go: that key's still ours.
-    if TAKEN.load(Ordering::SeqCst) != k.vkCode {
-        return false;
-    }
-    if !down {
-        TAKEN.store(0, Ordering::SeqCst);
-    }
-    true
-}
-
 unsafe extern "system" fn key_watch(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = &*(lp as *const KBDLLHOOKSTRUCT);
@@ -998,7 +1021,7 @@ unsafe extern "system" fn key_watch(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
             if down && !MODIFIER_DOWN.swap(true, Ordering::SeqCst) && menu_or_flyout_open() {
                 // Taken here, before the key reaches the menu, so the menu is still showing.
                 let r = capture::virtual_screen();
-                if let Some(img) = capture::grab(r, false) {
+                if let Some(img) = capture::grab_at_once(r) {
                     let at = std::time::Instant::now();
                     crate::trace("menu open as a modifier went down: early picture taken");
                     if let Ok(mut e) = EARLY.lock() {
@@ -1017,8 +1040,6 @@ unsafe extern "system" fn key_watch(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
             } else if !down {
                 MODIFIER_DOWN.store(false, Ordering::SeqCst);
             }
-        } else if cfg!(debug_assertions) && take_key(k, wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN) {
-            return 1;
         }
     }
     CallNextHookEx(null_mut(), code, wp, lp)
@@ -1074,7 +1095,7 @@ fn screen_picture(r: Rect, cursor: bool) -> Option<RgbaImage> {
             }
         }
     }
-    capture::grab_shown(r, cursor)
+    capture::grab(r, cursor)
 }
 
 // ---------------------------------------------------------------- actions
@@ -1223,7 +1244,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
                     let mut picture = if settings.window_transparent {
                         transparent_window(w, r).or_else(|| screen_picture(r, cursor))
                     } else {
-                        capture::print_window(w, r, cursor).or_else(|| screen_picture(r, cursor))
+                        capture::window_only(w, r, cursor).or_else(|| screen_picture(r, cursor))
                     };
                     // Windows 11's round corners: what shows behind them isn't the window.
                     if !settings.window_transparent {
@@ -1297,13 +1318,16 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         }
         Action::RecordCustomRegion | Action::RecordGifCustomRegion => {
             if let Some(r) = fixed_region(&shared) {
-                begin_recording(&shared, &settings, r, action == Action::RecordGifCustomRegion);
+                begin_recording(&shared, &settings, r, action == Action::RecordGifCustomRegion, None);
             }
         }
-        Action::RecordActiveWindow | Action::RecordGifActiveWindow => match capture::window_rect(capture::foreground_window()).and_then(|r| r.intersect(&capture::virtual_screen())) {
-            Some(r) => begin_recording(&shared, &settings, r, action == Action::RecordGifActiveWindow),
-            None => shared.send(Event::Failed("No active window to record.".into())),
-        },
+        Action::RecordActiveWindow | Action::RecordGifActiveWindow => {
+            let w = capture::foreground_window();
+            match capture::window_rect(w).and_then(|r| r.intersect(&capture::virtual_screen())) {
+                Some(r) => begin_recording(&shared, &settings, r, action == Action::RecordGifActiveWindow, capture::picked_window(w, r)),
+                None => shared.send(Event::Failed("No active window to record.".into())),
+            }
+        }
         Action::Region | Action::LastRegion => {
             let screen = capture::virtual_screen();
             if let Some(full) = screen_picture(screen, false) {
@@ -1413,7 +1437,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
                 let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 let windows = capture::visible_windows(&skip);
                 if let Some(sel) = select_region(&full, screen, windows) {
-                    begin_recording(&shared, &settings, sel, gif);
+                    begin_recording(&shared, &settings, sel, gif, capture::window_picked(sel, &skip).and_then(|w| capture::picked_window(w, sel)));
                 }
             }
         }
@@ -1425,12 +1449,12 @@ unsafe fn do_action(action: Action, from_ui: bool) {
     set_busy(false);
 }
 
-/// A picked area that is exactly a window (clicked in region selection): the window drawn by
-/// itself, as the active-window capture takes it, so its see-through border and whatever is behind
-/// or in front of it stay out, and its round corners are see-through. None for any other area.
+/// A picked area that is a window (clicked in region selection): only that window, as the
+/// active-window capture takes it, so its see-through border and whatever is behind or in front of
+/// it stay out, and its round corners are see-through. None for any other area.
 unsafe fn window_alone(sel: Rect, cursor: bool) -> Option<RgbaImage> {
-    let w = capture::window_exactly(sel, &[HOST_HWND.load(Ordering::SeqCst)])?;
-    let mut img = capture::print_window(w, sel, cursor)?;
+    let w = capture::window_picked(sel, &[HOST_HWND.load(Ordering::SeqCst)])?;
+    let mut img = capture::window_only(w, sel, cursor)?;
     if let Some(rad) = capture::corner_radius(w) {
         crate::imgtools::round_corners(&mut img, rad);
     }
@@ -1444,7 +1468,7 @@ unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: b
     let game_screen = || crate::gamecap::grab_monitor(mon).or_else(|| capture::grab(mon, false));
     // The whole desktop with the game's monitor read through the driver.
     let everything = |r: Rect| -> Option<RgbaImage> {
-        let mut full = capture::grab_shown(r, cursor)?;
+        let mut full = capture::grab(r, cursor)?;
         if let Some(g) = crate::gamecap::grab_monitor(mon) {
             if g.width() as i32 == mon.w && g.height() as i32 == mon.h {
                 image::imageops::replace(&mut full, &g, (mon.x - r.x) as i64, (mon.y - r.y) as i64);
@@ -1573,7 +1597,7 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
     let sideways = std::cell::Cell::new(false);
     let turn = |r: Rect| if sideways.get() { crate::scrollui::turned(r) } else { r };
     // Use the same capture path as the picker, including DirectComposition windows.
-    let take = |r: Rect| capture::grab_shown(r, false).map(|p| if sideways.get() { crate::scroll::turned(&p) } else { p });
+    let take = |r: Rect| capture::grab(r, false).map(|p| if sideways.get() { crate::scroll::turned(&p) } else { p });
     let grab = || take(area);
     let shift_held = || GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000 != 0;
     let mut shift = shift_held();
@@ -1875,18 +1899,18 @@ unsafe fn transparent_window(hwnd: HWND, r: Rect) -> Option<RgbaImage> {
 }
 
 /// Start recording an area now, or after the start delay.
-unsafe fn begin_recording(shared: &Arc<Shared>, settings: &crate::settings::Settings, area: Rect, gif: bool) {
+unsafe fn begin_recording(shared: &Arc<Shared>, settings: &crate::settings::Settings, area: Rect, gif: bool, window: Option<capture::PickedWindow>) {
     let wait = settings.record_delay_secs.min(60) as u64;
     if wait > 0 {
         HOST.with(|h| {
             if let Some(host) = h.borrow_mut().as_mut() {
-                host.pending = Some((area, gif, std::time::Instant::now() + std::time::Duration::from_secs(wait)));
+                host.pending = Some((area, gif, window, std::time::Instant::now() + std::time::Duration::from_secs(wait)));
             }
         });
         shared.send(Event::Recording(true));
         recording_begins(settings, Some(area));
     } else {
-        start_recording(shared, area, gif);
+        start_recording(shared, area, gif, window);
     }
 }
 
@@ -1907,8 +1931,8 @@ unsafe fn fixed_region(shared: &Arc<Shared>) -> Option<Rect> {
     Some(sel)
 }
 
-unsafe fn start_recording(shared: &Arc<Shared>, area: Rect, gif: bool) {
-    match crate::record::start(shared, area, gif) {
+unsafe fn start_recording(shared: &Arc<Shared>, area: Rect, gif: bool, window: Option<capture::PickedWindow>) {
+    match crate::record::start(shared, area, gif, window) {
         Ok(rec) => {
             HOST.with(|h| {
                 if let Some(host) = h.borrow_mut().as_mut() {
@@ -1956,7 +1980,7 @@ fn bar_state() -> Option<crate::recbar::State> {
     HOST.with(|h| {
         let b = h.borrow();
         let host = b.as_ref()?;
-        if let Some((_, _, at)) = &host.pending {
+        if let Some((_, _, _, at)) = &host.pending {
             let left = at.saturating_duration_since(std::time::Instant::now());
             return Some(crate::recbar::State { secs: left.as_secs_f64().ceil() as u64, counting_down: true, ..Default::default() });
         }
@@ -1969,19 +1993,19 @@ unsafe fn recording_tick() {
     let Some((shared, due, over)) = HOST.with(|h| {
         let b = h.borrow();
         let host = b.as_ref()?;
-        let due = host.pending.filter(|(_, _, at)| *at <= std::time::Instant::now());
+        let due = host.pending.filter(|(_, _, _, at)| *at <= std::time::Instant::now());
         let over = host.recording.as_ref().is_some_and(|r| r.limit > 0 && r.elapsed().as_secs() >= r.limit);
         Some((host.shared.clone(), due, over))
     }) else {
         return;
     };
-    if let Some((area, gif, _)) = due {
+    if let Some((area, gif, window, _)) = due {
         HOST.with(|h| {
             if let Some(host) = h.borrow_mut().as_mut() {
                 host.pending = None;
             }
         });
-        start_recording(&shared, area, gif);
+        start_recording(&shared, area, gif, window);
         return;
     }
     if over {
@@ -2093,7 +2117,7 @@ unsafe fn capture_window(target: HWND) {
         Some(r) => {
             let wi = capture::window_info(target);
             let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32 };
-            finish(&shared, capture::grab_shown(r, s.show_cursor), info, true, "Window");
+            finish(&shared, capture::grab(r, s.show_cursor), info, true, "Window");
         }
         None => shared.send(Event::Failed("That window can't be captured (it may be closed or off screen).".into())),
     }
@@ -2241,7 +2265,7 @@ unsafe fn auto_capture_tick() {
     let img = crate::gamecap::fullscreen_foreground()
         .filter(|m| s.never_leave_fullscreen && *m == r)
         .and_then(crate::gamecap::grab_monitor)
-        .or_else(|| capture::grab_shown(r, s.show_cursor));
+        .or_else(|| capture::grab(r, s.show_cursor));
     match img {
         Some(img) => tasks::after_capture(&shared, img, NameInfo::default(), false, "Auto capture"),
         None => shared.send(Event::Failed("Auto capture couldn't read the screen.".into())),
@@ -2442,6 +2466,7 @@ unsafe fn select_region(img: &RgbaImage, origin: Rect, windows: Vec<Rect>) -> Op
         lpszClassName: class.as_ptr(),
     };
     RegisterClassW(&wc); // fails harmlessly when already registered
+    capture::clicked(None);
 
     let (w, h) = (origin.w, origin.h);
     let screen_dc = GetDC(null_mut());
@@ -2617,6 +2642,7 @@ unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         current_selection(st)
                     } else {
                         st.drag_start = None;
+                        capture::clicked(Some((x + st.origin.x, y + st.origin.y)));
                         st.hover.or(Some(Rect { x: 0, y: 0, w: st.w, h: st.h }))
                     };
                     if let Some(s) = sel.filter(|s| s.w > 0 && s.h > 0) {
@@ -3060,73 +3086,86 @@ mod raw_input_tests {
 pub mod adminkeys {
     //! Hotkeys while a program that runs as administrator is in front (Task Manager, some games' tools).
     //!
-    //! Windows keeps the keys pressed there from every program with normal rights. So a small helper,
-    //! this same program started with `--keys`, runs with administrator rights and does one thing: when
-    //! one of Sharecrab's hotkeys is pressed over such a window, it tells Sharecrab. Sharecrab itself
-    //! keeps normal rights, and so does everything it opens.
+    //! Windows gives a program with normal rights only the hotkeys with Ctrl or Alt there. The others
+    //! (Print Screen, Shift + Print Screen) are held back. So a small helper, this same program with
+    //! administrator rights, does one thing: when one of those hotkeys is pressed over such a window, it
+    //! tells Sharecrab. Sharecrab itself keeps normal rights, and so does everything it opens.
     //!
-    //! Sharecrab writes its hotkeys on its own (never shown) window, as window properties; the helper
+    //! The helper runs only while it is needed. Windows tells Sharecrab when another window comes to the
+    //! front; an administrator's window starts the helper, and the helper ends soon after that window is
+    //! no longer in front, or when Sharecrab ends.
+    //!
+    //! Sharecrab writes these hotkeys on its own (never shown) window, as window properties; the helper
     //! looks a pressed combination up there. It only looks up combinations nobody types text with, so no
-    //! program can use it to read what's typed. It ends when Sharecrab does.
+    //! program can use it to read what's typed.
     //!
-    //! Installed: Windows asks once. The helper is then a copy in Program Files, where only an
-    //! administrator can change it, started by a scheduled task that needs no question any more.
-    //! Uninstalling removes both. The test build leaves nothing behind: it asks at each start.
+    //! Windows asks once. The helper is then a copy in Program Files, where only an administrator can
+    //! change it, with a scheduled task that starts it without a question. Uninstalling removes both.
+    //! That copy stays the same when Sharecrab updates: a change in how the two talk needs a new name.
 
-    use crate::native::{HOST_CLASSES, WM_KEY_COMBO};
+    use crate::native::{wide, HOST_CLASS, WM_KEY_COMBO, WM_KEY_HELPER_UP};
+    use crate::tasks::Shared;
+    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Security::*;
     use windows_sys::Win32::System::Threading::*;
+    use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-    const TASK: &str = "Sharecrab keys";
-    const RUNNING: &str = "Local\\SharecrabKeysHelper";
+    const START: &str = "--keys-start";
+    const LISTEN: &str = "--keys-listen";
+    const SET_UP: &str = "--keys-setup";
+    const REMOVE: &str = "--keys-remove";
+    /// Sharecrab 0.3.1's task (its helper ran all the time).
+    const OLD_TASK: &str = "Sharecrab keys";
+    /// How long the helper stays after the administrator's window has left the front: switching back and
+    /// forth doesn't start it each time.
+    const STAYS: Duration = Duration::from_secs(10);
 
-    fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
-        use std::os::windows::ffi::OsStrExt;
-        s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
-    }
+    /// One row of Sharecrab's hotkeys: its number, the key, and Ctrl 1, Alt 2, Shift 4, Win 8.
+    type Combo = (usize, u32, u8);
 
-    /// Ctrl 1, Alt 2, Shift 4, Win 8 (as in native.rs).
     fn property(key: u32, mods: u8) -> Vec<u16> {
-        wide(format!("SharecrabKey{key}.{mods}"))
+        wide(&format!("SharecrabAdminKey{key}.{mods}"))
     }
 
-    /// Not something typed as text: with Ctrl, Alt or Win, or Print Screen, Pause, Scroll Lock, F1 to F24.
-    /// (Ctrl + Alt is AltGr, which types @ and others on many keyboards.)
-    fn allowed(key: u32, mods: u8) -> bool {
-        !matches!(mods & !4, 0 | 3) || matches!(key as u16, VK_SNAPSHOT | VK_PAUSE | VK_SCROLL | VK_F1..=VK_F24)
+    /// Held back by Windows (no Ctrl or Alt), and not something typed as text: with Win, or Print Screen,
+    /// Pause, Scroll Lock, F1 to F24.
+    fn needs_help(key: u32, mods: u8) -> bool {
+        mods & 3 == 0 && (mods & 8 != 0 || matches!(key as u16, VK_SNAPSHOT | VK_PAUSE | VK_SCROLL | VK_F1..=VK_F24))
     }
 
-    /// Write Sharecrab's hotkeys (row, key, modifiers) on its window, in place of the ones before.
-    pub fn publish(host: HWND, before: &[(usize, u32, u8)], now: &[(usize, u32, u8)]) {
+    /// Write the hotkeys on Sharecrab's window, in place of the ones before.
+    fn publish(host: HWND, before: &[Combo], now: &[Combo]) {
         unsafe {
             for (_, key, mods) in before {
                 RemovePropW(host, property(*key, *mods).as_ptr());
             }
-            for (row, key, mods) in now.iter().filter(|(_, key, mods)| allowed(*key, *mods)) {
+            for (row, key, mods) in now {
                 SetPropW(host, property(*key, *mods).as_ptr(), *row as HANDLE);
             }
         }
     }
 
-    /// The running Sharecrabs' windows: the test build's first, it has the hotkeys while it runs.
-    fn hosts() -> Vec<HWND> {
-        HOST_CLASSES.iter().map(|c| unsafe { FindWindowW(wide(c).as_ptr(), null()) }).filter(|h| !h.is_null()).collect()
-    }
-
-    /// Whose hotkey this is, and its row.
-    fn lookup(hosts: &[HWND], key: u32, mods: u8) -> Option<(HWND, usize)> {
-        if !allowed(key, mods) {
+    /// The row of this hotkey, if it is one.
+    fn lookup(host: HWND, key: u32, mods: u8) -> Option<usize> {
+        if !needs_help(key, mods) {
             return None;
         }
-        let name = property(key, mods);
-        hosts.iter().map(|h| (*h, unsafe { GetPropW(*h, name.as_ptr()) } as usize)).find(|(_, row)| *row != 0)
+        let row = unsafe { GetPropW(host, property(key, mods).as_ptr()) } as usize;
+        (row != 0).then_some(row)
+    }
+
+    /// The running Sharecrab's window (for the test build's helper: the test build's).
+    fn host() -> Option<HWND> {
+        let h = unsafe { FindWindowW(wide(HOST_CLASS).as_ptr(), null()) };
+        (!h.is_null()).then_some(h)
     }
 
     /// Read one fixed-size fact about a program's rights.
@@ -3141,24 +3180,244 @@ pub mod adminkeys {
         ok
     }
 
-    /// The window in front has more rights than a normal program, so Windows tells only us about keys.
-    unsafe fn admin_in_front() -> bool {
+    /// A program's rights, as Windows' integrity level (0x2000: a normal program). None: it can't be read.
+    unsafe fn level(process: HANDLE) -> Option<u32> {
+        let mut label = [0u64; 16];
+        if !token_fact(process, TokenIntegrityLevel, &mut label) {
+            return None;
+        }
+        let sid = (*(label.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+        Some(*GetSidSubAuthority(sid, (*GetSidSubAuthorityCount(sid)).saturating_sub(1) as u32))
+    }
+
+    /// The window in front has more rights than a normal program. `unreadable`: the answer when its rights
+    /// can't be read (a normal program isn't told an administrator's).
+    unsafe fn admin_in_front(unreadable: bool) -> bool {
         let mut pid = 0;
         GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
             return false;
         }
-        let mut label = [0u64; 16];
-        let ok = token_fact(process, TokenIntegrityLevel, &mut label);
+        let level = level(process);
         CloseHandle(process);
-        if !ok {
-            return false;
+        level.map_or(unreadable, |l| l > 0x2000)
+    }
+
+    // ------------------------------------------------------------ in Sharecrab
+
+    /// Hotkeys for the helper are set: it is started when an administrator's window comes to the front.
+    static WANTED: AtomicBool = AtomicBool::new(false);
+    /// When it was last started, until it says that it listens.
+    static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
+    static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
+
+    /// This person can give the helper its rights with a click: an administrator who runs programs with
+    /// normal rights, as Windows does by default. (Another user would need someone else's password.)
+    pub fn possible() -> bool {
+        static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ANSWER.get_or_init(|| {
+            let mut kind = [0u64; 1];
+            // (3 = TokenElevationTypeLimited.)
+            let limited = unsafe { token_fact(GetCurrentProcess(), TokenElevationType, &mut kind) } && kind[0] as u32 == 3;
+            limited && (cfg!(debug_assertions) || crate::install::is_installed_copy())
+        })
+    }
+
+    fn is_set_up() -> bool {
+        helper_exe(crate::APP_NAME).is_some_and(|e| e.exists())
+    }
+
+    /// The hotkeys or the setting changed (in the thread of Sharecrab's window, which also gets the news
+    /// about the window in front).
+    pub fn update(window: HWND, shared: &Arc<Shared>, combos: Vec<Combo>) {
+        thread_local! {
+            static NOW: RefCell<(Vec<Combo>, HWINEVENTHOOK)> = const { RefCell::new((Vec::new(), null_mut())) };
         }
-        let sid = (*(label.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
-        let last = (*GetSidSubAuthorityCount(sid)).saturating_sub(1) as u32;
-        // 0x2000: a normal program.
-        *GetSidSubAuthority(sid, last) > 0x2000
+        SHARED.get_or_init(|| shared.clone());
+        let mut now = combos;
+        now.retain(|(_, key, mods)| needs_help(*key, *mods));
+        if !shared.settings().admin_keys || !possible() {
+            now.clear();
+        }
+        let wanted = !now.is_empty();
+        WANTED.store(wanted, Ordering::SeqCst);
+        NOW.with(|n| unsafe {
+            let mut n = n.borrow_mut();
+            publish(window, &n.0, &now);
+            n.0 = now;
+            if wanted && n.1.is_null() {
+                n.1 = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(in_front), 0, 0, WINEVENT_OUTOFCONTEXT);
+            } else if !wanted && !n.1.is_null() {
+                UnhookWinEvent(n.1);
+                n.1 = null_mut();
+            }
+        });
+        if wanted {
+            if is_set_up() {
+                start_if_needed();
+            } else {
+                ask();
+            }
+        }
+    }
+
+    unsafe extern "system" fn in_front(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+        start_if_needed();
+    }
+
+    /// An administrator's window is in front: get the helper going.
+    fn start_if_needed() {
+        if !WANTED.load(Ordering::SeqCst) || !unsafe { admin_in_front(true) } || runs() || !is_set_up() {
+            return;
+        }
+        let Ok(mut started) = STARTED.lock() else { return };
+        // (On its way already.)
+        if started.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            return;
+        }
+        *started = Some(Instant::now());
+        std::thread::spawn(|| {
+            if schtasks(&["/run".as_ref(), "/tn".as_ref(), task(crate::APP_NAME).as_ref()]) {
+                return;
+            }
+            // Its task is gone, or another Windows user set it up: Windows asks again, but only once.
+            static AGAIN: AtomicBool = AtomicBool::new(false);
+            crate::applog::line("The key helper for administrator programs didn't start.");
+            if AGAIN.swap(true, Ordering::SeqCst) {
+                set_up_or_off(false);
+            } else {
+                ask();
+            }
+        });
+    }
+
+    /// It listens now.
+    pub fn is_up() {
+        if let Some(t) = STARTED.lock().ok().and_then(|mut t| t.take()) {
+            crate::applog::line(&format!("An administrator program is in front: the key helper started in {} ms", t.elapsed().as_millis()));
+        }
+    }
+
+    /// Keep how setting it up went: where it isn't, the setting is off.
+    fn set_up_or_off(ok: bool) {
+        let Some(shared) = SHARED.get() else { return };
+        if let Ok(mut s) = shared.settings.lock() {
+            s.admin_keys_asked = false;
+            s.admin_keys &= ok;
+            s.save();
+        }
+        crate::applog::line(if ok { "The key helper for administrator programs is set up." } else { "The key helper for administrator programs is not set up, so its setting is off." });
+        crate::native::reload_hotkeys();
+    }
+
+    /// Not set up yet: Windows asks. A no switches the setting off.
+    fn ask() {
+        static ASKING: AtomicBool = AtomicBool::new(false);
+        if ASKING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        std::thread::spawn(move || {
+            // Nothing may come up over a game.
+            while crate::gamecap::fullscreen_foreground().is_some() {
+                std::thread::sleep(Duration::from_secs(30));
+            }
+            // (Switched off meanwhile: no question.)
+            let answer = WANTED.load(Ordering::SeqCst).then(|| {
+                // Sharecrab 0.3.1 asked the same: its helper isn't there when the answer was no.
+                let said_no = SHARED.get().is_some_and(|s| s.settings().admin_keys_asked) && !old_helper().is_some_and(|e| e.exists());
+                !said_no && as_admin(SET_UP)
+            });
+            ASKING.store(false, Ordering::SeqCst);
+            if let Some(ok) = answer {
+                set_up_or_off(ok);
+            }
+        });
+    }
+
+    /// The helper already runs. (One with more rights than ours may be seen but not opened.)
+    fn runs() -> bool {
+        unsafe {
+            let m = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, running_name().as_ptr());
+            if m.is_null() {
+                return GetLastError() == ERROR_ACCESS_DENIED;
+            }
+            CloseHandle(m);
+            true
+        }
+    }
+
+    fn running_name() -> Vec<u16> {
+        wide(&format!("Local\\{}AdminKeys", crate::APP_NAME))
+    }
+
+    // ------------------------------------------------------------ the helper
+
+    /// This process is the helper, or sets it up or removes it. Returns the exit code.
+    pub fn command() -> Option<i32> {
+        match std::env::args_os().nth(1)?.to_str()? {
+            START => Some(unsafe { start_under_sharecrab() }),
+            LISTEN => Some(unsafe { listen() }),
+            SET_UP => Some(set_up().is_err() as i32),
+            REMOVE => Some(take_away().is_err() as i32),
+            _ => None,
+        }
+    }
+
+    /// Started by the task: start the helper once more as a child of Sharecrab, so that Task Manager can
+    /// show the two together. Where that fails, this process is the helper.
+    unsafe fn start_under_sharecrab() -> i32 {
+        let (Some(host), Ok(me)) = (host(), std::env::current_exe()) else { return 0 };
+        let mut pid = 0;
+        GetWindowThreadProcessId(host, &mut pid);
+        let parent = OpenProcess(PROCESS_CREATE_PROCESS, 0, pid);
+        if !parent.is_null() {
+            let child = start_under(parent, &format!("\"{}\" {LISTEN}", me.display()));
+            CloseHandle(parent);
+            if !child.is_null() {
+                CloseHandle(child);
+                return 0;
+            }
+        }
+        listen()
+    }
+
+    /// Start a program as the child of `parent`, with this process's own rights (not the parent's).
+    /// Returns its process, or null.
+    unsafe fn start_under(parent: HANDLE, command: &str) -> HANDLE {
+        let mut token: HANDLE = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY, &mut token) == 0 {
+            return null_mut();
+        }
+        let mut size = 0;
+        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+        let mut room = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let list = room.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+        let mut p: PROCESS_INFORMATION = std::mem::zeroed();
+        if InitializeProcThreadAttributeList(list, 1, 0, &mut size) != 0 {
+            let mut x: STARTUPINFOEXW = std::mem::zeroed();
+            x.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+            x.lpAttributeList = list;
+            let mut line = wide(command);
+            let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+            let started = UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize, &parent as *const HANDLE as _, size_of::<HANDLE>(), null_mut(), null()) != 0
+                && CreateProcessAsUserW(token, null(), line.as_mut_ptr(), null(), null(), 0, flags, null(), null(), &x.StartupInfo, &mut p) != 0;
+            DeleteProcThreadAttributeList(list);
+            if started {
+                // With fewer rights it would be of no use.
+                let rights = level(p.hProcess);
+                if rights.is_some() && rights == level(GetCurrentProcess()) {
+                    ResumeThread(p.hThread);
+                } else {
+                    TerminateProcess(p.hProcess, 1);
+                    CloseHandle(p.hProcess);
+                    p.hProcess = null_mut();
+                }
+                CloseHandle(p.hThread);
+            }
+        }
+        CloseHandle(token);
+        p.hProcess
     }
 
     unsafe extern "system" fn on_key(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -3180,8 +3439,8 @@ pub mod adminkeys {
             if down {
                 let held = |vk: u16, bit: u8| if GetAsyncKeyState(vk as i32) < 0 { bit } else { 0 };
                 let mods = held(VK_CONTROL, 1) | held(VK_MENU, 2) | held(VK_SHIFT, 4) | held(VK_LWIN, 8) | held(VK_RWIN, 8);
-                if allowed(k.vkCode, mods) {
-                    if let Some((host, row)) = lookup(&hosts(), k.vkCode, mods).filter(|_| admin_in_front()) {
+                if needs_help(k.vkCode, mods) && admin_in_front(false) {
+                    if let Some((host, row)) = host().and_then(|h| Some((h, lookup(h, k.vkCode, mods)?))) {
                         TAKEN.store(k.vkCode, Ordering::SeqCst);
                         HEARD.store(k.time, Ordering::SeqCst);
                         // So that Sharecrab's own windows (the area picker) may come to the front.
@@ -3189,8 +3448,8 @@ pub mod adminkeys {
                         GetWindowThreadProcessId(host, &mut pid);
                         AllowSetForegroundWindow(pid);
                         PostMessageW(host, WM_KEY_COMBO, row, 0);
-                        // Alt or Win let go with nothing in between would open a menu: a key without meaning.
-                        if mods & (2 | 8) != 0 {
+                        // Win let go with nothing in between would open the Start menu: a key without meaning.
+                        if mods & 8 != 0 {
                             keybd_event(0xFF, 0, 0, 0);
                             keybd_event(0xFF, 0, KEYEVENTF_KEYUP, 0);
                         }
@@ -3202,48 +3461,90 @@ pub mod adminkeys {
         CallNextHookEx(null_mut(), code, wp, lp)
     }
 
-    /// `--keys`, `--keys-setup` and `--keys-remove`: this process is the helper, or sets it up or removes
-    /// it. Returns the exit code.
-    pub fn command(args: &[String]) -> Option<i32> {
-        match args.get(1).map(String::as_str) {
-            Some("--keys") => Some(unsafe { help() }),
-            Some("--keys-setup") => Some(set_up().is_err() as i32),
-            Some("--keys-remove") => Some(take_away().is_err() as i32),
-            _ => None,
-        }
-    }
+    /// Nothing to do: the news itself wakes `listen`.
+    unsafe extern "system" fn wake(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {}
 
-    unsafe fn help() -> i32 {
-        let one = CreateMutexW(null(), 1, wide(RUNNING).as_ptr());
-        if one.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
-            return 0;
-        }
-        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null()), 0);
-        if hook.is_null() {
-            return 1;
-        }
-        // Asleep until a key is pressed or the Sharecrab it waits for ends.
-        while let Some(&host) = hosts().first() {
+    /// Listen until no administrator's window has been in front for a while, or Sharecrab ends.
+    unsafe fn listen() -> i32 {
+        loop {
+            let one = CreateMutexW(null(), 1, running_name().as_ptr());
+            if one.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
+                return 0;
+            }
+            let Some(host) = host() else { return 0 };
             let mut pid = 0;
             GetWindowThreadProcessId(host, &mut pid);
-            let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-            if process.is_null() {
-                break;
+            let sharecrab = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null()), 0);
+            if sharecrab.is_null() || hook.is_null() {
+                return 1;
             }
-            while MsgWaitForMultipleObjects(1, &process, 0, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1 {
+            let news = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(wake), 0, 0, WINEVENT_OUTOFCONTEXT);
+            PostMessageW(host, WM_KEY_HELPER_UP, 0, 0);
+            let mut left: Option<Instant> = None;
+            loop {
+                let wait = if admin_in_front(false) {
+                    left = None;
+                    INFINITE
+                } else {
+                    let gone = left.get_or_insert_with(Instant::now).elapsed();
+                    if gone >= STAYS {
+                        break;
+                    }
+                    (STAYS - gone).as_millis() as u32 + 1
+                };
+                // Asleep until Sharecrab ends, a key is pressed, another window comes to the front, or the
+                // time is up.
+                if MsgWaitForMultipleObjects(1, &sharecrab, 0, wait, QS_ALLINPUT) == WAIT_OBJECT_0 {
+                    break;
+                }
                 let mut msg: MSG = std::mem::zeroed();
                 while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                     DispatchMessageW(&msg);
                 }
             }
-            CloseHandle(process);
+            UnhookWinEvent(news);
+            UnhookWindowsHookEx(hook);
+            CloseHandle(sharecrab);
+            CloseHandle(one);
+            // For an administrator's window that came this very moment, or a Sharecrab that has just started
+            // again, we were still running: go on.
+            if !admin_in_front(false) {
+                return 0;
+            }
         }
-        UnhookWindowsHookEx(hook);
-        0
     }
 
-    fn helper_exe() -> Option<PathBuf> {
-        Some(crate::install::program_files()?.join("Sharecrab").join("SharecrabKeys.exe"))
+    // ------------------------------------------------------------ set up and removed
+
+    fn folder() -> Option<PathBuf> {
+        Some(crate::install::program_files()?.join("Sharecrab"))
+    }
+
+    fn helper_exe(app: &str) -> Option<PathBuf> {
+        Some(folder()?.join(format!("{app}Helper.exe")))
+    }
+
+    /// Each Windows user has a task of their own.
+    fn task(app: &str) -> String {
+        format!("{app} helper {}", std::env::var("USERNAME").unwrap_or_default())
+    }
+
+    fn old_helper() -> Option<PathBuf> {
+        Some(folder()?.join("SharecrabKeys.exe"))
+    }
+
+    /// Every helper there can be, with its task: the installed Sharecrab's, the test build's and 0.3.1's.
+    fn helpers() -> Vec<(PathBuf, String)> {
+        let own = ["Sharecrab", "DevSharecrab"].into_iter().filter_map(|app| Some((helper_exe(app)?, task(app))));
+        own.chain(old_helper().map(|e| (e, OLD_TASK.to_string()))).collect()
+    }
+
+    /// Uninstalling: Windows asks for administrator rights, when there is something to remove.
+    pub fn remove() {
+        if helpers().iter().any(|(exe, _)| exe.exists()) {
+            as_admin(REMOVE);
+        }
     }
 
     /// Windows' own schtasks, by its full path.
@@ -3252,7 +3553,7 @@ pub mod adminkeys {
         let mut dir = [0u16; 260];
         let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(dir.as_mut_ptr(), 260) } as usize;
         let exe = Path::new(&String::from_utf16_lossy(&dir[..n.min(260)])).join("schtasks.exe");
-        std::process::Command::new(exe).args(args).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
+        std::process::Command::new(exe).args(args).creation_flags(CREATE_NO_WINDOW).status().is_ok_and(|s| s.success())
     }
 
     /// The task: started only when asked for, for this user, also on battery, without an end time.
@@ -3260,12 +3561,12 @@ pub mod adminkeys {
         let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         format!(
             r#"<?xml version="1.0" encoding="UTF-16"?>
-    <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-      <RegistrationInfo><Description>Sharecrab's hotkeys while a program that runs as administrator is in front.</Description></RegistrationInfo>
-      <Principals><Principal id="Author"><UserId>{}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
-      <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings>
-      <Actions Context="Author"><Exec><Command>{}</Command><Arguments>--keys</Arguments></Exec></Actions>
-    </Task>"#,
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Sharecrab's hotkeys while a program that runs as administrator is in front.</Description></RegistrationInfo>
+  <Principals><Principal id="Author"><UserId>{}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority></Settings>
+  <Actions Context="Author"><Exec><Command>{}</Command><Arguments>{START}</Arguments></Exec></Actions>
+</Task>"#,
             safe(user),
             safe(exe)
         )
@@ -3274,121 +3575,103 @@ pub mod adminkeys {
     /// With administrator rights: the copy in Program Files and its task.
     fn set_up() -> Result<(), String> {
         let err = |e: std::io::Error| e.to_string();
-        let exe = helper_exe().ok_or("no Program Files")?;
+        let exe = helper_exe(crate::APP_NAME).ok_or("no Program Files")?;
         let dir = exe.parent().ok_or("no folder")?;
         std::fs::create_dir_all(dir).map_err(err)?;
-        std::fs::copy(std::env::current_exe().map_err(err)?, &exe).map_err(err)?;
+        // (One that's there already and can't be replaced is running, for another Windows user.)
+        let me = std::env::current_exe().map_err(err)?;
+        match std::fs::copy(&me, &exe) {
+            Ok(_) => {
+                // It works the same under Sharecrab's name; a half-written copy wouldn't.
+                if !unsafe { give_name(&exe) } {
+                    std::fs::copy(&me, &exe).map_err(err)?;
+                }
+            }
+            Err(e) if !exe.exists() => return Err(err(e)),
+            Err(_) => {}
+        }
         let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
         let xml = dir.join("task.xml");
         let text: Vec<u8> = std::iter::once(0xFEFF).chain(task_xml(&user, &exe.display().to_string()).encode_utf16()).flat_map(u16::to_le_bytes).collect();
         std::fs::write(&xml, text).map_err(err)?;
-        let made = schtasks(&["/create".as_ref(), "/f".as_ref(), "/tn".as_ref(), TASK.as_ref(), "/xml".as_ref(), xml.as_os_str()]);
+        let made = schtasks(&["/create".as_ref(), "/f".as_ref(), "/tn".as_ref(), task(crate::APP_NAME).as_ref(), "/xml".as_ref(), xml.as_os_str()]);
         let _ = std::fs::remove_file(&xml);
         if !made {
             let _ = std::fs::remove_file(&exe);
             let _ = std::fs::remove_dir(dir);
             return Err("the task couldn't be made".into());
         }
+        // (The test build leaves the installed Sharecrab's alone.)
+        if let Some(old) = old_helper().filter(|_| !cfg!(debug_assertions)) {
+            delete(&old, OLD_TASK);
+        }
         Ok(())
     }
 
-    /// With administrator rights: both gone again.
+    /// Task Manager shows the name in a program's version details. The helper's are in this program as
+    /// number 2 (build.rs); in the copy they replace number 1, Sharecrab's own.
+    unsafe fn give_name(copy: &Path) -> bool {
+        use windows_sys::Win32::System::LibraryLoader::*;
+        const ENGLISH: u16 = 0x409; // What the resource compiler marks them with.
+        let details = FindResourceExW(null_mut(), RT_VERSION, 2 as _, ENGLISH);
+        if details.is_null() {
+            return false;
+        }
+        let data = LockResource(LoadResource(null_mut(), details));
+        let file = BeginUpdateResourceW(wide(&copy.display().to_string()).as_ptr(), 0);
+        if data.is_null() || file.is_null() {
+            return false;
+        }
+        let ok = UpdateResourceW(file, RT_VERSION, 1 as _, ENGLISH, data, SizeofResource(null_mut(), details)) != 0;
+        EndUpdateResourceW(file, !ok as i32) != 0 && ok
+    }
+
+    /// With administrator rights: every helper and its task gone again.
     fn take_away() -> Result<(), String> {
-        let exe = helper_exe().ok_or("no Program Files")?;
-        schtasks(&["/end".as_ref(), "/tn".as_ref(), TASK.as_ref()]);
-        schtasks(&["/delete".as_ref(), "/f".as_ref(), "/tn".as_ref(), TASK.as_ref()]);
+        let left = helpers().iter().filter(|(exe, task)| exe.exists() && !delete(exe, task)).count();
+        if let Some(dir) = folder() {
+            let _ = std::fs::remove_dir(dir);
+        }
+        if left == 0 { Ok(()) } else { Err("a helper is still there".into()) }
+    }
+
+    /// One helper and its task. It may still run for a moment.
+    fn delete(exe: &Path, task: &str) -> bool {
+        schtasks(&["/end".as_ref(), "/tn".as_ref(), task.as_ref()]);
         for _ in 0..50 {
-            if std::fs::remove_file(&exe).is_ok() || !exe.exists() {
-                break;
+            if std::fs::remove_file(exe).is_ok() || !exe.exists() {
+                schtasks(&["/delete".as_ref(), "/f".as_ref(), "/tn".as_ref(), task.as_ref()]);
+                return true;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        if let Some(dir) = exe.parent() {
-            let _ = std::fs::remove_dir(dir);
-        }
-        if exe.exists() { Err("the helper is still there".into()) } else { Ok(()) }
+        false
     }
 
-    /// Start this program once more with administrator rights (Windows asks). `wait`: until it has ended.
-    fn as_admin(argument: &str, wait: bool) -> bool {
+    /// Start this program once more with administrator rights (Windows asks), and wait until it has ended.
+    /// True: it did its work.
+    fn as_admin(argument: &str) -> bool {
+        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
         let Ok(me) = std::env::current_exe() else { return false };
-        let (verb, file, args) = (wide("runas"), wide(me), wide(argument));
+        let file: Vec<u16> = me.as_os_str().encode_wide().chain([0]).collect();
+        let (verb, args) = (wide("runas"), wide(argument));
         unsafe {
             let mut x: SHELLEXECUTEINFOW = std::mem::zeroed();
-            x.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+            x.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
             x.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS;
             x.lpVerb = verb.as_ptr();
             x.lpFile = file.as_ptr();
             x.lpParameters = args.as_ptr();
             x.nShow = SW_HIDE;
-            if ShellExecuteExW(&mut x) == 0 {
+            if ShellExecuteExW(&mut x) == 0 || x.hProcess.is_null() {
                 return false;
             }
-            let mut code = 0;
-            if wait && !x.hProcess.is_null() {
-                WaitForSingleObject(x.hProcess, 60_000);
-                GetExitCodeProcess(x.hProcess, &mut code);
-            }
+            let mut code = 1;
+            WaitForSingleObject(x.hProcess, 60_000);
+            GetExitCodeProcess(x.hProcess, &mut code);
             CloseHandle(x.hProcess);
             code == 0
-        }
-    }
-
-    /// The helper already runs. (One with more rights than ours may be seen but not opened.)
-    fn runs() -> bool {
-        unsafe {
-            let m = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(RUNNING).as_ptr());
-            if m.is_null() {
-                return GetLastError() == ERROR_ACCESS_DENIED;
-            }
-            CloseHandle(m);
-            true
-        }
-    }
-
-    /// Sharecrab has started: get the helper going, beside it.
-    pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
-        std::thread::spawn(move || {
-            // Only for an administrator who runs programs with normal rights, as Windows does by default
-            // (3 = TokenElevationTypeLimited). Another user would need someone else's password.
-            let mut kind = [0u64; 1];
-            if !unsafe { token_fact(GetCurrentProcess(), TokenElevationType, &mut kind) } || kind[0] as u32 != 3 {
-                return;
-            }
-            // It looks for Sharecrab's window, and nothing may come up over a game.
-            while !crate::native::running() || crate::gamecap::fullscreen_foreground().is_some() {
-                std::thread::sleep(Duration::from_secs(if crate::native::running() { 30 } else { 1 }));
-            }
-            if runs() {
-                return;
-            }
-            let ok = if cfg!(debug_assertions) {
-                as_admin("--keys", false)
-            } else if !crate::install::is_installed_copy() {
-                return;
-            } else {
-                let there = || helper_exe().is_some_and(|e| e.exists());
-                if !there() {
-                    // Asked once: a no is respected.
-                    let Ok(mut s) = shared.settings.lock() else { return };
-                    if std::mem::replace(&mut s.admin_keys_asked, true) {
-                        return;
-                    }
-                    s.save();
-                    drop(s);
-                    as_admin("--keys-setup", true);
-                }
-                there() && schtasks(&["/run".as_ref(), "/tn".as_ref(), TASK.as_ref()])
-            };
-            crate::applog::line(if ok { "Hotkeys also work over programs that run as administrator." } else { "Hotkeys don't work over programs that run as administrator: the helper didn't start." });
-        });
-    }
-
-    /// Uninstalling: Windows asks once more, when there is something to remove.
-    pub fn remove() {
-        if helper_exe().is_some_and(|e| e.exists()) {
-            as_admin("--keys-remove", true);
         }
     }
 
@@ -3396,47 +3679,94 @@ pub mod adminkeys {
     mod tests {
         use super::*;
 
-        /// Sharecrab's hotkeys are found on its window, only while they're set; nothing typed as text is.
+        /// The hotkeys are found on Sharecrab's window, only while they're set; nothing typed as text is,
+        /// and nothing Windows gives us itself.
         #[test]
         fn hotkeys_are_found_on_the_window() {
             unsafe {
                 let w = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), null_mut(), null());
                 assert!(!w.is_null());
                 let (snap, g) = (VK_SNAPSHOT as u32, 'G' as u32);
-                let first = [(1, snap, 0), (2, snap, 1), (3, g, 0), (4, g, 4), (5, g, 5), (6, g, 3), (7, snap, 3)];
+                let first = [(1, snap, 0), (2, snap, 1), (3, g, 0), (4, g, 4), (5, g, 8), (6, snap, 4), (7, snap, 2)];
                 publish(w, &[], &first);
-                assert_eq!(lookup(&[w], snap, 0), Some((w, 1)));
-                assert_eq!(lookup(&[w], snap, 1), Some((w, 2)));
-                assert_eq!(lookup(&[w], snap, 2), None);
-                assert_eq!(lookup(&[w], g, 0), None, "typed");
-                assert_eq!(lookup(&[w], g, 4), None, "typed");
-                assert_eq!(lookup(&[w], g, 5), Some((w, 5)));
-                assert_eq!(lookup(&[w], g, 3), None, "typed with AltGr");
-                assert_eq!(lookup(&[w], snap, 3), Some((w, 7)));
-                publish(w, &first, &[(1, snap, 1)]);
-                assert_eq!(lookup(&[w], snap, 0), None);
-                assert_eq!(lookup(&[w], snap, 1), Some((w, 1)));
+                assert_eq!(lookup(w, snap, 0), Some(1));
+                assert_eq!(lookup(w, snap, 4), Some(6), "with Shift");
+                assert_eq!(lookup(w, snap, 1), None, "Windows gives it");
+                assert_eq!(lookup(w, snap, 2), None, "Windows gives it");
+                assert_eq!(lookup(w, g, 0), None, "typed");
+                assert_eq!(lookup(w, g, 4), None, "typed");
+                assert_eq!(lookup(w, g, 8), Some(5));
+                assert_eq!(lookup(w, VK_F9 as u32, 0), None, "not set");
+                publish(w, &first, &[(1, snap, 4)]);
+                assert_eq!(lookup(w, snap, 0), None);
+                assert_eq!(lookup(w, snap, 4), Some(1));
                 DestroyWindow(w);
             }
         }
 
-        /// This test runs as a normal program or as administrator; its own rights can be read either way.
+        /// A program started under another one is that one's child, and has our rights.
         #[test]
-        fn rights_can_be_read() {
-            let mut label = [0u64; 16];
+        fn a_program_starts_under_another() {
+            use std::os::windows::io::AsRawHandle;
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+            let mut other = std::process::Command::new("ping.exe").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
             unsafe {
-                assert!(token_fact(GetCurrentProcess(), TokenIntegrityLevel, &mut label));
-                let sid = (*(label.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
-                assert!(*GetSidSubAuthority(sid, (*GetSidSubAuthorityCount(sid)) as u32 - 1) >= 0x2000);
-                let mut kind = [0u64; 1];
-                assert!(token_fact(GetCurrentProcess(), TokenElevationType, &mut kind) && (1..=3).contains(&kind[0]));
+                let child = start_under(other.as_raw_handle(), "ping.exe -n 30 127.0.0.1");
+                let mut parent = None;
+                let mut same = false;
+                if !child.is_null() {
+                    let pid = GetProcessId(child);
+                    let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                    let mut e: PROCESSENTRY32W = std::mem::zeroed();
+                    e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+                    let mut more = Process32FirstW(all, &mut e) != 0;
+                    while more {
+                        if e.th32ProcessID == pid {
+                            parent = Some(e.th32ParentProcessID);
+                        }
+                        more = Process32NextW(all, &mut e) != 0;
+                    }
+                    CloseHandle(all);
+                    same = level(child) == level(GetCurrentProcess());
+                    TerminateProcess(child, 0);
+                    CloseHandle(child);
+                }
+                other.kill().unwrap();
+                other.wait().unwrap();
+                assert_eq!(parent, Some(other.id()));
+                assert!(same);
             }
+        }
+
+        /// The copy gets the helper's name, and is still a program that runs.
+        #[test]
+        fn the_helper_has_its_own_name() {
+            use windows_sys::Win32::Storage::FileSystem::*;
+            let copy = std::env::temp_dir().join(format!("sharecrab-name-{}.exe", std::process::id()));
+            std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+            let path = wide(&copy.display().to_string());
+            unsafe {
+                let name = || {
+                    let mut info = vec![0u8; GetFileVersionInfoSizeW(path.as_ptr(), null_mut()) as usize];
+                    let (mut text, mut n) = (null_mut(), 0);
+                    assert!(GetFileVersionInfoW(path.as_ptr(), 0, info.len() as u32, info.as_mut_ptr() as _) != 0);
+                    assert!(VerQueryValueW(info.as_ptr() as _, wide(r"\StringFileInfo\000004b0\FileDescription").as_ptr(), &mut text, &mut n) != 0);
+                    String::from_utf16_lossy(std::slice::from_raw_parts(text as *const u16, n as usize - 1))
+                };
+                assert_eq!(name(), crate::APP_NAME);
+                assert!(give_name(&copy));
+                assert_eq!(name(), format!("{} hotkey helper", crate::APP_NAME));
+            }
+            assert!(std::process::Command::new(&copy).arg("--list").output().unwrap().status.success());
+            std::fs::remove_file(&copy).unwrap();
         }
 
         #[test]
         fn the_task_names_user_and_program() {
-            let x = task_xml(r"PC\A & B", r"C:\Program Files\Sharecrab\SharecrabKeys.exe");
-            assert!(x.contains(r"<UserId>PC\A &amp; B</UserId>") && x.contains(r"<Command>C:\Program Files\Sharecrab\SharecrabKeys.exe</Command>"));
+            let x = task_xml(r"PC\A & B", r"C:\Program Files\Sharecrab\SharecrabHelper.exe");
+            assert!(x.contains(r"<UserId>PC\A &amp; B</UserId>") && x.contains(r"<Command>C:\Program Files\Sharecrab\SharecrabHelper.exe</Command>"));
+            assert!(x.contains("<Arguments>--keys-start</Arguments>"));
         }
     }
 }

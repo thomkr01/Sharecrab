@@ -14,7 +14,8 @@ an existing ShareX setup (settings, hotkeys, destinations and history).
    instead of Windows' Snipping Tool.
    If your account is an administrator, Windows asks for permission once after the first start.
    This is for a small helper in `C:\Program Files\Sharecrab`, so that hotkeys also work when a
-   program that runs as administrator is in front. Select No, and Sharecrab works without it.
+   program that runs as administrator is in front. It runs only then. Select No, and Sharecrab
+   works without it.
 3. **Just run it** starts Sharecrab from the download without installing anything.
 
 Running the setup again over an installed Sharecrab updates it; settings and pictures stay.

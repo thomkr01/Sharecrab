@@ -450,7 +450,9 @@ pub struct Settings {
     /// Print Screen was taken from the Snipping Tool once, at first start (so switching it back
     /// in Windows Settings is respected afterwards).
     pub print_screen_claimed: bool,
-    /// Windows asked once whether hotkeys may work over programs that run as administrator.
+    /// Hotkeys without Ctrl or Alt also work over programs that run as administrator (see adminkeys).
+    pub admin_keys: bool,
+    /// Sharecrab 0.3.1 asked for its helper. Read once, for a no that was said there.
     pub admin_keys_asked: bool,
     pub ffmpeg_path: String,
     pub record_fps: u32,
@@ -781,6 +783,7 @@ impl Default for Settings {
             never_leave_fullscreen: true,
             autostart_listed: false,
             print_screen_claimed: false,
+            admin_keys: true,
             admin_keys_asked: false,
             ffmpeg_path: String::new(),
             record_fps: 30,

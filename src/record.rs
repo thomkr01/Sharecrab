@@ -1,6 +1,6 @@
 //! Screen recording through an ffmpeg the person already has (not bundled, to stay small).
 
-use crate::capture::Rect;
+use crate::capture::{PickedWindow, Rect};
 use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
 use crate::tasks::{Event, Shared};
@@ -193,11 +193,16 @@ pub(crate) fn video_args(s: &crate::settings::Settings, gif: bool) -> (Vec<Strin
     }
 }
 
-pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool) -> Result<Recording, String> {
-    start_with(shared, region, gif, false)
+/// `window`: record only this window; `region` is its frame.
+pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, window: Option<PickedWindow>) -> Result<Recording, String> {
+    // Else the screen would be recorded where the window was.
+    if window.is_some_and(|w| !w.shown()) {
+        return Err("The window was closed or minimised before the recording started.".into());
+    }
+    start_with(shared, region, gif, false, window)
 }
 
-fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool) -> Result<Recording, String> {
+fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window: Option<PickedWindow>) -> Result<Recording, String> {
     let s = shared.settings();
     // H.264 needs even sizes.
     let w = (region.w / 2 * 2).max(2);
@@ -235,7 +240,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool) -> Resu
         });
         // Lossless pictures of a game would be gigabytes a minute.
         let exact = (s.exact_copy && !game).then(|| target.with_extension("webp")).filter(|p| !p.exists());
-        let extras = crate::rec_native::Extras { camera, hdr: s.hdr_mode, gif_dither: s.gif_dither != "none", exact: exact.clone(), highlight: s.record_highlight };
+        let extras = crate::rec_native::Extras { camera, hdr: s.hdr_mode, gif_dither: s.gif_dither != "none", exact: exact.clone(), highlight: s.record_highlight, window };
         match crate::rec_native::start_with(region, fps, s.record_cursor, game, temp.clone(), s.bitrate_for(w, h, fps), gif, plan, extras) {
             Ok(n) => {
                 if needs_ffmpeg {
@@ -251,6 +256,9 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool) -> Resu
         }
     }
     let ffmpeg = found.ok_or("Screen recording needs ffmpeg for these settings.")?;
+    if window.is_some() {
+        shared.send(Event::Status("ffmpeg records this part of the screen, also what is behind the window or in front of it.".into()));
+    }
     let (enc_args, video_ext) = video_args(&s, gif);
     let ext = if gif { "gif" } else { video_ext };
     let target = crate::tasks::new_path(&s, &NameInfo { width: w as u32, height: h as u32, ..Default::default() }, false, ext);
@@ -333,7 +341,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool) -> Resu
 
 /// Record a whole monitor that a fullscreen game is on, without any picker.
 pub fn start_game(shared: &Arc<Shared>, monitor: Rect, gif: bool) -> Result<Recording, String> {
-    start_with(shared, monitor, gif, true)
+    start_with(shared, monitor, gif, true, None)
 }
 
 /// Stop and throw the recording away.

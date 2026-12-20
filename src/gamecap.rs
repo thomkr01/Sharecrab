@@ -104,114 +104,207 @@ pub fn grab_monitor(target: Rect) -> Option<RgbaImage> {
             return RgbaImage::from_raw(target.w as u32, target.h as u32, px);
         }
     }
-    use windows::core::Interface;
-    use windows::Win32::Foundation::HMODULE;
-    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
-    use windows::Win32::Graphics::Direct3D11::*;
-    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-    use windows::Win32::Graphics::Dxgi::*;
+    let mut px = read_screen(target, target, true)?;
+    for p in px.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
+    RgbaImage::from_raw(target.w as u32, target.h as u32, px)
+}
 
+#[cfg(windows)]
+type Device = (windows::Win32::Graphics::Direct3D11::ID3D11Device, windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext);
+
+/// The graphics devices the screens are read with, by graphics card. Making one takes about 0.2 s,
+/// and having one about 40 MB: so they are kept between pictures taken soon after each other, and
+/// let go of after that. Locked while a screen is read.
+#[cfg(windows)]
+static DEVICES: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept { devices: Vec::new(), used: None });
+
+#[cfg(windows)]
+struct Kept {
+    devices: Vec<((u32, i32), Device)>,
+    /// When a screen was last read. Set: a thread waits to let the devices go.
+    used: Option<std::time::Instant>,
+}
+
+#[cfg(windows)]
+const KEEP: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(windows)]
+impl Kept {
+    fn in_use(&mut self) {
+        if self.used.replace(std::time::Instant::now()).is_some() {
+            return;
+        }
+        std::thread::spawn(|| loop {
+            let left = {
+                let Ok(mut kept) = DEVICES.lock() else { return };
+                let left = KEEP.saturating_sub(kept.used.map_or(KEEP, |t| t.elapsed()));
+                if left.is_zero() {
+                    kept.used = None;
+                    kept.devices.clear();
+                    return;
+                }
+                left
+            };
+            std::thread::sleep(left);
+        });
+    }
+}
+
+/// Every screen, with the graphics card it is connected to (a laptop can have two).
+#[cfg(windows)]
+fn screens() -> Vec<(windows::Win32::Graphics::Dxgi::IDXGIAdapter1, windows::Win32::Graphics::Dxgi::IDXGIOutput, windows::Win32::Graphics::Dxgi::DXGI_OUTPUT_DESC)> {
+    use windows::Win32::Graphics::Dxgi::*;
+    let mut all = Vec::new();
     unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return all };
         let mut ai = 0;
         while let Ok(adapter) = factory.EnumAdapters1(ai) {
             ai += 1;
             let mut oi = 0;
             while let Ok(output) = adapter.EnumOutputs(oi) {
                 oi += 1;
-                let Ok(desc) = output.GetDesc() else { continue };
-                let r = desc.DesktopCoordinates;
-                if r.left != target.x || r.top != target.y || r.right - r.left != target.w || r.bottom - r.top != target.h {
-                    continue;
+                if let Ok(desc) = output.GetDesc() {
+                    all.push((adapter.clone(), output, desc));
                 }
-                let mut device: Option<ID3D11Device> = None;
-                let mut ctx: Option<ID3D11DeviceContext> = None;
-                D3D11CreateDevice(
-                    &adapter,
-                    D3D_DRIVER_TYPE_UNKNOWN,
-                    HMODULE::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    Some(&mut ctx),
-                )
-                .ok()?;
-                let (device, ctx) = (device?, ctx?);
-                let output1: IDXGIOutput1 = output.cast().ok()?;
-                let dup = output1.DuplicateOutput(&device).ok()?;
-                // The first frame holds the whole screen; wait briefly for one with content.
-                let mut resource: Option<IDXGIResource> = None;
-                let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-                let mut got = false;
-                for attempt in 0..30 {
-                    match dup.AcquireNextFrame(50, &mut info, &mut resource) {
-                        Ok(()) => {
-                            if info.LastPresentTime != 0 || attempt >= 4 {
-                                got = true;
-                                break;
-                            }
-                            resource = None;
-                            let _ = dup.ReleaseFrame();
-                        }
-                        Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
-                        Err(_) => return None,
-                    }
-                }
-                if !got {
-                    return None;
-                }
-                let tex: ID3D11Texture2D = resource?.cast().ok()?;
-                let mut td = D3D11_TEXTURE2D_DESC::default();
-                tex.GetDesc(&mut td);
-                if td.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-                    // HDR or unusual formats: let GDI handle it.
-                    let _ = dup.ReleaseFrame();
-                    return None;
-                }
-                let mut sd = td;
-                sd.Usage = D3D11_USAGE_STAGING;
-                sd.BindFlags = 0;
-                sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-                sd.MiscFlags = 0;
-                sd.MipLevels = 1;
-                sd.ArraySize = 1;
-                let mut staging: Option<ID3D11Texture2D> = None;
-                device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()?;
-                let staging = staging?;
-                ctx.CopyResource(&staging, &tex);
-                let _ = dup.ReleaseFrame();
-                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
-                let (w, h) = (td.Width as usize, td.Height as usize);
-                let mut out = vec![0u8; w * h * 4];
-                let src = std::slice::from_raw_parts(mapped.pData as *const u8, mapped.RowPitch as usize * h);
-                for y in 0..h {
-                    let row = &src[y * mapped.RowPitch as usize..][..w * 4];
-                    for (d, s) in out[y * w * 4..][..w * 4].chunks_exact_mut(4).zip(row.chunks_exact(4)) {
-                        d.copy_from_slice(&[s[2], s[1], s[0], 255]);
-                    }
-                }
-                ctx.Unmap(&staging, 0);
-                let img = RgbaImage::from_raw(w as u32, h as u32, out)?;
-                // A rotated monitor gives the picture sideways; fix it.
-                use windows::Win32::Graphics::Dxgi::Common::{
-                    DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270, DXGI_MODE_ROTATION_ROTATE90,
-                };
-                let rot = desc.Rotation;
-                return Some(if rot == DXGI_MODE_ROTATION_ROTATE90 {
-                    image::imageops::rotate90(&img)
-                } else if rot == DXGI_MODE_ROTATION_ROTATE180 {
-                    image::imageops::rotate180(&img)
-                } else if rot == DXGI_MODE_ROTATION_ROTATE270 {
-                    image::imageops::rotate270(&img)
-                } else {
-                    img
-                });
             }
         }
-        None
+    }
+    all
+}
+
+/// The kept device of this graphics card. `make`: or a new one.
+#[cfg(windows)]
+unsafe fn device(kept: &mut Kept, adapter: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1, make: bool) -> Option<Device> {
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+    use windows::Win32::Graphics::Direct3D11::*;
+    // A card that was reset or taken out: its device is of no use any more.
+    kept.devices.retain(|(_, (d, _))| d.GetDeviceRemovedReason().is_ok());
+    let luid = adapter.GetDesc1().ok()?.AdapterLuid;
+    let id = (luid.LowPart, luid.HighPart);
+    if let Some((_, d)) = kept.devices.iter().find(|(i, _)| *i == id) {
+        let d = d.clone();
+        kept.in_use();
+        return Some(d);
+    }
+    if !make {
+        return None;
+    }
+    let (mut device, mut ctx) = (None, None);
+    D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx)).ok()?;
+    let made: Device = (device?, ctx?);
+    kept.devices.push((id, made.clone()));
+    kept.in_use();
+    Some(made)
+}
+
+/// Read `part` of the screen at `target` through the graphics driver (Desktop Duplication): rows of
+/// blue, green, red, 255. None when the driver can't (Remote Desktop, the screen is being recorded):
+/// the caller uses GDI. `needed`: GDI can't see all that's shown, so this waits up to 1.5 s for a
+/// picture and takes it as it is. Otherwise it soon gives up, and leaves to GDI what GDI does better:
+/// any picture while no device is ready, a screen showing HDR, and a pointer that is part of the
+/// driver's picture.
+#[cfg(windows)]
+pub fn read_screen(target: Rect, part: Rect, needed: bool) -> Option<Vec<u8>> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    use windows::Win32::Graphics::Dxgi::*;
+
+    let mut kept = DEVICES.lock().ok()?;
+    if !needed && kept.devices.is_empty() {
+        return None;
+    }
+    let (adapter, output, desc) = screens().into_iter().find(|(_, _, d)| {
+        let r = d.DesktopCoordinates;
+        (Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }) == target
+    })?;
+    unsafe {
+        let output: IDXGIOutput1 = output.cast().ok()?;
+        if !needed && crate::gpu::hdr_state(&output).is_some() {
+            return None;
+        }
+        let (device, ctx) = device(&mut kept, &adapter, needed)?;
+        let dup = output.DuplicateOutput(&device).ok()?;
+        // The first frame holds the whole screen; wait briefly for one with content.
+        let mut resource: Option<IDXGIResource> = None;
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut got = false;
+        let mut pointer_apart = true;
+        let start = std::time::Instant::now();
+        for attempt in 0..30 {
+            if !needed && start.elapsed().as_millis() >= 50 {
+                break;
+            }
+            match dup.AcquireNextFrame(if needed { 50 } else { 25 }, &mut info, &mut resource) {
+                Ok(()) => {
+                    if info.LastMouseUpdateTime != 0 {
+                        pointer_apart = info.PointerPosition.Visible.as_bool();
+                    }
+                    if info.LastPresentTime != 0 || needed && attempt >= 4 {
+                        got = true;
+                        break;
+                    }
+                    resource = None;
+                    let _ = dup.ReleaseFrame();
+                }
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
+                Err(_) => return None,
+            }
+        }
+        if !got {
+            return None;
+        }
+        if !needed && !pointer_apart && crate::capture::cursor_top_left().is_some() && crate::capture::cursor_monitor() == target {
+            return None;
+        }
+        let tex: ID3D11Texture2D = resource?.cast().ok()?;
+        let mut td = D3D11_TEXTURE2D_DESC::default();
+        tex.GetDesc(&mut td);
+        if td.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+            return None;
+        }
+        // A turned monitor gives its picture sideways: that one is read whole, and turned back.
+        let turned = [DXGI_MODE_ROTATION_ROTATE90, DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270].contains(&desc.Rotation);
+        let at = Rect { x: part.x - target.x, y: part.y - target.y, w: part.w, h: part.h };
+        let bx = if turned { D3D11_BOX { left: 0, top: 0, front: 0, right: td.Width, bottom: td.Height, back: 1 } } else { D3D11_BOX { left: at.x as u32, top: at.y as u32, front: 0, right: (at.x + at.w) as u32, bottom: (at.y + at.h) as u32, back: 1 } };
+        let (w, h) = (bx.right - bx.left, bx.bottom - bx.top);
+        let sd = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..td };
+        let mut staging: Option<ID3D11Texture2D> = None;
+        device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()?;
+        let staging = staging?;
+        ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, &tex, 0, Some(&bx));
+        let _ = dup.ReleaseFrame();
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
+        let (row, pitch) = (w as usize * 4, mapped.RowPitch as usize);
+        let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * (h as usize - 1) + row);
+        let mut out = Vec::with_capacity(row * h as usize);
+        for line in src.chunks(pitch) {
+            out.extend_from_slice(&line[..row]);
+        }
+        ctx.Unmap(&staging, 0);
+        // The copy's memory goes now, not with the next screenshot.
+        drop(staging);
+        ctx.Flush();
+        for p in out.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+        if !turned {
+            return Some(out);
+        }
+        let img = RgbaImage::from_raw(w, h, out)?;
+        let img = match desc.Rotation {
+            DXGI_MODE_ROTATION_ROTATE90 => image::imageops::rotate90(&img),
+            DXGI_MODE_ROTATION_ROTATE180 => image::imageops::rotate180(&img),
+            _ => image::imageops::rotate270(&img),
+        };
+        if (img.width() as i32, img.height() as i32) != (target.w, target.h) {
+            return None;
+        }
+        Some(image::imageops::crop_imm(&img, at.x as u32, at.y as u32, at.w as u32, at.h as u32).to_image().into_raw())
     }
 }
 
@@ -261,6 +354,38 @@ mod tests {
                 assert!(!w.is_null());
                 assert_eq!(super::filled_by(w), fills.then_some(m), "{style:x} {h}");
                 DestroyWindow(w);
+            }
+        }
+    }
+
+    /// The driver's picture of each screen, and of a part of it, is GDI's to the pixel. What moves on
+    /// the screen meanwhile is left out: pixels that differ between a GDI copy before and one after.
+    #[test]
+    fn driver_picture_is_exact() {
+        for m in crate::capture::monitors() {
+            for part in [m, crate::capture::Rect { x: m.x + 33, y: m.y + 57, w: 301, h: 203 }] {
+                let mut gdi = crate::capture::GdiGrabber::new(part.w, part.h).unwrap();
+                // So that a device is ready.
+                super::read_screen(m, part, true);
+                let mut best = None;
+                for _ in 0..20 {
+                    let before = gdi.grab(part.x, part.y, false).to_vec();
+                    let Some(px) = super::read_screen(m, part, false) else { continue };
+                    let after = gdi.grab(part.x, part.y, false);
+                    let still = before.chunks_exact(4).zip(after.chunks_exact(4)).zip(px.chunks_exact(4)).filter(|((a, b), _)| a[..3] == b[..3]);
+                    let (n, off) = still.fold((0, 0), |(n, off), ((a, _), p)| (n + 1, off + (a[..3] != p[..3]) as usize));
+                    if n * 2 > (part.w * part.h) as usize && best.is_none_or(|(_, o)| off < o) {
+                        best = Some((n, off));
+                    }
+                    if best.is_some_and(|(_, o)| o == 0) {
+                        break;
+                    }
+                }
+                eprintln!("{part:?}: pixels compared and different: {best:?}");
+                // Not readable here (Remote Desktop, HDR), or a window GDI can't see is on the screen.
+                if let Some((_, off)) = best.filter(|_| !crate::capture::gpu_drawn_window_over(part)) {
+                    assert_eq!(off, 0);
+                }
             }
         }
     }

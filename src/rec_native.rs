@@ -6,7 +6,7 @@
 //!   (token 0x06001341) ScreenRecordUseNative = true at 10,000 kbps.
 //! - GIF: straight from the recorded pictures (no video in between), see gifrec.rs.
 
-use crate::capture::Rect;
+use crate::capture::{PickedWindow, Rect};
 use crate::clock::RecClock;
 use crate::gifrec::GifRecorder;
 use crate::gpu::HdrMode;
@@ -113,11 +113,13 @@ pub struct Extras {
     pub exact: Option<PathBuf>,
     /// A ring around the mouse pointer.
     pub highlight: bool,
+    /// Only this window, not what's behind it or in front of it.
+    pub window: Option<PickedWindow>,
 }
 
 impl Default for Extras {
     fn default() -> Self {
-        Extras { camera: None, hdr: HdrMode::default(), gif_dither: true, exact: None, highlight: false }
+        Extras { camera: None, hdr: HdrMode::default(), gif_dither: true, exact: None, highlight: false, window: None }
     }
 }
 
@@ -321,12 +323,13 @@ pub fn start_with(
     let (free_tx, free_rx) = std::sync::mpsc::channel::<Vec<u8>>();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<String, String>>();
 
+    let round = extras.window.and_then(|w| crate::capture::corner_radius(w.hwnd as _)).unwrap_or(0.0);
     let (clock2, discard2, dither, exact_out, exact2) = (clock.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone());
     let encoder = std::thread::Builder::new()
         .name("recorder-encoder".into())
         .spawn(move || {
             if gif {
-                encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, discard2, exact_out, exact2)
+                encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, round, discard2, exact_out, exact2)
             } else {
                 encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, frame_rx, free_tx, ready_tx, audio, clock2, exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2)))
             }
@@ -1378,8 +1381,7 @@ pub fn sample_pixels(sample: &windows::Win32::Media::MediaFoundation::IMFSample,
 /// way too (the older way gives black pictures for them).
 #[cfg(windows)]
 struct Duplicator {
-    dup: windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication,
-    output: windows::Win32::Graphics::Dxgi::IDXGIOutput1,
+    from: Source,
     device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
     ctx: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
     /// The area's newest pixels, kept on the graphics card.
@@ -1402,16 +1404,210 @@ struct Duplicator {
     painter: Option<crate::gpu::Painter>,
 }
 
+/// Where the pictures come from.
+#[cfg(windows)]
+enum Source {
+    Screen(windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication, windows::Win32::Graphics::Dxgi::IDXGIOutput1),
+    Window(WindowPictures),
+}
+
+/// One window's own pictures, as Windows puts them on the screen (Windows.Graphics.Capture): nothing
+/// behind it or in front of it, also for a program that runs as administrator.
+#[cfg(windows)]
+struct WindowPictures {
+    window: PickedWindow,
+    device: windows::Graphics::DirectX::Direct3D11::IDirect3DDevice,
+    pool: windows::Graphics::Capture::Direct3D11CaptureFramePool,
+    session: windows::Graphics::Capture::GraphicsCaptureSession,
+    size: windows::Graphics::SizeInt32,
+}
+
+#[cfg(windows)]
+impl WindowPictures {
+    fn new(window: PickedWindow, device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> windows::core::Result<WindowPictures> {
+        use windows::core::Interface;
+        use windows::Graphics::Capture::*;
+        use windows::Graphics::DirectX::DirectXPixelFormat;
+        use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+        use windows::Win32::System::WinRT::{Direct3D11::CreateDirect3D11DeviceFromDXGIDevice, Graphics::Capture::IGraphicsCaptureItemInterop};
+        unsafe {
+            let device = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
+            let item: GraphicsCaptureItem = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(windows::Win32::Foundation::HWND(window.hwnd as _))?;
+            let size = item.Size()?;
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+            let session = pool.CreateCaptureSession(&item)?;
+            // No coloured frame around the window on the screen (Windows 10 always shows it). We draw
+            // the pointer ourselves.
+            let _ = session.SetIsBorderRequired(false);
+            session.SetIsCursorCaptureEnabled(false)?;
+            session.StartCapture()?;
+            Ok(WindowPictures { window, device, pool, session, size })
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowPictures {
+    fn drop(&mut self) {
+        // The window closed this moment: while Windows is still taking it away, closing the session
+        // never returns.
+        if !self.window.shown() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
+/// A window's picture (see `WindowPictures`).
+#[cfg(windows)]
+pub fn window_picture(window: PickedWindow, frame: Rect, cursor: bool) -> Option<image::RgbaImage> {
+    let mut d = Duplicator::of_window(window, frame, false)?;
+    let mut ok = false;
+    let mut g = crate::capture::GdiGrabber::new(frame.w, frame.h)?;
+    let mut px = g.compose(d.origin.0, d.origin.1, cursor, |bits| ok = d.read(bits)).to_vec();
+    for p in px.chunks_exact_mut(4) {
+        p.swap(0, 2);
+        p[3] = 255;
+    }
+    image::RgbaImage::from_raw(frame.w as u32, frame.h as u32, px).filter(|_| ok)
+}
+
 #[cfg(windows)]
 impl Duplicator {
+    /// The window's pictures when one is wanted; the screen's otherwise, or when Windows can't give them.
+    fn open(area: Rect, window: Option<PickedWindow>, video: bool) -> Option<Duplicator> {
+        if let Some(w) = window {
+            let d = Self::of_window(w, area, video);
+            if d.is_some() {
+                return d;
+            }
+            crate::applog::line("The window couldn't be recorded by itself: the screen is recorded there.");
+        }
+        Self::new(area, video)
+    }
+
+    /// Returns once the first picture is there. None: Windows gives none (a minimised window).
+    fn of_window(window: PickedWindow, area: Rect, video: bool) -> Option<Duplicator> {
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Direct3D11::ID3D11Multithread;
+        let (device, ctx) = Self::device(None, video)?;
+        // Windows brings the pictures from its own threads.
+        let mt: ID3D11Multithread = device.cast().ok()?;
+        let _ = unsafe { mt.SetMultithreadProtected(true) };
+        let pictures = WindowPictures::new(window, &device).ok()?;
+        let mut d = Self::with(Source::Window(pictures), device, ctx, (area.x, area.y), Rect { x: 0, y: 0, ..area }, None)?;
+        d.blank();
+        let until = Instant::now() + Duration::from_secs(1);
+        while !d.has_copy && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+            d.poll_window(false);
+        }
+        d.has_copy.then_some(d)
+    }
+
+    fn device(adapter: Option<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>, video: bool) -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext)> {
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
+        use windows::Win32::Graphics::Direct3D11::*;
+        let (mut device, mut ctx) = (None, None);
+        let kind = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
+        let flags = if video { D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT } else { D3D11_CREATE_DEVICE_BGRA_SUPPORT };
+        unsafe { D3D11CreateDevice(adapter, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx)).ok()? };
+        Some((device?, ctx?))
+    }
+
+    /// `area` is relative to where the pictures come from, `origin` is on the screen.
+    fn with(
+        from: Source,
+        device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
+        ctx: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+        origin: (i32, i32),
+        area: Rect,
+        screen_hdr: Option<(f32, f32)>,
+    ) -> Option<Duplicator> {
+        use windows::Win32::Graphics::Direct3D11::*;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+        let latest = gpu_texture(&device, area.w as u32, area.h as u32, false)?;
+        let sd = D3D11_TEXTURE2D_DESC {
+            Width: area.w as u32,
+            Height: area.h as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let mut staging: Option<ID3D11Texture2D> = None;
+        unsafe { device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()? };
+        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None })
+    }
+
+    fn is_window(&self) -> bool {
+        matches!(self.from, Source::Window(_))
+    }
+
+    /// The newest picture all black: what the window doesn't cover stays that way.
+    fn blank(&self) {
+        let black = vec![0u8; (self.area.w * self.area.h * 4) as usize];
+        unsafe { self.ctx.UpdateSubresource(&self.latest, 0, None, black.as_ptr() as *const _, self.area.w as u32 * 4, 0) };
+    }
+
+    /// `poll` for a window. It can move and change its size meanwhile; the recording keeps its own.
+    fn poll_window(&mut self, cursor: bool) -> bool {
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Direct3D11::*;
+        use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
+        let Source::Window(w) = &mut self.from else { return false };
+        let offset = w.window.offset;
+        if let Some(at) = crate::capture::window_rect_raw(w.window.hwnd as _) {
+            self.origin = (at.x + offset.0, at.y + offset.1);
+        }
+        let mut newest = None;
+        while let Ok(f) = w.pool.TryGetNextFrame() {
+            newest = Some(f);
+        }
+        let mut hit = false;
+        if let Some(f) = newest {
+            let size = f.ContentSize().unwrap_or(w.size);
+            let tex = f.Surface().and_then(|s| s.cast::<IDirect3DDxgiInterfaceAccess>()).and_then(|a| unsafe { a.GetInterface::<ID3D11Texture2D>() });
+            let resized = size != w.size;
+            if resized {
+                w.size = size;
+                let _ = w.pool.Recreate(&w.device, windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size);
+                self.blank();
+            }
+            if let Ok(tex) = tex {
+                let mut d = D3D11_TEXTURE2D_DESC::default();
+                unsafe { tex.GetDesc(&mut d) };
+                let right = (offset.0 + self.area.w).min(size.Width).min(d.Width as i32);
+                let bottom = (offset.1 + self.area.h).min(size.Height).min(d.Height as i32);
+                if right > offset.0 && bottom > offset.1 {
+                    let bx = D3D11_BOX { left: offset.0 as u32, top: offset.1 as u32, front: 0, right: right as u32, bottom: bottom as u32, back: 1 };
+                    unsafe { self.ctx.CopySubresourceRegion(&self.latest, 0, 0, 0, 0, &tex, 0, Some(&bx)) };
+                    self.has_copy = true;
+                    hit = true;
+                }
+            }
+        }
+        if cursor {
+            let now = crate::capture::cursor_top_left().map(|(x, y)| (x - self.origin.0, y - self.origin.1));
+            let near = |q: Option<(i32, i32)>| q.is_some_and(|(x, y)| self.touches(x, y, 64, 64));
+            hit |= now != self.pointer && (near(now) || near(self.pointer));
+            self.pointer = now;
+        }
+        hit
+    }
+
     /// For an area inside one unrotated monitor; None otherwise (the older way is used then).
     /// `video`: a device Windows' video pipeline can use too (for the direct path).
     fn new(area: Rect, video: bool) -> Option<Duplicator> {
         use windows::core::Interface;
-        use windows::Win32::Foundation::HMODULE;
-        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
-        use windows::Win32::Graphics::Direct3D11::*;
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Direct3D11::ID3D11Multithread;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED};
         use windows::Win32::Graphics::Dxgi::*;
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
@@ -1431,11 +1627,7 @@ impl Duplicator {
                     if desc.Rotation != DXGI_MODE_ROTATION_IDENTITY && desc.Rotation != DXGI_MODE_ROTATION_UNSPECIFIED {
                         return None;
                     }
-                    let mut device: Option<ID3D11Device> = None;
-                    let mut ctx: Option<ID3D11DeviceContext> = None;
-                    let flags = if video { D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT } else { D3D11_CREATE_DEVICE_BGRA_SUPPORT };
-                    D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx)).ok()?;
-                    let (device, ctx) = (device?, ctx?);
+                    let (device, ctx) = Self::device(Some(&adapter.cast().ok()?), video)?;
                     if video {
                         // Windows' video pipeline uses the device from its own threads too.
                         let mt: ID3D11Multithread = device.cast().ok()?;
@@ -1443,23 +1635,8 @@ impl Duplicator {
                     }
                     let output1: IDXGIOutput1 = output.cast().ok()?;
                     let (dup, screen_hdr) = open_screen(&output1, &device)?;
-                    let latest = gpu_texture(&device, area.w as u32, area.h as u32, false)?;
-                    let sd = D3D11_TEXTURE2D_DESC {
-                        Width: area.w as u32,
-                        Height: area.h as u32,
-                        MipLevels: 1,
-                        ArraySize: 1,
-                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                        Usage: D3D11_USAGE_STAGING,
-                        BindFlags: 0,
-                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                        MiscFlags: 0,
-                    };
-                    let mut staging: Option<ID3D11Texture2D> = None;
-                    device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()?;
                     let rel = Rect { x: area.x - mon.x, y: area.y - mon.y, w: area.w, h: area.h };
-                    return Some(Duplicator { dup, output: output1, device, ctx, latest, staging: staging?, origin: (area.x, area.y), area: rel, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None });
+                    return Self::with(Source::Screen(dup, output1), device, ctx, (area.x, area.y), rel, screen_hdr);
                 }
             }
             None
@@ -1473,17 +1650,19 @@ impl Duplicator {
         use windows::core::Interface;
         use windows::Win32::Graphics::Direct3D11::*;
         use windows::Win32::Graphics::Dxgi::*;
+        let Source::Screen(dup, _) = &self.from else { return Some(self.poll_window(cursor)) };
+        let dup = dup.clone();
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
-            match self.dup.AcquireNextFrame(0, &mut info, &mut res) {
+            match dup.AcquireNextFrame(0, &mut info, &mut res) {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Some(false),
                 Err(_) => return None,
             }
             let mut hit = false;
             if info.LastPresentTime != 0 {
-                hit = !self.has_copy || self.area_changed(info.TotalMetadataBufferSize as usize);
+                hit = !self.has_copy || self.area_changed(&dup, info.TotalMetadataBufferSize as usize);
                 if hit {
                     if let Some(tex) = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok()) {
                         let a = self.area;
@@ -1515,13 +1694,13 @@ impl Duplicator {
                 }
                 self.pointer = now;
             }
-            let _ = self.dup.ReleaseFrame();
+            let _ = dup.ReleaseFrame();
             Some(hit)
         }
     }
 
     /// The driver's lists of moved and redrawn rectangles touch the area.
-    unsafe fn area_changed(&mut self, need: usize) -> bool {
+    unsafe fn area_changed(&mut self, dup: &windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication, need: usize) -> bool {
         use windows::Win32::Graphics::Dxgi::*;
         if need == 0 {
             return true; // a new picture without details: assume the area changed
@@ -1530,7 +1709,7 @@ impl Duplicator {
             self.meta.resize(need, 0);
         }
         let mut used = 0u32;
-        if self.dup.GetFrameMoveRects(need as u32, self.meta.as_mut_ptr() as *mut DXGI_OUTDUPL_MOVE_RECT, &mut used).is_err() {
+        if dup.GetFrameMoveRects(need as u32, self.meta.as_mut_ptr() as *mut DXGI_OUTDUPL_MOVE_RECT, &mut used).is_err() {
             return true;
         }
         let moves = std::slice::from_raw_parts(self.meta.as_ptr() as *const DXGI_OUTDUPL_MOVE_RECT, used as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>());
@@ -1542,7 +1721,7 @@ impl Duplicator {
             }
         }
         used = 0;
-        if self.dup.GetFrameDirtyRects(need as u32, self.meta.as_mut_ptr() as *mut windows::Win32::Foundation::RECT, &mut used).is_err() {
+        if dup.GetFrameDirtyRects(need as u32, self.meta.as_mut_ptr() as *mut windows::Win32::Foundation::RECT, &mut used).is_err() {
             return true;
         }
         let rects = std::slice::from_raw_parts(self.meta.as_ptr() as *const windows::Win32::Foundation::RECT, used as usize / std::mem::size_of::<windows::Win32::Foundation::RECT>());
@@ -1557,9 +1736,10 @@ impl Duplicator {
     /// Start reading again after the screen stopped being readable (a mode change, a
     /// Windows security prompt...), on the same device. False while it still can't.
     fn reopen(&mut self) -> bool {
-        match unsafe { open_screen(&self.output, &self.device) } {
-            Some((dup, hdr)) => {
-                self.dup = dup;
+        let Source::Screen(dup, output) = &mut self.from else { return false };
+        match unsafe { open_screen(output, &self.device) } {
+            Some((new, hdr)) => {
+                *dup = new;
                 self.screen_hdr = hdr;
                 true
             }
@@ -1828,7 +2008,7 @@ fn record_direct(
         Ok(s) => s,
         Err(e) => return fail(e),
     };
-    let Some(mut d) = Duplicator::new(area, true) else {
+    let Some(mut d) = Duplicator::open(area, extras.window, true) else {
         return fail("the screen can't be read through the graphics card here".into());
     };
     d.hdr = extras.hdr;
@@ -2028,7 +2208,8 @@ fn capture_loop(
     let rings = [crate::webcam::ring(false), crate::webcam::ring(true)];
     // Straight from the graphics card when the area is on one monitor; the older screen copy
     // (GDI) otherwise, and as a fallback.
-    let mut dupe = Duplicator::new(area, false);
+    let mut dupe = Duplicator::open(area, extras.window, false);
+    let window = dupe.as_ref().is_some_and(|d| d.is_window());
     if let Some(d) = dupe.as_mut() {
         d.hdr = extras.hdr;
         d.game = game;
@@ -2061,7 +2242,8 @@ fn capture_loop(
         // reported); games are only ever read through the driver (the older way gives black).
         let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
         let cam_now = extras.camera.as_ref().map(|c| c.seq()).unwrap_or(0);
-        let ring_now = ring_place(extras.highlight, (area.x, area.y));
+        let origin = dupe.as_ref().map_or((area.x, area.y), |d| d.origin);
+        let ring_now = ring_place(extras.highlight, origin);
         if report == Some(false) && !refresh && cam_now == cam_seq && ring_now == ring_was {
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
@@ -2080,13 +2262,13 @@ fn capture_loop(
         };
         // An HDR screen is only read through the driver (the older way has other colours).
         let hdr = dupe.as_ref().is_some_and(|d| d.screen_hdr.is_some());
-        let from_driver = report == Some(true) || ((game || hdr || cam_now != cam_seq) && report.is_some());
+        let from_driver = report == Some(true) || ((game || hdr || window || cam_now != cam_seq) && report.is_some());
         let mut filled = false;
         if from_driver {
             if let (Some(d), Some(g)) = (dupe.as_mut(), gdi.as_mut()) {
                 // Into the GDI picture first, so the pointer is drawn exactly as before.
                 let mut ok = false;
-                let px = g.compose(area.x, area.y, cursor, |bits| ok = d.read(bits));
+                let px = g.compose(origin.0, origin.1, cursor, |bits| ok = d.read(bits));
                 if ok {
                     buf.copy_from_slice(&px[..len]);
                     filled = true;
@@ -2095,7 +2277,7 @@ fn capture_loop(
                 filled = d.read(&mut buf);
             }
         }
-        if !filled && !game {
+        if !filled && !game && !window {
             if let Some(g) = gdi.as_mut() {
                 buf.copy_from_slice(&g.grab(area.x, area.y, cursor)[..len]);
                 filled = true;
@@ -2109,6 +2291,7 @@ fn capture_loop(
             }
         }
         if !filled {
+            made -= 1; // that buffer is gone; another may be made
             continue;
         }
         if let Some(cam) = &extras.camera {
@@ -2247,6 +2430,7 @@ fn encode_gif(
     free: std::sync::mpsc::Sender<Vec<u8>>,
     ready: std::sync::mpsc::Sender<Result<String, String>>,
     dither: bool,
+    round: f32,
     discard: Arc<AtomicBool>,
     exact: Option<PathBuf>,
     slot: ExactSlot,
@@ -2258,6 +2442,7 @@ fn encode_gif(
             return Err(e);
         }
     };
+    rec.round = round;
     let _ = ready.send(Ok("built-in GIF encoder".into()));
     let mut end = 0;
     for f in frames {
@@ -2520,6 +2705,100 @@ mod tests {
         // a busy computer the recording starts a little later.)
         let (moments, wanted) = (done.frames + done.unchanged + done.dropped, last as u64 * 30 / 10_000_000);
         assert!(moments as u64 + 2 >= wanted, "{moments} moments, {wanted} wanted");
+    }
+
+    /// A window is read by itself where no screen shows it, and after many changes at once the
+    /// newest one is there. It can move meanwhile.
+    #[test]
+    fn a_window_gives_its_newest_picture() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            window_pictures();
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(15)).is_ok(), "failed, or closing the session hangs");
+    }
+
+    fn window_pictures() {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let name: Vec<u16> = "Static\0".encode_utf16().collect();
+        let frame = Rect { x: -20_000, y: -20_000, w: 200, h: 100 };
+        let null = std::ptr::null_mut();
+        let w = unsafe { CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name.as_ptr(), std::ptr::null(), WS_POPUP, frame.x, frame.y, frame.w, frame.h, null, null, null, std::ptr::null()) };
+        assert!(!w.is_null());
+        let paint = |colour: u32| unsafe {
+            let (dc, brush) = (GetDC(w), CreateSolidBrush(colour));
+            FillRect(dc, &windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 200, bottom: 100 }, brush);
+            DeleteObject(brush as _);
+            ReleaseDC(w, dc);
+            GdiFlush();
+        };
+        // Layered: Windows keeps what is painted outside the screens too.
+        unsafe { SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA) };
+        unsafe { ShowWindow(w, SW_SHOWNOACTIVATE) };
+        paint(0x0000FF);
+        let Some(mut d) = Duplicator::of_window(crate::capture::picked_window(w, frame).unwrap(), frame, false) else {
+            eprintln!("no pictures of a window here");
+            return;
+        };
+        let shows = |d: &mut Duplicator, colour: [u8; 3]| {
+            let mut px = vec![0u8; 200 * 100 * 4];
+            let until = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < until {
+                d.poll(false).unwrap();
+                if d.read(&mut px) && px[(50 * 200 + 100) * 4..][..3] == colour {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        };
+        // Nobody takes these pictures: the last one still comes.
+        for i in 1..=20u32 {
+            paint(0x010101 * (i * 10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(shows(&mut d, [200; 3]), "the newest picture");
+        unsafe { SetWindowPos(w, null, -19_000, -20_000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+        paint(0x30C010);
+        assert!(shows(&mut d, [0x30, 0xC0, 0x10]), "after a move (B, G, R)");
+        assert_eq!(d.origin, (-19_000, -20_000));
+        unsafe { SetWindowPos(w, null, 0, 0, 260, 140, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+        paint(0x2040A0);
+        assert!(shows(&mut d, [0x20, 0x40, 0xA0]), "after a new size");
+        assert!(d.is_window());
+        let picked = crate::capture::picked_window(w, frame).unwrap();
+        assert!(picked.shown());
+        unsafe { ShowWindow(w, SW_HIDE) };
+        assert!(!picked.shown(), "no recording starts of a window that is gone");
+        unsafe { ShowWindow(w, SW_SHOWNOACTIVATE) };
+        // The window closes during the recording: stopping must still end.
+        unsafe { DestroyWindow(w) };
+        drop(d);
+    }
+
+    /// Only the window is recorded. Run on purpose with --ignored and SHARECRAB_TEST_CLASS=<a visible
+    /// window's class>, with something else in front of it or at its edges.
+    #[test]
+    #[ignore]
+    fn records_a_window_alone() {
+        let Ok(class) = std::env::var("SHARECRAB_TEST_CLASS") else { return };
+        let class: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
+        let w = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(class.as_ptr(), std::ptr::null()) };
+        let area = crate::capture::window_rect(w).unwrap();
+        for ext in ["gif", "mp4"] {
+            let out = PathBuf::from(format!("target/window-alone.{ext}"));
+            let extras = Extras { window: crate::capture::picked_window(w, area), ..Default::default() };
+            let rec = start_with(area, 30, false, false, out, 20_000, ext == "gif", Default::default(), extras).unwrap();
+            let name = rec.encoder_name.clone();
+            record(&rec, 2000);
+            let done = rec.finish().unwrap();
+            eprintln!("{ext}: {name}, {} pictures, {} dropped", done.frames, done.dropped);
+            assert!(done.frames > 0);
+        }
+        last_frame(Path::new("target/window-alone.mp4")).unwrap().save("target/window-alone.png").unwrap();
+        crate::capture::window_only(w, area, false).unwrap().save("target/window-alone-still.png").unwrap();
     }
 
     /// A GIF lasts as long as what was recorded, at any frame rate.

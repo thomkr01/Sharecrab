@@ -1,4 +1,4 @@
-//! Reading pixels from the screen (Windows GDI) and facts about windows.
+//! Reading pixels from the screen (the graphics driver, or Windows GDI) and facts about windows.
 
 use image::RgbaImage;
 
@@ -91,25 +91,22 @@ mod win {
 
     /// Copy a part of the screen (screen coordinates, physical pixels).
     pub fn grab(r: Rect, with_cursor: bool) -> Option<RgbaImage> {
-        grab_with(r, with_cursor, false)
+        grab_by(r, with_cursor, true)
     }
 
-    /// A screenshot the person takes: also windows drawn straight on the graphics card are in it
-    /// (read through the graphics driver when one is there, which takes a little longer).
-    pub fn grab_shown(r: Rect, with_cursor: bool) -> Option<RgbaImage> {
-        grab_with(r, with_cursor, gpu_drawn_window_over(r))
+    /// The same with GDI only: for the keyboard hook, which must not wait for the graphics driver.
+    pub fn grab_at_once(r: Rect) -> Option<RgbaImage> {
+        grab_by(r, false, false)
     }
 
-    fn grab_with(r: Rect, with_cursor: bool, driver: bool) -> Option<RgbaImage> {
-        let mut px = grab_raw_with(r, with_cursor, driver)?;
+    fn grab_by(r: Rect, with_cursor: bool, driver: bool) -> Option<RgbaImage> {
+        let mut px = grab_raw(r, with_cursor, driver)?;
         for p in px.chunks_exact_mut(4) {
             p.swap(0, 2);
         }
         RgbaImage::from_raw(r.w as u32, r.h as u32, px)
     }
 
-    /// The screen as Windows keeps it: top-down rows of blue, green, red, 255. Used for
-    /// recording, where the encoder wants exactly this (no colour swap per frame).
     /// A shown window of another program over `r` is drawn straight on the graphics card
     /// (WS_EX_NOREDIRECTIONBITMAP), so Windows' screen copy can't see it.
     pub fn gpu_drawn_window_over(r: Rect) -> bool {
@@ -145,7 +142,9 @@ mod win {
         f.found
     }
 
-    fn grab_raw_with(r: Rect, with_cursor: bool, driver: bool) -> Option<Vec<u8>> {
+    /// Top-down rows of blue, green, red, 255. `driver`: screens are read through the graphics driver,
+    /// which sees exactly what's shown; GDI's copy is there for a screen the driver can't read.
+    fn grab_raw(r: Rect, with_cursor: bool, driver: bool) -> Option<Vec<u8>> {
         if r.w <= 0 || r.h <= 0 {
             return None;
         }
@@ -170,39 +169,32 @@ mod win {
                 return None;
             }
             let old = SelectObject(mem, dib as _);
-            BitBlt(mem, 0, 0, r.w, r.h, screen, r.x, r.y, RASTER);
             // Screens showing HDR are read through the graphics card and turned into normal colours.
-            for (part, px) in crate::rec_native::hdr_parts(r, crate::gpu::HdrMode::Auto, false) {
-                GdiFlush();
+            let mut parts = crate::rec_native::hdr_parts(r, crate::gpu::HdrMode::Auto, false);
+            let mut all_read = true;
+            for (mon, _) in monitor_list() {
+                let Some(part) = mon.intersect(&r).filter(|p| !parts.iter().any(|(q, _)| q == p)) else { continue };
+                // A window drawn straight on the graphics card (RustyFiles' dock, apps made with GPUI or
+                // DirectComposition) is empty in GDI's copy: the driver's picture is needed, and waited for.
+                let needed = driver && gpu_drawn_window_over(part);
+                // GDI is as quick for a small part, and a driver that's ready for most of a screen.
+                let quicker = part.w as i64 * part.h as i64 * 2 > mon.w as i64 * mon.h as i64;
+                let px = if needed || driver && quicker { crate::gamecap::read_screen(mon, part, needed) } else { None };
+                match px {
+                    Some(px) => parts.push((part, px)),
+                    None => all_read = false,
+                }
+            }
+            if !all_read {
+                BitBlt(mem, 0, 0, r.w, r.h, screen, r.x, r.y, RASTER);
+            }
+            GdiFlush();
+            for (part, px) in parts {
                 let all = std::slice::from_raw_parts_mut(bits as *mut u8, (r.w * r.h * 4) as usize);
                 let (row, n) = (r.w as usize * 4, part.w as usize * 4);
                 for y in 0..part.h as usize {
                     let at = ((part.y - r.y) as usize + y) * row + (part.x - r.x) as usize * 4;
                     all[at..at + n].copy_from_slice(&px[y * n..][..n]);
-                }
-            }
-            // Windows drawn straight on the graphics card (no copy for Windows' screen copy to
-            // read: RustyFiles' dock, apps made with GPUI or DirectComposition) come out empty in
-            // the screen copy. When one is in the picture, the screens it covers are read through
-            // the graphics driver instead, which sees exactly what's shown.
-            if driver {
-                GdiFlush();
-                let all = std::slice::from_raw_parts_mut(bits as *mut u8, (r.w * r.h * 4) as usize);
-                for (mon, _) in monitor_list() {
-                    let (x0, y0) = (mon.x.max(r.x), mon.y.max(r.y));
-                    let (x1, y1) = ((mon.x + mon.w).min(r.x + r.w), (mon.y + mon.h).min(r.y + r.h));
-                    if x1 <= x0 || y1 <= y0 {
-                        continue;
-                    }
-                    let Some(img) = crate::gamecap::grab_monitor(mon).filter(|i| i.width() as i32 == mon.w && i.height() as i32 == mon.h) else { continue };
-                    let (src, n) = (img.as_raw(), (x1 - x0) as usize * 4);
-                    for y in y0..y1 {
-                        let from = (((y - mon.y) * mon.w + (x0 - mon.x)) * 4) as usize;
-                        let to = (((y - r.y) * r.w + (x0 - r.x)) * 4) as usize;
-                        for (d, s) in all[to..to + n].chunks_exact_mut(4).zip(src[from..from + n].chunks_exact(4)) {
-                            d.copy_from_slice(&[s[2], s[1], s[0], 255]);
-                        }
-                    }
                 }
             }
             if with_cursor {
@@ -401,6 +393,12 @@ mod win {
         }
     }
 
+    /// Only this window, whatever is behind it or in front of it. Windows doesn't let a program that
+    /// runs as administrator (Task Manager) draw itself for us: that one is read from the graphics card.
+    pub fn window_only(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaImage> {
+        print_window(hwnd, frame, with_cursor).or_else(|| picked_window(hwnd, frame).and_then(|w| crate::rec_native::window_picture(w, frame, with_cursor)))
+    }
+
     /// Draw the pointer into a device context whose top-left is screen point (ox, oy).
     pub fn draw_cursor_on(dc: isize, ox: i32, oy: i32) {
         unsafe { draw_cursor(dc as HDC, ox, oy) }
@@ -483,7 +481,8 @@ mod win {
         }
     }
 
-    fn window_rect_raw(hwnd: HWND) -> Option<Rect> {
+    /// The window's frame, also where it is past the edge of the screen.
+    pub fn window_rect_raw(hwnd: HWND) -> Option<Rect> {
         unsafe {
             let mut rc: RECT = std::mem::zeroed();
             let ok = DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, &mut rc as *mut RECT as *mut c_void, std::mem::size_of::<RECT>() as u32) == 0;
@@ -562,12 +561,46 @@ mod win {
         visible_window_handles(skip).into_iter().map(|(r, _)| r).collect()
     }
 
-    /// The window a picked area is, when the area is exactly a window's frame (it was clicked in
-    /// region selection): the topmost window under the area's middle, if its frame is the area.
-    pub fn window_exactly(area: Rect, skip: &[isize]) -> Option<HWND> {
-        let (cx, cy) = (area.x + area.w / 2, area.y + area.h / 2);
-        let (r, h) = visible_window_handles(skip).into_iter().find(|(r, _)| r.contains(cx, cy))?;
-        (r == area).then_some(h as HWND)
+    /// A window to record by itself, and where the recorded area begins in it. (The window may move
+    /// before the recording starts.)
+    #[derive(Clone, Copy)]
+    pub struct PickedWindow {
+        pub hwnd: isize,
+        pub offset: (i32, i32),
+    }
+
+    impl PickedWindow {
+        /// Not closed, hidden or minimised.
+        pub fn shown(&self) -> bool {
+            unsafe { IsWindowVisible(self.hwnd as HWND) != 0 && IsIconic(self.hwnd as HWND) == 0 }
+        }
+    }
+
+    /// `area` is the window's frame, or the part of it on the screen.
+    pub fn picked_window(hwnd: HWND, area: Rect) -> Option<PickedWindow> {
+        let at = window_rect_raw(hwnd)?;
+        Some(PickedWindow { hwnd: hwnd as isize, offset: ((area.x - at.x).max(0), (area.y - at.y).max(0)) })
+    }
+
+    thread_local! {
+        static CLICKED: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Where a window was clicked in region selection; None: an area was dragged, or Enter took the
+    /// whole screen.
+    pub fn clicked(at: Option<(i32, i32)>) {
+        CLICKED.with(|c| c.set(at));
+    }
+
+    /// The window that was clicked to pick this area: the topmost one there, as the picker shows it.
+    /// The desktop isn't one: a click on it takes the screen.
+    pub fn window_picked(area: Rect, skip: &[isize]) -> Option<HWND> {
+        let (x, y) = CLICKED.with(|c| c.get())?;
+        let (r, h) = visible_window_handles(skip).into_iter().find(|(r, _)| r.contains(x, y))?;
+        let mut class = [0u16; 64];
+        let n = unsafe { GetClassNameW(h as HWND, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
+        (r == area && class != "Progman" && class != "WorkerW").then_some(h as HWND)
     }
 
     /// The same windows, with their handles.
@@ -707,9 +740,6 @@ mod other {
     pub fn virtual_screen() -> Rect {
         Rect { x: 0, y: 0, w: 0, h: 0 }
     }
-    pub fn grab_shown(r: Rect, c: bool) -> Option<RgbaImage> {
-        grab(r, c)
-    }
     pub fn grab(_r: Rect, _c: bool) -> Option<RgbaImage> {
         None
     }
@@ -739,10 +769,7 @@ mod window_only {
         assert!(!h.is_null(), "no window called {title}");
         eprintln!("rect {:?} screen {:?}", window_rect(h), virtual_screen());
         let r = window_rect(h).unwrap();
-        // Picked in region selection, the same window is found from its frame.
-        // (The topmost window there: this one, or one lying exactly on top of it.)
-        assert!(window_exactly(r, &[]).is_some(), "a window under the frame");
-        let mut img = print_window(h, r, false).expect("drawn");
+        let mut img = window_only(h, r, false).expect("drawn");
         if let Some(rad) = corner_radius(h) {
             crate::imgtools::round_corners(&mut img, rad);
         }

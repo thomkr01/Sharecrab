@@ -651,7 +651,7 @@ impl App {
         if self.shot.is_none() {
             s.save();
         }
-        if s.hotkeys != before.hotkeys {
+        if s.hotkeys != before.hotkeys || s.admin_keys != before.admin_keys {
             crate::native::reload_hotkeys();
         }
         cx.notify();
@@ -886,8 +886,10 @@ impl App {
                     }
                 }
                 Event::ShareXImported(out) => {
-                    let out = *out;
+                    let mut out = *out;
                     if let Ok(mut g) = self.shared.settings.lock() {
+                        // (Windows' question about the key helper may have been answered meanwhile.)
+                        (out.settings.admin_keys, out.settings.admin_keys_asked) = (g.admin_keys, g.admin_keys_asked);
                         *g = out.settings.clone();
                     }
                     out.settings.save();
@@ -4433,6 +4435,18 @@ mod pages {
             .children(taken)
             .child(div().flex().gap(px(8.0)).children(columns))
             .child(row().mt(px(6.0)).child(btn("➕ Add").click(add)).child(btn("Reset to defaults").click(reset)))
+            .children(crate::native::adminkeys::possible().then(|| {
+                toggle(
+                    cx,
+                    "admin-keys",
+                    "\u{E7EF}",
+                    "Hotkeys over administrator programs",
+                    "For Print Screen and other hotkeys without Ctrl or Alt, when Task Manager or another administrator program is in front. A small helper runs only then. Windows asks for permission once, to set it up.",
+                    s.admin_keys,
+                    |s, v| s.admin_keys = v,
+                )
+                .mt(px(12.0))
+            }))
     }
 
     /// One of several under each other, with a dot at the chosen one.

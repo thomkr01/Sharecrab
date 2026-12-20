@@ -51,6 +51,8 @@ pub struct GifRecorder {
     h: usize,
     /// The newest picture (B,G,R,X).
     last: Vec<u8>,
+    /// A window's round corners (their radius): see-through in the GIF.
+    pub round: f32,
     first: bool,
     frames: Vec<Meta>,
     /// Bytes in the temporary file so far.
@@ -174,6 +176,7 @@ impl GifRecorder {
             w: w as usize,
             h: h as usize,
             last: vec![0; (w * h * 4) as usize],
+            round: 0.0,
             first: true,
             frames: Vec::new(),
             stored,
@@ -549,6 +552,13 @@ impl GifRecorder {
             {
                 let pic_rows = &mut picture[y0 * w * 3..(y0 + rh) * w * 3];
                 let shown_rows = &mut shown[y0 * w..(y0 + rh) * w];
+                let (h, round) = (self.h, self.round);
+                // Outside the window's round corners.
+                let outside = |x: usize, y: usize| {
+                    let from_edge = |v: usize, size: usize| round - (v.min(size - 1 - v) as f32 + 0.5);
+                    let (dx, dy) = (from_edge(x, w), from_edge(y, h));
+                    dx > 0.0 && dy > 0.0 && dx.hypot(dy) > round
+                };
                 let work = |k: usize, pic: &mut [u8], shown: &mut [u32], idx: &mut [u8], idx_clear: &mut [u8]| {
                     let mut cache = map.cache();
                     let mut same = true;
@@ -558,11 +568,16 @@ impl GifRecorder {
                         let shown = &mut shown[y * w + x0..][..rw];
                         let (idx, idx_clear) = (&mut idx[y * rw..][..rw], &mut idx_clear[y * rw..][..rw]);
                         let py = y0 + k * rows_per + y;
+                        let at_corners = (py.min(h - 1 - py) as f32) < round;
                         for x in 0..rw {
                             let (d, p) = (&delta[x * 3..][..3], &mut pic[x * 3..][..3]);
                             let changed = whole || d != [0, 0, 0];
                             for c in 0..3 {
                                 p[c] ^= d[c];
+                            }
+                            if at_corners && outside(x0 + x, py) {
+                                (idx[x], idx_clear[x]) = (clear, clear);
+                                continue;
                             }
                             let n = map.pick(&mut cache, [p[2], p[1], p[0]], x0 + x, py);
                             let colour = map.rgb[n as usize];
@@ -1091,6 +1106,31 @@ mod tests {
 
     fn noise(x: u32, y: u32, s: u32) -> u8 {
         ((x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263) ^ s.wrapping_mul(2_147_483_647)).wrapping_mul(1_274_126_177) >> 16) as u8
+    }
+
+    /// A window's round corners are see-through in every picture; the rest isn't.
+    #[test]
+    fn round_corners_are_see_through() {
+        let (w, h) = (64u32, 48u32);
+        let out = std::env::temp_dir().join(format!("sharecrab-round-{}.gif", crate::naming::random_u64()));
+        let mut g = GifRecorder::new(w, h).unwrap();
+        g.round = 12.0;
+        for i in 0..3u8 {
+            g.push(&vec![40 * i + 10; (w * h * 4) as usize], i as i64 * 1_000_000).unwrap();
+        }
+        g.finish(&out, 3_000_000, true).unwrap();
+        let shown = play(&std::fs::read(&out).unwrap());
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(shown.len(), 3);
+        for (px, _) in shown {
+            let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
+            for (x, y) in [(0, 0), (63, 0), (0, 47), (63, 47), (2, 2)] {
+                assert_eq!(alpha(x, y), 0, "corner {x},{y}");
+            }
+            for (x, y) in [(12, 0), (0, 12), (5, 5), (32, 24), (63, 24)] {
+                assert_eq!(alpha(x, y), 255, "inside {x},{y}");
+            }
+        }
     }
 
     /// Few colours come back exactly; unchanged frames only last longer; only the changed part is stored.
