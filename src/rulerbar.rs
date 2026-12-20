@@ -255,7 +255,8 @@ unsafe fn paint(w: HWND, dc: HDC) {
     DeleteObject(pen as _);
     // The pointer: a line across where it is along the ruler, with the distance.
     let (p, _) = pointer_at(w);
-    let accent = rgb(0x4F, 0xC3, 0xF7);
+    let accent = crate::icons::screen_accent();
+    let accent = rgb(accent.r(), accent.g(), accent.b());
     if (0..len).contains(&p) {
         let ap = CreatePen(PS_SOLID, 1, accent);
         let o = SelectObject(mem, ap as _);

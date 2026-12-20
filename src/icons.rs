@@ -30,7 +30,536 @@ pub type Set<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 
 // ------------------------------------------------------------- colours, fonts, waking the window
 
-#[derive(Clone, Copy, PartialEq)]
+/// The colour themes: the logo's drawing and, for each theme, its colours (assets/brand). A theme file
+/// (docs/themes.md) has the form of one theme in app-themes.json.
+pub struct Theme {
+    pub id: String,
+    pub name: String,
+    /// Its colours in the light look and in the dark look.
+    looks: [Palette; 2],
+    /// The logo's colours: of each blade, its lit side and its shaded side. Of an own picture, from the icons.
+    logo_colours: [Color32; 10],
+    logo: Logo,
+    /// Where the logo comes from, as a theme file says it.
+    logo_from: LogoFrom,
+}
+
+enum Logo {
+    Drawn(resvg::usvg::Tree),
+    Picture(image::RgbaImage),
+}
+
+/// The logo of a theme (its id), or an own picture (a PNG in base64).
+#[derive(Clone, PartialEq)]
+pub enum LogoFrom {
+    Theme(String),
+    Picture(String),
+}
+
+/// The side of an own logo picture, in pixels.
+const OWN_LOGO: u32 = 256;
+
+/// The colours of one look in a theme file, and what each one colours (the five icon colours follow).
+pub const LOOK_COLOURS: [(&str, &str); 14] = [
+    ("bg", "Menu and title bar"),
+    ("panel", "Window background"),
+    ("tile", "Cards"),
+    ("tile_hover", "Cards under the pointer"),
+    ("hover", "Chosen menu item"),
+    ("sep", "Lines"),
+    ("edge", "Edges"),
+    ("field", "Text boxes"),
+    ("button", "Buttons"),
+    ("button_hover", "Buttons under the pointer"),
+    ("window", "Menus and dialogs"),
+    ("text", "Text"),
+    ("weak", "Small text"),
+    ("accent", "Accent"),
+];
+
+/// The name of the logo's colour `n` (0 to 9) in a theme file.
+pub fn logo_colour_name(n: usize) -> String {
+    format!("blade-{}-{}", n / 2 + 1, if n % 2 == 0 { "lit" } else { "shade" })
+}
+
+impl Theme {
+    /// A theme from its part of app-themes.json or from a theme file. `fixed`: its colours as they are (a
+    /// custom theme); else small text, the accent and the icons are moved as far as it takes to be read.
+    pub fn parse(t: &serde_json::Value, fixed: bool) -> Result<Theme, String> {
+        let hex = |v: &serde_json::Value, what: &str| -> Result<Color32, String> {
+            let s = v.as_str().ok_or_else(|| format!("{what} is missing."))?;
+            let digits = s.strip_prefix('#').filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_hexdigit()));
+            let v = digits.and_then(|d| u32::from_str_radix(d, 16).ok()).ok_or_else(|| format!("{what} is \"{}\", not a colour such as #1a2b3c.", s.chars().take(20).collect::<String>()))?;
+            Ok(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+        };
+        // A name of at most 40 letters; "Custom" without one.
+        let name: String = t["name"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(40).collect();
+        let name = if name.trim().is_empty() { "Custom" } else { name.trim() };
+        let mut looks = [Palette::default(); 2];
+        for (dark, palette) in [false, true].into_iter().zip(&mut looks) {
+            let which = if dark { "dark" } else { "light" };
+            let look = &t[which];
+            let c = |name: &str| hex(&look[name], &format!("The {which} colour \"{name}\""));
+            let icons: Vec<Color32> = (0..5).map(|n| hex(&look["icons"][n], &format!("The {which} icon colour {}", n + 1))).collect::<Result<_, _>>()?;
+            *palette = Palette {
+                dark,
+                bg: c("bg")?,
+                text: c("text")?,
+                weak: c("weak")?,
+                tile: c("tile")?,
+                tile_hover: c("tile_hover")?,
+                sep: c("sep")?,
+                hover: c("hover")?,
+                accent: c("accent")?,
+                panel: c("panel")?,
+                edge: c("edge")?,
+                // The theme has five; three more between each two.
+                icons: std::array::from_fn(|i| icons[i / 4].lerp_to_gamma(icons[(i / 4 + 1).min(4)], (i % 4) as f32 / 4.0)),
+                field: c("field")?,
+                button: c("button")?,
+                button_hover: c("button_hover")?,
+                window: c("window")?,
+                select: c("accent")?,
+                red: Color32::from_rgb(0xE5, 0x73, 0x73),
+                green: Color32::from_rgb(0x66, 0xBB, 0x6A),
+            }
+            .readable(fixed);
+        }
+        let id = t["id"].as_str().unwrap_or(CUSTOM).to_string();
+        // Sharecrab's themes give the logo's colours; a theme file names a theme's logo, or has a picture.
+        let (logo_colours, logo_from, picture) = if !fixed {
+            let mut c = [Color32::BLACK; 10];
+            for (n, c) in c.iter_mut().enumerate() {
+                let key = logo_colour_name(n);
+                *c = hex(&t["colours"][&key], &format!("The logo colour \"{key}\""))?;
+            }
+            (c, LogoFrom::Theme(id.clone()), None)
+        } else if let Some(data) = t["logo_picture"].as_str() {
+            let png = (data.len() <= 400_000).then(|| from_base64(data)).flatten().ok_or("The logo picture isn't a picture in base64.")?;
+            let reader = || image::ImageReader::with_format(std::io::Cursor::new(&png), image::ImageFormat::Png);
+            // Its size first: a small file can hold a very large picture.
+            if reader().into_dimensions().map_err(|_| "The logo picture isn't a PNG picture.")? != (OWN_LOGO, OWN_LOGO) {
+                return Err(format!("The logo picture must be {OWN_LOGO} by {OWN_LOGO} pixels."));
+            }
+            let picture = reader().decode().map_err(|_| "The logo picture isn't a PNG picture.")?;
+            // The turning logo takes the icon colours of the dark look.
+            let icons = looks[1].icons;
+            let c = std::array::from_fn(|n| if n % 2 == 0 { icons[n * 2] } else { icons[(n - 1) * 2].lerp_to_gamma(Color32::BLACK, 0.4) });
+            (c, LogoFrom::Picture(data.to_string()), Some(picture.into_rgba8()))
+        } else {
+            let of = t["logo"].as_str().unwrap_or("peacock");
+            let theme = themes().iter().find(|t| t.id == of).ok_or_else(|| format!("No theme has the logo \"{}\".", of.chars().take(20).collect::<String>()))?;
+            (theme.logo_colours, LogoFrom::Theme(of.to_string()), None)
+        };
+        let logo = match picture {
+            Some(p) => Logo::Picture(p),
+            None => {
+                let mut drawing = include_str!("../assets/brand/icon.svg").to_string();
+                for (n, c) in logo_colours.iter().enumerate() {
+                    drawing = drawing.replace(&format!("{{{{{}}}}}", logo_colour_name(n)), &crate::colorpick::hex(*c));
+                }
+                Logo::Drawn(resvg::usvg::Tree::from_str(&drawing, &Default::default()).map_err(|e| format!("The logo couldn't be drawn: {e}"))?)
+            }
+        };
+        Ok(Theme { id, name: name.to_string(), looks, logo_colours, logo, logo_from })
+    }
+
+    pub fn logo_from(&self) -> &LogoFrom {
+        &self.logo_from
+    }
+
+    /// This theme as a theme file, with its colours as they are shown, under another name.
+    pub fn to_file(&self, name: &str) -> serde_json::Value {
+        let look = |p: &Palette| {
+            let mut m: serde_json::Map<String, serde_json::Value> = LOOK_COLOURS.iter().map(|(key, _)| (key.to_string(), crate::colorpick::hex(p.colour(key)).into())).collect();
+            m.insert("icons".into(), (0..5).map(|n| serde_json::Value::from(crate::colorpick::hex(p.icons[n * 4]))).collect());
+            m
+        };
+        let mut file = serde_json::json!({ "name": name, "dark": look(&self.looks[1]), "light": look(&self.looks[0]) });
+        match &self.logo_from {
+            LogoFrom::Theme(id) => file["logo"] = id.as_str().into(),
+            LogoFrom::Picture(data) => file["logo_picture"] = data.as_str().into(),
+        }
+        file
+    }
+
+    /// The lit sides of the logo's five blades.
+    fn blades(&self) -> [Color32; 5] {
+        std::array::from_fn(|i| self.logo_colours[i * 2])
+    }
+}
+
+/// All themes, and which one is used until another is chosen.
+fn themes_and_main() -> &'static (Vec<Theme>, usize) {
+    static ALL: std::sync::OnceLock<(Vec<Theme>, usize)> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let file: serde_json::Value = serde_json::from_str(include_str!("../assets/brand/app-themes.json")).expect("app-themes.json");
+        let themes: Vec<Theme> = file["themes"].as_array().expect("the themes in app-themes.json").iter().map(|t| Theme::parse(t, false).expect("a theme of app-themes.json")).collect();
+        let main = themes.iter().position(|t| file["main"].as_str() == Some(t.id.as_str())).expect("the main theme");
+        (themes, main)
+    })
+}
+
+/// Sharecrab's own themes. A number past them is the custom theme.
+pub fn themes() -> &'static [Theme] {
+    &themes_and_main().0
+}
+
+/// The id of the custom theme, made of the colours one chose (settings: custom_theme).
+pub const CUSTOM: &str = "custom";
+
+/// The custom theme in use: its number, its file, and the theme. Its number changes only with the
+/// logo, as the pictures made of the logo are kept by it.
+static CUSTOM_THEME: std::sync::RwLock<Option<(usize, String, Arc<Theme>)>> = std::sync::RwLock::new(None);
+
+/// What `f` makes of theme `n`: a theme of Sharecrab's, or the custom one.
+pub fn with_theme<R>(n: usize, f: impl FnOnce(&Theme) -> R) -> R {
+    if let Some(t) = themes().get(n) {
+        return f(t);
+    }
+    let custom = CUSTOM_THEME.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, _, t)| t.clone());
+    match custom {
+        Some(t) => f(&t),
+        None => f(&themes()[themes_and_main().1]),
+    }
+}
+
+pub fn is_custom(n: usize) -> bool {
+    n >= themes().len()
+}
+
+/// The theme in use in this process, for every thread. Until it's set: the saved one.
+static THEME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+pub fn theme() -> usize {
+    use std::sync::atomic::Ordering::Relaxed;
+    if THEME.load(Relaxed) == usize::MAX {
+        let saved = if cfg!(test) { Default::default() } else { crate::settings::Settings::load() };
+        let _ = THEME.compare_exchange(usize::MAX, choose_theme(&saved.colour_theme, &saved.custom_theme), Relaxed, Relaxed);
+    }
+    THEME.load(Relaxed)
+}
+
+/// The theme with this id; the main one when there is none.
+pub fn find_theme(id: &str) -> usize {
+    themes().iter().position(|t| t.id == id).unwrap_or(themes_and_main().1)
+}
+
+/// The number of the chosen theme: `custom` (a theme file) when the custom one is chosen and it can be read.
+fn choose_theme(id: &str, custom: &str) -> usize {
+    if id != CUSTOM {
+        return find_theme(id);
+    }
+    let mut kept = CUSTOM_THEME.write().unwrap_or_else(|e| e.into_inner());
+    if let Some((n, file, _)) = kept.as_ref() {
+        if file == custom {
+            return *n;
+        }
+    }
+    let Ok(theme) = serde_json::from_str(custom).map_err(|e| e.to_string()).and_then(|v| Theme::parse(&v, true)) else {
+        return find_theme("");
+    };
+    let n = match kept.as_ref() {
+        Some((n, _, old)) if old.logo_from == theme.logo_from => *n,
+        Some((n, _, _)) => n + 1,
+        None => themes().len(),
+    };
+    *kept = Some((n, custom.to_string(), Arc::new(theme)));
+    n
+}
+
+/// The accent colour on the small dark windows and frames over the screen.
+pub fn screen_accent() -> Color32 {
+    palette(true, theme()).accent
+}
+
+/// The logo in a theme's colours, `size` pixels wide and high.
+pub fn logo_rgba(theme: usize, size: u32) -> image::RgbaImage {
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).expect("the logo's size");
+    with_theme(theme, |t| match &t.logo {
+        Logo::Drawn(logo) => {
+            let k = size as f32 / logo.size().width();
+            resvg::render(logo, resvg::tiny_skia::Transform::from_scale(k, k), &mut pixmap.as_mut());
+            Some(straight(pixmap))
+        }
+        Logo::Picture(p) => Some(image::imageops::resize(p, size, size, image::imageops::FilterType::Lanczos3)),
+    })
+    .expect("a logo")
+}
+
+/// An own logo from an SVG drawing or a picture file: square, `OWN_LOGO` wide, as a PNG in base64.
+/// A drawing may not load other files.
+pub fn own_logo(bytes: &[u8], drawing: bool) -> Result<String, String> {
+    let side = OWN_LOGO;
+    let mut square = image::RgbaImage::new(side, side);
+    if drawing {
+        // Packed drawings (SVGZ) could unpack to any size.
+        if bytes.starts_with(&[0x1f, 0x8b]) {
+            return Err("Packed drawings (SVGZ) can't be used. Save it as a plain SVG.".into());
+        }
+        let mut options = resvg::usvg::Options::default();
+        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        options.fontdb_mut().load_system_fonts();
+        let tree = resvg::usvg::Tree::from_data(bytes, &options).map_err(|_| "It isn't an SVG drawing.".to_string())?;
+        let (w, h) = (tree.size().width(), tree.size().height());
+        let k = side as f32 / w.max(h);
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side).ok_or("The drawing couldn't be made.")?;
+        let at = resvg::tiny_skia::Transform::from_row(k, 0.0, 0.0, k, (side as f32 - w * k) / 2.0, (side as f32 - h * k) / 2.0);
+        resvg::render(&tree, at, &mut pixmap.as_mut());
+        square = straight(pixmap);
+    } else {
+        let unknown = || "It isn't a PNG, JPEG, WebP or BMP picture.".to_string();
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|_| unknown())?;
+        if !matches!(reader.format(), Some(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP | image::ImageFormat::Bmp)) {
+            return Err(unknown());
+        }
+        // A small file can hold a very large picture.
+        let mut limits = image::Limits::default();
+        (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(8192), Some(8192), Some(300 * 1024 * 1024));
+        reader.limits(limits);
+        let picture = reader.decode().map_err(|_| "The picture can't be read, or it is larger than 8192 by 8192 pixels.".to_string())?.into_rgba8();
+        let k = side as f32 / picture.width().max(picture.height()) as f32;
+        let (w, h) = (((picture.width() as f32 * k).round() as u32).clamp(1, side), ((picture.height() as f32 * k).round() as u32).clamp(1, side));
+        let small = image::imageops::resize(&picture, w, h, image::imageops::FilterType::Lanczos3);
+        image::imageops::overlay(&mut square, &small, i64::from((side - w) / 2), i64::from((side - h) / 2));
+    }
+    if square.pixels().all(|p| p[3] == 0) {
+        return Err("The picture is empty.".into());
+    }
+    let mut png = Vec::new();
+    square.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    Ok(to_base64(&png))
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn to_base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { BASE64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+pub fn from_base64(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim_end_matches('=');
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut n, mut bits) = (0u32, 0);
+    for c in text.bytes() {
+        n = n << 6 | BASE64.iter().position(|b| *b == c)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((n >> bits) as u8);
+            n &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// A drawn picture with its colours as they are, not multiplied by how solid they are.
+pub fn straight(pixmap: resvg::tiny_skia::Pixmap) -> image::RgbaImage {
+    let (w, h) = (pixmap.width(), pixmap.height());
+    let mut raw = pixmap.take();
+    for pixel in raw.chunks_exact_mut(4) {
+        let alpha = u16::from(pixel[3]);
+        if alpha != 0 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+    image::RgbaImage::from_raw(w, h, raw).expect("as many bytes as the picture has")
+}
+
+/// The logo in a window, `side` wide and high.
+pub fn logo(theme: usize, side: f32, window: &Window) -> Div {
+    thread_local!(static DRAWN: RefCell<std::collections::HashMap<(usize, u32), Arc<RenderImage>>> = RefCell::default());
+    let pixels = (side * window.scale_factor()).round().max(1.0) as u32;
+    let picture = DRAWN.with_borrow_mut(|d| {
+        // Of the custom theme, only its colours of now.
+        if is_custom(theme) {
+            d.retain(|(t, _), _| !is_custom(*t) || *t == theme);
+        }
+        d.entry((theme, pixels)).or_insert_with(|| render_image(logo_rgba(theme, pixels))).clone()
+    });
+    div().flex_none().size(px(side)).child(gpui::img(picture).size_full())
+}
+
+/// The turning logo for while an update is downloaded or installed, `side` wide and high. Once `done`,
+/// it ends its turn and stands still. It keeps one picture, and lets go of it when it's off the screen.
+pub fn loading(side: f32, done: bool, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state("loading", cx, |_, cx| {
+        cx.on_release(|l: &mut Loading, cx| {
+            if let Some(old) = l.picture.take() {
+                cx.defer(move |cx| cx.drop_image(old, None));
+            }
+        })
+        .detach();
+        Loading::new(moves())
+    });
+    let (picture, old, over) = state.update(cx, |l, _| {
+        l.tick(done);
+        let (n, theme) = (l.at as usize % LOADING_FRAMES, theme());
+        let old = if l.shown != (n, theme) || l.picture.is_none() {
+            l.shown = (n, theme);
+            let new = render_image(l.paint(n, theme));
+            l.picture.replace(new)
+        } else {
+            None
+        };
+        (l.picture.clone(), old, l.over())
+    });
+    if let Some(old) = old {
+        let _ = window.drop_image(old);
+    }
+    if !over {
+        window.request_animation_frame();
+    }
+    div().flex_none().size(px(side)).children(picture.map(|p| gpui::img(p).size_full()))
+}
+
+/// 180 pictures, 60 a second. They hold light, not colour, so one set does for all themes. Each has two
+/// halves: the upper one says which blade (red), its shade (green) and shine (blue), the lower one how
+/// solid it is (red) and the shadow under it (green).
+static LOADING: &[u8] = include_bytes!("../assets/brand/loading.webp");
+const LOADING_FRAMES: usize = 180;
+
+/// Whether Windows may show animations (Settings, Accessibility, Visual effects).
+fn moves() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+    let mut on = 1i32;
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0) };
+    on != 0
+}
+
+struct Loading {
+    /// Where each frame's picture is in the file.
+    frames: Vec<&'static [u8]>,
+    /// From light to the colour on the screen; the strength of shade and shine.
+    curve: Vec<f32>,
+    shade: [f32; 256],
+    shine: [f32; 256],
+    /// From one blade's colour to the next, for this theme.
+    ramp: Option<([Color32; 5], Box<[[f32; 3]; 256]>)>,
+    moves: bool,
+    /// The frame it's at, counted on over the turns, and where it stops.
+    at: f32,
+    goal: Option<f32>,
+    speed: f32,
+    last: Instant,
+    /// The frame and theme in `picture`.
+    shown: (usize, usize),
+    picture: Option<Arc<RenderImage>>,
+}
+
+impl Loading {
+    fn new(moves: bool) -> Loading {
+        // A WebP file is a row of parts: a name, a length, the bytes. A frame's own picture comes after 16 bytes.
+        let (mut frames, mut rest) = (Vec::with_capacity(LOADING_FRAMES), &LOADING[12..]);
+        while let Some((head, after)) = rest.split_at_checked(8) {
+            let n = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+            if &head[..4] == b"ANMF" {
+                frames.extend(after.get(16..n));
+            }
+            rest = after.get(n + n % 2..).unwrap_or(&[]);
+        }
+        const GRADE: [f32; 14] = [0.004, 0.182, 0.28, 0.375, 0.471, 0.562, 0.643, 0.73, 0.812, 0.887, 0.952, 1.0, 1.0, 1.0];
+        let curve = (0..=4096)
+            .map(|i| {
+                let v = i as f32 / 4096.0;
+                let x = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 } * 13.0;
+                let k = (x as usize).min(12);
+                255.0 * (GRADE[k] + (GRADE[k + 1] - GRADE[k]) * (x - k as f32))
+            })
+            .collect();
+        let squares = |most: f32| -> [f32; 256] { std::array::from_fn(|i| (i as f32 / 255.0).powi(2) * most / 2.5 * 4096.0) };
+        Loading { frames, curve, shade: squares(1.75), shine: squares(0.3), ramp: None, moves, at: 0.0, goal: None, speed: 1.0, last: Instant::now(), shown: (0, 0), picture: None }
+    }
+
+    fn over(&self) -> bool {
+        !self.moves || self.goal.is_some_and(|g| self.at >= g)
+    }
+
+    fn tick(&mut self, done: bool) {
+        let passed = std::mem::replace(&mut self.last, Instant::now()).elapsed().as_secs_f32().min(0.1);
+        if !self.moves {
+            return;
+        }
+        if done && self.goal.is_none() {
+            // The turn ends in 0.8 seconds at most.
+            let all = LOADING_FRAMES as f32;
+            let left = if self.at == 0.0 { 0.0 } else { all - self.at % all };
+            self.goal = Some(((self.at + left) / all).round() * all);
+            self.speed = (left / 60.0 / 0.8).max(1.0);
+        }
+        self.at += passed * 60.0 * self.speed;
+        match self.goal {
+            Some(goal) => self.at = self.at.min(goal),
+            None => self.at %= LOADING_FRAMES as f32,
+        }
+    }
+
+    /// From one blade's colour to the next, in light.
+    fn ramp(theme: usize) -> [[f32; 3]; 256] {
+        let light = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        let blades = with_theme(theme, Theme::blades).map(|c| [light(c.r()), light(c.g()), light(c.b())]);
+        std::array::from_fn(|i| {
+            let x = (i as f32 / 62.5).min(4.0);
+            let k = (x as usize).min(3);
+            std::array::from_fn(|c| blades[k][c] + (blades[k + 1][c] - blades[k][c]) * (x - k as f32))
+        })
+    }
+
+    /// Frame `n` in the colours of a theme.
+    fn paint(&mut self, n: usize, theme: usize) -> image::RgbaImage {
+        let blades = with_theme(theme, Theme::blades);
+        if self.ramp.as_ref().is_none_or(|(b, _)| *b != blades) {
+            self.ramp = Some((blades, Box::new(Self::ramp(theme))));
+        }
+        let (ramp, shade, shine) = (&self.ramp.as_ref().expect("made above").1, &self.shade, &self.shine);
+        let part = self.frames[n % self.frames.len()];
+        let mut file = Vec::with_capacity(part.len() + 12);
+        file.extend_from_slice(b"RIFF");
+        file.extend_from_slice(&(part.len() as u32 + 4).to_le_bytes());
+        file.extend_from_slice(b"WEBP");
+        file.extend_from_slice(part);
+        let from = image::load_from_memory_with_format(&file, image::ImageFormat::WebP).expect("a frame of loading.webp").into_rgb8();
+        let side = from.width();
+        let (top, low) = from.as_raw().split_at(from.as_raw().len() / 2);
+        let mut to = image::RgbaImage::new(side, side);
+        for ((to, top), low) in to.pixels_mut().zip(top.chunks_exact(3)).zip(low.chunks_exact(3)) {
+            let solid = low[0] as f32;
+            let all = solid + low[1] as f32 * (1.0 - solid / 255.0);
+            if all == 0.0 {
+                continue;
+            }
+            let c = ramp[top[0] as usize].map(|v| self.curve[((v * shade[top[1] as usize] + shine[top[2] as usize]) as usize).min(4096)]);
+            let grey = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            let [r, g, b] = c.map(|v| ((grey + (v - grey) * 1.25) * solid / all).round() as u8);
+            to.0 = [r, g, b, all.round() as u8];
+        }
+        to
+    }
+}
+
+/// How far apart two colours are to the eye, 1 to 21 (WCAG); text needs 4.5.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let light = |c: Color32| {
+        let f = |v: u8| if v <= 10 { v as f32 / 3294.6 } else { ((v as f32 / 255.0 + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b()) + 0.05
+    };
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
 pub struct Palette {
     pub dark: bool,
     pub bg: Color32,
@@ -45,77 +574,123 @@ pub struct Palette {
     pub panel: Color32,
     /// The thin dark line between the menu and the page, and around the gallery tiles.
     pub edge: Color32,
-    /// The menu's icons.
-    pub icon: Color32,
+    /// The icons of the menus, from the first to the last; `icon_at` goes along them.
+    pub icons: [Color32; 17],
+    /// What's chosen: a selected button, selected text.
+    pub select: Color32,
     /// Text boxes, buttons (and under the pointer), and menus and dialogs.
     pub field: Color32,
     pub button: Color32,
     pub button_hover: Color32,
     pub window: Color32,
+    /// Text that says something is wrong, or right.
+    pub red: Color32,
+    pub green: Color32,
 }
 
-pub const DARK: Palette = Palette {
-    dark: true,
-    bg: Color32::from_rgb(0x22, 0x22, 0x22),
-    text: Color32::from_rgb(0xE8, 0xE8, 0xE8),
-    weak: Color32::from_rgb(0xA0, 0xA0, 0xA0),
-    tile: Color32::from_rgb(0x2E, 0x2E, 0x2E),
-    tile_hover: Color32::from_rgb(0x38, 0x38, 0x38),
-    sep: Color32::from_rgb(0x33, 0x33, 0x33),
-    hover: Color32::from_rgb(0x30, 0x30, 0x30),
-    accent: Color32::from_rgb(0x4F, 0xC3, 0xF7),
-    panel: Color32::from_rgb(0x27, 0x27, 0x27),
-    edge: Color32::from_rgb(0x1F, 0x1F, 0x1F),
-    icon: Color32::from_rgb(0x1E, 0xA5, 0xF0),
-    field: Color32::from_rgb(0x1A, 0x1A, 0x1A),
-    button: Color32::from_rgb(0x3C, 0x3C, 0x3C),
-    button_hover: Color32::from_rgb(0x48, 0x48, 0x48),
-    window: Color32::from_rgb(0x2A, 0x2A, 0x2A),
-};
-
-pub const LIGHT: Palette = Palette {
-    dark: false,
-    bg: Color32::from_rgb(0xF3, 0xF3, 0xF3),
-    text: Color32::from_rgb(0x1E, 0x1E, 0x1E),
-    weak: Color32::from_rgb(0x60, 0x60, 0x60),
-    tile: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-    tile_hover: Color32::from_rgb(0xE8, 0xF4, 0xFC),
-    sep: Color32::from_rgb(0xD4, 0xD4, 0xD4),
-    hover: Color32::from_rgb(0xE4, 0xE4, 0xE4),
-    accent: Color32::from_rgb(0x00, 0x78, 0xD4),
-    panel: Color32::from_rgb(0xFA, 0xFA, 0xFA),
-    edge: Color32::from_rgb(0xDA, 0xDA, 0xDA),
-    icon: Color32::from_rgb(0x00, 0x78, 0xD4),
-    field: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-    button: Color32::from_rgb(0xE6, 0xE6, 0xE6),
-    button_hover: Color32::from_rgb(0xDA, 0xDA, 0xDA),
-    window: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-};
+/// The colours of a theme in the dark or the light look.
+pub fn palette(dark: bool, theme: usize) -> Palette {
+    with_theme(theme, |t| t.looks[usize::from(dark)])
+}
 
 impl Palette {
-    /// What's chosen: a selected button, selected text.
-    pub fn select(&self) -> Color32 {
-        self.accent.gamma_multiply(0.6)
+    /// Small text, the accent colour and the icons moved as far as it takes to a contrast of 4.5 on
+    /// everything they are shown on; `select` as much of the accent colour as ordinary text allows.
+    /// `fixed`: only the colours the theme doesn't give (red, green and what's chosen).
+    fn readable(mut self, fixed: bool) -> Palette {
+        let end = if self.dark { Color32::WHITE } else { Color32::BLACK };
+        let under = self.under_text();
+        let clear = |c: Color32| (0..=50).map(|i| c.lerp_to_gamma(end, i as f32 / 50.0)).find(|c| under.iter().all(|u| contrast(*c, *u) >= 4.55)).unwrap_or(end);
+        if !fixed {
+            self.weak = clear(self.weak);
+            self.accent = clear(self.accent);
+            self.icons = self.icons.map(clear);
+        }
+        self.red = clear(self.red);
+        self.green = clear(self.green);
+        self.select = (0..=24).rev().map(|i| self.bg.lerp_to_gamma(self.accent, i as f32 / 40.0)).find(|c| contrast(*c, self.text) >= 4.55).unwrap_or(self.bg);
+        self
     }
+
+    /// What text and icons are shown on.
+    fn under_text(&self) -> [Color32; 8] {
+        [self.bg, self.tile, self.tile_hover, self.hover, self.panel, self.field, self.window, self.button]
+    }
+
+    /// The lowest contrast of a colour on what text is shown on.
+    pub fn worst_contrast(&self, c: Color32) -> f32 {
+        self.under_text().iter().map(|u| contrast(c, *u)).fold(f32::MAX, f32::min)
+    }
+
+    /// What is hard to read in these colours, with its contrast: none when all of it is 4.5 or more.
+    #[cfg(test)]
+    fn hard_to_read(&self) -> Vec<(&'static str, f32)> {
+        let under = self.under_text();
+        let worst = |cs: &[Color32]| cs.iter().flat_map(|c| under.iter().map(|u| contrast(*c, *u))).fold(f32::MAX, f32::min);
+        [("text", worst(&[self.text])), ("small text", worst(&[self.weak])), ("accent", worst(&[self.accent])), ("icons", worst(&self.icons)), ("text on accent buttons", contrast(self.on_accent(), self.accent))]
+            .into_iter()
+            .filter(|(_, c)| *c < 4.5)
+            .collect()
+    }
+
+    /// The colour of this name in a theme file.
+    pub fn colour(&self, key: &str) -> Color32 {
+        match key {
+            "bg" => self.bg,
+            "text" => self.text,
+            "weak" => self.weak,
+            "tile" => self.tile,
+            "tile_hover" => self.tile_hover,
+            "sep" => self.sep,
+            "hover" => self.hover,
+            "accent" => self.accent,
+            "panel" => self.panel,
+            "edge" => self.edge,
+            "field" => self.field,
+            "button" => self.button,
+            "button_hover" => self.button_hover,
+            _ => self.window,
+        }
+    }
+
+    /// An icon's colour at a place in a list, 0 at its top to 1 at its end: along the logo.
+    pub fn icon_at(&self, at: f32) -> Color32 {
+        self.icons[(at.clamp(0.0, 1.0) * 16.0).round() as usize]
+    }
+
+    /// A mark on the accent colour.
+    pub fn on_accent(&self) -> Color32 {
+        if self.dark { self.bg } else { Color32::WHITE }
+    }
+
+}
+
+/// The background of something under the pointer that has a colour of its own: further from its text.
+pub fn lit(back: Color32, text: Color32) -> Color32 {
+    back.lerp_to_gamma(if contrast(text, Color32::BLACK) > contrast(text, Color32::WHITE) { Color32::BLACK } else { Color32::WHITE }, 0.15)
 }
 
 thread_local! {
-    static PAL: Cell<Palette> = const { Cell::new(DARK) };
+    static PAL: Cell<Palette> = Cell::new(palette(true, theme()));
 }
 
-/// The colours in use (the theme).
+/// The colours in use.
 pub fn pal() -> Palette {
     PAL.with(|p| p.get())
 }
 
 pub fn set_theme(dark: bool) {
-    PAL.with(|p| p.set(if dark { DARK } else { LIGHT }));
+    PAL.with(|p| p.set(palette(dark, theme())));
+}
+
+/// Another colour theme, from now on: its id, and the custom theme's file.
+pub fn set_colours(id: &str, custom: &str) {
+    THEME.store(choose_theme(id, custom), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The text sizes: ordinary, and the small lines under it.
 pub const BODY: f32 = 14.0;
 pub const SMALL: f32 = 12.5;
-pub const RED: Color32 = Color32::from_rgb(0xE5, 0x73, 0x73);
 
 fn font_there(file: &str) -> bool {
     std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("Fonts").join(file).exists()
@@ -528,6 +1103,115 @@ pub fn hyperlink(s: &str, url: &str) -> Stateful<Div> {
     link(SharedString::from(format!("link-{url}")), s, move |_, _| crate::tasks::open_url(&u))
 }
 
+// ------------------------------------------------------------- release notes
+
+/// A piece of a line of notes, and how it looks.
+#[derive(Debug, PartialEq)]
+struct Bit {
+    at: Range<usize>,
+    bold: bool,
+    code: bool,
+    url: Option<String>,
+}
+
+/// A line without its marks (**bold**, `code`, [link](address), a bare address), and what they said.
+fn inline(mut s: &str, bold: bool, url: Option<&str>, all: &mut String, bits: &mut Vec<Bit>) {
+    let put = |s: &str, code: bool, url: Option<&str>, all: &mut String, bits: &mut Vec<Bit>| {
+        let from = all.len();
+        all.push_str(s);
+        if !s.is_empty() && (bold || code || url.is_some()) {
+            bits.push(Bit { at: from..all.len(), bold, code, url: url.map(Into::into) });
+        }
+    };
+    while let Some((i, mark)) = ["**", "`", "[", "https://", "http://"].into_iter().filter_map(|m| Some((s.find(m)?, m))).min() {
+        put(&s[..i], false, url, all, bits);
+        let rest = &s[i + mark.len()..];
+        let after = match mark {
+            "**" => rest.split_once("**").filter(|(t, _)| !t.is_empty()).map(|(t, after)| {
+                inline(t, true, url, all, bits);
+                after
+            }),
+            "`" => rest.split_once('`').filter(|(t, _)| !t.is_empty()).map(|(t, after)| {
+                put(t, true, url, all, bits);
+                after
+            }),
+            "[" => rest.split_once("](").filter(|(t, _)| !t.is_empty() && !t.contains(['[', ']'])).and_then(|(t, u)| {
+                let (u, after) = u.split_once(')').filter(|(u, _)| u.starts_with("http"))?;
+                inline(t, bold, Some(u), all, bits);
+                Some(after)
+            }),
+            _ if url.is_some() => None,
+            _ => {
+                let end = rest.find(|c: char| c.is_whitespace() || "<>\"`*".contains(c)).unwrap_or(rest.len());
+                let end = rest[..end].trim_end_matches(['.', ',', ';', ':', ')']).len();
+                let (u, after) = s[i..].split_at(mark.len() + end);
+                (end > 0).then(|| {
+                    put(u, false, Some(u), all, bits);
+                    after
+                })
+            }
+        };
+        s = after.unwrap_or_else(|| {
+            // Nothing closes it: it stands for itself.
+            put(mark, false, url, all, bits);
+            rest
+        });
+    }
+    put(s, false, url, all, bits);
+}
+
+/// Release notes, written in Markdown, as Sharecrab shows text: headings, lists, bold, code and links.
+pub fn notes(md: &str) -> Div {
+    let p = pal();
+    let line = |k: usize, s: &str| {
+        let (mut all, mut bits) = (String::new(), Vec::new());
+        inline(s, false, None, &mut all, &mut bits);
+        let looks: Vec<_> = bits
+            .iter()
+            .map(|b| {
+                let look = gpui::HighlightStyle {
+                    color: b.url.is_some().then(|| p.accent.into()),
+                    font_weight: b.bold.then_some(FontWeight::BOLD),
+                    background_color: b.code.then(|| p.button.into()),
+                    ..Default::default()
+                };
+                (b.at.clone(), look)
+            })
+            .collect();
+        let links: (Vec<_>, Vec<_>) = bits.into_iter().filter_map(|b| Some((b.at, b.url?))).unzip();
+        let shown = gpui::StyledText::new(all).with_highlights(looks);
+        div().min_w_0().child(gpui::InteractiveText::new(("note", k), shown).on_click(links.0, move |i, _, _| crate::tasks::open_url(&links.1[i])))
+    };
+    let shown = |k: usize, l: &str| {
+        let s = l.trim();
+        let deep = l.len() - l.trim_start().len();
+        let title = s.trim_start_matches('#');
+        if title.len() < s.len() && title.starts_with(' ') {
+            return line(k, title.trim()).font_weight(FontWeight::BOLD).text_size(px(if s.starts_with("###") { BODY } else { 16.0 })).when(k > 0, |d| d.mt(px(8.0)));
+        }
+        if s.len() > 2 && s.chars().all(|c| c == '-') {
+            return rule();
+        }
+        let item = ["- ", "* ", "+ "].iter().find_map(|m| s.strip_prefix(m)).map(|t| ("\u{2022}", t));
+        let item = item.or_else(|| s.split_once(". ").filter(|(n, _)| n.len() < 4 && n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty()).map(|(n, t)| (&s[..n.len() + 1], t)));
+        match item {
+            Some((dot, t)) => div().flex().items_start().gap(px(7.0)).pl(px(4.0 + 6.0 * deep.min(8) as f32)).child(weak(dot.to_string()).flex_none()).child(line(k, t.trim()).flex_1()),
+            None => line(k, s),
+        }
+    };
+    // The lines between two ``` are code, shown as they are.
+    let mut code = false;
+    let mut all = div().flex().flex_col().gap(px(5.0));
+    for (k, l) in md.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        if l.trim().starts_with("```") {
+            code = !code;
+        } else {
+            all = all.child(if code { div().px(px(6.0)).bg(p.button).child(l.to_string()) } else { shown(k, l) });
+        }
+    }
+    all
+}
+
 // ------------------------------------------------------------- buttons, ticks, switches
 
 #[derive(IntoElement)]
@@ -537,7 +1221,6 @@ pub struct Btn {
     label: SharedString,
     small: bool,
     strong: bool,
-    fill: Option<Color32>,
     on: bool,
     off: bool,
     flat: bool,
@@ -550,7 +1233,7 @@ pub struct Btn {
 pub fn btn(s: impl Into<SharedString>) -> Btn {
     let s: SharedString = s.into();
     let (icon, label) = lead(&s);
-    Btn { id: s.into(), icon, label: label.into(), small: false, strong: false, fill: None, on: false, off: false, flat: false, tip: "".into(), size: None, click: None }
+    Btn { id: s.into(), icon, label: label.into(), small: false, strong: false, on: false, off: false, flat: false, tip: "".into(), size: None, click: None }
 }
 
 impl Btn {
@@ -565,11 +1248,6 @@ impl Btn {
     /// The main button of a question: filled, bold.
     pub fn main(mut self) -> Self {
         self.strong = true;
-        self.fill = Some(pal().select());
-        self
-    }
-    pub fn fill(mut self, c: Color32) -> Self {
-        self.fill = Some(c);
         self
     }
     /// One of several to choose from: marked when it's the chosen one, plain otherwise.
@@ -599,9 +1277,13 @@ impl Btn {
 impl RenderOnce for Btn {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let p = pal();
-        let back = if self.on { p.select() } else { self.fill.unwrap_or(if self.flat { Color32::TRANSPARENT } else { p.button }) };
-        let over = if self.on || self.fill.is_some() { back.lerp_to_gamma(Color32::WHITE, 0.12) } else { p.button_hover };
-        let c = if self.off { p.text.gamma_multiply(0.4) } else { p.text };
+        let (back, c) = match (self.on, self.strong) {
+            (true, _) => (p.select, p.text),
+            (_, true) => (p.accent, p.on_accent()),
+            _ => (if self.flat { Color32::TRANSPARENT } else { p.button }, p.text),
+        };
+        let over = if self.on || self.strong { lit(back, c) } else { p.button_hover };
+        let (back, c) = if self.off { (if self.strong { p.button } else { back }, p.text.gamma_multiply(0.4)) } else { (back, c) };
         let mut d = div()
             .id(self.id)
             .flex()
@@ -641,7 +1323,7 @@ pub fn check(id: impl Into<ElementId>, on: bool, s: impl Into<SharedString>, set
     let p = pal();
     let s: SharedString = s.into();
     let mut d = row().id(id).gap(px(6.0)).min_h(px(22.0)).flex_none().max_w_full().cursor_pointer().child(
-        div().flex().flex_none().items_center().justify_center().size(px(16.0)).rounded(px(3.0)).border_1().border_color(if on { p.accent } else { p.weak }).bg(if on { p.accent } else { p.field }).children(on.then(|| icon("✔", 11.0, if p.dark { p.bg } else { Color32::WHITE }))),
+        div().flex().flex_none().items_center().justify_center().size(px(16.0)).rounded(px(3.0)).border_1().border_color(if on { p.accent } else { p.weak }).bg(if on { p.accent } else { p.field }).children(on.then(|| icon("✔", 11.0, p.on_accent()))),
     );
     if !s.is_empty() {
         d = d.child(text(s));
@@ -1041,7 +1723,7 @@ impl Num {
                     let (l, rr) = (r.left() + 7.0, r.right() - 7.0);
                     let x = l + (rr - l) * t;
                     b.fill(Rect::from_min_max(pos2(l - 4.0, y - 2.5), pos2(rr + 4.0, y + 2.5)), 2.5, p.button);
-                    b.fill(Rect::from_min_max(pos2(l - 4.0, y - 2.5), pos2(x, y + 2.5)), 2.5, p.select());
+                    b.fill(Rect::from_min_max(pos2(l - 4.0, y - 2.5), pos2(x, y + 2.5)), 2.5, p.select);
                     b.dot(pos2(x, y), if over { 7.0 } else { 6.0 }, if p.dark { Color32::from_gray(0xC8) } else { p.accent });
                 },
                 move |t, w, cx| {
@@ -1854,7 +2536,7 @@ impl gpui::Element for FieldText {
             }
             if empty && !self.hint.is_empty() {
                 let look = window.text_style();
-                let run = TextRun { len: self.hint.len(), font: look.font(), color: p.weak.gamma_multiply(0.75).into(), background_color: None, underline: None, strikethrough: None };
+                let run = TextRun { len: self.hint.len(), font: look.font(), color: p.weak.into(), background_color: None, underline: None, strikethrough: None };
                 let fs = look.font_size.to_pixels(window.rem_size());
                 let _ = window.text_system().shape_line(self.hint.clone(), fs, &[run], None).paint(b.origin, lh, TextAlign::Left, None, window, cx);
             }
@@ -2154,6 +2836,7 @@ impl RenderOnce for Menu {
             let h = window.use_keyed_state("menu-kept", cx, |_, _| ScrollHandle::new()).read(cx).clone();
             c = shows(c, &h).max_h(window.viewport_size().height - px(40.0)).overflow_y_scroll().track_scroll(&h);
         }
+        let last = (self.0.len().max(2) - 1) as f32;
         let line = |k: usize, label: &str, on: Option<bool>, off: bool, more: bool| {
             let (i, t) = lead(label);
             let col = if off { p.text.gamma_multiply(0.4) } else { p.text };
@@ -2162,7 +2845,7 @@ impl RenderOnce for Menu {
                 r = r.child(div().flex_none().w(px(14.0)).children((on == Some(true)).then(|| icon("✔", 12.0, p.accent))));
             }
             if icons {
-                r = r.child(div().flex_none().w(px(18.0)).children(i.map(|i| icon(&i, 15.0, if off { col } else { p.icon }))));
+                r = r.child(div().flex_none().w(px(18.0)).children(i.map(|i| icon(&i, 15.0, if off { col } else { p.icon_at(k as f32 / last) }))));
             }
             r = r.child(div().flex_1().child(SharedString::from(t)));
             if more {
@@ -2307,7 +2990,7 @@ impl RenderOnce for Drop {
                 .children(items.into_iter().enumerate().map(|(i, s)| {
                     let set = set.clone();
                     let d = reach(div().id(i).relative()).flex_none().px(px(8.0)).py(px(3.0)).rounded(px(4.0)).whitespace_nowrap().cursor_pointer().child(s);
-                    let d = if at == Some(i) { d.bg(p.select()) } else { d.hover(move |s| s.bg(p.button)) };
+                    let d = if at == Some(i) { d.bg(p.select) } else { d.hover(move |s| s.bg(p.button)) };
                     d.on_click(move |_, w, cx| {
                         close_popup(cx);
                         set(i, w, cx);
@@ -2515,24 +3198,182 @@ pub fn ask_delete(what: impl Into<SharedString>, yes: &'static str, answer: impl
     over("delete-file", 400.0, move |w, cx| no(false, w, cx), body)
 }
 
-/// A bar that fills from the left (0..1), with its text.
-pub fn progress(f: f32, s: impl Into<SharedString>) -> Div {
-    let p = pal();
-    div()
-        .relative()
-        .w_full()
-        .h(px(22.0))
-        .rounded(px(4.0))
-        .bg(p.field)
-        .overflow_hidden()
-        .child(div().absolute().top_0().left_0().bottom_0().w(relative(f.clamp(0.0, 1.0))).bg(p.select()))
-        .child(div().absolute().inset_0().flex().items_center().px(px(8.0)).child(s.into()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Every theme can be read in both looks: text, small text, links, icons, buttons, what's chosen.
+    #[test]
+    fn every_theme_can_be_read() {
+        assert_eq!(themes().len(), 20);
+        assert_eq!(themes()[find_theme("")].id, "peacock");
+        assert_eq!(find_theme("no such theme"), find_theme("peacock"));
+        for (i, t) in themes().iter().enumerate() {
+            for dark in [true, false] {
+                let p = palette(dark, i);
+                let ok = |what: &str, over: Color32, under: Color32| {
+                    let c = contrast(over, under);
+                    assert!(c >= 4.5, "{} {} {what}: {c:.2}", t.name, if dark { "dark" } else { "light" });
+                };
+                for under in [p.bg, p.tile, p.tile_hover, p.hover, p.panel, p.field, p.window, p.button] {
+                    ok("text", p.text, under);
+                    ok("small text", p.weak, under);
+                    ok("accent", p.accent, under);
+                    ok("red", p.red, under);
+                    ok("green", p.green, under);
+                    (0..=13).for_each(|n| ok("icon", p.icon_at(n as f32 / 13.0), under));
+                }
+                for (text, under) in [(p.text, p.button), (p.text, p.button_hover), (p.text, p.select), (p.text, lit(p.select, p.text)), (p.on_accent(), p.accent), (p.on_accent(), lit(p.accent, p.on_accent()))] {
+                    ok("button", text, under);
+                }
+            }
+            // The logo is drawn, round and clear in its corners.
+            let logo = logo_rgba(i, 64);
+            assert!(logo.get_pixel(0, 0)[3] == 0 && logo.get_pixel(8, 36)[3] == 255, "{}", t.name);
+        }
+    }
+
+    /// A theme file: made from a theme with its colours as shown, read back the same, and refused with a
+    /// reason when a colour is missing or wrong. The custom theme's number changes only with its logo.
+    #[test]
+    fn theme_files() {
+        let file = themes()[3].to_file("Mine");
+        let back = Theme::parse(&file, true).unwrap();
+        // The same, but for the icon colours between the five.
+        let same = |a: [Palette; 2], b: [Palette; 2]| a.iter().zip(&b).all(|(a, b)| Palette { icons: b.icons, ..*a } == *b && a.icons.iter().step_by(4).eq(b.icons.iter().step_by(4)));
+        assert_eq!((back.name.as_str(), back.id.as_str()), ("Mine", super::CUSTOM));
+        assert!(same(back.looks, themes()[3].looks) && back.logo_colours == themes()[3].logo_colours);
+        assert!(back.looks[1].hard_to_read().is_empty() && back.looks[0].hard_to_read().is_empty());
+        let mut bad = file.clone();
+        bad["dark"]["text"] = "#12345".into();
+        assert!(Theme::parse(&bad, true).err().unwrap().contains("dark colour \"text\""));
+        assert_eq!(file["logo"], themes()[3].id.as_str());
+        let mut bad = file.clone();
+        bad["logo"] = "nothing".into();
+        assert!(Theme::parse(&bad, true).err().unwrap().contains("No theme has the logo"));
+        let mut long = file.clone();
+        long["name"] = "\u{7}x".repeat(60).into();
+        assert_eq!(Theme::parse(&long, true).unwrap().name, "x".repeat(40));
+        // Its own colours stay as they are, even when hard to read.
+        let mut grey = file.clone();
+        grey["dark"]["weak"] = "#444444".into();
+        let grey_theme = Theme::parse(&grey, true).unwrap();
+        assert_eq!(grey_theme.looks[1].weak, Color32::from_rgb(0x44, 0x44, 0x44));
+        assert_eq!(grey_theme.looks[1].hard_to_read()[0].0, "small text");
+        let n = super::choose_theme(super::CUSTOM, &file.to_string());
+        assert!(is_custom(n) && same([palette(false, n), palette(true, n)], themes()[3].looks));
+        assert_eq!(super::choose_theme(super::CUSTOM, &grey.to_string()), n);
+        let mut other = file.clone();
+        other["logo"] = "gold".into();
+        assert_eq!(super::choose_theme(super::CUSTOM, &other.to_string()), n + 1);
+        // An own logo: a picture or a drawing made square; a drawing loads no other file.
+        let mut wide = image::RgbaImage::from_pixel(40, 20, image::Rgba([200, 30, 30, 255]));
+        wide.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
+        let mut png = Vec::new();
+        wide.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let mut mine = file.clone();
+        mine.as_object_mut().unwrap().remove("logo");
+        mine["logo_picture"] = super::own_logo(&png, false).unwrap().into();
+        let own = Theme::parse(&mine, true).unwrap();
+        assert!(matches!(own.logo_from(), LogoFrom::Picture(_)) && Theme::parse(&own.to_file("x"), true).is_ok());
+        let n = super::choose_theme(super::CUSTOM, &mine.to_string());
+        let small = logo_rgba(n, 32);
+        assert!(small.get_pixel(16, 16)[0] > 150 && small.get_pixel(16, 2)[3] == 0);
+        let drawing = br#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10"><image xlink:href="C:/Windows/Web/Wallpaper/Windows/img0.jpg" width="10" height="10"/></svg>"#;
+        assert_eq!(super::own_logo(drawing, true).err().unwrap(), "The picture is empty.");
+        let drawing = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="teal"/></svg>"#;
+        assert!(super::own_logo(drawing, true).is_ok() && super::own_logo(b"not a drawing", true).is_err());
+        // A small file that says it holds a very large picture, and a packed drawing, are refused.
+        let huge = |w: u32, h: u32| {
+            let chunk = |kind: &[u8], data: &[u8]| {
+                let mut c = (data.len() as u32).to_be_bytes().to_vec();
+                c.extend_from_slice(kind);
+                c.extend_from_slice(data);
+                let crc = crc32(&c[4..]);
+                c.extend_from_slice(&crc.to_be_bytes());
+                c
+            };
+            let mut head = w.to_be_bytes().to_vec();
+            head.extend_from_slice(&h.to_be_bytes());
+            head.extend_from_slice(&[1, 0, 0, 0, 0]);
+            [b"\x89PNG\r\n\x1a\n".to_vec(), chunk(b"IHDR", &head), chunk(b"IEND", &[])].concat()
+        };
+        assert!(super::own_logo(&huge(30_000, 30_000), false).err().unwrap().contains("8192"));
+        assert!(super::own_logo(&[0x1f, 0x8b, 8, 0], true).err().unwrap().contains("SVGZ"));
+        mine["logo_picture"] = super::to_base64(&huge(30_000, 30_000)).into();
+        assert!(Theme::parse(&mine, true).is_err());
+        mine["logo_picture"] = "@@@".into();
+        assert!(Theme::parse(&mine, true).err().unwrap().contains("base64"));
+        assert_eq!(super::from_base64(&super::to_base64(b"Sharecrab!")).unwrap(), b"Sharecrab!");
+        assert_eq!(super::choose_theme(super::CUSTOM, "not a theme"), find_theme(""));
+        // The example in the theme guide can be opened and read.
+        let guide = include_str!("../docs/themes.md");
+        let example = guide.split("```json").nth(1).and_then(|s| s.split("```").next()).unwrap();
+        let example = Theme::parse(&serde_json::from_str(example).unwrap(), true).unwrap();
+        assert!(example.name == "My theme" && example.looks.iter().all(|p| p.hard_to_read().is_empty()));
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(!0u32, |c, b| (0..8).fold(c ^ u32::from(*b), |c, _| if c & 1 == 1 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 }))
+    }
+
+    /// The turning logo: every frame is there, starts and ends as the logo, and stops in time once done.
+    #[test]
+    fn loading_turns_and_stops() {
+        let mut l = super::Loading::new(true);
+        let mut at_once = super::Loading::new(true);
+        at_once.tick(true);
+        assert!(at_once.over() && at_once.at == 0.0);
+        assert_eq!(l.frames.len(), super::LOADING_FRAMES);
+        let began = std::time::Instant::now();
+        for n in 0..l.frames.len() {
+            let p = l.paint(n, 0);
+            let (w, h) = p.dimensions();
+            assert!(w == h && p.get_pixel(0, 0)[3] == 0 && p.pixels().filter(|p| p[3] > 200).count() > (w * h / 8) as usize, "{n}");
+        }
+        println!("a frame takes {:.2} ms", began.elapsed().as_secs_f64() * 1000.0 / 180.0);
+        if let Ok(dir) = std::env::var("SHARECRAB_SHOT_DIR") {
+            for (n, theme) in [(0, 11), (40, 11), (90, 2), (130, 16)] {
+                l.paint(n, theme).save(format!("{dir}/loading-{n}.png")).unwrap();
+            }
+        }
+        let wait = |l: &mut super::Loading, s: f32, done: bool| {
+            for _ in 0..(s * 100.0) as u32 {
+                l.last -= std::time::Duration::from_millis(10);
+                l.tick(done);
+            }
+        };
+        wait(&mut l, 4.0, false);
+        assert!(!l.over() && (50.0..75.0).contains(&l.at), "{}", l.at);
+        wait(&mut l, 0.4, true);
+        assert!(!l.over());
+        wait(&mut l, 0.45, true);
+        assert!(l.over() && l.at as usize % super::LOADING_FRAMES == 0, "{}", l.at);
+        let mut still = super::Loading::new(false);
+        wait(&mut still, 1.0, false);
+        assert!(still.over() && still.at == 0.0);
+    }
+
+    /// Release notes: the marks go, what they said stays, and a mark that nothing closes is kept.
+    #[test]
+    fn notes_lose_their_marks() {
+        let read = |s: &str| {
+            let (mut all, mut bits) = (String::new(), Vec::new());
+            super::inline(s, false, None, &mut all, &mut bits);
+            let said = bits.iter().map(|b| format!("{}{}{}{}", &all[b.at.clone()], if b.bold { " bold" } else { "" }, if b.code { " code" } else { "" }, b.url.as_ref().map(|u| format!(" {u}")).unwrap_or_default())).collect::<Vec<_>>();
+            (all, said)
+        };
+        let is = |s: &str, all: &str, said: &[&str]| assert_eq!(read(s), (all.to_string(), said.iter().map(|s| s.to_string()).collect()), "{s}");
+        is("Select **Edit video** now.", "Select Edit video now.", &["Edit video bold"]);
+        is("v1 ([0491bc6](https://a.b/c))", "v1 (0491bc6)", &["0491bc6 https://a.b/c"]);
+        is("**See [it](https://a.b)**", "See it", &["See  bold", "it bold https://a.b"]);
+        is("All: https://a.b/v1...v2.", "All: https://a.b/v1...v2.", &["https://a.b/v1...v2 https://a.b/v1...v2"]);
+        is("Run `a **b**`", "Run a **b**", &["a **b** code"]);
+        is("[https://a.b](https://a.b)", "https://a.b", &["https:// https://a.b", "a.b https://a.b"]);
+        for s in ["2 ** 3", "a ` b", "[x] done", "[x](C:\\y)", "https:// is safe", "**", "", "\u{e6}\u{1F980}**"] {
+            is(s, s, &[]);
+        }
+    }
     #[test]
     fn labels_come_apart() {
         assert_eq!(split("🎥  Screen recording"), ("🎥", "Screen recording"));
@@ -2851,7 +3692,6 @@ pub mod geo {
         pub const TRANSPARENT: Color32 = Color32([0, 0, 0, 0]);
         pub const BLACK: Color32 = Color32::from_rgb(0, 0, 0);
         pub const WHITE: Color32 = Color32::from_rgb(255, 255, 255);
-        pub const LIGHT_BLUE: Color32 = Color32::from_rgb(0xAD, 0xD8, 0xE6);
         pub const fn from_rgb(r: u8, g: u8, b: u8) -> Color32 {
             Color32([r, g, b, 255])
         }

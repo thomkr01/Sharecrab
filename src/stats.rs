@@ -548,7 +548,7 @@ fn year_map(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, amounts:
 pub fn face(id: impl Into<ElementId>, on: bool, text: impl Into<SharedString>) -> Stateful<Div> {
     let p = pal();
     let d = div().id(id).flex().flex_none().items_center().h(px(28.0)).px(px(12.0)).rounded(px(6.0)).text_size(px(13.0)).whitespace_nowrap().cursor_pointer().child(text.into());
-    if on { d.bg(mix(p.bg, p.accent, 0.55)) } else { d.bg(p.tile).hover(move |s| s.bg(p.tile_hover)) }
+    if on { d.bg(p.select) } else { d.bg(p.tile).hover(move |s| s.bg(p.tile_hover)) }
 }
 
 /// A button of a row of choices.

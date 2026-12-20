@@ -180,7 +180,6 @@ pub fn signal_existing_instance(wake: bool) -> bool {
 #[allow(dead_code)]
 struct Host {
     shared: Arc<Shared>,
-    icon: HICON,
     registered: Vec<i32>,
     recording: Option<crate::record::Recording>,
     /// A recording that starts in a moment: its area, GIF or not, when.
@@ -235,11 +234,9 @@ unsafe fn host_thread(shared: Arc<Shared>) {
     if hwnd.is_null() {
         return;
     }
-    let icon = make_icon();
     HOST.with(|h| {
         *h.borrow_mut() = Some(Host {
             shared: shared.clone(),
-            icon,
             registered: Vec::new(),
             recording: None,
             pending: None,
@@ -250,7 +247,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
     HOST_HWND.store(hwnd as isize, Ordering::SeqCst);
     match_windows_menu_theme();
     TASKBAR_CREATED.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), Ordering::SeqCst);
-    add_tray(hwnd, icon, crate::APP_NAME);
+    add_tray(hwnd, crate::APP_NAME);
     start_key_watch();
     crate::trace("tray icon added");
     register_hotkeys(hwnd);
@@ -395,8 +392,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     // again: after Explorer restarts, or when a tray of its own starts.
     let created = TASKBAR_CREATED.load(Ordering::SeqCst);
     if created != 0 && msg == created {
-        let icon = HOST.with(|h| h.borrow().as_ref().map(|x| x.icon)).unwrap_or(null_mut());
-        add_tray(hwnd, icon, crate::APP_NAME);
+        add_tray(hwnd, crate::APP_NAME);
         if UPDATE_BADGE.load(Ordering::SeqCst) {
             set_badge(true, &format!("{} \u{2014} update ready", crate::APP_NAME));
         }
@@ -790,11 +786,11 @@ fn copy_wide(dst: &mut [u16], s: &str) {
 /// The message the taskbar sends when tray icons must be added again ("TaskbarCreated").
 static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-unsafe fn add_tray(hwnd: HWND, icon: HICON, tip: &str) {
+unsafe fn add_tray(hwnd: HWND, tip: &str) {
     let mut nid = tray_data(hwnd);
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
-    nid.hIcon = icon;
+    nid.hIcon = tray_icon();
     copy_wide(&mut nid.szTip, tip);
     Shell_NotifyIconW(NIM_ADD, &nid);
 }
@@ -822,53 +818,65 @@ unsafe fn notify(title: &str, text: &str) {
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
-/// The app icon drawn in code (a rounded square with a lens), 32 x 32.
-pub fn icon_rgba(size: u32) -> Vec<u8> {
-    let mut px = vec![0u8; (size * size * 4) as usize];
-    let s = size as f32;
-    for y in 0..size {
-        for x in 0..size {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            // rounded square
-            let r = s * 0.22;
-            let dx = (fx - s / 2.0).abs() - (s / 2.0 - r);
-            let dy = (fy - s / 2.0).abs() - (s / 2.0 - r);
-            let d = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - r;
-            let a = (0.5 - d).clamp(0.0, 1.0);
-            if a <= 0.0 {
-                continue;
+/// The logo in the theme's colours as a Windows icon, each made once; `badge`: with the dot of a
+/// waiting update.
+fn logo_icon(size: u32, badge: bool) -> HICON {
+    static MADE: std::sync::Mutex<Vec<((usize, u32, bool), isize)>> = std::sync::Mutex::new(Vec::new());
+    let key = (crate::icons::theme(), size, badge);
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, icon)) = made.iter().find(|(k, _)| *k == key) {
+        return *icon as HICON;
+    }
+    // Of the custom theme, the icons of its colours of now and of just before (still on a window until
+    // it's given the new one).
+    if crate::icons::is_custom(key.0) {
+        made.retain(|((theme, _, _), icon)| {
+            let old = crate::icons::is_custom(*theme) && theme + 1 < key.0;
+            if old {
+                unsafe { DestroyIcon(*icon as HICON) };
             }
-            let t = (fx + fy) / (2.0 * s);
-            let mut c = [
-                (40.0 + 200.0 * t) as f32,
-                (150.0 - 60.0 * t) as f32,
-                (230.0 - 150.0 * t) as f32,
-            ];
-            // lens ring
-            let cd = ((fx - s / 2.0).powi(2) + (fy - s / 2.0).powi(2)).sqrt();
-            let ring = (cd - s * 0.25).abs();
-            if ring < s * 0.07 {
-                c = [255.0, 255.0, 255.0];
-            } else if cd < s * 0.12 {
-                c = [255.0, 255.0, 255.0];
-            }
-            let i = ((y * size + x) * 4) as usize;
-            px[i] = c[0] as u8;
-            px[i + 1] = c[1] as u8;
-            px[i + 2] = c[2] as u8;
-            px[i + 3] = (a * 255.0) as u8;
+            !old
+        });
+    }
+    let mut picture = crate::icons::logo_rgba(key.0, size).into_raw();
+    if badge {
+        add_dot(&mut picture, size);
+    }
+    let icon = unsafe { icon_from_rgba(size, &picture) };
+    made.push((key, icon as isize));
+    icon
+}
+
+fn tray_icon() -> HICON {
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
+    logo_icon(size, UPDATE_BADGE.load(Ordering::SeqCst))
+}
+
+/// The logo in the theme's colours on a window's title bar and its taskbar button.
+pub fn show_logo(hwnd: isize) {
+    unsafe {
+        for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let icon = logo_icon(GetSystemMetrics(metric).max(16) as u32, false);
+            SendMessageW(hwnd as HWND, WM_SETICON, which as WPARAM, icon as LPARAM);
         }
     }
-    px
 }
 
-unsafe fn make_icon() -> HICON {
-    icon_from_rgba(&tray_rgba(false))
+/// The tray icon in the theme's colours, after another theme was chosen.
+pub fn retheme_tray() {
+    let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
+    if h.is_null() {
+        return;
+    }
+    unsafe {
+        let mut nid = tray_data(h);
+        nid.uFlags = NIF_ICON;
+        nid.hIcon = tray_icon();
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
 }
 
-unsafe fn icon_from_rgba((size, rgba): &(u32, Vec<u8>)) -> HICON {
-    let size = *size;
+unsafe fn icon_from_rgba(size: u32, rgba: &[u8]) -> HICON {
     let mut bmi: BITMAPINFO = std::mem::zeroed();
     bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
     bmi.bmiHeader.biWidth = size as i32;
@@ -1328,8 +1336,8 @@ unsafe fn do_action(action: Action, from_ui: bool) {
                     let d = ((sel.w as f64).powi(2) + (sel.h as f64).powi(2)).sqrt();
                     let angle = (sel.h as f64).atan2(sel.w as f64).to_degrees();
                     let text = format!("{} \u{00D7} {} px", sel.w, sel.h);
-                    tasks::copy_text(&text);
-                    shared.send(Event::Status(format!("{text} (copied) \u{00B7} from {}, {} \u{00B7} diagonal {d:.0} px at {angle:.1}\u{00B0}", sel.x, sel.y)));
+                    let copied = if tasks::copy_text(&text) { " (copied)" } else { "" };
+                    shared.send(Event::Status(format!("{text}{copied} \u{00B7} from {}, {} \u{00B7} diagonal {d:.0} px at {angle:.1}\u{00B0}", sel.x, sel.y)));
                 }
             }
         }
@@ -1418,8 +1426,8 @@ unsafe fn do_action(action: Action, from_ui: bool) {
                 if let Some((x, y)) = pick_point(&full, screen) {
                     let p = full.get_pixel((x - screen.x) as u32, (y - screen.y) as u32);
                     let hex = format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2]);
-                    tasks::copy_text(&hex);
-                    shared.send(Event::ColorPicked(hex));
+                    let copied = tasks::copy_text(&hex);
+                    shared.send(Event::ColorPicked(hex, copied));
                 }
             }
         }
@@ -2368,37 +2376,32 @@ unsafe fn set_badge(on: bool, tip: &str) {
     let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
     let mut nid = tray_data(h);
     nid.uFlags = NIF_ICON | NIF_TIP;
-    nid.hIcon = icon_from_rgba(&tray_rgba(on));
+    nid.hIcon = tray_icon();
     copy_wide(&mut nid.szTip, tip);
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
-/// The tray icon's picture, with an amber dot in the lower right corner for a waiting update.
-fn tray_rgba(badge: bool) -> (u32, Vec<u8>) {
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
-    let mut px = icon_rgba(size);
-    if badge {
-        let s = size as f32;
-        let (cx, cy, r) = (s * 0.76, s * 0.76, s * 0.25);
-        for y in 0..size {
-            for x in 0..size {
-                let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-                let i = ((y * size + x) * 4) as usize;
-                // A dark ring keeps the dot apart from the icon, then the dot itself.
-                let ring = (r + 1.0 - d).clamp(0.0, 1.0);
-                let dot = (r - 0.5 - d).clamp(0.0, 1.0);
-                if ring > 0.0 {
-                    let (cr, cg, cb) = if dot > 0.0 { (0xFF, 0xA8, 0x00) } else { (0x20, 0x20, 0x20) };
-                    let a = ring.max(dot);
-                    px[i] = cr;
-                    px[i + 1] = cg;
-                    px[i + 2] = cb;
-                    px[i + 3] = (px[i + 3] as f32).max(a * 255.0) as u8;
-                }
+/// An amber dot in the lower right corner of an icon, for a waiting update.
+fn add_dot(px: &mut [u8], size: u32) {
+    let s = size as f32;
+    let (cx, cy, r) = (s * 0.76, s * 0.76, s * 0.25);
+    for y in 0..size {
+        for x in 0..size {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let i = ((y * size + x) * 4) as usize;
+            // A dark ring keeps the dot apart from the icon, then the dot itself.
+            let ring = (r + 1.0 - d).clamp(0.0, 1.0);
+            let dot = (r - 0.5 - d).clamp(0.0, 1.0);
+            if ring > 0.0 {
+                let (cr, cg, cb) = if dot > 0.0 { (0xFF, 0xA8, 0x00) } else { (0x20, 0x20, 0x20) };
+                let a = ring.max(dot);
+                px[i] = cr;
+                px[i + 1] = cg;
+                px[i + 2] = cb;
+                px[i + 3] = (px[i + 3] as f32).max(a * 255.0) as u8;
             }
         }
     }
-    (size, px)
 }
 
 /// A plain tray message.
@@ -2748,7 +2751,8 @@ fn cancel_or_reset() {
 unsafe fn paint_region(st: &Region) {
     let dc = st.back;
     BitBlt(dc, 0, 0, st.w, st.h, st.dim, 0, 0, SRCCOPY);
-    let accent = 0x00F7C34F; // BGR of #4FC3F7
+    let [b, g, r, _] = crate::livepick::accent();
+    let accent = u32::from_be_bytes([0, b, g, r]);
     if let Some(sel) = current_selection(st) {
         BitBlt(dc, sel.x, sel.y, sel.w, sel.h, st.bright, sel.x, sel.y, SRCCOPY);
         let brush = CreateSolidBrush(accent);

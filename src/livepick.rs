@@ -16,8 +16,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const DIM: u8 = 110;
 /// The picked area: clear to the eye, but the layer still takes the mouse there (alpha 0 wouldn't).
 const CLEAR: u8 = 1;
-/// #4FC3F7, premultiplied B, G, R, A.
-const ACCENT: [u8; 4] = [0xF7, 0xC3, 0x4F, 0xFF];
+/// The accent colour as B, G, R, A.
+pub fn accent() -> [u8; 4] {
+    let c = crate::icons::screen_accent();
+    [c.b(), c.g(), c.r(), 0xFF]
+}
 
 struct Pick {
     w: i32,
@@ -243,7 +246,7 @@ unsafe fn draw() {
         let mut drawn = Vec::new();
         if let Some(s) = selection(st) {
             let outer = RECT { left: s.x - 2, top: s.y - 2, right: s.x + s.w + 2, bottom: s.y + s.h + 2 };
-            fill(st, outer, ACCENT);
+            fill(st, outer, accent());
             fill(st, RECT { left: s.x, top: s.y, right: s.x + s.w, bottom: s.y + s.h }, [0, 0, 0, CLEAR]);
             drawn.push(outer);
             let text = format!(" X: {} Y: {} W: {} H: {} ", s.x + st.origin.x, s.y + st.origin.y, s.w, s.h);
@@ -397,7 +400,7 @@ mod tests {
             draw();
             assert_eq!(px(300, 300), [0, 0, 0, CLEAR], "inside is clear");
             assert_eq!(px(50, 500), [0, 0, 0, DIM], "outside is dim");
-            assert_eq!(px(99, 300), ACCENT, "frame");
+            assert_eq!(px(99, 300), accent(), "frame");
             // Save it to look at (white behind the layer).
             if let Ok(dir) = std::env::var("SHARECRAB_SHOT_DIR") {
                 let mut img = image::RgbaImage::new(900, 600);

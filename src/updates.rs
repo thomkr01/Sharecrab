@@ -281,22 +281,53 @@ fn from_api(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Release
     Ok(newest_of(&v, pre))
 }
 
-/// "&lt;p&gt;Hi&lt;br&gt;there" → "Hi\nthere": the HTML of a feed entry as plain text.
+/// "&lt;p&gt;Hi&lt;br&gt;there" → "Hi\nthere": the HTML of a feed entry as the Markdown it was made from.
 fn html_text(s: &str) -> String {
-    let s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    let plain = |s: &str| s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&");
+    let s = plain(s);
     // GitHub writes a line break as "<br>" plus the newline itself: one line break.
     let s = s.replace("\r\n", "\n").replace("<br>\n", "\n").replace("<br>", "\n").replace("<br/>", "\n").replace("</p>", "\n");
     let mut out = String::new();
-    let mut inside = false;
-    for c in s.chars() {
-        match c {
-            '<' => inside = true,
-            '>' => inside = false,
-            _ if !inside => out.push(c),
+    let mut link = String::new();
+    // The lists open here, with the number of their last item (none: dots), and inside a code block?
+    let (mut lists, mut block) = (Vec::<Option<usize>>::new(), false);
+    for (i, part) in s.split('<').enumerate() {
+        let (tag, text) = if i == 0 { ("", part) } else { part.split_once('>').unwrap_or((part, "")) };
+        match tag.split_whitespace().next().unwrap_or("") {
+            "h1" | "h2" => out += "## ",
+            "h3" | "h4" | "h5" | "h6" => out += "### ",
+            "strong" | "/strong" | "b" | "/b" => out += "**",
+            "pre" | "/pre" => {
+                block = tag.starts_with("pre");
+                out += "\n```\n";
+            }
+            "code" | "/code" if !block => out.push('`'),
+            "ul" => lists.push(None),
+            "ol" => lists.push(Some(0)),
+            "/ul" | "/ol" => {
+                lists.pop();
+            }
+            "li" => {
+                out += &"  ".repeat(lists.len().saturating_sub(1));
+                match lists.last_mut() {
+                    Some(Some(n)) => {
+                        *n += 1;
+                        out += &format!("{n}. ");
+                    }
+                    _ => out += "- ",
+                }
+            }
+            "a" => {
+                link = between(tag, "href=\"", "\"").unwrap_or("").to_string();
+                out.push('[');
+            }
+            "/a" => out += &format!("]({link})"),
             _ => {}
         }
+        // A list item can hold a paragraph, which starts on a line of its own.
+        out += if out.ends_with("- ") || out.ends_with(". ") && text.trim().is_empty() { text.trim_start() } else { text };
     }
-    out.trim().to_string()
+    plain(out.trim())
 }
 
 fn between<'a>(s: &'a str, a: &str, b: &str) -> Option<&'a str> {
@@ -857,6 +888,12 @@ SHA256: B06F&lt;/p&gt;</content></entry><entry>
         let e = feed_entries(feed);
         assert_eq!(e[0].0, "v0.1-beta4", "newest first");
         assert_eq!(e[1].2, "Font change.\nSHA256: B06F");
+        let made = html_text("&lt;h2&gt;What&#39;s new&lt;/h2&gt;\n&lt;ul&gt;\n&lt;li&gt;\n&lt;p&gt;&lt;strong&gt;A&lt;/strong&gt; &amp;amp; b &amp;lt; c&lt;/p&gt;\n&lt;/li&gt;\n&lt;li&gt;&lt;a class=&quot;x&quot; href=&quot;https://a.b/c&quot;&gt;&lt;tt&gt;v1&lt;/tt&gt;&lt;/a&gt;&lt;/li&gt;\n&lt;/ul&gt;");
+        let lines: Vec<&str> = made.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines, ["## What's new", "- **A** & b < c", "- [v1](https://a.b/c)"]);
+        let made = html_text("&lt;ol&gt;\n&lt;li&gt;One\n&lt;ul&gt;\n&lt;li&gt;In it&lt;/li&gt;\n&lt;/ul&gt;\n&lt;/li&gt;\n&lt;li&gt;\n&lt;p&gt;Two&lt;/p&gt;\n&lt;/li&gt;\n&lt;/ol&gt;\n&lt;pre&gt;&lt;code&gt;a **b**\n  c&lt;/code&gt;&lt;/pre&gt;");
+        let lines: Vec<&str> = made.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines, ["1. One", "  - In it", "2. Two", "```", "a **b**", "  c", "```"]);
         let html = r#"<a href="/thomkr01/Sharecrab/releases/download/v0.1-beta4/Sharecrab-Setup.exe" rel="nofollow"><a href="/thomkr01/Sharecrab/releases/download/v0.1-beta4/Sharecrab-Setup.exe.sha256">"#;
         let (setup, sum) = pick_setup(&page_assets(html, "thomkr01/Sharecrab", "v0.1-beta4"));
         assert_eq!(setup.as_deref(), Some("https://github.com/thomkr01/Sharecrab/releases/download/v0.1-beta4/Sharecrab-Setup.exe"));

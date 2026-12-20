@@ -1873,7 +1873,7 @@ impl Editor {
             .flex_none()
             .child(wrap().children(sliders))
             .child(wrap().children(turns).child(split_line()).child(background).child(btn("Done").id("adjust-done").click(done)))
-            .children(self.note.clone().map(|n| text(n).text_color(RED)))
+            .children(self.note.clone().map(|n| text(n).text_color(pal().red)))
     }
 
     /// What to do with the picture.
@@ -1885,7 +1885,7 @@ impl Editor {
         };
         row()
             .flex_none()
-            .child(btn(done).main().fill(pal().accent.gamma_multiply(0.55)).tip(tip).click(Self::say(cx, |e| Outcome::Done(e.finish()))))
+            .child(btn(done).main().tip(tip).click(Self::say(cx, |e| Outcome::Done(e.finish()))))
             .children(self.source.is_some().then(|| btn("Save as new picture").tip("Ctrl+Shift+S").click(Self::say(cx, |e| Outcome::SaveCopy(e.finish())))))
             .child(btn("Copy").tip("Ctrl+C").click(Self::say(cx, |e| Outcome::Copy(e.finish()))))
             .child(btn("Upload").click(Self::say(cx, |e| Outcome::Upload(e.finish()))))

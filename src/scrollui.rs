@@ -296,15 +296,16 @@ pub fn extent(area: Rect, page: (i32, i32), above: i32, below: i32) -> Rect {
 /// Draw a part of the outline's window (premultiplied BGRA, `w` wide): `EDGE` pixels of `frame`
 /// around a clear middle, nothing outside it.
 fn paint_frame(px: &mut [u8], w: i32, frame: Rect, part: Rect) {
+    let accent = crate::livepick::accent();
     for y in part.y..part.y + part.h {
         let row = &mut px[(y * w * 4) as usize..][..(w * 4) as usize];
         let dy = (y - frame.y).min(frame.y + frame.h - 1 - y);
         for x in part.x..part.x + part.w {
             let d = (x - frame.x).min(frame.x + frame.w - 1 - x).min(dy);
-            // Outermost pixel dark (seen on light pages), the rest the accent blue.
+            // Outermost pixel dark (seen on light pages), the rest the accent colour.
             let colour = match d {
                 0 => [0x20, 0x20, 0x20, 255],
-                1..EDGE => [0xF7, 0xC3, 0x4F, 255],
+                1..EDGE => accent,
                 _ => [0; 4],
             };
             row[(x * 4) as usize..][..4].copy_from_slice(&colour);
@@ -407,11 +408,12 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
         DrawTextW(mem, v.as_ptr(), v.len() as i32, &mut rc, flags | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     };
     draw(&text, RECT { left: px(12), top: 0, right: px(TEXT_W - 6), bottom: r.bottom }, rgb(0xEE, 0xEE, 0xEE), DT_LEFT | DT_END_ELLIPSIS);
+    let main = crate::icons::palette(true, crate::icons::theme()).select;
     let mut left = px(TEXT_W);
     for (i, (label, bw)) in labels(auto).iter().zip(BUTTONS).enumerate() {
         let right = left + px(bw);
         let cell = RECT { left: left + px(3), top: px(5), right: right - px(3), bottom: r.bottom - px(5) };
-        let fill = CreateSolidBrush(if i == 1 { rgb(0x2A, 0x6F, 0x8E) } else { rgb(0x3A, 0x3A, 0x3E) });
+        let fill = CreateSolidBrush(if i == 1 { rgb(main.r(), main.g(), main.b()) } else { rgb(0x3A, 0x3A, 0x3E) });
         FillRect(mem, &cell, fill);
         DeleteObject(fill as _);
         draw(label, cell, rgb(0xFF, 0xFF, 0xFF), DT_CENTER);
@@ -450,7 +452,7 @@ mod tests {
         paint_frame(&mut px, w, Rect { x: 0, y: 0, w, h }, Rect { x: 0, y: 0, w, h });
         let at = |x: i32, y: i32| &px[((y * w + x) * 4) as usize..][..4];
         assert_eq!(at(0, 0), &[0x20, 0x20, 0x20, 255], "dark outer line");
-        assert_eq!(at(1, 15), &[0xF7, 0xC3, 0x4F, 255], "blue frame");
+        assert_eq!(at(1, 15), &crate::livepick::accent(), "accent frame");
         assert_eq!(at(39, 29), &[0x20, 0x20, 0x20, 255]);
         assert_eq!(at(3, 3), &[0, 0, 0, 0], "the area itself clear");
         assert_eq!(at(20, 15), &[0, 0, 0, 0]);
@@ -535,7 +537,8 @@ mod picture {
                     [px[i + 2], px[i + 1], px[i]]
                 };
                 assert_eq!(at(2, 2), [0x26, 0x26, 0x28]);
-                assert_eq!(at(TEXT_W + BUTTONS[0] + 6, 8), [0x2A, 0x6F, 0x8E], "Done is the blue one");
+                let main = crate::icons::palette(true, crate::icons::theme()).select;
+                assert_eq!(at(TEXT_W + BUTTONS[0] + 6, 8), [main.r(), main.g(), main.b()], "Done is the main one");
                 if let Ok(dir) = std::env::var("SHARECRAB_SHOT_DIR") {
                     let img = image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
                         let [r, g, b] = at(x as i32, y as i32);

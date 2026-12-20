@@ -44,7 +44,7 @@ const SETTINGS: [SettingsPart; 14] = [
     SettingsPart { icon: "\u{E909}", name: "Destinations", words: "upload imgur catbox litterbox share link", show: Part::Page(Page::Destinations), also: None, gap: false },
     SettingsPart { icon: "\u{E753}", name: "Custom uploader", words: "sxcu custom upload server", show: Part::Page(Page::CustomUploader), also: None, gap: false },
     // Then the rest.
-    SettingsPart { icon: "\u{E790}", name: "Appearance", words: "theme dark light look colour", show: Part::General(1), also: None, gap: true },
+    SettingsPart { icon: "\u{E790}", name: "Appearance", words: "theme dark light look colour custom file", show: Part::General(1), also: None, gap: true },
     SettingsPart { icon: "\u{E722}", name: "Capture", words: "pointer cursor mouse delay fullscreen game window see-through shadow fixed region scrolling auto", show: Part::Task(0), also: None, gap: false },
     SettingsPart { icon: "\u{E70F}", name: "After capture", words: "beautify effect actions programs steps", show: Part::Task(1), also: None, gap: false },
     SettingsPart { icon: "\u{E91B}", name: "Image", words: "png jpeg jpg webp quality format gallery smaller", show: Part::Task(2), also: None, gap: false },
@@ -331,6 +331,22 @@ pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option
     .detach();
 }
 
+/// What an upload's message says, and whether something went wrong: only what was done.
+fn uploaded_text(url: &str, copied: Option<bool>) -> (String, bool) {
+    match copied {
+        Some(true) => (format!("Uploaded — link copied: {url}"), false),
+        Some(false) => (format!("Uploaded, but the link couldn't be copied: {url}"), true),
+        None => (format!("Uploaded: {url}"), false),
+    }
+}
+
+#[test]
+fn an_upload_says_only_what_was_done() {
+    assert_eq!(uploaded_text("u", None), ("Uploaded: u".into(), false));
+    assert_eq!(uploaded_text("u", Some(true)), ("Uploaded — link copied: u".into(), false));
+    assert_eq!(uploaded_text("u", Some(false)), ("Uploaded, but the link couldn't be copied: u".into(), true));
+}
+
 impl App {
     /// The main window is made: put it in its place and start.
     fn placed(&mut self, (w, h): (f32, f32), aside: bool, opens: Opens, window: &mut Window, cx: &mut Context<App>) {
@@ -479,13 +495,19 @@ impl App {
             Ok("about") => app.page = Page::About,
             Ok("update-installed") => app.installed_note = Some("0.3.0".into()),
             Ok("update-popup") => {
-                app.update = Some(crate::updates::Release { version: "0.1.5".into(), page: String::new(), setup: Some("https://example.invalid/Sharecrab-Setup.exe".into()), checksum: None, notes: "What's new in this version.".into(), prerelease: false, published: String::new(), sha256: None });
+                app.update = Some(sample_update());
                 app.update_hidden = false;
             }
             Ok("update-alone") => {
-                app.update = Some(crate::updates::Release { version: "0.1.5".into(), page: String::new(), setup: Some("https://example.invalid/Sharecrab-Setup.exe".into()), checksum: None, notes: "What's new in this version.".into(), prerelease: false, published: String::new(), sha256: None });
+                app.update = Some(sample_update());
                 // The tray check shows it once the window is hidden.
                 app.update_hidden = true;
+            }
+            Ok("update-downloading") => {
+                app.update = Some(sample_update());
+                app.update_downloading = true;
+                crate::updates::preview_progress(0.42);
+                app.open_update_window(cx);
             }
             Ok("about-downloading") => {
                 app.page = Page::About;
@@ -648,8 +670,8 @@ impl App {
             }
             *g = s.clone();
         }
-        if s.dark_theme != before.dark_theme {
-            self.themed(s.dark_theme, cx);
+        if (s.dark_theme, &s.colour_theme, &s.custom_theme) != (before.dark_theme, &before.colour_theme, &before.custom_theme) {
+            self.themed(&s, cx);
         }
         if self.shot.is_none() {
             s.save();
@@ -661,8 +683,11 @@ impl App {
     }
 
     /// Every window in this theme.
-    fn themed(&mut self, dark: bool, cx: &mut Context<Self>) {
+    fn themed(&mut self, s: &Settings, cx: &mut Context<Self>) {
+        let dark = s.dark_theme;
+        set_colours(&s.colour_theme, &s.custom_theme);
         set_theme(dark);
+        crate::native::retheme_tray();
         cx.defer(move |cx| {
             for w in cx.windows() {
                 let _ = w.update(cx, |_, window, _| style_title_bar(hwnd_of(window), dark));
@@ -686,6 +711,13 @@ impl App {
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
+    }
+
+    /// Text to the clipboard, and `said` once it's really there.
+    fn copy(&mut self, text: &str, said: impl Into<String>) -> bool {
+        let copied = tasks::copy_text(text);
+        self.toast(if copied { said.into() } else { "Couldn't copy to the clipboard.".into() }, !copied);
+        copied
     }
 
     fn run(&mut self, a: Action) {
@@ -833,7 +865,7 @@ impl App {
                     history::append(&item);
                     self.items.insert(0, item);
                 }
-                Event::Uploaded { item, url, key } => {
+                Event::Uploaded { item, url, key, copied } => {
                     // Removed from the history meanwhile: back again, as its line holds what deletes it.
                     if key.is_some() && !self.items.iter().any(|i| i.id == item.id) {
                         self.items.insert(0, (*item).clone());
@@ -842,7 +874,8 @@ impl App {
                         it.uploaded(url.clone(), key);
                         history::append(it);
                     }
-                    self.toast(format!("Uploaded — link copied: {url}"), false);
+                    let (said, error) = uploaded_text(&url, copied);
+                    self.toast(said, error);
                 }
                 Event::Failed(m) => {
                     self.update_downloading = false;
@@ -872,20 +905,16 @@ impl App {
                 },
                 Event::OcrText(r) => {
                     match r {
-                        Ok(text) if text.trim().is_empty() => self.toast("No text was found in that area.", true),
-                        Ok(text) => {
+                        Ok((text, _)) if text.trim().is_empty() => self.toast("No text was found in that area.", true),
+                        Ok((text, mut copied)) => {
                             let s = self.shared.settings();
                             let in_game = s.never_leave_fullscreen && crate::gamecap::fullscreen_foreground().is_some();
-                            let mut copied = s.ocr_auto_copy;
                             if in_game {
                                 // Popping up now would throw the game out of fullscreen: copy the
                                 // text and leave it waiting in the window for later.
-                                if !copied {
-                                    tasks::copy_text(&text);
-                                    copied = true;
-                                }
+                                copied = copied || tasks::copy_text(&text);
                                 crate::native::message(
-                                    "Text copied",
+                                    if copied { "Text copied" } else { "Text found" },
                                     &format!("{} — open Sharecrab to see it all.", text.chars().take(80).collect::<String>()),
                                 );
                                 self.ocr = Some(OcrView { title: "Text from your screenshot", text, copied, link: 0 });
@@ -905,7 +934,7 @@ impl App {
                         *g = out.settings.clone();
                     }
                     out.settings.save();
-                    self.themed(out.settings.dark_theme, cx);
+                    self.themed(&out.settings, cx);
                     self.items = out.items;
                     let mut oldest_first = self.items.clone();
                     oldest_first.reverse();
@@ -930,16 +959,16 @@ impl App {
                         self.toast("No QR code was found in that area.", true);
                     } else {
                         let text = codes.join("\n");
-                        tasks::copy_text(&text);
-                        self.ocr = Some(OcrView { title: "QR code", text, copied: true, link: 0 });
+                        let copied = tasks::copy_text(&text);
+                        self.ocr = Some(OcrView { title: "QR code", text, copied, link: 0 });
                         if crate::gamecap::fullscreen_foreground().is_none() {
                             self.bring_to_front(cx);
                         }
                     }
                 }
-                Event::ColorPicked(hex) => {
-                    self.toast(format!("Colour {hex} copied"), false);
-                    crate::native::message("Colour copied", &hex);
+                Event::ColorPicked(hex, copied) => {
+                    self.toast(if copied { format!("Colour {hex} copied") } else { format!("Colour {hex}: couldn't copy it to the clipboard.") }, !copied);
+                    crate::native::message(if copied { "Colour copied" } else { "Colour picked" }, &hex);
                 }
                 Event::ClosePins => self.close_pins(cx),
                 Event::AfterCaptureWindow(b) => {
@@ -1266,7 +1295,7 @@ impl App {
                 list = list.child(separator());
             }
             let go = App::on(cx, move |app, _, _| app.open_settings(i));
-            list = list.child(page_row(c.name, c.icon, c.name, i == cur).on_click(move |_, w, cx| go(w, cx)));
+            list = list.child(page_row(c.name, i as f32 / (SETTINGS.len() - 1) as f32, c.icon, c.name, i == cur).on_click(move |_, w, cx| go(w, cx)));
         }
         let part = &SETTINGS[cur];
         let title = text(part.name).text_size(px(22.0)).line_height(px(28.0)).mb(px(10.0));
@@ -1557,8 +1586,9 @@ fn separator() -> Div {
     div().flex_none().h(px(1.0)).my(px(5.0)).ml(px(6.0)).mr(px(8.0)).bg(pal().sep)
 }
 
-/// A row of the menu; `more` shows that it opens something beside it.
-fn menu_row(id: impl Into<ElementId>, i: &str, label: &str, more: bool) -> Stateful<Div> {
+/// A row of the menu, at a place from 0 (top) to 1 (end), which gives its icon's colour; `more`
+/// shows that it opens something beside it.
+fn menu_row(id: impl Into<ElementId>, at: f32, i: &str, label: &str, more: bool) -> Stateful<Div> {
     let p = pal();
     row()
         .id(id)
@@ -1572,15 +1602,15 @@ fn menu_row(id: impl Into<ElementId>, i: &str, label: &str, more: bool) -> State
         .rounded(px(4.0))
         .cursor_pointer()
         .hover(move |d| d.bg(p.hover))
-        .child(icon(i, 16.0, p.icon))
+        .child(icon(i, 16.0, p.icon_at(at)))
         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(label.to_string())))
         .children(more.then(|| icon("\u{E76C}", 10.0, p.weak)))
 }
 
 /// A menu row that opens a page; marked while that page is showing.
-fn page_row(id: impl Into<ElementId>, i: &str, label: &str, current: bool) -> Stateful<Div> {
+fn page_row(id: impl Into<ElementId>, at: f32, i: &str, label: &str, current: bool) -> Stateful<Div> {
     let p = pal();
-    let r = reach(menu_row(id, i, label.trim_end_matches("..."), false));
+    let r = reach(menu_row(id, at, i, label.trim_end_matches("..."), false));
     if current { r.bg(p.hover).child(div().absolute().left_0().top(px(7.0)).w(px(3.0)).h(px(16.0)).rounded(px(2.0)).bg(p.accent)) } else { r }
 }
 
@@ -1594,8 +1624,12 @@ fn card_box() -> Div {
 }
 
 fn card_head(i: &str, title: &str, sub: &str) -> Div {
+    head(icon(i, CARD_ICON, pal().text).ml(px(2.0)), title, sub)
+}
+
+fn head(first: impl IntoElement, title: &str, sub: &str) -> Div {
     let lines = col().flex_1().min_w_0().gap(px(3.0)).child(text(title.to_string()).text_size(px(14.5))).children((!sub.is_empty()).then(|| small(sub.to_string()).line_height(px(16.0))));
-    row().flex_1().min_w_0().gap(px(18.0)).child(icon(i, CARD_ICON, pal().text).ml(px(2.0))).child(lines)
+    row().flex_1().min_w_0().gap(px(18.0)).child(first).child(lines)
 }
 
 /// A card: an icon, a title with a line under it, and something on the right.
@@ -1604,11 +1638,11 @@ fn card(i: &str, title: &str, sub: &str, right: impl IntoElement) -> Div {
 }
 
 /// A card whose background fills from the left up to `filled` (0..1), as a download goes.
-fn card_filled(i: &str, title: &str, sub: &str, filled: f32, right: impl IntoElement) -> Div {
+fn card_filled(turning: Div, title: &str, sub: &str, filled: f32, right: impl IntoElement) -> Div {
     card_box()
         .overflow_hidden()
-        .child(div().absolute().top_0().bottom_0().left_0().w(gpui::relative(filled.clamp(0.0, 1.0))).rounded_l(px(5.0)).bg(pal().accent.gamma_multiply(0.22)))
-        .child(row().gap(px(16.0)).child(card_head(i, title, sub)).child(row().flex_none().child(right)))
+        .child(div().absolute().top_0().bottom_0().left_0().w(gpui::relative(filled.clamp(0.0, 1.0))).rounded_l(px(5.0)).border_b_2().border_color(pal().accent).bg(pal().accent.gamma_multiply(0.08)))
+        .child(row().gap(px(16.0)).child(head(turning.ml(px(-8.0)), title, sub).gap(px(8.0))).child(row().flex_none().child(right)))
 }
 
 /// One setting as a card with an On/Off switch on the right.
@@ -2174,6 +2208,12 @@ pub fn human_size(b: u64) -> String {
     }
 }
 
+/// A made-up new version, for the pictures of the update question.
+fn sample_update() -> crate::updates::Release {
+    let notes = "## What's new\n\n**Gallery**\n\n- Right-click a picture and choose **Edit** to open it in the image editor, with everything that was in the viewer.\n- Short one.\n  - Under it, with `code`.\n1. First.\n\n## Changes since v0.1.4\n\n- Sharecrab v0.1.5 ([0123abc](https://example.invalid/commit))\n\nEverything I changed: https://example.invalid/compare/v0.1.4...v0.1.5\n\nSHA256: 69F8F7F8FEFADA2BF4BEA15B3D92FADBCB8DE84A5D1DBC839FF9007E86B195B1";
+    crate::updates::Release { version: "0.1.5".into(), page: String::new(), setup: Some("https://example.invalid/Sharecrab-Setup.exe".into()), checksum: None, notes: notes.into(), prerelease: false, published: String::new(), sha256: None }
+}
+
 /// "Bring over your ShareX setup?" with what was found and what to take.
 struct ImportPrompt {
     found: crate::sharex_import::Found,
@@ -2347,7 +2387,8 @@ pub fn style_title_bar(hwnd: isize, dark: bool) {
         let on: i32 = dark as i32;
         // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
         DwmSetWindowAttribute(hwnd as _, 20, &on as *const i32 as _, 4);
-        let p = if dark { DARK } else { LIGHT };
+        let p = palette(dark, theme());
+        crate::native::show_logo(hwnd);
         // COLORREF is 0x00BBGGRR. DWMWA_CAPTION_COLOR = 35, DWMWA_TEXT_COLOR = 36.
         let caption: u32 = (p.bg.b() as u32) << 16 | (p.bg.g() as u32) << 8 | p.bg.r() as u32;
         let text: u32 = (p.text.b() as u32) << 16 | (p.text.g() as u32) << 8 | p.text.r() as u32;
@@ -2529,6 +2570,8 @@ impl App {
 /// the anonymous pipe. The host retains the original and executes the steps.
 #[cfg(windows)]
 pub(crate) mod capture_review {
+    use super::hwnd_of;
+    use crate::icons::{lit, pal, set_theme};
     use crate::tasks::Steps;
     use gpui::{
         div, img, prelude::*, px, rgb, size, App, Bounds, Context, ObjectFit,
@@ -2641,15 +2684,7 @@ pub(crate) mod capture_review {
     }
     impl Render for Review {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let (bg, tile, fg, weak, hover, selected, mark) = if self.dark {
-                (
-                    0x141920, 0x242c36, 0xf4f7fa, 0xb6c4d4, 0x354556, 0x173c51, 0x6bd1ff,
-                )
-            } else {
-                (
-                    0xf1f5f9, 0xffffff, 0x162331, 0x425468, 0xd7e7f4, 0xd9f0ff, 0x006493,
-                )
-            };
+            let p = pal();
             let mut groups = div().id("steps").flex_1().min_h_0().overflow_y_scroll();
             let mut items = self.steps.clone();
             let enabled = items.rows().iter().filter(|(_, on)| **on).count();
@@ -2669,12 +2704,12 @@ pub(crate) mod capture_review {
                         .size(px(16.))
                         .rounded_sm()
                         .border_1()
-                        .border_color(rgb(if on { mark } else { weak }))
+                        .border_color(if on { p.accent } else { p.weak })
                         .flex()
                         .items_center()
                         .justify_center()
                         .when(on, |d| {
-                            d.child(div().rounded_sm().size(px(10.)).bg(rgb(mark)))
+                            d.child(div().rounded_sm().size(px(10.)).bg(p.accent))
                         });
                     let cell = div()
                         .id(("step", i))
@@ -2685,8 +2720,8 @@ pub(crate) mod capture_review {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .bg(rgb(if on { selected } else { tile }))
-                        .hover(move |d| d.bg(rgb(hover)))
+                        .bg(if on { p.select } else { p.tile })
+                        .hover(move |d| d.bg(if on { lit(p.select, p.text) } else { p.tile_hover }))
                         .child(tick)
                         .child(*name)
                         .on_click(cx.listener(move |view, _, _, cx| {
@@ -2696,7 +2731,7 @@ pub(crate) mod capture_review {
                     grid = grid.child(div().w(gpui::relative(0.5)).p(px(2.)).child(cell));
                 }
                 groups = groups
-                    .child(div().text_color(rgb(weak)).mb_1().child(title))
+                    .child(div().text_color(p.weak).mb_1().child(title))
                     .child(grid);
             }
             let image = div()
@@ -2709,7 +2744,7 @@ pub(crate) mod capture_review {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .bg(rgb(0x0e131a))
+                        .bg(p.field)
                         .rounded_lg()
                         .overflow_hidden()
                         .child(
@@ -2720,13 +2755,13 @@ pub(crate) mod capture_review {
                 )
                 .child(
                     div()
-                        .text_color(rgb(weak))
+                        .text_color(p.weak)
                         .child(format!("{} × {} pixels", self.w, self.h)),
                 );
             let mut footer = div().flex().items_center().gap_2().child(
                 div()
                     .flex_1()
-                    .text_color(rgb(weak))
+                    .text_color(p.weak)
                     .child(format!("{enabled} selected for this capture")),
             );
             if self.steps.upload && self.steps.delete_after {
@@ -2744,9 +2779,9 @@ pub(crate) mod capture_review {
                         .rounded_md()
                         .px_4()
                         .py_2()
-                        .bg(rgb(if confirm { 0x086b96 } else { tile }))
-                        .when(confirm, |d| d.text_color(rgb(0xffffff)))
-                        .hover(move |d| d.bg(rgb(if confirm { 0x087fb3 } else { hover })))
+                        .bg(if confirm { p.accent } else { p.button })
+                        .when(confirm, |d| d.text_color(p.on_accent()))
+                        .hover(move |d| d.bg(if confirm { lit(p.accent, p.on_accent()) } else { p.button_hover }))
                         .child(label)
                         .on_click(cx.listener(move |view, _, window, _| {
                             if confirm {
@@ -2764,8 +2799,8 @@ pub(crate) mod capture_review {
                 .gap_3()
                 .font_family("Segoe UI")
                 .text_size(px(14.))
-                .bg(rgb(bg))
-                .text_color(rgb(fg))
+                .bg(p.bg)
+                .text_color(p.text)
                 .child(div().text_size(px(23.)).child("After capture"))
                 .child(
                     div()
@@ -2785,6 +2820,7 @@ pub(crate) mod capture_review {
             std::process::exit(2)
         };
         crate::icons::run(move |cx: &mut App| {
+            set_theme(review.dark);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -2798,6 +2834,7 @@ pub(crate) mod capture_review {
                 ..Default::default()
             };
             let made = cx.open_window(options, move |window, cx| {
+                crate::ui::style_title_bar(hwnd_of(window), pal().dark);
                 window.set_window_title(&format!("After capture — {}", crate::APP_NAME));
                 cx.new(|_| review)
             });
@@ -2893,9 +2930,9 @@ mod home {
     type Lines = fn(&mut App, &mut Context<App>) -> Vec<Mi>;
 
     /// A row of the menu that opens lines beside it, made when they're shown.
-    fn opens(cx: &Context<App>, icon: &str, label: &'static str, lines: Lines) -> Popup {
+    fn opens(cx: &Context<App>, at: f32, icon: &str, label: &'static str, lines: Lines) -> Popup {
         let this = cx.weak_entity();
-        popup(label, menu_row("row", icon, label, true), move |_, cx| {
+        popup(label, menu_row("row", at, icon, label, true), move |_, cx| {
             let lines = this.update(cx, lines).unwrap_or_default();
             div().min_w(px(220.0)).child(Menu(lines)).into_any_element()
         })
@@ -2927,41 +2964,42 @@ mod home {
         // ------------------------------------------------------------- left menu
 
         pub(super) fn menu(&mut self, s: &Settings, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-            let page = |to: Page, icon: &str, label: &'static str, here: bool| {
+            let page = |at: f32, to: Page, icon: &str, label: &'static str, here: bool| {
                 let go = App::on(cx, move |app, _, _| {
                     if !here {
                         app.go(to);
                     }
                 });
-                page_row(label, icon, label, here).on_click(move |_, w, cx| go(w, cx))
+                page_row(label, at, icon, label, here).on_click(move |_, w, cx| go(w, cx))
             };
             let dir = s.screenshots_root();
+            let at = |row: u8| row as f32 / 13.0;
             let rows = div()
                 .flex()
                 .flex_col()
                 // Over the room kept for the scroll bar.
                 .mr(px(-12.0))
-                .child(page(Page::Home, Page::Home.icon(), Page::Home.title(), self.page == Page::Home))
-                .child(page(Page::History, Page::History.icon(), "History", self.page == Page::History))
+                .child(page(at(0), Page::Home, Page::Home.icon(), Page::Home.title(), self.page == Page::Home))
+                .child(page(at(1), Page::History, Page::History.icon(), "History", self.page == Page::History))
                 .child(separator())
-                .child(opens(cx, "\u{E722}", "Capture", App::capture_menu))
-                .child(opens(cx, "\u{E898}", "Upload", App::upload_menu))
-                .child(opens(cx, "\u{E945}", "Workflows", App::workflow_menu))
-                .child(opens(cx, "\u{E90F}", "Tools", App::tools_menu))
+                .child(opens(cx, at(2), "\u{E722}", "Capture", App::capture_menu))
+                .child(opens(cx, at(3), "\u{E898}", "Upload", App::upload_menu))
+                .child(opens(cx, at(4), "\u{E945}", "Workflows", App::workflow_menu))
+                .child(opens(cx, at(5), "\u{E90F}", "Tools", App::tools_menu))
                 .child(separator())
-                .child(opens(cx, "\u{E8B9}", "After capture tasks", App::after_capture_menu))
-                .child(opens(cx, "\u{E753}", "After upload tasks", App::after_upload_menu))
-                .child(opens(cx, "\u{E774}", "Destinations", App::destinations_menu))
-                .child(reach(menu_row("folder", "\u{E8B7}", "Screenshots folder...", false)).on_click(move |_, _, _| {
+                .child(opens(cx, at(6), "\u{E8B9}", "After capture tasks", App::after_capture_menu))
+                .child(opens(cx, at(7), "\u{E753}", "After upload tasks", App::after_upload_menu))
+                .child(opens(cx, at(8), "\u{E774}", "Destinations", App::destinations_menu))
+                .child(reach(menu_row("folder", at(9), "\u{E8B7}", "Screenshots folder...", false)).on_click(move |_, _, _| {
                     let _ = std::fs::create_dir_all(&dir);
                     tasks::open_path(&dir);
                 }))
-                .child(page(Page::Stats, "\u{E9D2}", "Stats...", self.page == Page::Stats))
+                .child(page(at(10), Page::Stats, "\u{E9D2}", "Stats...", self.page == Page::Stats))
                 .child(separator())
-                .child(opens(cx, "\u{EBE8}", "Debug", App::debug_menu))
+                .child(opens(cx, at(11), "\u{EBE8}", "Debug", App::debug_menu))
                 // Settings and About in the last group, beside Debug (as ShareX's last group).
-                .child(page(Page::AppSettings, "\u{E713}", "Settings...", in_settings(self.page) && self.page != Page::About))
-                .child(page(Page::About, "\u{E946}", "About...", self.page == Page::About));
+                .child(page(at(12), Page::AppSettings, "\u{E713}", "Settings...", in_settings(self.page) && self.page != Page::About))
+                .child(page(at(13), Page::About, "\u{E946}", "About...", self.page == Page::About));
             scroll("menu", rows).into_any_element()
         }
 
@@ -3064,8 +3102,7 @@ mod home {
                 }),
                 Mi::Line,
                 line(cx, "Copy a debug report", |app, _| {
-                    tasks::copy_text(&crate::applog::report(&app.shared.settings()));
-                    app.toast("Debug report copied: paste it into your message.", false);
+                    app.copy(&crate::applog::report(&app.shared.settings()), "Debug report copied: paste it into your message.");
                 })
                 .hint("Version, Windows, screens, the settings that matter (no keys, passwords or folders) and the log's last lines, ready to paste into a message or a GitHub issue."),
                 line(cx, "Save a debug report\u{2026}", |_, cx| {
@@ -3203,8 +3240,7 @@ mod home {
                 last_line(cx, "Show last capture in folder", last.clone(), |_, it, _| tasks::show_in_folder(Path::new(&it.path))),
                 last_line(cx, "Copy last picture again", last, |app, it, _| app.copy_picture(Path::new(&it.path))),
                 last_line(cx, "Copy last link", link, |app, it, _| {
-                    tasks::copy_text(&it.url);
-                    app.toast("Link copied", false);
+                    app.copy(&it.url, "Link copied");
                 }),
             ]
         }
@@ -3347,7 +3383,7 @@ mod home {
                 }
             };
             let badge = (!it.url.is_empty()).then(|| {
-                div().absolute().top(px(4.0)).right(px(4.0)).w(px(22.0)).h(px(18.0)).rounded(px(4.0)).bg(p.accent).flex().items_center().justify_center().child(icon("🔗", 11.0, Color32::WHITE))
+                div().absolute().top(px(4.0)).right(px(4.0)).w(px(22.0)).h(px(18.0)).rounded(px(4.0)).bg(p.accent).flex().items_center().justify_center().child(icon("🔗", 11.0, p.on_accent()))
             });
             let tip = format!(
                 "{}\n{} · {}{}{}",
@@ -3465,8 +3501,8 @@ mod home {
                 does("Pin to screen", |app, it, cx| app.pin_file(Path::new(&it.path), cx)).enabled(picture),
                 does("Show link as QR code", |app, it, cx| app.show_qr(QrView::new(it.url.clone(), false), cx)).enabled(online),
                 does("Read text (OCR)", |app, it, _| app.ocr_file(Path::new(&it.path))).enabled(picture),
-                does("Copy file path", |_, it, _| tasks::copy_text(&it.path)),
-                does(if online { "Copy link" } else { "Copy link (file location)" }, |_, it, _| tasks::copy_text(if it.url.is_empty() { &it.path } else { &it.url })).enabled(online || exists),
+                does("Copy file path", |_, it, _| { tasks::copy_text(&it.path); }),
+                does(if online { "Copy link" } else { "Copy link (file location)" }, |_, it, _| { tasks::copy_text(if it.url.is_empty() { &it.path } else { &it.url }); }).enabled(online || exists),
                 does(if online { "Open link" } else { "Open link (show in folder)" }, |_, it, _| if it.url.is_empty() { tasks::show_in_folder(Path::new(&it.path)) } else { tasks::open_url(&it.url) }).enabled(online || exists),
                 does("Upload", |app, it, _| tasks::start_upload(app.shared.clone(), it.clone())).enabled(exists),
                 Mi::Line,
@@ -3745,6 +3781,279 @@ mod pages {
         btn(label).choice(on).click(move |w, cx| set((), w, cx))
     }
 
+    /// Every colour theme with its logo and name, the one in use marked.
+    fn theme_list(s: &Settings, cx: &Context<App>, window: &Window) -> Div {
+        let p = pal();
+        let tile = |id: usize, on: bool| {
+            div()
+                .id(id)
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .w(px(116.0))
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if on { p.accent } else { p.sep })
+                .bg(if on { p.hover } else { p.tile })
+                .hover(move |d| d.bg(p.tile_hover))
+                .cursor_pointer()
+        };
+        let own = themes().iter().enumerate().map(|(i, t)| {
+            let set = App::put(cx, |s, id: String| s.colour_theme = id);
+            reach(tile(i, i == theme()).child(logo(i, 28.0, window)).child(t.name.clone())).on_click(move |_, w, cx| set(t.id.clone(), w, cx))
+        });
+        // The custom theme: made from the theme in use the first time.
+        let make = App::put(cx, |s, _: ()| {
+            if custom_file(s).is_none() {
+                s.custom_theme = with_theme(theme(), |t| t.to_file("Custom")).to_string();
+            }
+            s.colour_theme = CUSTOM.into();
+        });
+        let name = custom_file(s).and_then(|f| Theme::parse(&f, true).ok()).map_or("Custom".into(), |t| t.name);
+        let custom = tile(themes().len(), is_custom(theme())).child(div().flex().items_center().justify_center().size(px(28.0)).child(icon("\u{E771}", 18.0, p.accent))).child(div().min_w_0().truncate().child(name));
+        div().flex().flex_wrap().gap(px(8.0)).children(own).child(reach(custom).on_click(move |_, w, cx| make((), w, cx)))
+    }
+
+    /// The custom theme's file, when it can be read.
+    fn custom_file(s: &Settings) -> Option<serde_json::Value> {
+        serde_json::from_str(&s.custom_theme).ok().filter(|f| Theme::parse(f, true).is_ok())
+    }
+
+    /// A change to the custom theme's file.
+    fn custom_put<T: 'static>(cx: &Context<App>, f: impl Fn(&mut serde_json::Value, T) + 'static) -> impl Fn(T, &mut Window, &mut Cx) + 'static {
+        App::put(cx, move |s, v| {
+            if let Some(mut file) = custom_file(s) {
+                f(&mut file, v);
+                s.custom_theme = file.to_string();
+            }
+        })
+    }
+
+    /// The custom theme: its colours in groups beside a preview of them, its logo, its name and theme files.
+    fn custom_colours(s: &Settings, cx: &Context<App>, window: &Window) -> Div {
+        let p = pal();
+        let Some(file) = custom_file(s) else { return div() };
+        let which = if s.dark_theme { "dark" } else { "light" };
+        let own = palette(s.dark_theme, theme());
+        let load = |v: &[[u8; 4]]| v.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect::<Vec<_>>();
+        let kept = crate::colorpick::Kept { recent: load(&s.editor_recent_colors), favorites: load(&s.editor_favorite_colors) };
+        let keep = std::rc::Rc::new(App::put(cx, |s, (recent, favorites): (Vec<Color32>, Vec<Color32>)| {
+            let bytes = |v: &[Color32]| v.iter().map(|c| c.to_srgba_unmultiplied()).collect::<Vec<_>>();
+            (s.editor_recent_colors, s.editor_favorite_colors) = (bytes(&recent), bytes(&favorites));
+        }));
+        // One colour: a square of it that opens the colour wheel, what it colours, and its hex or, for
+        // text, how well it can be read. `place`: where it is in the file.
+        let chip = |label: &str, c: Color32, place: Vec<serde_json::Value>, readable: Option<f32>| {
+            let id = format!("custom-{}", place.iter().map(|v| v.to_string().replace('"', "")).collect::<Vec<_>>().join("-"));
+            let set = custom_put(cx, move |f, c: Color32| {
+                let mut at = &mut *f;
+                for key in &place {
+                    at = match key {
+                        serde_json::Value::Number(n) => &mut at[n.as_u64().unwrap_or(0) as usize],
+                        key => &mut at[key.as_str().unwrap_or("")],
+                    };
+                }
+                // Solid: a theme has no see-through colours.
+                *at = crate::colorpick::hex(Color32::from_rgb(c.r(), c.g(), c.b())).into();
+            });
+            let keep = keep.clone();
+            let under = match readable {
+                Some(r) if r < 4.5 => small(format!("\u{26A0} {:.1}:1, hard to read", (r * 10.0).floor() / 10.0)).text_color(p.red),
+                Some(r) => small(format!("{:.1}:1", (r * 10.0).floor() / 10.0)).text_color(p.weak),
+                None => small(crate::colorpick::hex(c)).text_color(p.weak),
+            };
+            row()
+                .gap(px(10.0))
+                .w(px(172.0))
+                .child(crate::colorpick::swatch(id, c, kept.clone(), set, move |r, f, w, cx| keep((r, f), w, cx)))
+                .child(col().min_w_0().child(div().truncate().child(label.to_string())).child(under))
+        };
+        let look = |key: &str, label: &str| {
+            let c = own.colour(key);
+            let readable = match key {
+                "text" | "weak" => Some(own.worst_contrast(c)),
+                "accent" => Some(own.worst_contrast(c).min(contrast(own.on_accent(), c))),
+                _ => None,
+            };
+            chip(label, c, vec![which.into(), key.into()], readable)
+        };
+        let group = |title: &str, chips: Vec<Div>| col().gap(px(8.0)).child(small(title.to_uppercase()).text_color(p.weak)).child(div().flex().flex_wrap().gap_x(px(12.0)).gap_y(px(10.0)).children(chips));
+        let groups = col()
+            .flex_1()
+            .gap(px(18.0))
+            .child(group(
+                "Backgrounds",
+                vec![look("panel", "Window"), look("bg", "Menu and title bar"), look("tile", "Cards"), look("window", "Menus and dialogs"), look("field", "Text boxes")],
+            ))
+            .child(group("Text", vec![look("text", "Text"), look("weak", "Small text")]))
+            .child(group("Accent and buttons", vec![look("accent", "Accent"), look("button", "Buttons"), look("button_hover", "Hovered button")]))
+            .child(group("Lines and states", vec![look("sep", "Lines"), look("edge", "Edges"), look("tile_hover", "Hovered card"), look("hover", "Chosen menu item")]))
+            .child(group(
+                "Menu icons, from top to bottom",
+                (0..5).map(|n| chip(&format!("Icon {}", n + 1), own.icons[n * 4], vec![which.into(), "icons".into(), n.into()], Some(own.worst_contrast(own.icons[n * 4])))).collect(),
+            ));
+        let logos = {
+            let chosen = with_theme(theme(), |t| t.logo_from().clone());
+            let tile = |id: String, on: bool| div().id(SharedString::from(id)).p(px(5.0)).rounded(px(8.0)).border_1().border_color(if on { p.accent } else { Color32::TRANSPARENT }).bg(if on { p.hover } else { Color32::TRANSPARENT }).hover(move |d| d.bg(p.tile_hover)).cursor_pointer();
+            let presets = themes().iter().enumerate().map(|(i, t)| {
+                let set = custom_put(cx, |f, id: String| {
+                    if let Some(f) = f.as_object_mut() {
+                        f.remove("logo_picture");
+                        f.insert("logo".into(), id.into());
+                    }
+                });
+                let id = t.id.clone();
+                reach(tile(format!("logo-{}", t.id), chosen == LogoFrom::Theme(t.id.clone())).tip(t.name.clone()).child(logo(i, 26.0, window))).on_click(move |_, w, cx| set(id.clone(), w, cx))
+            });
+            // The picture is read and made square away from the window.
+            let upload = App::on(cx, |_, _, cx| {
+                ask(
+                    cx,
+                    || rfd::FileDialog::new().set_title("Choose your own logo").add_filter("Drawing or picture", &["svg", "png", "jpg", "jpeg", "webp", "bmp"]).pick_file().map(|f| read_logo(&f)),
+                    |app, logo, cx| app.own_logo(logo, cx),
+                )
+            });
+            let mine = matches!(chosen, LogoFrom::Picture(_)).then(|| tile("logo-own".into(), true).tip("Your own logo").child(logo(theme(), 26.0, window)));
+            col()
+                .gap(px(8.0))
+                .child(small("LOGO").text_color(p.weak))
+                .child(div().flex().flex_wrap().gap(px(4.0)).items_center().children(presets).children(mine).child(div().ml(px(8.0)).child(btn("Your own\u{2026}").tip("An SVG drawing or a picture (PNG, JPEG, WebP or BMP), made square").click(upload))))
+        };
+        let body = col()
+            .gap(px(18.0))
+            .child(
+                row()
+                    .gap(px(8.0))
+                    .child(field("custom-name", file["name"].as_str().unwrap_or_default().to_string(), custom_put(cx, |f, v: String| f["name"] = v.into())).hint("Name").width(200.0))
+                    .child(dropdown("custom-start", themes().iter().map(|t| t.name.clone()), None, {
+                        let name = file["name"].as_str().unwrap_or_default().to_string();
+                        custom_put(cx, move |f, i: usize| *f = with_theme(i, |t| t.to_file(&name)))
+                    })
+                    .says("Start again from\u{2026}")
+                    .width(150.0)),
+            )
+            .child(row().items_start().gap(px(24.0)).child(groups).child(theme_preview(own)))
+            .child(logos)
+            .child(theme_files(cx));
+        card_below("\u{E771}", "Custom theme", &format!("Your colours for the {which} look. Switch the look above to set the colours of the other one."), body)
+    }
+
+    /// An own logo from a drawing or picture file: a square PNG in base64.
+    fn read_logo(path: &std::path::Path) -> Result<String, String> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        let drawing = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        std::fs::File::open(path)
+            .and_then(|f| f.take(8 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())
+            .and_then(|n| if n > 8 * 1024 * 1024 { Err("A logo file is at most 8 MB.".to_string()) } else { crate::icons::own_logo(&bytes, drawing) })
+    }
+
+    /// A small window in the custom theme's colours: the menu, a card, text, buttons and a text box.
+    fn theme_preview(c: Palette) -> Div {
+        let item = |glyph: &str, name: &str, at: f32, chosen: bool| {
+            let r = row().relative().gap(px(7.0)).h(px(24.0)).px(px(8.0)).rounded(px(4.0)).child(icon(glyph, 13.0, c.icon_at(at))).child(div().text_size(px(SMALL)).text_color(c.text).child(name.to_string()));
+            if chosen { r.bg(c.hover).child(div().absolute().left_0().top(px(6.0)).w(px(3.0)).h(px(12.0)).rounded(px(2.0)).bg(c.accent)) } else { r }
+        };
+        let menu = col().w(px(96.0)).h_full().flex_none().bg(c.bg).border_r_1().border_color(c.edge).p(px(6.0)).gap(px(2.0)).child(item("\u{E91B}", "Gallery", 0.0, false)).child(item("\u{E722}", "Capture", 0.33, true)).child(item("\u{E898}", "Upload", 0.66, false)).child(item("\u{E713}", "Settings", 1.0, false));
+        let button = |label: &str, back: Color32, ink: Color32| div().px(px(10.0)).h(px(24.0)).flex().items_center().rounded(px(4.0)).bg(back).text_color(ink).text_size(px(SMALL)).child(label.to_string());
+        let card = col()
+            .gap(px(2.0))
+            .p(px(8.0))
+            .rounded(px(6.0))
+            .bg(c.tile)
+            .child(div().text_size(px(SMALL)).text_color(c.text).child("A card"))
+            .child(div().text_size(px(11.0)).text_color(c.weak).child("Small text under it"));
+        let page = col()
+            .flex_1()
+            .h_full()
+            .gap(px(8.0))
+            .p(px(10.0))
+            .bg(c.panel)
+            .child(div().text_color(c.text).child("Settings"))
+            .child(card)
+            .child(div().h(px(24.0)).px(px(8.0)).flex().items_center().rounded(px(4.0)).bg(c.field).border_1().border_color(c.sep).text_size(px(SMALL)).text_color(c.weak).child("Text box"))
+            .child(row().gap(px(6.0)).child(button("Save", c.accent, c.on_accent())).child(button("Cancel", c.button, c.text)));
+        col()
+            .flex_none()
+            .gap(px(8.0))
+            .child(small("PREVIEW").text_color(pal().weak))
+            .child(row().items_start().w(px(260.0)).h(px(200.0)).bg(c.panel).rounded(px(8.0)).overflow_hidden().border_1().border_color(c.edge).child(menu).child(page))
+    }
+
+    /// Open, save and the guide for theme files.
+    fn theme_files(cx: &Context<App>) -> Div {
+        let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a theme file").add_filter("Sharecrab theme", &["json"]).pick_file(), |app, f, cx| app.open_theme(&f, cx)));
+        let save = App::on(cx, |app, _, cx| {
+            let s = app.shared.settings();
+            let Some(theme) = custom_file(&s).and_then(|f| Theme::parse(&f, true).ok()) else { return };
+            let text = serde_json::to_string_pretty(&theme.to_file(&theme.name)).unwrap_or_default();
+            let name: String = theme.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+            ask(
+                cx,
+                move || rfd::FileDialog::new().set_title("Save as a theme file").set_file_name(format!("{name}.json")).add_filter("Sharecrab theme", &["json"]).save_file(),
+                move |app, f, _| match std::fs::write(&f, &text) {
+                    Ok(()) => tasks::show_in_folder(&f),
+                    Err(e) => app.toast(format!("Couldn't save the theme file: {e}"), true),
+                },
+            );
+        });
+        let guide = |_: &mut Window, _: &mut Cx| tasks::open_url(&format!("{}/blob/main/docs/themes.md", env!("CARGO_PKG_REPOSITORY").trim_end_matches('/')));
+        row()
+            .gap(px(8.0))
+            .pt(px(12.0))
+            .border_t_1()
+            .border_color(pal().sep)
+            .child(weak("Share it as a file:"))
+            .child(btn("Save as a theme file\u{2026}").click(save))
+            .child(btn("Open a theme file\u{2026}").click(open))
+            .child(btn("Theme guide").tip("How to make a theme and share it, on GitHub").click(guide))
+    }
+
+    impl App {
+        /// A theme file becomes the custom theme, when it can be read.
+        fn open_theme(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+            use std::io::Read;
+            let mut text = String::new();
+            let theme = std::fs::File::open(path)
+                .and_then(|f| f.take(512 * 1024 + 1).read_to_string(&mut text))
+                .map_err(|e| e.to_string())
+                .and_then(|n| if n > 512 * 1024 { Err("A theme file is at most 512 KB.".to_string()) } else { Ok(()) })
+                // Notepad may put a mark of UTF-8 first.
+                .and_then(|()| serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{FEFF}')).map_err(|_| "It isn't a theme file.".to_string()))
+                .and_then(|f| Theme::parse(&f, true));
+            match theme {
+                Ok(theme) => {
+                    let file = theme.to_file(&theme.name).to_string();
+                    self.edit(cx, |s| {
+                        s.custom_theme = file;
+                        s.colour_theme = CUSTOM.into();
+                    });
+                    self.toast(format!("\u{201C}{}\u{201D} is now your custom theme.", theme.name), false);
+                }
+                Err(e) => self.toast(format!("Couldn't open the theme file. {e}"), true),
+            }
+        }
+
+        /// An own logo (from `read_logo`) in the custom theme.
+        fn own_logo(&mut self, logo: Result<String, String>, cx: &mut Context<Self>) {
+            match logo {
+                Ok(data) => self.edit(cx, |s| {
+                    if let Some(mut file) = custom_file(s) {
+                        if let Some(f) = file.as_object_mut() {
+                            f.remove("logo");
+                            f.insert("logo_picture".into(), data.into());
+                        }
+                        s.custom_theme = file.to_string();
+                    }
+                }),
+                Err(e) => self.toast(format!("Couldn't use the logo. {e}"), true),
+            }
+        }
+    }
+
     /// A card with an On/Off switch that changes a setting.
     fn toggle(cx: &Context<App>, id: &'static str, i: &str, title: &str, sub: &str, on: bool, set: impl Fn(&mut Settings, bool) + 'static) -> Div {
         card_switch(id, i, title, sub, on, App::put(cx, set))
@@ -3763,7 +4072,7 @@ mod pages {
     impl App {
         pub(super) fn settings_part(&mut self, show: Part, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
             let (id, body) = match show {
-                Part::General(k) => (("general", k), self.general_part(k, s, cx)),
+                Part::General(k) => (("general", k), self.general_part(k, s, window, cx)),
                 Part::Task(k) => (("task", k), self.task_part(k, s, cx)),
                 Part::Page(p) => (("page", 0), self.page_part(p, s, window, cx)),
             };
@@ -3773,15 +4082,17 @@ mod pages {
             d.into_any_element()
         }
 
-        fn general_part(&mut self, part: usize, s: &Settings, cx: &mut Context<Self>) -> Div {
+        fn general_part(&mut self, part: usize, s: &Settings, window: &Window, cx: &mut Context<Self>) -> Div {
             match part {
                 0 => self.start_part(s, cx),
                 1 => div().child(card(
-                    "\u{E790}",
-                    "Theme",
+                    "\u{E708}",
+                    "Look",
                     "Dark or light.",
                     row().child(pick(cx, "🌙 Dark", s.dark_theme, |s| s.dark_theme = true)).child(pick(cx, "☀ Light", !s.dark_theme, |s| s.dark_theme = false)),
-                )),
+                ))
+                .child(card_below("\u{E790}", "Theme", "The colours of Sharecrab, its icons and its logo.", theme_list(s, cx, window)))
+                .children(is_custom(theme()).then(|| custom_colours(s, cx, window))),
                 2 => {
                     let browse = App::on(cx, |_, _, cx| {
                         ask(cx, || rfd::FileDialog::new().pick_folder(), |app, d, cx| app.edit(cx, |s| s.screenshots_folder = d.display().to_string()));
@@ -4236,7 +4547,7 @@ mod pages {
             let rainbow = (0..6).map(|i| div().flex_1().h_full().bg(fade(90.0, hue(i as f32 / 6.0), hue((i + 1) as f32 / 6.0))));
             col()
                 .w(px(W))
-                .child(row().gap(px(4.0)).children(parts).child(btn("📋").small().tip("Click to copy color values").click(move |_, _| tasks::copy_text(&format!("{}, {}, {}", c[0], c[1], c[2])))))
+                .child(row().gap(px(4.0)).children(parts).child(btn("📋").small().tip("Click to copy color values").click(move |_, _| { tasks::copy_text(&format!("{}, {}, {}", c[0], c[1], c[2])); })))
                 .child(div().h(px(20.0)).rounded(px(3.0)).bg(now))
                 .child(div().relative().h(px(18.0)).flex().children(rainbow).child(div().absolute().inset_0().child(slide("hue", (h, 0.5), |[_, s, v, a], x, _| [x, s, v, a]))))
                 .child(
@@ -4504,7 +4815,7 @@ mod pages {
         let taken = (!problems.is_empty()).then(|| {
             col()
                 .mb(px(8.0))
-                .child(label(&format!("⚠ Taken by another program: {}", problems.join(", ")), RED))
+                .child(label(&format!("⚠ Taken by another program: {}", problems.join(", ")), pal().red))
                 .child(small("Tip: Windows may use Print Screen for its own Snipping Tool (Settings › Accessibility › Keyboard)."))
         });
         /// Changes one row (it's still there when the change comes).
@@ -4533,7 +4844,7 @@ mod pages {
                 check(("win", i), hk.win, "Win", at(cx, i, |h, v| h.win = v)).into_any_element(),
                 key.into_any_element(),
                 remove.into_any_element(),
-                div().id(("hotkey-same", i)).text_size(px(12.0)).line_height(px(13.0)).children(same.is_some().then(|| label(&clash, RED))).tip(clash).into_any_element(),
+                div().id(("hotkey-same", i)).text_size(px(12.0)).line_height(px(13.0)).children(same.is_some().then(|| label(&clash, pal().red))).tip(clash).into_any_element(),
             ];
             columns = std::array::from_fn({
                 let mut pairs = columns.into_iter().zip(cells);
@@ -4674,7 +4985,7 @@ mod pages {
                 .child(
                     row()
                         .child(btn(format!("Open the {} page", k.name)).small().click(move |_, _| tasks::open_url(register)))
-                        .child(btn("Copy the redirect address").small().click(|_, _| tasks::copy_text(crate::cloud::REDIRECT))),
+                        .child(btn("Copy the redirect address").small().click(|_, _| { tasks::copy_text(crate::cloud::REDIRECT); })),
                 )
                 .child(row().child(name.to_string()).child(field(format!("cloud-{}", svc.short()), key, App::put(cx, set)).width(330.0)))
                 .children(secret)
@@ -4781,19 +5092,18 @@ mod pages {
             let size = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
             let about = format!("{version} \u{B7} {}", human_size(size));
             let copy = App::on(cx, move |app, _, _| {
-                tasks::copy_text(&format!("{} {version}", crate::APP_NAME));
-                app.toast("Version copied.", false);
+                app.copy(&format!("{} {version}", crate::APP_NAME), "Version copied.");
             });
             let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
-            let licence = format!("Free software under the GNU GPL, version 3 or later ({}). Built with open-source parts under MIT, Apache-2.0, BSD, Zlib and similar licences.", env!("CARGO_PKG_LICENSE"));
             let links = [
                 ("star", "\u{E734}", "Star it on GitHub", "If Sharecrab is useful to you, it helps others find it.", repo.to_string()),
                 ("report", "\u{EBE8}", "Report a problem or ask for something", "Tell what happened or what you'd like; it's read and answered there.", format!("{repo}/issues")),
                 ("releases", "\u{E8F1}", "Releases and what's new", "Every version with its download and notes.", format!("{repo}/releases")),
-                ("licence", "\u{E7C3}", "Code and licence", &licence, repo.to_string()),
+                ("licence", "\u{E7C3}", concat!("Licence: ", env!("CARGO_PKG_LICENSE")), "The GNU General Public License. The full text is on GitHub.", format!("{repo}/blob/main/LICENSE")),
+                ("credits", "\u{E8FD}", "Third-party licences", "The open-source libraries in Sharecrab and their licences.", format!("{repo}/blob/main/CREDITS.md")),
             ];
             div()
-                .child(row().gap(px(10.0)).mt(px(8.0)).mb(px(12.0)).child(icon("\u{E722}", 34.0, pal().accent)).child(strong(crate::APP_NAME).text_size(px(28.0)).line_height(px(36.0))))
+                .child(row().gap(px(10.0)).mt(px(8.0)).mb(px(12.0)).child(logo(theme(), 40.0, window)).child(strong(crate::APP_NAME).text_size(px(28.0)).line_height(px(36.0))))
                 .child(card("\u{E8B7}", crate::APP_NAME, &about, btn("Copy").click(copy)))
                 .child(self.update_card(window, cx))
                 .child(toggle(cx, "auto-download", "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", s.auto_download_update, |s, v| s.auto_download_update = v))
@@ -4856,7 +5166,7 @@ mod pages {
                 shown
             });
             window.request_animation_frame();
-            card_filled("\u{E896}", "Updates", &status, shown, button)
+            card_filled(crate::icons::loading(40.0, false, window, cx), "Updates", &status, shown, button)
         }
     }
 
@@ -4922,7 +5232,7 @@ mod pages {
                 }))
                 .child(
                     wrap()
-                        .child(btn("Run the comparison").main().fill(p.accent.gamma_multiply(0.55)).enabled(!running).click(run))
+                        .child(btn("Run the comparison").main().enabled(!running).click(run))
                         .children(show)
                         // No spinner: its animation would count as Sharecrab's processor use.
                         .children(running.then(|| weak(progress))),
@@ -4938,7 +5248,7 @@ mod pages {
                     Err(e) => app.toast(format!("Couldn't copy: {e}"), true),
                 }
             });
-            let green = Color32::from_rgb(0x66, 0xBB, 0x6A);
+            let green = pal().green;
             let mut page = page
                 .child(strong(format!("Sharecrab better: {c}   ·   ShareX better: {x}   ·   even: {e}   ·   one side only: {u}")).text_size(px(15.0)).mt(px(6.0)))
                 .child(
@@ -4958,7 +5268,7 @@ mod pages {
                         text(human_size(f.bytes)).into_any_element(),
                         text(format!("{:.1} : 1", f.ratio)).into_any_element(),
                         text(format!("{:.0} ms", f.ms)).into_any_element(),
-                        text(format!("{:.2} %", f.exact * 100.0)).text_color(if f.exact >= 1.0 { green } else { RED }).into_any_element(),
+                        text(format!("{:.2} %", f.exact * 100.0)).text_color(if f.exact >= 1.0 { green } else { pal().red }).into_any_element(),
                         text(crate::compare::psnr_text(f.psnr)).into_any_element(),
                         text(format!("{:.2}", f.de)).into_any_element(),
                     ]
@@ -4987,7 +5297,7 @@ mod pages {
                 let rows = rows.into_iter().enumerate().map(|(i, r)| {
                     let col = match r.better {
                         Better::Sharecrab => green,
-                        Better::ShareX => RED,
+                        Better::ShareX => pal().red,
                         _ => p.weak,
                     };
                     vec![
@@ -5007,7 +5317,7 @@ mod pages {
                     let col = match has {
                         Has::Hotkey | Has::InApp => green,
                         Has::Partly => p.weak,
-                        Has::Missing => RED,
+                        Has::Missing => pal().red,
                     };
                     vec![text(*name).into_any_element(), text(has.label()).text_color(col).into_any_element(), weak(*note).into_any_element()]
                 });
@@ -5023,7 +5333,7 @@ mod pages {
                 .children(crate::compare::STANDING.iter().map(|(what, v, why)| {
                     let col = match *v {
                         "better" => green,
-                        "worse" => RED,
+                        "worse" => pal().red,
                         _ => p.weak,
                     };
                     flowing(&[(v, col, true), (what, p.text, true), (why, p.weak, false)])
@@ -5227,7 +5537,7 @@ mod dialogs {
                 .child(weak(why).max_w_full().mt(px(6.0)));
             if t.tried {
                 body = body
-                    .child(text("Some keys are still taken. Windows may only free Print Screen after you sign out once, or switch this setting off:").max_w_full().text_color(RED).mt(px(4.0)))
+                    .child(text("Some keys are still taken. Windows may only free Print Screen after you sign out once, or switch this setting off:").max_w_full().text_color(pal().red).mt(px(4.0)))
                     .child(reach(div().id("setting").relative()).max_w_full().text_color(p.accent).cursor_pointer().hover(|d| d.underline()).child(PRINT_SCREEN_SETTING).on_click(move |_, w, cx| settings(w, cx)).tip("Opens this page in Windows Settings"));
             }
             let wide = if t.tried { 104.0 } else { 130.0 };
@@ -5346,7 +5656,7 @@ mod dialogs {
                         .child(small("Move: the folder is renamed into Sharecrab (instant, no extra space). The files are no longer in two places."))
                         .child(tick("import-link", true, c.leave_link, "Leave a link at the old place so pinned folders, shortcuts and ShareX keep working", |c, v| c.leave_link = v));
                     if !c.leave_link {
-                        body = body.child(small("Without it, pins and shortcuts to the old folder break and ShareX loses these files.").text_color(RED));
+                        body = body.child(small("Without it, pins and shortcuts to the old folder break and ShareX loses these files.").text_color(pal().red));
                     }
                 }
             }
@@ -5412,9 +5722,8 @@ mod dialogs {
                 }
             });
             let copy_text = App::on(cx, |app, _, _| {
-                if let Some(q) = &app.qr {
-                    tasks::copy_text(&q.text);
-                    app.toast("Text copied", false);
+                if let Some(text) = app.qr.as_ref().map(|q| q.text.clone()) {
+                    app.copy(&text, "Text copied");
                 }
             });
             let body = col()
@@ -5516,24 +5825,17 @@ mod dialogs {
             Some(over("update-popup", 440.0, App::on(cx, |app, _, _| app.update_hidden = true), body).into_any_element())
         }
 
-        /// The update question's inside: what's new, Later and Install now (or, in the window of its
-        /// own, the download filling). None once it's put away.
+        /// The update question's inside: what's new, Later and Install now. None once it's put away.
         fn update_body(&self, cx: &Context<Self>) -> Option<Div> {
             let version = self.offered().filter(|_| !self.update_hidden)?;
             let notes = self.update.as_ref().filter(|r| r.version == version).map(|r| r.notes.clone()).unwrap_or_default();
             let said = format!("Version {version} is out; you have {}. Your settings and pictures are kept.", crate::updates::shown_version());
             let mut body = col().child(ask_head("\u{E896}", "Sharecrab has a new version", said));
             if !notes.trim().is_empty() {
-                body = body.child(div().flex().flex_col().min_h_0().mt(px(6.0)).child(scroll("update-notes", text(notes).text_size(px(SMALL))).most(110.0)));
+                body = body.child(div().flex().flex_col().min_h_0().mt(px(6.0)).child(scroll("update-notes", crate::icons::notes(&notes).text_size(px(SMALL))).most(110.0)));
             }
-            Some(if self.update_downloading && self.update_window.is_some() {
-                // The download, filling from the left as on the About page.
-                let f = crate::updates::progress().and_then(|(_, f)| f).unwrap_or(0.0);
-                body.child(progress(f, format!("Downloading… {}%", (f * 100.0).round() as u32)).mt(px(12.0)))
-            } else {
-                let answer = App::with(cx, |app, k: usize, _, cx| if k == 1 { app.install_update(cx) } else { app.update_hidden = true });
-                body.child(ask_buttons(&[("Later", false), ("Install now", true)], answer))
-            })
+            let answer = App::with(cx, |app, k: usize, _, cx| if k == 1 { app.install_update(cx) } else { app.update_hidden = true });
+            Some(body.child(ask_buttons(&[("Later", false), ("Install now", true)], answer)))
         }
 
         /// The update question as a window of its own, for when Sharecrab is in the tray.
@@ -5600,7 +5902,7 @@ mod dialogs {
             };
             let buttons = wrap()
                 .mt(px(6.0))
-                .child(button("Copy link", |_, _, url| tasks::copy_text(url)))
+                .child(button("Copy link", |_, _, url| { tasks::copy_text(url); }))
                 .child(button("Open link", |_, _, url| tasks::open_url(url)))
                 .child(button("QR code", |app, _, url| app.qr = Some(QrView::new(url.into(), false))))
                 .child(button("Open file", |_, item, _| tasks::open_path(Path::new(&item.path))))
@@ -5750,13 +6052,13 @@ mod dialogs {
             let typed = App::with(cx, |app, t, _, _| {
                 if let Some(v) = app.ocr.as_mut() {
                     v.text = t;
+                    v.copied = false;
                 }
             });
             let copy = App::on(cx, |app, _, _| {
-                if let Some(v) = app.ocr.as_mut() {
-                    tasks::copy_text(&v.text);
-                    v.copied = true;
-                    app.toast("Text copied", false);
+                if let Some(text) = app.ocr.as_ref().map(|v| v.text.clone()) {
+                    let copied = app.copy(&text, "Text copied");
+                    app.ocr.as_mut().into_iter().for_each(|v| v.copied = copied);
                 }
             });
             let pick = App::with(cx, |app, k, _, _| {
@@ -5946,12 +6248,20 @@ mod dialogs {
 
     impl Render for UpdateWindow {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let (body, filling) = self.app.update(cx, |app, cx| (app.update_body(cx), app.update_downloading));
+            let (mut body, filling) = self.app.update(cx, |app, cx| (app.update_body(cx), app.update_downloading));
             if body.is_none() {
                 // Answered, or said elsewhere.
                 window.defer(cx, |window, _| window.remove_window());
             } else if filling {
+                // (The download's progress isn't told to the window: it looks at each frame.)
                 window.request_animation_frame();
+                let (title, f) = crate::updates::progress().map_or(("Downloading the update".to_string(), None), |(v, f)| (format!("Downloading {v}"), f));
+                let lines = col()
+                    .gap(px(4.0))
+                    .child(strong(title).text_size(px(17.0)))
+                    .children(f.map(|f| text(format!("{}%", (f * 100.0).round() as u32))))
+                    .child(small("Sharecrab restarts by itself when it's ready."));
+                body = Some(row().justify_center().gap(px(16.0)).child(crate::icons::loading(128.0, false, window, cx)).child(lines));
             }
             // (Long notes get the room that's left.)
             sheet().p(px(18.0)).children(body.map(|b| b.h_full()))

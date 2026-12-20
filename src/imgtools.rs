@@ -636,7 +636,7 @@ pub(crate) mod viewer {
     //! The viewer has its own event loop. Opening a file never starts a second tray
     //! host, runs setup, or changes startup or hotkey preferences.
     use crate::associations::{IMAGES, VIDEOS};
-    use crate::icons::{geo::Color32, icon, text_font, Tipped, BODY};
+    use crate::icons::{geo::Color32, icon, lit, pal, text_font, Tipped, BODY};
     use gpui::{
         div, img, prelude::*, px, rgb, size, App, Bounds, Context, ObjectFit, RenderImage,
         StyledImage, Window, WindowBounds, WindowOptions,
@@ -775,18 +775,7 @@ pub(crate) mod viewer {
                 }
                 let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or("Invalid SVG dimensions")?;
                 resvg::render(&tree, Default::default(), &mut pixmap.as_mut());
-                let mut raw = pixmap.take();
-                for pixel in raw.chunks_exact_mut(4) {
-                    let alpha = u16::from(pixel[3]);
-                    if alpha != 0 {
-                        for channel in &mut pixel[..3] {
-                            *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-                        }
-                    }
-                }
-                return Ok(vec![Frame::new(
-                    image::RgbaImage::from_raw(w, h, raw).ok_or("Invalid SVG")?,
-                )]);
+                return Ok(vec![Frame::new(crate::icons::straight(pixmap))]);
             }
             "webp" => {
                 let d = image::codecs::webp::WebPDecoder::new(file()?).map_err(|e| e.to_string())?;
@@ -1462,14 +1451,14 @@ pub(crate) mod viewer {
                 None => format!("{} to {}   New length {}", clock(start), clock(end), clock(edit.kept())),
             };
             let view = cx.weak_entity();
-            div().h(px(58.)).flex_none().bg(rgb(0x192433)).child(pad(
+            div().h(px(58.)).flex_none().bg(pal().bg).child(pad(
                 "time-line",
                 move |b, r, _| {
                     let x = |t: f64| r.left() + SIDE + (t / length) as f32 * (r.width() - SIDE * 2.);
                     let bar = |a: f64, b: f64| Rect::from_min_max(pos2(x(a), r.top() + 12.), pos2(x(b), r.top() + 28.));
-                    let (blue, red, white) = (Color32::from_rgb(0x3d, 0x8b, 0xd9), Color32::from_rgb(0xa8, 0x3c, 0x3c), Color32::from_rgb(0xf1, 0xf5, 0xfa));
-                    b.fill(bar(0., length), 3., Color32::from_rgb(0x2b, 0x35, 0x42));
-                    b.fill(bar(start, end), 0., blue);
+                    let (kept, red, white) = (pal().accent, Color32::from_rgb(0xa8, 0x3c, 0x3c), Color32::from_rgb(0xf1, 0xf5, 0xfa));
+                    b.fill(bar(0., length), 3., pal().button);
+                    b.fill(bar(start, end), 0., kept);
                     if let Some((from, to)) = cut {
                         b.fill(bar(from, to), 0., red);
                     }
@@ -1714,10 +1703,10 @@ pub(crate) mod viewer {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .bg(gpui::rgba(0x0c1119c8))
+                            .bg(pal().field.gamma_multiply(0.78))
                             .border_2()
                             .border_color(rgb(0xf1f5fa))
-                            .hover(|s| s.bg(rgb(0x365579)))
+                            .hover(|s| s.bg(pal().button_hover))
                             // The triangle looks centred a little to the right.
                             .child(icon("\u{E768}", 48., WHITE).ml(px(6.)))
                             .on_click(cx.listener(|view, _, window, cx| {
@@ -1753,7 +1742,7 @@ pub(crate) mod viewer {
             let group = |tools: Vec<Tool>| {
                 div().flex().flex_none().items_center().gap_1().children(tools.into_iter().map(|tool| {
                     let action = tool.action;
-                    let (back, over) = if tool.main { (rgb(0x2f74b8), rgb(0x3d8bd9)) } else { (gpui::rgba(0), rgb(0x365579)) };
+                    let (back, over, ink) = if tool.main { (gpui::Hsla::from(pal().accent), lit(pal().accent, pal().on_accent()), pal().on_accent()) } else { (gpui::Hsla::from(gpui::rgba(0)), pal().button_hover, WHITE) };
                     div()
                         .id(action)
                         .flex()
@@ -1768,8 +1757,9 @@ pub(crate) mod viewer {
                         .cursor_pointer()
                         .whitespace_nowrap()
                         .bg(back)
+                        .text_color(ink)
                         .hover(move |s| s.bg(over))
-                        .when(!tool.icon.is_empty(), |d| d.child(icon(tool.icon, 16., WHITE)))
+                        .when(!tool.icon.is_empty(), |d| d.child(icon(tool.icon, 16., ink)))
                         .when(!tool.word.is_empty(), |d| d.child(tool.word))
                         .on_click(cx.listener(move |view, _, window, cx| view.press(action, window, cx)))
                         .tip(tool.tip)
@@ -1785,8 +1775,8 @@ pub(crate) mod viewer {
                 .min_h(px(BAR))
                 .px_3()
                 .py_1()
-                .bg(rgb(0x192433))
-                .child(div().flex().flex_1().items_center().child(group(left)).child(div().min_w_0().truncate().text_color(rgb(0xb4c0ce)).child(says)))
+                .bg(pal().bg)
+                .child(div().flex().flex_1().items_center().child(group(left)).child(div().min_w_0().truncate().text_color(pal().weak).child(says)))
                 .child(group(middle))
                 .child(div().flex().flex_1().justify_end().child(group(right)));
             let arrow = |id: &'static str, sign: &'static str, forward: bool| {
@@ -1805,8 +1795,8 @@ pub(crate) mod viewer {
                     .cursor_pointer()
                     .rounded_md()
                     .text_2xl()
-                    .bg(gpui::rgba(0x192433b0))
-                    .hover(|s| s.bg(rgb(0x365579)))
+                    .bg(pal().panel.gamma_multiply(0.69))
+                    .hover(|s| s.bg(pal().button_hover))
                     .child(sign)
                     .on_click(cx.listener(move |view, _, window, cx| view.step(forward, window, cx)))
             };
@@ -1829,7 +1819,7 @@ pub(crate) mod viewer {
                 .on_key_down(cx.listener(Self::key))
                 .flex()
                 .flex_col()
-                .bg(rgb(0x0c1119))
+                .bg(pal().field)
                 .font_family(text_font())
                 .text_size(px(BODY))
                 .text_color(rgb(0xf1f5fa))
@@ -1866,7 +1856,10 @@ pub(crate) mod viewer {
                 window_min_size: Some(size(px(600.), px(390.))),
                 ..Default::default()
             };
-            let made = cx.open_window(options, move |window, cx| cx.new(|cx| Viewer::new(path, window, cx)));
+            let made = cx.open_window(options, move |window, cx| {
+                crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
+                cx.new(|cx| Viewer::new(path, window, cx))
+            });
             cx.spawn(async move |cx| {
                 let made = made.await;
                 cx.update(|cx| if made.is_err() { cx.quit() } else { cx.activate(true) });

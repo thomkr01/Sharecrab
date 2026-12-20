@@ -12,15 +12,16 @@ use std::sync::{Arc, Mutex};
 pub enum Event {
     Captured(Item),
     /// `key`: what deletes the upload again; it stays out of the log.
-    Uploaded { item: Box<Item>, url: String, key: Option<String> },
+    /// `copied`: whether copying the link worked; none when it was not asked for.
+    Uploaded { item: Box<Item>, url: String, key: Option<String>, copied: Option<bool> },
     Failed(String),
     Status(String),
     Recording(bool),
     ShowWindow,
     Exit,
     HotkeyProblems(Vec<String>),
-    /// Text read from a picture (or why it couldn't be read).
-    OcrText(Result<String, String>),
+    /// Text read from a picture (or why it couldn't be read), and whether it was copied.
+    OcrText(Result<(String, bool), String>),
     /// What the AI service said about a picture.
     Analysis(Result<String, String>),
     /// A ShareX setup was brought over.
@@ -53,8 +54,8 @@ pub enum Event {
     ShowQr(String),
     /// QR codes read from the screen.
     QrFound(Vec<String>),
-    /// A colour picked from the screen (#RRGGBB).
-    ColorPicked(String),
+    /// A colour picked from the screen (#RRGGBB), and whether it was copied.
+    ColorPicked(String, bool),
     /// Show what's on the clipboard before uploading it (true: bring the window forward).
     ClipboardPreview(bool),
     /// Auto capture switched on or off.
@@ -81,11 +82,10 @@ pub fn start_ocr(shared: Arc<Shared>, img: RgbaImage) {
         let s = shared.settings();
         shared.send(Event::Status("Reading the text…".into()));
         let result = crate::ocr::read_text(&img, &s.ocr_language, s.ocr_scale, s.ocr_single_line);
-        if let Ok(text) = &result {
-            if s.ocr_auto_copy && !text.trim().is_empty() {
-                copy_text(text);
-            }
-        }
+        let result = result.map(|text| {
+            let copied = s.ocr_auto_copy && !text.trim().is_empty() && copy_text(&text);
+            (text, copied)
+        });
         shared.send(Event::OcrText(result));
     });
 }
@@ -638,10 +638,9 @@ pub fn copy_text_and_files(text: &str, files: &[std::path::PathBuf]) -> Result<(
     }
 }
 
-pub fn copy_text(text: &str) {
-    if let Ok(mut cb) = arboard::Clipboard::new() {
-        let _ = cb.set_text(text.to_string());
-    }
+/// Whether the text is on the clipboard now: say "copied" only then.
+pub fn copy_text(text: &str) -> bool {
+    arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text.to_string())).is_ok()
 }
 
 /// Ask Windows to "open" something with its default handler: the default file manager for
@@ -922,9 +921,7 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                 if s.show_qr {
                     shared.send(Event::ShowQr(url.clone()));
                 }
-                if s.copy_url {
-                    copy_text(&url);
-                }
+                let copied = s.copy_url.then(|| copy_text(&url));
                 if s.open_url {
                     open_url(&url);
                 }
@@ -936,7 +933,7 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                 if s.after_upload_window {
                     shared.send(Event::AfterUpload(Box::new((item.clone(), url.clone()))));
                 }
-                shared.send(Event::Uploaded { item: Box::new(item.clone()), url, key });
+                shared.send(Event::Uploaded { item: Box::new(item.clone()), url, key, copied });
                 if let Some(note) = note {
                     // Also when the window is in the tray.
                     crate::applog::line(&note);

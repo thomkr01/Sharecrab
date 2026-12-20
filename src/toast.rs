@@ -47,12 +47,13 @@ pub fn card(img: &image::RgbaImage, max: (u32, u32), border: u32) -> ((u32, u32)
     let (tw, th) = (((iw as f32 * k).round() as u32).max(1), ((ih as f32 * k).round() as u32).max(1));
     let thumb = image::imageops::resize(img, tw, th, image::imageops::FilterType::Triangle);
     let (w, h) = (tw + 2 * border, th + 2 * border);
+    let accent = crate::icons::screen_accent();
     let mut out = vec![0u8; (w * h * 4) as usize];
     for y in 0..h {
         for x in 0..w {
             let i = ((y * w + x) * 4) as usize;
             let edge = x == 0 || y == 0 || x == w - 1 || y == h - 1;
-            let (r, g, b) = if edge { (0x4F, 0xC3, 0xF7) } else { (0x22, 0x22, 0x22) };
+            let (r, g, b) = if edge { (accent.r(), accent.g(), accent.b()) } else { (0x22, 0x22, 0x22) };
             let (mut r, mut g, mut b) = (r as f32, g as f32, b as f32);
             if x >= border && y >= border && x < border + tw && y < border + th {
                 let p = thumb.get_pixel(x - border, y - border);
@@ -271,8 +272,8 @@ mod tests {
         let ((w, h), px) = card(&img, (400, 225), 2);
         assert_eq!((w, h), (404, 229));
         assert_eq!(px.len(), (w * h * 4) as usize);
-        // Border (BGRA) is the accent blue; the middle is the red picture.
-        assert_eq!(&px[0..4], &[0xF7, 0xC3, 0x4F, 255]);
+        // Border (BGRA) is the accent colour; the middle is the red picture.
+        assert_eq!(&px[0..4], &crate::livepick::accent());
         let mid = (((h / 2) * w + w / 2) * 4) as usize;
         assert_eq!(&px[mid..mid + 4], &[0, 0, 255, 255]);
         // A small picture isn't enlarged.
@@ -286,10 +287,11 @@ pub fn recording(gif: bool) -> std::sync::mpsc::Sender<std::path::PathBuf> {
     use crate::icons::geo::{pos2, Color32};
     let (tx, rx) = std::sync::mpsc::channel::<std::path::PathBuf>();
     if let Some(mut pm) = tiny_skia::Pixmap::new(300, 76) {
-        pm.fill(tiny_skia::Color::from_rgba8(24, 32, 46, 255));
+        let back = crate::icons::palette(true, crate::icons::theme()).bg;
+        pm.fill(tiny_skia::Color::from_rgba8(back.r(), back.g(), back.b(), 255));
         let title = if gif { "Saving GIF" } else { "Saving video" };
         crate::editor::draw_text(&mut pm, pos2(18.0, 10.0), title, Color32::WHITE, 22.0, false);
-        crate::editor::draw_text(&mut pm, pos2(18.0, 40.0), "Click to open when ready", Color32::LIGHT_BLUE, 18.0, false);
+        crate::editor::draw_text(&mut pm, pos2(18.0, 40.0), "Click to open when ready", crate::icons::screen_accent(), 18.0, false);
         if let Some(img) = image::RgbaImage::from_raw(300, 76, pm.take()) {
             let rx = std::sync::Mutex::new(Some(rx));
             show(img, Box::new(move || {

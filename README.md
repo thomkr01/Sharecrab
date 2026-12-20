@@ -1,7 +1,33 @@
-# Sharecrab
+<h1 align="center"><img src="docs/images/banner.svg" alt="Sharecrab: capture, edit and share your screen" width="100%"></h1>
 
-Screenshots, screen recordings, GIFs and uploads for Windows, written in Rust. It can bring over
-an existing ShareX setup (settings, hotkeys, destinations and history).
+<p align="center">
+  Screenshots, screen recordings, GIFs and uploads for Windows, written in Rust.<br>
+  It can bring over an existing ShareX setup (settings, hotkeys, destinations and history).
+</p>
+
+<p align="center">
+  <a href="https://github.com/thomkr01/Sharecrab/releases/latest/download/Sharecrab-Setup.exe"><img src="docs/images/download.svg" alt="Download for Windows" width="380"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/thomkr01/Sharecrab/releases/latest"><img src="https://img.shields.io/github/v/release/thomkr01/Sharecrab?style=for-the-badge&amp;label=version&amp;color=0b7c80" alt="Latest version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-2f5fe4?style=for-the-badge" alt="Licence: GPL-3.0-or-later"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/platform-Windows_x64-7a4bea?style=for-the-badge" alt="Platform: Windows x64"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> · <a href="#capturing">Capturing</a> · <a href="#editing">Editing</a> · <a href="#pictures-and-videos">Viewer</a> · <a href="#privacy">Privacy</a> · <a href="#build">Build</a>
+</p>
+
+![The Gallery with the latest captures](docs/images/gallery.png)
+
+- **Capture** the full screen, a window, a region or a long page that scrolls. Record the screen as
+  a video or a GIF. Read the text in a picture.
+- **Edit** a picture: arrows, boxes, text, numbered steps, blur, pixelate, redact and crop.
+- **Upload** to Catbox, Litterbox, Imgur, Uguu, vgy.me, Dropbox, OneDrive, Google Drive or your own
+  server. Nothing is uploaded until you choose it.
+- **Find it again** in the Gallery and the History, which stay on your PC.
+- **Choose your colours**: 20 themes, each with a dark and a light look.
 
 ## Install
 
@@ -76,8 +102,14 @@ The GPUI viewer uses Rust decoders and needs no separate VLC or FFmpeg installat
 
 ## Capturing
 
+Open **Capture** in the menu, or use a hotkey. You can change each hotkey in **Settings › Hotkeys**.
+
+![The Capture menu](docs/images/capture-menu.png)
+
 Select 24, 30 or 60 FPS for videos in **Settings › Screen recording › Frame rate**. GIFs have their
 own frame rate on the same page.
+
+![The settings for screen recording, in the light theme](docs/images/recording-settings.png)
 
 Scroll either way while dragging a region. Hold **Shift** while you scroll to capture a
 wide page from side to side. The outline follows the captured part of
@@ -88,6 +120,23 @@ scrolling in the opposite direction.
 With notifications enabled, stopping a recording shows **Click to open when ready**.
 A click waits for successful encoding and metadata cleanup. The saved-file notification
 still appears on completion.
+
+## Editing
+
+Right-click a picture in the Gallery and select **Edit in image editor**. Draw on the picture, then
+save it, copy it, upload it or pin it to the screen. **Save as new picture** keeps the original.
+
+![The image editor with a box, an arrow, text and numbered steps](docs/images/editor.png)
+
+## Themes
+
+Select a theme in **Settings › Appearance**. A theme changes the colours of Sharecrab, its icons and
+its logo. Dark or light is a separate choice.
+
+![The themes on the Appearance page](docs/images/themes.png)
+
+Click **Custom** to set each colour yourself. You can save your theme as a file and share it. The
+[theme guide](docs/themes.md) tells how to make a theme.
 
 ## Uninstall
 
@@ -111,10 +160,11 @@ Command line: `Sharecrab-Setup.exe --install --quiet` installs with the default 
 Download the source ZIP from the release or check out the matching tag.
 Install stable Rust for Windows x64 MSVC, Visual Studio C++ Build Tools with
 Desktop development with C++, and the Windows SDK including fxc.exe and mt.exe.
-From the extracted folder in PowerShell, run the following commands for v0.2.15.
+From the extracted folder in PowerShell, run the following commands.
+Set SHARECRAB_VERSION to the version that you downloaded.
 
 ```powershell
-$env:SHARECRAB_VERSION = '0.2.15'
+$env:SHARECRAB_VERSION = '0.3.4'
 $env:SHARECRAB_REPO = 'thomkr01/Sharecrab'
 $env:GPUI_FXC_PATH = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
     Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
@@ -155,5 +205,8 @@ If you switch on the unofficial Imgur option and Imgur refuses an upload, that f
 
 Sharecrab is free software under the GNU General Public License, version 3 or later
 ([LICENSE](LICENSE)): anyone may use, change and share it, and shared
-changes stay open too. It's built with open-source Rust crates under MIT, Apache-2.0,
-BSD, Zlib and similar licences ([CREDITS.md](CREDITS.md) lists each one with its licence).
+changes stay open too. It's built with open-source Rust libraries.
+[CREDITS.md](CREDITS.md) lists each one with its licence.
+
+The photos in the screenshots are from NASA ([images.nasa.gov](https://images.nasa.gov)). NASA does not
+endorse Sharecrab.

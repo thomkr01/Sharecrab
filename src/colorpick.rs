@@ -92,12 +92,19 @@ struct Picker {
     kept: Kept,
     set: Set<Color32>,
     keep: Keep,
+    /// The colour itself to click, not the rainbow circle.
+    swatch: bool,
 }
 
 /// The rainbow circle and its panel. `set` gets each new colour, `keep` the recent and favourite
 /// colours when they change.
 pub fn button(id: impl Into<SharedString>, color: Color32, kept: Kept, set: impl Fn(Color32, &mut Window, &mut App) + 'static, keep: impl Fn(Vec<Color32>, Vec<Color32>, &mut Window, &mut App) + 'static) -> impl IntoElement {
-    Picker { id: id.into(), color, kept, set: Rc::new(set), keep: Rc::new(keep) }
+    Picker { id: id.into(), color, kept, set: Rc::new(set), keep: Rc::new(keep), swatch: false }
+}
+
+/// The same panel, opened by clicking a square of the colour.
+pub fn swatch(id: impl Into<SharedString>, color: Color32, kept: Kept, set: impl Fn(Color32, &mut Window, &mut App) + 'static, keep: impl Fn(Vec<Color32>, Vec<Color32>, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    Picker { id: id.into(), color, kept, set: Rc::new(set), keep: Rc::new(keep), swatch: true }
 }
 
 impl RenderOnce for Picker {
@@ -105,7 +112,12 @@ impl RenderOnce for Picker {
         let st = window.use_keyed_state(ElementId::Name(format!("{}-pick", self.id).into()), cx, |_, _| PickState::default());
         // What it says would cover the open panel.
         let says = if st.read(cx).start.is_none() { "More colours: a colour wheel, opacity, hex, RGB or HSL, and your recent and favourite colours" } else { "" };
-        let circle = div().id("circle").size(px(22.0)).tip(says).child(pad(
+        let p = pal();
+        let circle = if self.swatch {
+            let edge = if contrast(self.color, p.tile) < 1.3 { p.weak } else { p.sep };
+            div().id("circle").size(px(30.0)).rounded(px(7.0)).border_1().border_color(edge).bg(self.color).cursor_pointer().hover(move |d| d.border_color(p.text)).tip("Change this colour")
+        } else {
+            div().id("circle").size(px(22.0)).tip(says).child(pad(
             SharedString::from(format!("{}-circle", self.id)),
             |b, r, over| {
                 // A small colour wheel: every hue around, white in the middle.
@@ -116,7 +128,8 @@ impl RenderOnce for Picker {
                 }
             },
             |_, _, _| {},
-        ));
+        ))
+        };
         let closed = {
             let (st, color, kept, keep) = (st.clone(), self.color, self.kept.clone(), self.keep.clone());
             move |w: &mut Window, cx: &mut App| {
@@ -155,7 +168,7 @@ fn checker(b: &mut Brush, rect: Rect, cell: f32) {
 }
 
 fn panel(p: Picker, st: Entity<PickState>, cx: &App) -> AnyElement {
-    let Picker { id, color, kept, set, keep } = p;
+    let Picker { id, color, kept, set, keep, .. } = p;
     let (hsva, shown, bad, start) = {
         let s = st.read(cx);
         (s.hsva, s.text.clone(), s.text_bad, s.start.unwrap_or(color))
@@ -181,7 +194,7 @@ fn panel(p: Picker, st: Entity<PickState>, cx: &App) -> AnyElement {
         .hint("#FF8800, rgb(255 136 0), hsl(32 100% 50%), orange")
         .tip("Type a colour: hex (#F80, #FF8800, #FF880080), rgb(255, 136, 0), rgba(…, 0.5), hsl(32, 100%, 50%), hsv(32, 100%, 100%), a name, or three numbers");
     if bad {
-        text_box = text_box.color(RED);
+        text_box = text_box.color(pal().red);
     }
     let fav = kept.favorites.contains(&color);
     let star = {
@@ -279,7 +292,7 @@ fn panel(p: Picker, st: Entity<PickState>, cx: &App) -> AnyElement {
                     checker(b, r.shrink(1.0), 4.0);
                 }
                 b.fill(r.shrink(1.0), 3.0, c);
-                let edge = if on { pal().select() } else if over { Color32::WHITE } else { Color32::from_gray(70) };
+                let edge = if on { pal().select } else if over { Color32::WHITE } else { Color32::from_gray(70) };
                 b.edge(r, 4.0, if on { 2.0 } else { 1.0 }, edge);
             },
             move |t, w, cx| {

@@ -198,7 +198,7 @@ impl Default for ToolPage {
             model: (String::new(), true),
             hosts: String::new(),
             net: Default::default(),
-            colour: Color32::from_rgb(0x4F, 0xC3, 0xF7),
+            colour: pal().accent,
             link: String::new(),
             wins: Vec::new(),
             wins_at: None,
@@ -251,7 +251,7 @@ impl ToolPage {
         page = page
             .child(div().mt(px(6.0)).child(btn("Run").enabled(!d.running && (!self.files.is_empty() || self.tool.no_files())).click(act(cx, move |t| t.run(w.clone())))))
             .children(d.running.then(|| text("Working…")))
-            .children(d.error.clone().map(|e| text(e).text_color(RED)));
+            .children(d.error.clone().map(|e| text(e).text_color(pal().red)));
         for (i, f) in d.files.iter().enumerate() {
             let (a, b) = (f.clone(), f.clone());
             page = page.child(
@@ -264,7 +264,7 @@ impl ToolPage {
         if !d.text.is_empty() {
             let t = d.text.clone();
             page = page
-                .child(btn("Copy").click(move |_, _| crate::tasks::copy_text(&t)))
+                .child(btn("Copy").click(move |_, _| { crate::tasks::copy_text(&t); }))
                 .child(mono().w_full().child(field("tool-text", d.text.clone(), |_, _, _| {}).rows(1, usize::MAX).font_size(MONO).bare().fixed()));
         }
         page.into_any_element()
@@ -331,7 +331,7 @@ impl ToolPage {
                         t.colour = Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
                     }
                 });
-                let ways = ways.into_iter().enumerate().map(|(i, way)| row().child(mono().child(way.clone())).child(btn("Copy").id(("copy", i)).small().click(move |_, _| crate::tasks::copy_text(&way))));
+                let ways = ways.into_iter().enumerate().map(|(i, way)| row().child(mono().child(way.clone())).child(btn("Copy").id(("copy", i)).small().click(move |_, _| { crate::tasks::copy_text(&way); })));
                 let pick = btn("Pick a colour from the screen").click(|_, _| {
                     #[cfg(windows)]
                     crate::native::run(crate::settings::Action::ColorPicker, true);
@@ -381,7 +381,7 @@ impl ToolPage {
                     .collect();
                 page.child(text("Borderless fills the window's monitor without its title bar and edges (good for games and videos in a window); Put the border back returns it exactly as it was."))
                     .child(scroll("borderless-list", div().flex().flex_col().children(rows)).most(420.0))
-                    .children(self.wins_note.clone().map(|e| text(e).text_color(RED)))
+                    .children(self.wins_note.clone().map(|e| text(e).text_color(pal().red)))
                     .child(small("The hotkey \"Make the active window borderless\" does the same for the window in front."))
             }
             Tool::Shorten => {
@@ -392,8 +392,8 @@ impl ToolPage {
                         let mut out = Outcome::default();
                         match crate::extras::shorten(&link) {
                             Ok(s) => {
-                                crate::tasks::copy_text(&s);
-                                out.text = format!("{s}\n(copied)");
+                                let copied = crate::tasks::copy_text(&s);
+                                out.text = if copied { format!("{s}\n(copied)") } else { s };
                             }
                             Err(e) => out.error = Some(e),
                         }
@@ -504,7 +504,7 @@ impl ToolPage {
                     self.ffmpeg = crate::record::find_ffmpeg(&s.ffmpeg_path);
                     then = then.child(match &self.ffmpeg {
                         Some(p) => small(format!("Made with ffmpeg: {}", p.display())).text_color(pal().text),
-                        None => text("Needs ffmpeg, and none was found (Settings \u{203A} Recording). MP4, WMV, GIF, WebP and PNG need nothing.").text_color(RED),
+                        None => text("Needs ffmpeg, and none was found (Settings \u{203A} Recording). MP4, WMV, GIF, WebP and PNG need nothing.").text_color(pal().red),
                     });
                 }
                 col().child(first).child(then)
@@ -606,7 +606,7 @@ fn watched(w: crate::netmon::Watch) -> Div {
             for (i, a) in shown.iter().enumerate() {
                 let x = r.left() + i as f32 * bw;
                 let (hgt, c) = match a {
-                    Some(ms) => (r.height() * (ms / top).clamp(0.04, 1.0), Color32::from_rgb(0x4F, 0xC3, 0xF7)),
+                    Some(ms) => (r.height() * (ms / top).clamp(0.04, 1.0), pal().accent),
                     None => (r.height(), Color32::from_rgb(0xE5, 0x40, 0x40)),
                 };
                 b.fill(Rect::from_min_max(pos2(x, r.bottom() - hgt), pos2(x + bw - 1.0, r.bottom())), 0.0, c);
@@ -643,7 +643,7 @@ impl RenderOnce for Picker {
             num(id, v as f64, 0.0..=255.0, move |v, w, cx| set(with(color, v as u8), w, cx)).speed(0.5).fmt(move |v| format!("{name} {v:.0}")).drag()
         };
         let numbers = row()
-            .child(btn("📋").tip("Click to copy color values").click(move |_, _| crate::tasks::copy_text(&format!("{}, {}, {}", color.r(), color.g(), color.b()))))
+            .child(btn("📋").tip("Click to copy color values").click(move |_, _| { crate::tasks::copy_text(&format!("{}, {}, {}", color.r(), color.g(), color.b())); }))
             .child(part("red", "R", color.r(), |c, v| Color32::from_rgb(v, c.g(), c.b())))
             .child(part("green", "G", color.g(), |c, v| Color32::from_rgb(c.r(), v, c.b())))
             .child(part("blue", "B", color.b(), |c, v| Color32::from_rgb(c.r(), c.g(), v)));

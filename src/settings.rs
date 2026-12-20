@@ -337,6 +337,10 @@ impl Default for Uploader {
 #[serde(default)]
 pub struct Settings {
     pub dark_theme: bool,
+    /// The colour theme's id (assets/brand/app-themes.json); empty: the main one.
+    pub colour_theme: String,
+    /// The custom theme, as a theme file (docs/themes.md); empty until it's made.
+    pub custom_theme: String,
     pub close_to_tray: bool,
     pub show_notification: bool,
     /// The capture's picture in the corner of the screen for a few seconds (ShareX's toast);
@@ -713,6 +717,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             dark_theme: true,
+            colour_theme: String::new(),
+            custom_theme: String::new(),
             close_to_tray: true,
             show_notification: true,
             toast_preview: true,

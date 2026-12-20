@@ -703,8 +703,9 @@ pub(crate) mod setup {
         install::{self, Mode, Options, Places},
         settings::Settings,
     };
+    use crate::icons::{geo::Color32, lit, pal, set_theme};
     use gpui::{
-        div, prelude::*, px, rgb, size, App, Bounds, Context, Window, WindowBounds,
+        div, prelude::*, px, size, App, Bounds, Context, Window, WindowBounds,
         WindowOptions,
     };
     use std::path::PathBuf;
@@ -736,7 +737,6 @@ pub(crate) mod setup {
         options: Options,
         viewer: bool,
         remove_data: bool,
-        dark: bool,
         stage: Stage,
         preview: bool,
         restore: Option<String>,
@@ -755,6 +755,7 @@ pub(crate) mod setup {
                 Options::default()
             };
             let settings = Settings::load();
+            set_theme(settings.dark_theme);
             Self {
                 installing,
                 places,
@@ -762,8 +763,11 @@ pub(crate) mod setup {
                 options,
                 viewer: settings.internal_viewer || associations::registered(),
                 remove_data: false,
-                dark: settings.dark_theme,
-                stage: Stage::Ask,
+                stage: match std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() {
+                    Ok("installing") if preview => Stage::Working,
+                    Ok("installed") if preview => Stage::Done(Ok(vec![r"Installed in C:\Programs\Sharecrab".into()])),
+                    _ => Stage::Ask,
+                },
                 preview,
                 restore: if !installing && associations::registered() {
                     associations::restore_guide()
@@ -848,28 +852,24 @@ pub(crate) mod setup {
         ) -> impl IntoElement + use<> {
             let primary = matches!(action, Action::Start | Action::Open);
             let danger = primary && !self.installing;
-            let (bg, hover) = if danger {
-                (0xb53642, 0xd1434e)
+            let p = pal();
+            let (bg, fg) = if danger {
+                (Color32::from_rgb(0xb5, 0x36, 0x42), Color32::WHITE)
             } else if primary {
-                (0x106790, 0x087ba9)
-            } else if self.dark {
-                (0x333841, 0x434a53)
+                (p.accent, p.on_accent())
             } else {
-                (0xe4e9ef, 0xd4dce6)
+                (p.button, p.text)
             };
+            let hover = if primary { lit(bg, fg) } else { p.button_hover };
             div()
                 .id(label)
                 .cursor_pointer()
                 .px_4()
                 .py_2()
                 .rounded_md()
-                .bg(rgb(bg))
-                .text_color(rgb(if primary || self.dark {
-                    0xffffff
-                } else {
-                    0x18212b
-                }))
-                .hover(move |s| s.bg(rgb(hover)))
+                .bg(bg)
+                .text_color(fg)
+                .hover(move |s| s.bg(hover))
                 .child(label)
                 .on_click(cx.listener(move |view, _, w, cx| view.act(action, w, cx)))
         }
@@ -881,8 +881,7 @@ pub(crate) mod setup {
             action: Action,
             cx: &Context<Self>,
         ) -> impl IntoElement + use<> {
-            let bg = if self.dark { 0x272c33 } else { 0xffffff };
-            let hover = if self.dark { 0x303941 } else { 0xe3f2fb };
+            let p = pal();
             div()
                 .id(label)
                 .cursor_pointer()
@@ -893,8 +892,8 @@ pub(crate) mod setup {
                 .px_3()
                 .py_2()
                 .rounded_md()
-                .bg(rgb(bg))
-                .hover(move |s| s.bg(rgb(hover)))
+                .bg(p.tile)
+                .hover(move |s| s.bg(p.tile_hover))
                 .child(label)
                 .child(
                     div()
@@ -904,22 +903,23 @@ pub(crate) mod setup {
                         .h(px(20.))
                         .px(px(3.))
                         .rounded_full()
-                        .bg(rgb(if on { 0x087daf } else { 0x717882 }))
+                        .bg(if on { p.accent } else { p.weak })
                         .when(on, |d| d.justify_end())
-                        .child(div().size(px(14.)).rounded_full().bg(rgb(0xffffff))),
+                        .child(div().size(px(14.)).rounded_full().bg(p.on_accent())),
                 )
                 .on_click(cx.listener(move |view, _, w, cx| view.act(action, w, cx)))
         }
     }
 
+    /// The turning logo, with what's said beside it.
+    fn turning(done: bool, window: &mut Window, cx: &mut App) -> gpui::Div {
+        div().flex().items_center().gap_4().child(crate::icons::loading(112., done, window, cx))
+    }
+
     impl Render for Setup {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             use Action::*;
-            let (bg, fg, muted, accent) = if self.dark {
-                (0x191d22, 0xf4f6fa, 0xb5c1cd, 0x65cef7)
-            } else {
-                (0xf1f5f9, 0x182431, 0x495c6c, 0x00658c)
-            };
+            let p = pal();
             let updating = self
                 .had
                 .as_deref()
@@ -943,15 +943,15 @@ pub(crate) mod setup {
                 .id("setup")
                 .size_full()
                 .overflow_y_scroll()
-                .bg(rgb(bg))
-                .text_color(rgb(fg))
+                .bg(p.bg)
+                .text_color(p.text)
                 .text_size(px(15.))
                 .font_family("Segoe UI")
                 .p_6()
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(accent))
+                        .text_color(p.accent)
                         .child(format!("Sharecrab   /   {}", crate::VERSION)),
                 )
                 .child(div().mt_2().mb_3().text_size(px(26.)).child(title));
@@ -974,13 +974,13 @@ pub(crate) mod setup {
                             None => "Install for your Windows account. No administrator rights needed."
                                 .into(),
                         };
-                        body = body.child(div().mb_2().text_color(rgb(muted)).child(info))
+                        body = body.child(div().mb_2().text_color(p.weak).child(info))
                             .child(self.choice("Start Sharecrab when Windows starts",self.options.autostart,Startup,cx))
                             .child(self.choice("Use the Print Screen key for Sharecrab",self.options.print_screen,Print,cx))
                             .child(self.choice("Add a desktop shortcut",self.options.desktop,Desktop,cx))
                             .child(self.choice("Update silently in the background",self.options.auto_update,Updates,cx))
                             .child(self.choice("Use the built-in viewer",self.viewer,Viewer,cx))
-                            .child(div().text_sm().text_color(rgb(muted)).child("Turn on to open images and videos in Sharecrab. Windows lets you choose which file types open here by default."));
+                            .child(div().text_sm().text_color(p.weak).child("Turn on to open images and videos in Sharecrab. Windows lets you choose which file types open here by default."));
                     } else {
                         body = body.child("Your pictures and recordings are kept. Sharecrab removes its shortcuts and viewer registration and restores saved Windows settings.");
                         if associations::registered() {
@@ -1001,22 +1001,18 @@ pub(crate) mod setup {
                         .child(self.button("Cancel", Close, cx))
                         .child(self.button(verb, Start, cx));
                 }
-                Stage::Working => {
-                    body = body.child(if self.installing {
-                        "Installing Sharecrab…"
-                    } else {
-                        "Removing Sharecrab…"
-                    })
+                Stage::Working if self.installing => {
+                    body = body.child(turning(false, window, cx).child("Installing Sharecrab…"))
                 }
+                Stage::Working => body = body.child("Removing Sharecrab…"),
                 Stage::Done(result) => {
                     match result {
                         Ok(lines) => {
                             if !self.installing {
                                 body = body.child("Your pictures and recordings were kept.");
                             }
-                            for line in lines {
-                                body = body.child(div().text_color(rgb(muted)).child(line.clone()));
-                            }
+                            let said = div().flex().flex_col().flex_1().min_w_0().gap_2().children(lines.iter().map(|l| div().text_color(p.weak).child(l.clone())));
+                            body = body.child(if self.installing { turning(true, window, cx).child(said) } else { said });
                         }
                         Err(e) => body = body.child(e.clone()),
                     }
@@ -1050,6 +1046,7 @@ pub(crate) mod setup {
             let preview = shot.is_some();
             let made = cx.open_window(options, move |window, cx| {
                 let setup = Setup::new(mode, preview);
+                crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
                 window.set_window_title(if setup.installing {
                     "Sharecrab Setup"
                 } else {
