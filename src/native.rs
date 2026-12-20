@@ -105,6 +105,17 @@ pub fn set_main_window(hwnd: isize) {
     MAIN_HWND.store(hwnd, Ordering::SeqCst);
 }
 
+/// Sharecrab's window is open (not in the tray), or is within 5 seconds: it was just started.
+pub fn wait_until_shown() -> bool {
+    (0..100).any(|_| {
+        let shown = !main_window().is_null() && unsafe { IsWindowVisible(main_window()) != 0 };
+        if !shown {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        shown
+    })
+}
+
 fn main_window() -> HWND {
     MAIN_HWND.load(Ordering::SeqCst) as HWND
 }
@@ -155,6 +166,7 @@ pub fn signal_existing_instance(wake: bool) -> bool {
             let class = wide(HOST_CLASS);
             let h = FindWindowW(class.as_ptr(), null());
             if wake && !h.is_null() {
+                AllowSetForegroundWindow(ASFW_ANY);
                 PostMessageW(h, WM_SHOW_MAIN, 0, 0);
             }
             return true;
@@ -449,7 +461,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_SHOW_MAIN => {
-            show_main();
+            open_main();
             0
         }
         WM_COPYDATA => {
@@ -501,10 +513,12 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let event = (lp as u32) & 0xFFFF;
             match event {
                 WM_LBUTTONUP => {
-                    show_main();
                     // With an update waiting (the dot on the icon), straight to it.
                     if UPDATE_BADGE.load(Ordering::SeqCst) {
+                        show_main();
                         open_about();
+                    } else {
+                        open_main();
                     }
                 }
                 WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(hwnd),
@@ -600,6 +614,15 @@ pub fn put_back(hwnd: isize, at: &[f32]) {
         // Twice: going to a screen with another scale changes its size on the way.
         SetWindowPlacement(hwnd as _, &p);
         SetWindowPlacement(hwnd as _, &p);
+    }
+}
+
+/// The person opens Sharecrab itself, not one of its tools: a waiting update asks again.
+unsafe fn open_main() {
+    crate::updates::opened();
+    show_main();
+    if let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) {
+        shared.send(Event::AskUpdate);
     }
 }
 
@@ -1114,7 +1137,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
     }
     crate::applog::line(&format!("Action: {}{}{}", action.label(), if from_ui { " (from the window)" } else { "" }, if recording { " (while recording)" } else { "" }));
     match action {
-        Action::OpenMainWindow => return show_main(),
+        Action::OpenMainWindow => return open_main(),
         Action::OpenScreenshotsFolder => {
             let dir = shared.settings().screenshots_root();
             let _ = std::fs::create_dir_all(&dir);

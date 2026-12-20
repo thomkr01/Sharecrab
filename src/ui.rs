@@ -850,6 +850,11 @@ impl App {
                 }
                 // The helper has shown it; it's drawn again after this.
                 Event::ShowWindow => {}
+                Event::AskUpdate => {
+                    if self.offered().is_some() && self.page != Page::About && !self.update_downloading && !self.update_started {
+                        self.show_update_window(cx);
+                    }
+                }
                 Event::Exit => self.quit(cx),
                 Event::Analysis(r) => match r {
                     Ok(text) => {
@@ -965,9 +970,11 @@ impl App {
                 Event::UpdateReady(r) => {
                     self.update_checking = false;
                     let v = r.version.clone();
+                    // (Already asked while it was still downloading.)
+                    let told = self.update.as_ref().is_some_and(|u| u.version == v);
                     // Its notes, for the update question.
                     self.update = Some(*r);
-                    let new = self.update_ready.as_deref() != Some(v.as_str());
+                    let new = !told && self.update_ready.as_deref() != Some(v.as_str());
                     // Updating by itself: no window or notice; it installs quietly (see silent_update).
                     if self.updates_itself() {
                         self.update_ready = Some(v);
@@ -1002,7 +1009,12 @@ impl App {
                         self.update = Some(*r);
                         continue;
                     }
-                    if self.page != Page::About {
+                    // The downloaded version is an older one: not that one any more.
+                    if r.setup.is_some() && self.update_ready.as_deref().is_some_and(|v| v != r.version) {
+                        self.update_ready = None;
+                    }
+                    // (Updating by itself, the question in the open window is enough.)
+                    if self.page != Page::About && !(self.updates_itself() && visible(self.hwnd)) {
                         crate::native::update_notice(&r.version, false);
                     }
                     self.update = Some(*r);

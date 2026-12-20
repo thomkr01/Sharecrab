@@ -36,6 +36,8 @@ pub enum Event {
     UpdateAvailable(Box<crate::updates::Release>),
     /// A newer Sharecrab is downloaded and waits for Install now.
     UpdateReady(Box<crate::updates::Release>),
+    /// Sharecrab was opened: ask about a waiting update, also after "Later".
+    AskUpdate,
     /// Show the About page (its update card): the update notification or the tray icon was clicked.
     OpenAbout,
     /// Open this picture in the editor (its toast was clicked).

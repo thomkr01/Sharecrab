@@ -391,9 +391,14 @@ pub fn can_self_update() -> bool {
 pub fn look(shared: &crate::tasks::Shared, background: bool) {
     use crate::tasks::Event;
     let s = shared.settings();
+    let opened = background && OPENED.swap(false, std::sync::atomic::Ordering::SeqCst);
     match check(&s) {
         Ok(Found::Newer(r)) => {
             crate::applog::line(&format!("Update available: {} ({})", r.version, r.page));
+            // Just opened: the question comes at once, and the download goes on meanwhile.
+            if opened && can_self_update() && crate::native::wait_until_shown() {
+                shared.send(Event::UpdateAvailable(Box::new(r.clone())));
+            }
             if background && (s.auto_download_update || s.auto_install_update) && can_self_update() && r.setup.is_some() {
                 // Already downloaded and checked this run: nothing to read or download again.
                 static READY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -433,6 +438,14 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
 /// The thread that checks, once it runs.
 static CHECKER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
 
+/// The person opened Sharecrab: a new version found by the next check is asked about at once. (The
+/// hourly check in between never brings the window forward.)
+static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn opened() {
+    OPENED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Check now instead of at the next hour: the window was opened.
 pub fn check_now() {
     if let Some(t) = CHECKER.get() {
@@ -443,11 +456,15 @@ pub fn check_now() {
 /// Check soon after start, every hour and when the window opens (check_now). Each check is one
 /// small question to GitHub (answered "not modified" when nothing changed), made at background
 /// priority so it never competes with what the person is doing.
-pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
+/// `shown`: started with its window open, so the first check is made right away.
+pub fn start(shared: std::sync::Arc<crate::tasks::Shared>, shown: bool) {
     // The builder's test copy (DevSharecrab) never checks by itself: its update window would
     // pop up beside the installed Sharecrab's.
     if cfg!(debug_assertions) {
         return;
+    }
+    if shown {
+        opened();
     }
     std::thread::spawn(move || {
         // Background priority (processor, disk and memory) for this thread: a check never shows
@@ -460,7 +477,7 @@ pub fn start(shared: std::sync::Arc<crate::tasks::Shared>) {
         let _ = CHECKER.set(std::thread::current());
         // Soon after every start (a fresh start shows the update window when there is one), then
         // every hour.
-        std::thread::park_timeout(Duration::from_secs(5));
+        std::thread::park_timeout(Duration::from_millis(if shown { 500 } else { 5000 }));
         loop {
             let s = shared.settings();
             if (s.auto_check_update || s.auto_download_update || s.auto_install_update) && repository(&s).is_some() {
@@ -556,19 +573,34 @@ pub fn clear() {
     }
 }
 
-/// Start the waiting update: it installs quietly (closing this copy) and starts Sharecrab again.
+/// The first one to ask, in this Windows session, until this program ends. Two setups of one update
+/// would get in each other's way, and the last one decides if Sharecrab's window comes back.
+pub fn only_setup(name: &str) -> bool {
+    use windows_sys::Win32::{Foundation::*, System::Threading::CreateMutexW};
+    let name: Vec<u16> = format!("Local\\{name}").encode_utf16().chain(Some(0)).collect();
+    // (Never closed: it is held for the life of the process.)
+    unsafe { !(!CreateMutexW(std::ptr::null(), 0, name.as_ptr()).is_null() && GetLastError() == ERROR_ALREADY_EXISTS) }
+}
+
+/// Start the waiting update, once: it installs quietly (closing this copy) and starts Sharecrab again.
 /// `silent`: installed by itself while in the tray; Sharecrab starts again in the tray.
 pub fn apply_pending(silent: bool) -> bool {
     if !can_self_update() {
         return false;
     }
     let Some((v, f)) = pending_in(&folder(), own_sha256()) else { return false };
+    // "Install now" hides the window while its setup starts: that is no quiet moment for a second one.
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
     let mut cmd = std::process::Command::new(&f);
     cmd.arg("--update");
     if silent {
         cmd.arg("--tray");
     }
     let ok = cmd.spawn().is_ok();
+    STARTED.store(ok, std::sync::atomic::Ordering::SeqCst);
     crate::applog::line(&format!("Update {v}: {}", if ok { "installing" } else { "couldn't start its setup" }));
     ok
 }
@@ -635,6 +667,9 @@ pub fn download_and_run(r: &Release) -> Result<(), String> {
 /// Download the release's setup into `dir` as Sharecrab-Setup-<version>.exe, checked against the
 /// release's SHA-256, with that fingerprint saved beside it. Already there and intact: kept.
 pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
+    // One at a time: "Install now" during the download in the background waits for that one.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock();
     let url = r.setup.as_ref().ok_or("this release has no Sharecrab-Setup.exe")?;
     let to = dir.join(format!("Sharecrab-Setup-{}.exe", r.version));
     let sum_file = dir.join(format!("Sharecrab-Setup-{}.exe.sha256", r.version));
@@ -686,6 +721,13 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_setup_at_a_time() {
+        let name = format!("SharecrabTest{}", std::process::id());
+        assert!(only_setup(&name));
+        assert!(!only_setup(&name), "a second one while the first runs");
+    }
 
     #[test]
     fn test_versions() {

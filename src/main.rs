@@ -352,7 +352,7 @@ fn main() -> Ended {
     #[cfg(windows)]
     if shot.is_none() && !bench {
         native::spawn(shared.clone());
-        updates::start(shared.clone());
+        updates::start(shared.clone(), !minimized);
     }
     #[cfg(windows)]
     if let Some(p) = edit {
@@ -395,6 +395,9 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
         }
         // A downloaded update installing itself quietly, then starting Sharecrab again.
         _ if has("--update") && !install::is_installed_copy() => {
+            if !updates::only_setup(&format!("{APP_NAME}Update")) {
+                return Some(Ok(()));
+            }
             let places = install::Places::standard();
             let me = std::env::current_exe().ok()?;
             let r = install::install(&places, &install::Options::current(&places), &me);
