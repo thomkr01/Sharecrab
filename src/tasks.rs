@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 
 pub enum Event {
     Captured(Item),
-    Uploaded { id: u64, url: String },
+    /// `key`: what deletes the upload again; it stays out of the log.
+    Uploaded { item: Box<Item>, url: String, key: Option<String> },
     Failed(String),
     Status(String),
     Recording(bool),
@@ -103,7 +104,8 @@ impl Shared {
         match &e {
             Event::Failed(m) => crate::applog::line(&format!("Error: {m}")),
             Event::Captured(it) => crate::applog::line(&format!("{} saved: {}", it.source, it.path)),
-            Event::Uploaded { url, .. } => crate::applog::line(&format!("Upload completed: {url}")),
+            // Only a real link: a custom uploader set up wrong can give the server's whole answer.
+            Event::Uploaded { url, .. } => crate::applog::line(&format!("Upload completed{}", if url.starts_with("http") && !url.contains(char::is_whitespace) { format!(": {url}") } else { ".".into() })),
             Event::Recording(on) => crate::applog::line(if *on { "Screen recording started." } else { "Screen recording stopped." }),
             _ => {}
         }
@@ -246,6 +248,7 @@ pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
                 time: naming::now().text(),
                 unix: naming::unix_time(),
                 url: String::new(),
+                uploads: Vec::new(),
                 source: "Clipboard".into(),
                 width: 0,
                 height: 0,
@@ -755,6 +758,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         time: t.text(),
         unix: naming::unix_time(),
         url: String::new(),
+        uploads: Vec::new(),
         source: source.to_string(),
         width: img.width(),
         height: img.height(),
@@ -834,6 +838,7 @@ pub fn upload_from_link(shared: Arc<Shared>, link: String) {
                     time: naming::now().text(),
                     unix: naming::unix_time(),
                     url: String::new(),
+                    uploads: Vec::new(),
                     source: "Link".into(),
                     width: 0,
                     height: 0,
@@ -907,7 +912,7 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
         let s = shared.settings();
         shared.send(Event::Status(format!("Uploading {} to {}…", item.file_name(), s.service.short())));
         match crate::upload::send(&s, Path::new(&item.path)) {
-            Ok(mut url) => {
+            Ok(crate::upload::Sent { link: mut url, key, note }) => {
                 if s.shorten_url {
                     match crate::extras::shorten(&url) {
                         Ok(short) => url = short,
@@ -931,7 +936,13 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                 if s.after_upload_window {
                     shared.send(Event::AfterUpload(Box::new((item.clone(), url.clone()))));
                 }
-                shared.send(Event::Uploaded { id: item.id, url });
+                shared.send(Event::Uploaded { item: Box::new(item.clone()), url, key });
+                if let Some(note) = note {
+                    // Also when the window is in the tray.
+                    crate::applog::line(&note);
+                    crate::native::message("Uploaded to another place", &note);
+                    shared.send(Event::Status(note));
+                }
                 if delete_after {
                     match std::fs::remove_file(&item.path) {
                         Ok(()) => shared.send(Event::Status(format!("{} deleted from this PC after uploading", item.file_name()))),

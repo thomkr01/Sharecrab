@@ -1,4 +1,7 @@
 //! Custom uploader: sends a file as a multipart form and reads the link from the answer.
+//! Uploads that can be deleted give a delete key too: "imgur:", "imgur-web:", "catbox:",
+//! "dropbox:", "onedrive:" or "gdrive:" with the host's own id, or "page:" with the address of the
+//! host's delete page.
 
 use crate::settings::{Service, Settings, Uploader};
 use std::path::Path;
@@ -34,12 +37,132 @@ impl std::io::Read for Stoppable {
     }
 }
 
-/// Upload a file to the chosen destination and get its link.
-pub fn send(s: &Settings, path: &Path) -> Result<String, String> {
-    if crate::cloud::kind(s.service).is_some() {
-        return crate::cloud::upload(s, s.service, path);
+/// The Client ID of Imgur's own website. Imgur gave it to its site, not to Sharecrab, and can
+/// block it: it's used only when `imgur_unofficial` is on and there's no Client ID of one's own.
+const IMGUR_WEB_ID: &str = "d70305e7c3ac5c6";
+const IMGUR: &str = "https://api.imgur.com/3";
+const CATBOX: &str = "https://catbox.moe/user/api.php";
+
+/// A finished upload.
+pub struct Sent {
+    pub link: String,
+    /// What deletes it again (`remove`); None: this upload can't be deleted.
+    pub key: Option<String>,
+    /// Something to tell about it: it went to another host.
+    pub note: Option<String>,
+}
+
+/// Why an upload failed, with the server's status when it answered with one.
+#[derive(Debug)]
+struct Failure {
+    status: Option<u16>,
+    why: String,
+}
+
+impl From<String> for Failure {
+    fn from(why: String) -> Failure {
+        Failure { status: None, why }
     }
-    upload_file(&effective(s)?, path)
+}
+
+/// Upload a file to the chosen destination.
+pub fn send(s: &Settings, path: &Path) -> Result<Sent, String> {
+    if crate::cloud::kind(s.service).is_some() {
+        let (link, key) = crate::cloud::upload(s, s.service, path)?;
+        return Ok(Sent { link, key: Some(key), note: None });
+    }
+    let form = |service: Service| -> Result<Sent, Failure> {
+        let s = Settings { service, ..s.clone() };
+        let u = effective(&s)?;
+        let text = post_file(&u, path)?;
+        let link = link_in(&u, &text)?;
+        Ok(Sent { key: delete_key(&s, &u, &link, &text), link, note: None })
+    };
+    or_catbox(s, form(s.service), || form(Service::Catbox))
+}
+
+/// Does this upload use the Client ID of Imgur's website?
+fn imgur_web(s: &Settings) -> bool {
+    s.service == Service::Imgur && s.imgur_unofficial && s.imgur_client_id.trim().is_empty()
+}
+
+/// When Imgur refuses its website's Client ID, the file goes to Catbox. No other failure does that.
+fn or_catbox(s: &Settings, sent: Result<Sent, Failure>, catbox: impl FnOnce() -> Result<Sent, Failure>) -> Result<Sent, String> {
+    match sent {
+        Err(Failure { status: Some(status @ (401 | 403 | 429)), .. }) if imgur_web(s) => {
+            let refused = format!("Imgur refused the upload ({status})");
+            match catbox() {
+                Ok(sent) => Ok(Sent { note: Some(format!("{refused}, so the file went to Catbox.")), ..sent }),
+                Err(e) => Err(format!("{refused}, and Catbox didn't take it: {}", e.why)),
+            }
+        }
+        other => other.map_err(|e| e.why),
+    }
+}
+
+/// What deletes this upload again, from the server's answer.
+fn delete_key(s: &Settings, u: &Uploader, link: &str, answer: &str) -> Option<String> {
+    let read = |template: &str| fill(template, answer).filter(|v| !v.is_empty() && v != "null");
+    match s.service {
+        Service::Imgur => read("{json:data.deletehash}").map(|h| format!("{}:{h}", if imgur_web(s) { "imgur-web" } else { "imgur" })),
+        Service::Catbox if !s.catbox_userhash.trim().is_empty() => link.rsplit('/').next().filter(|f| !f.is_empty()).map(|f| format!("catbox:{f}")),
+        Service::Vgyme | Service::Custom if !u.delete_template.trim().is_empty() => {
+            read(u.delete_template.trim()).filter(|l| l.starts_with("http://") || l.starts_with("https://")).map(|l| format!("page:{l}"))
+        }
+        _ => None,
+    }
+}
+
+/// Why an upload without a delete key can't be deleted, from its link.
+pub fn why_kept(link: &str) -> &'static str {
+    match link.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("") {
+        "files.catbox.moe" => "Catbox only deletes uploads made with a userhash (Destination settings)",
+        "litter.catbox.moe" => "Litterbox can't delete; the file goes away by itself",
+        h if h == "uguu.se" || h.ends_with(".uguu.se") => "Uguu can't delete; the file goes away by itself",
+        _ => "There's no delete key for this upload",
+    }
+}
+
+/// The delete page an upload's key opens, for hosts that delete only there.
+pub fn delete_page(key: &str) -> Option<&str> {
+    key.strip_prefix("page:")
+}
+
+/// Delete an upload. Ok only when the host says it's gone.
+pub fn remove(s: &Settings, key: &str) -> Result<(), String> {
+    remove_at(s, key, IMGUR, CATBOX)
+}
+
+fn remove_at(s: &Settings, key: &str, imgur: &str, catbox: &str) -> Result<(), String> {
+    let (host, id) = key.split_once(':').unwrap_or_default();
+    let own = s.imgur_client_id.trim();
+    let client = match host {
+        "imgur-web" => IMGUR_WEB_ID,
+        "imgur" if own.is_empty() => return Err("Imgur needs the Client ID it was uploaded with: paste it in Destination settings.".into()),
+        "imgur" => own,
+        "catbox" => {
+            let hash = s.catbox_userhash.trim();
+            if hash.is_empty() {
+                return Err("Catbox needs the userhash it was uploaded with: paste it in Destination settings.".into());
+            }
+            let (status, text) = crate::cloud::answer(crate::cloud::post(catbox).send_form([("reqtype", "deletefiles"), ("userhash", hash), ("files", id)]))?;
+            if (200..300).contains(&status) && text.to_ascii_lowercase().contains("successfully deleted") {
+                return Ok(());
+            }
+            return Err(format!("Catbox answered {status} {}", text.trim().replace(hash, "\u{2026}").chars().take(200).collect::<String>()));
+        }
+        _ => return crate::cloud::remove(s, host, id),
+    };
+    let request = ureq::delete(format!("{imgur}/image/{id}")).config().http_status_as_error(false).build().header("User-Agent", "Sharecrab");
+    let (status, text) = crate::cloud::answer(request.header("Authorization", &format!("Client-ID {client}")).call())?;
+    if (200..300).contains(&status) && fill("{json:success}", &text).as_deref() == Some("true") {
+        return Ok(());
+    }
+    // Not Imgur's whole answer: it repeats the delete key.
+    Err(match status {
+        404 => "Imgur didn't find it; it may be deleted already".into(),
+        _ => format!("Imgur answered {status}"),
+    })
 }
 
 /// The uploader to use for the chosen service.
@@ -55,11 +178,18 @@ pub fn effective(s: &Settings) -> Result<Uploader, String> {
         Service::Catbox => Uploader {
             enabled: true,
             name: "Catbox".into(),
-            request_url: "https://catbox.moe/user/api.php".into(),
+            request_url: CATBOX.into(),
             file_form_name: "fileToUpload".into(),
             headers: vec![],
-            arguments: vec![kv("reqtype", "fileupload")],
+            arguments: {
+                let mut a = vec![kv("reqtype", "fileupload")];
+                if !s.catbox_userhash.trim().is_empty() {
+                    a.push(kv("userhash", s.catbox_userhash.trim()));
+                }
+                a
+            },
             url_template: "{response}".into(),
+            ..Default::default()
         },
         Service::Litterbox => {
             let time = ["1h", "12h", "24h", "72h"].iter().find(|t| **t == s.litterbox_time).copied().unwrap_or("24h");
@@ -71,22 +201,24 @@ pub fn effective(s: &Settings) -> Result<Uploader, String> {
                 headers: vec![],
                 arguments: vec![kv("reqtype", "fileupload"), kv("time", time)],
                 url_template: "{response}".into(),
+                ..Default::default()
             }
         }
         Service::Imgur => {
-            let id = s.imgur_client_id.trim();
+            let id = if imgur_web(s) { IMGUR_WEB_ID } else { s.imgur_client_id.trim() };
             if id.is_empty() {
-                return Err("Imgur needs a free Client ID: see apidocs.imgur.com (register an app at api.imgur.com/oauth2/addclient) and paste it in Destination settings.".into());
+                return Err("Imgur needs a Client ID, and gives out no new ones: paste one you have in Destination settings, or switch on the unofficial way there.".into());
             }
             // Same address and answer field the original uses (UploadersLib: api.imgur.com/3/upload, data.link).
             Uploader {
                 enabled: true,
                 name: "Imgur".into(),
-                request_url: "https://api.imgur.com/3/upload".into(),
+                request_url: format!("{IMGUR}/upload"),
                 file_form_name: "image".into(),
                 headers: vec![kv("Authorization", &format!("Client-ID {id}"))],
                 arguments: vec![],
                 url_template: "{json:data.link}".into(),
+                ..Default::default()
             }
         }
         // The original's Uguu address returns the link as plain text.
@@ -98,6 +230,7 @@ pub fn effective(s: &Settings) -> Result<Uploader, String> {
             headers: vec![],
             arguments: vec![],
             url_template: "{response}".into(),
+            ..Default::default()
         },
         Service::Dropbox | Service::OneDrive | Service::GoogleDrive => {
             return Err("this destination uploads through its own sign-in, not a form".into());
@@ -111,6 +244,7 @@ pub fn effective(s: &Settings) -> Result<Uploader, String> {
             // With a vgy.me user key the picture goes into that account.
             arguments: if s.vgyme_user_key.trim().is_empty() { vec![] } else { vec![kv("userkey", s.vgyme_user_key.trim())] },
             url_template: "{json:image}".into(),
+            delete_template: "{json:delete}".into(),
         },
     };
     Ok(u)
@@ -136,8 +270,11 @@ pub fn import_sxcu(text: &str) -> Result<Uploader, String> {
             .unwrap_or_default()
     };
     // Older files write $json:a.b$ instead of {json:a.b}.
-    let mut template = get("URL");
-    if template.contains("$json:") {
+    let template = |k: &str| {
+        let template = get(k);
+        if !template.contains("$json:") {
+            return template;
+        }
         let mut out = String::new();
         let mut parts = template.split('$');
         if let Some(first) = parts.next() {
@@ -152,8 +289,9 @@ pub fn import_sxcu(text: &str) -> Result<Uploader, String> {
                 out += p;
             }
         }
-        template = out;
-    }
+        out
+    };
+    let link = template("URL");
     Ok(Uploader {
         enabled: true,
         name: if get("Name").is_empty() { "Imported uploader".into() } else { get("Name") },
@@ -161,11 +299,13 @@ pub fn import_sxcu(text: &str) -> Result<Uploader, String> {
         file_form_name: if get("FileFormName").is_empty() { "file".into() } else { get("FileFormName") },
         headers: pairs("Headers"),
         arguments: pairs("Arguments"),
-        url_template: if template.is_empty() { "{response}".into() } else { template },
+        url_template: if link.is_empty() { "{response}".into() } else { link },
+        delete_template: template("DeletionURL"),
     })
 }
 
-pub fn upload_file(u: &Uploader, path: &Path) -> Result<String, String> {
+/// Send the file; the server's answer.
+fn post_file(u: &Uploader, path: &Path) -> Result<String, Failure> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     let name = path
         .file_name()
@@ -206,9 +346,15 @@ pub fn upload_file(u: &Uploader, path: &Path) -> Result<String, String> {
             req = req.header(k.as_str(), v.as_str());
         }
     }
-    let mut resp = req.send(crate::cloud::body(body)).map_err(|e| if STOPS.load(std::sync::atomic::Ordering::SeqCst) > 0 && e.to_string().contains("stopped") { "stopped".to_string() } else { e.to_string() })?;
-    let text = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
-    let url = extract_url(&u.url_template, &text);
+    let mut resp = req.send(crate::cloud::body(body)).map_err(|e| Failure {
+        status: if let ureq::Error::StatusCode(c) = &e { Some(*c) } else { None },
+        why: if STOPS.load(std::sync::atomic::Ordering::SeqCst) > 0 && e.to_string().contains("stopped") { "stopped".into() } else { e.to_string() },
+    })?;
+    Ok(resp.body_mut().read_to_string().map_err(|e| e.to_string())?)
+}
+
+fn link_in(u: &Uploader, answer: &str) -> Result<String, String> {
+    let url = extract_url(&u.url_template, answer);
     if url.trim().is_empty() {
         Err("the server answered, but no link was found in its answer".into())
     } else {
@@ -216,9 +362,21 @@ pub fn upload_file(u: &Uploader, path: &Path) -> Result<String, String> {
     }
 }
 
-/// Fill `{json:a.b.0.c}` and `{response}` in the template from the server's answer.
-pub fn extract_url(template: &str, response: &str) -> String {
-    let template = if template.trim().is_empty() { "{response}" } else { template };
+/// The link in the server's answer; what the answer doesn't have is left out.
+fn extract_url(template: &str, response: &str) -> String {
+    filled(if template.trim().is_empty() { "{response}" } else { template }, response).0
+}
+
+/// The same, but None when the answer doesn't have everything the template asks for.
+fn fill(template: &str, response: &str) -> Option<String> {
+    let (text, whole) = filled(template, response);
+    whole.then(|| text.trim().to_string())
+}
+
+/// Fill `{json:a.b.0.c}` and `{response}` in the template from the server's answer, and whether
+/// all of it was there.
+fn filled(template: &str, response: &str) -> (String, bool) {
+    let mut whole = true;
     let json: Option<serde_json::Value> = serde_json::from_str(response).ok();
     let mut out = String::new();
     let mut rest = template;
@@ -233,16 +391,18 @@ pub fn extract_url(template: &str, response: &str) -> String {
         if token == "response" {
             out += response.trim();
         } else if let Some(path) = token.strip_prefix("json:") {
-            if let Some(v) = json.as_ref().and_then(|j| json_path(j, path)) {
-                out += &v;
+            match json.as_ref().and_then(|j| json_path(j, path)) {
+                Some(v) => out += &v,
+                None => whole = false,
             }
         } else {
+            whole = false;
             out += &rest[start..start + end + 1];
         }
         rest = &rest[start + end + 1..];
     }
     out += rest;
-    out
+    (out, whole)
 }
 
 fn json_path(v: &serde_json::Value, path: &str) -> Option<String> {
@@ -261,6 +421,8 @@ fn json_path(v: &serde_json::Value, path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn json_links() {
         let r = r#"{"data":{"link":"https://x.test/a.png"},"files":[{"url":"u1"}]}"#;
@@ -278,8 +440,10 @@ mod tests {
         assert_eq!(u.file_form_name, "img");
         assert_eq!(u.headers, vec![("Key".to_string(), "abc".to_string())]);
         assert_eq!(u.url_template, "{json:data.url}");
-        let old = r#"{"RequestURL":"https://x.test","URL":"$json:link$"}"#;
-        assert_eq!(super::import_sxcu(old).unwrap().url_template, "{json:link}");
+        assert_eq!(u.delete_template, "");
+        let old = r#"{"RequestURL":"https://x.test","URL":"$json:link$","DeletionURL":"https://x.test/del/$json:id$"}"#;
+        let u = super::import_sxcu(old).unwrap();
+        assert_eq!((u.url_template.as_str(), u.delete_template.as_str()), ("{json:link}", "https://x.test/del/{json:id}"));
     }
 
     #[test]
@@ -290,5 +454,108 @@ mod tests {
         assert!(super::effective(&s).is_err());
         s.imgur_client_id = "abc".into();
         assert_eq!(super::effective(&s).unwrap().headers[0].1, "Client-ID abc");
+    }
+
+    /// A server on this computer that answers one request, and gives back what it was asked.
+    fn serve(status: u16, text: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            c.set_read_timeout(Some(std::time::Duration::from_millis(400))).unwrap();
+            let (mut got, mut buf) = (Vec::new(), [0u8; 65536]);
+            while let Ok(n @ 1..) = c.read(&mut buf) {
+                got.extend_from_slice(&buf[..n]);
+            }
+            write!(c, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).unwrap();
+            String::from_utf8_lossy(&got).into_owned()
+        });
+        (at, asked)
+    }
+
+    fn unofficial() -> Settings {
+        Settings { service: Service::Imgur, imgur_unofficial: true, ..Default::default() }
+    }
+
+    #[test]
+    fn imgur_website_id_only_when_chosen() {
+        let mut s = unofficial();
+        assert!(effective(&s).unwrap().headers[0].1.contains(IMGUR_WEB_ID));
+        s.imgur_client_id = "abc".into();
+        assert_eq!(effective(&s).unwrap().headers[0].1, "Client-ID abc", "one's own ID goes first");
+        let d = Settings::default();
+        assert!(!d.imgur_unofficial && d.service == Service::Catbox);
+    }
+
+    #[test]
+    fn only_a_refused_website_id_goes_to_catbox() {
+        let file = std::env::temp_dir().join(format!("sharecrab-upload-{}.txt", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        let own = Settings { imgur_client_id: "abc".into(), ..unofficial() };
+        let catbox = Settings { service: Service::Catbox, ..unofficial() };
+        for (s, status, moves) in [(unofficial(), 401, true), (unofficial(), 403, true), (unofficial(), 429, true), (unofficial(), 400, false), (unofficial(), 500, false), (own, 429, false), (catbox, 403, false)] {
+            let (at, asked) = serve(status, "no");
+            let failed = post_file(&Uploader { request_url: at, ..Default::default() }, &file).unwrap_err();
+            asked.join().unwrap();
+            assert_eq!(failed.status, Some(status));
+            let r = or_catbox(&s, Err(failed), || Ok(Sent { link: "c".into(), key: None, note: None }));
+            assert_eq!(r.is_ok(), moves, "{:?} {status}", s.service);
+            if let Ok(sent) = r {
+                assert!(sent.link == "c" && sent.note.unwrap().contains("Catbox"));
+            }
+        }
+        // No answer at all isn't a refusal.
+        let r = or_catbox(&unofficial(), Err("no network".to_string().into()), || unreachable!());
+        assert_eq!(r.err().unwrap(), "no network");
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn delete_keys() {
+        let key = |s: &Settings, link: &str, answer: &str| delete_key(s, &effective(s).unwrap(), link, answer);
+        let imgur = r#"{"data":{"link":"https://i.imgur.com/a.png","deletehash":"h1"},"success":true}"#;
+        assert_eq!(key(&unofficial(), "", imgur).unwrap(), "imgur-web:h1");
+        assert_eq!(key(&Settings { imgur_client_id: "abc".into(), ..unofficial() }, "", imgur).unwrap(), "imgur:h1");
+        let mut s = Settings::default();
+        let link = "https://files.catbox.moe/ab12.png";
+        assert_eq!(key(&s, link, link), None, "an upload without an account can't be deleted");
+        s.catbox_userhash = " me ".into();
+        assert_eq!(key(&s, link, link).unwrap(), "catbox:ab12.png");
+        assert!(effective(&s).unwrap().arguments.contains(&("userhash".into(), "me".into())));
+        s.service = Service::Vgyme;
+        assert_eq!(key(&s, "", r#"{"image":"i","delete":"https://vgy.me/delete/x"}"#).unwrap(), "page:https://vgy.me/delete/x");
+        s.service = Service::Custom;
+        s.uploader = Uploader { request_url: "https://x.test".into(), delete_template: "https://x.test/del/{json:id}".into(), ..Default::default() };
+        assert_eq!(key(&s, "", r#"{"id":7}"#).unwrap(), "page:https://x.test/del/7");
+        assert_eq!(key(&s, "", "{}"), None, "half an address isn't one");
+        s.uploader.delete_template = "{response}".into();
+        assert_eq!(key(&s, "", "file:///c:/x"), None, "only web pages");
+    }
+
+    #[test]
+    fn deleting() {
+        let mut s = unofficial();
+        let (at, asked) = serve(200, r#"{"data":true,"success":true,"status":200}"#);
+        remove_at(&s, "imgur-web:h1", &at, "").unwrap();
+        let asked = asked.join().unwrap();
+        assert!(asked.starts_with("DELETE /image/h1 ") && asked.contains(IMGUR_WEB_ID), "{asked}");
+        for (status, text) in [(404, ""), (403, r#"{"data":{"request":"/3/image/h1"}}"#), (200, r#"{"success":false}"#), (200, "<html>")] {
+            let (at, asked) = serve(status, text);
+            let e = remove_at(&s, "imgur-web:h1", &at, "").unwrap_err();
+            assert!(!e.contains("h1"), "the key stays out of messages: {e}");
+            asked.join().unwrap();
+        }
+        assert!(remove_at(&s, "imgur:h1", "", "").is_err(), "one's own ID is gone");
+        assert!(remove_at(&s, "catbox:a.png", "", "").is_err(), "no userhash");
+        s.catbox_userhash = "hash9".into();
+        let (at, asked) = serve(200, "Files successfully deleted.");
+        remove_at(&s, "catbox:a.png", "", &at).unwrap();
+        let asked = asked.join().unwrap();
+        assert!(asked.ends_with("reqtype=deletefiles&userhash=hash9&files=a.png"), "{asked}");
+        let (at, asked) = serve(200, "No such file for hash9");
+        assert!(!remove_at(&s, "catbox:a.png", "", &at).unwrap_err().contains("hash9"));
+        asked.join().unwrap();
+        assert!(remove_at(&s, "nonsense", "", "").is_err());
     }
 }

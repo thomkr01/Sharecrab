@@ -32,6 +32,11 @@ pub struct Item {
     pub height: u32,
     #[serde(default, skip_serializing_if = "is_zero64")]
     pub bytes: u64,
+    /// The uploads: (link, delete key), the newest last. The key is empty for one that can't be
+    /// deleted; a single one of those is only in `url`. A key works like a password, so it never goes
+    /// into the log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uploads: Vec<(String, String)>,
 }
 
 fn is_zero32(v: &u32) -> bool {
@@ -53,18 +58,57 @@ impl Item {
     pub fn exists(&self) -> bool {
         std::path::Path::new(&self.path).exists()
     }
+
+    /// Remember an upload: its link, and its delete key when it has one.
+    pub fn uploaded(&mut self, url: String, key: Option<String>) {
+        if self.uploads.is_empty() && !self.url.is_empty() {
+            self.uploads.push((std::mem::take(&mut self.url), String::new()));
+        }
+        // A host can give the same file the same place again: that's one upload.
+        let known = self.uploads.iter().find(|(l, _)| *l == url).map(|(_, k)| k.clone());
+        let key = key.or(known).unwrap_or_default();
+        self.uploads.retain(|(l, k)| *l != url && (key.is_empty() || *k != key));
+        if !key.is_empty() || !self.uploads.is_empty() {
+            self.uploads.push((url.clone(), key));
+        }
+        self.url = url;
+    }
+
+    /// Can one of its uploads be deleted?
+    pub fn deletable(&self) -> bool {
+        self.uploads.iter().any(|(_, k)| !k.is_empty())
+    }
+
+    /// An upload was deleted: its link goes, and an earlier one that's still online comes back.
+    pub fn upload_gone(&mut self, key: &str) {
+        self.uploads.retain(|(_, k)| k != key);
+        if !self.uploads.iter().any(|(l, _)| *l == self.url) {
+            self.url = self.uploads.last().map(|(l, _)| l.clone()).unwrap_or_default();
+        }
+    }
 }
 
 pub fn path() -> PathBuf {
     crate::settings::data_dir().join("history.jsonl")
 }
 
-/// Loads every item; later lines with the same id replace earlier ones,
-/// and a line with an empty path removes the item.
+/// Loads every item.
 pub fn load() -> Vec<Item> {
     let Ok(text) = std::fs::read_to_string(path()) else {
         return Vec::new();
     };
+    let items = parse(&text);
+    // A file written before lines were kept small: write it again in the small form once.
+    // Later lines replace earlier ones; tidy the file when many have piled up.
+    if text.lines().count() > items.len() + 50 && !items.is_empty() || text.contains("\"time\":") && !items.is_empty() {
+        rewrite(&items);
+    }
+    items
+}
+
+/// The items in a history file's text: later lines with the same id replace earlier ones,
+/// and a line with an empty path removes the item.
+pub fn parse(text: &str) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     for line in text.lines() {
         if let Ok(mut item) = serde_json::from_str::<Item>(line) {
@@ -81,11 +125,6 @@ pub fn load() -> Vec<Item> {
                 items.push(item);
             }
         }
-    }
-    // A file written before lines were kept small: write it again in the small form once.
-    // Later lines replace earlier ones; tidy the file when many have piled up.
-    if text.lines().count() > items.len() + 50 && !items.is_empty() || text.contains("\"time\":") && !items.is_empty() {
-        rewrite(&items);
     }
     items
 }
@@ -161,6 +200,7 @@ pub fn import_previous() -> Vec<Item> {
                 time: local_time_text(modified),
                 unix,
                 url: String::new(),
+                uploads: Vec::new(),
                 source: "Imported".into(),
                 width: 0,
                 height: 0,
@@ -224,4 +264,46 @@ pub fn local_time_text(t: std::time::SystemTime) -> String {
 
 pub fn new_id() -> u64 {
     (crate::naming::unix_time() << 20) | (crate::naming::random_u64() & 0xFFFFF)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uploads_and_their_keys() {
+        // A line from before there were delete keys still reads, and is written as it was.
+        let old = r#"{"id":1,"kind":"Image","path":"a.png","unix":5,"url":"https://x.test/old"}"#;
+        let mut it: Item = serde_json::from_str(old).unwrap();
+        assert!(it.uploads.is_empty());
+        assert_eq!(serde_json::to_string(&it).unwrap(), old);
+        it.uploaded("https://x.test/1".into(), Some("imgur:one".into()));
+        it.uploaded("https://x.test/2".into(), Some("imgur:two".into()));
+        // The file's last line for an item counts, also from a backup.
+        let mut it = parse(&format!("{old}\n{}", serde_json::to_string(&it).unwrap())).remove(0);
+        assert_eq!(it.uploads.len(), 3);
+        it.upload_gone("imgur:two");
+        assert_eq!((it.url.as_str(), it.uploads.len()), ("https://x.test/1", 2));
+        // The newest upload can't be deleted: its link stays when an earlier one goes.
+        it.uploaded("https://x.test/3".into(), None);
+        it.upload_gone("imgur:one");
+        assert_eq!((it.url.as_str(), it.uploads.len(), it.deletable()), ("https://x.test/3", 2, false));
+        // The old one that can't be deleted comes back when a newer one goes.
+        let mut it: Item = serde_json::from_str(old).unwrap();
+        it.uploaded("https://x.test/1".into(), Some("imgur:one".into()));
+        it.upload_gone("imgur:one");
+        assert_eq!(it.url, "https://x.test/old");
+        // The same place twice is one upload, and keeps its key.
+        let mut it: Item = serde_json::from_str(old).unwrap();
+        it.url.clear();
+        it.uploaded("https://x.test/1".into(), Some("catbox:a".into()));
+        it.uploaded("https://x.test/short".into(), Some("catbox:a".into()));
+        it.uploaded("https://x.test/short".into(), None);
+        assert_eq!(it.uploads, [("https://x.test/short".to_string(), "catbox:a".to_string())]);
+        it.upload_gone("catbox:a");
+        assert!(it.url.is_empty() && it.uploads.is_empty());
+        // One that can't be deleted needs no more than its link.
+        it.uploaded("https://x.test/1".into(), None);
+        assert!(it.url == "https://x.test/1" && it.uploads.is_empty());
+    }
 }

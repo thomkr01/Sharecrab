@@ -165,10 +165,11 @@ mod report_tests {
         let mut s = crate::settings::Settings::default();
         s.pushbullet_token = "SECRET-PUSH-TOKEN".into();
         s.imgur_client_id = "SECRET-IMGUR-ID".into();
+        s.catbox_userhash = "SECRET-CATBOX-HASH".into();
         s.screenshots_folder = r"C:\Users\Someone\Private".into();
         let r = super::report(&s);
         assert!(r.contains("Sharecrab debug report") && r.contains("Windows:") && r.contains("Hotkeys:"), "{r}");
-        for secret in ["SECRET-PUSH-TOKEN", "SECRET-IMGUR-ID", r"C:\Users\Someone\Private"] {
+        for secret in ["SECRET-PUSH-TOKEN", "SECRET-IMGUR-ID", "SECRET-CATBOX-HASH", r"C:\Users\Someone\Private"] {
             assert!(!r.contains(secret), "{secret} leaked");
         }
     }

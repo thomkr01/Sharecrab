@@ -108,7 +108,7 @@ fn random(n: usize) -> String {
 }
 
 /// A request's answer: status and text, whatever the status.
-fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, String), String> {
+pub fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, String), String> {
     let mut r = r.map_err(|e| e.to_string())?;
     let status = r.status().as_u16();
     let text = r.body_mut().read_to_string().unwrap_or_default();
@@ -141,7 +141,7 @@ pub fn body(data: Vec<u8>) -> ureq::SendBody<'static> {
     ureq::SendBody::from_owned_reader(crate::upload::Stoppable::new(data))
 }
 
-fn post(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
+pub fn post(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
     ureq::post(url).config().http_status_as_error(false).build().header("User-Agent", "Sharecrab")
 }
 
@@ -341,8 +341,8 @@ fn access(s: &Settings, svc: Service) -> Result<String, String> {
 
 // ---------------------------------------------------------------- uploading
 
-/// Upload a file and get a link anyone with it can open.
-pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<String, String> {
+/// Upload a file: a link anyone with it can open, and what `crate::upload::remove` deletes it with.
+pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<(String, String), String> {
     let token = access(s, svc)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -352,7 +352,8 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<String, String>
             if data.len() > 150 * 1024 * 1024 {
                 return Err("Dropbox takes up to 150 MB in one go".into());
             }
-            let arg = serde_json::json!({ "path": format!("/{name}"), "mode": "add", "autorename": true }).to_string();
+            // Strict: the same file again is a file of its own, so deleting one leaves the other.
+            let arg = serde_json::json!({ "path": format!("/{name}"), "mode": "add", "autorename": true, "strict_conflict": true }).to_string();
             let (st, text) = answer(
                 post("https://content.dropboxapi.com/2/files/upload")
                     .header("Authorization", &auth)
@@ -362,14 +363,17 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<String, String>
             )?;
             let v = ok(st, &text, "uploading")?;
             let at = field(&v, &["path_lower"]).ok_or("Dropbox didn't say where the file went")?;
+            // The id, not the path: the file keeps it when it's renamed, and no other file gets it.
+            let key = format!("dropbox:{}", field(&v, &["id"]).ok_or("Dropbox didn't say where the file went")?);
             let body = serde_json::json!({ "path": at }).to_string();
             let (st, text) = answer(post("https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings").header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
             let v = json(&text);
             if (200..300).contains(&st) {
-                return field(&v, &["url"]).ok_or_else(|| "Dropbox gave no link".into());
+                return Ok((field(&v, &["url"]).ok_or("Dropbox gave no link")?, key));
             }
             // There's a link already: use it.
-            field(&v, &["error", "shared_link_already_exists", "metadata", "url"]).ok_or_else(|| format!("making the link: Dropbox answered {st} {text}"))
+            let link = field(&v, &["error", "shared_link_already_exists", "metadata", "url"]).ok_or_else(|| format!("making the link: Dropbox answered {st} {text}"))?;
+            Ok((link, key))
         }
         Service::OneDrive => {
             let base = "https://graph.microsoft.com/v1.0/me/drive/special/approot";
@@ -402,7 +406,8 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<String, String>
             .ok_or("OneDrive didn't say where the file went")?;
             let body = serde_json::json!({ "type": "view", "scope": "anonymous" }).to_string();
             let (st, text) = answer(post(&format!("https://graph.microsoft.com/v1.0/me/drive/items/{id}/createLink")).header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
-            field(&ok(st, &text, "making the link")?, &["link", "webUrl"]).ok_or_else(|| "OneDrive gave no link".into())
+            let link = field(&ok(st, &text, "making the link")?, &["link", "webUrl"]).ok_or("OneDrive gave no link")?;
+            Ok((link, format!("onedrive:{id}")))
         }
         Service::GoogleDrive => {
             let meta = serde_json::json!({ "name": name }).to_string();
@@ -422,15 +427,52 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<String, String>
             let body = serde_json::json!({ "role": "reader", "type": "anyone" }).to_string();
             let (st, text) = answer(post(&format!("https://www.googleapis.com/drive/v3/files/{id}/permissions")).header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
             ok(st, &text, "sharing the file")?;
-            Ok(format!("https://drive.google.com/file/d/{id}/view"))
+            Ok((format!("https://drive.google.com/file/d/{id}/view"), format!("gdrive:{id}")))
         }
         _ => Err("not a sign-in service".into()),
     }
 }
 
+/// Delete an upload, by the host and id in its delete key. Dropbox and OneDrive keep it among their
+/// deleted files for a while; Google Drive deletes it at once, as files in its bin stay shared.
+pub fn remove(s: &Settings, host: &str, id: &str) -> Result<(), String> {
+    let svc = match host {
+        "dropbox" => Service::Dropbox,
+        "onedrive" => Service::OneDrive,
+        "gdrive" => Service::GoogleDrive,
+        _ => return Err("This upload's delete key isn't one Sharecrab knows.".into()),
+    };
+    let auth = format!("Bearer {}", access(s, svc)?);
+    let (st, text) = if svc == Service::Dropbox {
+        let body = serde_json::json!({ "path": id }).to_string();
+        answer(post("https://api.dropboxapi.com/2/files/delete_v2").header("Authorization", &auth).header("Content-Type", "application/json").send(body))?
+    } else {
+        let at = if svc == Service::OneDrive { "https://graph.microsoft.com/v1.0/me/drive/items" } else { "https://www.googleapis.com/drive/v3/files" };
+        answer(ureq::delete(format!("{at}/{}", enc(id))).config().http_status_as_error(false).build().header("Authorization", &auth).call())?
+    };
+    gone(svc.short(), st, &text)
+}
+
+/// "Not found" isn't "deleted": the file can still be online in another account.
+fn gone(name: &str, status: u16, text: &str) -> Result<(), String> {
+    if status == 404 || status == 409 && text.contains("not_found") {
+        return Err(format!("{name} didn't find it. It may be deleted already, or it's in another account than the one signed in"));
+    }
+    ok(status, text, "deleting").map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_yes_is_deleted() {
+        assert!(gone("OneDrive", 204, "").is_ok() && gone("Dropbox", 200, "{}").is_ok());
+        assert!(gone("Google Drive", 404, "").unwrap_err().contains("another account"));
+        assert!(gone("Dropbox", 409, r#"{"error_summary":"path_lookup/not_found/.."}"#).unwrap_err().contains("another account"));
+        assert!(gone("Dropbox", 409, r#"{"error_summary":"path_write/no_write_permission/"}"#).is_err());
+        assert!(remove(&Settings::default(), "", "x").is_err());
+    }
 
     #[test]
     fn pieces() {

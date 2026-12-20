@@ -2504,13 +2504,14 @@ pub fn ask_buttons(buttons: &[(&'static str, bool)], on: impl Fn(usize, &mut Win
     }))
 }
 
-/// Asked before a file goes to the Recycle Bin. A press beside it is a no.
-pub fn ask_delete(name: &str, answer: impl Fn(bool, &mut Window, &mut App) + 'static) -> Over {
+/// Asked before something is deleted: what happens to it, and the button that does it. A press beside
+/// it is a no.
+pub fn ask_delete(what: impl Into<SharedString>, yes: &'static str, answer: impl Fn(bool, &mut Window, &mut App) + 'static) -> Over {
     let answer = Rc::new(answer);
     let no = answer.clone();
     let body = col()
-        .child(ask_head("\u{E74D}", "Are you sure?", format!("{name} goes to the Recycle Bin.")))
-        .child(ask_buttons(&[("Cancel", false), ("Delete", true)], move |k, w, cx| answer(k == 1, w, cx)));
+        .child(ask_head("\u{E74D}", "Are you sure?", what))
+        .child(ask_buttons(&[("Cancel", false), (yes, true)], move |k, w, cx| answer(k == 1, w, cx)));
     over("delete-file", 400.0, move |w, cx| no(false, w, cx), body)
 }
 

@@ -187,8 +187,10 @@ pub struct App {
     settings_part: usize,
     settings_search: String,
     before_view: Option<BeforeView>,
-    /// "Delete file" is being asked about.
-    deleting: Option<Item>,
+    /// What's being asked about deleting.
+    deleting: Option<(Gone, Item)>,
+    /// The items whose uploads are being deleted now.
+    deleting_online: Vec<u64>,
     editor: Option<Entity<crate::editor::Editor>>,
     /// The editor's own window.
     editor_window: Option<AnyWindowHandle>,
@@ -424,6 +426,7 @@ impl App {
             settings_search: String::new(),
             before_view: None,
             deleting: None,
+            deleting_online: Vec::new(),
             editor: None,
             editor_window: None,
             pins: Vec::new(),
@@ -830,9 +833,13 @@ impl App {
                     history::append(&item);
                     self.items.insert(0, item);
                 }
-                Event::Uploaded { id, url } => {
-                    if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
-                        it.url = url.clone();
+                Event::Uploaded { item, url, key } => {
+                    // Removed from the history meanwhile: back again, as its line holds what deletes it.
+                    if key.is_some() && !self.items.iter().any(|i| i.id == item.id) {
+                        self.items.insert(0, (*item).clone());
+                    }
+                    if let Some(it) = self.items.iter_mut().find(|i| i.id == item.id) {
+                        it.uploaded(url.clone(), key);
                         history::append(it);
                     }
                     self.toast(format!("Uploaded — link copied: {url}"), false);
@@ -1113,6 +1120,7 @@ impl App {
             time: crate::naming::now().text(),
             unix: crate::naming::unix_time(),
             url: String::new(),
+            uploads: Vec::new(),
             source: "Upload".into(),
             width: 0,
             height: 0,
@@ -2084,6 +2092,7 @@ impl App {
             time: crate::naming::now().text(),
             unix: crate::naming::unix_time(),
             url: String::new(),
+            uploads: Vec::new(),
             source: source.into(),
             width: img.width(),
             height: img.height(),
@@ -2193,6 +2202,17 @@ impl QrView {
 struct AfterView {
     img: image::RgbaImage,
     pending: crate::editor::Pending,
+}
+
+/// What goes when something is deleted.
+#[derive(Clone, Copy, PartialEq)]
+enum Gone {
+    /// The file on this PC.
+    File,
+    /// Its uploads.
+    Online,
+    /// Its line in the history.
+    Entry,
 }
 
 /// The after-upload window's file and link.
@@ -3010,7 +3030,7 @@ mod home {
             let mut out = vec![tick("Keep on this computer only", !s.upload_image, App::put(cx, |s, _| s.upload_image = false)), Mi::Line, Mi::Head("Upload every capture to:".into())];
             for svc in Service::ALL {
                 let label = if svc == Service::Custom && !s.uploader.request_url.is_empty() { format!("Custom uploader: {}", s.uploader.name) } else { svc.label().to_string() };
-                let needs_setup = (svc == Service::Imgur && s.imgur_client_id.trim().is_empty()) || (svc == Service::Custom && s.uploader.request_url.trim().is_empty());
+                let needs_setup = (svc == Service::Imgur && s.imgur_client_id.trim().is_empty() && !s.imgur_unofficial) || (svc == Service::Custom && s.uploader.request_url.trim().is_empty());
                 let choose = line(cx, label, move |app, cx| {
                     app.edit(cx, |s| {
                         s.service = svc;
@@ -3428,6 +3448,9 @@ mod home {
             let picture = exists && it.kind == Kind::Image;
             // The link is the online address when uploaded, otherwise the file's place on this PC.
             let online = !it.url.is_empty();
+            let deletable = it.deletable();
+            let busy = self.deleting_online.contains(&it.id);
+            let kept = if online && !deletable { crate::upload::why_kept(&it.url) } else { "" };
             let it = std::rc::Rc::new(it);
             let does = |label: &str, f: fn(&mut App, &Item, &mut Context<App>)| {
                 let it = it.clone();
@@ -3447,22 +3470,99 @@ mod home {
                 does(if online { "Open link" } else { "Open link (show in folder)" }, |_, it, _| if it.url.is_empty() { tasks::show_in_folder(Path::new(&it.path)) } else { tasks::open_url(&it.url) }).enabled(online || exists),
                 does("Upload", |app, it, _| tasks::start_upload(app.shared.clone(), it.clone())).enabled(exists),
                 Mi::Line,
-                does("Remove from history", |app, it, cx| app.remove_item(it.id, cx)),
-                does("Delete file", |app, it, _| app.deleting = Some(it.clone())).enabled(exists),
+                does("Delete online copy", |app, it, _| app.deleting = Some((Gone::Online, it.clone()))).enabled(deletable && !busy).hint(kept),
+                // Its delete key goes with it, so that's asked first.
+                does("Remove from history", |app, it, cx| if it.deletable() { app.deleting = Some((Gone::Entry, it.clone())) } else { app.remove_item(it.id, cx) }),
+                does("Delete file", |app, it, _| app.deleting = Some((Gone::File, it.clone()))).enabled(exists),
             ]
         }
 
         pub(super) fn delete_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-            let answer = App::with(cx, |app, yes: bool, _, cx| app.delete_file(yes, cx));
-            Some(ask_delete(&self.deleting.as_ref()?.file_name(), answer).into_any_element())
+            let answer = App::with(cx, |app, yes: bool, _, cx| app.delete_asked(yes, cx));
+            let (gone, it) = self.deleting.as_ref()?;
+            let name = it.file_name();
+            let count = |f: fn(&str) -> bool| it.uploads.iter().filter(|(_, k)| f(k)).count();
+            let pages = count(|k| crate::upload::delete_page(k).is_some());
+            let kept = count(str::is_empty);
+            let direct = it.uploads.len() - pages - kept;
+            let (what, yes) = match gone {
+                Gone::File if it.deletable() => (format!("{name} goes to the Recycle Bin. Its online copy stays, and so does its line in the history, to delete that copy later."), "Delete"),
+                Gone::File if !it.url.is_empty() => (format!("{name} goes to the Recycle Bin. Its online copy stays online."), "Delete"),
+                Gone::File => (format!("{name} goes to the Recycle Bin."), "Delete"),
+                Gone::Entry => (format!("If {name} is still online, it stays there, and Sharecrab can't delete it any more."), "Remove"),
+                Gone::Online => {
+                    let mut what = match direct {
+                        0 => String::new(),
+                        1 => format!("An online copy of {name} is deleted. Its link stops working. "),
+                        n => format!("{n} online copies of {name} are deleted. Their links stop working. "),
+                    };
+                    if pages > 0 {
+                        what += &format!("The page that deletes {} of {name} opens in your browser. ", if direct > 0 { "another online copy" } else { "the online copy" });
+                    }
+                    if kept > 0 {
+                        what += "Another online copy can't be deleted and stays online.";
+                    }
+                    (what.trim_end().to_string(), if direct > 0 { "Delete" } else { "Open page" })
+                }
+            };
+            Some(ask_delete(what, yes, answer).into_any_element())
         }
 
-        /// The question's answer. The file leaves the list once it's gone.
-        pub(super) fn delete_file(&mut self, yes: bool, cx: &mut Context<Self>) {
-            let Some(it) = self.deleting.take().filter(|_| yes) else { return };
-            let owner = self.hwnd;
-            let id = it.id;
-            in_background(cx, move || crate::viewer::recycle(Path::new(&it.path), owner).then_some(()), move |app, (), cx| app.remove_item(id, cx));
+        /// The question's answer.
+        pub(super) fn delete_asked(&mut self, yes: bool, cx: &mut Context<Self>) {
+            let Some((gone, it)) = self.deleting.take().filter(|_| yes) else { return };
+            let (owner, id) = (self.hwnd, it.id);
+            match gone {
+                Gone::Entry => self.remove_item(id, cx),
+                Gone::Online => self.delete_online(it, cx),
+                // The file leaves the list once it's gone, unless its line holds what deletes its upload.
+                Gone::File => in_background(cx, move || crate::viewer::recycle(Path::new(&it.path), owner).then_some(()), move |app, (), cx| {
+                    if app.items.iter().any(|i| i.id == id && !i.deletable()) {
+                        app.remove_item(id, cx);
+                    }
+                }),
+            }
+        }
+
+        /// Delete a file's uploads. A link goes only when its host said the upload is gone.
+        fn delete_online(&mut self, it: Item, cx: &mut Context<Self>) {
+            let total = it.uploads.len();
+            let (pages, keys): (Vec<String>, Vec<String>) = it.uploads.into_iter().map(|(_, k)| k).filter(|k| !k.is_empty()).partition(|k| crate::upload::delete_page(k).is_some());
+            if !pages.is_empty() {
+                pages.iter().filter_map(|k| crate::upload::delete_page(k)).for_each(tasks::open_url);
+                self.toast("Delete it on the page in your browser. Its link stays here: Sharecrab can't see whether it's deleted.", false);
+            }
+            if keys.is_empty() {
+                return;
+            }
+            self.toast("Deleting the online copy\u{2026}", false);
+            let (s, id) = (self.shared.settings(), it.id);
+            self.deleting_online.push(id);
+            let work = move || Some(keys.into_iter().map(|k| (crate::upload::remove(&s, &k), k)).collect::<Vec<_>>());
+            in_background(cx, work, move |app, done, _| {
+                app.deleting_online.retain(|i| *i != id);
+                let mut gone = 0;
+                for (r, key) in done {
+                    match r {
+                        Ok(()) => {
+                            gone += 1;
+                            if let Some(it) = app.items.iter_mut().find(|i| i.id == id) {
+                                it.upload_gone(&key);
+                                history::append(it);
+                            }
+                        }
+                        Err(e) => app.shared.send(Event::Failed(format!("Couldn't delete the online copy: {e}"))),
+                    }
+                }
+                if gone > 0 {
+                    app.toast(if total == 1 { "Online copy deleted.".to_string() } else { format!("{gone} of {total} online copies deleted.") }, false);
+                }
+                // The after-upload window closes when its own link is gone.
+                let left = |url: &str| app.items.iter().any(|i| i.id == id && (i.url == url || i.uploads.iter().any(|(l, _)| l == url)));
+                if app.after_upload.as_ref().is_some_and(|v| v.item.id == id && !left(&v.url)) {
+                    app.after_upload = None;
+                }
+            });
         }
 
         fn remove_item(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -4518,14 +4618,14 @@ mod pages {
             let more = match s.service {
                 settings::Service::Imgur => col()
                     .child(row().child("Client ID").child(field("imgur-id", s.imgur_client_id.clone(), App::put(cx, |s, v| s.imgur_client_id = v)).hint("paste your Imgur Client ID").width(270.0)))
-                    .child(small("Free from Imgur: sign in, register an app (\"Anonymous usage without user authorization\"), copy its Client ID."))
-                    .child(
-                        row()
-                            .child(btn("Imgur API guide").small().tip("apidocs.imgur.com: how to get a Client ID").click(|_, _| tasks::open_url("https://apidocs.imgur.com/")))
-                            .child(btn("Register an app").small().tip("api.imgur.com/oauth2/addclient (sign in to Imgur first)").click(|_, _| tasks::open_url("https://api.imgur.com/oauth2/addclient"))),
-                    ),
+                    .child(small("Imgur gives out no new Client IDs. One you made before still works here."))
+                    .child(check("imgur-unofficial", s.imgur_unofficial, "Without a Client ID, use the one of Imgur's website (unofficial)", App::put(cx, |s, v| s.imgur_unofficial = v)))
+                    .child(small("Imgur didn't give that ID to Sharecrab and can block it at any time. When Imgur refuses it, the file goes to Catbox and Sharecrab tells you.")),
                 settings::Service::Litterbox => col().child(wrap().child("Keep files for").children(["1h", "12h", "24h", "72h"].map(|t| pick(cx, t, s.litterbox_time == t, move |s| s.litterbox_time = t.to_string())))),
-                settings::Service::Catbox => col().child(small("Files stay online; anyone with the link can see them.")),
+                settings::Service::Catbox => col()
+                    .child(small("Files stay online; anyone with the link can see them."))
+                    .child(row().child("Userhash").child(field("catbox-hash", s.catbox_userhash.clone(), App::put(cx, |s, v| s.catbox_userhash = v)).password().hint("optional").width(270.0)))
+                    .child(small("The userhash of a free Catbox account. With it, uploads go into that account and Sharecrab can delete them. Without it, they can't be deleted.")),
                 settings::Service::Uguu => col().child(small("Files are deleted after about 3 hours.")),
                 settings::Service::Vgyme => col().child(small("For pictures only.")),
                 settings::Service::Custom => col().child(row().child(btn("Custom uploader settings…").click(App::on(cx, |app, _, _| app.go(Page::CustomUploader))))),
@@ -4583,7 +4683,7 @@ mod pages {
 
         /// Upload a tiny picture to the chosen destination and show the link.
         fn test_button(&self, s: &Settings, cx: &Context<Self>) -> Div {
-            let test = App::on(cx, |app, _, _| {
+            let test = App::on(cx, |app, _, cx| {
                 let s = app.shared.settings();
                 let ready = if crate::cloud::kind(s.service).is_some() { Ok(()) } else { crate::upload::effective(&s).map(|_| ()) };
                 if let Err(e) = ready {
@@ -4591,15 +4691,31 @@ mod pages {
                     return;
                 }
                 app.upload_test = Some("Testing…".into());
-                let shared = app.shared.clone();
-                std::thread::spawn(move || {
+                let work = move || {
                     let p = std::env::temp_dir().join("sharecrab-test.png");
                     let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([79, 195, 247, 255]));
-                    let msg = match img.save(&p).map_err(|e| e.to_string()).and_then(|_| crate::upload::send(&s, &p)) {
-                        Ok(url) => Event::Status(format!("Test worked: {url}")),
-                        Err(e) => Event::Failed(format!("Test failed: {e}")),
-                    };
-                    shared.send(msg);
+                    Some(match img.save(&p).map_err(|e| e.to_string()).and_then(|_| crate::upload::send(&s, &p)) {
+                        Ok(sent) => {
+                            // The tiny picture goes again where that can be done from here.
+                            let after = match sent.key {
+                                Some(k) if crate::upload::delete_page(&k).is_some() => "The test picture stays online: its host deletes only on a web page.".to_string(),
+                                Some(k) => match crate::upload::remove(&s, &k) {
+                                    Ok(()) => "The test picture is deleted again.".to_string(),
+                                    Err(e) => format!("The test picture couldn't be deleted: {e}"),
+                                },
+                                None => format!("{}.", crate::upload::why_kept(&sent.link)),
+                            };
+                            Ok(format!("Test worked: {} {after} {}", sent.link, sent.note.unwrap_or_default()).trim_end().to_string())
+                        }
+                        Err(e) => Err(format!("Test failed: {e}")),
+                    })
+                };
+                in_background(cx, work, |app, done: Result<String, String>, _| {
+                    // Beside the button, unless the page was left meanwhile, and as a message.
+                    if app.upload_test.is_some() {
+                        app.upload_test = Some(done.clone().unwrap_or_else(|e| e));
+                    }
+                    app.shared.send(done.map_or_else(Event::Failed, Event::Status));
                 });
             });
             wrap().child(btn(format!("Test {} with a tiny picture", s.service.short())).id("test-upload").click(test)).children(self.upload_test.clone().map(weak))
@@ -4649,7 +4765,8 @@ mod pages {
                 .child(line("Request URL", wide, field("up-url", now.request_url.clone(), url).hint("https://example.com/upload").width(310.0)))
                 .child(line("File form name", wide, field("up-form", now.file_form_name.clone(), App::put(cx, |s, v| s.uploader.file_form_name = v)).width(130.0)))
                 .child(line("Link from answer", wide, field("up-link", now.url_template.clone(), App::put(cx, |s, v| s.uploader.url_template = v)).width(310.0)))
-                .child(small("Use {response} for the whole answer, or {json:data.link} to read a field of a JSON answer."))
+                .child(line("Delete link", wide, field("up-delete", now.delete_template.clone(), App::put(cx, |s, v| s.uploader.delete_template = v)).hint("optional").width(310.0)))
+                .child(small("Use {response} for the whole answer, or {json:data.link} to read a field of a JSON answer. The delete link is the page that deletes the upload, for servers that give one."))
                 .child(kv_list("Headers", &now.headers, |s| &mut s.uploader.headers, window, cx))
                 .child(kv_list("Extra form fields", &now.arguments, |s| &mut s.uploader.arguments, window, cx))
                 .child(rule())
@@ -5045,7 +5162,7 @@ mod dialogs {
                 let yes = e.keystroke.key == "enter";
                 let takes = (yes || e.keystroke.key == "escape") && !for_control(e, window, cx);
                 if takes && !e.is_held && !e.keystroke.modifiers.modified() {
-                    self.delete_file(yes, cx);
+                    self.delete_asked(yes, cx);
                 }
                 return takes;
             }
@@ -5367,6 +5484,7 @@ mod dialogs {
                         time: crate::naming::now().text(),
                         unix: crate::naming::unix_time(),
                         url: String::new(),
+                        uploads: Vec::new(),
                         source: "Folder upload".into(),
                         width: 0,
                         height: 0,
@@ -5505,6 +5623,12 @@ mod dialogs {
                         settings::ShareService::ALL.into_iter().map(one).collect()
                     })
                 })
+                .children(self.items.iter().find(|i| i.id == v.item.id && !self.deleting_online.contains(&i.id) && i.uploads.iter().any(|(l, k)| *l == v.url && !k.is_empty())).map(|_| {
+                    btn("Delete online copy").click(App::on(cx, |app, _, _| {
+                        let id = app.after_upload.as_ref().map(|v| v.item.id);
+                        app.deleting = app.items.iter().find(|i| Some(i.id) == id).map(|i| (Gone::Online, i.clone()));
+                    }))
+                }))
                 .child(btn("Close").id("close-upload").click(App::on(cx, |app, _, _| app.after_upload = None)));
             let body = col()
                 .children((v.item.kind == Kind::Image).then(|| picture(Source::File(&v.item), (540.0, 260.0), window, cx)))

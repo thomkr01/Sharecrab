@@ -278,7 +278,7 @@ impl Service {
         match self {
             Service::Catbox => "Catbox (no account, kept)",
             Service::Litterbox => "Litterbox (no account, temporary)",
-            Service::Imgur => "Imgur (needs a free Client ID)",
+            Service::Imgur => "Imgur (needs a Client ID)",
             Service::Uguu => "Uguu (no account, 3 hours)",
             Service::Vgyme => "vgy.me (pictures)",
             Service::Custom => "Custom uploader",
@@ -314,6 +314,8 @@ pub struct Uploader {
     pub arguments: Vec<(String, String)>,
     /// How to read the link from the answer: `{json:data.link}`, `{response}` or plain text.
     pub url_template: String,
+    /// The same for the address of the page that deletes the upload; empty: the server gives none.
+    pub delete_template: String,
 }
 
 impl Default for Uploader {
@@ -326,6 +328,7 @@ impl Default for Uploader {
             headers: Vec::new(),
             arguments: Vec::new(),
             url_template: "{response}".into(),
+            delete_template: String::new(),
         }
     }
 }
@@ -425,6 +428,11 @@ pub struct Settings {
     pub hotkeys: Vec<Hotkey>,
     pub service: Service,
     pub imgur_client_id: String,
+    /// Without a Client ID of one's own: use the one of Imgur's website. Unofficial, so it's off
+    /// until it's switched on.
+    pub imgur_unofficial: bool,
+    /// A Catbox account's userhash: uploads go into that account, and can be deleted.
+    pub catbox_userhash: String,
     /// How long Litterbox keeps files: 1h, 12h, 24h or 72h.
     pub litterbox_time: String,
     pub uploader: Uploader,
@@ -769,6 +777,8 @@ impl Default for Settings {
             hotkeys: default_hotkeys(),
             service: Service::Catbox,
             imgur_client_id: String::new(),
+            imgur_unofficial: false,
+            catbox_userhash: String::new(),
             litterbox_time: "24h".into(),
             uploader: Uploader::default(),
             custom_uploaders: Vec::new(),

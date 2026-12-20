@@ -135,7 +135,7 @@ pub fn read(from: &Path) -> Result<Option<Restored>, String> {
         None => None,
     };
     let history = history_text
-        .map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+        .map(|t| crate::history::parse(&t))
         .unwrap_or_default();
     Ok(Some(Restored { settings, history }))
 }

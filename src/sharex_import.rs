@@ -722,7 +722,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                     st.service = c;
                     done.push(format!("uploads go to {}", c.short()));
                     if c == Service::Imgur && st.imgur_client_id.is_empty() {
-                        skipped.push("Imgur sign-in (ShareX's own Imgur key can't be reused: paste a free Client ID in Destination settings)".into());
+                        skipped.push("Imgur sign-in (ShareX's own Imgur key can't be reused: see Imgur in Destination settings)".into());
                     }
                 }
             }
@@ -844,6 +844,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                     time: crate::history::local_time_text(modified),
                     unix,
                     url: String::new(),
+                    uploads: Vec::new(),
                     source: "ShareX".into(),
                     width: 0,
                     height: 0,
@@ -1067,6 +1068,7 @@ fn read_history(db: &[u8]) -> Result<Vec<Item>, String> {
                 time,
                 unix,
                 url: if short.is_empty() { url } else { short },
+                uploads: Vec::new(),
                 source: "ShareX".into(),
                 width: 0,
                 height: 0,

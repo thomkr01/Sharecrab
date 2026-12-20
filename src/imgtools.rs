@@ -1818,7 +1818,7 @@ pub(crate) mod viewer {
                     .absolute()
                     .inset_0()
                     .text_color(pal().text)
-                    .child(ask_delete(&name, move |yes, window, cx| {
+                    .child(ask_delete(format!("{name} goes to the Recycle Bin."), "Delete", move |yes, window, cx| {
                         let _ = view.update(cx, |view, cx| view.answer(yes, window, cx));
                     }))
             });
