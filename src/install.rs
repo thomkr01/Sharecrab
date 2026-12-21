@@ -880,6 +880,17 @@ pub(crate) mod setup {
         (h - block - crate::icons::wordmark_room(w)) / 2.0
     }
 
+    /// What the window is called, in its title bar and on the card: the wordmark already shows the name.
+    fn tool_name(installing: bool, had: Option<&str>) -> &'static str {
+        if !installing {
+            "Uninstaller"
+        } else if had.is_some_and(|v| !v.is_empty() && v != crate::VERSION) {
+            "Updater"
+        } else {
+            "Installer"
+        }
+    }
+
     /// The card's size: the uninstall card has less in it.
     fn card_size(installing: bool) -> (f32, f32) {
         (520.0, if installing { 500.0 } else { 450.0 })
@@ -1157,11 +1168,7 @@ pub(crate) mod setup {
             let (title, line): (String, String) = match &self.stage {
                 Stage::Ask if self.installing => (
                     // The wordmark above already says the name.
-                    match verb {
-                        "Update" => "Updater",
-                        _ => "Installer",
-                    }
-                    .to_string(),
+                    tool_name(true, self.had.as_deref()).to_string(),
                     match &self.had {
                         Some(v) if crate::updates::newer(v, crate::VERSION) => format!("This replaces newer version {v} with {}.", crate::VERSION),
                         Some(v) if updating => format!("From {v} to {}. Your settings and captures are kept.", crate::VERSION),
@@ -1169,7 +1176,7 @@ pub(crate) mod setup {
                         None => "For your Windows account. No administrator rights needed.".into(),
                     },
                 ),
-                Stage::Ask => ("Uninstaller".into(), kept.into()),
+                Stage::Ask => (tool_name(false, None).into(), kept.into()),
                 _ if !done && self.installing => (if updating { "Updating" } else { "Installing" }.into(), "Setting things up\u{2026}".into()),
                 _ if !done => ("Removing".into(), kept.into()),
                 Stage::Done(Ok(_)) if self.installing => ("Installed".into(), "Everything is ready.".into()),
@@ -1309,11 +1316,7 @@ pub(crate) mod setup {
             let made = cx.open_window(options, move |window, cx| {
                 let setup = Setup::new(mode, preview);
                 crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
-                window.set_window_title(if setup.installing {
-                    "Sharecrab Setup"
-                } else {
-                    "Uninstall Sharecrab"
-                });
+                window.set_window_title(tool_name(setup.installing, setup.had.as_deref()));
                 let view = cx.new(|_| setup);
                 let weak = view.downgrade();
                 window.on_window_should_close(cx, move |_, cx| {
@@ -1374,6 +1377,15 @@ pub(crate) mod setup {
     #[cfg(test)]
     mod layout {
         use super::*;
+
+        /// The window and its card are named by what they do, not by the program.
+        #[test]
+        fn the_window_is_named_by_its_job() {
+            assert_eq!(tool_name(true, None), "Installer");
+            assert_eq!(tool_name(true, Some(crate::VERSION)), "Installer");
+            assert_eq!(tool_name(true, Some("0.0.1")), "Updater");
+            assert_eq!(tool_name(false, Some("0.0.1")), "Uninstaller");
+        }
 
         #[test]
         fn the_card_is_centred() {
