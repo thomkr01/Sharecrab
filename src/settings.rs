@@ -576,6 +576,8 @@ pub struct Settings {
     /// nothing under way (no recording, no editor, no fullscreen game in front); it starts again in
     /// the tray and says so the next time its window opens.
     pub auto_install_update: bool,
+    /// A Windows notification when an update is found (not while updates install silently).
+    pub notify_update: bool,
     /// The version installed by itself, to say so when the window next opens.
     pub update_installed: Option<String>,
     /// Where the window was when "Install now" restarted Sharecrab (x, y, width, height in points,
@@ -869,6 +871,7 @@ impl Default for Settings {
             check_prerelease: false,
             auto_download_update: true,
             auto_install_update: true,
+            notify_update: true,
             update_installed: None,
             after_update_window: None,
             update_repo: String::new(),

@@ -2377,20 +2377,24 @@ unsafe fn open_about() {
 /// icon (seen wherever the icon is, the hidden-icons pop-up included) until it's installed.
 /// `ready`: downloaded and waiting for "Install now" (else only found). Nothing is installed
 /// until the person says so.
-pub fn update_notice(version: &str, ready: bool) {
+/// `say`: also as a Windows notification ("Notify me when updates are available"); the tray dot shows either way.
+pub fn update_notice(version: &str, ready: bool, say: bool) {
     if HOST_HWND.load(Ordering::SeqCst) == 0 {
         return;
     }
-    if let Ok(mut f) = ANNOUNCED.lock() {
-        *f = None;
-    }
-    UPDATE_NOTICE.store(true, Ordering::SeqCst);
     let name = crate::APP_NAME;
     unsafe {
-        if ready {
-            notify(&format!("{name} {version} is downloaded"), "Click to install it when it suits you.");
-        } else {
-            notify(&format!("A new {name}: {version}"), "Click to see it, then Download and install.");
+        if say {
+            // A click on this notification opens About.
+            if let Ok(mut f) = ANNOUNCED.lock() {
+                *f = None;
+            }
+            UPDATE_NOTICE.store(true, Ordering::SeqCst);
+            if ready {
+                notify(&format!("{name} {version} is downloaded"), "Click to install it when it suits you.");
+            } else {
+                notify(&format!("A new {name}: {version}"), "Click to see it, then Download and install.");
+            }
         }
         set_badge(true, &format!("{name} \u{2014} update {version} {}", if ready { "ready" } else { "available" }));
     }

@@ -1847,10 +1847,18 @@ pub fn check(id: impl Into<ElementId>, on: bool, s: impl Into<SharedString>, set
 pub struct Switch {
     id: ElementId,
     on: bool,
+    off: bool,
     set: Set<bool>,
 }
 pub fn switch(id: impl Into<ElementId>, on: bool, set: impl Fn(bool, &mut Window, &mut App) + 'static) -> Switch {
-    Switch { id: id.into(), on, set: Rc::new(set) }
+    Switch { id: id.into(), on, off: false, set: Rc::new(set) }
+}
+impl Switch {
+    /// Greyed out, and a press does nothing (when another setting decides for it).
+    pub fn enabled(mut self, on: bool) -> Self {
+        self.off = !on;
+        self
+    }
 }
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -1869,16 +1877,20 @@ impl RenderOnce for Switch {
         }
         let x = if on { t } else { 1.0 - t };
         let set = self.set;
-        reach(row().id(self.id).relative())
+        let shown = row()
+            .id(self.id)
+            .relative()
             .flex_none()
-            .cursor_pointer()
             .child(if on { "On" } else { "Off" })
             .child(
                 div().relative().w(px(40.0)).h(px(20.0)).rounded(px(10.0)).border_1().border_color(if on { p.accent } else { p.weak }).bg(if on { p.accent } else { Color32::TRANSPARENT }).child(
                     div().absolute().top(px(3.0)).left(px(3.0 + 20.0 * x)).size(px(12.0)).rounded(px(6.0)).bg(if on { p.bg } else { p.weak }),
                 ),
-            )
-            .on_click(move |_, w, cx| set(!on, w, cx))
+            );
+        if self.off {
+            return shown.opacity(0.4);
+        }
+        reach(shown).cursor_pointer().on_click(move |_, w, cx| set(!on, w, cx))
     }
 }
 

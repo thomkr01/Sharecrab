@@ -53,7 +53,7 @@ const SETTINGS: [SettingsPart; 14] = [
     SettingsPart { icon: "\u{E8D2}", name: "Text reading", words: "ocr text language read copy ai analysis openai ollama openrouter analyse key model", show: Part::Task(5), also: Some((Part::Task(4), "AI analysis")), gap: false },
     SettingsPart { icon: "\u{E90F}", name: "Actions toolbar", words: "toolbar buttons bar", show: Part::General(4), also: None, gap: false },
     SettingsPart { icon: "\u{E81C}", name: "Log and backups", words: "log backup export import restore sharex bring transfer", show: Part::General(5), also: Some((Part::General(6), "ShareX")), gap: false },
-    SettingsPart { icon: "\u{E946}", name: "About", words: "version updates update github test versions download install licence star report releases what's new", show: Part::Page(Page::About), also: None, gap: false },
+    SettingsPart { icon: "\u{E946}", name: "About", words: "version updates update github test versions download install notify notification licence star report releases what's new", show: Part::Page(Page::About), also: None, gap: false },
 ];
 
 /// This page is shown inside Settings.
@@ -1050,7 +1050,7 @@ impl App {
                         continue;
                     }
                     if new {
-                        crate::native::update_notice(&v, true);
+                        crate::native::update_notice(&v, true, self.shared.settings().notify_update);
                     }
                     self.update_ready = Some(v);
                     if new && self.page != Page::About {
@@ -1084,7 +1084,7 @@ impl App {
                     }
                     // (Updating by itself, the question in the open window is enough.)
                     if self.page != Page::About && !(self.updates_itself() && visible(self.hwnd)) {
-                        crate::native::update_notice(&r.version, false);
+                        crate::native::update_notice(&r.version, false, self.shared.settings().notify_update && !self.updates_itself());
                     }
                     self.update = Some(*r);
                     // Asked from the About page, its button says "Download and install"; otherwise a window tells.
@@ -4391,10 +4391,6 @@ mod pages {
                         .child(card("\u{E8B7}", "Screenshots folder", &s.screenshots_root().display().to_string(), folder))
                         .child(card("\u{E8F4}", "Subfolders", &example, field("subfolders", s.subfolder_pattern.clone(), App::put(cx, |s, v| s.subfolder_pattern = v)).width(120.0)))
                 }
-                3 => div()
-                    .child(toggle(cx, "auto-download", "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", s.auto_download_update, |s, v| s.auto_download_update = v))
-                    .child(toggle(cx, "auto-install", "\u{E895}", "Update silently in the background", UPDATE_ITSELF_TEXT, s.auto_install_update, |s, v| s.auto_install_update = v))
-                    .child(toggle(cx, "test-versions", "\u{E945}", "Take test versions too", "Versions tried out before a release: new things arrive early, and so may bugs.", s.check_prerelease, |s, v| s.check_prerelease = v)),
                 4 => {
                     let show = App::on(cx, |app, _, cx| {
                         app.run(Action::ActionsToolbar);
@@ -5402,6 +5398,11 @@ mod pages {
                     |s, v| s.check_prerelease = v,
                 ))
                 .child(toggle(cx, "auto-install", "\u{E895}", "Update silently in the background", UPDATE_ITSELF_TEXT, s.auto_install_update, |s, v| s.auto_install_update = v))
+                .child({
+                    // Updating silently shows nothing on the screen, so this one waits until that is off.
+                    let sub = if s.auto_install_update { "Off while updates install silently in the background." } else { "A Windows notification, bottom right, when a new version is found." };
+                    card("\u{EA8F}", "Notify me when updates are available", sub, switch("notify-update", s.notify_update && !s.auto_install_update, App::put(cx, |s, v| s.notify_update = v)).enabled(!s.auto_install_update))
+                })
                 .children(crate::updates::NOTES.filter(|n| !crate::updates::whats_new(n).changes.is_empty()).map(|_| {
                     let v = crate::updates::shown_version();
                     let title = format!("What's new in {v}");
