@@ -341,6 +341,8 @@ pub struct Settings {
     pub colour_theme: String,
     /// The custom theme, as a theme file (docs/themes.md); empty until it's made.
     pub custom_theme: String,
+    /// Custom themes kept under their names, as theme files, to choose again (at most `SAVED_THEMES`).
+    pub saved_themes: Vec<String>,
     /// Icons in a gradient along the logo's colours; off: one solid colour, the accent.
     pub gradients: bool,
     /// Sharecrab's themes in colours that are told apart without red and green.
@@ -725,6 +727,7 @@ impl Default for Settings {
             dark_theme: true,
             colour_theme: String::new(),
             custom_theme: String::new(),
+            saved_themes: Vec::new(),
             gradients: true,
             colour_blind: false,
             close_to_tray: true,

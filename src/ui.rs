@@ -3835,17 +3835,85 @@ mod pages {
             let set = App::put(cx, |s, id: String| s.colour_theme = id);
             reach(tile(i, i == chosen_theme()).child(logo(shown(i), 28.0, window)).child(t.name.clone())).on_click(move |_, w, cx| set(t.id.clone(), w, cx))
         });
-        // The custom theme: made from the theme in use the first time.
+        // The custom theme: made from the theme in use the first time, and new when a saved one is open.
         let make = App::put(cx, |s, _: ()| {
-            if custom_file(s).is_none() {
+            if custom_file(s).is_none_or(|f| is_saved(s, &f)) {
                 s.custom_theme = with_theme(chosen_theme(), |t| t.to_file("Custom")).to_string();
             }
             s.colour_theme = CUSTOM.into();
         });
+        let open = custom_file(s);
+        let in_list = open.as_ref().is_some_and(|f| is_saved(s, f));
         let name = custom_file(s).and_then(|f| Theme::parse(&f, true).ok()).map_or("Custom".into(), |t| t.name);
-        let custom = tile(themes().len(), is_custom(theme())).child(div().flex().items_center().justify_center().size(px(28.0)).child(icon("\u{E771}", 18.0, p.accent))).child(div().min_w_0().truncate().child(name));
-        div().flex().flex_wrap().gap(px(8.0)).children(own).child(reach(custom).on_click(move |_, w, cx| make((), w, cx)))
+        let pen = || div().flex().flex_none().items_center().justify_center().size(px(28.0)).child(icon("\u{E771}", 18.0, p.accent));
+        // Custom names are longer: these tiles are wider.
+        let custom = tile(themes().len(), is_custom(theme()) && !in_list).w(px(176.0)).child(pen()).child(div().min_w_0().truncate().child(if in_list { "New theme".into() } else { name }));
+        // The saved ones: chosen, they open in the custom theme; the cross deletes one from the list.
+        let saved = s.saved_themes.iter().enumerate().map(|(n, text)| {
+            let file: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+            let mark = match file["logo"].as_str() {
+                Some(id) => logo(shown(find_theme(id)), 28.0, window),
+                None => pen(),
+            };
+            let on = is_custom(theme()) && open.as_ref() == Some(&file);
+            let choose = App::on(cx, move |app, _, cx| {
+                // An open custom theme that isn't kept yet is kept first, so it isn't lost.
+                let s = app.shared.settings();
+                if custom_file(&s).is_some_and(|f| !is_saved(&s, &f)) && !app.save_theme(cx) {
+                    return;
+                }
+                app.edit(cx, |s| {
+                    if let Some(f) = s.saved_themes.get(n) {
+                        s.custom_theme = f.clone();
+                        s.colour_theme = CUSTOM.into();
+                    }
+                });
+            });
+            let name = theme_name(&file);
+            let delete = App::on(cx, {
+                let name = name.clone();
+                move |app, _, cx| {
+                    app.edit(cx, |s| {
+                        if n < s.saved_themes.len() {
+                            s.saved_themes.remove(n);
+                        }
+                    });
+                    app.toast(format!("\u{201C}{name}\u{201D} is deleted from your custom themes."), false);
+                }
+            });
+            let cross = div()
+                .id(SharedString::from(format!("delete-theme-{n}")))
+                .flex_none()
+                .px(px(3.0))
+                .rounded(px(4.0))
+                .hover(move |d| d.bg(p.button_hover))
+                .tip(format!("Delete \u{201C}{name}\u{201D}"))
+                .child(icon("\u{E711}", 11.0, p.weak))
+                .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    delete(w, cx);
+                });
+            reach(tile(themes().len() + 1 + n, on).w(px(176.0)).child(mark).child(div().flex_1().min_w_0().truncate().child(name)).child(cross)).on_click(move |_, w, cx| choose(w, cx))
+        });
+        col()
+            .gap(px(10.0))
+            .child(div().flex().flex_wrap().gap(px(8.0)).children(own))
+            .child(small("CUSTOM THEMES").text_color(p.weak))
+            .child(div().flex().flex_wrap().gap(px(8.0)).children(saved).child(reach(custom).on_click(move |_, w, cx| make((), w, cx))))
     }
+
+    /// Whether this theme file is in the list of custom themes, as it is.
+    fn is_saved(s: &Settings, file: &serde_json::Value) -> bool {
+        s.saved_themes.iter().any(|t| serde_json::from_str::<serde_json::Value>(t).is_ok_and(|t| t == *file))
+    }
+
+    /// A theme file's name as the list shows it.
+    fn theme_name(file: &serde_json::Value) -> String {
+        Some(file["name"].as_str().unwrap_or_default().trim()).filter(|n| !n.is_empty()).unwrap_or("Custom").to_string()
+    }
+
+    /// The most custom themes the list keeps.
+    const SAVED_THEMES: usize = 30;
 
     /// The custom theme's file, when it can be read.
     fn custom_file(s: &Settings) -> Option<serde_json::Value> {
@@ -3958,6 +4026,9 @@ mod pages {
                 row()
                     .gap(px(8.0))
                     .child(field("custom-name", file["name"].as_str().unwrap_or_default().to_string(), custom_put(cx, |f, v: String| f["name"] = v.into())).hint("Name").width(200.0))
+                    .child(btn("Save to Custom themes").tip("Keep it under its name in the list above. A theme of the same name is replaced.").click(App::on(cx, |app, _, cx| {
+                        app.save_theme(cx);
+                    })))
                     .child(dropdown("custom-start", themes().iter().map(|t| t.name.clone()), None, {
                         let name = file["name"].as_str().unwrap_or_default().to_string();
                         custom_put(cx, move |f, i: usize| *f = with_theme(i, |t| t.to_file(&name)))
@@ -4044,6 +4115,25 @@ mod pages {
     }
 
     impl App {
+        /// The custom theme into the list of custom themes, in place of one of the same name.
+        /// Whether it is kept.
+        fn save_theme(&mut self, cx: &mut Context<Self>) -> bool {
+            let s = self.shared.settings();
+            let Some(file) = custom_file(&s) else { return false };
+            let name = theme_name(&file);
+            let same = |f: &String| serde_json::from_str::<serde_json::Value>(f).is_ok_and(|f| theme_name(&f) == name);
+            if !s.saved_themes.iter().any(same) && s.saved_themes.len() >= SAVED_THEMES {
+                self.toast(format!("The list holds {SAVED_THEMES} custom themes. Delete one first."), true);
+                return false;
+            }
+            self.edit(cx, |s| match s.saved_themes.iter().position(same) {
+                Some(n) => s.saved_themes[n] = file.to_string(),
+                None => s.saved_themes.push(file.to_string()),
+            });
+            self.toast(format!("\u{201C}{name}\u{201D} is saved in your custom themes."), false);
+            true
+        }
+
         /// A theme file becomes the custom theme, when it can be read.
         fn open_theme(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
             use std::io::Read;
@@ -4123,9 +4213,10 @@ mod pages {
                     row().child(pick(cx, "🌙 Dark", s.dark_theme, |s| s.dark_theme = true)).child(pick(cx, "☀ Light", !s.dark_theme, |s| s.dark_theme = false)),
                 ))
                 .child(card_below("\u{E790}", "Theme", "The colours of Sharecrab, its icons and its logo.", theme_list(s, cx, window)))
+                // The custom theme is made right under the list it is chosen in.
+                .children(is_custom(theme()).then(|| custom_colours(s, cx, window)))
                 .child(toggle(cx, "gradients", "\u{E790}", "Gradients", "Icons go along the logo's colours. Off: one colour, the theme's accent.", s.gradients, |s, v| s.gradients = v))
-                .child(toggle(cx, "colour-blind", "\u{E7B3}", "Colour-blind friendly", "The logo and icons step clearly from dark to light, so their colours are told apart without red and green.", s.colour_blind, |s, v| s.colour_blind = v))
-                .children(is_custom(theme()).then(|| custom_colours(s, cx, window))),
+                .child(toggle(cx, "colour-blind", "\u{E7B3}", "Colour-blind friendly", "The logo and icons step clearly from dark to light, so their colours are told apart without red and green.", s.colour_blind, |s, v| s.colour_blind = v)),
                 2 => {
                     let browse = App::on(cx, |_, _, cx| {
                         ask(cx, || rfd::FileDialog::new().pick_folder(), |app, d, cx| app.edit(cx, |s| s.screenshots_folder = d.display().to_string()));
