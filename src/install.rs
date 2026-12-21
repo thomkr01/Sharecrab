@@ -502,6 +502,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A type with Sharecrab as its default falls back: the choice goes and the earlier app returns.
+    #[test]
+    fn falls_back_to_the_earlier_app() {
+        use crate::autostart::reg;
+        let ext = "sharecrabtest";
+        let choice = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice");
+        let class = format!(r"Software\Classes\.{ext}");
+        assert!(reg::set_string(&choice, "ProgId", "Sharecrab.Media"));
+        crate::associations::fall_back_for_test(ext, Some("batfile"));
+        assert_eq!(reg::get_string(&choice, "ProgId"), None);
+        assert_eq!(reg::get_string(&class, "").as_deref(), Some("batfile"));
+        // Not ours: left alone.
+        assert!(reg::set_string(&choice, "ProgId", "Applications\\other.exe"));
+        crate::associations::fall_back_for_test(ext, Some("batfile"));
+        assert_eq!(reg::get_string(&choice, "ProgId").as_deref(), Some("Applications\\other.exe"));
+        reg::delete_tree(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}"));
+        reg::delete_tree(&class);
+    }
+
     #[test]
     fn names() {
         assert!(same_path(Path::new(r"C:\A\b\"), Path::new(r"c:\a\B")));
@@ -586,15 +605,25 @@ pub(crate) mod associations {
                 defaults();
             }
         } else {
-            let change = has_default();
+            // The types go back by themselves (see `fall_back`); nothing to choose in Windows.
             if !unregister() {
                 return false;
             }
-            if change {
-                defaults();
-            }
         }
         true
+    }
+
+    /// Whether a program id has an open command in Windows (user or machine).
+    fn opens(prog: &str) -> bool {
+        use windows_sys::Win32::System::Registry::*;
+        let key: Vec<u16> = format!(r"{prog}\shell\open\command").encode_utf16().chain(Some(0)).collect();
+        // The key is enough: an app from the Store has a command that is only a delegate.
+        let mut open: HKEY = std::ptr::null_mut();
+        let found = unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, key.as_ptr(), 0, KEY_READ, &mut open) } == 0;
+        if found {
+            unsafe { RegCloseKey(open) };
+        }
+        found
     }
 
     fn query(ext: &str, kind: i32) -> Option<String> {
@@ -620,13 +649,12 @@ pub(crate) mod associations {
 
     fn ours(ext: &str) -> bool {
         use windows_sys::Win32::UI::Shell::ASSOCSTR_PROGID;
-        query(ext, ASSOCSTR_PROGID)
-            .or_else(|| {
-                let key = format!(
-                    r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice"
-                );
-                reg::get_string(&key, "ProgId")
-            })
+        let key = format!(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice"
+        );
+        // What the user chose is what counts; else what Windows resolves.
+        reg::get_string(&key, "ProgId")
+            .or_else(|| query(ext, ASSOCSTR_PROGID))
             .is_some_and(|v| {
                 v.eq_ignore_ascii_case(ID) || v.eq_ignore_ascii_case(r"Applications\Sharecrab.exe")
             })
@@ -640,6 +668,13 @@ pub(crate) mod associations {
     fn remember_defaults() -> bool {
         use windows_sys::Win32::UI::Shell::ASSOCSTR_FRIENDLYAPPNAME;
         IMAGES.iter().chain(VIDEOS).all(|ext| {
+            // The program id too, to give the type back to it when Sharecrab goes. Saved once; also
+            // for installs made before it was kept (then Sharecrab may be the default already: empty).
+            let key = format!("{ext}:progid");
+            if reg::get_string(BEFORE, &key).is_none() {
+                let prog = if ours(ext) { None } else { query(ext, windows_sys::Win32::UI::Shell::ASSOCSTR_PROGID) };
+                reg::set_string(BEFORE, &key, prog.as_deref().unwrap_or(""));
+            }
             if reg::get_string(BEFORE, ext).is_some() {
                 return true;
             }
@@ -654,21 +689,28 @@ pub(crate) mod associations {
 
     // Never suggest reverting a type the user already moved to another application.
     pub fn restore_guide() -> Option<String> {
-        let mut groups = std::collections::BTreeMap::<String, Vec<String>>::new();
+        let mut apps = std::collections::BTreeSet::<String>::new();
+        let (mut any, mut unnamed) = (false, false);
         for ext in IMAGES.iter().chain(VIDEOS).filter(|ext| ours(ext)) {
-            let app = reg::get_string(BEFORE, ext)
-                .filter(|a| !a.is_empty())
-                .unwrap_or_else(|| "Previous app unknown".into());
-            groups.entry(app).or_default().push(format!(".{ext}"));
+            any = true;
+            // An app is named only when its program id is saved too: that is what gets the type back.
+            let name = reg::get_string(BEFORE, ext).filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case("Pick an app"));
+            let prog = reg::get_string(BEFORE, &format!("{ext}:progid")).filter(|p| !p.is_empty());
+            match name.filter(|_| prog.is_some()) {
+                Some(name) => {
+                    apps.insert(name);
+                }
+                None => unnamed = true,
+            }
         }
-        if groups.is_empty() {
+        if !any {
             return None;
         }
-        let mut guide = String::from("Choose your previous apps in Windows Default Apps.");
-        for (app, types) in groups {
-            guide.push_str(&format!("\n{app} — {}", types.join(", ")));
-        }
-        Some(guide)
+        Some(match (apps.is_empty(), unnamed) {
+            (true, _) => "Pictures and videos use the Windows default apps.".into(),
+            (false, false) => format!("Pictures and videos go back to your previous apps: {}.", apps.into_iter().collect::<Vec<_>>().join(", ")),
+            (false, true) => format!("Pictures and videos go back to your previous apps ({}) or, where there is none, the Windows default.", apps.into_iter().collect::<Vec<_>>().join(", ")),
+        })
     }
 
     fn register() -> bool {
@@ -702,7 +744,33 @@ pub(crate) mod associations {
         ok
     }
 
+    /// Gives a type that has Sharecrab as its default back: the choice is dropped, so Windows uses its own
+    /// default, and the app that had it before (`prev`, a program id) when Windows can still open with it.
+    fn fall_back(ext: &str, prev: Option<&str>) {
+        if !ours(ext) {
+            return;
+        }
+        reg::delete_tree(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice"));
+        let class = format!(r"Software\Classes\.{ext}");
+        let Some(prev) = prev.filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case(ID)) else { return };
+        if reg::get_string(&class, "").is_some_and(|v| !v.is_empty()) {
+            return;
+        }
+        // Only an app that is still there gets it; else Windows' own default stays.
+        if opens(prev) && reg::set_string(&class, "", prev) {
+            refresh();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn fall_back_for_test(ext: &str, prev: Option<&str>) {
+        fall_back(ext, prev)
+    }
+
     pub fn unregister() -> bool {
+        for ext in IMAGES.iter().chain(VIDEOS) {
+            fall_back(ext, reg::get_string(BEFORE, &format!("{ext}:progid")).as_deref());
+        }
         if registered() {
             reg::delete(REGISTERED, NAME);
         }
@@ -730,7 +798,7 @@ pub(crate) mod setup {
         install::{self, Mode, Options, Places},
         settings::Settings,
     };
-    use crate::icons::{geo::Color32, lit, pal, set_theme};
+    use crate::icons::{geo::Color32, lit, pal, set_gradients, set_theme};
     use gpui::{
         div, prelude::*, px, size, App, Bounds, Context, Window, WindowBounds,
         WindowOptions,
@@ -749,7 +817,6 @@ pub(crate) mod setup {
         Start,
         Close,
         Open,
-        Defaults,
         Startup,
         Print,
         Desktop,
@@ -759,7 +826,10 @@ pub(crate) mod setup {
     }
 
     /// The setup window: only the README banner card, this big.
-    const CARD: (f32, f32) = (520.0, 500.0);
+    /// The card's size: the uninstall card has less in it.
+    fn card_size(installing: bool) -> (f32, f32) {
+        (520.0, if installing { 500.0 } else { 400.0 })
+    }
     /// Seconds: from the options to the working card; the working card at least; fading in what's done; a
     /// title changing.
     const MOVE: f32 = 0.7;
@@ -808,6 +878,7 @@ pub(crate) mod setup {
             };
             let settings = Settings::load();
             set_theme(settings.dark_theme);
+            set_gradients(settings.gradients);
             Self {
                 installing,
                 places,
@@ -885,7 +956,6 @@ pub(crate) mod setup {
             match action {
                 Close => window.remove_window(),
                 Start => self.start(cx),
-                Defaults => associations::defaults(),
                 Open => match std::process::Command::new(self.places.exe())
                     .current_dir(&self.places.dir)
                     .spawn()
@@ -982,7 +1052,7 @@ pub(crate) mod setup {
             // The window becomes the card once it's shown (its first placing gives it a title bar's size).
             if !self.card && crate::ui::visible(hwnd) {
                 self.card = true;
-                crate::native::as_card(hwnd, CARD);
+                crate::native::as_card(hwnd, card_size(self.installing));
                 self.flow = self.flow.map(|_| Instant::now());
             }
             // The preview of the whole way: the options, then the work, then done (nothing is installed).
@@ -1057,7 +1127,7 @@ pub(crate) mod setup {
                 _ => (now, 1.0),
             };
             // The wordmark glides from the top (over the options) to the middle.
-            let (w, h) = CARD;
+            let (w, h) = card_size(self.installing);
             let mark_h = crate::icons::wordmark_height(w);
             let words = mark_h + h * 0.05 + 46.0;
             let (ask_top, work_top) = (24.0, (h * 0.8 - words) / 2.0);
@@ -1096,11 +1166,9 @@ pub(crate) mod setup {
                         .child(self.choice("Update silently in the background", self.options.auto_update, Updates, cx))
                         .child(self.choice("Open images and videos in Sharecrab", self.viewer, Viewer, cx));
                 } else {
-                    list = list.child(div().text_color(weak).child("Sharecrab removes its shortcuts and viewer registration and restores saved Windows settings."));
-                    if associations::registered() {
-                        list = list
-                            .child(div().text_color(weak).child(self.restore.clone().unwrap_or_else(|| "You can review file associations before uninstalling.".into())))
-                            .child(div().flex().child(self.button("Change Windows default apps", Defaults, cx)));
+                    list = list.child(div().text_color(weak).child("Sharecrab removes its shortcuts and viewer registration and restores your saved Windows settings."));
+                    if let Some(back) = self.restore.clone() {
+                        list = list.child(div().text_color(weak).child(back));
                     }
                     list = list.child(self.choice("Remove settings, history, logs and model", self.remove_data, Data, cx));
                 }
@@ -1139,7 +1207,8 @@ pub(crate) mod setup {
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(CARD.0), px(CARD.1)), cx);
+            let card = card_size(matches!(mode, Mode::Install));
+            let bounds = Bounds::centered(None, size(px(card.0), px(card.1)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 focus: shot.is_none(),

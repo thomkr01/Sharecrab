@@ -122,6 +122,7 @@ impl Theme {
                 select: c("accent")?,
                 red: Color32::from_rgb(0xE5, 0x73, 0x73),
                 green: Color32::from_rgb(0x66, 0xBB, 0x6A),
+                solid: Color32::BLACK,
             }
             .readable(fixed);
         }
@@ -395,8 +396,6 @@ pub fn loading(side: f32, done: bool, window: &mut Window, cx: &mut App) -> Div 
     loading_as("loading", side, done, window, cx).0
 }
 
-/// After a click: past this many seconds the turn ends at its next full circle (about 3 seconds in all).
-pub const SPIN_ENDS: f32 = 2.2;
 /// Seconds to fade between the still logo and the turning one, at the start and at the end.
 pub const SPIN_FADE: f32 = 0.3;
 
@@ -449,6 +448,55 @@ pub fn loading_as(key: &'static str, side: f32, done: bool, window: &mut Window,
         window.request_animation_frame();
     }
     (div().flex_none().size(px(side)).children(picture.map(|p| gpui::img(p).size_full())), over)
+}
+
+/// Seconds of one turn of the About logo.
+pub const TURN: f32 = 3.0;
+
+/// How far one turn is (0 to 1) at `t` seconds after its start: it starts and ends slowly.
+pub fn turn_at(t: f32) -> f32 {
+    let x = (t / TURN).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// The logo as the loading animation draws it, `turn` (0 to 1) of the way round: at 0 and at 1 it's the
+/// same picture, so a turn starts and ends on the logo standing still. Its C is as big as the logo's in a
+/// box `side` wide, and in the same place.
+pub fn logo_pose(key: &'static str, side: f32, turn: f32, window: &mut Window, cx: &mut App) -> Div {
+    let state = window.use_keyed_state(key, cx, |_, cx| {
+        cx.on_release(|l: &mut Loading, cx| {
+            if let Some(old) = l.picture.take() {
+                cx.defer(move |cx| cx.drop_image(old, None));
+            }
+        })
+        .detach();
+        Loading::new(true)
+    });
+    let (picture, old) = state.update(cx, |l, _| {
+        let (n, theme) = (pose_frame(turn), theme());
+        let old = if l.shown != (n, theme) || l.picture.is_none() {
+            l.shown = (n, theme);
+            let new = render_image(l.paint(n, theme));
+            l.picture.replace(new)
+        } else {
+            None
+        };
+        (l.picture.clone(), old)
+    });
+    if let Some(old) = old {
+        let _ = window.drop_image(old);
+    }
+    let frame = side / POSE_C;
+    div().flex_none().relative().size(px(side)).children(picture.map(|p| div().absolute().left(px((side - frame) / 2.0)).top(px((side - frame) / 2.0)).size(px(frame)).child(gpui::img(p).size_full())))
+}
+
+/// How big the loading animation's frame is next to the logo: its C takes less of its frame than the
+/// logo's C takes of the logo (measured by the test below).
+const POSE_C: f32 = 0.9;
+
+/// The animation's frame `turn` (0 to 1) of the way round; 1 is frame 0 again.
+fn pose_frame(turn: f32) -> usize {
+    (turn.clamp(0.0, 1.0) * LOADING_FRAMES as f32).round() as usize % LOADING_FRAMES
 }
 
 /// The glowing wave of the README banner, `width` by `height`: its waves run to the right, and a light runs along it
@@ -916,6 +964,8 @@ pub struct Palette {
     pub edge: Color32,
     /// The icons of the menus, from the first to the last; `icon_at` goes along them.
     pub icons: [Color32; 17],
+    /// The one colour of the icons with the gradient off: the most readable of the theme's five.
+    pub solid: Color32,
     /// What's chosen: a selected button, selected text.
     pub select: Color32,
     /// Text boxes, buttons (and under the pointer), and menus and dialogs.
@@ -946,6 +996,9 @@ impl Palette {
             self.accent = clear(self.accent);
             self.icons = self.icons.map(clear);
         }
+        // Of the five the theme gives (they stay as they are in a theme file), the clearest one.
+        let best = (0..5).map(|n| self.icons[n * 4]).max_by(|a, b| self.worst_contrast(*a).total_cmp(&self.worst_contrast(*b))).unwrap_or(self.accent);
+        self.solid = clear(best);
         self.red = clear(self.red);
         self.green = clear(self.green);
         self.select = (0..=24).rev().map(|i| self.bg.lerp_to_gamma(self.accent, i as f32 / 40.0)).find(|c| contrast(*c, self.text) >= 4.55).unwrap_or(self.bg);
@@ -995,6 +1048,9 @@ impl Palette {
 
     /// An icon's colour at a place in a list, 0 at its top to 1 at its end: along the logo.
     pub fn icon_at(&self, at: f32) -> Color32 {
+        if !gradients() {
+            return self.solid;
+        }
         self.icons[(at.clamp(0.0, 1.0) * 16.0).round() as usize]
     }
 
@@ -1026,6 +1082,17 @@ pub fn set_theme(dark: bool) {
 /// Another colour theme, from now on: its id, and the custom theme's file.
 pub fn set_colours(id: &str, custom: &str) {
     THEME.store(choose_theme(id, custom), std::sync::atomic::Ordering::Relaxed);
+}
+
+static GRADIENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether the icons go along the logo's colours (settings: gradients) or have one solid colour.
+pub fn gradients() -> bool {
+    GRADIENTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_gradients(on: bool) {
+    GRADIENTS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The text sizes: ordinary, and the small lines under it.
@@ -3545,7 +3612,7 @@ mod tests {
     /// Every theme can be read in both looks: text, small text, links, icons, buttons, what's chosen.
     #[test]
     fn every_theme_can_be_read() {
-        assert_eq!(themes().len(), 20);
+        assert_eq!(themes().len(), 21);
         assert_eq!(themes()[find_theme("")].id, "peacock");
         assert_eq!(find_theme("no such theme"), find_theme("peacock"));
         for (i, t) in themes().iter().enumerate() {
@@ -3562,6 +3629,8 @@ mod tests {
                     ok("red", p.red, under);
                     ok("green", p.green, under);
                     (0..=13).for_each(|n| ok("icon", p.icon_at(n as f32 / 13.0), under));
+                    // With the gradient off: the one solid colour.
+                    ok("solid icon", p.solid, under);
                 }
                 for (text, under) in [(p.text, p.button), (p.text, p.button_hover), (p.text, p.select), (p.text, lit(p.select, p.text)), (p.on_accent(), p.accent), (p.on_accent(), lit(p.accent, p.on_accent()))] {
                     ok("button", text, under);
@@ -3580,7 +3649,7 @@ mod tests {
         let file = themes()[3].to_file("Mine");
         let back = Theme::parse(&file, true).unwrap();
         // The same, but for the icon colours between the five.
-        let same = |a: [Palette; 2], b: [Palette; 2]| a.iter().zip(&b).all(|(a, b)| Palette { icons: b.icons, ..*a } == *b && a.icons.iter().step_by(4).eq(b.icons.iter().step_by(4)));
+        let same = |a: [Palette; 2], b: [Palette; 2]| a.iter().zip(&b).all(|(a, b)| Palette { icons: b.icons, solid: b.solid, ..*a } == *b && a.icons.iter().step_by(4).eq(b.icons.iter().step_by(4)) && a.solid == b.solid);
         assert_eq!((back.name.as_str(), back.id.as_str()), ("Mine", super::CUSTOM));
         assert!(same(back.looks, themes()[3].looks) && back.logo_colours == themes()[3].logo_colours);
         assert!(back.looks[1].hard_to_read().is_empty() && back.looks[0].hard_to_read().is_empty());
@@ -3695,43 +3764,36 @@ mod tests {
     }
 
     /// The About click: it starts and ends on the still logo, with no jump at any step.
+    /// The About logo's turn starts and ends on the very picture that stands still, at the logo's size,
+    /// and no step on the way is a jump.
     #[test]
-    fn about_spin_is_smooth() {
-        let d = |a: &image::RgbaImage, b: &image::RgbaImage| a.pixels().zip(b.pixels()).map(|(x, y)| (0..4).map(|c| (x[c] as i32 - y[c] as i32).abs()).sum::<i32>() as f64).sum::<f64>() / (a.width() * a.height()) as f64;
-        // 40 pixels at 150%, 60 frames a second.
-        let s = 60u32;
-        let still = super::logo_rgba(0, s);
+    fn about_turn_starts_and_ends_still() {
+        assert_eq!(super::pose_frame(super::turn_at(0.0)), 0);
+        assert_eq!(super::pose_frame(super::turn_at(super::TURN)), 0);
+        assert_eq!(super::pose_frame(super::turn_at(super::TURN + 5.0)), 0);
+        // At 60 frames a second it moves at most 2 animation frames at once, and slowly at both ends.
+        let steps: Vec<f32> = (0..=(super::TURN * 60.0) as u32).map(|i| super::turn_at(i as f32 / 60.0) * super::LOADING_FRAMES as f32).collect();
+        assert!(steps.windows(2).all(|w| w[1] - w[0] < 2.0 && w[1] >= w[0]));
+        assert!(steps[1] - steps[0] < 0.1 && steps[steps.len() - 1] - steps[steps.len() - 2] < 0.1);
+        // The C is as big as the still logo's C, and in the same place.
+        for side in [60u32, 240] {
+        let frame = (side as f32 / super::POSE_C).round() as u32;
         let mut l = super::Loading::new(true);
-        let (mut t, mut ended, mut shown) = (0.0f32, None::<f32>, vec![]);
-        loop {
-            l.last = std::time::Instant::now() - std::time::Duration::from_micros(16_667);
-            l.tick(t > super::SPIN_ENDS);
-            if ended.is_none() && l.over() {
-                ended = Some(t);
-            }
-            let k = super::spin_shown(t, ended.map(|e| t - e));
-            let f = image::imageops::resize(&l.paint(l.at as usize % super::LOADING_FRAMES, 0), s, s, image::imageops::FilterType::Triangle);
-            let mut c = still.clone();
-            for (o, f) in c.pixels_mut().zip(f.pixels()) {
-                for i in 0..4 {
-                    o[i] = (o[i] as f32 * (1.0 - k) + f[i] as f32 * k).round() as u8;
-                }
-            }
-            shown.push(c);
-            if ended.is_some_and(|e| t - e >= super::SPIN_FADE) {
-                break;
-            }
-            t += 1.0 / 60.0;
+        let big = image::imageops::resize(&l.paint(0, 0), frame, frame, image::imageops::FilterType::Triangle);
+        let off = (frame - side) / 2;
+        let pose = image::imageops::crop_imm(&big, off, off, side, side).to_image();
+        let still = super::logo_rgba(0, side);
+        let bounds = |p: &image::RgbaImage| {
+            let on: Vec<(u32, u32)> = p.enumerate_pixels().filter(|(_, _, c)| c[3] > 128).map(|(x, y, _)| (x, y)).collect();
+            let xs = on.iter().map(|o| o.0);
+            let ys = on.iter().map(|o| o.1);
+            [xs.clone().min().unwrap(), ys.clone().min().unwrap(), xs.max().unwrap(), ys.max().unwrap()]
+        };
+        let (a, b) = (bounds(&pose), bounds(&still));
+        assert!(a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= side / 60), "turning {a:?}, still {b:?} at {side}");
         }
-        let steps: Vec<f64> = shown.windows(2).map(|w| d(&w[0], &w[1])).collect();
-        assert!((2.5..4.0).contains(&t), "{t}");
-        assert!(d(&shown[0], &still) < 2.0 && d(&shown[shown.len() - 1], &still) == 0.0);
-        // The first and last steps are small, and it grows and settles gradually (the turn itself moves more).
-        assert!(steps[..3].iter().chain(&steps[steps.len() - 3..]).all(|v| *v < 6.0), "{steps:?}");
-        assert!(steps.windows(2).take(15).chain(steps.windows(2).rev().take(15)).all(|w| (w[0] - w[1]).abs() < 6.0), "{steps:?}");
     }
 
-    /// The waves: their ends fade to nothing, they move smoothly, and the light shows on them.
     #[test]
     fn wave_moves_round() {
         let (w, h) = (600, 60);

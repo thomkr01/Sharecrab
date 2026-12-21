@@ -1240,6 +1240,68 @@
     "blade-5-lit": "#a4d0ef",
     "blade-5-shade": "#6ba6d8"
    }
+  },
+  {
+   "id": "classic",
+   "name": "Classic",
+   "dark": {
+    "bg": "#222222",
+    "text": "#e8e8e8",
+    "weak": "#a0a0a0",
+    "tile": "#2e2e2e",
+    "tile_hover": "#383838",
+    "sep": "#333333",
+    "hover": "#303030",
+    "panel": "#272727",
+    "edge": "#1f1f1f",
+    "field": "#1a1a1a",
+    "button": "#3c3c3c",
+    "button_hover": "#484848",
+    "window": "#2a2a2a",
+    "accent": "#4fc3f7",
+    "icons": [
+     "#7be3ea",
+     "#2fc6ea",
+     "#1fa6f2",
+     "#4198f7",
+     "#5a94f4"
+    ]
+   },
+   "light": {
+    "bg": "#f3f3f3",
+    "text": "#1e1e1e",
+    "weak": "#606060",
+    "tile": "#ffffff",
+    "tile_hover": "#e8f4fc",
+    "sep": "#d4d4d4",
+    "hover": "#e4e4e4",
+    "panel": "#fafafa",
+    "edge": "#dadada",
+    "field": "#ffffff",
+    "button": "#e6e6e6",
+    "button_hover": "#dadada",
+    "window": "#ffffff",
+    "accent": "#0078d4",
+    "icons": [
+     "#147980",
+     "#0f7790",
+     "#0a74b0",
+     "#0a6dd7",
+     "#1266ef"
+    ]
+   },
+   "colours": {
+    "blade-1-lit": "#1c6cf0",
+    "blade-1-shade": "#1248ab",
+    "blade-2-lit": "#1f86f5",
+    "blade-2-shade": "#0b347f",
+    "blade-3-lit": "#1fa6f2",
+    "blade-3-shade": "#0f559f",
+    "blade-4-lit": "#2fc6ea",
+    "blade-4-shade": "#137cba",
+    "blade-5-lit": "#7be3ea",
+    "blade-5-shade": "#229fcb"
+   }
   }
  ]
 }

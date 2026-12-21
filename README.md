@@ -27,7 +27,7 @@
 - **Upload** to Catbox, Litterbox, Imgur, Uguu, vgy.me, Dropbox, OneDrive, Google Drive or your own
   server. Nothing is uploaded until you choose it.
 - **Find it again** in the Gallery and the History, which stay on your PC.
-- **Choose your colours**: 20 themes, each with a dark and a light look.
+- **Choose your colours**: 21 themes, each with a dark and a light look.
 
 ## Install
 

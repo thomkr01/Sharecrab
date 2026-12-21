@@ -341,6 +341,8 @@ pub struct Settings {
     pub colour_theme: String,
     /// The custom theme, as a theme file (docs/themes.md); empty until it's made.
     pub custom_theme: String,
+    /// Icons in a gradient along the logo's colours; off: one solid colour, the most readable one.
+    pub gradients: bool,
     pub close_to_tray: bool,
     pub show_notification: bool,
     /// The capture's picture in the corner of the screen for a few seconds (ShareX's toast);
@@ -719,6 +721,7 @@ impl Default for Settings {
             dark_theme: true,
             colour_theme: String::new(),
             custom_theme: String::new(),
+            gradients: true,
             close_to_tray: true,
             show_notification: true,
             toast_preview: true,

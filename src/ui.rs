@@ -177,7 +177,7 @@ pub struct App {
     update_downloading: bool,
     /// When the logo on About was clicked: it plays one turn of the loading animation.
     /// Then when its turn ended: it fades back to the still logo.
-    about_spin: Option<(std::time::Instant, Option<std::time::Instant>)>,
+    about_spin: Option<std::time::Instant>,
     /// The update window shown on its own (Sharecrab was in the tray), not inside the app's window.
     update_window: Option<AnyWindowHandle>,
     /// Leaving the editor with unsaved edits: where to, while the question is open.
@@ -305,6 +305,7 @@ pub fn in_background<T: 'static, R: Send + 'static>(cx: &mut Context<T>, questio
 /// Open the main window and keep it fed with events.
 pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>, opens: Opens) {
     set_theme(shared.settings().dark_theme);
+    set_gradients(shared.settings().gradients);
     let (w, h) = std::env::var("SHARECRAB_PREVIEW_SIZE")
         .ok()
         .filter(|_| shot.is_some())
@@ -484,6 +485,16 @@ impl App {
             Ok("recording") => {
                 app.page = Page::AppSettings;
                 app.settings_part = SETTINGS.iter().position(|c| c.show == Part::Task(6)).unwrap_or(0);
+            }
+            // The Look page, dark or light and with the gradients on or off ("light-flat"); not saved.
+            Ok("look") => {
+                app.page = Page::AppSettings;
+                app.settings_part = SETTINGS.iter().position(|c| c.show == Part::General(1)).unwrap_or(0);
+                let look = std::env::var("SHARECRAB_PREVIEW_LOOK").unwrap_or_default();
+                app.edit(cx, |s| {
+                    s.dark_theme = !look.starts_with("light");
+                    s.gradients = !look.ends_with("flat");
+                });
             }
             Ok("hotkeys") => app.page = Page::Hotkeys,
             Ok("stats") | Ok("stats-menus") => app.page = Page::Stats,
@@ -674,7 +685,7 @@ impl App {
             }
             *g = s.clone();
         }
-        if (s.dark_theme, &s.colour_theme, &s.custom_theme) != (before.dark_theme, &before.colour_theme, &before.custom_theme) {
+        if (s.dark_theme, &s.colour_theme, &s.custom_theme, s.gradients) != (before.dark_theme, &before.colour_theme, &before.custom_theme, before.gradients) {
             self.themed(&s, cx);
         }
         if self.shot.is_none() {
@@ -690,6 +701,7 @@ impl App {
     fn themed(&mut self, s: &Settings, cx: &mut Context<Self>) {
         let dark = s.dark_theme;
         set_colours(&s.colour_theme, &s.custom_theme);
+        set_gradients(s.gradients);
         set_theme(dark);
         crate::native::retheme_tray();
         cx.defer(move |cx| {
@@ -4108,6 +4120,7 @@ mod pages {
                     row().child(pick(cx, "🌙 Dark", s.dark_theme, |s| s.dark_theme = true)).child(pick(cx, "☀ Light", !s.dark_theme, |s| s.dark_theme = false)),
                 ))
                 .child(card_below("\u{E790}", "Theme", "The colours of Sharecrab, its icons and its logo.", theme_list(s, cx, window)))
+                .child(toggle(cx, "gradients", "\u{E790}", "Gradients", "Icons go along the logo's colours. Off: one solid colour, the clearest one for the look.", s.gradients, |s, v| s.gradients = v))
                 .children(is_custom(theme()).then(|| custom_colours(s, cx, window))),
                 2 => {
                     let browse = App::on(cx, |_, _, cx| {
@@ -4196,7 +4209,7 @@ mod pages {
                 }
             });
             let guide = self.viewer_restore.as_ref().map(|guide| {
-                col().mb(px(6.0)).children(guide.lines().map(|l| text(l.to_string()))).child(div().flex().child(link("default-apps", "Windows Default Apps", |_, _| crate::associations::defaults())))
+                col().mb(px(6.0)).children(guide.lines().map(|l| text(l.to_string())))
             });
             // Read every time: Task Manager's Startup apps switch changes the same setting.
             let starts = App::with(cx, |_, on, _, _| crate::autostart::set_enabled(on));
@@ -5135,49 +5148,41 @@ mod pages {
                 .child(toggle(cx, "auto-install", "\u{E895}", "Update silently in the background", UPDATE_ITSELF_TEXT, s.auto_install_update, |s, v| s.auto_install_update = v))
                 .child(heading("GitHub"))
                 .children(links.map(|(id, i, title, sub, url)| link_card(id, i, title, sub, move |_, _| tasks::open_url(&url))))
+                .children(self.uninstall_card(cx))
                 .child(small(format!("Data folder: {}", settings::data_dir().display())).mt(px(14.0)))
         }
 
-        /// The logo on About. A click plays one turn of the loading animation (not with Windows animations off).
-        /// It fades in and out of the still logo (see `spin_shown`).
+        /// Uninstalling, for the installed copy only: its setup opens on the same card and asks first.
+        fn uninstall_card(&self, cx: &mut Context<Self>) -> Option<Div> {
+            let preview = cfg!(debug_assertions) && std::env::var_os("SHARECRAB_PREVIEW_UNINSTALL").is_some();
+            if !crate::install::is_installed_copy() && !preview {
+                return None;
+            }
+            let start = App::on(cx, move |app, _, _| match std::env::current_exe().and_then(|me| std::process::Command::new(me).arg("--uninstall").spawn()) {
+                Ok(_) => {}
+                Err(e) => app.toast(format!("Couldn't open the uninstaller: {e}"), true),
+            });
+            Some(div().child(heading("Uninstall")).child(card("\u{E74D}", "Uninstall Sharecrab", "Removes Sharecrab from this PC. Your pictures and recordings are kept.", btn("Uninstall").click(start))))
+        }
+
+        /// The logo on About, drawn as the loading animation stands still. A click (a hidden one: the
+        /// pointer stays an arrow) turns it once round, from that picture back to it, slowly at both ends.
+        /// Not with Windows animations off.
         fn about_logo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
             let side = 40.0;
-            // Left mid-turn: it starts again from the still logo.
-            if self.about_spin.is_some_and(|(b, e)| e.is_none() && b.elapsed().as_secs_f32() > crate::icons::SPIN_ENDS + 3.0) {
-                self.about_spin = None;
-            }
-            let shown = match self.about_spin {
-                Some((began, ended)) => {
-                    let (spin, over) = crate::icons::loading_as("about-logo", side, began.elapsed().as_secs_f32() > crate::icons::SPIN_ENDS, window, cx);
-                    let ended = match ended {
-                        None if over => {
-                            let now = std::time::Instant::now();
-                            self.about_spin = Some((began, Some(now)));
-                            Some(now)
-                        }
-                        e => e,
-                    };
-                    let k = crate::icons::spin_shown(began.elapsed().as_secs_f32(), ended.map(|e| e.elapsed().as_secs_f32()));
-                    if ended.is_some_and(|e| e.elapsed().as_secs_f32() >= crate::icons::SPIN_FADE) {
-                        // One more frame without it frees its pictures.
-                        self.about_spin = None;
-                        cx.notify();
-                    } else {
-                        window.request_animation_frame();
-                    }
-                    let layer = || div().absolute().top_0().left_0();
-                    div()
-                        .flex_none()
-                        .relative()
-                        .size(px(side))
-                        .child(layer().opacity(1.0 - k).child(logo(theme(), side, window)))
-                        .child(layer().opacity(k).child(spin))
+            let turn = match self.about_spin {
+                Some(began) if began.elapsed().as_secs_f32() < crate::icons::TURN => {
+                    window.request_animation_frame();
+                    crate::icons::turn_at(began.elapsed().as_secs_f32())
                 }
-                None => div().flex_none().child(logo(theme(), side, window)),
+                _ => {
+                    self.about_spin = None;
+                    0.0
+                }
             };
-            shown.id("about-logo").cursor_pointer().on_click(cx.listener(|app, _, _, cx| {
+            crate::icons::logo_pose("about-logo", side, turn, window, cx).id("about-logo").on_click(cx.listener(|app, _, _, cx| {
                 if app.about_spin.is_none() && crate::icons::animations_on() {
-                    app.about_spin = Some((std::time::Instant::now(), None));
+                    app.about_spin = Some(std::time::Instant::now());
                     cx.notify();
                 }
             }))
