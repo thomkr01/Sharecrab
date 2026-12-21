@@ -2467,6 +2467,13 @@ fn encode_gif(
 mod tests {
     use super::*;
 
+    /// Recordings read the same screens: two at once get no pictures ("no samples were processed by
+    /// the sink"), so the tests that record take turns.
+    fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Why what's on the screen can't be checked now: a fullscreen program (a game) is in front, or a
     /// window drawn straight on the graphics card covers `area`. Then Windows' screen copy (GDI)
     /// keeps an old picture, and pictures of windows behind it stop coming.
@@ -2489,6 +2496,7 @@ mod tests {
     /// Encode a known pattern with the Windows encoder, decode it, and check it's the right way up.
     #[test]
     fn encodes_and_decodes_h264() {
+        let _turn = one_at_a_time();
         let dir = std::env::temp_dir().join(format!("sharecrab-rec-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
         let mp4 = dir.join("t.mp4");
@@ -2530,6 +2538,7 @@ mod tests {
     /// The direct path's video shows what's on screen (H.264 is lossy, so close, not identical).
     #[test]
     fn direct_recording_shows_the_screen() {
+        let _turn = one_at_a_time();
         let m = crate::capture::cursor_monitor();
         // 200 × 120: not a multiple of 16, as most picked areas aren't.
         let area = Rect { x: m.x + 16, y: m.y + 16, w: 200, h: 120 };
@@ -2593,6 +2602,7 @@ mod tests {
     #[test]
     #[ignore]
     fn bitrates_on_moving_pictures() {
+        let _turn = one_at_a_time();
         use image::{Rgba, RgbaImage};
         for (w, h, fps) in [(1920u32, 1080u32, 30u32), (2560, 1440, 30)] {
             // Scrolling text, and a game-like pan over detailed colour.
@@ -2654,6 +2664,7 @@ mod tests {
     /// The graphics card's picture of an area is the same as the older screen copy's.
     #[test]
     fn driver_picture_matches_screen_copy() {
+        let _turn = one_at_a_time();
         let m = crate::capture::cursor_monitor();
         let area = Rect { x: m.x + 8, y: m.y + 8, w: 400, h: 300 };
         if let Some(why) = screen_busy(Some(area)) {
@@ -2696,6 +2707,7 @@ mod tests {
     /// Moments where nothing changed aren't encoded, yet the video still lasts the whole time.
     #[test]
     fn unchanged_moments_still_fill_the_video() {
+        let _turn = one_at_a_time();
         let m = crate::capture::cursor_monitor();
         let region = Rect { x: m.x, y: m.y, w: 320, h: 240 };
         let out = std::env::temp_dir().join(format!("sharecrab-still-{}.mp4", crate::naming::random_u64()));
@@ -2727,6 +2739,7 @@ mod tests {
     /// newest one is there. It can move meanwhile.
     #[test]
     fn a_window_gives_its_newest_picture() {
+        let _turn = one_at_a_time();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             window_pictures(screen_busy(None));
@@ -2804,6 +2817,7 @@ mod tests {
     #[test]
     #[ignore]
     fn records_a_window_alone() {
+        let _turn = one_at_a_time();
         let Ok(class) = std::env::var("SHARECRAB_TEST_CLASS") else { return };
         let class: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
         let w = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(class.as_ptr(), std::ptr::null()) };
@@ -2844,6 +2858,7 @@ mod tests {
     /// many pictures a second.
     #[test]
     fn videos_have_the_chosen_frame_rate() {
+        let _turn = one_at_a_time();
         let m = crate::capture::cursor_monitor();
         let area = Rect { x: m.x, y: m.y, w: 640, h: 360 };
         for fps in [24u32, 30, 60] {
@@ -2870,6 +2885,7 @@ mod tests {
     /// A pause isn't in the video: one second, a pause, half a second more lasts 1.5 seconds.
     #[test]
     fn pauses_are_not_in_the_video() {
+        let _turn = one_at_a_time();
         let m = crate::capture::cursor_monitor();
         let region = Rect { x: m.x, y: m.y, w: 320, h: 240 };
         for gif in [false, true] {
@@ -2905,6 +2921,7 @@ mod tests {
     /// paths: from the graphics card and through memory.
     #[test]
     fn webcam_is_in_the_recording() {
+        let _turn = one_at_a_time();
         use crate::webcam::{CamPlan, Camera, Corner};
         let m = crate::capture::cursor_monitor();
         let area = Rect { x: m.x, y: m.y, w: 640, h: 360 };
@@ -2937,6 +2954,7 @@ mod tests {
     /// ways into the encoder: from memory and as graphics-card textures.
     #[test]
     fn video_colours_are_right() {
+        let _turn = one_at_a_time();
         let colours = [[30u8, 200, 20], [200, 30, 40], [20, 40, 220], [240, 220, 30], [128, 128, 128], [255, 255, 255], [0, 0, 0], [255, 0, 255]];
         let mut worst = 0;
         for (w, h) in [(640u32, 360u32), (1280, 720), (1920, 1080), (2560, 1440)] {
@@ -2981,6 +2999,7 @@ mod tests {
     /// it lasts as long as the video. (The area is small; nothing is kept.)
     #[test]
     fn recordings_get_an_exact_copy() {
+        let _turn = one_at_a_time();
         use image::AnimationDecoder;
         let m = crate::capture::cursor_monitor();
         // A corner of the screen where nothing is moving right now.
@@ -3047,6 +3066,7 @@ mod tests {
     /// The highest quality level's bitrate is accepted at the biggest usual size (4K, 60 frames).
     #[test]
     fn highest_quality_bitrate_is_accepted() {
+        let _turn = one_at_a_time();
         let (w, h) = (3840u32, 2160u32);
         let kbps = crate::settings::quality_bitrate_kbps(w as i32, h as i32, 60, 2);
         let out = std::env::temp_dir().join(format!("sharecrab-hq-{}.mp4", crate::naming::random_u64()));
@@ -3064,6 +3084,7 @@ mod tests {
     /// Above 4096 pixels the video is H.265, and it decodes back to what went in.
     #[test]
     fn very_big_recordings_are_h265() {
+        let _turn = one_at_a_time();
         let (w, h) = (5120u32, 1440u32);
         let out = std::env::temp_dir().join(format!("sharecrab-big-{}.mp4", crate::naming::random_u64()));
         let _s = mf::Session::start().unwrap();
@@ -3223,6 +3244,7 @@ mod tests {
 
     #[test]
     fn records_the_screen() {
+        let _turn = one_at_a_time();
         let m = crate::capture::cursor_monitor();
         let region = Rect { x: m.x, y: m.y, w: 640, h: 360 };
         for gif in [false, true] {
