@@ -844,10 +844,45 @@ pub(crate) mod setup {
         Data,
     }
 
-    /// The setup window: only the README banner card, this big.
+    /// Where everything on the card stands, from the same sizes the card is drawn with. The block of the
+    /// wordmark, title, lines and buttons has as much space above its letters as below it.
+    const TEXT_BODY: f32 = 14.0;
+    const LINE_HEIGHT: f32 = 1.618;
+    /// The buttons: the text and the space above and below it (py_2).
+    const BUTTON_H: f32 = TEXT_BODY * LINE_HEIGHT + 16.0;
+    /// The space from the title and its line to what stands under them, and between the lines.
+    const BELOW_TITLE: f32 = 14.0;
+    const BETWEEN_LINES: f32 = 4.0;
+    /// The space left and right of the lines (and of the options).
+    const SIDE: f32 = 32.0;
+    /// The space under the buttons and over the wordmark's letters on the card with options.
+    const EDGE: f32 = 20.0;
+
+    /// The title and the line under it.
+    fn title_block() -> f32 {
+        crate::icons::TITLE_SIZE * LINE_HEIGHT + crate::icons::TEXT_GAP + crate::icons::LINE_SIZE * LINE_HEIGHT
+    }
+
+    /// From the card's top to the bottom of the title and its line, when the wordmark is `mark_top` down.
+    fn work_height(w: f32, h: f32) -> f32 {
+        crate::icons::wordmark_height(w) + crate::icons::title_gap(h) + title_block()
+    }
+
+    /// The lines of what was done (`n` of them, 12 px each) and the buttons under them.
+    fn done_height(w: f32, h: f32, n: usize) -> f32 {
+        let lines = if n == 0 { 0.0 } else { n as f32 * crate::icons::NOTE_SIZE * LINE_HEIGHT + (n - 1) as f32 * BETWEEN_LINES };
+        work_height(w, h) + BELOW_TITLE + lines + crate::icons::gap_above_buttons(w, h) + BUTTON_H
+    }
+
+    /// Where the wordmark goes so that a block `block` high (from its top edge) stands in the middle of a card `h`
+    /// high: the wordmark's letters are that far from the top as the block's bottom is from the bottom.
+    fn centred_top(w: f32, h: f32, block: f32) -> f32 {
+        (h - block - crate::icons::wordmark_room(w)) / 2.0
+    }
+
     /// The card's size: the uninstall card has less in it.
     fn card_size(installing: bool) -> (f32, f32) {
-        (520.0, if installing { 500.0 } else { 400.0 })
+        (520.0, if installing { 500.0 } else { 450.0 })
     }
     /// Seconds: from the options to the working card; the working card at least; fading in what's done; a
     /// title changing.
@@ -908,6 +943,13 @@ pub(crate) mod setup {
                 stage: match std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() {
                     Ok("installing") if preview => Stage::Working,
                     Ok("installed") if preview => Stage::Done(Ok(vec![r"Installed in C:\Programs\Sharecrab".into()])),
+                    Ok("uninstalled") if preview => Stage::Done(Ok(vec![
+                        "Startup and Print Screen settings restored. Viewer registration removed.".into(),
+                        "Previous desktop and Start menu shortcuts restored".into(),
+                        "Removed from Settings › Apps".into(),
+                        r"Program removed from C:\Users\me\AppData\Local\Programs\Sharecrab".into(),
+                        r"Settings, history, pictures and recordings kept in C:\Users\me\Documents\Sharecrab".into(),
+                    ])),
                     _ => Stage::Ask,
                 },
                 card: false,
@@ -1114,7 +1156,12 @@ pub(crate) mod setup {
             let kept = "Your pictures and recordings are kept.";
             let (title, line): (String, String) = match &self.stage {
                 Stage::Ask if self.installing => (
-                    format!("{verb} Sharecrab"),
+                    // The wordmark above already says the name.
+                    match verb {
+                        "Update" => "Updater",
+                        _ => "Installer",
+                    }
+                    .to_string(),
                     match &self.had {
                         Some(v) if crate::updates::newer(v, crate::VERSION) => format!("This replaces newer version {v} with {}.", crate::VERSION),
                         Some(v) if updating => format!("From {v} to {}. Your settings and captures are kept.", crate::VERSION),
@@ -1122,11 +1169,11 @@ pub(crate) mod setup {
                         None => "For your Windows account. No administrator rights needed.".into(),
                     },
                 ),
-                Stage::Ask => ("Uninstall Sharecrab".into(), kept.into()),
-                _ if !done && self.installing => (if updating { "Updating Sharecrab" } else { "Installing Sharecrab" }.into(), "Setting things up\u{2026}".into()),
-                _ if !done => ("Removing Sharecrab".into(), kept.into()),
-                Stage::Done(Ok(_)) if self.installing => ("Sharecrab is installed".into(), "Everything is ready.".into()),
-                Stage::Done(Ok(_)) => ("Sharecrab is removed".into(), "Your pictures and recordings were kept.".into()),
+                Stage::Ask => ("Uninstaller".into(), kept.into()),
+                _ if !done && self.installing => (if updating { "Updating" } else { "Installing" }.into(), "Setting things up\u{2026}".into()),
+                _ if !done => ("Removing".into(), kept.into()),
+                Stage::Done(Ok(_)) if self.installing => ("Installed".into(), "Everything is ready.".into()),
+                Stage::Done(Ok(_)) => ("Removed".into(), "Your pictures and recordings were kept.".into()),
                 Stage::Done(Err(e)) => ("Setup needs attention".into(), e.clone()),
                 _ => Default::default(),
             };
@@ -1147,11 +1194,16 @@ pub(crate) mod setup {
             };
             // The wordmark glides from the top (over the options) to the middle.
             let (w, h) = card_size(self.installing);
-            let mark_h = crate::icons::wordmark_height(w);
-            let words = mark_h + h * 0.05 + 46.0;
-            let (ask_top, work_top) = (24.0, (h * 0.8 - words) / 2.0);
+            let n = match &self.stage {
+                Stage::Done(Ok(lines)) => lines.len(),
+                _ => 0,
+            };
+            // Working: the wordmark with the title in the middle. Done: all of it, with the lines and buttons.
+            let work_top = centred_top(w, h, work_height(w, h));
+            let done_top = centred_top(w, h, done_height(w, h, n));
+            let (ask_top, work_top) = (EDGE - crate::icons::wordmark_room(w), work_top + (done_top - work_top) * after);
             let mark_top = ask_top + (work_top - ask_top) * moved;
-            let below = mark_top + words + 14.0;
+            let below = mark_top + work_height(w, h) + BELOW_TITLE;
             let weak = gpui::rgb(0xaebbd4);
             let mut card = crate::icons::banner(
                 crate::icons::Banner {
@@ -1176,7 +1228,7 @@ pub(crate) mod setup {
             // The options, until they've faded out.
             let options_shown = if asking { 1.0 } else { 1.0 - since.map_or(1.0, |s| ease(s / (MOVE * 0.5))) };
             if options_shown > 0.0 {
-                let mut list = div().absolute().top(px(below)).left(px(32.)).right(px(32.)).flex().flex_col().gap(px(6.)).opacity(options_shown);
+                let mut list = div().absolute().top(px(below)).left(px(SIDE)).right(px(SIDE)).flex().flex_col().gap(px(6.)).opacity(options_shown);
                 if self.installing {
                     list = list
                         .child(self.choice("Start Sharecrab when Windows starts", self.options.autostart, Startup, cx))
@@ -1194,21 +1246,40 @@ pub(crate) mod setup {
                 card = card.child(list);
             }
             // What was done, and the way on, fade in at the end.
-            let mut actions = div().absolute().bottom(px(20.)).right(px(24.)).flex().gap_2();
+            // The buttons of the options card stand in the middle, as those of the done card do.
+            let mut actions = div().absolute().bottom(px(EDGE)).left_0().right_0().flex().justify_center().gap_2();
             match &self.stage {
                 Stage::Ask => actions = actions.opacity(options_shown).child(self.button("Cancel", Close, cx)).child(self.button(verb, Start, cx)),
                 Stage::Done(result) if done => {
-                    if let Ok(lines) = result {
+                    {
+                        let lines = match result {
+                            Ok(lines) => lines.as_slice(),
+                            Err(_) => &[],
+                        };
+                        // The lines, then the buttons in the middle under them, as far from the last line
+                        // as the title is from the wordmark (icons::gap_above_buttons works that out from the same value).
+                        let mut buttons = div().flex().justify_center().gap_2().h(px(BUTTON_H));
+                        // (Clickable once they can be seen.)
+                        if after > 0.3 {
+                            buttons = buttons.child(self.button("Close", Close, cx));
+                            if self.installing {
+                                buttons = buttons.child(self.button("Open Sharecrab", Open, cx));
+                            }
+                        }
                         card = card.child(
-                            div().absolute().top(px(below)).left(px(32.)).right(px(32.)).flex().flex_col().items_center().gap_1().opacity(after).text_size(px(12.)).text_color(weak).children(lines.iter().map(|l| div().text_center().child(l.clone()))),
+                            div()
+                                .absolute()
+                                .top(px(below))
+                                .left(px(SIDE))
+                                .right(px(SIDE))
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(crate::icons::gap_above_buttons(w, h)))
+                                .opacity(after)
+                                .child(div().flex().flex_col().items_center().gap(px(BETWEEN_LINES)).text_size(px(crate::icons::NOTE_SIZE)).text_color(weak).children(lines.iter().map(|l| div().text_center().child(l.clone()))))
+                                .child(buttons),
                         );
-                    }
-                    // (Clickable once they can be seen.)
-                    if after > 0.3 {
-                        actions = actions.opacity(after).child(self.button("Close", Close, cx));
-                    }
-                    if after > 0.3 && self.installing && result.is_ok() {
-                        actions = actions.child(self.button("Open Sharecrab", Open, cx));
                     }
                 }
                 _ => {}
@@ -1297,5 +1368,30 @@ pub(crate) mod setup {
             })
             .detach();
         });
+    }
+
+    /// On every screen of the card, what stands on it has as much space above as below, and as much left as right.
+    #[cfg(test)]
+    mod layout {
+        use super::*;
+
+        #[test]
+        fn the_card_is_centred() {
+            for installing in [true, false] {
+                let (w, h) = card_size(installing);
+                let room = crate::icons::wordmark_room(w);
+                // Working, and done with any number of lines (the buttons are the last of the block).
+                let blocks = std::iter::once(work_height(w, h)).chain((0..=8).map(|n| done_height(w, h, n)));
+                for block in blocks {
+                    let top = centred_top(w, h, block);
+                    let space_above = top + room;
+                    let space_below = h - (top + block);
+                    assert!((space_above - space_below).abs() < 0.001, "{installing} {block}: {space_above} {space_below}");
+                    assert!(space_above > 0.0);
+                }
+                // Left and right: the lines and options use SIDE on both sides, and the buttons stand in the middle.
+                assert!(2.0 * SIDE < w);
+            }
+        }
     }
 }

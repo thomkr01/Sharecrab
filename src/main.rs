@@ -372,7 +372,7 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     let mode = match preview.as_deref() {
         Some("installer" | "installing" | "installed" | "setup-flow") if shot.is_some() => install::Mode::Install,
-        Some("uninstaller") if shot.is_some() => install::Mode::Uninstall,
+        Some("uninstaller" | "uninstalled") if shot.is_some() => install::Mode::Uninstall,
         _ if has("--uninstall") => {
             // The installed program can't delete itself: a temp copy does the work.
             if install::is_installed_copy() && install::uninstall_from_temp(args) {

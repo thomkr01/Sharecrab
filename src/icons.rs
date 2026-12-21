@@ -548,6 +548,37 @@ const WAVES: [(f32, f32, f32, f32, f32, f32, f32); 3] = [(30.0, 1150.0, 9.5, -14
 /// A wave's glow, outside in: how strong, how wide (times the line).
 const WAVE_GLOW: [(f32, f32); 5] = [(0.05, 11.5), (0.07, 8.0), (0.1, 5.0), (0.16, 2.75), (1.0, 1.0)];
 
+/// The space between the stacked lines of the setup card: the title and its line, the last line and the buttons.
+pub const TEXT_GAP: f32 = 2.0;
+/// The text sizes of the setup card: its title, the line under it, and the lines of what was done.
+pub const TITLE_SIZE: f32 = 17.0;
+pub const LINE_SIZE: f32 = 13.0;
+pub const NOTE_SIZE: f32 = 12.0;
+
+/// The empty space a line of text has above and below its letters (the lines are 1.618 of the text size).
+fn text_lead(size: f32) -> f32 {
+    size * (1.618 - 1.0) / 2.0
+}
+
+/// The space between the wordmark and the title under it, on a card of this height.
+pub fn title_gap(height: f32) -> f32 {
+    height * 0.05
+}
+
+/// The space the buttons get over the last line: the same as between the wordmark's letters and the title's
+/// letters (the wordmark picture has room under its letters, the title some empty space above its own, the
+/// last line some below its own).
+pub fn gap_above_buttons(width: f32, height: f32) -> f32 {
+    wordmark_room(width) + title_gap(height) + text_lead(TITLE_SIZE) - text_lead(NOTE_SIZE)
+}
+
+/// The empty space the wordmark's picture has under its letters (the `room` of `wordmark_view`), in a card
+/// `width` wide: the letters end this far above the picture's edge.
+pub fn wordmark_room(width: f32) -> f32 {
+    // The picture is the letters' height plus the room above and below them.
+    wordmark_height(width) * WORDMARK_ROOM / (1.0 + 2.0 * WORDMARK_ROOM)
+}
+
 /// What the README banner card shows (see `banner`).
 pub struct Banner<'a> {
     /// Its own name in the window (its pictures and animations go by it).
@@ -655,16 +686,16 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
         }))
         .children(title.map(|title| {
             layer()
-                .top(px(mark_top + mark_h + height * 0.05))
+                .top(px(mark_top + mark_h + title_gap(height)))
                 .left_0()
                 .w_full()
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(2.0))
+                .gap(px(TEXT_GAP))
                 .opacity(text_shown)
-                .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).text_color(gpui::rgb(0xeef2f8)).child(title.to_string()))
-                .children(line.map(|l| div().text_size(px(13.0)).text_color(gpui::rgb(0xaebbd4)).child(l)))
+                .child(div().text_size(px(TITLE_SIZE)).font_weight(FontWeight::SEMIBOLD).text_color(gpui::rgb(0xeef2f8)).child(title.to_string()))
+                .children(line.map(|l| div().text_size(px(LINE_SIZE)).text_color(gpui::rgb(0xaebbd4)).child(l)))
         }))
 }
 
@@ -705,6 +736,9 @@ fn banner_paths(fills: &[&str]) -> String {
         .collect()
 }
 
+/// The room the wordmark's picture leaves around its letters, as a part of the letters' height.
+const WORDMARK_ROOM: f32 = 0.06;
+
 /// The wordmark in the banner's drawing (x, y, width, height): the box its letters are shown in, with a
 /// little room, and where its C is. Measured once from docs/images/banner.svg.
 fn wordmark_view() -> ([f32; 4], [f32; 4]) {
@@ -721,7 +755,7 @@ fn wordmark_view() -> ([f32; 4], [f32; 4]) {
         };
         let letters = bounds(&["peacock-wordmark-on-dark-linear-gradient-1"]);
         let c = bounds(&(2..=6).map(|i| ["peacock-wordmark-on-dark-linear-gradient-2", "peacock-wordmark-on-dark-linear-gradient-3", "peacock-wordmark-on-dark-linear-gradient-4", "peacock-wordmark-on-dark-linear-gradient-5", "peacock-wordmark-on-dark-linear-gradient-6"][i - 2]).collect::<Vec<_>>());
-        let room = letters[3] * 0.06;
+        let room = letters[3] * WORDMARK_ROOM;
         ([letters[0] - room, letters[1] - room, letters[2] + 2.0 * room, letters[3] + 2.0 * room], c)
     })
 }
