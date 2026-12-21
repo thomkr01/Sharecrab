@@ -56,6 +56,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SHARECRAB_REPO");
     // The version the publishing script names this build (its release tag).
     println!("cargo:rerun-if-env-changed=SHARECRAB_VERSION");
+    // This version's release notes, for "What's new" after an update (set by the publishing script).
+    println!("cargo:rerun-if-env-changed=SHARECRAB_NOTES");
     println!("cargo:rerun-if-changed=build.rs");
     // The About page's "Version: 0.1.0 · 1a2b3c4 · 02.12.2026": the last commit, and the day built
     // (taken again whenever the code changes).

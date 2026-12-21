@@ -53,7 +53,7 @@ const SETTINGS: [SettingsPart; 14] = [
     SettingsPart { icon: "\u{E8D2}", name: "Text reading", words: "ocr text language read copy ai analysis openai ollama openrouter analyse key model", show: Part::Task(5), also: Some((Part::Task(4), "AI analysis")), gap: false },
     SettingsPart { icon: "\u{E90F}", name: "Actions toolbar", words: "toolbar buttons bar", show: Part::General(4), also: None, gap: false },
     SettingsPart { icon: "\u{E81C}", name: "Log and backups", words: "log backup export import restore sharex bring transfer", show: Part::General(5), also: Some((Part::General(6), "ShareX")), gap: false },
-    SettingsPart { icon: "\u{E946}", name: "About", words: "version updates update github test versions download install licence star report releases", show: Part::Page(Page::About), also: None, gap: false },
+    SettingsPart { icon: "\u{E946}", name: "About", words: "version updates update github test versions download install licence star report releases what's new", show: Part::Page(Page::About), also: None, gap: false },
 ];
 
 /// This page is shown inside Settings.
@@ -514,7 +514,7 @@ impl App {
             }
             Ok("compare") => app.page = Page::Compare,
             Ok("about") => app.page = Page::About,
-            Ok("update-installed") => app.installed_note = Some("0.3.0".into()),
+            Ok("update-installed") => app.installed_note = Some(crate::updates::shown_version()),
             Ok("update-popup") => {
                 app.update = Some(sample_update());
                 app.update_hidden = false;
@@ -5402,6 +5402,11 @@ mod pages {
                     |s, v| s.check_prerelease = v,
                 ))
                 .child(toggle(cx, "auto-install", "\u{E895}", "Update silently in the background", UPDATE_ITSELF_TEXT, s.auto_install_update, |s, v| s.auto_install_update = v))
+                .children(crate::updates::NOTES.filter(|n| !crate::updates::whats_new(n).changes.is_empty()).map(|_| {
+                    let v = crate::updates::shown_version();
+                    let title = format!("What's new in {v}");
+                    card("\u{E930}", &title, "The changes this version brought.", btn("Show").id("whats-new").click(App::on(cx, move |app, _, _| app.installed_note = Some(v.clone()))))
+                }))
                 .child(heading("GitHub"))
                 .children(links.map(|(id, i, title, sub, url)| link_card(id, i, title, sub, move |_, _| tasks::open_url(&url))))
                 .children(self.uninstall_card(cx))
@@ -6183,10 +6188,10 @@ mod dialogs {
             });
         }
 
-        /// After an update, once the window is open: "Sharecrab is up to date", with an OK.
+        /// After an update, once the window is open (and again from About): what this version brought,
+        /// one card per change of its release notes. A build without notes says only that it's updated.
         fn installed_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
             let v = self.installed_note.as_ref()?;
-            let said = format!("Sharecrab is updated to version {v}. Your settings and pictures are kept.");
             let answer = App::with(cx, |app, k: usize, _, _| {
                 if k == 0 {
                     let repo = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
@@ -6194,8 +6199,33 @@ mod dialogs {
                 }
                 app.installed_note = None;
             });
-            let body = col().child(ask_head("\u{E930}", "Sharecrab is up to date", said)).child(ask_buttons(&[("See what's new", false), ("OK", true)], answer));
-            Some(over("update-installed", 420.0, App::on(cx, |app, _, _| app.installed_note = None), body).into_any_element())
+            let away = App::on(cx, |app, _, _| app.installed_note = None);
+            let new = crate::updates::NOTES.map(crate::updates::whats_new).filter(|w| !w.changes.is_empty());
+            let Some(new) = new else {
+                let said = format!("Sharecrab is updated to version {v}. Your settings and pictures are kept.");
+                let body = col().child(ask_head("\u{E930}", "Sharecrab is up to date", said)).child(ask_buttons(&[("See what's new", false), ("OK", true)], answer));
+                return Some(over("update-installed", 420.0, away, body).into_any_element());
+            };
+            let mut body = col().child(ask_head("\u{E930}", format!("What's new in {v}"), format!("Sharecrab {v} is installed. Your settings and pictures are kept.")));
+            if let Some(h) = new.highlight {
+                body = body.child(strong(h).text_center().mt(px(10.0)));
+            }
+            let (mut list, mut shown) = (col(), None);
+            for (group, text) in new.changes {
+                if shown != Some(group) {
+                    shown = Some(group);
+                    list = list.child(strong(group).mt(px(12.0)).mb(px(6.0)));
+                }
+                let i = match group {
+                    "New" => "\u{E710}",
+                    "Changes" => "\u{E70F}",
+                    _ => "\u{E90F}",
+                };
+                list = list.child(card(i, &text, "", div()));
+            }
+            // A long list scrolls; the buttons stay in sight under it.
+            let body = body.child(scroll("whats-new-list", list).most(460.0)).child(ask_buttons(&[("All releases", false), ("OK", true)], answer));
+            Some(over("update-installed", 480.0, away, body).into_any_element())
         }
 
         // ------------------------------------------------------------- before and after a capture or upload

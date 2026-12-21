@@ -39,6 +39,37 @@ pub fn own_sha256() -> &'static str {
     OWN.get_or_init(|| std::env::current_exe().ok().and_then(|p| std::fs::read(p).ok()).map(|b| sha256_hex(&b)).unwrap_or_default())
 }
 
+/// This version's release notes, as the publisher made them from the commits' Changelog lines
+/// (none in a build it didn't make).
+pub const NOTES: Option<&str> = option_env!("SHARECRAB_NOTES");
+
+/// What a version brought, read from its release notes: the one big change, then each change with
+/// its group (New, Changes or Fixes), the commit links taken off.
+#[derive(Debug, Default, PartialEq)]
+pub struct WhatsNew {
+    pub highlight: Option<String>,
+    pub changes: Vec<(&'static str, String)>,
+}
+
+pub fn whats_new(md: &str) -> WhatsNew {
+    let mut w = WhatsNew::default();
+    let mut group = None;
+    for l in md.lines().map(str::trim) {
+        if let Some(h) = l.strip_prefix("### ") {
+            group = ["New", "Changes", "Fixes"].into_iter().find(|g| *g == h.trim());
+        } else if l.starts_with('#') {
+            group = None;
+        } else if let Some(h) = l.strip_prefix("**").and_then(|h| h.strip_suffix("**")).filter(|_| w.changes.is_empty() && group.is_none()) {
+            w.highlight = Some(h.to_string());
+        } else if let (Some(g), Some(item)) = (group, l.strip_prefix("- ")) {
+            // "Text ([1a2b3c4](link), [5d6e7f8](link))": the links are for GitHub, not for here.
+            let text = item.rfind(" ([").filter(|_| item.ends_with(')')).map_or(item, |i| &item[..i]);
+            w.changes.push((g, text.to_string()));
+        }
+    }
+    w
+}
+
 /// `r` is a newer Sharecrab than this one: it isn't this very program (by fingerprint) and was
 /// published after this program was built.
 pub fn is_newer(r: &Release, own_sha: &str, built_at: &str) -> bool {
@@ -752,6 +783,16 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The publisher's notes (Format-Notes in Build-and-Publish.cmd) become one card per change.
+    #[test]
+    fn whats_new_from_the_notes() {
+        let md = "## What's new\n\n**Themes for everyone**\n\n### New\n\n- A popup says what's new ([03f49b0](https://github.com/a/b/commit/03f49b0), [0a0ccd0](https://github.com/a/b/commit/0a0ccd0))\n\n### Fixes\n\n- Icons keep (their) colour ([62da228](https://github.com/a/b/commit/62da228))\n";
+        let w = whats_new(md);
+        assert_eq!(w.highlight.as_deref(), Some("Themes for everyone"));
+        assert_eq!(w.changes, vec![("New", "A popup says what's new".to_string()), ("Fixes", "Icons keep (their) colour".to_string())]);
+        assert_eq!(whats_new("## What's new\n\n### Changes\n\n- Plain line\n"), WhatsNew { highlight: None, changes: vec![("Changes", "Plain line".into())] });
+    }
 
     #[test]
     fn one_setup_at_a_time() {
