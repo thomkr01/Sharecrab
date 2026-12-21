@@ -551,15 +551,6 @@ pub(crate) mod associations {
         reg::get_string(REGISTERED, NAME).as_deref() == Some(CAP)
     }
 
-    pub fn defaults() {
-        let uri = if registered() {
-            "ms-settings:defaultapps?registeredAppUser=Sharecrab%20Viewer"
-        } else {
-            "ms-settings:defaultapps"
-        };
-        crate::opener::open(uri.as_ref());
-    }
-
     fn refresh() {
         use windows_sys::Win32::UI::Shell::*;
         unsafe {
@@ -597,12 +588,10 @@ pub(crate) mod associations {
     /// Interactive setup runs from the download after copying the program.
     pub fn configure_installed(on: bool) -> bool {
         if on {
-            let first = !registered();
+            // Set quietly: types nobody has chosen an app for get Sharecrab (see `claim_unchosen`); a type
+            // somebody chose another app for stays theirs (Windows only lets its own settings change that).
             if !register() {
                 return false;
-            }
-            if first || !has_default() {
-                defaults();
             }
         } else {
             // The types go back by themselves (see `fall_back`); nothing to choose in Windows.
@@ -658,10 +647,6 @@ pub(crate) mod associations {
             .is_some_and(|v| {
                 v.eq_ignore_ascii_case(ID) || v.eq_ignore_ascii_case(r"Applications\Sharecrab.exe")
             })
-    }
-
-    fn has_default() -> bool {
-        IMAGES.iter().chain(VIDEOS).any(|ext| ours(ext))
     }
 
     // An empty value distinguishes an unknown prior app from an extension not yet saved.
@@ -739,6 +724,8 @@ pub(crate) mod associations {
             && reg::set_string(REGISTERED, NAME, CAP);
         if !ok {
             unregister();
+        } else {
+            IMAGES.iter().chain(VIDEOS).for_each(|ext| claim_unchosen(ext));
         }
         refresh();
         ok
@@ -760,6 +747,21 @@ pub(crate) mod associations {
         if opens(prev) && reg::set_string(&class, "", prev) {
             refresh();
         }
+    }
+
+    /// A type nobody has chosen an app for (no choice of the user, no app of the user's own) gets Sharecrab.
+    /// Not a choice that is made for the user: Windows keeps what the user chose, and so do we.
+    fn claim_unchosen(ext: &str) {
+        let choice = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice");
+        let class = format!(r"Software\Classes\.{ext}");
+        if reg::get_string(&choice, "ProgId").is_none() && reg::get_string(&class, "").is_none_or(|v| v.is_empty()) {
+            reg::set_string(&class, "", ID);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn claim_unchosen_for_test(ext: &str) {
+        claim_unchosen(ext)
     }
 
     #[cfg(test)]
