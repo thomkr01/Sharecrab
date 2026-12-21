@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/thomkr01/Sharecrab/releases/latest"><img src="https://img.shields.io/github/v/release/thomkr01/Sharecrab?style=for-the-badge&amp;label=version&amp;color=0b7c80" alt="Latest version"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--or--later-2f5fe4?style=for-the-badge" alt="Licence: GPL-3.0-or-later"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-2f5fe4?style=for-the-badge" alt="Licence: GPL-3.0"></a>
   <a href="#install"><img src="https://img.shields.io/badge/platform-Windows_x64-7a4bea?style=for-the-badge" alt="Platform: Windows x64"></a>
 </p>
 
@@ -203,7 +203,7 @@ If you switch on the unofficial Imgur option and Imgur refuses an upload, that f
 
 ## Licence
 
-Sharecrab is free software under the GNU General Public License, version 3 or later
+Sharecrab is free software under the GNU General Public License, version 3
 ([LICENSE](LICENSE)): anyone may use, change and share it, and shared
 changes stay open too. It's built with open-source Rust libraries.
 [CREDITS.md](CREDITS.md) lists each one with its licence.

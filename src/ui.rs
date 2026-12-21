@@ -175,6 +175,9 @@ pub struct App {
     update_ready: Option<String>,
     update_checking: bool,
     update_downloading: bool,
+    /// When the logo on About was clicked: it plays one turn of the loading animation.
+    /// Then when its turn ended: it fades back to the still logo.
+    about_spin: Option<(std::time::Instant, Option<std::time::Instant>)>,
     /// The update window shown on its own (Sharecrab was in the tray), not inside the app's window.
     update_window: Option<AnyWindowHandle>,
     /// Leaving the editor with unsaved edits: where to, while the question is open.
@@ -257,7 +260,7 @@ pub fn hwnd_of(window: &Window) -> isize {
     }
 }
 
-fn visible(hwnd: isize) -> bool {
+pub(crate) fn visible(hwnd: isize) -> bool {
     hwnd != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd as _) } != 0
 }
 
@@ -434,6 +437,7 @@ impl App {
             update_ready: crate::updates::pending(),
             update_checking: false,
             update_downloading: false,
+            about_spin: None,
             update_window: None,
             leaving: None,
             installed_note: None,
@@ -2161,6 +2165,13 @@ fn save_picture(img: &image::RgbaImage, path: &Path) -> Result<u64, String> {
     Ok(bytes.len() as u64)
 }
 
+/// The About page says "GPL-3.0": the licence in Cargo.toml must stay version 3 only.
+#[cfg(test)]
+#[test]
+fn about_names_the_licence() {
+    assert_eq!(env!("CARGO_PKG_LICENSE"), "GPL-3.0-only");
+}
+
 /// Every kind offered for saving over really works.
 #[cfg(test)]
 #[test]
@@ -2524,6 +2535,11 @@ impl App {
             }
             std::thread::spawn(move || match crate::updates::download(&r, &crate::updates::folder()) {
                 Ok(_) => {
+                    // The card says "Installing" for a moment before its setup takes over.
+                    if let Ok(mut v) = dialogs::UPDATE_INSTALLING.lock() {
+                        *v = Some(r.version.clone());
+                    }
+                    std::thread::sleep(Duration::from_millis(1000));
                     if crate::updates::apply_pending(false) {
                         if let Ok(mut s) = shared.settings.lock() {
                             s.update_installed = Some(r.version.clone());
@@ -5099,11 +5115,11 @@ mod pages {
                 ("star", "\u{E734}", "Star it on GitHub", "If Sharecrab is useful to you, it helps others find it.", repo.to_string()),
                 ("report", "\u{EBE8}", "Report a problem or ask for something", "Tell what happened or what you'd like; it's read and answered there.", format!("{repo}/issues")),
                 ("releases", "\u{E8F1}", "Releases and what's new", "Every version with its download and notes.", format!("{repo}/releases")),
-                ("licence", "\u{E7C3}", concat!("Licence: ", env!("CARGO_PKG_LICENSE")), "The GNU General Public License. The full text is on GitHub.", format!("{repo}/blob/main/LICENSE")),
+                ("licence", "\u{E7C3}", "Licence: GPL-3.0", "The GNU General Public License. The full text is on GitHub.", format!("{repo}/blob/main/LICENSE")),
                 ("credits", "\u{E8FD}", "Third-party licences", "The open-source libraries in Sharecrab and their licences.", format!("{repo}/blob/main/CREDITS.md")),
             ];
             div()
-                .child(row().gap(px(10.0)).mt(px(8.0)).mb(px(12.0)).child(logo(theme(), 40.0, window)).child(strong(crate::APP_NAME).text_size(px(28.0)).line_height(px(36.0))))
+                .child(row().gap(px(10.0)).mt(px(8.0)).mb(px(12.0)).child(self.about_logo(window, cx)).child(strong(crate::APP_NAME).text_size(px(28.0)).line_height(px(36.0))))
                 .child(card("\u{E8B7}", crate::APP_NAME, &about, btn("Copy").click(copy)))
                 .child(self.update_card(window, cx))
                 .child(toggle(cx, "auto-download", "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", s.auto_download_update, |s, v| s.auto_download_update = v))
@@ -5120,6 +5136,51 @@ mod pages {
                 .child(heading("GitHub"))
                 .children(links.map(|(id, i, title, sub, url)| link_card(id, i, title, sub, move |_, _| tasks::open_url(&url))))
                 .child(small(format!("Data folder: {}", settings::data_dir().display())).mt(px(14.0)))
+        }
+
+        /// The logo on About. A click plays one turn of the loading animation (not with Windows animations off).
+        /// It fades in and out of the still logo (see `spin_shown`).
+        fn about_logo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+            let side = 40.0;
+            // Left mid-turn: it starts again from the still logo.
+            if self.about_spin.is_some_and(|(b, e)| e.is_none() && b.elapsed().as_secs_f32() > crate::icons::SPIN_ENDS + 3.0) {
+                self.about_spin = None;
+            }
+            let shown = match self.about_spin {
+                Some((began, ended)) => {
+                    let (spin, over) = crate::icons::loading_as("about-logo", side, began.elapsed().as_secs_f32() > crate::icons::SPIN_ENDS, window, cx);
+                    let ended = match ended {
+                        None if over => {
+                            let now = std::time::Instant::now();
+                            self.about_spin = Some((began, Some(now)));
+                            Some(now)
+                        }
+                        e => e,
+                    };
+                    let k = crate::icons::spin_shown(began.elapsed().as_secs_f32(), ended.map(|e| e.elapsed().as_secs_f32()));
+                    if ended.is_some_and(|e| e.elapsed().as_secs_f32() >= crate::icons::SPIN_FADE) {
+                        // One more frame without it frees its pictures.
+                        self.about_spin = None;
+                        cx.notify();
+                    } else {
+                        window.request_animation_frame();
+                    }
+                    let layer = || div().absolute().top_0().left_0();
+                    div()
+                        .flex_none()
+                        .relative()
+                        .size(px(side))
+                        .child(layer().opacity(1.0 - k).child(logo(theme(), side, window)))
+                        .child(layer().opacity(k).child(spin))
+                }
+                None => div().flex_none().child(logo(theme(), side, window)),
+            };
+            shown.id("about-logo").cursor_pointer().on_click(cx.listener(|app, _, _, cx| {
+                if app.about_spin.is_none() && crate::icons::animations_on() {
+                    app.about_spin = Some((std::time::Instant::now(), None));
+                    cx.notify();
+                }
+            }))
         }
 
         /// What's known about updates, and the button for the next step.
@@ -5867,7 +5928,7 @@ mod dialogs {
                             })
                         })
                         .detach();
-                        UpdateWindow { _seen: cx.observe(&app, |_, _, cx| cx.notify()), app }
+                        UpdateWindow { _seen: cx.observe(&app, |_, _, cx| cx.notify()), app, card: false }
                     })
                 });
             });
@@ -6244,27 +6305,57 @@ mod dialogs {
     struct UpdateWindow {
         app: Entity<App>,
         _seen: gpui::Subscription,
+        /// Made a bare card for the download.
+        card: bool,
     }
+
+    /// The version being installed, once its download is done.
+    pub(super) static UPDATE_INSTALLING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+    /// The update window while it downloads: only the banner card, this big.
+    const UPDATE_CARD: (f32, f32) = (520.0, 250.0);
 
     impl Render for UpdateWindow {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let (mut body, filling) = self.app.update(cx, |app, cx| (app.update_body(cx), app.update_downloading));
+            let (body, filling) = self.app.update(cx, |app, cx| (app.update_body(cx), app.update_downloading));
             if body.is_none() {
                 // Answered, or said elsewhere.
                 window.defer(cx, |window, _| window.remove_window());
             } else if filling {
                 // (The download's progress isn't told to the window: it looks at each frame.)
                 window.request_animation_frame();
-                let (title, f) = crate::updates::progress().map_or(("Downloading the update".to_string(), None), |(v, f)| (format!("Downloading {v}"), f));
-                let lines = col()
-                    .gap(px(4.0))
-                    .child(strong(title).text_size(px(17.0)))
-                    .children(f.map(|f| text(format!("{}%", (f * 100.0).round() as u32))))
-                    .child(small("Sharecrab restarts by itself when it's ready."));
-                body = Some(row().justify_center().gap(px(16.0)).child(crate::icons::loading(128.0, false, window, cx)).child(lines));
+                let downloading = crate::updates::progress();
+                let installing = UPDATE_INSTALLING.lock().ok().and_then(|v| v.clone());
+                let progress = match (&downloading, &installing) {
+                    (_, Some(_)) => Some(1.0),
+                    (Some((_, f)), None) => *f,
+                    _ => None,
+                };
+                let line = match (downloading, installing) {
+                    (_, Some(v)) => format!("Installing {v}\u{2026}"),
+                    (Some((v, Some(f))), None) => format!("Downloading {v} \u{B7} {}%", (f * 100.0).round() as u32),
+                    (Some((v, None)), None) => format!("Downloading {v}\u{2026}"),
+                    (None, None) => "Downloading\u{2026}".to_string(),
+                };
+                // Only the README banner, with the turning logo as its C and the download as a bar along its
+                // bottom: the window becomes the card.
+                let hwnd = hwnd_of(window);
+                // (Once it's shown: its first placing gives it the size of a window with a title bar.)
+                if !self.card && visible(hwnd) {
+                    self.card = true;
+                    crate::native::as_card(hwnd, UPDATE_CARD);
+                }
+                let room = window.viewport_size();
+                let banner = crate::icons::banner(
+                    crate::icons::Banner { key: "update-banner", width: f32::from(room.width), height: f32::from(room.height), title: Some("Update in progress"), line: Some(line), progress, ..Default::default() },
+                    window,
+                    cx,
+                );
+                // It moves with the pointer, as by a title bar.
+                return banner.on_mouse_down(MouseButton::Left, move |_, _, _| crate::native::drag_window(hwnd)).into_any_element();
             }
             // (Long notes get the room that's left.)
-            sheet().p(px(18.0)).children(body.map(|b| b.h_full()))
+            sheet().p(px(18.0)).children(body.map(|b| b.h_full())).into_any_element()
         }
     }
 

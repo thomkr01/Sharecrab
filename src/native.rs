@@ -583,6 +583,32 @@ pub unsafe fn center_window_sized(hwnd: HWND, (w, h): (f32, f32)) {
     center_window(hwnd);
 }
 
+/// The window as a bare card: no title bar or frame, round corners, `size` inside (at 100 %), in the
+/// middle of the screen.
+pub fn as_card(hwnd: isize, size: (f32, f32)) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME};
+    let h = hwnd as HWND;
+    unsafe {
+        let style = GetWindowLongPtrW(h, GWL_STYLE);
+        SetWindowLongPtrW(h, GWL_STYLE, style & !((WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX) as isize));
+        SetWindowPos(h, null_mut(), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        // Round corners, and no border line around them.
+        let (round, no_border): (u32, u32) = (2, 0xFFFF_FFFE);
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, 33, &round as *const u32 as _, 4);
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, 34, &no_border as *const u32 as _, 4);
+        center_window_sized(h, size);
+    }
+}
+
+/// Move a window with the pointer, as by its title bar (asked after the press, not inside it).
+pub fn drag_window(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, HTCAPTION, WM_NCLBUTTONDOWN};
+    unsafe {
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+        PostMessageW(hwnd as HWND, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+    }
+}
+
 /// Where a window is: x, y, width, height in the screen's pixels, 1 when maximised, and 1 to say
 /// they are pixels (versions before wrote five numbers, in points).
 pub fn place_of(hwnd: isize) -> Option<Vec<f32>> {

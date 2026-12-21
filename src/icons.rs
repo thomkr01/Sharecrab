@@ -392,7 +392,36 @@ pub fn logo(theme: usize, side: f32, window: &Window) -> Div {
 /// The turning logo for while an update is downloaded or installed, `side` wide and high. Once `done`,
 /// it ends its turn and stands still. It keeps one picture, and lets go of it when it's off the screen.
 pub fn loading(side: f32, done: bool, window: &mut Window, cx: &mut App) -> Div {
-    let state = window.use_keyed_state("loading", cx, |_, cx| {
+    loading_as("loading", side, done, window, cx).0
+}
+
+/// After a click: past this many seconds the turn ends at its next full circle (about 3 seconds in all).
+pub const SPIN_ENDS: f32 = 2.2;
+/// Seconds to fade between the still logo and the turning one, at the start and at the end.
+pub const SPIN_FADE: f32 = 0.3;
+
+/// How much of the turning logo shows over the still one (0 to 1), from the seconds since the click
+/// and since the turn ended. The turning logo's first and last frames are a shaded drawing of the logo,
+/// not the flat logo, so the two fade into each other; the turn itself eases in and out.
+pub fn spin_shown(since_click: f32, since_end: Option<f32>) -> f32 {
+    let smooth = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    // Ended while it was still fading in: it fades out from where it was.
+    let fade_in = smooth(since_click / SPIN_FADE);
+    since_end.map_or(fade_in, |e| fade_in.min(1.0 - smooth(e / SPIN_FADE)))
+}
+
+/// Whether Windows may show animations, for a click that plays one.
+pub fn animations_on() -> bool {
+    moves()
+}
+
+/// The loading animation with its own name (one per place in a window), and whether its turn is over.
+/// Its frames are freed in the first frame it isn't shown.
+pub fn loading_as(key: &'static str, side: f32, done: bool, window: &mut Window, cx: &mut App) -> (Div, bool) {
+    let state = window.use_keyed_state(key, cx, |_, cx| {
         cx.on_release(|l: &mut Loading, cx| {
             if let Some(old) = l.picture.take() {
                 cx.defer(move |cx| cx.drop_image(old, None));
@@ -419,7 +448,318 @@ pub fn loading(side: f32, done: bool, window: &mut Window, cx: &mut App) -> Div 
     if !over {
         window.request_animation_frame();
     }
-    div().flex_none().size(px(side)).children(picture.map(|p| gpui::img(p).size_full()))
+    (div().flex_none().size(px(side)).children(picture.map(|p| gpui::img(p).size_full())), over)
+}
+
+/// The glowing wave of the README banner, `width` by `height`: its waves run to the right, and a light runs along it
+/// from left to right. It fades in when it's first shown and, once `done`, fades out; then it's over
+/// (the bool) and its picture is freed. With Windows animations off it stands still, without the light.
+pub fn wave(key: &'static str, width: f32, height: f32, done: bool, window: &mut Window, cx: &mut App) -> (Div, bool) {
+    struct Wave {
+        began: Instant,
+        ended: Option<Instant>,
+        picture: Option<Arc<RenderImage>>,
+    }
+    let state = window.use_keyed_state(key, cx, |_, cx| {
+        cx.on_release(|w: &mut Wave, cx| {
+            if let Some(old) = w.picture.take() {
+                cx.defer(move |cx| cx.drop_image(old, None));
+            }
+        })
+        .detach();
+        Wave { began: Instant::now(), ended: None, picture: None }
+    });
+    let moving = moves();
+    let (w, h) = ((width * window.scale_factor()).round().max(1.0) as u32, (height * window.scale_factor()).round().max(1.0) as u32);
+    let (picture, old, shown, over) = state.update(cx, |s, _| {
+        if done && s.ended.is_none() {
+            s.ended = Some(Instant::now());
+        }
+        let since_end = s.ended.map(|e| e.elapsed().as_secs_f32());
+        let over = !moving && done || since_end.is_some_and(|e| e >= SPIN_FADE);
+        if over {
+            // Gone: nothing drawn, and its picture is let go.
+            return (None, s.picture.take(), 0.0, true);
+        }
+        let (t, shown) = if moving { (s.began.elapsed().as_secs_f32(), spin_shown(s.began.elapsed().as_secs_f32(), since_end)) } else { (0.0, if done { 0.0 } else { 1.0 }) };
+        let old = s.picture.replace(render_image(wave_rgba(theme(), w, h, t, moving)));
+        (s.picture.clone(), old, shown, false)
+    });
+    if let Some(old) = old {
+        let _ = window.drop_image(old);
+    }
+    if moving && !over {
+        window.request_animation_frame();
+    }
+    (div().flex_none().w(px(width)).h(px(height)).opacity(shown).children(picture.map(|p| gpui::img(p).size_full())), over)
+}
+
+/// The waves, back to front: how high, how long, seconds to run one length, how far down, where it starts
+/// (of a length), how strong, how wide its glow. docs/images/banner.svg is made from the same numbers.
+const WAVES: [(f32, f32, f32, f32, f32, f32, f32); 3] = [(30.0, 1150.0, 9.5, -14.0, 0.6, 0.3, 0.4), (16.0, 560.0, 6.5, 16.0, 0.3, 0.5, 0.6), (26.0, 800.0, 4.0, 0.0, 0.0, 1.0, 1.0)];
+/// A wave's glow, outside in: how strong, how wide (times the line).
+const WAVE_GLOW: [(f32, f32); 5] = [(0.05, 11.5), (0.07, 8.0), (0.1, 5.0), (0.16, 2.75), (1.0, 1.0)];
+
+/// What the README banner card shows (see `banner`).
+pub struct Banner<'a> {
+    /// Its own name in the window (its pictures and animations go by it).
+    pub key: &'static str,
+    pub width: f32,
+    pub height: f32,
+    pub corner: f32,
+    /// Where the wordmark's top is; by default near the top with a title, else in the middle.
+    pub mark_top: Option<f32>,
+    /// What's going on, where the banner says what Sharecrab does; without it the wordmark stands in
+    /// the middle.
+    pub title: Option<&'a str>,
+    pub line: Option<String>,
+    /// How much of the title and line shows (0 to 1), for fading them in.
+    pub text_shown: f32,
+    /// 0 to 1: fills a thin bar along the bottom.
+    pub progress: Option<f32>,
+    /// The C turns; otherwise it stands still.
+    pub busy: bool,
+    /// How strong the waves are (0 to 1).
+    pub waves: f32,
+    /// The C ends its turn and the waves fade out.
+    pub done: bool,
+}
+
+impl Default for Banner<'_> {
+    fn default() -> Self {
+        Banner { key: "banner", width: 520.0, height: 250.0, corner: 0.0, mark_top: None, title: None, line: None, text_shown: 1.0, progress: None, busy: true, done: false, waves: 1.0 }
+    }
+}
+
+/// The README banner as a card: its background, the "sharecrab" wordmark with the turning logo as its
+/// C, the waves at the bottom, and what's going on. It stays dark in a light theme too; its glows and
+/// the C take the theme's colours.
+pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
+    struct Backdrop {
+        made: (usize, u32, u32),
+        pictures: Option<(Arc<RenderImage>, Arc<RenderImage>)>,
+    }
+    let Banner { key, width, height, corner, mark_top, title, line, text_shown, progress, busy, done, waves } = b;
+    let scale = window.scale_factor();
+    let (w, h) = ((width * scale).round().max(1.0) as u32, (height * scale).round().max(1.0) as u32);
+    // The wordmark: 78% of the width, with room at both ends; measured from the banner's drawing, so
+    // no letter is ever cut. Near the top with a title, else in the middle.
+    let (view, c) = wordmark_view();
+    let mark_w = width * 0.78;
+    let mark_h = mark_w * view[3] / view[2];
+    let mark_top = mark_top.unwrap_or(if title.is_some() { height * 0.11 } else { (height * 0.78 - mark_h) / 2.0 });
+    let mark_px = ((mark_w * scale).round().max(1.0) as u32, (mark_h * scale).round().max(1.0) as u32);
+    let theme = theme();
+    let state = window.use_keyed_state(key, cx, |_, cx| {
+        cx.on_release(|b: &mut Backdrop, cx| {
+            if let Some((back, mark)) = b.pictures.take() {
+                cx.defer(move |cx| {
+                    cx.drop_image(back, None);
+                    cx.drop_image(mark, None);
+                });
+            }
+        })
+        .detach();
+        Backdrop { made: (usize::MAX, 0, 0), pictures: None }
+    });
+    let (pictures, old) = state.update(cx, |b, _| {
+        let mut old = None;
+        if b.made != (theme, w, h) || b.pictures.is_none() {
+            b.made = (theme, w, h);
+            let back = render_image(banner_back(theme, w, h));
+            let mark = render_image(banner_mark(mark_px.0, mark_px.1));
+            old = b.pictures.replace((back, mark));
+        }
+        (b.pictures.clone(), old)
+    });
+    if let Some((back, mark)) = old {
+        let _ = window.drop_image(back);
+        let _ = window.drop_image(mark);
+    }
+    // The C of the wordmark, in its picture. The turning logo's C takes 83% of its frame. Standing
+    // still, it shows its first frame (a turn that's over at once): the same picture it turns from.
+    let c_side = mark_w * c[2].max(c[3]) / view[2];
+    let c_centre = ((width - mark_w) / 2.0 + mark_w * (c[0] + c[2] / 2.0 - view[0]) / view[2], mark_top + mark_h * (c[1] + c[3] / 2.0 - view[1]) / view[3]);
+    let spin_side = c_side / 0.83;
+    let names: [&'static str; 3] = match key {
+        "setup-banner" => ["setup-banner-c", "setup-banner-still", "setup-banner-wave"],
+        _ => ["banner-c", "banner-still", "banner-wave"],
+    };
+    let (spin, _) = if busy { loading_as(names[0], spin_side, done, window, cx) } else { loading_as(names[1], spin_side, true, window, cx) };
+    let wave_h = height * 0.28;
+    let (wave_div, _) = wave(names[2], width, wave_h, done, window, cx);
+    let layer = || div().absolute();
+    let (back, mark) = pictures.map_or((None, None), |(b, m)| (Some(b), Some(m)));
+    div()
+        .flex_none()
+        .relative()
+        .w(px(width))
+        .h(px(height))
+        .overflow_hidden()
+        .rounded(px(corner))
+        .children(back.map(|b| layer().top_0().left_0().size_full().child(gpui::img(b).size_full().rounded(px(corner)))))
+        .child(layer().bottom_0().left_0().opacity(waves).child(wave_div))
+        .children(mark.map(|m| layer().top(px(mark_top)).left(px((width - mark_w) / 2.0)).w(px(mark_w)).h(px(mark_h)).child(gpui::img(m).size_full())))
+        .child(layer().left(px(c_centre.0 - spin_side / 2.0)).top(px(c_centre.1 - spin_side / 2.0)).child(spin))
+        .children(progress.map(|f| {
+            let bar = with_theme(theme, Theme::blades)[3];
+            layer().bottom_0().left_0().h(px(3.0)).w(px(width * f.clamp(0.0, 1.0))).bg(gpui::rgb(u32::from_be_bytes([0, bar.r(), bar.g(), bar.b()])))
+        }))
+        .children(title.map(|title| {
+            layer()
+                .top(px(mark_top + mark_h + height * 0.05))
+                .left_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.0))
+                .opacity(text_shown)
+                .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).text_color(gpui::rgb(0xeef2f8)).child(title.to_string()))
+                .children(line.map(|l| div().text_size(px(13.0)).text_color(gpui::rgb(0xaebbd4)).child(l)))
+        }))
+}
+
+/// The banner's background, its glows in the theme's colours, filling `w` by `h` (cut, not squeezed).
+fn banner_back(theme: usize, w: u32, h: u32) -> image::RgbaImage {
+    let blades = with_theme(theme, Theme::blades);
+    let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 1600 520" preserveAspectRatio="xMidYMid slice"><defs>
+<linearGradient id="back" x1="0" y1="0" x2="1600" y2="520" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1b2433"/><stop offset="0.5" stop-color="#10161f"/><stop offset="1" stop-color="#0a0d14"/></linearGradient>
+<radialGradient id="g1" cx="330" cy="120" r="560" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{a}" stop-opacity="0.38"/><stop offset="1" stop-color="{a}" stop-opacity="0"/></radialGradient>
+<radialGradient id="g2" cx="1260" cy="420" r="600" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{b}" stop-opacity="0.36"/><stop offset="1" stop-color="{b}" stop-opacity="0"/></radialGradient>
+</defs><rect x="-2000" y="-2000" width="5600" height="4520" fill="url(#back)"/><rect x="-2000" y="-2000" width="5600" height="4520" fill="url(#g1)"/><rect x="-2000" y="-2000" width="5600" height="4520" fill="url(#g2)"/></svg>"##,
+        // As in the banner: the fourth blade's colour at the top left, the first one's at the bottom right.
+        a = hex(blades[3]),
+        b = hex(blades[0])
+    );
+    svg_rgba(&svg, w, h)
+}
+
+const BANNER: &str = include_str!("../docs/images/banner.svg");
+
+/// How tall the banner's wordmark is in a card `width` wide.
+pub fn wordmark_height(width: f32) -> f32 {
+    let view = wordmark_view().0;
+    width * 0.78 * view[3] / view[2]
+}
+
+/// The banner's wordmark parts with these fills (gradient names), as path elements.
+fn banner_paths(fills: &[&str]) -> String {
+    fills
+        .iter()
+        .filter_map(|f| {
+            let start = format!(r#"<path fill="url(#{f})""#);
+            let at = BANNER.find(&start)?;
+            BANNER[at..].find("/>").map(|end| BANNER[at..at + end + 2].to_string())
+        })
+        .collect()
+}
+
+/// The wordmark in the banner's drawing (x, y, width, height): the box its letters are shown in, with a
+/// little room, and where its C is. Measured once from docs/images/banner.svg.
+fn wordmark_view() -> ([f32; 4], [f32; 4]) {
+    static VIEW: std::sync::OnceLock<([f32; 4], [f32; 4])> = std::sync::OnceLock::new();
+    *VIEW.get_or_init(|| {
+        let bounds = |fills: &[&str]| {
+            let paths = banner_paths(fills);
+            let plain = fills.iter().fold(paths, |p, f| p.replace(&format!("url(#{f})"), "#ffffff"));
+            let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="520"><g transform="matrix(0.85 0 0 0.85 212 22)">{plain}</g></svg>"##);
+            resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).map_or([0.0, 0.0, 1600.0, 520.0], |t| {
+                let r = t.root().abs_bounding_box();
+                [r.x(), r.y(), r.width(), r.height()]
+            })
+        };
+        let letters = bounds(&["peacock-wordmark-on-dark-linear-gradient-1"]);
+        let c = bounds(&(2..=6).map(|i| ["peacock-wordmark-on-dark-linear-gradient-2", "peacock-wordmark-on-dark-linear-gradient-3", "peacock-wordmark-on-dark-linear-gradient-4", "peacock-wordmark-on-dark-linear-gradient-5", "peacock-wordmark-on-dark-linear-gradient-6"][i - 2]).collect::<Vec<_>>());
+        let room = letters[3] * 0.06;
+        ([letters[0] - room, letters[1] - room, letters[2] + 2.0 * room, letters[3] + 2.0 * room], c)
+    })
+}
+
+/// The white letters of the banner's wordmark (its C is drawn apart), `w` by `h`.
+fn banner_mark(w: u32, h: u32) -> image::RgbaImage {
+    let letters = banner_paths(&["peacock-wordmark-on-dark-linear-gradient-1"]);
+    let [vx, vy, vw, vh] = wordmark_view().0;
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{vx} {vy} {vw} {vh}" preserveAspectRatio="none"><defs><linearGradient id="peacock-wordmark-on-dark-linear-gradient-1" x1="0" y1="80" x2="0" y2="290" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#aebbd4"/></linearGradient></defs><g transform="matrix(0.85 0 0 0.85 212 22)">{letters}</g></svg>"##
+    );
+    svg_rgba(&svg, w, h)
+}
+
+/// A drawing of ours, `w` by `h` (empty if it can't be read).
+fn svg_rgba(svg: &str, w: u32, h: u32) -> image::RgbaImage {
+    let Ok(tree) = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()) else { return image::RgbaImage::new(w, h) };
+    let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(w, h) else { return image::RgbaImage::new(w, h) };
+    let k = (w as f32 / tree.size().width()).min(h as f32 / tree.size().height());
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(k, k), &mut pixmap.as_mut());
+    straight(pixmap)
+}
+
+/// One picture of the wave, `t` seconds in (the banner's drawing: 1600 wide, the line between 340 and 500).
+fn wave_rgba(theme: usize, w: u32, h: u32, t: f32, light: bool) -> image::RgbaImage {
+    use resvg::tiny_skia::{Color, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, SpreadMode, Stroke, Transform};
+    let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
+    // Three waves that run to the right, each at its own speed, over a line that climbs from 460 to
+    // 390: the main one in front, two fainter ones behind. Points every 100, joined smoothly (Catmull-Rom).
+    let (sx, sy) = (w as f32 / 1600.0, h as f32 / 220.0);
+    let at = |x: f32, y: f32| (x * sx, (y - 310.0) * sy);
+    let path_of = |&(high, long, secs, shift, phase, _, _): &(f32, f32, f32, f32, f32, f32, f32)| {
+        let wave_y = |x: f32| 460.0 - 70.0 * x / 1600.0 + shift + high * (std::f32::consts::TAU * (x / long - t / secs + phase)).sin();
+        let knots: Vec<(f32, f32)> = (0..19).map(|i| -100.0 + 100.0 * i as f32).map(|x| (x, wave_y(x))).collect();
+        let mut pb = PathBuilder::new();
+        let (x, y) = at(knots[1].0, knots[1].1);
+        pb.move_to(x, y);
+        for i in 1..17 {
+            let (b, c, n, nn) = (knots[i - 1], knots[i], knots[i + 1], knots[i + 2]);
+            let one = at(c.0 + (n.0 - b.0) / 6.0, c.1 + (n.1 - b.1) / 6.0);
+            let two = at(n.0 - (nn.0 - c.0) / 6.0, n.1 - (nn.1 - c.1) / 6.0);
+            let to = at(n.0, n.1);
+            pb.cubic_to(one.0, one.1, two.0, two.1, to.0, to.1);
+        }
+        pb.finish()
+    };
+    let Some(mut pixmap) = Pixmap::new(w, h) else { return image::RgbaImage::new(w, h) };
+    let core = (h as f32 * 0.05).max(1.5);
+    let blades = with_theme(theme, Theme::blades);
+    let colour = |c: Color32, a: f32| Color::from_rgba8(c.r(), c.g(), c.b(), (a * 255.0).round() as u8);
+    // From the last blade's colour on the left to the first one's on the right, as in the banner.
+    let along = |a: f32| -> Vec<GradientStop> { blades.iter().rev().enumerate().map(|(i, c)| GradientStop::new(i as f32 / 4.0, colour(*c, a))).collect() };
+    let stroke = |pixmap: &mut Pixmap, path: &resvg::tiny_skia::Path, stops: Vec<GradientStop>, from: f32, to: f32, width: f32| {
+        let Some(shader) = LinearGradient::new(Point::from_xy(from, 0.0), Point::from_xy(to, 0.0), stops, SpreadMode::Pad, Transform::identity()) else { return };
+        let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+        let line = Stroke { width, line_cap: resvg::tiny_skia::LineCap::Round, ..Stroke::default() };
+        pixmap.stroke_path(path, &paint, &line, Transform::identity(), None);
+    };
+    let mut front = None;
+    for wave in &WAVES {
+        let Some(path) = path_of(wave) else { continue };
+        let (strength, glow) = (wave.5, wave.6);
+        let glows: &[(f32, f32)] = if glow >= 1.0 { &WAVE_GLOW } else { &WAVE_GLOW[2..] };
+        for &(a, k) in glows {
+            let width = core * k * if k > 1.0 { glow } else if glow < 1.0 { 0.75 } else { 1.0 };
+            stroke(&mut pixmap, &path, along((a * strength).min(1.0)), 0.0, w as f32, width);
+        }
+        front = Some(path);
+    }
+    let Some(path) = front else { return image::RgbaImage::new(w, h) };
+    if light {
+        let x = (-460.0 + 2100.0 * smooth((t / 3.5).fract())) * sx;
+        let white = |a: f32| Color32::from_rgba_unmultiplied(255, 255, 255, (a * 255.0) as u8);
+        for (a, k) in [(0.12, 7.5), (0.25, 3.5), (0.85, 1.0)] {
+            let stops = [0.0, a, 0.0].iter().enumerate().map(|(i, v)| GradientStop::new(i as f32 / 2.0, colour(white(1.0), *v))).collect();
+            stroke(&mut pixmap, &path, stops, x, x + 420.0 * sx, core * k);
+        }
+    }
+    // The ends fade away, so the glow has no edge.
+    let mut img = straight(pixmap);
+    let fade = (w as f32 * 0.12).max(1.0);
+    for (x, _, p) in img.enumerate_pixels_mut() {
+        let edge = ((x as f32 + 0.5).min(w as f32 - x as f32 - 0.5) / fade).min(1.0);
+        p[3] = (p[3] as f32 * smooth(edge)).round() as u8;
+    }
+    img
 }
 
 /// 180 pictures, 60 a second. They hold light, not colour, so one set does for all themes. Each has two
@@ -3352,6 +3692,77 @@ mod tests {
         let mut still = super::Loading::new(false);
         wait(&mut still, 1.0, false);
         assert!(still.over() && still.at == 0.0);
+    }
+
+    /// The About click: it starts and ends on the still logo, with no jump at any step.
+    #[test]
+    fn about_spin_is_smooth() {
+        let d = |a: &image::RgbaImage, b: &image::RgbaImage| a.pixels().zip(b.pixels()).map(|(x, y)| (0..4).map(|c| (x[c] as i32 - y[c] as i32).abs()).sum::<i32>() as f64).sum::<f64>() / (a.width() * a.height()) as f64;
+        // 40 pixels at 150%, 60 frames a second.
+        let s = 60u32;
+        let still = super::logo_rgba(0, s);
+        let mut l = super::Loading::new(true);
+        let (mut t, mut ended, mut shown) = (0.0f32, None::<f32>, vec![]);
+        loop {
+            l.last = std::time::Instant::now() - std::time::Duration::from_micros(16_667);
+            l.tick(t > super::SPIN_ENDS);
+            if ended.is_none() && l.over() {
+                ended = Some(t);
+            }
+            let k = super::spin_shown(t, ended.map(|e| t - e));
+            let f = image::imageops::resize(&l.paint(l.at as usize % super::LOADING_FRAMES, 0), s, s, image::imageops::FilterType::Triangle);
+            let mut c = still.clone();
+            for (o, f) in c.pixels_mut().zip(f.pixels()) {
+                for i in 0..4 {
+                    o[i] = (o[i] as f32 * (1.0 - k) + f[i] as f32 * k).round() as u8;
+                }
+            }
+            shown.push(c);
+            if ended.is_some_and(|e| t - e >= super::SPIN_FADE) {
+                break;
+            }
+            t += 1.0 / 60.0;
+        }
+        let steps: Vec<f64> = shown.windows(2).map(|w| d(&w[0], &w[1])).collect();
+        assert!((2.5..4.0).contains(&t), "{t}");
+        assert!(d(&shown[0], &still) < 2.0 && d(&shown[shown.len() - 1], &still) == 0.0);
+        // The first and last steps are small, and it grows and settles gradually (the turn itself moves more).
+        assert!(steps[..3].iter().chain(&steps[steps.len() - 3..]).all(|v| *v < 6.0), "{steps:?}");
+        assert!(steps.windows(2).take(15).chain(steps.windows(2).rev().take(15)).all(|w| (w[0] - w[1]).abs() < 6.0), "{steps:?}");
+    }
+
+    /// The waves: their ends fade to nothing, they move smoothly, and the light shows on them.
+    #[test]
+    fn wave_moves_round() {
+        let (w, h) = (600, 60);
+        let still = super::wave_rgba(0, w, h, 0.0, false);
+        assert!((0..h).all(|y| still.get_pixel(0, y)[3] == 0 && still.get_pixel(w - 1, y)[3] == 0));
+        assert!(still.pixels().filter(|p| p[3] > 200).count() > w as usize);
+        // It moves, a little from one frame to the next; the light is out of sight at the start.
+        let apart = |a: &image::RgbaImage, b: &image::RgbaImage| a.pixels().zip(b.pixels()).map(|(x, y)| (0..4).map(|c| x[c].abs_diff(y[c]) as f64).sum::<f64>()).sum::<f64>() / (w * h) as f64;
+        let (next, later) = (super::wave_rgba(0, w, h, 1.0 / 60.0, false), super::wave_rgba(0, w, h, 1.0, false));
+        assert!(apart(&still, &next) > 0.0 && apart(&still, &next) * 10.0 < apart(&still, &later));
+        assert_eq!(super::wave_rgba(0, w, h, 0.0, true), still);
+        assert_ne!(super::wave_rgba(0, w, h, 2.5, true), super::wave_rgba(0, w, h, 2.5, false));
+    }
+
+    /// The updater's banner: the letters are found in docs/images/banner.svg, the whole word lies inside
+    /// its picture with room around it (the S was cut), and the background fills.
+    #[test]
+    fn banner_parts_draw() {
+        let (view, c) = super::wordmark_view();
+        let (w, h) = (600u32, (600.0 * view[3] / view[2]).round() as u32);
+        let mark = super::banner_mark(w, h);
+        assert!(mark.pixels().filter(|p| p[3] > 200).count() > (w * h / 8) as usize);
+        let empty = |x: u32| (0..h).all(|y| mark.get_pixel(x, y)[3] == 0);
+        assert!((0..4).all(empty) && (w - 4..w).all(empty), "a letter touches an end");
+        assert!((0..w).all(|x| mark.get_pixel(x, 0)[3] == 0 && mark.get_pixel(x, h - 1)[3] == 0), "a letter touches the top or bottom");
+        // The C is drawn apart: its middle in the wordmark is empty.
+        let (cx, cy) = (((c[0] + c[2] / 2.0 - view[0]) / view[2] * w as f32) as u32, ((c[1] + c[3] / 2.0 - view[1]) / view[3] * h as f32) as u32);
+        assert!(c[2] > 50.0 && c[3] > 50.0);
+        assert_eq!(mark.get_pixel(cx, cy)[3], 0);
+        let back = super::banner_back(0, 300, 150);
+        assert!(back.pixels().all(|p| p[3] == 255));
     }
 
     /// Release notes: the marks go, what they said stays, and a mark that nothing closes is kept.

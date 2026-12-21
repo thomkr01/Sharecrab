@@ -207,7 +207,29 @@ fn shortcut(lnk: &Path, target: &Path, description: &str) -> Result<(), String> 
         }
         link.cast::<IPersistFile>().map_err(e)?.Save(&HSTRING::from(lnk.as_os_str()), true).map_err(e)?;
     }
+    // The program may be new at the same place: Explorer shows its icon again, not the one it kept.
+    icon_changed(target);
+    icon_changed(lnk);
     Ok(())
+}
+
+/// How often Explorer was told that an icon changed (for the tests).
+static ICONS_TOLD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Tell Explorer that the file's icon may be new, so the taskbar, Start and the desktop draw it again.
+/// Explorer keeps icons by path, and an update keeps the path.
+fn icon_changed(path: &Path) {
+    use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_UPDATEITEM, SHCNF_FLUSHNOWAIT, SHCNF_PATHW};
+    let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain([0]).collect();
+    unsafe { SHChangeNotify(SHCNE_UPDATEITEM as i32, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, wide.as_ptr().cast(), std::ptr::null()) };
+    ICONS_TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// After an install or update: Explorer forgets the icons it kept, as the program's icon may have changed.
+fn icons_changed() {
+    // FLUSH: waits until Explorer has the news, as setup closes right after an update.
+    use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_FLUSH, SHCNF_IDLIST};
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST | SHCNF_FLUSH, std::ptr::null(), std::ptr::null()) };
 }
 
 // Remember pre-existing shortcuts once. Never take a fresh snapshot on update.
@@ -318,6 +340,7 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
         s.update_installed = Some(crate::updates::release_of_setup(from).unwrap_or_else(|| crate::VERSION.into()));
     }
     s.save();
+    icons_changed();
     Ok(exe)
 }
 
@@ -458,8 +481,12 @@ mod tests {
         let exe = p.exe();
         std::fs::create_dir_all(&p.dir).unwrap();
         std::fs::copy(&src, &exe).unwrap();
+        let told = ICONS_TOLD.load(std::sync::atomic::Ordering::Relaxed);
         shortcut(&p.start_menu, &exe, "test").unwrap();
         shortcut(&p.desktop, &exe, "test").unwrap();
+        // Each shortcut tells Explorer that its icon and the program's may be new (the old icon stayed
+        // on the taskbar after an update).
+        assert!(ICONS_TOLD.load(std::sync::atomic::Ordering::Relaxed) >= told + 4);
         assert!(reg::set_string(&p.uninstall_key, "DisplayVersion", "9.9"));
         assert!(p.start_menu.is_file() && p.desktop.is_file() && exe.is_file());
         assert_eq!(installed_version(&p).as_deref(), Some("9.9"));
@@ -709,6 +736,7 @@ pub(crate) mod setup {
         WindowOptions,
     };
     use std::path::PathBuf;
+    use std::time::Instant;
 
     enum Stage {
         Ask,
@@ -730,6 +758,21 @@ pub(crate) mod setup {
         Data,
     }
 
+    /// The setup window: only the README banner card, this big.
+    const CARD: (f32, f32) = (520.0, 500.0);
+    /// Seconds: from the options to the working card; the working card at least; fading in what's done; a
+    /// title changing.
+    const MOVE: f32 = 0.7;
+    const HOLD: f32 = 1.8;
+    const FADE: f32 = 0.4;
+    const SWAP: f32 = 0.5;
+
+    /// Smooth at both ends.
+    fn ease(x: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    }
+
     struct Setup {
         installing: bool,
         places: Places,
@@ -740,6 +783,15 @@ pub(crate) mod setup {
         stage: Stage,
         preview: bool,
         restore: Option<String>,
+        /// The window is the card; when the work began and when its end was shown.
+        card: bool,
+        began: Option<Instant>,
+        done_at: Option<Instant>,
+        /// The title and line shown, and the ones before them while they change.
+        text: (String, String),
+        swap: Option<(Instant, (String, String))>,
+        /// The preview of the whole way, from when it began.
+        flow: Option<Instant>,
     }
 
     impl Setup {
@@ -768,6 +820,12 @@ pub(crate) mod setup {
                     Ok("installed") if preview => Stage::Done(Ok(vec![r"Installed in C:\Programs\Sharecrab".into()])),
                     _ => Stage::Ask,
                 },
+                card: false,
+                began: None,
+                done_at: None,
+                text: Default::default(),
+                swap: None,
+                flow: (preview && std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("setup-flow")).then(Instant::now),
                 preview,
                 restore: if !installing && associations::registered() {
                     associations::restore_guide()
@@ -782,6 +840,7 @@ pub(crate) mod setup {
                 return;
             }
             self.stage = Stage::Working;
+            self.began = Some(Instant::now());
             let (installing, places, options, remove, viewer) = (
                 self.installing,
                 self.places.clone(),
@@ -852,17 +911,19 @@ pub(crate) mod setup {
         ) -> impl IntoElement + use<> {
             let primary = matches!(action, Action::Start | Action::Open);
             let danger = primary && !self.installing;
+            // The card is dark in every theme.
             let p = pal();
             let (bg, fg) = if danger {
                 (Color32::from_rgb(0xb5, 0x36, 0x42), Color32::WHITE)
             } else if primary {
                 (p.accent, p.on_accent())
             } else {
-                (p.button, p.text)
+                (Color32::from_rgba_unmultiplied(255, 255, 255, 26), Color32::from_rgb(0xee, 0xf2, 0xf8))
             };
-            let hover = if primary { lit(bg, fg) } else { p.button_hover };
+            let hover = if primary { lit(bg, fg) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 46) };
             div()
                 .id(label)
+                .block_mouse_except_scroll()
                 .cursor_pointer()
                 .px_4()
                 .py_2()
@@ -882,18 +943,21 @@ pub(crate) mod setup {
             cx: &Context<Self>,
         ) -> impl IntoElement + use<> {
             let p = pal();
+            let (tile, tile_hover) = (Color32::from_rgba_unmultiplied(255, 255, 255, 14), Color32::from_rgba_unmultiplied(255, 255, 255, 30));
             div()
                 .id(label)
+                .block_mouse_except_scroll()
                 .cursor_pointer()
                 .flex()
                 .items_center()
                 .justify_between()
                 .w_full()
                 .px_3()
-                .py_2()
+                .py(px(6.))
                 .rounded_md()
-                .bg(p.tile)
-                .hover(move |s| s.bg(p.tile_hover))
+                .text_color(gpui::rgb(0xeef2f8))
+                .bg(tile)
+                .hover(move |s| s.bg(tile_hover))
                 .child(label)
                 .child(
                     div()
@@ -903,7 +967,7 @@ pub(crate) mod setup {
                         .h(px(20.))
                         .px(px(3.))
                         .rounded_full()
-                        .bg(if on { p.accent } else { p.weak })
+                        .bg(if on { p.accent } else { Color32::from_rgb(0x5a, 0x64, 0x78) })
                         .when(on, |d| d.justify_end())
                         .child(div().size(px(14.)).rounded_full().bg(p.on_accent())),
                 )
@@ -911,19 +975,44 @@ pub(crate) mod setup {
         }
     }
 
-    /// The turning logo, with what's said beside it.
-    fn turning(done: bool, window: &mut Window, cx: &mut App) -> gpui::Div {
-        div().flex().items_center().gap_4().child(crate::icons::loading(112., done, window, cx))
-    }
-
     impl Render for Setup {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             use Action::*;
-            let p = pal();
-            let updating = self
-                .had
-                .as_deref()
-                .is_some_and(|v| !v.is_empty() && v != crate::VERSION);
+            let hwnd = crate::ui::hwnd_of(window);
+            // The window becomes the card once it's shown (its first placing gives it a title bar's size).
+            if !self.card && crate::ui::visible(hwnd) {
+                self.card = true;
+                crate::native::as_card(hwnd, CARD);
+                self.flow = self.flow.map(|_| Instant::now());
+            }
+            // The preview of the whole way: the options, then the work, then done (nothing is installed).
+            if let Some(flow) = self.flow {
+                let e = flow.elapsed().as_secs_f32();
+                if e > 1.5 && matches!(self.stage, Stage::Ask) {
+                    self.stage = Stage::Working;
+                    self.began = Some(Instant::now());
+                }
+                if e > 4.5 && matches!(self.stage, Stage::Working) {
+                    self.stage = Stage::Done(Ok(vec![r"Installed in C:\Programs\Sharecrab".into()]));
+                }
+                if e < 4.5 {
+                    window.request_animation_frame();
+                }
+            }
+            let since = self.began.map(|b| b.elapsed().as_secs_f32());
+            // The working card is shown a while, however fast the work is.
+            let holding = matches!(self.stage, Stage::Done(_)) && since.is_some_and(|s| s < HOLD);
+            let asking = matches!(self.stage, Stage::Ask);
+            let done = matches!(self.stage, Stage::Done(_)) && !holding;
+            if done && self.done_at.is_none() {
+                self.done_at = Some(Instant::now());
+            }
+            let moved = if asking { 0.0 } else { since.map_or(1.0, |s| ease(s / MOVE)) };
+            let after = self.done_at.map_or(0.0, |d| ease(d.elapsed().as_secs_f32() / FADE));
+            if holding || since.is_some_and(|s| s < MOVE) || self.done_at.is_some_and(|d| d.elapsed().as_secs_f32() < FADE) {
+                window.request_animation_frame();
+            }
+            let updating = self.had.as_deref().is_some_and(|v| !v.is_empty() && v != crate::VERSION);
             let verb = if !self.installing {
                 "Uninstall"
             } else if updating {
@@ -933,97 +1022,111 @@ pub(crate) mod setup {
             } else {
                 "Install"
             };
-            let title = match &self.stage {
-                Stage::Done(Ok(_)) if !self.installing => "Sharecrab removed".into(),
-                Stage::Done(Ok(_)) => "Sharecrab is ready".into(),
-                Stage::Done(Err(_)) => "Setup needs attention".into(),
-                _ => format!("{verb} Sharecrab"),
+            let kept = "Your pictures and recordings are kept.";
+            let (title, line): (String, String) = match &self.stage {
+                Stage::Ask if self.installing => (
+                    format!("{verb} Sharecrab"),
+                    match &self.had {
+                        Some(v) if crate::updates::newer(v, crate::VERSION) => format!("This replaces newer version {v} with {}.", crate::VERSION),
+                        Some(v) if updating => format!("From {v} to {}. Your settings and captures are kept.", crate::VERSION),
+                        Some(_) => "This version is already installed. Your captures are kept.".into(),
+                        None => "For your Windows account. No administrator rights needed.".into(),
+                    },
+                ),
+                Stage::Ask => ("Uninstall Sharecrab".into(), kept.into()),
+                _ if !done && self.installing => (if updating { "Updating Sharecrab" } else { "Installing Sharecrab" }.into(), "Setting things up\u{2026}".into()),
+                _ if !done => ("Removing Sharecrab".into(), kept.into()),
+                Stage::Done(Ok(_)) if self.installing => ("Sharecrab is installed".into(), "Everything is ready.".into()),
+                Stage::Done(Ok(_)) => ("Sharecrab is removed".into(), "Your pictures and recordings were kept.".into()),
+                Stage::Done(Err(e)) => ("Setup needs attention".into(), e.clone()),
+                _ => Default::default(),
             };
-            let mut page = div()
-                .id("setup")
-                .size_full()
-                .overflow_y_scroll()
-                .bg(p.bg)
-                .text_color(p.text)
-                .text_size(px(15.))
-                .font_family("Segoe UI")
-                .p_6()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(p.accent)
-                        .child(format!("Sharecrab   /   {}", crate::VERSION)),
-                )
-                .child(div().mt_2().mb_3().text_size(px(26.)).child(title));
-            let mut body = div().flex().flex_col().gap_2().w_full();
-            let mut actions = div().flex().gap_2().justify_end().mt_5();
+            // A new title fades in where the old one fades out.
+            let now = (title, line);
+            if self.text.0.is_empty() {
+                self.text = now.clone();
+            } else if self.text != now {
+                self.swap = Some((Instant::now(), std::mem::replace(&mut self.text, now.clone())));
+            }
+            let ((title, line), text_shown) = match &self.swap {
+                Some((at, old)) if at.elapsed().as_secs_f32() < SWAP => {
+                    window.request_animation_frame();
+                    let e = at.elapsed().as_secs_f32() / SWAP;
+                    if e < 0.5 { (old.clone(), ease(1.0 - 2.0 * e)) } else { (now, ease(2.0 * e - 1.0)) }
+                }
+                _ => (now, 1.0),
+            };
+            // The wordmark glides from the top (over the options) to the middle.
+            let (w, h) = CARD;
+            let mark_h = crate::icons::wordmark_height(w);
+            let words = mark_h + h * 0.05 + 46.0;
+            let (ask_top, work_top) = (24.0, (h * 0.8 - words) / 2.0);
+            let mark_top = ask_top + (work_top - ask_top) * moved;
+            let below = mark_top + words + 14.0;
+            let weak = gpui::rgb(0xaebbd4);
+            let mut card = crate::icons::banner(
+                crate::icons::Banner {
+                    key: "setup-banner",
+                    width: w,
+                    height: h,
+                    mark_top: Some(mark_top),
+                    title: Some(&title),
+                    line: Some(line),
+                    text_shown,
+                    busy: !asking,
+                    done,
+                    waves: 0.5 + 0.5 * moved,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .text_size(px(14.))
+            .font_family("Segoe UI")
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| crate::native::drag_window(hwnd));
+            // The options, until they've faded out.
+            let options_shown = if asking { 1.0 } else { 1.0 - since.map_or(1.0, |s| ease(s / (MOVE * 0.5))) };
+            if options_shown > 0.0 {
+                let mut list = div().absolute().top(px(below)).left(px(32.)).right(px(32.)).flex().flex_col().gap(px(6.)).opacity(options_shown);
+                if self.installing {
+                    list = list
+                        .child(self.choice("Start Sharecrab when Windows starts", self.options.autostart, Startup, cx))
+                        .child(self.choice("Use the Print Screen key for Sharecrab", self.options.print_screen, Print, cx))
+                        .child(self.choice("Add a desktop shortcut", self.options.desktop, Desktop, cx))
+                        .child(self.choice("Update silently in the background", self.options.auto_update, Updates, cx))
+                        .child(self.choice("Open images and videos in Sharecrab", self.viewer, Viewer, cx));
+                } else {
+                    list = list.child(div().text_color(weak).child("Sharecrab removes its shortcuts and viewer registration and restores saved Windows settings."));
+                    if associations::registered() {
+                        list = list
+                            .child(div().text_color(weak).child(self.restore.clone().unwrap_or_else(|| "You can review file associations before uninstalling.".into())))
+                            .child(div().flex().child(self.button("Change Windows default apps", Defaults, cx)));
+                    }
+                    list = list.child(self.choice("Remove settings, history, logs and model", self.remove_data, Data, cx));
+                }
+                card = card.child(list);
+            }
+            // What was done, and the way on, fade in at the end.
+            let mut actions = div().absolute().bottom(px(20.)).right(px(24.)).flex().gap_2();
             match &self.stage {
-                Stage::Ask => {
-                    if self.installing {
-                        let info = match &self.had {
-                            Some(v) if crate::updates::newer(v, crate::VERSION) => {
-                                format!("This replaces newer version {v} with {}.", crate::VERSION)
-                            }
-                            Some(v) if updating => format!(
-                                "Updating from {v} to {}. Your settings and captures are kept.",
-                                crate::VERSION
-                            ),
-                            Some(_) => {
-                                "This version is already installed. Your captures are kept.".into()
-                            }
-                            None => "Install for your Windows account. No administrator rights needed."
-                                .into(),
-                        };
-                        body = body.child(div().mb_2().text_color(p.weak).child(info))
-                            .child(self.choice("Start Sharecrab when Windows starts",self.options.autostart,Startup,cx))
-                            .child(self.choice("Use the Print Screen key for Sharecrab",self.options.print_screen,Print,cx))
-                            .child(self.choice("Add a desktop shortcut",self.options.desktop,Desktop,cx))
-                            .child(self.choice("Update silently in the background",self.options.auto_update,Updates,cx))
-                            .child(self.choice("Use the built-in viewer",self.viewer,Viewer,cx))
-                            .child(div().text_sm().text_color(p.weak).child("Turn on to open images and videos in Sharecrab. Windows lets you choose which file types open here by default."));
-                    } else {
-                        body = body.child("Your pictures and recordings are kept. Sharecrab removes its shortcuts and viewer registration and restores saved Windows settings.");
-                        if associations::registered() {
-                            body = body
-                                .child(self.restore.clone().unwrap_or_else(|| {
-                                    "You can review file associations before uninstalling.".into()
-                                }))
-                                .child(self.button("Change Windows default apps", Defaults, cx));
-                        }
-                        body = body.child(self.choice(
-                            "Remove settings, history, logs and model",
-                            self.remove_data,
-                            Data,
-                            cx,
-                        ));
+                Stage::Ask => actions = actions.opacity(options_shown).child(self.button("Cancel", Close, cx)).child(self.button(verb, Start, cx)),
+                Stage::Done(result) if done => {
+                    if let Ok(lines) = result {
+                        card = card.child(
+                            div().absolute().top(px(below)).left(px(32.)).right(px(32.)).flex().flex_col().items_center().gap_1().opacity(after).text_size(px(12.)).text_color(weak).children(lines.iter().map(|l| div().text_center().child(l.clone()))),
+                        );
                     }
-                    actions = actions
-                        .child(self.button("Cancel", Close, cx))
-                        .child(self.button(verb, Start, cx));
-                }
-                Stage::Working if self.installing => {
-                    body = body.child(turning(false, window, cx).child("Installing Sharecrab…"))
-                }
-                Stage::Working => body = body.child("Removing Sharecrab…"),
-                Stage::Done(result) => {
-                    match result {
-                        Ok(lines) => {
-                            if !self.installing {
-                                body = body.child("Your pictures and recordings were kept.");
-                            }
-                            let said = div().flex().flex_col().flex_1().min_w_0().gap_2().children(lines.iter().map(|l| div().text_color(p.weak).child(l.clone())));
-                            body = body.child(if self.installing { turning(true, window, cx).child(said) } else { said });
-                        }
-                        Err(e) => body = body.child(e.clone()),
+                    // (Clickable once they can be seen.)
+                    if after > 0.3 {
+                        actions = actions.opacity(after).child(self.button("Close", Close, cx));
                     }
-                    actions = actions.child(self.button("Close", Close, cx));
-                    if self.installing && result.is_ok() {
+                    if after > 0.3 && self.installing && result.is_ok() {
                         actions = actions.child(self.button("Open Sharecrab", Open, cx));
                     }
                 }
+                _ => {}
             }
-            page = page.child(body).child(actions);
-            page
+            card.child(actions)
         }
     }
 
@@ -1036,11 +1139,11 @@ pub(crate) mod setup {
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(536.), px(524.)), cx);
+            let bounds = Bounds::centered(None, size(px(CARD.0), px(CARD.1)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 focus: shot.is_none(),
-                window_min_size: Some(size(px(440.), px(380.))),
+                is_resizable: false,
                 ..Default::default()
             };
             let preview = shot.is_some();
@@ -1067,7 +1170,9 @@ pub(crate) mod setup {
                                 _ => None,
                             });
                     cx.spawn(async move |cx| {
-                        cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
+                        // (The preview of the whole way is shot to its end.)
+                        let flow = std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("setup-flow");
+                        cx.background_executor().timer(std::time::Duration::from_millis(if flow { 15000 } else { 600 })).await;
                         if let Some(handle) = hwnd {
                             let h = handle as *mut std::ffi::c_void;
                             if let Some(img) = crate::capture::window_rect(h)
