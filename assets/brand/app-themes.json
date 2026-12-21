@@ -61,6 +61,18 @@
     "blade-4-shade": "#d42f4a",
     "blade-5-lit": "#ffc592",
     "blade-5-shade": "#f2564c"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#bc0035",
+    "blade-1-shade": "#6b001a",
+    "blade-2-lit": "#dd383e",
+    "blade-2-shade": "#960118",
+    "blade-3-lit": "#ef6c4a",
+    "blade-3-shade": "#b3340e",
+    "blade-4-lit": "#fc9868",
+    "blade-4-shade": "#c26332",
+    "blade-5-lit": "#ffc592",
+    "blade-5-shade": "#c68f5e"
    }
   },
   {
@@ -123,6 +135,18 @@
     "blade-4-shade": "#cf4a12",
     "blade-5-lit": "#ffc94d",
     "blade-5-shade": "#ee7a1c"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#bd010c",
+    "blade-1-shade": "#6b0003",
+    "blade-2-lit": "#db3e00",
+    "blade-2-shade": "#8b2401",
+    "blade-3-lit": "#f06d0c",
+    "blade-3-shade": "#a44701",
+    "blade-4-lit": "#fb9b29",
+    "blade-4-shade": "#b86c00",
+    "blade-5-lit": "#ffc94d",
+    "blade-5-shade": "#c59300"
    }
   },
   {
@@ -185,6 +209,18 @@
     "blade-4-shade": "#c22a78",
     "blade-5-lit": "#ffab5c",
     "blade-5-shade": "#f2584e"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#5f00cb",
+    "blade-1-shade": "#2d0068",
+    "blade-2-lit": "#a42ae1",
+    "blade-2-shade": "#670192",
+    "blade-3-lit": "#fa4cb1",
+    "blade-3-shade": "#b9027c",
+    "blade-4-lit": "#ffa8a3",
+    "blade-4-shade": "#e85557",
+    "blade-5-lit": "#ffe6d2",
+    "blade-5-shade": "#f29f4f"
    }
   },
   {
@@ -247,6 +283,18 @@
     "blade-4-shade": "#6b3ad8",
     "blade-5-lit": "#cf9aff",
     "blade-5-shade": "#9257ee"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#4a18d4",
+    "blade-1-shade": "#220071",
+    "blade-2-lit": "#7241f4",
+    "blade-2-shade": "#4501a9",
+    "blade-3-lit": "#9d6bff",
+    "blade-3-shade": "#6d2ec7",
+    "blade-4-lit": "#c395ff",
+    "blade-4-shade": "#925ad1",
+    "blade-5-lit": "#e1c2ff",
+    "blade-5-shade": "#b480e3"
    }
   },
   {
@@ -309,6 +357,18 @@
     "blade-4-shade": "#137cba",
     "blade-5-lit": "#7be3ea",
     "blade-5-shade": "#229fcb"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#0056d5",
+    "blade-1-shade": "#002d78",
+    "blade-2-lit": "#077ae8",
+    "blade-2-shade": "#004a93",
+    "blade-3-lit": "#12a0ec",
+    "blade-3-shade": "#006ba1",
+    "blade-4-lit": "#2fc6ea",
+    "blade-4-shade": "#008eaa",
+    "blade-5-lit": "#7be3ea",
+    "blade-5-shade": "#3facb3"
    }
   },
   {
@@ -371,6 +431,18 @@
     "blade-4-shade": "#1d9c62",
     "blade-5-lit": "#bfe87a",
     "blade-5-shade": "#4fbf68"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#007c57",
+    "blade-1-shade": "#01462f",
+    "blade-2-lit": "#039b62",
+    "blade-2-shade": "#01623d",
+    "blade-3-lit": "#18bb6a",
+    "blade-3-shade": "#028145",
+    "blade-4-lit": "#78d46d",
+    "blade-4-shade": "#419d37",
+    "blade-5-lit": "#bfe87a",
+    "blade-5-shade": "#8ab142"
    }
   },
   {
@@ -433,6 +505,18 @@
     "blade-4-shade": "#bd2646",
     "blade-5-lit": "#ffb84a",
     "blade-5-shade": "#ee6a2c"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#0153be",
+    "blade-1-shade": "#002967",
+    "blade-2-lit": "#764df0",
+    "blade-2-shade": "#4b00b1",
+    "blade-3-lit": "#ef418b",
+    "blade-3-shade": "#ab015a",
+    "blade-4-lit": "#ff8067",
+    "blade-4-shade": "#ce3c20",
+    "blade-5-lit": "#ffb84a",
+    "blade-5-shade": "#c38302"
    }
   },
   {
@@ -495,6 +579,18 @@
     "blade-4-shade": "#6a758f",
     "blade-5-lit": "#bac4d9",
     "blade-5-shade": "#8b96b0"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#4d5870",
+    "blade-1-shade": "#222b41",
+    "blade-2-lit": "#67718b",
+    "blade-2-shade": "#384259",
+    "blade-3-lit": "#818ca5",
+    "blade-3-shade": "#515a72",
+    "blade-4-lit": "#9da8c0",
+    "blade-4-shade": "#6a748b",
+    "blade-5-lit": "#bac4d9",
+    "blade-5-shade": "#868fa3"
    }
   },
   {
@@ -557,6 +653,18 @@
     "blade-4-shade": "#0b7f83",
     "blade-5-lit": "#9be86a",
     "blade-5-shade": "#2fb277"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#612ee3",
+    "blade-1-shade": "#35008c",
+    "blade-2-lit": "#3d6ff4",
+    "blade-2-shade": "#1137b9",
+    "blade-3-lit": "#06a5d4",
+    "blade-3-shade": "#016f8f",
+    "blade-4-lit": "#21d09f",
+    "blade-4-shade": "#029570",
+    "blade-5-lit": "#9be86a",
+    "blade-5-shade": "#66b02d"
    }
   },
   {
@@ -619,6 +727,18 @@
     "blade-4-shade": "#b53a9c",
     "blade-5-lit": "#ffa6b4",
     "blade-5-shade": "#f2639a"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#014fa3",
+    "blade-1-shade": "#002552",
+    "blade-2-lit": "#6d5adb",
+    "blade-2-shade": "#4221a1",
+    "blade-3-lit": "#c265ee",
+    "blade-3-shade": "#8c2bb5",
+    "blade-4-lit": "#ff8ec9",
+    "blade-4-shade": "#d24898",
+    "blade-5-lit": "#ffd0d6",
+    "blade-5-shade": "#e18b99"
    }
   },
   {
@@ -681,6 +801,18 @@
     "blade-4-shade": "#d9541f",
     "blade-5-lit": "#ffdc3f",
     "blade-5-shade": "#f0941c"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#c70269",
+    "blade-1-shade": "#77003c",
+    "blade-2-lit": "#f13357",
+    "blade-2-shade": "#a50131",
+    "blade-3-lit": "#ff744a",
+    "blade-3-shade": "#c33b01",
+    "blade-4-lit": "#ffac4a",
+    "blade-4-shade": "#c37800",
+    "blade-5-lit": "#ffdc3f",
+    "blade-5-shade": "#c4a604"
    }
   },
   {
@@ -743,6 +875,18 @@
     "blade-4-shade": "#08668a",
     "blade-5-lit": "#5fdfa0",
     "blade-5-shade": "#149a8c"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#6026c8",
+    "blade-1-shade": "#320074",
+    "blade-2-lit": "#3364e9",
+    "blade-2-shade": "#0929ae",
+    "blade-3-lit": "#2793de",
+    "blade-3-shade": "#015f98",
+    "blade-4-lit": "#2abebe",
+    "blade-4-shade": "#038585",
+    "blade-5-lit": "#61e1a1",
+    "blade-5-shade": "#12a96e"
    }
   },
   {
@@ -805,6 +949,18 @@
     "blade-4-shade": "#1a50d0",
     "blade-5-lit": "#2ff3e0",
     "blade-5-shade": "#0fa9d8"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#b7026e",
+    "blade-1-shade": "#69003d",
+    "blade-2-lit": "#b225fb",
+    "blade-2-shade": "#7301a6",
+    "blade-3-lit": "#858eff",
+    "blade-3-shade": "#5340f5",
+    "blade-4-lit": "#6ec0ff",
+    "blade-4-shade": "#008ad5",
+    "blade-5-lit": "#2ff3e0",
+    "blade-5-shade": "#04b7a8"
    }
   },
   {
@@ -867,6 +1023,18 @@
     "blade-4-shade": "#8a2a78",
     "blade-5-lit": "#ee7fba",
     "blade-5-shade": "#bb4596"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#8c267b",
+    "blade-1-shade": "#4e0043",
+    "blade-2-lit": "#b13b92",
+    "blade-2-shade": "#75005d",
+    "blade-3-lit": "#d455a9",
+    "blade-3-shade": "#9a1875",
+    "blade-4-lit": "#f770be",
+    "blade-4-shade": "#bc398a",
+    "blade-5-lit": "#ffa3d2",
+    "blade-5-shade": "#d0649f"
    }
   },
   {
@@ -929,6 +1097,18 @@
     "blade-4-shade": "#a81429",
     "blade-5-lit": "#fb7564",
     "blade-5-shade": "#d42f3a"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#a70127",
+    "blade-1-shade": "#570010",
+    "blade-2-lit": "#ce2038",
+    "blade-2-shade": "#80011a",
+    "blade-3-lit": "#f2404b",
+    "blade-3-shade": "#ac0122",
+    "blade-4-lit": "#ff7871",
+    "blade-4-shade": "#d2272f",
+    "blade-5-lit": "#ffab9e",
+    "blade-5-shade": "#e35f50"
    }
   },
   {
@@ -991,6 +1171,18 @@
     "blade-4-shade": "#cc5579",
     "blade-5-lit": "#fbb4c0",
     "blade-5-shade": "#e87f99"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#a91450",
+    "blade-1-shade": "#5e0028",
+    "blade-2-lit": "#c63d6a",
+    "blade-2-shade": "#86003c",
+    "blade-3-lit": "#da6687",
+    "blade-3-shade": "#a03156",
+    "blade-4-lit": "#ea8fa4",
+    "blade-4-shade": "#b05c71",
+    "blade-5-lit": "#fbb4c0",
+    "blade-5-shade": "#c27f8b"
    }
   },
   {
@@ -1053,6 +1245,18 @@
     "blade-4-shade": "#bd7c17",
     "blade-5-lit": "#f7d566",
     "blade-5-shade": "#dba12f"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#915b00",
+    "blade-1-shade": "#533200",
+    "blade-2-lit": "#ae7702",
+    "blade-2-shade": "#6f4a00",
+    "blade-3-lit": "#ca9402",
+    "blade-3-shade": "#8b6502",
+    "blade-4-lit": "#e2b432",
+    "blade-4-shade": "#a68101",
+    "blade-5-lit": "#f7d566",
+    "blade-5-shade": "#bf9e25"
    }
   },
   {
@@ -1115,6 +1319,18 @@
     "blade-4-shade": "#9a5029",
     "blade-5-lit": "#edb080",
     "blade-5-shade": "#c27a4b"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#8c3d1a",
+    "blade-1-shade": "#4d1800",
+    "blade-2-lit": "#a95831",
+    "blade-2-shade": "#6f2a00",
+    "blade-3-lit": "#c77444",
+    "blade-3-shade": "#8f4106",
+    "blade-4-lit": "#de9461",
+    "blade-4-shade": "#a6602c",
+    "blade-5-lit": "#f3b585",
+    "blade-5-shade": "#ba8152"
    }
   },
   {
@@ -1177,6 +1393,18 @@
     "blade-4-shade": "#168a7d",
     "blade-5-lit": "#83dcc4",
     "blade-5-shade": "#3bb39f"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#016a62",
+    "blade-1-shade": "#003732",
+    "blade-2-lit": "#02887b",
+    "blade-2-shade": "#015149",
+    "blade-3-lit": "#04a694",
+    "blade-3-shade": "#016e61",
+    "blade-4-lit": "#46c3ac",
+    "blade-4-shade": "#038b79",
+    "blade-5-lit": "#83dcc4",
+    "blade-5-shade": "#4ba58f"
    }
   },
   {
@@ -1239,6 +1467,18 @@
     "blade-4-shade": "#3f7db8",
     "blade-5-lit": "#a4d0ef",
     "blade-5-shade": "#6ba6d8"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#285ba4",
+    "blade-1-shade": "#002c67",
+    "blade-2-lit": "#3b78c0",
+    "blade-2-shade": "#004688",
+    "blade-3-lit": "#5596d3",
+    "blade-3-shade": "#1e639c",
+    "blade-4-lit": "#7bb4df",
+    "blade-4-shade": "#487fa8",
+    "blade-5-lit": "#a4d0ef",
+    "blade-5-shade": "#709ab8"
    }
   },
   {
@@ -1301,6 +1541,18 @@
     "blade-4-shade": "#137cba",
     "blade-5-lit": "#7be3ea",
     "blade-5-shade": "#229fcb"
+   },
+   "colour_blind": {
+    "blade-1-lit": "#0056d5",
+    "blade-1-shade": "#002d78",
+    "blade-2-lit": "#077ae8",
+    "blade-2-shade": "#004a93",
+    "blade-3-lit": "#12a0ec",
+    "blade-3-shade": "#006ba1",
+    "blade-4-lit": "#2fc6ea",
+    "blade-4-shade": "#008eaa",
+    "blade-5-lit": "#7be3ea",
+    "blade-5-shade": "#3facb3"
    }
   }
  ]

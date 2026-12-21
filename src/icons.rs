@@ -201,6 +201,31 @@ fn themes_and_main() -> &'static (Vec<Theme>, usize) {
     })
 }
 
+/// Each of Sharecrab's themes with its colour-blind blades (app-themes.json: colour_blind): the same hues,
+/// with a clear step in lightness from each blade to the next, so they are told apart without red and green.
+fn colour_blind_themes() -> &'static [Theme] {
+    static ALL: std::sync::OnceLock<Vec<Theme>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let file: serde_json::Value = serde_json::from_str(include_str!("../assets/brand/app-themes.json")).expect("app-themes.json");
+        let themes = file["themes"].as_array().expect("the themes in app-themes.json");
+        themes
+            .iter()
+            .map(|t| {
+                let mut t = t.clone();
+                t["colours"] = t["colour_blind"].clone();
+                // The icons go along the same blades, from the lightest; `readable` makes them clear on the look.
+                let icons: Vec<serde_json::Value> = (1..=5).rev().map(|n| t["colours"][format!("blade-{n}-lit")].clone()).collect();
+                t["dark"]["icons"] = icons.clone().into();
+                t["light"]["icons"] = icons.into();
+                Theme::parse(&t, false).expect("a colour-blind theme of app-themes.json")
+            })
+            .collect()
+    })
+}
+
+/// The bit in a theme's number for its colour-blind colours. Custom themes have none.
+const COLOUR_BLIND: usize = 1 << 30;
+
 /// Sharecrab's own themes. A number past them is the custom theme.
 pub fn themes() -> &'static [Theme] {
     &themes_and_main().0
@@ -215,6 +240,9 @@ static CUSTOM_THEME: std::sync::RwLock<Option<(usize, String, Arc<Theme>)>> = st
 
 /// What `f` makes of theme `n`: a theme of Sharecrab's, or the custom one.
 pub fn with_theme<R>(n: usize, f: impl FnOnce(&Theme) -> R) -> R {
+    if n & COLOUR_BLIND != 0 {
+        return f(&colour_blind_themes()[n & !COLOUR_BLIND]);
+    }
     if let Some(t) = themes().get(n) {
         return f(t);
     }
@@ -226,19 +254,38 @@ pub fn with_theme<R>(n: usize, f: impl FnOnce(&Theme) -> R) -> R {
 }
 
 pub fn is_custom(n: usize) -> bool {
-    n >= themes().len()
+    n >= themes().len() && n & COLOUR_BLIND == 0
 }
 
 /// The theme in use in this process, for every thread. Until it's set: the saved one.
 static THEME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
 
+/// Whether Sharecrab's themes show their colour-blind colours (settings: colour_blind); 2 until it's set.
+static COLOUR_BLIND_ON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// The theme as it is drawn: the chosen one, in its colour-blind colours when they are on.
 pub fn theme() -> usize {
     use std::sync::atomic::Ordering::Relaxed;
-    if THEME.load(Relaxed) == usize::MAX {
+    if THEME.load(Relaxed) == usize::MAX || COLOUR_BLIND_ON.load(Relaxed) == 2 {
         let saved = if cfg!(test) { Default::default() } else { crate::settings::Settings::load() };
         let _ = THEME.compare_exchange(usize::MAX, choose_theme(&saved.colour_theme, &saved.custom_theme), Relaxed, Relaxed);
+        let _ = COLOUR_BLIND_ON.compare_exchange(2, u8::from(saved.colour_blind), Relaxed, Relaxed);
     }
-    THEME.load(Relaxed)
+    shown(THEME.load(Relaxed))
+}
+
+/// Theme `n` as it is drawn: in its colour-blind colours when they are on.
+pub fn shown(n: usize) -> usize {
+    if COLOUR_BLIND_ON.load(std::sync::atomic::Ordering::Relaxed) == 1 && n < themes().len() { n | COLOUR_BLIND } else { n }
+}
+
+/// The theme that is chosen, as the list of themes shows it.
+pub fn chosen_theme() -> usize {
+    theme() & !COLOUR_BLIND
+}
+
+pub fn set_colour_blind(on: bool) {
+    COLOUR_BLIND_ON.store(u8::from(on), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The theme with this id; the main one when there is none.
@@ -1008,7 +1055,8 @@ pub struct Palette {
 
 /// The colours of a theme in the dark or the light look.
 pub fn palette(dark: bool, theme: usize) -> Palette {
-    with_theme(theme, |t| t.looks[usize::from(dark)])
+    let p = with_theme(theme, |t| t.looks[usize::from(dark)]);
+    if COLOUR_BLIND_ON.load(std::sync::atomic::Ordering::Relaxed) == 1 { p.for_colour_blind() } else { p }
 }
 
 impl Palette {
@@ -1016,19 +1064,34 @@ impl Palette {
     /// everything they are shown on; `select` as much of the accent colour as ordinary text allows.
     /// `fixed`: only the colours the theme doesn't give (red, green and what's chosen).
     fn readable(mut self, fixed: bool) -> Palette {
-        let end = if self.dark { Color32::WHITE } else { Color32::BLACK };
-        let under = self.under_text();
-        let clear = |c: Color32| (0..=50).map(|i| c.lerp_to_gamma(end, i as f32 / 50.0)).find(|c| under.iter().all(|u| contrast(*c, *u) >= 4.55)).unwrap_or(end);
+        // The surfaces stay as they are: a copy of them to measure against.
+        let on = self;
+        let clear = |c: Color32| on.clear(c, 4.55);
         if !fixed {
             self.weak = clear(self.weak);
             self.accent = clear(self.accent);
             self.icons = self.icons.map(clear);
         }
         // With the gradient off, the icons take the accent, a step clearer than the rest so they are easy to see.
-        self.solid = (0..=50).map(|i| self.accent.lerp_to_gamma(end, i as f32 / 50.0)).find(|c| under.iter().all(|u| contrast(*c, *u) >= 5.5)).unwrap_or(end);
+        self.solid = self.clear(self.accent, 5.5);
         self.red = clear(self.red);
         self.green = clear(self.green);
         self.select = (0..=24).rev().map(|i| self.bg.lerp_to_gamma(self.accent, i as f32 / 40.0)).find(|c| contrast(*c, self.text) >= 4.55).unwrap_or(self.bg);
+        self
+    }
+
+    /// `c` moved toward white (dark look) or black as far as it takes to a contrast of `least` on
+    /// everything text is shown on.
+    fn clear(&self, c: Color32, least: f32) -> Color32 {
+        let end = if self.dark { Color32::WHITE } else { Color32::BLACK };
+        let under = self.under_text();
+        (0..=50).map(|i| c.lerp_to_gamma(end, i as f32 / 50.0)).find(|c| under.iter().all(|u| contrast(*c, *u) >= least)).unwrap_or(end)
+    }
+
+    /// Wrong and right in orange and blue, which are told apart without red and green (Okabe and Ito).
+    fn for_colour_blind(mut self) -> Palette {
+        self.red = self.clear(Color32::from_rgb(0xD5, 0x5E, 0x00), 4.55);
+        self.green = self.clear(Color32::from_rgb(0x56, 0xB4, 0xE9), 4.55);
         self
     }
 
@@ -3666,6 +3729,44 @@ mod tests {
             // The logo is drawn, round and clear in its corners.
             let logo = logo_rgba(i, 64);
             assert!(logo.get_pixel(0, 0)[3] == 0 && logo.get_pixel(8, 36)[3] == 255, "{}", t.name);
+        }
+    }
+
+    /// The colour-blind colours of every theme: readable as the others, and each blade a clear step from the
+    /// next one also as people without red (protanopia) or green (deuteranopia) see it.
+    #[test]
+    fn colour_blind_themes_are_told_apart() {
+        // From sRGB to OKLab lightness and colour, after the colour sight of Machado and others (2009).
+        let seen = |c: Color32, m: [[f32; 3]; 3]| {
+            let lin = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            let rgb = [lin(c.r()), lin(c.g()), lin(c.b())];
+            let [r, g, b] = m.map(|row| (row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]).clamp(0.0, 1.0));
+            let l = (0.41222147 * r + 0.53633254 * g + 0.05144599 * b).cbrt();
+            let m = (0.21190350 * r + 0.68069955 * g + 0.10739696 * b).cbrt();
+            let s = (0.08830246 * r + 0.28171884 * g + 0.62997870 * b).cbrt();
+            [0.21045426 * l + 0.79361778 * m - 0.00407205 * s, 1.97799850 * l - 2.42859221 * m + 0.45059371 * s, 0.02590404 * l + 0.78277177 * m - 0.80867577 * s]
+        };
+        let sights = [
+            ("normal", [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+            ("deuteranopia", [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.011820, 0.042940, 0.968881]]),
+            ("protanopia", [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]]),
+        ];
+        assert_eq!(colour_blind_themes().len(), themes().len());
+        for (i, t) in colour_blind_themes().iter().enumerate() {
+            let n = i | COLOUR_BLIND;
+            assert!(!is_custom(n) && palette(true, n).hard_to_read().is_empty() && palette(false, n).hard_to_read().is_empty(), "{}", t.name);
+            // Wrong and right in orange and blue, readable in every look.
+            for p in [palette(true, n), palette(false, n), palette(true, i), palette(false, i)].map(Palette::for_colour_blind) {
+                assert!(p.worst_contrast(p.red) >= 4.5 && p.worst_contrast(p.green) >= 4.5, "{}", t.name);
+            }
+            for (name, m) in sights {
+                let lab = t.blades().map(|c| seen(c, m));
+                let step = lab.windows(2).map(|w| (0..3).map(|k| (w[0][k] - w[1][k]).powi(2)).sum::<f32>().sqrt()).fold(f32::MAX, f32::min);
+                assert!(step >= 0.07, "{} {name}: {step:.3}", t.name);
+            }
         }
     }
 

@@ -305,6 +305,7 @@ pub fn in_background<T: 'static, R: Send + 'static>(cx: &mut Context<T>, questio
 pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>, opens: Opens) {
     set_theme(shared.settings().dark_theme);
     set_gradients(shared.settings().gradients);
+    set_colour_blind(shared.settings().colour_blind);
     let (w, h) = std::env::var("SHARECRAB_PREVIEW_SIZE")
         .ok()
         .filter(|_| shot.is_some())
@@ -683,7 +684,7 @@ impl App {
             }
             *g = s.clone();
         }
-        if (s.dark_theme, &s.colour_theme, &s.custom_theme, s.gradients) != (before.dark_theme, &before.colour_theme, &before.custom_theme, before.gradients) {
+        if (s.dark_theme, &s.colour_theme, &s.custom_theme, s.gradients, s.colour_blind) != (before.dark_theme, &before.colour_theme, &before.custom_theme, before.gradients, before.colour_blind) {
             self.themed(&s, cx);
         }
         if self.shot.is_none() {
@@ -700,6 +701,7 @@ impl App {
         let dark = s.dark_theme;
         set_colours(&s.colour_theme, &s.custom_theme);
         set_gradients(s.gradients);
+        set_colour_blind(s.colour_blind);
         set_theme(dark);
         crate::native::retheme_tray();
         cx.defer(move |cx| {
@@ -3831,12 +3833,12 @@ mod pages {
         };
         let own = themes().iter().enumerate().map(|(i, t)| {
             let set = App::put(cx, |s, id: String| s.colour_theme = id);
-            reach(tile(i, i == theme()).child(logo(i, 28.0, window)).child(t.name.clone())).on_click(move |_, w, cx| set(t.id.clone(), w, cx))
+            reach(tile(i, i == chosen_theme()).child(logo(shown(i), 28.0, window)).child(t.name.clone())).on_click(move |_, w, cx| set(t.id.clone(), w, cx))
         });
         // The custom theme: made from the theme in use the first time.
         let make = App::put(cx, |s, _: ()| {
             if custom_file(s).is_none() {
-                s.custom_theme = with_theme(theme(), |t| t.to_file("Custom")).to_string();
+                s.custom_theme = with_theme(chosen_theme(), |t| t.to_file("Custom")).to_string();
             }
             s.colour_theme = CUSTOM.into();
         });
@@ -4122,6 +4124,7 @@ mod pages {
                 ))
                 .child(card_below("\u{E790}", "Theme", "The colours of Sharecrab, its icons and its logo.", theme_list(s, cx, window)))
                 .child(toggle(cx, "gradients", "\u{E790}", "Gradients", "Icons go along the logo's colours. Off: one colour, the theme's accent.", s.gradients, |s, v| s.gradients = v))
+                .child(toggle(cx, "colour-blind", "\u{E7B3}", "Colour-blind friendly", "The logo and icons step clearly from dark to light, so their colours are told apart without red and green.", s.colour_blind, |s, v| s.colour_blind = v))
                 .children(is_custom(theme()).then(|| custom_colours(s, cx, window))),
                 2 => {
                     let browse = App::on(cx, |_, _, cx| {

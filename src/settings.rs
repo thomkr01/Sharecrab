@@ -343,6 +343,8 @@ pub struct Settings {
     pub custom_theme: String,
     /// Icons in a gradient along the logo's colours; off: one solid colour, the accent.
     pub gradients: bool,
+    /// Sharecrab's themes in colours that are told apart without red and green.
+    pub colour_blind: bool,
     pub close_to_tray: bool,
     pub show_notification: bool,
     /// The capture's picture in the corner of the screen for a few seconds (ShareX's toast);
@@ -724,6 +726,7 @@ impl Default for Settings {
             colour_theme: String::new(),
             custom_theme: String::new(),
             gradients: true,
+            colour_blind: false,
             close_to_tray: true,
             show_notification: true,
             toast_preview: true,

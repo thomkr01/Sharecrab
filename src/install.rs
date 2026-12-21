@@ -817,7 +817,7 @@ pub(crate) mod setup {
         install::{self, Mode, Options, Places},
         settings::Settings,
     };
-    use crate::icons::{geo::Color32, lit, pal, set_gradients, set_theme};
+    use crate::icons::{geo::Color32, lit, pal, set_colour_blind, set_gradients, set_theme};
     use gpui::{
         div, prelude::*, px, size, App, Bounds, Context, Window, WindowBounds,
         WindowOptions,
@@ -944,6 +944,7 @@ pub(crate) mod setup {
                 Options::default()
             };
             let settings = Settings::load();
+            set_colour_blind(settings.colour_blind);
             set_theme(settings.dark_theme);
             set_gradients(settings.gradients);
             Self {
@@ -1454,6 +1455,7 @@ pub(crate) mod setup {
         let jobs: Jobs = std::rc::Rc::new(std::cell::RefCell::new((shot.is_none()).then(|| (Box::new(work) as Work, Box::new(then) as Box<dyn FnOnce()>))));
         crate::icons::run(move |cx: &mut App| {
             let settings = Settings::load();
+            set_colour_blind(settings.colour_blind);
             set_theme(settings.dark_theme);
             set_gradients(settings.gradients);
             let preview = shot.is_some();
