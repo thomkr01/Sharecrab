@@ -2467,8 +2467,13 @@ pub fn raise_window(hwnd: isize) {
 /// The lone update window's title (Sharecrab's own window is "Sharecrab").
 const UPDATE_TITLE: &str = if cfg!(debug_assertions) { "DevSharecrab update" } else { "Sharecrab update" };
 
-/// What "Update silently in the background" does, said on its switch.
-const UPDATE_ITSELF_TEXT: &str = "New versions install unseen while Sharecrab waits in the tray: no window, nothing on the screen, games included. Never during a recording or with a Sharecrab window open. It says so the next time you open it. Off: you choose Install now.";
+/// What each choice of "When an update is found" does (settings::UPDATE_WHEN), said under it.
+const UPDATE_WHEN_TEXT: [&str; 4] = [
+    "Only a dot on the tray icon.",
+    "A Windows notification.",
+    "Downloads, then tells you. You choose when to install.",
+    "Installs unseen. Never during a recording. Tells you next time you open Sharecrab.",
+];
 
 impl App {
     /// This copy installs updates by itself ("Update silently in the background" on, the installed release).
@@ -5393,7 +5398,11 @@ mod pages {
                     card("\u{E8B7}", crate::APP_NAME, &about, row().gap(px(8.0)).children(new).child(btn("Copy").click(copy)))
                 })
                 .child(self.update_card(cx))
-                .child(toggle(cx, "auto-download", "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", s.auto_download_update, |s, v| s.auto_download_update = v))
+                .child({
+                    let when = s.update_when();
+                    let pick = App::put(cx, |s, k: usize| s.set_update_when(k));
+                    card("\u{E896}", "When an update is found", UPDATE_WHEN_TEXT[when], dropdown("update-when", settings::UPDATE_WHEN, Some(when), pick).width(250.0))
+                })
                 .child(toggle(
                     cx,
                     "test-versions",
@@ -5403,12 +5412,6 @@ mod pages {
                     s.check_prerelease,
                     |s, v| s.check_prerelease = v,
                 ))
-                .child(toggle(cx, "auto-install", "\u{E895}", "Update silently in the background", UPDATE_ITSELF_TEXT, s.auto_install_update, |s, v| s.auto_install_update = v))
-                .child({
-                    // Updating silently shows nothing on the screen, so this one waits until that is off.
-                    let sub = if s.auto_install_update { "Off while updates install silently in the background." } else { "A Windows notification, bottom right, when a new version is found." };
-                    card("\u{EA8F}", "Notify me when updates are available", sub, switch("notify-update", s.notify_update && !s.auto_install_update, App::put(cx, |s, v| s.notify_update = v)).enabled(!s.auto_install_update))
-                })
                 .child(heading("GitHub"))
                 .children(links.map(|(id, i, title, sub, url)| link_card(id, i, title, sub, move |_, _| tasks::open_url(&url))))
                 .children(self.uninstall_card(cx))

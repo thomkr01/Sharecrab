@@ -957,7 +957,27 @@ pub fn auto_bitrate_kbps(w: i32, h: i32, fps: u32) -> u32 {
     ((w.max(1) as f64 * h.max(1) as f64 * fps.max(1) as f64 * 0.14 / 1000.0).round() as u32).clamp(10_000, 80_000)
 }
 
+/// "When an update is found" in About: the choices, from the least to the most done by itself.
+pub const UPDATE_WHEN: [&str; 4] = ["Tray dot only", "Notify", "Download and notify", "Install silently"];
+
 impl Settings {
+    /// The choice of UPDATE_WHEN these settings make (they were three switches before).
+    pub fn update_when(&self) -> usize {
+        if self.auto_install_update {
+            3
+        } else if self.auto_download_update {
+            2
+        } else {
+            usize::from(self.notify_update)
+        }
+    }
+
+    pub fn set_update_when(&mut self, k: usize) {
+        self.notify_update = k >= 1;
+        self.auto_download_update = k >= 2;
+        self.auto_install_update = k == 3;
+    }
+
     /// The built-in recorder's bitrate for a recording of this size.
     pub fn bitrate_for(&self, w: i32, h: i32, fps: u32) -> u32 {
         if self.auto_bitrate { quality_bitrate_kbps(w, h, fps, self.video_quality) } else { self.native_bitrate_kbps }
@@ -1011,6 +1031,11 @@ impl Settings {
         // Two rows with the same keys can't both work (the second looked "taken by another
         // program"): keep the first, leave the later one without a key to pick.
         let mut changed = s.clear_duplicate_hotkeys();
+        // The update switches as a mix no choice of "When an update is found" covers (download on,
+        // notify off): the choice they show, so it does what it says.
+        let before = (s.notify_update, s.auto_download_update, s.auto_install_update);
+        s.set_update_when(s.update_when());
+        changed |= before != (s.notify_update, s.auto_download_update, s.auto_install_update);
         // A screenshots folder that is only a link to Sharecrab's own (ShareX's old folder, left as
         // a link when its files moved over): use Sharecrab's own path.
         if !s.screenshots_folder.is_empty() && leads_to_own_screenshots(Path::new(s.screenshots_folder.trim())) {
@@ -1110,6 +1135,26 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The three old update switches show as the choice that does the same; each choice gives them back.
+    #[test]
+    fn update_when_keeps_the_old_switches() {
+        let with = |download, install, notify| Settings { auto_download_update: download, auto_install_update: install, notify_update: notify, ..Default::default() }.update_when();
+        assert_eq!(Settings::default().update_when(), 3, "silent install was on by default");
+        assert_eq!(with(false, false, false), 0);
+        assert_eq!(with(false, false, true), 1);
+        assert_eq!(with(true, false, true), 2);
+        assert_eq!(with(true, true, false), 3);
+        assert_eq!(with(false, true, true), 3);
+        let mut mixed = Settings { auto_download_update: true, auto_install_update: false, notify_update: false, ..Default::default() };
+        mixed.set_update_when(mixed.update_when());
+        assert!(mixed.notify_update, "download on, notify off: notifies, as its choice says");
+        for k in 0..UPDATE_WHEN.len() {
+            let mut s = Settings::default();
+            s.set_update_when(k);
+            assert_eq!(s.update_when(), k);
+        }
+    }
 
     #[test]
     fn own_screenshots_folder_is_recognised() {
