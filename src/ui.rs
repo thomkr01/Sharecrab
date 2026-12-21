@@ -2472,7 +2472,7 @@ const UPDATE_WHEN_TEXT: [&str; 4] = [
     "Only a dot on the tray icon.",
     "A Windows notification.",
     "Downloads, then tells you. You choose when to install.",
-    "Installs unseen. Never during a recording. Tells you next time you open Sharecrab.",
+    "Installs unseen. Never during a recording. Tells you when you next open Sharecrab or start Windows.",
 ];
 
 impl App {
@@ -2510,6 +2510,8 @@ impl App {
             crate::applog::line(&format!("Updating by itself to {v}"));
             crate::native::ask_to_exit();
         } else {
+            // Not installed: no "What's new" waits for it.
+            self.edit(cx, |s| s.update_installed = None);
             self.update_ready = None;
             self.update = None;
         }

@@ -261,8 +261,13 @@ fn main() -> Ended {
                 i += 1;
             }
             // Started with Windows: in the tray, unless "Start in the tray" is off (then the
-            // window opens, centered).
-            "--minimized" => minimized = minimized || settings::Settings::load().start_in_tray,
+            // window opens, centered). After an update installed by itself, the window opens
+            // to say what's new, unless a game is already in front.
+            "--minimized" => {
+                let s = settings::Settings::load();
+                let news = s.update_installed.is_some() && gamecap::fullscreen_foreground().is_none();
+                minimized = minimized || (s.start_in_tray && !news);
+            }
             // Always in the tray (the builder's own restarts of its test copy).
             "--tray" => minimized = true,
             _ => {}
