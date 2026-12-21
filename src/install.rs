@@ -519,6 +519,15 @@ mod tests {
         assert_eq!(reg::get_string(&choice, "ProgId").as_deref(), Some("Applications\\other.exe"));
         reg::delete_tree(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}"));
         reg::delete_tree(&class);
+        // A type nobody chose an app for is claimed, and given back.
+        crate::associations::claim_unchosen_for_test(ext);
+        assert_eq!(reg::get_string(&class, "").as_deref(), Some("Sharecrab.Media"));
+        crate::associations::fall_back_for_test(ext, Some("batfile"));
+        assert_eq!(reg::get_string(&class, "").as_deref(), Some("batfile"));
+        // A type with an app of the user's own is left alone.
+        crate::associations::claim_unchosen_for_test(ext);
+        assert_eq!(reg::get_string(&class, "").as_deref(), Some("batfile"));
+        reg::delete_tree(&class);
     }
 
     #[test]
@@ -734,11 +743,19 @@ pub(crate) mod associations {
     /// Gives a type that has Sharecrab as its default back: the choice is dropped, so Windows uses its own
     /// default, and the app that had it before (`prev`, a program id) when Windows can still open with it.
     fn fall_back(ext: &str, prev: Option<&str>) {
-        if !ours(ext) {
+        let class = format!(r"Software\Classes\.{ext}");
+        // What `claim_unchosen` set: gone first.
+        let claimed = reg::get_string(&class, "").is_some_and(|v| v.eq_ignore_ascii_case(ID));
+        if claimed {
+            reg::delete(&class, "");
+        }
+        let chosen = ours(ext);
+        if chosen {
+            reg::delete_tree(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice"));
+        }
+        if !chosen && !claimed {
             return;
         }
-        reg::delete_tree(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice"));
-        let class = format!(r"Software\Classes\.{ext}");
         let Some(prev) = prev.filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case(ID)) else { return };
         if reg::get_string(&class, "").is_some_and(|v| !v.is_empty()) {
             return;
