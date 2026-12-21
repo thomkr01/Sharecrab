@@ -1402,6 +1402,42 @@ struct Duplicator {
     screen_hdr: Option<(f32, f32)>,
     /// Draws on the graphics card (HDR conversion, webcam); made when first needed.
     painter: Option<crate::gpu::Painter>,
+    /// The whole screen it reads (see `from_reader`).
+    screen: Option<Rect>,
+}
+
+/// Screenshots asked of a screen reader that runs (a recording): Windows lets a program read each
+/// screen through the graphics driver only once at a time, so a second reader can't start.
+#[cfg(windows)]
+struct Ask {
+    id: u64,
+    screen: Rect,
+    part: Rect,
+    reply: std::sync::mpsc::Sender<Vec<u8>>,
+}
+
+#[cfg(windows)]
+static ASKS: std::sync::Mutex<Vec<Ask>> = std::sync::Mutex::new(Vec::new());
+/// The screens a reader is open on.
+#[cfg(windows)]
+static READING: std::sync::Mutex<Vec<Rect>> = std::sync::Mutex::new(Vec::new());
+
+/// `part` of `screen` (B,G,R,255 rows) from the reader that has that screen open, with its next
+/// picture: None when none is open, or no picture comes within `wait` (nothing at all moves).
+#[cfg(windows)]
+pub fn from_reader(screen: Rect, part: Rect, wait: Duration) -> Option<Vec<u8>> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if !READING.lock().ok()?.contains(&screen) {
+        return None;
+    }
+    let (reply, answer) = std::sync::mpsc::channel();
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    ASKS.lock().ok()?.push(Ask { id, screen, part, reply });
+    let got = answer.recv_timeout(wait).ok();
+    if let Ok(mut asks) = ASKS.lock() {
+        asks.retain(|a| a.id != id);
+    }
+    got
 }
 
 /// Where the pictures come from.
@@ -1456,6 +1492,17 @@ impl Drop for WindowPictures {
         }
         let _ = self.session.Close();
         let _ = self.pool.Close();
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Duplicator {
+    fn drop(&mut self) {
+        if let (Some(s), Ok(mut r)) = (self.screen, READING.lock()) {
+            if let Some(i) = r.iter().position(|x| *x == s) {
+                r.remove(i);
+            }
+        }
     }
 }
 
@@ -1543,7 +1590,7 @@ impl Duplicator {
         };
         let mut staging: Option<ID3D11Texture2D> = None;
         unsafe { device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()? };
-        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None })
+        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None })
     }
 
     fn is_window(&self) -> bool {
@@ -1636,7 +1683,12 @@ impl Duplicator {
                     let output1: IDXGIOutput1 = output.cast().ok()?;
                     let (dup, screen_hdr) = open_screen(&output1, &device)?;
                     let rel = Rect { x: area.x - mon.x, y: area.y - mon.y, w: area.w, h: area.h };
-                    return Self::with(Source::Screen(dup, output1), device, ctx, (area.x, area.y), rel, screen_hdr);
+                    let mut d = Self::with(Source::Screen(dup, output1), device, ctx, (area.x, area.y), rel, screen_hdr)?;
+                    d.screen = Some(mon);
+                    if let Ok(mut r) = READING.lock() {
+                        r.push(mon);
+                    }
+                    return Some(d);
                 }
             }
             None
@@ -1657,14 +1709,26 @@ impl Duplicator {
             let mut res: Option<IDXGIResource> = None;
             match dup.AcquireNextFrame(0, &mut info, &mut res) {
                 Ok(()) => {}
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Some(false),
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                    // Nothing new on the screen: a screenshot inside the recorded area has its picture.
+                    if self.has_copy {
+                        let a = self.area;
+                        let (x, y) = self.origin;
+                        self.answer_asks(&self.latest, Rect { x, y, w: a.w, h: a.h });
+                    }
+                    return Some(false);
+                }
                 Err(_) => return None,
+            }
+            let tex = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok());
+            if let (Some(tex), Some(screen)) = (&tex, self.screen) {
+                self.answer_asks(tex, screen);
             }
             let mut hit = false;
             if info.LastPresentTime != 0 {
                 hit = !self.has_copy || self.area_changed(&dup, info.TotalMetadataBufferSize as usize);
                 if hit {
-                    if let Some(tex) = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok()) {
+                    if let Some(tex) = tex {
                         let a = self.area;
                         let bx = D3D11_BOX { left: a.x as u32, top: a.y as u32, front: 0, right: (a.x + a.w) as u32, bottom: (a.y + a.h) as u32, back: 1 };
                         let mut d = D3D11_TEXTURE2D_DESC::default();
@@ -1696,6 +1760,57 @@ impl Duplicator {
             }
             let _ = dup.ReleaseFrame();
             Some(hit)
+        }
+    }
+
+    /// Give the screenshots asked of this screen (see `from_reader`) whose part `tex` holds their
+    /// picture: `tex` shows `shows` (on the desktop), the whole screen or the recorded area. A screen
+    /// showing HDR isn't given: its picture needs the screenshot's own colour conversion.
+    unsafe fn answer_asks(&self, tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, shows: Rect) {
+        use windows::Win32::Graphics::Direct3D11::*;
+        let Some(screen) = self.screen else { return };
+        let held = |a: &Ask| a.screen == screen && a.part.x >= shows.x && a.part.y >= shows.y && a.part.x + a.part.w <= shows.x + shows.w && a.part.y + a.part.h <= shows.y + shows.h;
+        let asks: Vec<Ask> = match ASKS.lock() {
+            Ok(mut a) if a.iter().any(held) => {
+                let (mine, rest) = std::mem::take(&mut *a).into_iter().partition(held);
+                *a = rest;
+                mine
+            }
+            _ => return,
+        };
+        let mut td = D3D11_TEXTURE2D_DESC::default();
+        tex.GetDesc(&mut td);
+        if td.Format != windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM {
+            return;
+        }
+        for a in asks {
+            let at = Rect { x: a.part.x - shows.x, y: a.part.y - shows.y, w: a.part.w, h: a.part.h };
+            if at.x < 0 || at.y < 0 || at.w <= 0 || at.h <= 0 || at.x + at.w > td.Width as i32 || at.y + at.h > td.Height as i32 {
+                continue;
+            }
+            let bx = D3D11_BOX { left: at.x as u32, top: at.y as u32, front: 0, right: (at.x + at.w) as u32, bottom: (at.y + at.h) as u32, back: 1 };
+            let sd = D3D11_TEXTURE2D_DESC { Width: at.w as u32, Height: at.h as u32, MipLevels: 1, ArraySize: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..td };
+            let mut staging: Option<ID3D11Texture2D> = None;
+            if self.device.CreateTexture2D(&sd, None, Some(&mut staging)).is_err() {
+                continue;
+            }
+            let Some(staging) = staging else { continue };
+            self.ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, tex, 0, Some(&bx));
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            if self.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).is_err() {
+                continue;
+            }
+            let (row, pitch) = (at.w as usize * 4, m.RowPitch as usize);
+            let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * (at.h as usize - 1) + row);
+            let mut out = Vec::with_capacity(row * at.h as usize);
+            for line in src.chunks(pitch) {
+                out.extend_from_slice(&line[..row]);
+            }
+            self.ctx.Unmap(&staging, 0);
+            for p in out.chunks_exact_mut(4) {
+                p[3] = 255;
+            }
+            let _ = a.reply.send(out);
         }
     }
 
@@ -2702,6 +2817,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         eprintln!("{:.2} % of pixels identical", share * 100.0);        assert!(share > 0.98, "only {:.1} % identical", share * 100.0);
+    }
+
+    /// A screenshot while a recording reads the screen gets its picture from the recording's reader
+    /// (a second one can't start), not GDI's copy, which is an old picture where a game is in front.
+    #[test]
+    fn screenshot_during_a_recording() {
+        let _turn = one_at_a_time();
+        let m = crate::capture::cursor_monitor();
+        let out = std::env::temp_dir().join(format!("sharecrab-during-{}.mp4", crate::naming::random_u64()));
+        let rec = start(Rect { x: m.x, y: m.y, w: 320, h: 240 }, 30, false, false, out.clone(), 4000, false).unwrap();
+        record(&rec, 200);
+        let part = Rect { x: m.x + 400, y: m.y + 100, w: 200, h: 120 };
+        let first = crate::gamecap::read_screen(m, part, true);
+        std::thread::sleep(Duration::from_millis(700));
+        let second = crate::gamecap::read_screen(m, part, true);
+        rec.finish().unwrap();
+        let _ = std::fs::remove_file(&out);
+        match (first, second) {
+            (Some(a), Some(b)) => {
+                assert_eq!(a.len(), 200 * 120 * 4);
+                eprintln!("same after 0.7 s: {}", a == b);
+            }
+            (a, b) if crate::gamecap::fullscreen_foreground().is_some() => panic!("no picture while a game moves: {} {}", a.is_some(), b.is_some()),
+            _ => eprintln!("not checked: nothing moves on the screen, so the driver gives no picture"),
+        }
     }
 
     /// Moments where nothing changed aren't encoded, yet the video still lasts the whole time.
