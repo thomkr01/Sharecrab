@@ -212,7 +212,6 @@ pub struct App {
     hwnd: isize,
     /// The settings' last region as last saved (the helper thread can change it).
     saved_region: Option<[i32; 4]>,
-    told_about_tray: bool,
     upload_test: Option<String>,
     /// The ShareX comparison: running or finished.
     compare: Option<Arc<std::sync::Mutex<CompareRun>>>,
@@ -462,7 +461,6 @@ impl App {
             filter: String::new(),
             shot,
             hwnd,
-            told_about_tray: false,
             upload_test: None,
             compare: None,
             compare_start_sharex: false,
@@ -751,7 +749,7 @@ impl App {
         // (Closing the test build ends it: the hotkeys are the installed one's again.)
         if !cfg!(debug_assertions) && self.shot.is_none() && self.shared.settings().close_to_tray && crate::native::running() {
             // The tray menu has Exit.
-            self.hide_to_tray();
+            self.hide_to_tray(cx);
             // Closed with X: it opens in the middle of the screen next time.
             crate::native::center_next_show();
             return false;
@@ -769,10 +767,11 @@ impl App {
         cx.quit();
     }
 
-    fn hide_to_tray(&mut self) {
+    /// Close the window to the tray. The first time ever, a notification says Sharecrab still runs there.
+    fn hide_to_tray(&mut self, cx: &mut Context<Self>) {
         hide(self.hwnd);
-        if !self.told_about_tray {
-            self.told_about_tray = true;
+        if !self.shared.settings().told_about_tray {
+            self.edit(cx, |s| s.told_about_tray = true);
             crate::native::message("Still running in the tray", "Hotkeys keep working. Right-click the tray icon for the menu or to exit.");
         }
     }

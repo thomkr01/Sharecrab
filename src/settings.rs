@@ -581,6 +581,8 @@ pub struct Settings {
     pub update_repo: String,
     /// The local log (Documents\\Sharecrab\\Logs) switched off.
     pub disable_logging: bool,
+    /// "Still running in the tray" was said, the first time the window was closed: it is said once only.
+    pub told_about_tray: bool,
 }
 
 /// ShareX's link-sharing services (URLSharingServices), in its order.
@@ -865,6 +867,7 @@ impl Default for Settings {
             after_update_window: None,
             update_repo: String::new(),
             disable_logging: false,
+            told_about_tray: false,
             window_transparent: false,
             ai_endpoint: "https://api.openai.com/v1/chat/completions".into(),
             ai_model: "gpt-4o-mini".into(),
