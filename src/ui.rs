@@ -5385,7 +5385,13 @@ mod pages {
             ];
             div()
                 .child(row().gap(px(10.0)).mt(px(8.0)).mb(px(12.0)).child(self.about_logo(window, cx)).child(strong(crate::APP_NAME).text_size(px(28.0)).line_height(px(36.0))))
-                .child(card("\u{E8B7}", crate::APP_NAME, &about, btn("Copy").click(copy)))
+                .child({
+                    // This version's changes again, when it has notes.
+                    let new = crate::updates::NOTES.filter(|n| !crate::updates::whats_new(n).changes.is_empty()).map(|_| {
+                        btn("What's new").id("whats-new").click(App::on(cx, |app, _, _| app.installed_note = Some(crate::updates::shown_version())))
+                    });
+                    card("\u{E8B7}", crate::APP_NAME, &about, row().gap(px(8.0)).children(new).child(btn("Copy").click(copy)))
+                })
                 .child(self.update_card(cx))
                 .child(toggle(cx, "auto-download", "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", s.auto_download_update, |s, v| s.auto_download_update = v))
                 .child(toggle(
@@ -5403,11 +5409,6 @@ mod pages {
                     let sub = if s.auto_install_update { "Off while updates install silently in the background." } else { "A Windows notification, bottom right, when a new version is found." };
                     card("\u{EA8F}", "Notify me when updates are available", sub, switch("notify-update", s.notify_update && !s.auto_install_update, App::put(cx, |s, v| s.notify_update = v)).enabled(!s.auto_install_update))
                 })
-                .children(crate::updates::NOTES.filter(|n| !crate::updates::whats_new(n).changes.is_empty()).map(|_| {
-                    let v = crate::updates::shown_version();
-                    let title = format!("What's new in {v}");
-                    card("\u{E930}", &title, "The changes this version brought.", btn("Show").id("whats-new").click(App::on(cx, move |app, _, _| app.installed_note = Some(v.clone()))))
-                }))
                 .child(heading("GitHub"))
                 .children(links.map(|(id, i, title, sub, url)| link_card(id, i, title, sub, move |_, _| tasks::open_url(&url))))
                 .children(self.uninstall_card(cx))
