@@ -992,7 +992,7 @@ pub struct Palette {
     pub edge: Color32,
     /// The icons of the menus, from the first to the last; `icon_at` goes along them.
     pub icons: [Color32; 17],
-    /// The one colour of the icons with the gradient off: the most readable of the theme's five.
+    /// The one colour of the icons with the gradient off: the accent, at a contrast of 5.5 or more.
     pub solid: Color32,
     /// What's chosen: a selected button, selected text.
     pub select: Color32,
@@ -1024,9 +1024,8 @@ impl Palette {
             self.accent = clear(self.accent);
             self.icons = self.icons.map(clear);
         }
-        // Of the five the theme gives (they stay as they are in a theme file), the clearest one.
-        let best = (0..5).map(|n| self.icons[n * 4]).max_by(|a, b| self.worst_contrast(*a).total_cmp(&self.worst_contrast(*b))).unwrap_or(self.accent);
-        self.solid = clear(best);
+        // With the gradient off, the icons take the accent, a step clearer than the rest so they are easy to see.
+        self.solid = (0..=50).map(|i| self.accent.lerp_to_gamma(end, i as f32 / 50.0)).find(|c| under.iter().all(|u| contrast(*c, *u) >= 5.5)).unwrap_or(end);
         self.red = clear(self.red);
         self.green = clear(self.green);
         self.select = (0..=24).rev().map(|i| self.bg.lerp_to_gamma(self.accent, i as f32 / 40.0)).find(|c| contrast(*c, self.text) >= 4.55).unwrap_or(self.bg);

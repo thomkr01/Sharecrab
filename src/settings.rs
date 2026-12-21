@@ -341,7 +341,7 @@ pub struct Settings {
     pub colour_theme: String,
     /// The custom theme, as a theme file (docs/themes.md); empty until it's made.
     pub custom_theme: String,
-    /// Icons in a gradient along the logo's colours; off: one solid colour, the most readable one.
+    /// Icons in a gradient along the logo's colours; off: one solid colour, the accent.
     pub gradients: bool,
     pub close_to_tray: bool,
     pub show_notification: bool,

@@ -4121,7 +4121,7 @@ mod pages {
                     row().child(pick(cx, "🌙 Dark", s.dark_theme, |s| s.dark_theme = true)).child(pick(cx, "☀ Light", !s.dark_theme, |s| s.dark_theme = false)),
                 ))
                 .child(card_below("\u{E790}", "Theme", "The colours of Sharecrab, its icons and its logo.", theme_list(s, cx, window)))
-                .child(toggle(cx, "gradients", "\u{E790}", "Gradients", "Icons go along the logo's colours. Off: one solid colour, the clearest one for the look.", s.gradients, |s, v| s.gradients = v))
+                .child(toggle(cx, "gradients", "\u{E790}", "Gradients", "Icons go along the logo's colours. Off: one colour, the theme's accent.", s.gradients, |s, v| s.gradients = v))
                 .children(is_custom(theme()).then(|| custom_colours(s, cx, window))),
                 2 => {
                     let browse = App::on(cx, |_, _, cx| {
