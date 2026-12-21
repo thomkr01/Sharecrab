@@ -109,7 +109,7 @@ Open **Capture** in the menu, or use a hotkey. You can change each hotkey in **S
 Select 24, 30 or 60 FPS for videos in **Settings › Screen recording › Frame rate**. GIFs have their
 own frame rate on the same page.
 
-![The settings for screen recording, in the light theme](docs/images/recording-settings.png)
+![The settings for screen recording, in the dark and the light theme](docs/images/recording-settings.png)
 
 Scroll either way while dragging a region. Hold **Shift** while you scroll to capture a
 wide page from side to side. The outline follows the captured part of
