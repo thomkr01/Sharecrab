@@ -2467,6 +2467,16 @@ fn encode_gif(
 mod tests {
     use super::*;
 
+    /// Why what's on the screen can't be checked now: a fullscreen program (a game) is in front, or a
+    /// window drawn straight on the graphics card covers `area`. Then Windows' screen copy (GDI)
+    /// keeps an old picture, and pictures of windows behind it stop coming.
+    fn screen_busy(area: Option<Rect>) -> Option<&'static str> {
+        if crate::gamecap::fullscreen_foreground().is_some() {
+            return Some("a fullscreen program is in front");
+        }
+        area.filter(|a| crate::capture::gpu_drawn_window_over(*a)).map(|_| "a window drawn on the graphics card covers the area")
+    }
+
     /// Until `ms` are recorded. (On a busy computer a recording starts a little after `start`.)
     fn record(rec: &NativeRec, ms: u64) {
         let since = Instant::now();
@@ -2544,7 +2554,10 @@ mod tests {
         let diff: u64 = rgba.chunks_exact(4).zip(screen.pixels()).map(|(a, b)| (0..3).map(|i| (a[i] as i32 - b[i] as i32).unsigned_abs() as u64).sum::<u64>()).sum();
         let mean = diff as f64 / (w * h * 3) as f64;
         eprintln!("mean difference from the screen: {mean:.2} of 255");
-        assert!(mean < 12.0, "video doesn't look like the screen (mean difference {mean:.1})");
+        match screen_busy(Some(area)) {
+            Some(why) => eprintln!("not compared with the screen: {why}"),
+            None => assert!(mean < 12.0, "video doesn't look like the screen (mean difference {mean:.1})"),
+        }
     }
 
     /// Desktop sound and microphone each become their own track, and .wav files when asked.
@@ -2643,6 +2656,9 @@ mod tests {
     fn driver_picture_matches_screen_copy() {
         let m = crate::capture::cursor_monitor();
         let area = Rect { x: m.x + 8, y: m.y + 8, w: 400, h: 300 };
+        if let Some(why) = screen_busy(Some(area)) {
+            return eprintln!("not compared: {why}");
+        }
         let Some(mut d) = Duplicator::new(area, false) else { return };
         let mut buf = vec![0u8; (area.w * area.h * 4) as usize];
         let mut got = false;
@@ -2713,13 +2729,14 @@ mod tests {
     fn a_window_gives_its_newest_picture() {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            window_pictures();
+            window_pictures(screen_busy(None));
             let _ = tx.send(());
         });
         assert!(rx.recv_timeout(Duration::from_secs(15)).is_ok(), "failed, or closing the session hangs");
     }
 
-    fn window_pictures() {
+    /// `busy`: why the window's pictures may stop coming now; then they aren't waited for.
+    fn window_pictures(busy: Option<&str>) {
         use windows_sys::Win32::Graphics::Gdi::*;
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
         let name: Vec<u16> = "Static\0".encode_utf16().collect();
@@ -2754,19 +2771,23 @@ mod tests {
             }
             false
         };
+        let seen = |ok: bool, what: &str| match busy {
+            Some(why) if !ok => eprintln!("not checked ({what}): {why}"),
+            _ => assert!(ok, "{what}"),
+        };
         // Nobody takes these pictures: the last one still comes.
         for i in 1..=20u32 {
             paint(0x010101 * (i * 10));
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(shows(&mut d, [200; 3]), "the newest picture");
+        seen(shows(&mut d, [200; 3]), "the newest picture");
         unsafe { SetWindowPos(w, null, -19_000, -20_000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
         paint(0x30C010);
-        assert!(shows(&mut d, [0x30, 0xC0, 0x10]), "after a move (B, G, R)");
+        seen(shows(&mut d, [0x30, 0xC0, 0x10]), "after a move (B, G, R)");
         assert_eq!(d.origin, (-19_000, -20_000));
         unsafe { SetWindowPos(w, null, 0, 0, 260, 140, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
         paint(0x2040A0);
-        assert!(shows(&mut d, [0x20, 0x40, 0xA0]), "after a new size");
+        seen(shows(&mut d, [0x20, 0x40, 0xA0]), "after a new size");
         assert!(d.is_window());
         let picked = crate::capture::picked_window(w, frame).unwrap();
         assert!(picked.shown());
@@ -3011,7 +3032,9 @@ mod tests {
                 let p = f.buffer().get_pixel(8 + 48, 8 + 48).0;
                 assert!(p[0] == 30 && p[1] == 200, "{p:?}");
             }
-            if screens.windows(2).all(|w| same(&w[0], &w[1]) == 170 * 200) {
+            if let Some(why) = screen_busy(Some(area)) {
+                eprintln!("not compared with the screen: {why}");
+            } else if screens.windows(2).all(|w| same(&w[0], &w[1]) == 170 * 200) {
                 assert_eq!(best, 170 * 200, "not identical to the screen");
             } else {
                 eprintln!("something on screen kept moving there: not compared with it");
