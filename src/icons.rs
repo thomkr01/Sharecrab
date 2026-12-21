@@ -184,6 +184,30 @@ impl Theme {
         file
     }
 
+    /// Its logo, `size` pixels wide and high.
+    fn logo_rgba(&self, size: u32) -> image::RgbaImage {
+        match &self.logo {
+            Logo::Drawn(logo) => {
+                let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).expect("the logo's size");
+                let k = size as f32 / logo.size().width();
+                resvg::render(logo, resvg::tiny_skia::Transform::from_scale(k, k), &mut pixmap.as_mut());
+                straight(pixmap)
+            }
+            Logo::Picture(p) => image::imageops::resize(p, size, size, image::imageops::FilterType::Lanczos3),
+        }
+    }
+
+    /// Its logo as a picture to show, `side` wide and high in this window.
+    pub fn logo_picture(&self, side: f32, window: &Window) -> Arc<RenderImage> {
+        render_image(self.logo_rgba((side * window.scale_factor()).round().max(1.0) as u32))
+    }
+
+    /// Its colours in the dark or the light look, as they are shown.
+    pub fn look(&self, dark: bool) -> Palette {
+        let p = self.looks[usize::from(dark)];
+        if COLOUR_BLIND_ON.load(std::sync::atomic::Ordering::Relaxed) == 1 { p.for_colour_blind() } else { p }
+    }
+
     /// The lit sides of the logo's five blades.
     fn blades(&self) -> [Color32; 5] {
         std::array::from_fn(|i| self.logo_colours[i * 2])
@@ -323,16 +347,7 @@ pub fn screen_accent() -> Color32 {
 
 /// The logo in a theme's colours, `size` pixels wide and high.
 pub fn logo_rgba(theme: usize, size: u32) -> image::RgbaImage {
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).expect("the logo's size");
-    with_theme(theme, |t| match &t.logo {
-        Logo::Drawn(logo) => {
-            let k = size as f32 / logo.size().width();
-            resvg::render(logo, resvg::tiny_skia::Transform::from_scale(k, k), &mut pixmap.as_mut());
-            Some(straight(pixmap))
-        }
-        Logo::Picture(p) => Some(image::imageops::resize(p, size, size, image::imageops::FilterType::Lanczos3)),
-    })
-    .expect("a logo")
+    with_theme(theme, |t| t.logo_rgba(size))
 }
 
 /// An own logo from an SVG drawing or a picture file: square, `OWN_LOGO` wide, as a PNG in base64.
@@ -1055,8 +1070,7 @@ pub struct Palette {
 
 /// The colours of a theme in the dark or the light look.
 pub fn palette(dark: bool, theme: usize) -> Palette {
-    let p = with_theme(theme, |t| t.looks[usize::from(dark)]);
-    if COLOUR_BLIND_ON.load(std::sync::atomic::Ordering::Relaxed) == 1 { p.for_colour_blind() } else { p }
+    with_theme(theme, |t| t.look(dark))
 }
 
 impl Palette {

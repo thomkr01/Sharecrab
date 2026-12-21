@@ -188,6 +188,8 @@ pub struct App {
     update_started: bool,
     /// The part of Settings shown (General and capture parts; others are pages of their own).
     settings_part: usize,
+    /// The custom theme being made, shown only in its preview until it is saved.
+    theme_draft: Option<pages::ThemeDraft>,
     settings_search: String,
     before_view: Option<BeforeView>,
     /// What's being asked about deleting.
@@ -444,6 +446,7 @@ impl App {
             installed_note: None,
             update_started: false,
             settings_part: 0,
+            theme_draft: pages::ThemeDraft::of_settings(&s),
             settings_search: String::new(),
             before_view: None,
             deleting: None,
@@ -485,7 +488,8 @@ impl App {
                 app.page = Page::AppSettings;
                 app.settings_part = SETTINGS.iter().position(|c| c.show == Part::Task(6)).unwrap_or(0);
             }
-            // The Look page, dark or light and with the gradients on or off ("light-flat"); not saved.
+            // The Look page, dark or light and with the gradients on or off ("light-flat"), and with a new
+            // custom theme being made ("dark-draft"); not saved.
             Ok("look") => {
                 app.page = Page::AppSettings;
                 app.settings_part = SETTINGS.iter().position(|c| c.show == Part::General(1)).unwrap_or(0);
@@ -494,6 +498,9 @@ impl App {
                     s.dark_theme = !look.starts_with("light");
                     s.gradients = !look.ends_with("flat");
                 });
+                if look.ends_with("draft") {
+                    app.theme_draft = pages::ThemeDraft::new(with_theme(find_theme("neon"), |t| t.to_file("My theme")));
+                }
             }
             Ok("hotkeys") => app.page = Page::Hotkeys,
             Ok("stats") | Ok("stats-menus") => app.page = Page::Stats,
@@ -1266,6 +1273,10 @@ impl App {
             return cx.stop_propagation();
         }
         if self.dialog_key(e, window, cx) {
+            cx.notify();
+            return cx.stop_propagation();
+        }
+        if self.theme_key(e, window, cx) {
             cx.notify();
             return cx.stop_propagation();
         }
@@ -3813,7 +3824,7 @@ mod pages {
     }
 
     /// Every colour theme with its logo and name, the one in use marked.
-    fn theme_list(s: &Settings, cx: &Context<App>, window: &Window) -> Div {
+    fn theme_list(s: &Settings, draft: Option<&ThemeDraft>, cx: &Context<App>, window: &Window) -> Div {
         let p = pal();
         let tile = |id: usize, on: bool| {
             div()
@@ -3831,23 +3842,35 @@ mod pages {
                 .hover(move |d| d.bg(p.tile_hover))
                 .cursor_pointer()
         };
+        // A theme of Sharecrab's is used at once; the custom theme being made is closed.
         let own = themes().iter().enumerate().map(|(i, t)| {
-            let set = App::put(cx, |s, id: String| s.colour_theme = id);
-            reach(tile(i, i == chosen_theme()).child(logo(shown(i), 28.0, window)).child(t.name.clone())).on_click(move |_, w, cx| set(t.id.clone(), w, cx))
+            let id = t.id.clone();
+            let set = App::on(cx, move |app, _, cx| {
+                if app.keep_draft(cx) {
+                    app.theme_draft = None;
+                    let id = id.clone();
+                    app.edit(cx, |s| s.colour_theme = id);
+                }
+            });
+            reach(tile(i, i == chosen_theme()).child(logo(shown(i), 28.0, window)).child(t.name.clone())).on_click(move |_, w, cx| set(w, cx))
         });
-        // The custom theme: made from the theme in use the first time, and new when a saved one is open.
-        let make = App::put(cx, |s, _: ()| {
-            if custom_file(s).is_none_or(|f| is_saved(s, &f)) {
-                s.custom_theme = with_theme(chosen_theme(), |t| t.to_file("Custom")).to_string();
+        // A new custom theme, made from the theme in use under a name not in the list yet.
+        let make = App::on(cx, |app, _, cx| {
+            if !app.keep_draft(cx) {
+                return;
             }
-            s.colour_theme = CUSTOM.into();
+            let s = app.shared.settings();
+            let taken = |name: &str| s.saved_themes.iter().any(|f| serde_json::from_str::<serde_json::Value>(f).is_ok_and(|f| theme_name(&f) == name));
+            let name = (1..).map(|n| if n == 1 { "My theme".to_string() } else { format!("My theme {n}") }).find(|n| !taken(n)).unwrap_or_default();
+            app.theme_draft = ThemeDraft::new(with_theme(chosen_theme(), |t| t.to_file(&name)));
         });
-        let open = custom_file(s);
-        let in_list = open.as_ref().is_some_and(|f| is_saved(s, f));
-        let name = custom_file(s).and_then(|f| Theme::parse(&f, true).ok()).map_or("Custom".into(), |t| t.name);
+        let open = custom_file(s).filter(|_| is_custom(theme()));
+        // The one being made has a tile of its own until a kept one has its name.
+        let kept_name = |name: &str| s.saved_themes.iter().any(|f| serde_json::from_str::<serde_json::Value>(f).is_ok_and(|f| theme_name(&f) == name));
+        let new = draft.is_some_and(|d| !kept_name(&theme_name(&d.file)));
         let pen = || div().flex().flex_none().items_center().justify_center().size(px(28.0)).child(icon("\u{E771}", 18.0, p.accent));
         // Custom names are longer: these tiles are wider.
-        let custom = tile(themes().len(), is_custom(theme()) && !in_list).w(px(176.0)).child(pen()).child(div().min_w_0().truncate().child(if in_list { "New theme".into() } else { name }));
+        let custom = tile(themes().len(), new).w(px(176.0)).child(pen()).child(div().min_w_0().truncate().child("New theme"));
         // The saved ones: chosen, they open in the custom theme; the cross deletes one from the list.
         let saved = s.saved_themes.iter().enumerate().map(|(n, text)| {
             let file: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
@@ -3855,18 +3878,21 @@ mod pages {
                 Some(id) => logo(shown(find_theme(id)), 28.0, window),
                 None => pen(),
             };
-            let on = is_custom(theme()) && open.as_ref() == Some(&file);
+            // Marked: the one being made, else the one in use.
+            let on = match draft {
+                Some(d) => theme_name(&d.file) == theme_name(&file),
+                None => open.as_ref() == Some(&file),
+            };
+            // A kept theme is used at once, and opens to be changed.
             let choose = App::on(cx, move |app, _, cx| {
-                // An open custom theme that isn't kept yet is kept first, so it isn't lost.
-                let s = app.shared.settings();
-                if custom_file(&s).is_some_and(|f| !is_saved(&s, &f)) && !app.save_theme(cx) {
+                if !app.keep_draft(cx) {
                     return;
                 }
+                let Some(text) = app.shared.settings().saved_themes.get(n).cloned() else { return };
+                app.theme_draft = serde_json::from_str(&text).ok().and_then(ThemeDraft::new);
                 app.edit(cx, |s| {
-                    if let Some(f) = s.saved_themes.get(n) {
-                        s.custom_theme = f.clone();
-                        s.colour_theme = CUSTOM.into();
-                    }
+                    s.custom_theme = text;
+                    s.colour_theme = CUSTOM.into();
                 });
             });
             let name = theme_name(&file);
@@ -3899,7 +3925,7 @@ mod pages {
             .gap(px(10.0))
             .child(div().flex().flex_wrap().gap(px(8.0)).children(own))
             .child(small("CUSTOM THEMES").text_color(p.weak))
-            .child(div().flex().flex_wrap().gap(px(8.0)).children(saved).child(reach(custom).on_click(move |_, w, cx| make((), w, cx))))
+            .child(div().flex().flex_wrap().gap(px(8.0)).children(saved).child(reach(custom).on_click(move |_, w, cx| make(w, cx))))
     }
 
     /// Whether this theme file is in the list of custom themes, as it is.
@@ -3915,27 +3941,103 @@ mod pages {
     /// The most custom themes the list keeps.
     const SAVED_THEMES: usize = 30;
 
+    /// Changes to a custom theme being made are undone and done again in order; changes to one thing
+    /// close together are one step, and a theme that can't be read is no change.
+    #[test]
+    fn theme_changes_undo_and_redo() {
+        let start = with_theme(0, |t| t.to_file("Mine"));
+        let mut d = ThemeDraft::new(start.clone()).unwrap();
+        let t0 = std::time::Instant::now();
+        let colour = |c: &'static str| move |f: &mut serde_json::Value| f["dark"]["accent"] = c.into();
+        d.change("accent", colour("#112233"), t0);
+        d.change("accent", colour("#445566"), t0 + Duration::from_millis(100));
+        d.change("name", |f| f["name"] = "Other".into(), t0 + Duration::from_millis(200));
+        d.change("text", |f| f["dark"]["text"] = "nothing".into(), t0 + Duration::from_millis(300));
+        assert_eq!((d.undo.len(), d.file["dark"]["accent"].as_str(), theme_name(&d.file).as_str()), (2, Some("#445566"), "Other"));
+        d.step(true);
+        assert_eq!(theme_name(&d.file), "Mine");
+        d.step(true);
+        assert_eq!(d.file, start);
+        d.step(true);
+        assert_eq!((d.file == start, d.redo.len()), (true, 2));
+        d.step(false);
+        assert_eq!(d.file["dark"]["accent"], "#445566");
+        d.change("accent", colour("#778899"), t0 + Duration::from_secs(5));
+        assert!(d.redo.is_empty() && d.theme.look(true).accent != with_theme(0, |t| t.look(true).accent));
+    }
+
     /// The custom theme's file, when it can be read.
     fn custom_file(s: &Settings) -> Option<serde_json::Value> {
         serde_json::from_str(&s.custom_theme).ok().filter(|f| Theme::parse(f, true).is_ok())
     }
 
-    /// A change to the custom theme's file.
-    fn custom_put<T: 'static>(cx: &Context<App>, f: impl Fn(&mut serde_json::Value, T) + 'static) -> impl Fn(T, &mut Window, &mut Cx) + 'static {
-        App::put(cx, move |s, v| {
-            if let Some(mut file) = custom_file(s) {
-                f(&mut file, v);
-                s.custom_theme = file.to_string();
+    /// The custom theme being made: its file, the theme read from it, and its steps to undo and redo.
+    pub(super) struct ThemeDraft {
+        file: serde_json::Value,
+        theme: Theme,
+        undo: Vec<serde_json::Value>,
+        redo: Vec<serde_json::Value>,
+        /// What the last change was to and when: changes to one thing close together (a drag on the
+        /// colour wheel, typing a name) are undone in one step.
+        last: Option<(String, std::time::Instant)>,
+        /// Its own logo picture, as shown in the list of logos.
+        picture: std::cell::RefCell<Option<Arc<gpui::RenderImage>>>,
+    }
+
+    impl ThemeDraft {
+        pub(super) fn new(file: serde_json::Value) -> Option<ThemeDraft> {
+            let theme = Theme::parse(&file, true).ok()?;
+            Some(ThemeDraft { file, theme, undo: Vec::new(), redo: Vec::new(), last: None, picture: Default::default() })
+        }
+
+        /// The custom theme in use, open to be changed.
+        pub(super) fn of_settings(s: &Settings) -> Option<ThemeDraft> {
+            custom_file(s).filter(|_| s.colour_theme == CUSTOM).and_then(ThemeDraft::new)
+        }
+
+        /// To another file, read already.
+        fn set(&mut self, file: serde_json::Value, theme: Theme) {
+            self.file = file;
+            self.theme = theme;
+            self.picture.replace(None);
+        }
+
+        /// One change at `now`, when the theme can still be read.
+        fn change(&mut self, what: &str, f: impl FnOnce(&mut serde_json::Value), now: std::time::Instant) {
+            let mut file = self.file.clone();
+            f(&mut file);
+            let Some(theme) = (file != self.file).then(|| Theme::parse(&file, true).ok()).flatten() else { return };
+            let goes_on = self.last.as_ref().is_some_and(|(w, at)| w == what && now.duration_since(*at) < Duration::from_millis(800));
+            if !goes_on {
+                self.undo.push(self.file.clone());
             }
-        })
+            self.redo.clear();
+            self.last = Some((what.to_string(), now));
+            self.set(file, theme);
+        }
+
+        /// Undo (`back`) or do again one change.
+        fn step(&mut self, back: bool) {
+            let Some(file) = (if back { self.undo.pop() } else { self.redo.pop() }) else { return };
+            let Ok(theme) = Theme::parse(&file, true) else { return };
+            let old = std::mem::replace(&mut self.file, file.clone());
+            if back { self.redo.push(old) } else { self.undo.push(old) }
+            self.last = None;
+            self.set(file, theme);
+        }
+    }
+
+    /// A change to the custom theme being made; `what` names what it changes.
+    fn custom_put<T: 'static>(cx: &Context<App>, what: String, f: impl Fn(&mut serde_json::Value, T) + 'static) -> impl Fn(T, &mut Window, &mut Cx) + 'static {
+        App::with(cx, move |app, v, _, _| app.draft_change(&what, |file| f(file, v)))
     }
 
     /// The custom theme: its colours in groups beside a preview of them, its logo, its name and theme files.
-    fn custom_colours(s: &Settings, cx: &Context<App>, window: &Window) -> Div {
+    fn custom_colours(s: &Settings, draft: &ThemeDraft, cx: &Context<App>, window: &Window) -> Div {
         let p = pal();
-        let Some(file) = custom_file(s) else { return div() };
+        let file = &draft.file;
         let which = if s.dark_theme { "dark" } else { "light" };
-        let own = palette(s.dark_theme, theme());
+        let own = draft.theme.look(s.dark_theme);
         let load = |v: &[[u8; 4]]| v.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect::<Vec<_>>();
         let kept = crate::colorpick::Kept { recent: load(&s.editor_recent_colors), favorites: load(&s.editor_favorite_colors) };
         let keep = std::rc::Rc::new(App::put(cx, |s, (recent, favorites): (Vec<Color32>, Vec<Color32>)| {
@@ -3946,7 +4048,7 @@ mod pages {
         // text, how well it can be read. `place`: where it is in the file.
         let chip = |label: &str, c: Color32, place: Vec<serde_json::Value>, readable: Option<f32>| {
             let id = format!("custom-{}", place.iter().map(|v| v.to_string().replace('"', "")).collect::<Vec<_>>().join("-"));
-            let set = custom_put(cx, move |f, c: Color32| {
+            let set = custom_put(cx, id.clone(), move |f, c: Color32| {
                 let mut at = &mut *f;
                 for key in &place {
                     at = match key {
@@ -3994,10 +4096,10 @@ mod pages {
                 (0..5).map(|n| chip(&format!("Icon {}", n + 1), own.icons[n * 4], vec![which.into(), "icons".into(), n.into()], Some(own.worst_contrast(own.icons[n * 4])))).collect(),
             ));
         let logos = {
-            let chosen = with_theme(theme(), |t| t.logo_from().clone());
+            let chosen = draft.theme.logo_from().clone();
             let tile = |id: String, on: bool| div().id(SharedString::from(id)).p(px(5.0)).rounded(px(8.0)).border_1().border_color(if on { p.accent } else { Color32::TRANSPARENT }).bg(if on { p.hover } else { Color32::TRANSPARENT }).hover(move |d| d.bg(p.tile_hover)).cursor_pointer();
             let presets = themes().iter().enumerate().map(|(i, t)| {
-                let set = custom_put(cx, |f, id: String| {
+                let set = custom_put(cx, "logo".into(), |f, id: String| {
                     if let Some(f) = f.as_object_mut() {
                         f.remove("logo_picture");
                         f.insert("logo".into(), id.into());
@@ -4014,7 +4116,10 @@ mod pages {
                     |app, logo, cx| app.own_logo(logo, cx),
                 )
             });
-            let mine = matches!(chosen, LogoFrom::Picture(_)).then(|| tile("logo-own".into(), true).tip("Your own logo").child(logo(theme(), 26.0, window)));
+            let mine = matches!(chosen, LogoFrom::Picture(_)).then(|| {
+                let picture = draft.picture.borrow_mut().get_or_insert_with(|| draft.theme.logo_picture(26.0, window)).clone();
+                tile("logo-own".into(), true).tip("Your own logo").child(div().size(px(26.0)).child(gpui::img(picture).size_full()))
+            });
             col()
                 .gap(px(8.0))
                 .child(small("LOGO").text_color(p.weak))
@@ -4025,13 +4130,11 @@ mod pages {
             .child(
                 row()
                     .gap(px(8.0))
-                    .child(field("custom-name", file["name"].as_str().unwrap_or_default().to_string(), custom_put(cx, |f, v: String| f["name"] = v.into())).hint("Name").width(200.0))
-                    .child(btn("Save to Custom themes").tip("Keep it under its name in the list above. A theme of the same name is replaced.").click(App::on(cx, |app, _, cx| {
-                        app.save_theme(cx);
-                    })))
+                    .child(field("custom-name", file["name"].as_str().unwrap_or_default().to_string(), custom_put(cx, "name".into(), |f, v: String| f["name"] = v.into())).hint("Name").width(200.0))
+                    .child(btn("Save and use").tip("Ctrl+S. Keeps it under its name in Custom themes, in place of one of the same name, and Sharecrab takes its colours.").click(App::on(cx, |app, _, cx| app.save_draft(cx))))
                     .child(dropdown("custom-start", themes().iter().map(|t| t.name.clone()), None, {
                         let name = file["name"].as_str().unwrap_or_default().to_string();
-                        custom_put(cx, move |f, i: usize| *f = with_theme(i, |t| t.to_file(&name)))
+                        custom_put(cx, "start".into(), move |f, i: usize| *f = with_theme(i, |t| t.to_file(&name)))
                     })
                     .says("Start again from\u{2026}")
                     .width(150.0)),
@@ -4039,7 +4142,12 @@ mod pages {
             .child(row().items_start().gap(px(24.0)).child(groups).child(theme_preview(own)))
             .child(logos)
             .child(theme_files(cx));
-        card_below("\u{E771}", "Custom theme", &format!("Your colours for the {which} look. Switch the look above to set the colours of the other one."), body)
+        card_below(
+            "\u{E771}",
+            "Custom theme",
+            &format!("Your colours for the {which} look, in the preview only until you save. Ctrl+S saves and uses it, Ctrl+Z undoes, Ctrl+Y does again. Switch the look above for the other one."),
+            body,
+        )
     }
 
     /// An own logo from a drawing or picture file: a square PNG in base64.
@@ -4089,8 +4197,7 @@ mod pages {
     fn theme_files(cx: &Context<App>) -> Div {
         let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a theme file").add_filter("Sharecrab theme", &["json"]).pick_file(), |app, f, cx| app.open_theme(&f, cx)));
         let save = App::on(cx, |app, _, cx| {
-            let s = app.shared.settings();
-            let Some(theme) = custom_file(&s).and_then(|f| Theme::parse(&f, true).ok()) else { return };
+            let Some(theme) = app.theme_draft.as_ref().map(|d| &d.theme) else { return };
             let text = serde_json::to_string_pretty(&theme.to_file(&theme.name)).unwrap_or_default();
             let name: String = theme.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
             ask(
@@ -4115,11 +4222,64 @@ mod pages {
     }
 
     impl App {
-        /// The custom theme into the list of custom themes, in place of one of the same name.
-        /// Whether it is kept.
-        fn save_theme(&mut self, cx: &mut Context<Self>) -> bool {
+        fn draft_change(&mut self, what: &str, f: impl FnOnce(&mut serde_json::Value)) {
+            if let Some(d) = self.theme_draft.as_mut() {
+                d.change(what, f, std::time::Instant::now());
+            }
+        }
+
+        fn draft_step(&mut self, back: bool) {
+            if let Some(d) = self.theme_draft.as_mut() {
+                d.step(back);
+            }
+        }
+
+        /// Ctrl+S, Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z) while a custom theme is made on the Look page.
+        /// Undo and redo are the text box's own while one has the keys.
+        pub(super) fn theme_key(&mut self, e: &gpui::KeyDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
+            let k = &e.keystroke;
+            let look = self.page == Page::AppSettings && SETTINGS.get(self.settings_index()).is_some_and(|c| c.show == Part::General(1));
+            if self.theme_draft.is_none() || !look || self.dialog_open() || !k.modifiers.control || k.modifiers.alt || e.is_held {
+                return false;
+            }
+            match k.key.as_str() {
+                "s" => self.save_draft(cx),
+                "z" if !in_text(window) => self.draft_step(!k.modifiers.shift),
+                "y" if !in_text(window) => self.draft_step(false),
+                _ => return false,
+            }
+            true
+        }
+
+        /// The custom theme being made, when it was changed or is the one in use, and isn't in the list
+        /// as it is, is kept there before something else opens, so it isn't lost. Whether that could be done.
+        fn keep_draft(&mut self, cx: &mut Context<Self>) -> bool {
             let s = self.shared.settings();
-            let Some(file) = custom_file(&s) else { return false };
+            let in_use = |d: &ThemeDraft| custom_file(&s).is_some_and(|f| f == d.file);
+            match &self.theme_draft {
+                Some(d) if (!d.undo.is_empty() || in_use(d)) && !is_saved(&s, &d.file) => self.store_draft(cx),
+                _ => true,
+            }
+        }
+
+        /// Ctrl+S: the custom theme being made is kept in the list and used.
+        fn save_draft(&mut self, cx: &mut Context<Self>) {
+            let Some(file) = self.theme_draft.as_ref().map(|d| d.file.to_string()) else { return };
+            if self.store_draft(cx) {
+                self.edit(cx, |s| {
+                    s.custom_theme = file;
+                    s.colour_theme = CUSTOM.into();
+                });
+                let name = self.theme_draft.as_ref().map(|d| theme_name(&d.file)).unwrap_or_default();
+                self.toast(format!("\u{201C}{name}\u{201D} is saved, and Sharecrab uses it now."), false);
+            }
+        }
+
+        /// The custom theme being made into the list of custom themes, in place of one of the same name.
+        /// Whether it is kept.
+        fn store_draft(&mut self, cx: &mut Context<Self>) -> bool {
+            let s = self.shared.settings();
+            let Some(file) = self.theme_draft.as_ref().map(|d| d.file.clone()) else { return false };
             let name = theme_name(&file);
             let same = |f: &String| serde_json::from_str::<serde_json::Value>(f).is_ok_and(|f| theme_name(&f) == name);
             if !s.saved_themes.iter().any(same) && s.saved_themes.len() >= SAVED_THEMES {
@@ -4130,7 +4290,6 @@ mod pages {
                 Some(n) => s.saved_themes[n] = file.to_string(),
                 None => s.saved_themes.push(file.to_string()),
             });
-            self.toast(format!("\u{201C}{name}\u{201D} is saved in your custom themes."), false);
             true
         }
 
@@ -4147,29 +4306,31 @@ mod pages {
                 .and_then(|f| Theme::parse(&f, true));
             match theme {
                 Ok(theme) => {
-                    let file = theme.to_file(&theme.name).to_string();
-                    self.edit(cx, |s| {
-                        s.custom_theme = file;
-                        s.colour_theme = CUSTOM.into();
-                    });
-                    self.toast(format!("\u{201C}{}\u{201D} is now your custom theme.", theme.name), false);
+                    let file = theme.to_file(&theme.name);
+                    // Opened into the one being made (Ctrl+Z goes back), else as a new one.
+                    match self.theme_draft {
+                        Some(_) => self.draft_change("open", |f| *f = file),
+                        None => self.theme_draft = ThemeDraft::new(file),
+                    }
+                    self.toast(format!("\u{201C}{}\u{201D} is open in the custom theme. Save it to use it.", theme.name), false);
                 }
                 Err(e) => self.toast(format!("Couldn't open the theme file. {e}"), true),
             }
+            cx.notify();
         }
 
         /// An own logo (from `read_logo`) in the custom theme.
         fn own_logo(&mut self, logo: Result<String, String>, cx: &mut Context<Self>) {
             match logo {
-                Ok(data) => self.edit(cx, |s| {
-                    if let Some(mut file) = custom_file(s) {
+                Ok(data) => {
+                    self.draft_change("logo", |file| {
                         if let Some(f) = file.as_object_mut() {
                             f.remove("logo");
                             f.insert("logo_picture".into(), data.into());
                         }
-                        s.custom_theme = file.to_string();
-                    }
-                }),
+                    });
+                    cx.notify();
+                }
                 Err(e) => self.toast(format!("Couldn't use the logo. {e}"), true),
             }
         }
@@ -4212,9 +4373,9 @@ mod pages {
                     "Dark or light.",
                     row().child(pick(cx, "🌙 Dark", s.dark_theme, |s| s.dark_theme = true)).child(pick(cx, "☀ Light", !s.dark_theme, |s| s.dark_theme = false)),
                 ))
-                .child(card_below("\u{E790}", "Theme", "The colours of Sharecrab, its icons and its logo.", theme_list(s, cx, window)))
+                .child(card_below("\u{E790}", "Theme", "The colours of Sharecrab, its icons and its logo.", theme_list(s, self.theme_draft.as_ref(), cx, window)))
                 // The custom theme is made right under the list it is chosen in.
-                .children(is_custom(theme()).then(|| custom_colours(s, cx, window)))
+                .children(self.theme_draft.as_ref().map(|d| custom_colours(s, d, cx, window)))
                 .child(toggle(cx, "gradients", "\u{E790}", "Gradients", "Icons go along the logo's colours. Off: one colour, the theme's accent.", s.gradients, |s, v| s.gradients = v))
                 .child(toggle(cx, "colour-blind", "\u{E7B3}", "Colour-blind friendly", "The logo and icons step clearly from dark to light, so their colours are told apart without red and green.", s.colour_blind, |s, v| s.colour_blind = v)),
                 2 => {
