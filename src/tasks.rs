@@ -15,6 +15,8 @@ pub enum Event {
     /// `copied`: whether copying the link worked; none when it was not asked for.
     Uploaded { item: Box<Item>, url: String, key: Option<String>, copied: Option<bool> },
     Failed(String),
+    /// The update Sharecrab's window was closed for didn't go through: the window comes back and says why.
+    UpdateFailed(String),
     Status(String),
     Recording(bool),
     ShowWindow,

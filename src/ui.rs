@@ -836,11 +836,13 @@ impl App {
                     cx.background_executor().timer(Duration::from_millis(wait)).await;
                 }
             }
+            // The update window on its own, when it's open (the card while an update downloads).
+            let alone = this.update(cx, |app, cx| app.update_window.and_then(|w| w.update(cx, |_, window, _| hwnd_of(window)).ok())).ok().flatten();
             let picture = cx.background_executor().spawn(async move {
                 if let Some(dir) = path.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                if let Some(img) = client_picture(hwnd) {
+                if let Some(img) = client_picture(alone.unwrap_or(hwnd)) {
                     let (w, h) = img.dimensions();
                     let _ = img.save(&path);
                     // Layout facts beside the picture (the values check reads them).
@@ -893,8 +895,15 @@ impl App {
                     let (said, error) = uploaded_text(&url, copied);
                     self.toast(said, error);
                 }
-                Event::Failed(m) => {
+                Event::Failed(m) => self.toast(m, true),
+                Event::UpdateFailed(m) => {
+                    // The update card goes, and Sharecrab's window tells why.
                     self.update_downloading = false;
+                    if let Ok(mut v) = dialogs::UPDATE_INSTALLING.lock() {
+                        *v = None;
+                    }
+                    self.update_hidden = true;
+                    self.bring_to_front(cx);
                     self.toast(m, true)
                 }
                 Event::Status(m) => self.toast(m, false),
@@ -1651,14 +1660,6 @@ fn head(first: impl IntoElement, title: &str, sub: &str) -> Div {
 /// A card: an icon, a title with a line under it, and something on the right.
 fn card(i: &str, title: &str, sub: &str, right: impl IntoElement) -> Div {
     card_box().child(row().gap(px(16.0)).child(card_head(i, title, sub)).child(row().flex_none().child(right)))
-}
-
-/// A card whose background fills from the left up to `filled` (0..1), as a download goes.
-fn card_filled(turning: Div, title: &str, sub: &str, filled: f32, right: impl IntoElement) -> Div {
-    card_box()
-        .overflow_hidden()
-        .child(div().absolute().top_0().bottom_0().left_0().w(gpui::relative(filled.clamp(0.0, 1.0))).rounded_l(px(5.0)).border_b_2().border_color(pal().accent).bg(pal().accent.gamma_multiply(0.08)))
-        .child(row().gap(px(16.0)).child(head(turning.ml(px(-8.0)), title, sub).gap(px(8.0))).child(row().flex_none().child(right)))
 }
 
 /// One setting as a card with an On/Off switch on the right.
@@ -2516,10 +2517,9 @@ impl App {
         }
     }
 
-    /// Install the new version: the downloaded one, or download it first (the About page's card
-    /// fills as it comes). Sharecrab restarts with it, where its window is now.
+    /// Install the new version: the downloaded one, or download it first. Sharecrab restarts with it,
+    /// where its window is now.
     fn install_update(&mut self, cx: &mut Context<Self>) {
-        self.update_hidden = true;
         let place = crate::native::place_of(self.hwnd);
         self.edit(cx, |s| s.after_update_window = place);
         self.install_now(cx);
@@ -2527,52 +2527,54 @@ impl App {
     }
 
     fn install_now(&mut self, cx: &mut Context<Self>) {
-        if let Some(v) = self.update_ready.clone() {
-            if crate::updates::apply_pending(false) {
-                self.edit(cx, |s| s.update_installed = Some(v));
-                crate::native::ask_to_exit();
+        let shared = self.shared.clone();
+        if !crate::updates::can_self_update() {
+            self.update_hidden = true;
+            let Some(r) = self.update.clone().filter(|r| r.setup.is_some()) else { return };
+            if cfg!(debug_assertions) {
+                self.toast("The test build doesn't update: the setup would change the installed Sharecrab.", false);
+            } else {
+                // Not the installed copy (one run from elsewhere): its setup opens.
+                std::thread::spawn(move || match crate::updates::download_and_run(&r) {
+                    Ok(()) => shared.send(tasks::Event::Status("The new version's setup is open.".into())),
+                    Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
+                });
             }
             return;
         }
-        let Some(r) = self.update.clone().filter(|r| r.setup.is_some()) else { return };
-        let shared = self.shared.clone();
-        if crate::updates::can_self_update() {
-            // Download (the About page, or the lone update window, shows it filling), then the
-            // same quiet update as at a start.
-            self.update_downloading = true;
-            if self.update_window.is_some() {
-                self.update_hidden = false;
-            } else {
-                self.go(Page::About);
-            }
-            std::thread::spawn(move || match crate::updates::download(&r, &crate::updates::folder()) {
-                Ok(_) => {
-                    // The card says "Installing" for a moment before its setup takes over.
-                    if let Ok(mut v) = dialogs::UPDATE_INSTALLING.lock() {
-                        *v = Some(r.version.clone());
-                    }
-                    std::thread::sleep(Duration::from_millis(1000));
-                    if crate::updates::apply_pending(false) {
-                        if let Ok(mut s) = shared.settings.lock() {
-                            s.update_installed = Some(r.version.clone());
-                            s.save();
-                        }
-                        crate::native::ask_to_exit();
-                        return;
-                    }
-                    shared.send(tasks::Event::Failed("Couldn't start the update.".into()));
+        let Some(version) = self.offered() else { return };
+        let download = if self.update_ready.is_some() { None } else { self.update.clone().filter(|r| r.setup.is_some()) };
+        // Sharecrab's window closes. The update card shows the download, then the new version's setup
+        // shows the install on a card in the same place, closes this copy and starts the new one.
+        self.update_downloading = true;
+        self.update_hidden = false;
+        hide(self.hwnd);
+        self.open_update_window(cx);
+        std::thread::spawn(move || {
+            if let Some(r) = download {
+                if let Err(e) = crate::updates::download(&r, &crate::updates::folder()) {
+                    return shared.send(tasks::Event::UpdateFailed(format!("Couldn't download the update: {e}")));
                 }
-                Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
-            });
-        } else if cfg!(debug_assertions) {
-            self.toast("The test build doesn't update: the setup would change the installed Sharecrab.", false);
-        } else {
-            // Not the installed copy (one run from elsewhere): its setup opens.
-            std::thread::spawn(move || match crate::updates::download_and_run(&r) {
-                Ok(()) => shared.send(tasks::Event::Status("The new version's setup is open.".into())),
-                Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
-            });
-        }
+            }
+            if let Ok(mut v) = dialogs::UPDATE_INSTALLING.lock() {
+                *v = Some(version.clone());
+            }
+            if !crate::updates::apply_pending(false) {
+                return shared.send(tasks::Event::UpdateFailed("Couldn't start the update.".into()));
+            }
+            if let Ok(mut s) = shared.settings.lock() {
+                s.update_installed = Some(version);
+                s.save();
+            }
+            // The setup closes this copy once its card is up. Still here long after: the setup stopped
+            // before that, and this copy stays, with its window back.
+            std::thread::sleep(Duration::from_secs(30));
+            if let Ok(mut s) = shared.settings.lock() {
+                s.update_installed = None;
+                s.save();
+            }
+            shared.send(tasks::Event::UpdateFailed("The update didn't go through. Sharecrab keeps the version it has.".into()));
+        });
     }
 
     /// Show the update window now when nothing fullscreen is in front (a game keeps its screen;
@@ -5134,7 +5136,7 @@ mod pages {
             div()
                 .child(row().gap(px(10.0)).mt(px(8.0)).mb(px(12.0)).child(self.about_logo(window, cx)).child(strong(crate::APP_NAME).text_size(px(28.0)).line_height(px(36.0))))
                 .child(card("\u{E8B7}", crate::APP_NAME, &about, btn("Copy").click(copy)))
-                .child(self.update_card(window, cx))
+                .child(self.update_card(cx))
                 .child(toggle(cx, "auto-download", "\u{E896}", "Download updates automatically", "Checked every hour and downloaded in the background, ready to install.", s.auto_download_update, |s, v| s.auto_download_update = v))
                 .child(toggle(
                     cx,
@@ -5189,7 +5191,7 @@ mod pages {
         }
 
         /// What's known about updates, and the button for the next step.
-        fn update_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        fn update_card(&mut self, cx: &mut Context<Self>) -> Div {
             let downloading = crate::updates::progress();
             let offered = self.offered();
             let status = if let Some((v, frac)) = &downloading {
@@ -5220,19 +5222,7 @@ mod pages {
                 }))
             }
             .enabled(!busy);
-            let Some((_, frac)) = downloading else { return card("\u{E895}", "Updates", &status, button) };
-            // The card fills from the left as the download goes, gliding to each new amount.
-            let goal = frac.unwrap_or(0.0);
-            let glide = window.use_keyed_state("update-progress", cx, |_, _| (goal, goal, Instant::now()));
-            let shown = glide.update(cx, |(from, to, at), _| {
-                let shown = *from + (*to - *from) * (at.elapsed().as_secs_f32() / 0.4).min(1.0);
-                if *to != goal {
-                    (*from, *to, *at) = (shown, goal, Instant::now());
-                }
-                shown
-            });
-            window.request_animation_frame();
-            card_filled(crate::icons::loading(40.0, false, window, cx), "Updates", &status, shown, button)
+            card("\u{E895}", "Updates", &status, button)
         }
     }
 
@@ -6346,9 +6336,11 @@ mod dialogs {
                 // bottom: the window becomes the card.
                 let hwnd = hwnd_of(window);
                 // (Once it's shown: its first placing gives it the size of a window with a title bar.)
+                // (Made a card after this frame: a new size given while it's drawn doesn't reach the window's
+                // layout, and the card would keep the question's size.)
                 if !self.card && visible(hwnd) {
                     self.card = true;
-                    crate::native::as_card(hwnd, UPDATE_CARD);
+                    outside(cx, move || crate::native::as_card(hwnd, UPDATE_CARD));
                 }
                 let room = window.viewport_size();
                 let banner = crate::icons::banner(

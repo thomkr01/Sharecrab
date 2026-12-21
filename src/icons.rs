@@ -390,12 +390,6 @@ pub fn logo(theme: usize, side: f32, window: &Window) -> Div {
     div().flex_none().size(px(side)).child(gpui::img(picture).size_full())
 }
 
-/// The turning logo for while an update is downloaded or installed, `side` wide and high. Once `done`,
-/// it ends its turn and stands still. It keeps one picture, and lets go of it when it's off the screen.
-pub fn loading(side: f32, done: bool, window: &mut Window, cx: &mut App) -> Div {
-    loading_as("loading", side, done, window, cx).0
-}
-
 /// Seconds to fade between the still logo and the turning one, at the start and at the end.
 pub const SPIN_FADE: f32 = 0.3;
 

@@ -373,6 +373,10 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
     let mode = match preview.as_deref() {
         Some("installer" | "installing" | "installed" | "setup-flow") if shot.is_some() => install::Mode::Install,
         Some("uninstaller" | "uninstalled") if shot.is_some() => install::Mode::Uninstall,
+        Some("update-installing" | "update-updated") if shot.is_some() => {
+            setup::run_update("0.4.3".into(), || Ok(()), || {}, shot);
+            return Some(Ok(()));
+        }
         _ if has("--uninstall") => {
             // The installed program can't delete itself: a temp copy does the work.
             if install::is_installed_copy() && install::uninstall_from_temp(args) {
@@ -393,35 +397,33 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
             install::remove_self_later();
             return Some(r);
         }
-        // A downloaded update installing itself quietly, then starting Sharecrab again.
+        // A downloaded update installing itself, then starting Sharecrab again. Asked for with
+        // "Install now": on the update card. Installed by itself: unseen, and back in the tray.
         _ if has("--update") && !install::is_installed_copy() => {
             if !updates::only_setup(&format!("{APP_NAME}Update")) {
                 return Some(Ok(()));
             }
-            let places = install::Places::standard();
             let me = std::env::current_exe().ok()?;
-            let r = install::install(&places, &install::Options::current(&places), &me);
-            // The installed program is this file: remember which release it is.
-            if let (Ok(_), Some(tag)) = (&r, updates::release_of_setup(&me)) {
-                updates::remember_release(updates::own_sha256(), &tag);
-                autostart::reg::set_string(install::UNINSTALL_KEY, "DisplayVersion", &tag);
+            let (tray, minimized) = (has("--tray"), has("--minimized"));
+            let restart = move || {
+                let exe = install::Places::standard().exe();
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.arg("--after-update");
+                if minimized {
+                    cmd.arg("--minimized");
+                }
+                if tray {
+                    cmd.arg("--tray");
+                }
+                let _ = cmd.current_dir(exe.parent().unwrap_or(std::path::Path::new("."))).spawn();
+            };
+            if tray {
+                let _ = update_from(&me);
+                restart();
+            } else {
+                let version = updates::release_of_setup(&me).unwrap_or_else(|| crate::VERSION.into());
+                setup::run_update(version, move || update_from(&me), restart, None);
             }
-            applog::set_enabled(!settings::Settings::load().disable_logging);
-            applog::line(&match &r {
-                Ok(_) => format!("Updated to {}.", updates::release_of_setup(&me).unwrap_or_else(|| crate::VERSION.into())),
-                Err(e) => format!("Update to {} failed: {e}", crate::VERSION),
-            });
-            let exe = places.exe();
-            let mut cmd = std::process::Command::new(&exe);
-            cmd.arg("--after-update");
-            if has("--minimized") {
-                cmd.arg("--minimized");
-            }
-            // Installed by itself: back in the tray.
-            if has("--tray") {
-                cmd.arg("--tray");
-            }
-            let _ = cmd.current_dir(exe.parent().unwrap_or(std::path::Path::new("."))).spawn();
             return Some(Ok(()));
         }
         _ if !has("--no-install") && install::offers_install(args) => {
@@ -435,6 +437,24 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
         _ => return None,
     };
     Some(wizard(mode, shot))
+}
+
+/// Install the downloaded update `me` over the installed Sharecrab, and remember which release it is.
+#[cfg(windows)]
+fn update_from(me: &std::path::Path) -> Result<(), String> {
+    let places = install::Places::standard();
+    let r = install::install(&places, &install::Options::current(&places), me);
+    // The installed program is this file: remember which release it is.
+    if let (Ok(_), Some(tag)) = (&r, updates::release_of_setup(me)) {
+        updates::remember_release(updates::own_sha256(), &tag);
+        autostart::reg::set_string(install::UNINSTALL_KEY, "DisplayVersion", &tag);
+    }
+    applog::set_enabled(!settings::Settings::load().disable_logging);
+    applog::line(&match &r {
+        Ok(_) => format!("Updated to {}.", updates::release_of_setup(me).unwrap_or_else(|| crate::VERSION.into())),
+        Err(e) => format!("Update to {} failed: {e}", crate::VERSION),
+    });
+    r.map(|_| ())
 }
 
 #[cfg(windows)]

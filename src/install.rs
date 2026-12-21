@@ -880,12 +880,14 @@ pub(crate) mod setup {
         (h - block - crate::icons::wordmark_room(w)) / 2.0
     }
 
+    const UPDATER: &str = "Updater";
+
     /// What the window is called, in its title bar and on the card: the wordmark already shows the name.
     fn tool_name(installing: bool, had: Option<&str>) -> &'static str {
         if !installing {
             "Uninstaller"
         } else if had.is_some_and(|v| !v.is_empty() && v != crate::VERSION) {
-            "Updater"
+            UPDATER
         } else {
             "Installer"
         }
@@ -1368,6 +1370,136 @@ pub(crate) mod setup {
                     );
                 }
                 cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    /// The update card's size: the same as the one Sharecrab shows while it downloads, so this one takes
+    /// its place unseen.
+    const UPDATE_CARD: (f32, f32) = (520.0, 250.0);
+    /// Seconds the end of the update stays on the card before Sharecrab starts again.
+    const UPDATED_HOLD: u64 = 1500;
+    const FAILED_HOLD: u64 = 6000;
+
+    type Work = Box<dyn FnOnce() -> Result<(), String> + Send>;
+    type Jobs = std::rc::Rc<std::cell::RefCell<Option<(Work, Box<dyn FnOnce()>)>>>;
+
+    /// The card while a downloaded update installs, after "Install now".
+    struct UpdateCard {
+        version: String,
+        /// The install and what follows it, until the card starts them.
+        jobs: Jobs,
+        result: Option<Result<(), String>>,
+        /// The window is the card.
+        card: bool,
+    }
+
+    impl UpdateCard {
+        /// The card is on the screen (over the one Sharecrab showed): the install may close that copy now.
+        fn start(&mut self, cx: &mut Context<Self>) {
+            let Some((work, then)) = self.jobs.borrow_mut().take() else { return };
+            let task = cx.background_spawn(async move { work() });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let hold = if result.is_ok() { UPDATED_HOLD } else { FAILED_HOLD };
+                let _ = this.update(cx, |card, cx| {
+                    card.result = Some(result);
+                    cx.notify();
+                });
+                cx.background_executor().timer(std::time::Duration::from_millis(hold)).await;
+                then();
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+    }
+
+    impl Render for UpdateCard {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let hwnd = crate::ui::hwnd_of(window);
+            // (Made a card after this frame: a new size given while it's drawn doesn't reach the layout.)
+            if !self.card && crate::ui::visible(hwnd) {
+                self.card = true;
+                cx.foreground_executor().spawn(async move { crate::native::as_card(hwnd, UPDATE_CARD) }).detach();
+                self.start(cx);
+            }
+            let (title, line) = match &self.result {
+                None => ("Update in progress", format!("Installing {}\u{2026}", self.version)),
+                Some(Ok(())) => ("Sharecrab is updated", format!("Version {} is ready. Sharecrab opens again.", self.version)),
+                Some(Err(e)) => ("The update needs attention", e.clone()),
+            };
+            let room = window.viewport_size();
+            crate::icons::banner(
+                crate::icons::Banner {
+                    key: "update-banner",
+                    width: f32::from(room.width),
+                    height: f32::from(room.height),
+                    title: Some(title),
+                    line: Some(line),
+                    progress: Some(1.0),
+                    done: self.result.is_some(),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| crate::native::drag_window(hwnd))
+        }
+    }
+
+    /// Install a downloaded update on a card, from start to end, then `then` (Sharecrab starts again).
+    /// `shot`: a picture of the card instead (nothing is installed).
+    pub fn run_update(version: String, work: impl FnOnce() -> Result<(), String> + Send + 'static, then: impl FnOnce() + 'static, shot: Option<PathBuf>) {
+        let jobs: Jobs = std::rc::Rc::new(std::cell::RefCell::new((shot.is_none()).then(|| (Box::new(work) as Work, Box::new(then) as Box<dyn FnOnce()>))));
+        crate::icons::run(move |cx: &mut App| {
+            let settings = Settings::load();
+            set_theme(settings.dark_theme);
+            set_gradients(settings.gradients);
+            let preview = shot.is_some();
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(UPDATE_CARD.0), px(UPDATE_CARD.1)), cx))),
+                focus: !preview,
+                is_resizable: false,
+                ..Default::default()
+            };
+            let card_jobs = jobs.clone();
+            let made = cx.open_window(options, move |window, cx| {
+                crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
+                window.set_window_title(UPDATER);
+                let result = match std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() {
+                    Ok("update-updated") if preview => Some(Ok(())),
+                    _ => None,
+                };
+                let card = UpdateCard {
+                    version,
+                    jobs: card_jobs,
+                    result,
+                    card: false,
+                };
+                if let Some(path) = shot {
+                    let hwnd = crate::ui::hwnd_of(window);
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                        let h = hwnd as *mut std::ffi::c_void;
+                        if let Some(img) = crate::capture::window_rect(h).and_then(|r| crate::capture::print_window(h, r, false)) {
+                            let _ = img.save(path);
+                        }
+                        cx.update(|cx| cx.quit());
+                    })
+                    .detach();
+                }
+                cx.new(|_| card)
+            });
+            cx.spawn(async move |cx| {
+                if made.await.is_err() {
+                    // No card: the update installs all the same.
+                    if let Some((work, then)) = jobs.borrow_mut().take() {
+                        let _ = work();
+                        then();
+                    }
+                    cx.update(|cx| cx.quit());
+                }
             })
             .detach();
         });
