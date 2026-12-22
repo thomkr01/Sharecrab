@@ -580,6 +580,8 @@ pub struct Settings {
     pub update_installed: Option<String>,
     /// The version that couldn't be installed: it's asked about, not tried again by itself.
     pub update_failed: Option<String>,
+    /// What didn't work while Sharecrab ended: said at the next start.
+    pub at_next_start: Vec<String>,
     /// Where the window was when "Install now" restarted Sharecrab (x, y, width, height in points,
     /// 1 when maximised): the updated Sharecrab opens there, then this is cleared.
     pub after_update_window: Option<Vec<f32>>,
@@ -874,6 +876,7 @@ impl Default for Settings {
             notify_update: true,
             update_installed: None,
             update_failed: None,
+            at_next_start: Vec::new(),
             after_update_window: None,
             update_repo: String::new(),
             disable_logging: false,

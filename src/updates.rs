@@ -657,6 +657,13 @@ fn session_name(name: &str) -> Vec<u16> {
     format!("Local\\{name}").encode_utf16().chain(Some(0)).collect()
 }
 
+static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The setup stopped before it was done: the update can be started again.
+pub fn stopped() {
+    STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Start the waiting update, once: it installs quietly (closing this copy) and starts Sharecrab again.
 /// `silent`: installed by itself while in the tray; Sharecrab starts again in the tray.
 pub fn apply_pending(silent: bool) -> bool {
@@ -665,7 +672,6 @@ pub fn apply_pending(silent: bool) -> bool {
     }
     let Some((v, f)) = pending_in(&folder(), own_sha256()) else { return false };
     // "Install now" hides the window while its setup starts: that is no quiet moment for a second one.
-    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return false;
     }

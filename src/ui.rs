@@ -857,6 +857,12 @@ impl App {
             let _ = this.update(cx, |app, cx| {
                 // What it brought goes into the history.
                 app.handle_events(cx);
+                // Questions nobody can answer any more: the files stay, and the next start says so.
+                let left: Vec<String> = app.before_view.drain(..).map(|v| v.item.file_name()).collect();
+                if !left.is_empty() {
+                    let what = if let [one] = &left[..] { format!("{one} was") } else { format!("{} files were", left.len()) };
+                    app.say_at_next_start(format!("{what} not uploaded: Sharecrab closed before you answered. Every file is kept."), cx);
+                }
                 cx.quit();
             });
         })
@@ -1077,6 +1083,11 @@ impl App {
                     self.import = None;
                     self.import_report = Some((out.done, out.skipped));
                 }
+                // No window comes any more: the capture is saved as it is.
+                Event::EditCapture(b) | Event::AfterCaptureWindow(b) if self.quitting => {
+                    let (img, pending) = *b;
+                    self.save_at_exit(&img, &pending.source, cx);
+                }
                 Event::EditCapture(b) => {
                     let (img, pending) = *b;
                     self.open_editor(crate::editor::Editor::new(img, None, Some(pending)), cx);
@@ -1122,6 +1133,8 @@ impl App {
                     self.after_view.push_back(AfterView { img, pending });
                     self.bring_to_front(cx);
                 }
+                // (Saved already when Sharecrab was told to end.)
+                Event::CaptureReviewed(_) if self.quitting => {}
                 Event::CaptureReviewed(b) => {
                     let (img, mut pending, choice) = *b;
                     self.reviews.retain(|r| !Arc::ptr_eq(r, &img));
@@ -2182,7 +2195,10 @@ impl App {
             }
             Outcome::Upload(img) => {
                 match self.save_new_picture(img, "Edited") {
-                    Ok(item) => {
+                    Ok((item, says)) => {
+                        if let Some(s) = says {
+                            self.toast(s, true);
+                        }
                         ed.update(cx, |ed, _| ed.mark_saved());
                         tasks::start_upload(self.shared.clone(), item);
                     }
@@ -2202,9 +2218,10 @@ impl App {
     /// Save the edited picture as a new one and copy it. Returns whether it was saved.
     fn save_edited(&mut self, img: &image::RgbaImage) -> bool {
         match self.save_new_picture(img, "Edited") {
-            Ok(item) => {
+            Ok((item, says)) => {
                 let copied = tasks::copy_image(img).is_ok();
-                self.toast(format!("Saved as {}{}", item.file_name(), if copied { " and copied" } else { "" }), false);
+                let wrong = says.is_some();
+                self.toast(says.unwrap_or_else(|| format!("Saved as {}{}", item.file_name(), if copied { " and copied" } else { "" })), wrong);
                 true
             }
             Err(e) => {
@@ -2349,16 +2366,12 @@ impl App {
     fn save_all(&mut self, cx: &mut Context<Self>) {
         let unanswered: Vec<_> = self.reviews.drain(..).chain(self.after_view.drain(..).map(|v| Arc::new(v.img))).collect();
         for img in unanswered {
-            if let Err(e) = self.save_new_picture(&img, "Region") {
-                self.toast(e, true);
-            }
+            self.save_at_exit(&img, "Region", cx);
         }
         loop {
             if let Some(ed) = self.editor.clone().filter(|e| e.read(cx).at_stake()) {
                 let img = ed.update(cx, |ed, _| ed.finish());
-                if let Err(e) = self.save_new_picture(&img, "Edited") {
-                    self.toast(e, true);
-                }
+                self.save_at_exit(&img, "Edited", cx);
             }
             if !self.next_editor(cx) {
                 return self.close_editor(cx);
@@ -2366,13 +2379,28 @@ impl App {
         }
     }
 
-    /// Save a picture as a new capture in the screenshots folder and add it to the history.
-    fn save_new_picture(&mut self, img: &image::RgbaImage, source: &str) -> Result<Item, String> {
+    /// Save a picture while Sharecrab ends: what goes wrong is said at the next start.
+    fn save_at_exit(&mut self, img: &image::RgbaImage, source: &str, cx: &mut Context<Self>) {
+        match self.save_new_picture(img, source) {
+            Ok((_, None)) => {}
+            Ok((_, Some(says))) | Err(says) => self.say_at_next_start(says, cx),
+        }
+    }
+
+    fn say_at_next_start(&mut self, says: String, cx: &mut Context<Self>) {
+        crate::applog::line(&format!("Error: {says}"));
+        self.edit(cx, |s| s.at_next_start.push(says));
+    }
+
+    /// Save a picture as a new capture in the screenshots folder and add it to the history. With
+    /// what to say when that folder didn't take it and another one did.
+    fn save_new_picture(&mut self, img: &image::RgbaImage, source: &str) -> Result<(Item, Option<String>), String> {
         let s = self.shared.settings();
         let (bytes, ext) = tasks::encode(img, &s)?;
         let info = crate::naming::NameInfo { width: img.width(), height: img.height(), ..Default::default() };
         let path = tasks::new_path(&s, &info, false, ext);
-        let (path, _) = tasks::keep(path, &bytes, &tasks::other_folders(), false)?;
+        let (path, wrong) = tasks::keep(path, &bytes, &tasks::other_folders(), false)?;
+        let says = wrong.map(|e| format!("{e}. It's in {} instead.", path.parent().unwrap_or(&path).display()));
         let item = Item {
             id: history::new_id(),
             kind: Kind::Image,
@@ -2388,7 +2416,7 @@ impl App {
         };
         history::append(&item);
         self.items.insert(0, item.clone());
-        Ok(item)
+        Ok((item, says))
     }
 }
 
@@ -2765,8 +2793,8 @@ impl App {
         self.edit(cx, |s| s.update_installed = Some(v.clone()));
         if crate::updates::apply_pending(true) {
             self.update_started = true;
+            // (The setup asks this copy to end. When it can't install, this one just stays.)
             crate::applog::line(&format!("Updating by itself to {v}"));
-            crate::native::ask_to_exit();
         } else {
             // Not installed: no "What's new" waits for it.
             self.edit(cx, |s| s.update_installed = None);
@@ -2861,6 +2889,7 @@ impl App {
                 s.update_installed = None;
                 s.save();
             }
+            crate::updates::stopped();
             shared.send(tasks::Event::UpdateFailed("The update didn't go through. Sharecrab keeps the version it has.".into()));
         });
     }

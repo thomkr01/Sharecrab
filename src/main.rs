@@ -365,6 +365,11 @@ fn main() -> Ended {
     if let (true, Some(v)) = (args.iter().any(|a| a == "--after-update"), shared.settings().update_failed) {
         tasks::failed(format!("Sharecrab {v} couldn't be installed. Try it again in Settings \u{203A} About."));
     }
+    let left = shared.settings.lock().map(|mut s| std::mem::take(&mut s.at_next_start)).unwrap_or_default();
+    if shot.is_none() && !bench && !left.is_empty() {
+        shared.settings().save();
+        tasks::failed(left.join(" "));
+    }
     // Tray icon and hotkeys first: right after sign-in Windows can take a while to get the
     // graphics going, and Print Screen should work during that time already.
     #[cfg(windows)]
