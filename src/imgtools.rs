@@ -51,8 +51,14 @@ pub fn beside(src: &Path, what: &str, ext: &str) -> PathBuf {
 pub(crate) const LIMIT: u64 = 512 * 1024 * 1024;
 
 /// A picture file as it's meant to look: upright, in the colours its profile means, and with the
-/// light values of HDR and EXR files brought to the screen's.
+/// light values of HDR and EXR files brought to the screen's. The running Sharecrab lets another
+/// program read it (`viewer::still`).
 pub fn open(path: &Path) -> Result<RgbaImage, String> {
+    viewer::still(path)
+}
+
+/// `open`, in this program and for the kinds the picture library knows.
+fn read(path: &Path) -> Result<RgbaImage, String> {
     let e = |e: image::ImageError| e.to_string();
     let reader = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
     let light = matches!(reader.format(), Some(image::ImageFormat::Hdr | image::ImageFormat::OpenExr));
@@ -924,10 +930,10 @@ pub(crate) mod viewer {
         }
     }
 
-    fn frames(input: image::Frames<'_>, colours: Option<ColorProfile>) -> Result<Vec<Frame>, String> {
+    fn frames(input: image::Frames<'_>, colours: Option<ColorProfile>, most: usize) -> Result<Vec<Frame>, String> {
         let mut result = Vec::new();
         let mut left = LIMIT;
-        for frame in input {
+        for frame in input.take(most) {
             let frame = frame.map_err(|e| e.to_string())?;
             left = left
                 .checked_sub(frame.buffer().as_raw().len() as u64)
@@ -941,13 +947,14 @@ pub(crate) mod viewer {
         Ok(result)
     }
 
-    fn decode(path: &Path, ext: &str) -> Result<Vec<Frame>, String> {
+    /// A picture file's frames, `most` at most.
+    fn decode(path: &Path, most: usize) -> Result<Vec<Frame>, String> {
         let file = || {
             std::fs::File::open(path)
                 .map(BufReader::new)
                 .map_err(|e| e.to_string())
         };
-        match ext {
+        match extension(path).as_str() {
             "svg" => {
                 let mut options = resvg::usvg::Options::default();
                 // SVG files opened from Explorer must not read linked local files.
@@ -968,28 +975,29 @@ pub(crate) mod viewer {
                 let mut d = image::codecs::webp::WebPDecoder::new(file()?).map_err(|e| e.to_string())?;
                 if d.has_animation() {
                     let colours = profile(&mut d);
-                    return frames(d.into_frames(), colours);
+                    return frames(d.into_frames(), colours, most);
                 }
             }
             "png" | "apng" => {
                 let mut d = image::codecs::png::PngDecoder::new(file()?).map_err(|e| e.to_string())?;
                 if d.is_apng().unwrap_or(false) {
                     let colours = profile(&mut d);
-                    return frames(d.apng().map_err(|e| e.to_string())?.into_frames(), colours);
+                    return frames(d.apng().map_err(|e| e.to_string())?.into_frames(), colours, most);
                 }
             }
             _ => {}
         }
-        Ok(vec![Frame::new(super::open(path)?)])
+        Ok(vec![Frame::new(super::read(path)?)])
     }
 
     fn extension(path: &Path) -> String {
         path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase()
     }
 
-    /// A picture for the editor (an animation's first frame).
+    /// A picture file as one picture (an animation's first frame).
     pub fn still(path: &Path) -> Result<image::RgbaImage, String> {
-        Ok(decode(path, &extension(path))?.swap_remove(0).into_buffer())
+        let mut frames = if HERE.get().is_some() { decoded_by_other(path, true)? } else { decode(path, 1)? };
+        Ok(frames.swap_remove(0).into_buffer())
     }
 
     /// As the window draws them: blue, green, red.
@@ -1006,13 +1014,14 @@ pub(crate) mod viewer {
     /// In the running Sharecrab (`here`) another program reads the file: a damaged or huge one
     /// that stops it doesn't stop the hotkeys or a recording.
     fn picture(path: &Path, here: bool) -> Result<Arc<RenderImage>, String> {
-        let data = if here { decoded_by_other(path)? } else { frames_to_draw(path)? };
+        let data = if here { decoded_by_other(path, false)? } else { frames_to_draw(path)? };
         Ok(Arc::new(RenderImage::new(data)))
     }
 
     /// `--decode`: the picture goes to the program that asked. For each frame six numbers (width,
     /// height, place, how long it shows as a fraction), then its pixels. No width: what went wrong.
-    pub fn decode_for_other(path: &Path) -> std::io::Result<()> {
+    /// `still`: only the first frame, not turned into what the window draws.
+    pub fn decode_for_other(path: &Path, still: bool) -> std::io::Result<()> {
         use std::io::Write;
         let mut out = std::io::stdout().lock();
         let mut head = |n: [u32; 6], data: &[u8]| {
@@ -1021,7 +1030,7 @@ pub(crate) mod viewer {
             data.chunks(1 << 20).try_for_each(|d| out.write_all(d))?;
             out.flush()
         };
-        match frames_to_draw(path) {
+        match if still { decode(path, 1) } else { frames_to_draw(path) } {
             Ok(frames) => frames.iter().try_for_each(|f| {
                 let (n, d) = f.delay().numer_denom_ms();
                 head([f.buffer().width(), f.buffer().height(), f.left(), f.top(), n, d], f.buffer())
@@ -1030,12 +1039,12 @@ pub(crate) mod viewer {
         }
     }
 
-    fn decoded_by_other(path: &Path) -> Result<Vec<Frame>, String> {
+    fn decoded_by_other(path: &Path, still: bool) -> Result<Vec<Frame>, String> {
         use std::io::Read;
         use std::process::{Command, Stdio};
         const DAMAGED: &str = "This picture is damaged or too large";
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut other = Command::new(exe).arg("--decode").arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let mut other = Command::new(exe).arg("--decode").arg(path).args(still.then_some("--still")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
         let mut from = other.stdout.take().ok_or("No output")?;
         let mut read = || -> Result<Vec<Frame>, String> {
             let (mut frames, mut left) = (Vec::new(), LIMIT * 4);

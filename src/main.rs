@@ -204,7 +204,7 @@ fn main() -> Ended {
     }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--decode")) {
-        return std::env::args_os().nth(2).map_or(Ok(()), |path| viewer::decode_for_other(&PathBuf::from(path)).map_err(|e| e.to_string()));
+        return std::env::args_os().nth(2).map_or(Ok(()), |path| viewer::decode_for_other(&PathBuf::from(path), std::env::args_os().nth(3).is_some()).map_err(|e| e.to_string()));
     }
     // Explorer can also launch an executable directly with a single file argument.
     #[cfg(windows)]

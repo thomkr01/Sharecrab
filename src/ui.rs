@@ -3392,29 +3392,31 @@ mod home {
                 line(cx, "Close all pinned pictures", |app, cx| app.close_pins(cx)).enabled(!self.pins.is_empty()),
                 Mi::Line,
                 runs(cx, "Capture text from the screen (OCR)", Action::Ocr),
-                line(cx, "Read text from a picture file…", |_, cx| pick_picture(cx, |app, f, _| app.ocr_file(f))),
+                line(cx, "Read text from a picture file…", |_, cx| pick_picture(cx, App::ocr_file)),
                 Mi::Line,
                 last_line(cx, "Open last capture", last.clone(), |_, it, _| tasks::open_path(Path::new(&it.path))),
                 last_line(cx, "Show last capture in folder", last.clone(), |_, it, _| tasks::show_in_folder(Path::new(&it.path))),
-                last_line(cx, "Copy last picture again", last, |app, it, _| app.copy_picture(Path::new(&it.path))),
+                last_line(cx, "Copy last picture again", last, |app, it, cx| app.copy_picture(Path::new(&it.path), cx)),
                 last_line(cx, "Copy last link", link, |app, it, _| {
                     app.copy(&it.url, "Link copied");
                 }),
             ]
         }
 
-        fn copy_picture(&mut self, p: &Path) {
-            match crate::imgtools::open(p).and_then(|i| tasks::copy_image(&i)) {
-                Ok(()) => self.toast("Copied to clipboard", false),
-                Err(e) => self.toast(e, true),
-            }
+        fn copy_picture(&mut self, p: &Path, cx: &mut Context<Self>) {
+            let p = p.to_path_buf();
+            in_background(cx, move || Some(crate::imgtools::open(&p).and_then(|i| tasks::copy_image(&i))), |app, done, _| match done {
+                Ok(()) => app.toast("Copied to clipboard", false),
+                Err(e) => app.toast(e, true),
+            });
         }
 
         fn pin_file(&mut self, p: &Path, cx: &mut Context<Self>) {
-            match crate::imgtools::open(p) {
-                Ok(img) => self.add_pin(img, cx),
-                Err(e) => self.toast(e, true),
-            }
+            let p = p.to_path_buf();
+            in_background(cx, move || Some(crate::imgtools::open(&p)), |app, img, cx| match img {
+                Ok(img) => app.add_pin(img, cx),
+                Err(e) => app.toast(e, true),
+            });
         }
 
         // ------------------------------------------------------------- the gallery
@@ -3654,11 +3656,11 @@ mod home {
                 does("Open", |_, it, _| tasks::open_path(Path::new(&it.path))).enabled(exists),
                 does("Show in folder", |_, it, _| tasks::show_in_folder(Path::new(&it.path))).enabled(exists),
                 Mi::Line,
-                does("Copy image", |app, it, _| app.copy_picture(Path::new(&it.path))).enabled(picture),
+                does("Copy image", |app, it, cx| app.copy_picture(Path::new(&it.path), cx)).enabled(picture),
                 does("Edit in image editor", |app, it, cx| app.open_editor_file(Path::new(&it.path), cx)).enabled(picture),
                 does("Pin to screen", |app, it, cx| app.pin_file(Path::new(&it.path), cx)).enabled(picture),
                 does("Show link as QR code", |app, it, cx| app.show_qr(QrView::new(it.url.clone(), false), cx)).enabled(online),
-                does("Read text (OCR)", |app, it, _| app.ocr_file(Path::new(&it.path))).enabled(picture),
+                does("Read text (OCR)", |app, it, cx| app.ocr_file(Path::new(&it.path), cx)).enabled(picture),
                 does("Copy file path", |_, it, _| { tasks::copy_text(&it.path); }),
                 does(if online { "Copy link" } else { "Copy link (file location)" }, |_, it, _| { tasks::copy_text(if it.url.is_empty() { &it.path } else { &it.url }); }).enabled(online || exists),
                 does(if online { "Open link" } else { "Open link (show in folder)" }, |_, it, _| if it.url.is_empty() { tasks::show_in_folder(Path::new(&it.path)) } else { tasks::open_url(&it.url) }).enabled(online || exists),
@@ -6238,11 +6240,12 @@ mod dialogs {
             });
         }
 
-        pub(super) fn ocr_file(&mut self, p: &Path) {
-            match crate::imgtools::open(p) {
-                Ok(img) => tasks::start_ocr(self.shared.clone(), img),
-                Err(e) => self.toast(format!("Couldn't open the picture: {e}"), true),
-            }
+        pub(super) fn ocr_file(&mut self, p: &Path, cx: &mut Context<Self>) {
+            let p = p.to_path_buf();
+            in_background(cx, move || Some(crate::imgtools::open(&p)), |app, img, _| match img {
+                Ok(img) => tasks::start_ocr(app.shared.clone(), img),
+                Err(e) => app.toast(format!("Couldn't open the picture: {e}"), true),
+            });
         }
 
         // ------------------------------------------------------------- updates
