@@ -2004,7 +2004,11 @@ unsafe fn begin_recording(shared: &Arc<Shared>, settings: &crate::settings::Sett
 unsafe fn fixed_region(shared: &Arc<Shared>) -> Option<Rect> {
     let screen = capture::virtual_screen();
     if let Some([x, y, w, h]) = shared.settings().custom_region {
-        return Rect { x, y, w, h }.intersect(&screen).filter(|r| r.w > 1 && r.h > 1);
+        let on_screen = Rect { x, y, w, h }.intersect(&screen).filter(|r| r.w > 1 && r.h > 1);
+        if on_screen.is_none() {
+            shared.send(Event::Failed("Your fixed region is on a screen that isn't connected. Settings › Capture changes it.".into()));
+        }
+        return on_screen;
     }
     let full = screen_picture(screen, false)?;
     let skip = [HOST_HWND.load(Ordering::SeqCst)];
@@ -2039,13 +2043,22 @@ unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
 
 /// The bar (when it's wanted) and the ticking.
 unsafe fn recording_begins(s: &crate::settings::Settings, plan: Planned) {
+    RECORDING.store(true, Ordering::SeqCst);
     if let (true, Some(state)) = (s.record_bar && !plan.game, bar_state()) {
         crate::recbar::show(plan.area, state);
     }
     SetTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, REC_TIMER, 200, None);
 }
 
+/// A recording runs, or counts down. (One before it may still be being saved.)
+pub fn recording() -> bool {
+    RECORDING.load(Ordering::SeqCst)
+}
+
+static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 unsafe fn recording_over() {
+    RECORDING.store(false, Ordering::SeqCst);
     KillTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, REC_TIMER);
     crate::recbar::hide();
     set_tray_tip(crate::APP_NAME);

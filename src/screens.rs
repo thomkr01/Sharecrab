@@ -379,8 +379,9 @@ unsafe extern "system" fn bar_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             }
             0
         }
+        // Closed as by its hotkey: it stays closed at the next start.
         WM_RBUTTONUP => {
-            DestroyWindow(w);
+            crate::native::run(crate::settings::Action::ActionsToolbar, false);
             0
         }
         WM_ERASEBKGND => 1,

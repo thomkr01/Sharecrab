@@ -1004,7 +1004,8 @@ impl App {
                 }
                 Event::Status(m) => self.toast(m, false),
                 Event::Recording(r) => {
-                    self.recording = r;
+                    // (One that's saved now doesn't end the next one.)
+                    self.recording = r || crate::native::recording();
                     if r {
                         self.toast("Recording… press the same hotkey again (or Stop) to finish.", false);
                     }
