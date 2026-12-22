@@ -39,7 +39,11 @@ pub fn ask(s: &Settings, img: &RgbaImage) -> Result<String, String> {
         }]
     })
     .to_string();
-    let mut req = ureq::post(s.ai_endpoint.trim()).config().http_status_as_error(false).build().header("Content-Type", "application/json").header("User-Agent", "Sharecrab");
+    let mut req = ureq::post(s.ai_endpoint.trim()).config().http_status_as_error(false)
+        .timeout_connect(Some(std::time::Duration::from_secs(30)))
+        // A model on this PC can think for minutes.
+        .timeout_recv_response(Some(std::time::Duration::from_secs(600)))
+        .build().header("Content-Type", "application/json").header("User-Agent", "Sharecrab");
     let key = crate::cloud::kept(KEY_NAME);
     if let Some(k) = &key {
         req = req.header("Authorization", &format!("Bearer {k}"));

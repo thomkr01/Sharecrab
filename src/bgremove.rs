@@ -15,7 +15,7 @@ pub fn model_dir() -> std::path::PathBuf {
 /// Fetch the small model into Sharecrab's Models folder.
 pub fn download_small() -> Result<std::path::PathBuf, String> {
     use std::io::Read;
-    let mut r = ureq::get(SMALL_MODEL).header("User-Agent", "Sharecrab").call().map_err(|e| e.to_string())?;
+    let mut r = crate::cloud::agent().get(SMALL_MODEL).header("User-Agent", "Sharecrab").call().map_err(|e| e.to_string())?;
     let mut data = Vec::new();
     r.body_mut().as_reader().take(64 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
     if data.len() < 1_000_000 {

@@ -153,7 +153,7 @@ fn remove_at(s: &Settings, key: &str, imgur: &str, catbox: &str) -> Result<(), S
         }
         _ => return crate::cloud::remove(s, host, id),
     };
-    let request = ureq::delete(format!("{imgur}/image/{id}")).config().http_status_as_error(false).build().header("User-Agent", "Sharecrab");
+    let request = crate::cloud::agent().delete(format!("{imgur}/image/{id}")).config().http_status_as_error(false).build().header("User-Agent", "Sharecrab");
     let (status, text) = crate::cloud::answer(request.header("Authorization", &format!("Client-ID {client}")).call())?;
     if (200..300).contains(&status) && fill("{json:success}", &text).as_deref() == Some("true") {
         return Ok(());
@@ -338,7 +338,7 @@ fn post_file(u: &Uploader, path: &Path) -> Result<String, Failure> {
     body.extend_from_slice(&data);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
-    let mut req = ureq::post(u.request_url.trim())
+    let mut req = crate::cloud::agent().post(u.request_url.trim())
         .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
         .header("User-Agent", "Sharecrab");
     for (k, v) in &u.headers {

@@ -141,8 +141,28 @@ pub fn body(data: Vec<u8>) -> ureq::SendBody<'static> {
     ureq::SendBody::from_owned_reader(crate::upload::Stoppable::new(data))
 }
 
+/// For everything sent and fetched: a server that can't be reached, or says nothing once it has
+/// it all, is given up on. The sending itself takes as long as it takes, and can be stopped.
+pub fn agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| agent_waiting(std::time::Duration::from_secs(120)))
+}
+
+fn agent_waiting(answer: std::time::Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(std::time::Duration::from_secs(30)))
+        .timeout_recv_response(Some(answer))
+        // Each piece, not all of them together.
+        .timeout_per_read(Some(answer))
+        .timeout_per_write(Some(answer))
+        // Nothing is kept between uploads.
+        .max_idle_connections(0)
+        .build()
+        .new_agent()
+}
+
 pub fn post(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
-    ureq::post(url).config().http_status_as_error(false).build().header("User-Agent", "Sharecrab")
+    agent().post(url).config().http_status_as_error(false).build().header("User-Agent", "Sharecrab")
 }
 
 // ---------------------------------------------------------------- keeping the sign-in
@@ -379,7 +399,7 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<(String, String
             let base = "https://graph.microsoft.com/v1.0/me/drive/special/approot";
             let id = if data.len() <= 4 * 1024 * 1024 {
                 let url = format!("{base}:/{}:/content?@microsoft.graph.conflictBehavior=rename", enc(&name));
-                let (st, text) = answer(ureq::put(&url).config().http_status_as_error(false).build().header("Authorization", &auth).send(crate::cloud::body(data.clone())))?;
+                let (st, text) = answer(agent().put(&url).config().http_status_as_error(false).build().header("Authorization", &auth).send(crate::cloud::body(data.clone())))?;
                 field(&ok(st, &text, "uploading")?, &["id"])
             } else {
                 // Bigger files go in pieces (multiples of 320 KiB).
@@ -392,7 +412,7 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<(String, String
                 for (i, part) in data.chunks(piece).enumerate() {
                     let from = i * piece;
                     let (st, text) = answer(
-                        ureq::put(&to)
+                        agent().put(&to)
                             .config()
                             .http_status_as_error(false)
                             .build()
@@ -422,7 +442,7 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<(String, String
             };
             ok(st, &text, "starting the upload")?;
             let place = place.ok_or("Google Drive gave no upload address")?;
-            let (st, text) = answer(ureq::put(&place).config().http_status_as_error(false).build().send(crate::cloud::body(data.clone())))?;
+            let (st, text) = answer(agent().put(&place).config().http_status_as_error(false).build().send(crate::cloud::body(data.clone())))?;
             let id = field(&ok(st, &text, "uploading")?, &["id"]).ok_or("Google Drive didn't say where the file went")?;
             let body = serde_json::json!({ "role": "reader", "type": "anyone" }).to_string();
             let (st, text) = answer(post(&format!("https://www.googleapis.com/drive/v3/files/{id}/permissions")).header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
@@ -448,7 +468,7 @@ pub fn remove(s: &Settings, host: &str, id: &str) -> Result<(), String> {
         answer(post("https://api.dropboxapi.com/2/files/delete_v2").header("Authorization", &auth).header("Content-Type", "application/json").send(body))?
     } else {
         let at = if svc == Service::OneDrive { "https://graph.microsoft.com/v1.0/me/drive/items" } else { "https://www.googleapis.com/drive/v3/files" };
-        answer(ureq::delete(format!("{at}/{}", enc(id))).config().http_status_as_error(false).build().header("Authorization", &auth).call())?
+        answer(agent().delete(format!("{at}/{}", enc(id))).config().http_status_as_error(false).build().header("Authorization", &auth).call())?
     };
     gone(svc.short(), st, &text)
 }
@@ -464,6 +484,28 @@ fn gone(name: &str, status: u16, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that takes everything and says nothing doesn't hold an upload for ever.
+    #[test]
+    fn a_silent_server_is_given_up_on() {
+        use std::io::Read;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let taken = std::thread::spawn(move || {
+            let (mut c, _) = server.accept().unwrap();
+            let (mut all, mut buf) = (0, [0; 4096]);
+            while let Ok(n @ 1..) = c.read(&mut buf) {
+                all += n;
+            }
+            all
+        });
+        let start = std::time::Instant::now();
+        let r = agent_waiting(std::time::Duration::from_millis(300)).post(&url).send(body(vec![7; 50_000]));
+        assert!(matches!(r, Err(ureq::Error::Timeout(_))), "{r:?}");
+        assert!(start.elapsed().as_secs() < 5);
+        drop(r);
+        assert!(taken.join().unwrap() > 50_000, "it had everything");
+    }
 
     #[test]
     fn only_a_yes_is_deleted() {

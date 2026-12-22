@@ -368,7 +368,7 @@ pub fn share_link_with(s: &Settings, service: crate::settings::ShareService, url
                 return Err("Pushbullet needs your access token (Destinations \u{203A} Share links)".into());
             }
             let body = serde_json::json!({"type": "link", "title": "Sharecrab", "url": url}).to_string();
-            ureq::post("https://api.pushbullet.com/v2/pushes")
+            crate::cloud::agent().post("https://api.pushbullet.com/v2/pushes")
                 .header("Access-Token", s.pushbullet_token.trim())
                 .header("Content-Type", "application/json")
                 .send(body.as_bytes())
@@ -998,7 +998,7 @@ pub fn link_file_name(link: &str, content_type: &str) -> String {
 
 fn fetch_link(s: &Settings, link: &str) -> Result<PathBuf, String> {
     use std::io::Read;
-    let mut resp = ureq::get(link).header("User-Agent", "Sharecrab").call().map_err(|e| e.to_string())?;
+    let mut resp = crate::cloud::agent().get(link).header("User-Agent", "Sharecrab").call().map_err(|e| e.to_string())?;
     let kind = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let name = link_file_name(link, &kind);
     let mut data = Vec::new();
