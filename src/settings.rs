@@ -1084,6 +1084,24 @@ impl Settings {
         true
     }
 
+    /// The custom uploader in use was edited: its entry among the saved ones follows, so another one
+    /// can be picked and this one again without losing it.
+    pub fn keep_uploader(&mut self, before: &Uploader) {
+        if self.uploader == *before {
+            return;
+        }
+        let listed = self.custom_uploaders.contains(&self.uploader);
+        let list = &mut self.custom_uploaders;
+        if listed {
+            // Another one came in: one that was only typed goes into the list.
+            if !before.request_url.is_empty() && !list.iter().any(|u| u.name == before.name) {
+                list.push(before.clone());
+            }
+        } else if let Some(at) = list.iter().position(|u| u == before).or_else(|| list.iter().position(|u| u.name == before.name)) {
+            list[at] = self.uploader.clone();
+        }
+    }
+
     /// Give later rows that repeat an earlier row's keys no key ("None"). True when any changed.
     pub fn clear_duplicate_hotkeys(&mut self) -> bool {
         let mut seen = Vec::new();
@@ -1139,6 +1157,28 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Editing the uploader in use edits its saved entry; picking another one edits nothing.
+    #[test]
+    fn the_saved_uploader_follows() {
+        fn named(name: &str) -> Uploader {
+            Uploader { name: name.into(), ..Default::default() }
+        }
+        let mut s = Settings { uploader: named("a"), custom_uploaders: vec![named("a"), named("b")], ..Default::default() };
+        let mut change = |f: fn(&mut Settings)| {
+            let before = s.uploader.clone();
+            f(&mut s);
+            s.keep_uploader(&before);
+            s.custom_uploaders.iter().map(|u| format!("{} {}", u.name, u.request_url)).collect::<Vec<_>>()
+        };
+        assert_eq!(change(|s| s.uploader.request_url = "x".into()), ["a x", "b "]);
+        assert_eq!(change(|s| s.uploader.name = "c".into()), ["c x", "b "]);
+        assert_eq!(change(|s| s.uploader = s.custom_uploaders[1].clone()), ["c x", "b "]);
+        assert_eq!(change(|s| s.uploader.request_url = "y".into()), ["c x", "b y"]);
+        // One that was only typed stays when another is brought in.
+        assert_eq!(change(|s| s.custom_uploaders.clear()), Vec::<String>::new());
+        assert_eq!(change(|s| (s.uploader, s.custom_uploaders) = (named("n"), vec![named("n")])), ["n ", "b y"]);
+    }
 
     /// A damaged settings file gives the last good copy, and never takes that copy's place.
     #[test]

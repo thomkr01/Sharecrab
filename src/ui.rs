@@ -738,6 +738,7 @@ impl App {
         let before = self.shared.settings();
         let mut s = before.clone();
         f(&mut s);
+        s.keep_uploader(&before.uploader);
         if s == before {
             return;
         }
