@@ -209,6 +209,9 @@ pub struct Editor {
     menu_at: Option<Pos2>,
 }
 
+/// From where, which way and how far.
+type Ray = (Pos2, Vec2, f32);
+
 /// A guideline being shown: a vertical line at x or a horizontal one at y (picture pixels).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Guide {
@@ -642,6 +645,55 @@ impl Editor {
         d
     }
 
+    /// The same along one way only (`from + way * t`, the drawn edge `out` further on, `t` at
+    /// least `least`): how far to go for the nearest line across it. `kinds` as for a value,
+    /// across and down.
+    fn snap_along(&mut self, (from, way, t): Ray, least: f32, out: Vec2, kinds: [Option<u8>; 2], skip: &[usize], tol: f32, alt: bool) -> f32 {
+        let p = from + way * t + out;
+        let (mx, my) = ([(p.x, kinds[0])], [(p.y, kinds[1])]);
+        let (before, shown) = (self.held, self.guide_lines.len());
+        let d = self.snap_values(if way.x != 0.0 { &mx } else { &[] }, if way.y != 0.0 { &my } else { &[] }, skip, tol, alt);
+        self.guide_lines.truncate(shown);
+        // Only one of the two can be met exactly: the nearer, or the one it was on. A line that's
+        // almost along the way is met too far off.
+        let mut best: Option<(f32, usize, f32)> = None;
+        for (i, d, way_i) in [(0, d.x, way.x), (1, d.y, way.y)] {
+            let far = d.abs() / way_i.abs() * way.length();
+            let far_here = far - if before[i].is_some() { tol * TAKE_OVER } else { 0.0 };
+            if self.held[i].is_some() && far <= tol * LET_GO * 1.5 && t + d / way_i >= least && best.is_none_or(|b| far_here < b.0) {
+                best = Some((far_here, i, d / way_i));
+            }
+        }
+        let on = best.map(|b| b.1);
+        for i in 0..2 {
+            match self.held[i] {
+                Some((_, at)) if on == Some(i) => self.guide_lines.push(if i == 0 { Guide::V(at) } else { Guide::H(at) }),
+                _ => self.held[i] = None,
+            }
+        }
+        t + best.map_or(0.0, |b| b.2)
+    }
+
+    /// Where a point goes with Shift: straight from `from` in steps of 45 degrees, or (a box) as
+    /// far across as down; at most to the picture's edge.
+    fn straight(&mut self, from: Pos2, to: Pos2, square: bool, out: f32, skip: &[usize], tol: f32, alt: bool) -> Pos2 {
+        let d = to - from;
+        let sign = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+        let (way, t) = if square {
+            (vec2(sign(d.x), sign(d.y)), d.x.abs().max(d.y.abs()))
+        } else {
+            use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
+            const H: f32 = FRAC_1_SQRT_2;
+            let ways = [vec2(1.0, 0.0), vec2(H, H), vec2(0.0, 1.0), vec2(-H, H), vec2(-1.0, 0.0), vec2(-H, -H), vec2(0.0, -1.0), vec2(H, -H)];
+            let way = ways[((d.angle() / FRAC_PI_4).round() as i32).rem_euclid(8) as usize];
+            (way, d.dot(way))
+        };
+        let room = |from: f32, way: f32, size: u32| if way == 0.0 { f32::INFINITY } else { ((if way > 0.0 { size as f32 } else { 0.0 }) - from) / way };
+        let t = t.min(room(from.x, way.x, self.base.width())).min(room(from.y, way.y, self.base.height())).max(0.0);
+        let t = self.snap_along((from, way, t), 0.0, way * out, [None; 2], skip, tol, alt);
+        from + way * t
+    }
+
     /// The box the selection's grips sit on, and its turn: a single turnable shape's own (turned)
     /// box, else the box around everything selected.
     fn sel_frame(&self) -> Option<(Rect, f32)> {
@@ -781,17 +833,23 @@ impl Editor {
                     1 => vec![(max.y + pad.1.y, Some(2))],
                     _ => vec![],
                 };
-                let snap = self.snap_values(&mx, &my, &sel, tol, alt);
-                if sx < 0 { min.x += snap.x } else if sx > 0 { max.x += snap.x }
-                if sy < 0 { min.y += snap.y } else if sy > 0 { max.y += snap.y }
                 // Text and steps (or Shift) keep their proportions at a corner.
                 let only_text = sel.iter().all(|&i| matches!(orig.get(i), Some(Shape::Text { .. } | Shape::Step { .. })));
-                if (only_text || keep_shape) && sx != 0 && sy != 0 && from.height() > 0.5 {
-                    let k = ((max.y - min.y) / from.height()).abs().max(0.05);
-                    let w = from.width() * k;
-                    if sx < 0 { min.x = max.x - w } else { max.x = min.x + w }
-                }
-                let to = Rect::from_two_pos(min, max);
+                let to = if (only_text || keep_shape) && sx != 0 && sy != 0 && from.height() > 0.5 {
+                    // From the corner that stays, by its height.
+                    let stays = pos2(if sx < 0 { max.x } else { min.x }, if sy < 0 { max.y } else { min.y });
+                    let way = vec2(sx as f32 * from.width() / from.height(), sy as f32);
+                    let least = 0.05 * from.height();
+                    let t = (max.y - min.y).abs().max(least);
+                    let out = vec2(if sx < 0 { -pad.0.x } else { pad.1.x }, if sy < 0 { -pad.0.y } else { pad.1.y });
+                    let t = self.snap_along((stays, way, t), least, out, [mx[0].1, my[0].1], &sel, tol, alt);
+                    Rect::from_two_pos(stays, stays + way * t)
+                } else {
+                    let snap = self.snap_values(&mx, &my, &sel, tol, alt);
+                    if sx < 0 { min.x += snap.x } else if sx > 0 { max.x += snap.x }
+                    if sy < 0 { min.y += snap.y } else if sy > 0 { max.y += snap.y }
+                    Rect::from_two_pos(min, max)
+                };
                 for &i in &sel {
                     if let (Some(s), Some(o)) = (self.shapes.get_mut(i), orig.get(i)) {
                         *s = o.clone();
@@ -801,7 +859,15 @@ impl Editor {
                 self.sel_drag = Some(SelDrag::Resize { sx, sy, start, from, angle, orig });
             }
             Some(SelDrag::End { end, orig }) => {
-                let q = self.snap_point(p, &sel, tol, alt);
+                // Shift: straight from its other end.
+                let other = match sel.first().and_then(|&i| self.shapes.get(i)) {
+                    Some(Shape::Line { a, b, .. } | Shape::Arrow { a, b, .. }) if keep_shape => Some(if end { *a } else { *b }),
+                    _ => None,
+                };
+                let q = match other {
+                    Some(o) => self.straight(o, p, false, 0.0, &sel, tol, alt),
+                    None => self.snap_point(p, &sel, tol, alt),
+                };
                 if let (Some(&i), true) = (sel.first(), sel.len() == 1) {
                     if let Some(Shape::Line { a, b, .. } | Shape::Arrow { a, b, .. }) = self.shapes.get_mut(i) {
                         if end { *b = q } else { *a = q }
@@ -1533,7 +1599,7 @@ impl Editor {
     }
 
     /// Both ends of what's drawn from `a` to `b`, on the guidelines near them: a box with its
-    /// outside, as it's drawn.
+    /// outside, as it's drawn. Shift: a straight line, a square or a circle.
     fn line_up(&mut self, a: Pos2, b: Pos2, mods: Modifiers) -> (Pos2, Pos2) {
         let half = match self.tool {
             Tool::Rect | Tool::Ellipse if !self.fill => self.width / 2.0,
@@ -1541,6 +1607,10 @@ impl Editor {
         };
         let out = vec2(if b.x < a.x { -half } else { half }, if b.y < a.y { -half } else { half });
         let a = a + vec2(if self.start_on[0] { out.x } else { 0.0 }, if self.start_on[1] { out.y } else { 0.0 });
+        if mods.shift {
+            let line = matches!(self.tool, Tool::Arrow | Tool::Line);
+            return (a, self.straight(a, b, !line, half, &[], self.catch(), mods.alt));
+        }
         (a, self.snap_point(b + out, &[], self.catch(), mods.alt) - out)
     }
 
@@ -3103,6 +3173,71 @@ mod tests {
         assert!((r.min.x - 95.0).abs() < 0.01 && (r.max.x - 605.0).abs() < 0.01, "{r:?}");
         drag(&mut e, Pos2::new(98.0, 400.0), Pos2::new(107.0, 490.0));
         assert!(outer_bounds(&e.shapes[3]).width() > 8.0, "{:?}", e.shapes[3]);
+    }
+
+    /// Shift: lines in steps of 45 degrees, true squares and circles, also on a guideline, at the
+    /// picture's edge and when the end of a line or a corner is dragged later.
+    #[test]
+    fn shift_draws_straight() {
+        let shift = Modifiers { shift: true, ..Default::default() };
+        let mut e = white(900, 700);
+        let mut draw = |tool: Tool, a: Pos2, b: Pos2| {
+            e.place(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0)), 1.0);
+            e.tool = tool;
+            e.begin_drag(e.to_screen(a), shift);
+            e.drag(e.to_screen(b), shift);
+            let s = e.live.clone().unwrap();
+            e.end_drag(e.to_screen(b));
+            (s, e.guide_lines.clone())
+        };
+        let p = Pos2::new;
+        let (s, _) = draw(Tool::Arrow, p(200.0, 200.0), p(400.0, 230.0));
+        assert!(matches!(s, Shape::Arrow { a, b, .. } if a.y == b.y && (b.x - 400.0).abs() < 0.1), "{s:?}");
+        let (s, _) = draw(Tool::Line, p(300.0, 500.0), p(390.0, 420.0));
+        assert!(matches!(s, Shape::Line { a, b, .. } if ((b.x - a.x) + (b.y - a.y)).abs() < 0.01 && b.x > 380.0), "{s:?}");
+        // The picture's middle is at 450: the side goes there, and the box stays square.
+        let (s, g) = draw(Tool::Rect, p(300.0, 100.0), p(441.0, 130.0));
+        let r = outer_bounds(&s);
+        assert!((r.max.x - 450.0).abs() < 0.01 && (r.width() - r.height()).abs() < 0.01, "{r:?}");
+        assert_eq!(g, [Guide::V(450.0)]);
+        // Up and to the left, further than there's room above.
+        let (s, _) = draw(Tool::Ellipse, p(800.0, 80.0), p(560.0, 40.0));
+        let r = bounds(&s);
+        assert!((r.width() - r.height()).abs() < 0.01 && (r.width() - 80.0).abs() < 3.0, "{r:?}");
+
+        // The end of a line that's there.
+        e.tool = Tool::Select;
+        e.guides = false;
+        e.selected = vec![0];
+        e.sel_drag = Some(SelDrag::End { end: true, orig: e.shapes.clone() });
+        e.drag_select(p(212.0, 380.0), 5.0, false, true);
+        assert!(matches!(e.shapes[0], Shape::Arrow { a, b, .. } if a.x == b.x && (b.y - 380.0).abs() < 0.1), "{:?}", e.shapes[0]);
+        // A corner with Shift: the line shown is the one its side is on.
+        e.guides = true;
+        e.sel_drag = None;
+        let of = |a, b| Shape::Rect { a, b, color: COLORS[0], width: 4.0, fill: false, angle: 0.0 };
+        e.shapes = vec![of(p(100.0, 100.0), p(300.0, 200.0)), of(p(452.0, 500.0), p(600.0, 600.0))];
+        e.guide_lines.clear();
+        e.sel_drag = Some(SelDrag::Resize { sx: 1, sy: 1, start: p(300.0, 200.0), from: bounds(&e.shapes[0]), angle: 0.0, orig: e.shapes.clone() });
+        e.drag_select(p(400.0, 271.0), 8.0, false, true);
+        let (r, o) = (bounds(&e.shapes[0]), outer_bounds(&e.shapes[0]));
+        assert!((r.width() - 2.0 * r.height()).abs() < 0.01, "{r:?}");
+        assert!((o.max.x - 450.0).abs() < 0.01 && e.guide_lines == [Guide::V(450.0)], "{o:?} {:?}", e.guide_lines);
+        // A narrow one doesn't shoot off to a line its side comes near, nor fall together on one
+        // at the side that stays.
+        let mut pull = |b: Pos2, top: f32, to: Pos2| {
+            e.shapes[0] = of(p(400.0, 100.0), b);
+            e.shapes[1] = of(p(452.0, top), p(600.0, top + 60.0));
+            e.guide_lines.clear();
+            e.held = [None; 2];
+            e.sel_drag = Some(SelDrag::Resize { sx: 1, sy: 1, start: b, from: bounds(&e.shapes[0]), angle: 0.0, orig: e.shapes.clone() });
+            e.drag_select(to, 10.0, false, true);
+            (bounds(&e.shapes[0]).height(), e.guide_lines.clone())
+        };
+        let (h, g) = pull(p(441.0, 400.0), 600.0, p(441.0, 420.0));
+        assert!((h - 320.0).abs() < 0.01 && g.is_empty(), "{h} {g:?}");
+        let (h, g) = pull(p(420.0, 200.0), 100.0, p(420.0, 107.0));
+        assert!((h - 7.0).abs() < 0.01 && g.is_empty(), "{h} {g:?}");
     }
 
     /// Copy and paste, cut and duplicate of drawn things; pasting again lands further along.
