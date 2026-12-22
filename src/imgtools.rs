@@ -795,8 +795,8 @@ mod corner_tests {
 
 #[cfg(windows)]
 pub(crate) mod viewer {
-    //! The viewer has its own event loop. Opening a file never starts a second tray
-    //! host, runs setup, or changes startup or hotkey preferences.
+    //! The viewer: a window of the running Sharecrab for a picture opened there, else a program of its
+    //! own. That one never starts a second tray host, runs setup, or changes startup or hotkey preferences.
     use crate::associations::{IMAGES, VIDEOS};
     use crate::icons::{geo::Color32, icon, lit, pal, text_font, Tipped, BODY};
     use gpui::{
@@ -814,20 +814,33 @@ pub(crate) mod viewer {
         sync::Arc,
     };
     static PREFERRED: AtomicBool = AtomicBool::new(false);
+    /// The running Sharecrab, when this is it.
+    static HERE: std::sync::OnceLock<Arc<crate::tasks::Shared>> = std::sync::OnceLock::new();
 
     pub fn set_preferred(on: bool) {
         PREFERRED.store(on, Ordering::Relaxed);
     }
 
-    fn launch(path: &Path) -> bool {
+    /// From now on pictures open in this program: a new one takes far longer to start.
+    pub fn open_here(shared: Arc<crate::tasks::Shared>) {
+        let _ = HERE.set(shared);
+    }
+
+    /// In a program of its own, in the place of the viewer window `instead` when there is one.
+    /// `instead`: the window it takes the place of, and that one's place from before it filled the screen.
+    fn launch(path: &Path, instead: Option<(isize, Place)>) -> std::io::Result<std::process::Child> {
+        let instead = instead.map(|(w, p)| [w.to_string(), p.map(|n| n.to_string()).join(",")]);
         std::env::current_exe()
-            .and_then(|exe| {
-                std::process::Command::new(exe)
-                    .arg("--view")
-                    .arg(path)
-                    .spawn()
-            })
-            .is_ok()
+            .and_then(|exe| std::process::Command::new(exe).arg("--view").arg(path).args(instead.into_iter().flatten()).spawn())
+    }
+
+    fn is_video(path: &Path) -> bool {
+        VIDEOS.contains(&extension(path).as_str())
+    }
+
+    /// Videos and GIFs play in a program of their own: a damaged one can't stop the hotkeys or a recording.
+    fn plays(path: &Path) -> bool {
+        is_video(path) || is_gif(path)
     }
 
     fn known(path: &Path) -> bool {
@@ -864,7 +877,9 @@ pub(crate) mod viewer {
 
     /// Open a picture of any kind the viewer knows in the running Sharecrab's editor, or start it.
     fn edit(path: &Path) {
-        if let Ok(exe) = std::env::current_exe() {
+        if let Some(app) = HERE.get() {
+            app.send(crate::tasks::Event::EditFile(path.to_path_buf()));
+        } else if let Ok(exe) = std::env::current_exe() {
             let _ = std::process::Command::new(exe).arg("--edit").arg(path).spawn();
         }
     }
@@ -897,7 +912,16 @@ pub(crate) mod viewer {
     }
 
     pub fn open_preferred(path: &Path) -> bool {
-        PREFERRED.load(Ordering::Relaxed) && supported_file(path) && launch(path)
+        if !PREFERRED.load(Ordering::Relaxed) || !supported_file(path) {
+            return false;
+        }
+        match HERE.get() {
+            Some(app) if !plays(path) => {
+                app.send(crate::tasks::Event::View(path.to_path_buf()));
+                true
+            }
+            _ => launch(path, None).is_ok(),
+        }
     }
 
     fn frames(input: image::Frames<'_>, colours: Option<ColorProfile>) -> Result<Vec<Frame>, String> {
@@ -968,14 +992,73 @@ pub(crate) mod viewer {
         Ok(decode(path, &extension(path))?.swap_remove(0).into_buffer())
     }
 
-    fn picture(path: &Path) -> Result<Arc<RenderImage>, String> {
+    /// As the window draws them: blue, green, red.
+    fn frames_to_draw(path: &Path) -> Result<Vec<Frame>, String> {
         let mut data = decode(path, &extension(path))?;
         for frame in &mut data {
             for p in frame.buffer_mut().pixels_mut() {
                 p.0.swap(0, 2);
             }
         }
+        Ok(data)
+    }
+
+    /// In the running Sharecrab (`here`) another program reads the file: a damaged or huge one
+    /// that stops it doesn't stop the hotkeys or a recording.
+    fn picture(path: &Path, here: bool) -> Result<Arc<RenderImage>, String> {
+        let data = if here { decoded_by_other(path)? } else { frames_to_draw(path)? };
         Ok(Arc::new(RenderImage::new(data)))
+    }
+
+    /// `--decode`: the picture goes to the program that asked. For each frame six numbers (width,
+    /// height, place, how long it shows as a fraction), then its pixels. No width: what went wrong.
+    pub fn decode_for_other(path: &Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        let mut head = |n: [u32; 6], data: &[u8]| {
+            out.write_all(&n.map(u32::to_le_bytes).concat())?;
+            // (In parts: the standard output looks through each for its last line.)
+            data.chunks(1 << 20).try_for_each(|d| out.write_all(d))?;
+            out.flush()
+        };
+        match frames_to_draw(path) {
+            Ok(frames) => frames.iter().try_for_each(|f| {
+                let (n, d) = f.delay().numer_denom_ms();
+                head([f.buffer().width(), f.buffer().height(), f.left(), f.top(), n, d], f.buffer())
+            }),
+            Err(e) => head([0, e.len() as u32, 0, 0, 0, 0], e.as_bytes()),
+        }
+    }
+
+    fn decoded_by_other(path: &Path) -> Result<Vec<Frame>, String> {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        const DAMAGED: &str = "This picture is damaged or too large";
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut other = Command::new(exe).arg("--decode").arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let mut from = other.stdout.take().ok_or("No output")?;
+        let mut read = || -> Result<Vec<Frame>, String> {
+            let (mut frames, mut left) = (Vec::new(), LIMIT * 4);
+            let mut head = [0u8; 24];
+            while from.read_exact(&mut head).is_ok() {
+                let n = |i: usize| u32::from_le_bytes([head[i * 4], head[i * 4 + 1], head[i * 4 + 2], head[i * 4 + 3]]);
+                let size = if n(0) == 0 { n(1) as u64 } else { n(0) as u64 * n(1) as u64 * 4 };
+                left = left.checked_sub(size).ok_or(DAMAGED)?;
+                let mut data = Vec::new();
+                data.try_reserve_exact(size as usize).map_err(|_| "Not enough memory for this picture")?;
+                (&mut from).take(size).read_to_end(&mut data).map_err(|e| e.to_string())?;
+                if n(0) == 0 {
+                    return Err(String::from_utf8_lossy(&data).into_owned());
+                }
+                let pixels = image::RgbaImage::from_raw(n(0), n(1), data).ok_or(DAMAGED)?;
+                frames.push(Frame::from_parts(pixels, n(2), n(3), image::Delay::from_numer_denom_ms(n(4), n(5).max(1))));
+            }
+            Ok(frames)
+        };
+        let frames = read();
+        drop(from);
+        let ended = other.wait().is_ok_and(|s| s.success());
+        frames.and_then(|f| if ended && !f.is_empty() { Ok(f) } else { Err(DAMAGED.into()) })
     }
 
     const BAR: f32 = 60.;
@@ -1365,8 +1448,21 @@ pub(crate) mod viewer {
         }
     }
 
-    struct Viewer {
+    pub const SIZE: (f32, f32) = (960., 640.);
+    pub const LEAST: (f32, f32) = (600., 390.);
+
+    pub fn title(path: &Path) -> String {
+        format!("{} — Sharecrab Viewer", path.file_name().unwrap_or_default().to_string_lossy())
+    }
+
+    pub struct Viewer {
         path: PathBuf,
+        /// In the running Sharecrab, not in a program of its own.
+        here: bool,
+        /// A program was started that takes this window's place.
+        leaving: bool,
+        /// Where the window was before it filled the screen.
+        place: Place,
         /// A video is being edited.
         edit: Option<Edit>,
         media: Media,
@@ -1382,10 +1478,10 @@ pub(crate) mod viewer {
     }
 
     impl Viewer {
-        fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        pub fn new(path: PathBuf, here: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            let mut viewer = Self { path, edit: None, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), focus };
+            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), focus };
             viewer.load(window, cx);
             viewer
         }
@@ -1393,13 +1489,31 @@ pub(crate) mod viewer {
         fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             let path = self.path.clone();
             self.edit = None;
-            window.set_window_title(&format!(
-                "{} — Sharecrab Viewer",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            ));
+            window.set_window_title(&title(&path));
+            // It takes this window's place, and closes it once it's there.
+            if self.here && path.is_file() && plays(&path) {
+                if let Ok(mut other) = launch(&path, Some((crate::ui::hwnd_of(window), self.place))) {
+                    self.leaving = true;
+                    cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                        // Still here: it didn't come, and mustn't any more.
+                        let _ = this.update(cx, |view, cx| {
+                            let _ = other.kill();
+                            view.leaving = false;
+                            view.show(Media::Note("Couldn't open the file".into()));
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                } else {
+                    self.show(Media::Note("Couldn't open the file".into()));
+                    cx.notify();
+                }
+                return;
+            }
             let media = if !path.is_file() {
                 Media::Note("File not found".into())
-            } else if VIDEOS.contains(&extension(&path).as_str()) || is_gif(&path) {
+            } else if plays(&path) {
                 let video = Video::open(path.clone(), 0.);
                 if !is_gif(&path) {
                     let length = video.length.clone();
@@ -1410,8 +1524,8 @@ pub(crate) mod viewer {
                 if !self.loading {
                     self.loading = true;
                     let job = cx.background_spawn({
-                        let path = path.clone();
-                        async move { picture(&path) }
+                        let (path, here) = (path.clone(), self.here);
+                        async move { picture(&path, here) }
                     });
                     cx.spawn_in(window, async move |this, cx| {
                         let loaded = job.await;
@@ -1420,8 +1534,8 @@ pub(crate) mod viewer {
                             if view.path == path {
                                 view.show(loaded.map(Media::Picture).unwrap_or_else(Media::Note));
                                 cx.notify();
-                            } else if !matches!(view.media, Media::Video(_)) {
-                                // Another file was chosen meanwhile.
+                            } else if !plays(&view.path) {
+                                // Another picture was chosen meanwhile.
                                 view.load(window, cx);
                             }
                         });
@@ -1447,6 +1561,9 @@ pub(crate) mod viewer {
         }
 
         fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+            if self.leaving {
+                return;
+            }
             if let Some(path) = neighbour(&self.path, forward) {
                 self.path = path;
                 self.load(window, cx);
@@ -1716,11 +1833,14 @@ pub(crate) mod viewer {
 
         /// A button was pressed.
         fn press(&mut self, action: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+            if self.leaving {
+                return;
+            }
             match action {
                 _ if self.edit.is_some() => self.edit_action(action, window, cx),
                 "Edit video" => self.start_edit(window, cx),
                 "Edit photo" => edit(&self.path),
-                "Full screen" => window.toggle_fullscreen(),
+                "Full screen" => self.full_screen(window),
                 "Open file location" => crate::tasks::show_in_folder(&self.path),
                 _ => {
                     if let Media::Video(video) = &mut self.media {
@@ -1731,7 +1851,22 @@ pub(crate) mod viewer {
             cx.notify();
         }
 
+        /// Fill the screen, or go back to the place before.
+        fn full_screen(&mut self, window: &mut Window) {
+            if self.leaving {
+                return;
+            }
+            if !window.is_fullscreen() {
+                self.place = place_of(crate::ui::hwnd_of(window)).map_or(Place::default(), |p| edges(p.rcNormalPosition));
+            }
+            window.toggle_fullscreen();
+        }
+
         fn key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+            // The file chosen isn't the one that's still shown.
+            if self.leaving {
+                return;
+            }
             let k = &e.keystroke;
             let plain = !e.is_held && !k.modifiers.modified();
             if self.asking {
@@ -1744,9 +1879,9 @@ pub(crate) mod viewer {
             }
             if self.edit.is_some() {
                 match k.key.as_str() {
-                    "escape" if plain && window.is_fullscreen() => window.toggle_fullscreen(),
+                    "escape" if plain && window.is_fullscreen() => self.full_screen(window),
                     "escape" if plain => self.edit_action("Cancel", window, cx),
-                    "f11" | "f" if plain => window.toggle_fullscreen(),
+                    "f11" | "f" if plain => self.full_screen(window),
                     "space" if plain => self.edit_action("Play / pause", window, cx),
                     _ => {}
                 }
@@ -1756,14 +1891,14 @@ pub(crate) mod viewer {
             match k.key.as_str() {
                 "left" => self.step(false, window, cx),
                 "right" => self.step(true, window, cx),
-                "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
-                "f11" | "f" if plain => window.toggle_fullscreen(),
+                "escape" if window.is_fullscreen() => self.full_screen(window),
+                "f11" | "f" if plain => self.full_screen(window),
                 // While the next picture is read, another one is still shown: neither key then.
                 "delete" if plain && !self.loading && self.path.is_file() => {
                     self.asking = true;
                     cx.notify();
                 }
-                "c" if k.modifiers.control && !e.is_held && !self.loading && !VIDEOS.contains(&extension(&self.path).as_str()) => self.copy(window, cx),
+                "c" if k.modifiers.control && !e.is_held && !self.loading && !is_video(&self.path) && !matches!(self.media, Media::Note(_)) => self.copy(window, cx),
                 key => {
                     if let Media::Video(video) = &mut self.media {
                         if key == "space" && plain {
@@ -1789,7 +1924,7 @@ pub(crate) mod viewer {
                     if e.click_count == 1 {
                         view.clicked = true;
                     } else if std::mem::take(&mut view.clicked) {
-                        window.toggle_fullscreen();
+                        view.full_screen(window);
                     }
                 }))
                 .min_w_0()
@@ -1994,7 +2129,65 @@ pub(crate) mod viewer {
         }
     }
 
-    pub fn run(path: PathBuf) {
+    /// Left, top, right, bottom of a window.
+    type Place = [i32; 4];
+
+    fn edges(r: windows_sys::Win32::Foundation::RECT) -> Place {
+        [r.left, r.top, r.right, r.bottom]
+    }
+
+    fn place_of(window: isize) -> Option<windows_sys::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
+        unsafe {
+            let mut place: WINDOWPLACEMENT = std::mem::zeroed();
+            place.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            (GetWindowPlacement(window as _, &mut place) != 0).then_some(place)
+        }
+    }
+
+    /// Where a window that fills `screen` goes back to: its place from `before`, or if that was
+    /// on another screen, just as big in the middle of this one.
+    fn back_from_full(screen: Place, before: Place) -> Place {
+        let [l, t, r, b] = before;
+        let [sl, st, sr, sb] = screen;
+        if r <= l || b <= t {
+            return screen;
+        }
+        let (x, y) = (l + (r - l) / 2, t + (b - t) / 2);
+        if (sl..sr).contains(&x) && (st..sb).contains(&y) {
+            return before;
+        }
+        let (w, h) = ((r - l).min(sr - sl), (b - t).min(sb - st));
+        let (l, t) = (sl + (sr - sl - w) / 2, st + (sb - st - h) / 2);
+        [l, t, l + w, t + h]
+    }
+
+    /// Put a window (not shown yet) where `old` is, just as big, and close that one. True: `old`
+    /// filled the screen (it has no title bar then), and was at `before` until then.
+    fn take_place(new: isize, old: isize, before: Place) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, IsWindow, PostMessageW, SetWindowPlacement, GWL_STYLE, WM_CLOSE, WS_CAPTION};
+        unsafe {
+            // (Closed meanwhile: its own place then.)
+            let full = IsWindow(old as _) != 0 && GetWindowLongPtrW(old as _, GWL_STYLE) as u32 & WS_CAPTION != WS_CAPTION;
+            if let Some(mut place) = place_of(old) {
+                if full {
+                    let [left, top, right, bottom] = back_from_full(edges(place.rcNormalPosition), before);
+                    place.rcNormalPosition = windows_sys::Win32::Foundation::RECT { left, top, right, bottom };
+                }
+                // (Twice: a screen of another scale changes the size on the way there.)
+                SetWindowPlacement(new as _, &place);
+                SetWindowPlacement(new as _, &place);
+            }
+            crate::ui::raise_window(new);
+            PostMessageW(old as _, WM_CLOSE, 0, 0);
+            full
+        }
+    }
+
+    /// The viewer as a program of its own, in the place of the viewer window `instead` if given.
+    pub fn run(path: PathBuf, instead: Option<isize>, before: &str) {
+        let mut before = before.split(',').map(|n| n.parse().unwrap_or(0));
+        let before: Place = std::array::from_fn(|_| before.next().unwrap_or(0));
         let path = std::path::absolute(&path).unwrap_or(path);
         crate::icons::run(move |cx: &mut App| {
             cx.on_window_closed(|cx, _| {
@@ -2003,22 +2196,46 @@ pub(crate) mod viewer {
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
+            let bounds = Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(600.), px(390.))),
+                show: instead.is_none(),
+                focus: instead.is_none(),
+                window_min_size: Some(size(px(LEAST.0), px(LEAST.1))),
                 ..Default::default()
             };
             let made = cx.open_window(options, move |window, cx| {
                 crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
-                cx.new(|cx| Viewer::new(path, window, cx))
+                cx.new(|cx| Viewer::new(path, false, window, cx))
             });
             cx.spawn(async move |cx| {
                 let made = made.await;
-                cx.update(|cx| if made.is_err() { cx.quit() } else { cx.activate(true) });
+                let Ok(made) = made else { return cx.update(|cx| cx.quit()) };
+                match (instead, made.update(cx, |_, window, _| crate::ui::hwnd_of(window))) {
+                    (Some(old), Ok(new)) => {
+                        if take_place(new, old, before) {
+                            let _ = made.update(cx, |_, window, _| window.toggle_fullscreen());
+                        }
+                    }
+                    _ => cx.update(|cx| cx.activate(true)),
+                }
             })
             .detach();
         });
+    }
+
+    /// A window that filled a screen goes back on that screen, wherever the screen is.
+    #[test]
+    fn goes_back_on_its_own_screen() {
+        let (first, right, left) = ([0, 0, 2560, 1600], [2560, 0, 4480, 1080], [-1920, -200, 0, 880]);
+        assert_eq!(back_from_full(first, [300, 200, 1500, 1100]), [300, 200, 1500, 1100]);
+        assert_eq!(back_from_full(right, [2700, 100, 3900, 1000]), [2700, 100, 3900, 1000]);
+        assert_eq!(back_from_full(left, [-1800, -100, -600, 800]), [-1800, -100, -600, 800]);
+        // Moved to another screen since: in the middle there, no larger than it.
+        assert_eq!(back_from_full(right, [300, 200, 1500, 1100]), [2920, 90, 4120, 990]);
+        assert_eq!(back_from_full(left, [2700, 0, 5000, 1500]), left);
+        // Not known.
+        assert_eq!(back_from_full(right, [0; 4]), right);
     }
 
     #[test]

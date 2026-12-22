@@ -46,6 +46,8 @@ pub enum Event {
     OpenAbout,
     /// Open this picture in the editor (its toast was clicked).
     EditFile(PathBuf),
+    /// Show this picture in the viewer.
+    View(PathBuf),
     /// What the update check found, in words ("up to date", "couldn't check").
     UpdateStatus(String),
     /// The after-upload window: the file and its link.

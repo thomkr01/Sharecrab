@@ -197,15 +197,20 @@ fn main() -> Ended {
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--view")) {
         if let Some(path) = std::env::args_os().nth(2) {
-            viewer::run(PathBuf::from(path));
+            let more = |i| std::env::args_os().nth(i).and_then(|a| a.into_string().ok()).unwrap_or_default();
+            viewer::run(PathBuf::from(path), more(3).parse().ok(), &more(4));
         }
         return Ok(());
+    }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--decode")) {
+        return std::env::args_os().nth(2).map_or(Ok(()), |path| viewer::decode_for_other(&PathBuf::from(path)).map_err(|e| e.to_string()));
     }
     // Explorer can also launch an executable directly with a single file argument.
     #[cfg(windows)]
     if std::env::args_os().len() == 2 {
         if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| viewer::supported_file(p)) {
-            viewer::run(path);
+            viewer::run(path, None, "");
             return Ok(());
         }
     }
@@ -358,6 +363,7 @@ fn main() -> Ended {
     if shot.is_none() && !bench {
         native::spawn(shared.clone());
         updates::start(shared.clone(), !minimized);
+        viewer::open_here(shared.clone());
     }
     #[cfg(windows)]
     if let Some(p) = edit {

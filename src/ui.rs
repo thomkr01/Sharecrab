@@ -1100,6 +1100,15 @@ impl App {
                     }
                 }
                 Event::EditFile(p) => self.open_editor_file(&p, cx),
+                Event::View(p) => {
+                    self.opening += 1;
+                    let this = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let title = crate::viewer::title(&p);
+                        own_window(cx, &title, crate::viewer::SIZE, Some(crate::viewer::LEAST), Comes::InFront, move |window, cx| cx.new(|cx| crate::viewer::Viewer::new(p, true, window, cx)));
+                        let _ = this.update(cx, |app, _| app.opening -= 1);
+                    });
+                }
                 Event::OpenAbout => {
                     // The About page's update card says the rest (no extra window on top).
                     self.update_hidden = true;
@@ -1745,10 +1754,12 @@ enum Comes {
     Aside,
 }
 
+// The windows on their way, by title.
+thread_local!(static OPENING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) });
+
 /// Open a window of its own in the middle of the screen the pointer is on. Call it from
 /// `cx.defer`: what it draws reads the app. Asked again while it's being opened, nothing more happens.
 fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32), least: Option<(f32, f32)>, comes: Comes, make: impl FnOnce(&mut Window, &mut Cx) -> Entity<V> + 'static) {
-    thread_local!(static OPENING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) });
     let title = title.to_string();
     if OPENING.with_borrow(|o| o.contains(&title)) {
         return;
@@ -2577,11 +2588,14 @@ impl App {
             || self.recording
             || self.editor.is_some()
             || self.opening > 0
+            || OPENING.with_borrow(|o| !o.is_empty())
             || self.leaving.is_some()
             || self.reviews_open != 0
             || self.after_view.is_some()
             || self.before_view.is_some()
-            || !self.pins.is_empty();
+            || !self.pins.is_empty()
+            // Another window of its own, as the viewer's.
+            || cx.windows().len() > 1;
         // (A game in front is fine: the install shows nothing and Sharecrab starts again hidden.)
         if busy {
             return;
