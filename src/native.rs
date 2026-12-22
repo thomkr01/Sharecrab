@@ -1329,21 +1329,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
                 Some(r) => {
                     let wi = capture::window_info(w);
                     let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32 };
-                    // See-through corners and the shadow, when wanted (the window must be in front).
-                    // Only the window: drawn by itself, so nothing behind it or on top of it comes
-                    // along (the screen when it can't draw itself, as some games).
-                    let mut picture = if settings.window_transparent {
-                        transparent_window(w, r).or_else(|| screen_picture(r, cursor))
-                    } else {
-                        capture::window_only(w, r, cursor).or_else(|| screen_picture(r, cursor))
-                    };
-                    // Windows 11's round corners: what shows behind them isn't the window.
-                    if !settings.window_transparent {
-                        if let (Some(p), Some(rad)) = (picture.as_mut(), capture::corner_radius(w)) {
-                            crate::imgtools::round_corners(p, rad);
-                        }
-                    }
-                    finish(&shared, picture, info, true, "Active window");
+                    finish(&shared, window_picture(w, r, &settings), info, true, "Active window");
                 }
                 None => shared.send(Event::Failed("No active window to capture.".into())),
             }
@@ -2196,6 +2182,23 @@ unsafe fn quick_task_menu() -> Option<tasks::Steps> {
     tasks.into_iter().nth(id.wrapping_sub(1)).map(|t| t.1)
 }
 
+/// A picture of a window that's in front.
+unsafe fn window_picture(w: HWND, r: Rect, s: &crate::settings::Settings) -> Option<RgbaImage> {
+    let screen = || screen_picture(r, s.show_cursor);
+    // See-through corners and the shadow, when wanted (the window must be in front).
+    if s.window_transparent {
+        return transparent_window(w, r).or_else(screen);
+    }
+    // Only the window: drawn by itself, so nothing behind it or on top of it comes along (the
+    // screen when it can't draw itself, as some games).
+    let mut picture = capture::window_only(w, r, s.show_cursor).or_else(screen)?;
+    // Windows 11's round corners: what shows behind them isn't the window.
+    if let Some(rad) = capture::corner_radius(w) {
+        crate::imgtools::round_corners(&mut picture, rad);
+    }
+    Some(picture)
+}
+
 /// Capture one window: bring it to the front, then take its picture.
 unsafe fn capture_window(target: HWND) {
     let Some((shared, main, busy)) = HOST.with(|h| h.borrow().as_ref().map(|x| (x.shared.clone(), main_window(), x.busy))) else {
@@ -2219,7 +2222,7 @@ unsafe fn capture_window(target: HWND) {
         Some(r) => {
             let wi = capture::window_info(target);
             let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32 };
-            finish(&shared, capture::grab(r, s.show_cursor), info, true, "Window");
+            finish(&shared, window_picture(target, r, &s), info, true, "Window");
         }
         None => shared.send(Event::Failed("That window can't be captured (it may be closed or off screen).".into())),
     }
