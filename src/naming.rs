@@ -107,6 +107,15 @@ pub struct NameInfo {
     pub title: String,
     pub width: u32,
     pub height: u32,
+    /// When it was taken: it can be saved later. None: now.
+    pub at: Option<Taken>,
+}
+
+/// On the clock, and in seconds since 1970.
+pub type Taken = (Stamp, u64);
+
+pub fn taken_now() -> Taken {
+    (now(), unix_time())
 }
 
 const MONTHS: [&str; 12] = [
@@ -134,7 +143,7 @@ fn remove_invalid(s: &str) -> String {
 }
 
 pub fn expand(pattern: &str, info: &NameInfo, counter: u64) -> String {
-    let t = now();
+    let (t, unix) = info.at.unwrap_or_else(taken_now);
     let process = sanitize_input(&info.process);
     let title: String = sanitize_input(&info.title).chars().take(MAX_TITLE_LENGTH).collect();
     let mut out = String::new();
@@ -152,7 +161,7 @@ pub fn expand(pattern: &str, info: &NameInfo, counter: u64) -> String {
         let tokens: [(&str, Box<dyn Fn(Option<usize>) -> String>); 20] = [
             ("height", Box::new(|_| info.height.to_string())),
             ("width", Box::new(|_| info.width.to_string())),
-            ("unix", Box::new(|_| unix_time().to_string())),
+            ("unix", Box::new(|_| unix.to_string())),
             ("mon", Box::new(|_| MONTHS[(t.month.max(1) - 1) as usize % 12].to_string())),
             ("ms", Box::new(|_| format!("{:03}", t.millis))),
             ("mi", Box::new(|_| format!("{:02}", t.minute))),
@@ -216,11 +225,12 @@ pub fn sanitize(s: &str) -> String {
     }
 }
 
-/// Subfolder names may contain `/` to make nested folders.
-pub fn expand_folder(pattern: &str) -> String {
+/// Subfolder names may contain `/` to make nested folders. `at`: as in `NameInfo`.
+pub fn expand_folder(pattern: &str, at: Option<Taken>) -> String {
+    let info = NameInfo { at, ..Default::default() };
     pattern
         .split(['/', '\\'])
-        .map(|part| expand(part, &NameInfo::default(), 0))
+        .map(|part| expand(part, &info, 0))
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join(std::path::MAIN_SEPARATOR_STR)
@@ -240,6 +250,10 @@ mod tests {
         assert!(n.starts_with("firefox_"));
         assert_eq!(n.len(), 18);
         assert_eq!(expand("%y-%mo", &info, 0).len(), 7);
+        // One that waited has the time it was taken at.
+        let at = Some((Stamp { year: 2026, month: 3, day: 9, hour: 23, minute: 59, second: 58, millis: 7 }, 1773100798));
+        assert_eq!(expand("%y-%mo-%d %h-%mi-%s %ms %unix", &NameInfo { at, ..Default::default() }, 0), "2026-03-09 23-59-58 007 1773100798");
+        assert_eq!(expand_folder("%y/%mo", at), format!("2026{}03", std::path::MAIN_SEPARATOR));
         let info = NameInfo { title: "  My Doc: draft?  ".into(), ..Default::default() };
         assert_eq!(expand("%t", &info, 0), "My_Doc_draft");
         let long = NameInfo { title: "x".repeat(80), ..Default::default() };

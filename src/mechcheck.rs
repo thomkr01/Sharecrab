@@ -172,15 +172,15 @@ fn measure(name: &str, ctx: &mut Ctx) -> Option<(String, String)> {
             (if ok { "%ra{10}".into() } else { names[0].clone() }, format!("200 names made with the default settings, all 10 of ShareX's random characters: e.g. {}", names[0]))
         }
         "active window name pattern" => {
-            let info = NameInfo { process: "firefox".into(), title: "A page".into(), width: 800, height: 600 };
+            let info = NameInfo { process: "firefox".into(), title: "A page".into(), width: 800, height: 600, ..Default::default() };
             let p = ctx.path_in_temp(&info, true);
             let stem = p.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
             let ok = stem.strip_prefix("firefox_").is_some_and(|r| random_part(r, 10));
             (if ok { "%pn_%ra{10}".into() } else { stem.clone() }, format!("a window capture's file name (program firefox): {stem}"))
         }
         "use window pattern when" => {
-            let titled = ctx.path_in_temp(&NameInfo { process: "notepad".into(), title: "Notes".into(), width: 1, height: 1 }, true);
-            let untitled = ctx.path_in_temp(&NameInfo { process: "notepad".into(), title: String::new(), width: 1, height: 1 }, true);
+            let titled = ctx.path_in_temp(&NameInfo { process: "notepad".into(), title: "Notes".into(), width: 1, height: 1, ..Default::default() }, true);
+            let untitled = ctx.path_in_temp(&NameInfo { process: "notepad".into(), title: String::new(), width: 1, height: 1, ..Default::default() }, true);
             let a = titled.file_name().map(|x| x.to_string_lossy().starts_with("notepad_")).unwrap_or(false);
             let b = untitled.file_name().map(|x| !x.to_string_lossy().starts_with("notepad_")).unwrap_or(false);
             (if a && b { "window title known".into() } else { format!("titled {a}, untitled {b}") }, "window captures named with and without a title".into())
@@ -204,7 +204,7 @@ fn measure(name: &str, ctx: &mut Ctx) -> Option<(String, String)> {
             (got.chars().count().to_string(), "a 150-character name".into())
         }
         "month subfolder pattern" => {
-            let got = expand_folder(&s.subfolder_pattern);
+            let got = expand_folder(&s.subfolder_pattern, None);
             let now = crate::naming::now().text();
             (if got == now.get(..7).unwrap_or("") { "%y-%mo".into() } else { got.clone() }, format!("the screenshots' folder for this month: {got}"))
         }

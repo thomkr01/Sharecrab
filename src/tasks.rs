@@ -587,7 +587,7 @@ pub fn run_actions(s: &Settings, file: &Path) -> Result<usize, String> {
 }
 
 pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) -> PathBuf {
-    let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern));
+    let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, info.at));
     let _ = std::fs::create_dir_all(&dir);
     // TaskHelpers.GetFileName: the active-window pattern is used when a window title is known.
     let pattern = if window_capture && !info.title.trim().is_empty() && !s.name_pattern_window.is_empty() {
@@ -1233,7 +1233,7 @@ fn fetch_link(s: &Settings, link: &str) -> Result<PathBuf, String> {
     if data.len() > 200 * 1024 * 1024 {
         return Err("it's bigger than 200 MB".into());
     }
-    let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern));
+    let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, None));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let p = Path::new(&name);
     let (stem, ext) = (p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default(), p.extension().map(|x| x.to_string_lossy().to_string()));

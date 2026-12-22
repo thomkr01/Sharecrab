@@ -179,7 +179,7 @@ pub struct App {
     clip: Option<ClipView>,
     after_view: std::collections::VecDeque<AfterView>,
     /// The captures that wait in after-capture windows of their own.
-    reviews: Vec<Arc<image::RgbaImage>>,
+    reviews: Vec<(Arc<image::RgbaImage>, crate::editor::Pending)>,
     after_upload: Option<AfterUploadView>,
     /// A newer release (and whether its window was put away).
     update: Option<crate::updates::Release>,
@@ -1152,7 +1152,7 @@ impl App {
                 // No window comes any more: the capture is saved as it is.
                 Event::EditCapture(b) | Event::AfterCaptureWindow(b) if self.quitting => {
                     let (img, pending) = *b;
-                    self.save_at_exit(img, &pending.source, cx);
+                    self.save_at_exit(img, pending, cx);
                 }
                 Event::EditCapture(b) => {
                     let (img, pending) = *b;
@@ -1186,7 +1186,7 @@ impl App {
                     let (img, pending) = *b;
                     if self.shot.is_none() {
                         let img = Arc::new(img);
-                        self.reviews.push(img.clone());
+                        self.reviews.push((img.clone(), pending.clone()));
                         let shared = self.shared.clone();
                         let dark = shared.settings().dark_theme;
                         std::thread::spawn(move || {
@@ -1203,7 +1203,7 @@ impl App {
                 Event::CaptureReviewed(_) if self.quitting => {}
                 Event::CaptureReviewed(b) => {
                     let (img, mut pending, choice) = *b;
-                    self.reviews.retain(|r| !Arc::ptr_eq(r, &img));
+                    self.reviews.retain(|(r, _)| !Arc::ptr_eq(r, &img));
                     let img = Arc::unwrap_or_clone(img);
                     match choice {
                         Ok(Some(steps)) => {
@@ -2263,7 +2263,7 @@ impl App {
                 true
             }
             Outcome::Upload(img) => {
-                match self.save_new_picture(img, "Edited") {
+                match self.save_new_picture(img, as_it_is("Edited")) {
                     Ok((item, says)) => {
                         if let Some(s) = says {
                             self.toast(s, true);
@@ -2286,7 +2286,7 @@ impl App {
 
     /// Save the edited picture as a new one and copy it. Returns whether it was saved.
     fn save_edited(&mut self, img: &image::RgbaImage, cx: &mut Context<Self>) -> bool {
-        match self.save_new_picture(img, "Edited") {
+        match self.save_new_picture(img, as_it_is("Edited")) {
             Ok((item, says)) => {
                 let copied = tasks::copy_image(img).is_ok();
                 let wrong = says.is_some();
@@ -2457,17 +2457,17 @@ impl App {
         if let Some(w) = self.waiting.take() {
             w.files.into_iter().for_each(|f| (f.rest)());
             for (img, pending) in w.captures {
-                self.save_at_exit(img, &pending.source, cx);
+                self.save_at_exit(img, pending, cx);
             }
         }
-        let unanswered: Vec<_> = self.reviews.drain(..).chain(self.after_view.drain(..).map(|v| Arc::new(v.img))).collect();
-        for img in unanswered {
-            self.save_at_exit(Arc::unwrap_or_clone(img), "Region", cx);
+        let unanswered: Vec<_> = self.reviews.drain(..).chain(self.after_view.drain(..).map(|v| (Arc::new(v.img), v.pending))).collect();
+        for (img, pending) in unanswered {
+            self.save_at_exit(Arc::unwrap_or_clone(img), pending, cx);
         }
         loop {
             if let Some(ed) = self.editor.clone().filter(|e| e.read(cx).at_stake()) {
-                let img = ed.update(cx, |ed, _| ed.finish());
-                self.save_at_exit(img, "Edited", cx);
+                let (img, pending) = ed.update(cx, |ed, _| (ed.finish(), ed.pending.clone().unwrap_or_else(|| as_it_is(""))));
+                self.save_at_exit(img, crate::editor::Pending { source: "Edited".into(), ..pending }, cx);
             }
             if !self.next_editor(cx) {
                 return self.close_editor(cx);
@@ -2477,14 +2477,14 @@ impl App {
 
     /// Save a picture while Sharecrab ends. When no folder takes it, it waits in the window (see
     /// `end`).
-    fn save_at_exit(&mut self, img: image::RgbaImage, source: &str, cx: &mut Context<Self>) {
+    fn save_at_exit(&mut self, img: image::RgbaImage, pending: crate::editor::Pending, cx: &mut Context<Self>) {
         let s = self.shared.settings();
-        match self.save_new_picture(&img, source) {
+        match self.save_new_picture(&img, pending.clone()) {
             Ok((_, None)) => {}
             Ok((_, Some(says))) => self.say_at_next_start(says, cx),
             Err(t) => {
                 let size = img.as_raw().len() as u64;
-                self.not_saved(*tasks::NotSaved::new(&t, &s, "", tasks::Held::Capture(Box::new((img, as_it_is(source))), size)), cx);
+                self.not_saved(*tasks::NotSaved::new(&t, &s, "", tasks::Held::Capture(Box::new((img, crate::editor::Pending { steps: as_it_is("").steps, ..pending })), size)), cx);
             }
         }
     }
@@ -2496,11 +2496,11 @@ impl App {
 
     /// Save a picture as a new capture in the screenshots folder and add it to the history. With
     /// what to say when that folder didn't take it and another one did.
-    fn save_new_picture(&mut self, img: &image::RgbaImage, source: &str) -> Result<(Item, Option<String>), tasks::Trouble> {
+    fn save_new_picture(&mut self, img: &image::RgbaImage, taken: crate::editor::Pending) -> Result<(Item, Option<String>), tasks::Trouble> {
         let s = self.shared.settings();
         let (bytes, ext) = tasks::encode(img, &s).map_err(|e| tasks::Trouble { path: s.screenshots_root(), error: std::io::Error::other(e) })?;
-        let info = crate::naming::NameInfo { width: img.width(), height: img.height(), ..Default::default() };
-        let path = tasks::new_path(&s, &info, false, ext);
+        let info = crate::naming::NameInfo { width: img.width(), height: img.height(), ..taken.info };
+        let path = tasks::new_path(&s, &info, taken.window, ext);
         let (path, wrong) = tasks::keep(path, &bytes, &tasks::other_folders(), false)?;
         let says = wrong.map(|t| format!("{} {}", t.says(&s), tasks::is_in(&path)));
         let item = Item {
@@ -2511,7 +2511,7 @@ impl App {
             unix: crate::naming::unix_time(),
             url: String::new(),
             uploads: Vec::new(),
-            source: source.into(),
+            source: taken.source,
             width: img.width(),
             height: img.height(),
             bytes: bytes.len() as u64,
@@ -5058,7 +5058,7 @@ mod pages {
                     let folder = row()
                         .child(btn("Browse…").click(browse))
                         .children((!s.screenshots_folder.is_empty()).then(|| btn("Default").tip("Use Sharecrab's own folder again").click(own)));
-                    let example = format!("A folder per month or day inside it; now: {}", crate::naming::expand_folder(&s.subfolder_pattern));
+                    let example = format!("A folder per month or day inside it; now: {}", crate::naming::expand_folder(&s.subfolder_pattern, None));
                     div()
                         .child(card("\u{E8B7}", "Screenshots folder", &s.screenshots_root().display().to_string(), folder))
                         .child(card("\u{E8F4}", "Subfolders", &example, field("subfolders", s.subfolder_pattern.clone(), App::put(cx, |s, v| s.subfolder_pattern = v)).width(120.0)))
@@ -5274,7 +5274,7 @@ mod pages {
                         .children(s.auto_jpeg.then(|| toggle(cx, "auto-jpeg-quality", "\u{E9D2}", "Pick the JPEG quality that fits", "Tries 100 down to 70 to stay under the size.", s.auto_jpeg_quality, |s, v| s.auto_jpeg_quality = v)))
                 }
                 3 => {
-                    let info = crate::naming::NameInfo { process: "firefox".into(), title: "Example".into(), width: 1920, height: 1080 };
+                    let info = crate::naming::NameInfo { process: "firefox".into(), title: "Example".into(), width: 1920, height: 1080, ..Default::default() };
                     let name_sub = format!("Now: {}.png", crate::naming::expand(&s.name_pattern, &info, 1));
                     let window_sub = format!("For active-window captures. Now: {}.png", crate::naming::expand(&s.name_pattern_window, &info, 1));
                     let codes = [

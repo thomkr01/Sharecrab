@@ -1483,7 +1483,7 @@ unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden
             match capture::window_rect(w) {
                 Some(r) => {
                     let wi = capture::window_info(w);
-                    let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32 };
+                    let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32, ..Default::default() };
                     finish_with(&shared, window_picture(w, r, &settings, hide), info, true, "Active window");
                 }
                 None => shared.send(Event::Failed("No active window to capture.".into())),
@@ -1727,7 +1727,7 @@ unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: b
     };
     let fg = capture::foreground_window();
     let wi = capture::window_info(fg);
-    let game_info = NameInfo { process: wi.process.clone(), title: wi.title.clone(), width: mon.w as u32, height: mon.h as u32 };
+    let game_info = NameInfo { process: wi.process.clone(), title: wi.title.clone(), width: mon.w as u32, height: mon.h as u32, ..Default::default() };
     match action {
         Action::Fullscreen => {
             finish(shared, everything(capture::virtual_screen()), NameInfo::default(), false, "Entire screen");
@@ -2330,7 +2330,8 @@ unsafe fn finish(shared: &Arc<Shared>, img: Option<RgbaImage>, info: NameInfo, w
 
 /// The same with a picture that is still being made (by the window itself, which can take its time):
 /// that is waited for on the thread that saves it.
-unsafe fn finish_with(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaImage> + Send + 'static, info: NameInfo, window: bool, source: &'static str) {
+unsafe fn finish_with(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaImage> + Send + 'static, mut info: NameInfo, window: bool, source: &'static str) {
+    info.at = Some(crate::naming::taken_now());
     let s = shared.settings();
     if s.play_sound {
         crate::extras::play_capture_sound();
@@ -2442,7 +2443,7 @@ unsafe fn capture_window(target: HWND) {
     match capture::window_rect(target) {
         Some(r) => {
             let wi = capture::window_info(target);
-            let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32 };
+            let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32, ..Default::default() };
             finish_with(&shared, window_picture(target, r, &s, hide), info, true, "Window");
         }
         None => shared.send(Event::Failed("That window can't be captured (it may be closed or off screen).".into())),
@@ -2597,7 +2598,10 @@ unsafe fn auto_capture_tick() {
     static UNREAD_BEFORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let told = UNREAD_BEFORE.swap(img.is_none(), Ordering::SeqCst);
     match img {
-        Some(img) => tasks::save_in_order(move || tasks::after_capture(&shared, img, NameInfo::default(), false, tasks::AUTO)),
+        Some(img) => {
+            let info = NameInfo { at: Some(crate::naming::taken_now()), ..Default::default() };
+            tasks::save_in_order(move || tasks::after_capture(&shared, img, info, false, tasks::AUTO))
+        }
         None if told => {}
         None => shared.send(Event::Failed("Auto capture couldn't read the screen.".into())),
     }
