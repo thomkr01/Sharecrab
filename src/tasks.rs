@@ -263,16 +263,9 @@ pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
         };
         match c {
             ClipContent::Picture(rgba) => {
-                if let Ok(mut s) = shared.settings.lock() {
-                    // One-off: this one is uploaded even if uploading is off.
-                    let was = s.upload_image;
-                    s.upload_image = true;
-                    drop(s);
-                    after_capture(&shared, rgba, NameInfo::default(), false, "Clipboard");
-                    if let Ok(mut s) = shared.settings.lock() {
-                        s.upload_image = was;
-                    }
-                }
+                // This one is uploaded even if uploading is off.
+                let steps = Steps { upload: true, ..Steps::from(&shared.settings()) };
+                after_capture_with(&shared, rgba, NameInfo::default(), false, "Clipboard", steps);
             }
             ClipContent::Files(list) => list.into_iter().for_each(file),
             ClipContent::Text(text) => {
