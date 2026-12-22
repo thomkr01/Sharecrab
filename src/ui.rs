@@ -167,6 +167,9 @@ pub struct App {
     /// The pages (and stats filters) seen before, for going back and forward.
     nav: crate::nav::Nav<(Page, crate::stats_filter::Filter)>,
     toasts: Vec<Toast>,
+    /// What went wrong with nobody told yet, and the last thing told as a Windows notification.
+    failure: Option<String>,
+    failure_told: Option<(String, Instant)>,
     /// Drawn again shortly: a toast goes, the recording's time runs.
     ticking: bool,
     recording: bool,
@@ -452,6 +455,8 @@ impl App {
             page: Page::Home,
             nav: Default::default(),
             toasts: Vec::new(),
+            failure: None,
+            failure_told: None,
             ticking: false,
             recording: false,
             hotkey_problems: Vec::new(),
@@ -649,7 +654,11 @@ impl App {
         // A silent update waits for a quiet moment: looked at again every minute.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(60)).await;
-            if this.update(cx, |app, cx| app.silent_update(cx)).is_err() {
+            let looked = this.update(cx, |app, cx| {
+                app.tell_failure();
+                app.silent_update(cx);
+            });
+            if looked.is_err() {
                 break;
             }
         })
@@ -980,9 +989,9 @@ impl App {
                         history::append(it);
                     }
                     let (said, error) = uploaded_text(&url, copied);
-                    self.toast(said, error);
+                    if error { self.fail(said) } else { self.toast(said, false) }
                 }
-                Event::Failed(m) => self.toast(m, true),
+                Event::Failed(m) => self.fail(m),
                 Event::UpdateFailed(m) => {
                     // The update card goes, and Sharecrab's window tells why.
                     self.update_downloading = false;
@@ -1007,6 +1016,7 @@ impl App {
                         self.show_update_window(cx);
                     }
                 }
+                Event::CaptureOver => self.tell_failure(),
                 Event::Exit { ask: true } => self.leave_all(Leave::Quit, cx),
                 // (A picture that's still being opened counts too.)
                 Event::Exit { ask: false } if self.opening > 0 => {
@@ -1025,11 +1035,11 @@ impl App {
                         self.ocr = Some(OcrView { title: "What the picture shows", text, copied: false, link: 0 });
                         self.bring_to_front(cx);
                     }
-                    Err(e) => self.toast(format!("Couldn't analyse the picture: {e}"), true),
+                    Err(e) => self.fail(format!("Couldn't analyse the picture: {e}")),
                 },
                 Event::OcrText(r) => {
                     match r {
-                        Ok((text, _)) if text.trim().is_empty() => self.toast("No text was found in that area.", true),
+                        Ok((text, _)) if text.trim().is_empty() => self.fail("No text was found in that area.".into()),
                         Ok((text, mut copied)) => {
                             let s = self.shared.settings();
                             let in_game = s.never_leave_fullscreen && crate::gamecap::fullscreen_foreground().is_some();
@@ -1047,7 +1057,7 @@ impl App {
                                 self.bring_to_front(cx);
                             }
                         }
-                        Err(e) => self.toast(format!("Couldn't read the text: {e}"), true),
+                        Err(e) => self.fail(format!("Couldn't read the text: {e}")),
                     }
                 }
                 Event::ShareXImported(out) => {
@@ -1079,7 +1089,7 @@ impl App {
                 }
                 Event::QrFound(codes) => {
                     if codes.is_empty() {
-                        self.toast("No QR code was found in that area.", true);
+                        self.fail("No QR code was found in that area.".into());
                     } else {
                         let text = codes.join("\n");
                         let copied = tasks::copy_text(&text);
@@ -2688,6 +2698,30 @@ impl App {
     /// This copy installs updates by itself ("Update silently in the background" on, the installed release).
     fn updates_itself(&self) -> bool {
         self.shot.is_none() && self.shared.settings().auto_install_update && crate::updates::can_self_update()
+    }
+
+    /// Something didn't work: said in the window, or as a Windows notification.
+    fn fail(&mut self, says: String) {
+        self.failure = Some(says.clone());
+        self.toast(says, true);
+        self.tell_failure();
+    }
+
+    /// What went wrong while the window isn't there to say it: a Windows notification, unless those
+    /// are off. Never over a fullscreen game: it waits until that's gone.
+    fn tell_failure(&mut self) {
+        let shown = visible(self.hwnd) && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(self.hwnd as _) } == 0;
+        if shown || !self.shared.settings().show_notification {
+            self.failure = None;
+        // (During a capture the window can be away for a moment.)
+        } else if self.failure.is_some() && !crate::native::busy() && crate::gamecap::fullscreen_foreground().is_none() {
+            let says = self.failure.take().unwrap_or_default();
+            // The same again and again, as by auto capture: once a minute.
+            if !self.failure_told.as_ref().is_some_and(|(told, at)| *told == says && at.elapsed().as_secs() < 60) {
+                crate::native::failure(&says);
+                self.failure_told = Some((says, Instant::now()));
+            }
+        }
     }
 
     /// A downloaded update waiting, and Sharecrab updating by itself: installed now if nothing is

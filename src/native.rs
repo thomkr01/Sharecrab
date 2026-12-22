@@ -861,12 +861,18 @@ unsafe fn remove_tray(hwnd: HWND) {
 }
 
 unsafe fn notify(title: &str, text: &str) {
+    notify_as(NIIF_INFO, title, text)
+}
+
+unsafe fn notify_as(icon: u32, title: &str, text: &str) {
+    // A click on this one isn't about an update, until that's said.
+    UPDATE_NOTICE.store(false, Ordering::SeqCst);
     let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
     let mut nid = tray_data(h);
     nid.uFlags = NIF_INFO;
     copy_wide(&mut nid.szInfoTitle, title);
     copy_wide(&mut nid.szInfo, text);
-    nid.dwInfoFlags = NIIF_INFO;
+    nid.dwInfoFlags = icon;
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
@@ -1627,10 +1633,21 @@ unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: b
     }
 }
 
+static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A capture is being made.
+pub fn busy() -> bool {
+    BUSY.load(Ordering::SeqCst)
+}
+
 fn set_busy(b: bool) {
+    BUSY.store(b, Ordering::SeqCst);
     HOST.with(|h| {
         if let Some(host) = h.borrow_mut().as_mut() {
             host.busy = b;
+            if !b {
+                host.shared.send(Event::CaptureOver);
+            }
         }
     });
 }
@@ -2415,12 +2432,12 @@ pub fn update_notice(version: &str, ready: bool, say: bool) {
             if let Ok(mut f) = ANNOUNCED.lock() {
                 *f = None;
             }
-            UPDATE_NOTICE.store(true, Ordering::SeqCst);
             if ready {
                 notify(&format!("{name} {version} is downloaded"), "Click to install it when it suits you.");
             } else {
                 notify(&format!("A new {name}: {version}"), "Click to see it, then Download and install.");
             }
+            UPDATE_NOTICE.store(true, Ordering::SeqCst);
         }
         set_badge(true, &format!("{name} \u{2014} update {version} {}", if ready { "ready" } else { "available" }));
     }
@@ -2462,11 +2479,20 @@ fn add_dot(px: &mut [u8], size: u32) {
 
 /// A plain tray message.
 pub fn message(title: &str, text: &str) {
+    say(NIIF_INFO, title, text);
+}
+
+/// Something didn't work, and there's no window to say it in.
+pub fn failure(text: &str) {
+    say(NIIF_WARNING, crate::APP_NAME, text);
+}
+
+fn say(icon: u32, title: &str, text: &str) {
     if HOST_HWND.load(Ordering::SeqCst) != 0 {
         if let Ok(mut f) = ANNOUNCED.lock() {
             *f = None;
         }
-        unsafe { notify(title, text) };
+        unsafe { notify_as(icon, title, text) };
     }
 }
 

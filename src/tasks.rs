@@ -14,6 +14,8 @@ pub enum Event {
     /// `key`: what deletes the upload again; it stays out of the log.
     /// `copied`: whether copying the link worked; none when it was not asked for.
     Uploaded { item: Box<Item>, url: String, key: Option<String>, copied: Option<bool> },
+    /// A capture has ended, and the window is back.
+    CaptureOver,
     Failed(String),
     /// The update Sharecrab's window was closed for didn't go through: the window comes back and says why.
     UpdateFailed(String),
