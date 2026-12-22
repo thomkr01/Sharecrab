@@ -3524,6 +3524,7 @@ mod home {
                 })
             };
             let last = self.items.iter().find(|i| i.exists()).cloned();
+            let last_picture = self.items.iter().find(|i| i.kind == Kind::Image && i.exists()).cloned();
             let link = self.items.iter().find(|i| !i.url.is_empty()).cloned();
             vec![
                 line(cx, "Image editor…", |app, cx| {
@@ -3554,8 +3555,8 @@ mod home {
                 line(cx, "Read text from a picture file…", |_, cx| pick_picture(cx, App::ocr_file)),
                 Mi::Line,
                 last_line(cx, "Open last capture", last.clone(), |_, it, _| tasks::open_path(Path::new(&it.path))),
-                last_line(cx, "Show last capture in folder", last.clone(), |_, it, _| tasks::show_in_folder(Path::new(&it.path))),
-                last_line(cx, "Copy last picture again", last, |app, it, cx| app.copy_picture(Path::new(&it.path), cx)),
+                last_line(cx, "Show last capture in folder", last, |_, it, _| tasks::show_in_folder(Path::new(&it.path))),
+                last_line(cx, "Copy last picture again", last_picture, |app, it, cx| app.copy_picture(Path::new(&it.path), cx)),
                 last_line(cx, "Copy last link", link, |app, it, _| {
                     app.copy(&it.url, "Link copied");
                 }),
@@ -3854,8 +3855,8 @@ mod home {
                 does("Pin to screen", |app, it, cx| app.pin_file(Path::new(&it.path), cx)).enabled(picture),
                 does("Show link as QR code", |app, it, cx| app.show_qr(QrView::new(it.url.clone(), false), cx)).enabled(online),
                 does("Read text (OCR)", |app, it, cx| app.ocr_file(Path::new(&it.path), cx)).enabled(picture),
-                does("Copy file path", |_, it, _| { tasks::copy_text(&it.path); }),
-                does(if online { "Copy link" } else { "Copy link (file location)" }, |_, it, _| { tasks::copy_text(if it.url.is_empty() { &it.path } else { &it.url }); }).enabled(online || exists),
+                does("Copy file path", |app, it, _| { app.copy(&it.path, "File path copied"); }),
+                does(if online { "Copy link" } else { "Copy link (file location)" }, |app, it, _| { app.copy(if it.url.is_empty() { &it.path } else { &it.url }, "Link copied"); }).enabled(online || exists),
                 does(if online { "Open link" } else { "Open link (show in folder)" }, |_, it, _| if it.url.is_empty() { tasks::show_in_folder(Path::new(&it.path)) } else { tasks::open_url(&it.url) }).enabled(online || exists),
                 does("Upload", |app, it, _| tasks::start_upload(app.shared.clone(), it.clone())).enabled(exists),
                 Mi::Line,
@@ -5041,7 +5042,7 @@ mod pages {
 
     /// What happens to a capture: Beautify, an effect, other programs.
     fn after_part(s: &Settings, cx: &mut Context<App>) -> Div {
-        let pad_sub = format!("Space ({} px), round corners and a colour background around each capture, when Beautify is on in After capture tasks.", s.beautify_pad);
+        let pad_sub = format!("Space ({} px), round corners and a colour background around each saved capture, when Beautify is on in After capture tasks. Pins stay as they are.", s.beautify_pad);
         let space = num("beautify-pad", s.beautify_pad as f64, 0.0..=400.0, App::put(cx, |s, v: f64| s.beautify_pad = v as u32)).suffix(" px").drag();
         let corners = num("beautify-corners", s.beautify_radius as f64, 0.0..=200.0, App::put(cx, |s, v: f64| s.beautify_radius = v as f32)).drag();
         let colours = [0, 1].map(|i| colour(("beautify-colour", i), s.beautify_colours[i], App::put(cx, move |s, c| s.beautify_colours[i] = c)));
@@ -5584,7 +5585,7 @@ mod pages {
                 .child(
                     row()
                         .child(btn(format!("Open the {} page", k.name)).small().click(move |_, _| tasks::open_url(register)))
-                        .child(btn("Copy the redirect address").small().click(|_, _| { tasks::copy_text(crate::cloud::REDIRECT); })),
+                        .child(btn("Copy the redirect address").small().click(App::on(cx, |app, _, _| { app.copy(crate::cloud::REDIRECT, "Address copied"); }))),
                 )
                 .child(row().child(name.to_string()).child(field(format!("cloud-{}", svc.short()), key, App::put(cx, set)).width(330.0)))
                 .children(secret)
@@ -6363,7 +6364,7 @@ mod dialogs {
                 .child(top)
                 .child(row().justify_center().child(match &q.pic {
                     Some(p) => p.sized(QR_SIDE, QR_SIDE),
-                    None => weak("Type something to make a QR code."),
+                    None => weak(if q.text.is_empty() { "Type something to make a QR code." } else { "This is too long for a QR code." }),
                 }))
                 .child(row().child(btn("Copy picture").enabled(there).click(copy)).child(btn("Save…").enabled(there).click(save)).child(btn("Copy text").click(copy_text)));
             let close = App::on(cx, |app, _, cx| {
@@ -6376,8 +6377,11 @@ mod dialogs {
 
         fn text_upload_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
             let t = self.text_upload.clone()?;
-            let send = App::on(cx, |app, _, _| match crate::extras::text_file(&app.text_upload.take().unwrap_or_default()) {
-                Ok(p) => app.upload_path(&p),
+            let send = App::on(cx, |app, _, _| match crate::extras::text_file(app.text_upload.as_deref().unwrap_or_default()) {
+                Ok(p) => {
+                    app.text_upload = None;
+                    app.upload_path(&p);
+                }
                 Err(e) => app.toast(e, true),
             });
             let body = col()
@@ -6559,13 +6563,14 @@ mod dialogs {
                     }
                 }))
             };
+            let there = v.item.exists();
             let buttons = wrap()
                 .mt(px(6.0))
-                .child(button("Copy link", |_, _, url| { tasks::copy_text(url); }))
+                .child(button("Copy link", |app, _, url| { app.copy(url, "Link copied"); }))
                 .child(button("Open link", |_, _, url| tasks::open_url(url)))
                 .child(button("QR code", |app, _, url| app.qr = Some(QrView::new(url.into(), false))))
-                .child(button("Open file", |_, item, _| tasks::open_path(Path::new(&item.path))))
-                .child(button("Show in folder", |_, item, _| tasks::show_in_folder(Path::new(&item.path))))
+                .child(button("Open file", |_, item, _| tasks::open_path(Path::new(&item.path))).enabled(there))
+                .child(button("Show in folder", |_, item, _| tasks::show_in_folder(Path::new(&item.path))).enabled(there))
                 .child({
                     let this = cx.weak_entity();
                     let url = v.url.clone();
@@ -6573,11 +6578,14 @@ mod dialogs {
                         let one = |svc: settings::ShareService| {
                             let (this, url) = (this.clone(), url.clone());
                             mi(svc.label(), move |_, cx| {
-                                let _ = this.update(cx, |app, cx| {
-                                    if let Err(e) = tasks::share_link_with(&app.shared.settings(), svc, &url) {
-                                        app.toast(format!("Couldn't share the link: {e}"), true);
-                                        cx.notify();
-                                    }
+                                let _ = this.update(cx, |app, _| {
+                                    let (shared, url) = (app.shared.clone(), url.clone());
+                                    // Pushbullet's answer can take a while.
+                                    tasks::spawn(move || {
+                                        if let Err(e) = tasks::share_link_with(&shared.settings(), svc, &url) {
+                                            shared.send(Event::Failed(format!("Couldn't share the link: {e}")));
+                                        }
+                                    });
                                 });
                             })
                         };

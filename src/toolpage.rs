@@ -249,7 +249,8 @@ impl ToolPage {
         let Ok(d) = self.done.lock() else { return page.into_any_element() };
         let w = wake.clone();
         page = page
-            .child(div().mt(px(6.0)).child(btn("Run").enabled(!d.running && (!self.files.is_empty() || self.tool.no_files())).click(act(cx, move |t| t.run(w.clone())))))
+            // (Shorten has its own button.)
+            .children((self.tool != Tool::Shorten).then(|| div().mt(px(6.0)).child(btn("Run").enabled(!d.running && (!self.files.is_empty() || self.tool.no_files())).click(act(cx, move |t| t.run(w.clone()))))))
             .children(d.running.then(|| text("Working…")))
             .children(d.error.clone().map(|e| text(e).text_color(pal().red)));
         for (i, f) in d.files.iter().enumerate() {
