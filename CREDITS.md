@@ -6,23 +6,23 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (349)
+## Libraries (351)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
 | [ab_glyph](https://github.com/alexheretic/ab-glyph) | 0.2.32 | Apache-2.0 | The authors of ab_glyph |
 | [ab_glyph_rasterizer](https://github.com/alexheretic/ab-glyph) | 0.1.10 | Apache-2.0 | The authors of ab_glyph_rasterizer |
-| [accesskit](https://github.com/AccessKit/accesskit) | 0.24.1 | MIT OR Apache-2.0 | The authors of accesskit |
-| [accesskit_consumer](https://github.com/AccessKit/accesskit) | 0.38.0 | MIT OR Apache-2.0 | The authors of accesskit_consumer |
-| [accesskit_windows](https://github.com/AccessKit/accesskit) | 0.34.0 | MIT OR Apache-2.0 | The authors of accesskit_windows |
+| [accesskit](https://github.com/AccessKit/accesskit) | 0.25.2 | MIT OR Apache-2.0 | The authors of accesskit |
+| [accesskit_consumer](https://github.com/AccessKit/accesskit) | 0.39.3 | MIT OR Apache-2.0 | The authors of accesskit_consumer |
+| [accesskit_windows](https://github.com/AccessKit/accesskit) | 0.35.3 | MIT OR Apache-2.0 | The authors of accesskit_windows |
 | [adler2](https://github.com/oyvindln/adler2) | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | The authors of adler2 |
-| [aho-corasick](https://github.com/BurntSushi/aho-corasick) | 1.1.5 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
 | [anyhow](https://github.com/dtolnay/anyhow) | 1.0.105 | MIT OR Apache-2.0 | The authors of anyhow |
 | [arboard](https://github.com/1Password/arboard) | 3.7.0 | MIT OR Apache-2.0 | Copyright (c) 2022 The Arboard contributors |
 | [arrayref](https://github.com/droundy/arrayref) | 0.3.9 | BSD-2-Clause | Copyright (c) 2015 David Roundy |
 | [arrayvec](https://github.com/bluss/arrayvec) | 0.7.8 | MIT OR Apache-2.0 | Copyright (c) Ulrik Sverdrup "bluss" 2015-2023 |
 | [async-channel](https://github.com/smol-rs/async-channel) | 2.5.0 | Apache-2.0 OR MIT | The authors of async-channel |
 | [async-task](https://github.com/smol-rs/async-task) | 4.8.0 | Apache-2.0 OR MIT | The authors of async-task |
+| [atomic-waker](https://github.com/smol-rs/atomic-waker) | 1.1.2 | Apache-2.0 OR MIT | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
 | [autocfg](https://github.com/cuviper/autocfg) | 1.5.1 | Apache-2.0 OR MIT | Copyright (c) 2018 Josh Stone |
 | [backtrace](https://github.com/rust-lang/backtrace-rs) | 0.3.77 | MIT OR Apache-2.0 | Copyright (c) 2014 Alex Crichton |
 | [base64](https://github.com/marshallpierce/rust-base64) | 0.22.1 | MIT OR Apache-2.0 | Copyright (c) 2015 Alice Maz |
@@ -31,6 +31,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [bitflags](https://github.com/bitflags/bitflags) | 1.3.2 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [bitflags](https://github.com/bitflags/bitflags) | 2.13.2 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [block-buffer](https://github.com/RustCrypto/utils) | 0.12.1 | MIT OR Apache-2.0 | Copyright (c) 2018-2025 The RustCrypto Project Developers |
+| [blocking](https://github.com/smol-rs/blocking) | 1.7.0 | Apache-2.0 OR MIT | The authors of blocking |
 | [bumpalo](https://github.com/fitzgen/bumpalo) | 3.20.4 | MIT OR Apache-2.0 | Copyright (c) 2019 Nick Fitzgerald |
 | [bytemuck](https://github.com/Lokathor/bytemuck) | 1.25.2 | Zlib OR Apache-2.0 OR MIT | Copyright (c) 2019 Daniel "Lokathor" Gee |
 | [bytemuck_derive](https://github.com/Lokathor/bytemuck) | 1.12.1 | Zlib OR Apache-2.0 OR MIT | Copyright (c) 2019 Daniel "Lokathor" Gee |
@@ -64,14 +65,20 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [enumn](https://github.com/dtolnay/enumn) | 0.1.14 | MIT OR Apache-2.0 | The authors of enumn |
 | [equivalent](https://github.com/indexmap-rs/equivalent) | 1.0.3 | Apache-2.0 OR MIT | Copyright (c) 2016--2023 |
 | [error-code](https://github.com/DoumanAsh/error-code) | 3.4.0 | BSL-1.0 | The authors of error-code |
-| [etagere](https://github.com/nical/etagere) | 0.2.15 | MIT OR Apache-2.0 | Copyright 2020 Nicolas Silva; Copyright (c) 2020 Nicolas Silva |
+| [etagere](https://github.com/nical/etagere) | 0.3.1 | MIT OR Apache-2.0 | Copyright 2020 Nicolas Silva; Copyright (c) 2020 Nicolas Silva |
 | [euclid](https://github.com/servo/euclid) | 0.22.14 | MIT OR Apache-2.0 | Copyright (c) 2012-2013 Mozilla Foundation |
 | [event-listener](https://github.com/smol-rs/event-listener) | 5.4.2 | Apache-2.0 OR MIT | The authors of event-listener |
 | [event-listener-strategy](https://github.com/smol-rs/event-listener-strategy) | 0.5.4 | Apache-2.0 OR MIT | The authors of event-listener-strategy |
 | [exr](https://github.com/johannesvollmer/exrs) | 1.74.3 | BSD-3-Clause | Copyright (c) Contributors to the OpenEXR Project; Copyright (c) Contributors to the exrs Project |
 | [fast_image_resize](https://github.com/cykooz/fast_image_resize) | 6.2.0 | MIT OR Apache-2.0 | Copyright (c) 2021 Kirill Kuzminykh |
+| [fastrand](https://github.com/smol-rs/fastrand) | 2.5.0 | Apache-2.0 OR MIT | The authors of fastrand |
 | [fax](https://github.com/pdf-rs/fax) | 0.2.7 | MIT | Copyright © 2021 The pdf-rs contributers |
 | [fdeflate](https://github.com/image-rs/fdeflate) | 0.3.7 | MIT OR Apache-2.0 | The authors of fdeflate |
+| [fearless_simd](https://github.com/linebender/fearless_simd) | 1.4.0 | Apache-2.0 OR MIT | Copyright (c) 2018 Raph Levien |
+| [filtra](https://github.com/LaurenzV/filtra) | 0.1.1 | Apache-2.0 OR MIT | Copyright 2026 the filtra Authors |
+| [filtra_core](https://github.com/LaurenzV/filtra) | 0.1.1 | Apache-2.0 OR MIT | Copyright 2026 the filtra Authors |
+| [filtra_kernels](https://github.com/LaurenzV/filtra) | 0.1.1 | Apache-2.0 OR MIT | Copyright 2026 the filtra Authors |
+| [filtra_types](https://github.com/LaurenzV/filtra) | 0.1.1 | Apache-2.0 OR MIT | Copyright 2026 the filtra Authors |
 | [find-msvc-tools](https://github.com/rust-lang/cc-rs) | 0.1.15 | MIT OR Apache-2.0 | Copyright (c) 2014 Alex Crichton |
 | [flate2](https://github.com/rust-lang/flate2-rs) | 1.1.11 | MIT OR Apache-2.0 | Copyright (c) 2014-2026 Alex Crichton |
 | [float-cmp](https://github.com/mikedilger/float-cmp) | 0.9.0 | MIT | Copyright (c) 2014-2020 Optimal Computing (NZ) Ltd |
@@ -79,13 +86,13 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [foldhash](https://github.com/orlp/foldhash) | 0.2.0 | Zlib | Copyright (c) 2024 Orson Peters |
 | [font-types](https://github.com/googlefonts/fontations) | 0.12.7 | MIT OR Apache-2.0 | Copyright 2019 Fontations Developers; Copyright (c) 2019 Fontations Developers |
 | [fontdb](https://github.com/RazrFalcon/fontdb) | 0.23.0 | MIT | Copyright (c) 2020 Yevhenii Reizner |
-| [fontdb](https://github.com/RazrFalcon/fontdb) | 0.24.0 | MIT | Copyright (c) 2020 Yevhenii Reizner |
 | [form_urlencoded](https://github.com/servo/rust-url) | 1.2.3 | MIT OR Apache-2.0 | Copyright (c) 2013-2016 The rust-url developers |
 | [futures](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
 | [futures-channel](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
 | [futures-core](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
 | [futures-executor](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
 | [futures-io](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
+| [futures-lite](https://github.com/smol-rs/futures-lite) | 2.6.1 | Apache-2.0 OR MIT | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
 | [futures-macro](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
 | [futures-sink](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
 | [futures-task](https://github.com/rust-lang/futures-rs) | 0.3.34 | MIT OR Apache-2.0 | Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors |
@@ -109,10 +116,10 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [gpui_sum_tree](https://github.com/zed-industries/gpui) | 0.3.0 | Apache-2.0 | Copyright 2022 - 2025 Zed Industries, Inc |
 | [gpui_util](https://github.com/zed-industries/gpui) | 0.3.0 | Apache-2.0 | Copyright 2022 - 2025 Zed Industries, Inc |
 | [half](https://github.com/VoidStarKat/half-rs) | 2.7.1 | MIT OR Apache-2.0 | The authors of half |
-| [harfrust](https://github.com/harfbuzz/harfrust) | 0.12.0 | MIT | Copyright (c) HarfBuzz developers; Copyright (c) 2020 Yevhenii Reizner |
+| [harfrust](https://github.com/harfbuzz/harfrust) | 0.16.2 | MIT | Copyright (c) HarfBuzz developers; Copyright (c) 2020 Yevhenii Reizner; Copyright © 1991-2026 Unicode, Inc |
 | [hash32](https://github.com/japaric/hash32) | 0.3.1 | MIT OR Apache-2.0 | Copyright (c) 2018 Jorge Aparicio |
-| [hashbrown](https://github.com/rust-lang/hashbrown) | 0.16.1 | MIT OR Apache-2.0 | Copyright (c) 2016 Amanieu d'Antras |
 | [hashbrown](https://github.com/rust-lang/hashbrown) | 0.17.2 | MIT OR Apache-2.0 | Copyright (c) 2016 Amanieu d'Antras |
+| [hashlink](https://github.com/djc/hashlink) | 0.12.2 | MIT OR Apache-2.0 | The authors of hashlink |
 | [heapless](https://github.com/rust-embedded/heapless) | 0.9.4 | MIT OR Apache-2.0 | Copyright (c) 2017 Jorge Aparicio |
 | [heck](https://github.com/withoutboats/heck) | 0.5.0 | MIT OR Apache-2.0 | Copyright (c) 2015 The Rust Project Developers |
 | [http](https://github.com/hyperium/http) | 1.5.0 | MIT OR Apache-2.0 | Copyright 2017 http-rs authors; Copyright (c) 2017 http-rs authors |
@@ -140,10 +147,10 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [inventory](https://github.com/dtolnay/inventory) | 0.3.25 | MIT OR Apache-2.0 | The authors of inventory |
 | [itertools](https://github.com/rust-itertools/itertools) | 0.14.0 | MIT OR Apache-2.0 | Copyright (c) 2015 |
 | [itoa](https://github.com/dtolnay/itoa) | 1.0.19 | MIT OR Apache-2.0 | The authors of itoa |
-| [jiff](https://github.com/BurntSushi/jiff) | 0.2.46 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
-| [jiff-core](https://github.com/BurntSushi/jiff) | 0.1.8 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
-| [jiff-tzdb](https://github.com/BurntSushi/jiff) | 0.1.10 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
-| [jiff-tzdb-platform](https://github.com/BurntSushi/jiff) | 0.1.3 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
+| [jiff](https://github.com/BurntSushi/jiff) | 1.1.1 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
+| [jiff-core](https://github.com/BurntSushi/jiff) | 1.1.1 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
+| [jiff-tzdb](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
+| [jiff-tzdb-platform](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
 | [kamadak-exif](https://github.com/kamadak/exif-rs) | 0.6.2 | BSD-2-Clause | Copyright (c) 2016-2023 KAMADA Ken'ichi |
 | [kurbo](https://github.com/linebender/kurbo) | 0.11.3 | Apache-2.0 OR MIT | Copyright (c) 2018 Raph Levien |
 | [kurbo](https://github.com/linebender/kurbo) | 0.13.1 | Apache-2.0 OR MIT | Copyright (c) 2018 Raph Levien |
@@ -154,6 +161,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [litemap](https://github.com/unicode-org/icu4x) | 0.8.3 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc |
 | [litrs](https://github.com/LukasKalbertodt/litrs) | 1.1.0 | MIT OR Apache-2.0 | Copyright (c) 2020 Project Developers |
 | [lock_api](https://github.com/Amanieu/parking_lot) | 0.4.14 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
+| [lock_api](https://github.com/Amanieu/parking_lot) | 0.5.0 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
 | [log](https://github.com/rust-lang/log) | 0.4.35 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [lru](https://github.com/jeromefroe/lru-rs.git) | 0.18.5 | MIT | Copyright (c) 2016 Jerome Froelich |
 | [lyon_geom](https://github.com/nical/lyon) | 1.0.20 | MIT OR Apache-2.0 | The authors of lyon_geom |
@@ -161,7 +169,6 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [lz4_flex](https://github.com/pseitz/lz4_flex) | 0.11.7 | MIT | Copyright (c) 2020 Pascal Seitz |
 | [md-5](https://github.com/RustCrypto/hashes) | 0.11.0 | MIT OR Apache-2.0 | Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare |
 | [memchr](https://github.com/BurntSushi/memchr) | 2.8.3 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
-| [memmap2](https://github.com/RazrFalcon/memmap2-rs) | 0.9.12 | MIT OR Apache-2.0 | Copyright (c) 2020 Yevhenii Reizner; Copyright (c) 2015 Dan Burkert |
 | [miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | 0.8.9 | MIT OR Zlib OR Apache-2.0 | Copyright 2013-2014 RAD Game Tools and Valve Software; Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC; Copyright (c) 2017 Frommi; Copyright (c) 2017-2024 oyvindln; Copyright (c) 2020 Frommi |
 | [miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | 0.9.1 | MIT OR Zlib OR Apache-2.0 | Copyright 2013-2014 RAD Game Tools and Valve Software; Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC; Copyright (c) 2017 Frommi; Copyright (c) 2017-2024 oyvindln; Copyright (c) 2020 Frommi |
 | [moxcms](https://github.com/awxkee/moxcms.git) | 0.8.1 | BSD-3-Clause OR Apache-2.0 | Copyright 2024 Radzivon Bartoshyk; Copyright (c) Radzivon Bartoshyk |
@@ -175,16 +182,17 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [owned_ttf_parser](https://github.com/alexheretic/owned-ttf-parser) | 0.25.1 | Apache-2.0 | The authors of owned_ttf_parser |
 | [oxipng](https://github.com/oxipng/oxipng) | 10.2.1 | MIT | Copyright (c) 2016 Joshua Holmer |
 | [parking](https://github.com/smol-rs/parking) | 2.2.1 | Apache-2.0 OR MIT | Copyright 2014-2020 The Rust Project Developers |
-| [parking_lot](https://github.com/Amanieu/parking_lot) | 0.12.5 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
-| [parking_lot_core](https://github.com/Amanieu/parking_lot) | 0.9.12 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
+| [parking_lot](https://github.com/Amanieu/parking_lot) | 0.13.0 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
+| [parking_lot_core](https://github.com/Amanieu/parking_lot) | 0.10.0 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
 | [percent-encoding](https://github.com/servo/rust-url/) | 2.3.2 | MIT OR Apache-2.0 | Copyright (c) 2013-2025 The rust-url developers |
 | [pico-args](https://github.com/RazrFalcon/pico-args) | 0.5.0 | MIT | Copyright (c) 2019 Yevhenii Reizner |
 | [pin-project](https://github.com/taiki-e/pin-project) | 1.2.0 | Apache-2.0 OR MIT | The authors of pin-project |
 | [pin-project-internal](https://github.com/taiki-e/pin-project) | 1.2.0 | Apache-2.0 OR MIT | The authors of pin-project-internal |
 | [pin-project-lite](https://github.com/taiki-e/pin-project-lite) | 0.2.18 | Apache-2.0 OR MIT | The authors of pin-project-lite |
+| [piper](https://github.com/smol-rs/piper) | 0.2.5 | MIT OR Apache-2.0 | The authors of piper |
 | [png](https://github.com/image-rs/image-png) | 0.17.16 | MIT OR Apache-2.0 | Copyright (c) 2015 nwin |
 | [png](https://github.com/image-rs/image-png) | 0.18.1 | MIT OR Apache-2.0 | Copyright (c) 2015 nwin |
-| [pollster](https://github.com/zesterer/pollster) | 0.4.0 | Apache-2.0 OR MIT | Copyright (c) 2020-2021 Joshua Barretto |
+| [pollster](https://github.com/zesterer/pollster) | 1.0.3 | MIT OR Apache-2.0 | Copyright (c) 2020-2021 Joshua Barretto |
 | [polycool](https://github.com/linebender/kurbo) | 0.4.0 | MIT OR Apache-2.0 | Copyright (c) 2018 Raph Levien |
 | [potential_utf](https://github.com/unicode-org/icu4x) | 0.1.6 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc |
 | [ppv-lite86](https://github.com/cryptocorrosion/cryptocorrosion) | 0.2.21 | MIT OR Apache-2.0 | Copyright 2019 The CryptoCorrosion Contributors; Copyright (c) 2019 The CryptoCorrosion Contributors |
@@ -202,15 +210,12 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [raw-window-handle](https://github.com/rust-windowing/raw-window-handle) | 0.6.2 | MIT OR Apache-2.0 OR Zlib | Copyright (c) 2019 Osspial; Copyright (c) 2020 Osspial |
 | [rayon](https://github.com/rayon-rs/rayon) | 1.12.0 | MIT OR Apache-2.0 | Copyright (c) 2010 The Rust Project Developers |
 | [rayon-core](https://github.com/rayon-rs/rayon) | 1.13.0 | MIT OR Apache-2.0 | Copyright (c) 2010 The Rust Project Developers |
-| [read-fonts](https://github.com/googlefonts/fontations) | 0.41.0 | MIT OR Apache-2.0 | Copyright 2019 Fontations Developers; Copyright (c) 2019 Fontations Developers |
+| [read-fonts](https://github.com/googlefonts/fontations) | 0.47.0 | MIT OR Apache-2.0 | Copyright 2019 Fontations Developers; Copyright (c) 2019 Fontations Developers |
 | [ref-cast](https://github.com/dtolnay/ref-cast) | 1.0.27 | MIT OR Apache-2.0 | The authors of ref-cast |
 | [ref-cast-impl](https://github.com/dtolnay/ref-cast) | 1.0.27 | MIT OR Apache-2.0 | The authors of ref-cast-impl |
-| [regex](https://github.com/rust-lang/regex) | 1.13.2 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
-| [regex-automata](https://github.com/rust-lang/regex) | 0.4.19 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [regex-lite](https://github.com/rust-lang/regex) | 0.1.9 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
-| [regex-syntax](https://github.com/rust-lang/regex) | 0.8.12 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [resvg](https://github.com/linebender/resvg) | 0.45.1 | Apache-2.0 OR MIT | Copyright 2017 the Resvg Authors |
-| [resvg](https://github.com/linebender/resvg) | 0.49.0 | Apache-2.0 OR MIT | Copyright 2017 the Resvg Authors |
+| [resvg](https://github.com/linebender/resvg) | 0.51.0 | Apache-2.0 OR MIT | Copyright 2017 the Resvg Authors |
 | [rfd](https://github.com/PolyMeilex/rfd) | 0.15.4 | MIT | Copyright (c) 2022 Bartłomiej Maryńczak |
 | [rgb](https://github.com/kornelski/rust-rgb) | 0.8.53 | MIT | Copyright (c) 2019 Kornel |
 | [ring](https://github.com/briansmith/ring) | 0.17.14 | Apache-2.0 AND ISC | Copyright (c) 2009 The Go Authors; Copyright 2015 The Chromium Authors; Copyright 2015-2025 Brian Smith |
@@ -226,7 +231,6 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [rustls-webpki](https://github.com/rustls/webpki) | 0.103.17 | ISC | Copyright 2015 Brian Smith |
 | [rustversion](https://github.com/dtolnay/rustversion) | 1.0.23 | MIT OR Apache-2.0 | The authors of rustversion |
 | [rustybuzz](https://github.com/harfbuzz/rustybuzz) | 0.20.1 | MIT | Copyright (c) HarfBuzz developers; Copyright (c) 2020 Yevhenii Reizner |
-| [ryu](https://github.com/dtolnay/ryu) | 1.0.23 | Apache-2.0 OR BSL-1.0 | The authors of ryu |
 | [schemars](https://github.com/GREsau/schemars) | 1.2.3 | MIT | Copyright (c) 2019 Graham Esau |
 | [schemars_derive](https://github.com/GREsau/schemars) | 1.2.3 | MIT | Copyright (c) 2019 Graham Esau |
 | [scopeguard](https://github.com/bluss/scopeguard) | 1.2.0 | MIT OR Apache-2.0 | Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers |
@@ -238,7 +242,6 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [serde_derive_internals](https://github.com/serde-rs/serde) | 0.30.0 | MIT OR Apache-2.0 | The authors of serde_derive_internals |
 | [serde_json](https://github.com/serde-rs/json) | 1.0.154 | MIT OR Apache-2.0 | The authors of serde_json |
 | [serde_spanned](https://github.com/toml-rs/toml) | 1.1.3 | MIT OR Apache-2.0 | Copyright (c) Individual contributors |
-| [serde_urlencoded](https://github.com/nox/serde_urlencoded) | 0.7.1 | MIT OR Apache-2.0 | Copyright (c) 2016 Anthony Ramine |
 | [sha1](https://github.com/RustCrypto/hashes) | 0.11.0 | MIT OR Apache-2.0 | Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare |
 | [sha1_smol](https://github.com/mitsuhiko/sha1-smol) | 1.0.1 | BSD-3-Clause | Copyright (c) 2018, the respective contributors, as shown by the AUTHORS file; Copyright (c) 2006-2009 Graydon Hoare; Copyright (c) 2009-2013 Mozilla Foundation |
 | [sha2](https://github.com/RustCrypto/hashes) | 0.11.1 | MIT OR Apache-2.0 | Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare |
@@ -246,7 +249,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [simd-adler32](https://github.com/mcountryman/simd-adler32) | 0.3.10 | MIT | Copyright (c) [2021] [Marvin Countryman] |
 | [simplecss](https://github.com/linebender/simplecss) | 0.2.2 | Apache-2.0 OR MIT | Copyright (c) 2018 Reizner Evgeniy |
 | [siphasher](https://github.com/jedisct1/rust-siphash) | 1.0.5 | MIT OR Apache-2.0 | Copyright 2012-2016 The Rust Project Developers; Copyright 2016-2026 Frank Denis |
-| [skrifa](https://github.com/googlefonts/fontations) | 0.44.0 | MIT OR Apache-2.0 | Copyright 2019 Fontations Developers; Copyright (c) 2019 Fontations Developers |
+| [skrifa](https://github.com/googlefonts/fontations) | 0.50.0 | MIT OR Apache-2.0 | Copyright 2019 Fontations Developers; Copyright (c) 2019 Fontations Developers |
 | [slab](https://github.com/tokio-rs/slab) | 0.4.12 | MIT | Copyright (c) 2019 Carl Lerche |
 | [slotmap](https://github.com/orlp/slotmap) | 1.1.1 | Zlib | Copyright (c) 2021 Orson Peters |
 | [smallvec](https://github.com/smallvec/smallvec) | 1.16.6 | MIT OR Apache-2.0 | Copyright (c) 2018 The Servo Project Developers |
@@ -259,7 +262,6 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [strum](https://github.com/Peternator7/strum) | 0.28.0 | MIT | Copyright (c) 2019 Peter Glotfelty |
 | [strum_macros](https://github.com/Peternator7/strum) | 0.28.0 | MIT | Copyright (c) 2019 Peter Glotfelty |
 | [subtle](https://github.com/dalek-cryptography/subtle) | 2.6.1 | BSD-3-Clause | Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence; Copyright (c) 2016-2024 Isis Agora Lovecruft |
-| [svg_fmt](https://github.com/nical/rust_debug) | 0.4.5 | MIT OR Apache-2.0 | The authors of svg_fmt |
 | [svgtypes](https://github.com/linebender/svgtypes) | 0.15.3 | Apache-2.0 OR MIT | Copyright (c) 2018 Yevhenii Reizner |
 | [svgtypes](https://github.com/linebender/svgtypes) | 0.16.2 | Apache-2.0 OR MIT | Copyright (c) 2018 Yevhenii Reizner |
 | [symphonia](https://github.com/pdeljanov/Symphonia) | 0.6.1 | MPL-2.0 | The authors of symphonia |
@@ -307,7 +309,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [ureq-proto](https://github.com/algesten/ureq-proto) | 0.7.1 | MIT OR Apache-2.0 | Copyright 2022 Martin Algesten |
 | [url](https://github.com/servo/rust-url) | 2.5.9 | MIT OR Apache-2.0 | Copyright (c) 2013-2025 The rust-url developers |
 | [usvg](https://github.com/linebender/resvg) | 0.45.1 | Apache-2.0 OR MIT | Copyright 2017 the Resvg Authors |
-| [usvg](https://github.com/linebender/resvg) | 0.49.0 | Apache-2.0 OR MIT | Copyright 2017 the Resvg Authors |
+| [usvg](https://github.com/linebender/resvg) | 0.51.0 | Apache-2.0 OR MIT | Copyright 2017 the Resvg Authors |
 | [utf8-zero](https://github.com/algesten/utf8-zero) | 0.8.1 | MIT OR Apache-2.0 | The authors of utf8-zero |
 | [utf8_iter](https://github.com/hsivonen/utf8_iter) | 1.1.0 | Apache-2.0 OR MIT | The authors of utf8_iter |
 | [utf_types](https://github.com/hsivonen/utf_types) | 1.0.0 | Apache-2.0 OR MIT | The authors of utf_types |

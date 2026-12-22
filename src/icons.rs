@@ -1378,12 +1378,21 @@ pub struct Pic {
     levels: Vec<Arc<RenderImage>>,
 }
 
+/// Pictures for GPUI. Their pixels are blue, green, red already.
+pub fn frames_to_show(frames: Vec<image::Frame>) -> Arc<RenderImage> {
+    Arc::new(RenderImage::from_frames(frames.into_iter().filter_map(|f| {
+        let (delay, pixels) = (f.delay().into(), f.into_buffer());
+        let (w, h) = pixels.dimensions();
+        gpui::ImageFrame::from_bgra(w, h, pixels.into_raw(), delay).ok()
+    })))
+}
+
 /// GPUI keeps pictures as blue, green, red.
 fn render_image(mut img: image::RgbaImage) -> Arc<RenderImage> {
     for p in img.pixels_mut() {
         p.0.swap(0, 2);
     }
-    Arc::new(RenderImage::new(vec![image::Frame::new(img)]))
+    frames_to_show(vec![image::Frame::new(img)])
 }
 
 impl Pic {
@@ -1502,11 +1511,11 @@ impl Fitted {
         let mut small = |n: usize| {
             let from = pixels_of(&full, n);
             let to = room.smaller(from)?;
-            Some(image::Frame::from_parts(tool.make(full.as_bytes(n)?, from, to)?, 0, 0, full.delay(n)))
+            Some(image::Frame::from_parts(tool.make(full.as_bytes(n)?, from, to)?, 0, 0, image::Delay::from_saturating_duration(full.frame_duration(n))))
         };
         // (All its pictures or none.)
         let small: Option<Vec<_>> = (0..full.frame_count()).map(&mut small).collect();
-        Fitted { small: small.filter(|s| !s.is_empty()).map(|s| Arc::new(RenderImage::new(s))), full }
+        Fitted { small: small.filter(|s| !s.is_empty()).map(frames_to_show), full }
     }
 
     /// Without a copy.
@@ -3956,7 +3965,7 @@ mod tests {
     /// Shown smaller, a picture is made at just that size; one that fits is shown as it is.
     #[test]
     fn pictures_fit_their_room() {
-        let full = || Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1920, 1080)); 2]));
+        let full = || frames_to_show(vec![image::Frame::new(image::RgbaImage::new(1920, 1080)); 2]);
         let small = Fitted::new(full(), &Room::of(960.0, 700.0));
         assert_eq!((pixels_of(small.drawn(), 1), small.drawn().frame_count(), small.size()), ((960, 540), 2, (1920, 1080)));
         assert!(small.fits(&Room::of(960.0, 540.0)) && !small.fits(&Room::of(959.0, 700.0)) && !small.fits(&Room::of(2000.0, 1100.0)));

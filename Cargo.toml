@@ -95,10 +95,10 @@ opt-level = 3
 # oxipng compresses with libdeflate (C). This stand-in does the same job in Rust.
 [patch.crates-io]
 libdeflater = { path = "crates/libdeflater" }
-# gpui 0.3.0 with fixes for Windows: nothing runs while no window needs a frame, and the graphics
-# card is let go of while no window is shown.
-gpui = { git = "https://github.com/thomkr01/gpui", rev = "cde15d2b1a3e7c200d32ba8badfa45b29d7117ba" }
-gpui_platform_windows = { git = "https://github.com/thomkr01/gpui", rev = "cde15d2b1a3e7c200d32ba8badfa45b29d7117ba" }
+# GPUI as of 22 December 2026 (newer than 0.3.0), with one change for Windows: the graphics card is
+# let go of while no window is shown.
+gpui = { git = "https://github.com/thomkr01/gpui", rev = "2daf794c00d317510e03a6d8a9fe1fc018d964bb" }
+gpui_platform_windows = { git = "https://github.com/thomkr01/gpui", rev = "2daf794c00d317510e03a6d8a9fe1fc018d964bb" }
 
 [dev-dependencies]
 # Only to check Sharecrab's own SQLite reader against SQLite itself; not in the program.

@@ -1053,8 +1053,7 @@ pub(crate) mod setup {
     };
     use crate::icons::{geo::Color32, lit, pal, set_colour_blind, set_gradients, set_theme};
     use gpui::{
-        div, prelude::*, px, size, App, Bounds, Context, Window, WindowBounds,
-        WindowOptions,
+        div, prelude::*, px, App, Context, Window, WindowOptions,
     };
     use std::path::PathBuf;
     use std::time::Instant;
@@ -1154,10 +1153,9 @@ pub(crate) mod setup {
         stage: Stage,
         preview: bool,
         restore: Option<String>,
-        /// The window is the card; when the work began and when its end was shown.
-        card: bool,
         /// It closes what is open before it removes anything.
         closing: bool,
+        /// When the work began and when its end was shown.
         began: Option<Instant>,
         done_at: Option<Instant>,
         /// The title and line shown, and the ones before them while they change.
@@ -1203,7 +1201,6 @@ pub(crate) mod setup {
                     ])),
                     _ => Stage::Ask,
                 },
-                card: false,
                 closing: false,
                 began: None,
                 done_at: None,
@@ -1368,12 +1365,6 @@ pub(crate) mod setup {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             use Action::*;
             let hwnd = crate::ui::hwnd_of(window);
-            // The window becomes the card once it's shown (its first placing gives it a title bar's size).
-            if !self.card && crate::ui::visible(hwnd) {
-                self.card = true;
-                crate::native::as_card(hwnd, card_size(self.installing));
-                self.flow = self.flow.map(|_| Instant::now());
-            }
             // The preview of the whole way: the options, then the work, then done (nothing is installed).
             if let Some(flow) = self.flow {
                 let e = flow.elapsed().as_secs_f32();
@@ -1558,10 +1549,9 @@ pub(crate) mod setup {
             })
             .detach();
             let card = card_size(matches!(mode, Mode::Install));
-            let bounds = Bounds::centered(None, size(px(card.0), px(card.1)), cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                focus: shot.is_none(),
+                show: false,
+                focus: false,
                 is_resizable: false,
                 ..Default::default()
             };
@@ -1603,11 +1593,14 @@ pub(crate) mod setup {
                 view
             });
             cx.spawn(async move |cx| {
-                let Err(err) = made.await else {
-                    if !preview {
-                        cx.update(|cx| cx.activate(true));
+                let err = match made.await {
+                    Ok(made) => {
+                        if let Ok(hwnd) = made.update(cx, |_, window, _| crate::ui::hwnd_of(window)) {
+                            show_card(hwnd, card, preview);
+                        }
+                        return;
                     }
-                    return;
+                    Err(err) => err,
                 };
                 let msg = format!("Could not open Sharecrab setup. {err}\0")
                     .encode_utf16()
@@ -1626,6 +1619,13 @@ pub(crate) mod setup {
         });
     }
 
+    /// Show a window that was opened hidden as a card. `aside`: what is in use stays so (for a picture of it).
+    fn show_card(hwnd: isize, size: (f32, f32), aside: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW, SW_SHOWNOACTIVATE};
+        crate::native::as_card(hwnd, size);
+        unsafe { ShowWindow(hwnd as _, if aside { SW_SHOWNOACTIVATE } else { SW_SHOW }) };
+    }
+
     /// The update card's size: the same as the one Sharecrab shows while it downloads, so this one takes
     /// its place unseen.
     const UPDATE_CARD: (f32, f32) = (520.0, 250.0);
@@ -1642,8 +1642,6 @@ pub(crate) mod setup {
         /// The install and what follows it, until the card starts them.
         jobs: Jobs,
         result: Option<Result<(), String>>,
-        /// The window is the card.
-        card: bool,
     }
 
     impl UpdateCard {
@@ -1669,12 +1667,6 @@ pub(crate) mod setup {
     impl Render for UpdateCard {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let hwnd = crate::ui::hwnd_of(window);
-            // (Made a card after this frame: a new size given while it's drawn doesn't reach the layout.)
-            if !self.card && crate::ui::visible(hwnd) {
-                self.card = true;
-                cx.foreground_executor().spawn(async move { crate::native::as_card(hwnd, UPDATE_CARD) }).detach();
-                self.start(cx);
-            }
             let (title, line) = match &self.result {
                 None => ("Update in progress", format!("Installing {}\u{2026}", self.version)),
                 Some(Ok(())) => ("Sharecrab is updated", format!("Version {} is ready. Sharecrab opens again.", self.version)),
@@ -1710,8 +1702,8 @@ pub(crate) mod setup {
             set_gradients(settings.gradients);
             let preview = shot.is_some();
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(UPDATE_CARD.0), px(UPDATE_CARD.1)), cx))),
-                focus: !preview,
+                show: false,
+                focus: false,
                 is_resizable: false,
                 ..Default::default()
             };
@@ -1727,7 +1719,6 @@ pub(crate) mod setup {
                     version,
                     jobs: card_jobs,
                     result,
-                    card: false,
                 };
                 if let Some(path) = shot {
                     let hwnd = crate::ui::hwnd_of(window);
@@ -1744,7 +1735,12 @@ pub(crate) mod setup {
                 cx.new(|_| card)
             });
             cx.spawn(async move |cx| {
-                if made.await.is_err() {
+                let made = made.await;
+                let shown = made.and_then(|card| {
+                    show_card(card.update(cx, |_, window, _| crate::ui::hwnd_of(window))?, UPDATE_CARD, preview);
+                    card.update(cx, |card, _, cx| card.start(cx))
+                });
+                if shown.is_err() {
                     // No card: the update installs all the same.
                     if let Some((work, then)) = jobs.borrow_mut().take() {
                         let _ = work();

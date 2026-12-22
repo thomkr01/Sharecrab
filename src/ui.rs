@@ -2868,6 +2868,17 @@ pub fn style_title_bar(hwnd: isize, dark: bool) {
     let _ = (hwnd, dark);
 }
 
+/// Show a window that was opened hidden, with this much room inside (at 100 %), in the middle of the
+/// screen the pointer is on. Not while the app is in use: the window wouldn't hear of its new size.
+#[cfg(windows)]
+pub fn show_sized(hwnd: isize, size: (f32, f32)) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
+    unsafe {
+        crate::native::center_window_sized(hwnd as _, size);
+        ShowWindow(hwnd as _, SW_SHOW);
+    }
+}
+
 /// Bring one of this program's windows to the front (restored if minimised) and give it the focus.
 #[cfg(windows)]
 pub fn raise_window(hwnd: isize) {
@@ -3264,13 +3275,12 @@ pub(crate) mod capture_review {
     use crate::icons::{lit, pal, set_theme, Fitted, Room};
     use crate::tasks::Steps;
     use gpui::{
-        div, img, prelude::*, px, rgb, size, App, Bounds, Context, ObjectFit,
-        RenderImage, StyledImage, Window, WindowBounds, WindowOptions,
+        div, img, prelude::*, px, rgb, size, App, Context, ObjectFit,
+        StyledImage, Window, WindowOptions,
     };
     use image::{Frame, RgbaImage};
     use std::io::{self, Read, Write};
     use std::process::{Command, Stdio};
-    use std::sync::Arc;
 
     const MAX: u32 = 1600;
     const APPROVED: i32 = 0x51a0_0000;
@@ -3342,7 +3352,7 @@ pub(crate) mod capture_review {
         }
         let frame = Frame::new(RgbaImage::from_raw(pw, ph, raw)?);
         Some(Review {
-            image: Fitted::new(Arc::new(RenderImage::new(vec![frame])), &Room::default()),
+            image: Fitted::new(crate::icons::frames_to_show(vec![frame]), &Room::default()),
             room: Room::default(),
             w,
             h,
@@ -3529,9 +3539,9 @@ pub(crate) mod capture_review {
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(980.), px(660.)), cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                show: false,
+                focus: false,
                 window_min_size: Some(size(px(740.), px(430.))),
                 ..Default::default()
             };
@@ -3541,10 +3551,10 @@ pub(crate) mod capture_review {
                 cx.new(|_| review)
             });
             cx.spawn(async move |cx| {
-                if made.await.is_err() {
-                    std::process::exit(2);
+                let Ok(made) = made.await else { std::process::exit(2) };
+                if let Ok(hwnd) = made.update(cx, |_, window, _| hwnd_of(window)) {
+                    crate::ui::show_sized(hwnd, (980., 660.));
                 }
-                cx.update(|cx| cx.activate(true));
             })
             .detach();
         });

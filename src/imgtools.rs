@@ -1059,7 +1059,7 @@ pub(crate) mod viewer {
     /// that stops it doesn't stop the hotkeys or a recording.
     fn picture(path: &Path, here: bool) -> Result<Arc<RenderImage>, String> {
         let data = if here { decoded_by_other(path, false)? } else { frames_to_draw(path)? };
-        Ok(Arc::new(RenderImage::new(data)))
+        Ok(crate::icons::frames_to_show(data))
     }
 
     /// `--decode`: the picture goes to the program that asked. For each frame six numbers (width,
@@ -1143,7 +1143,7 @@ pub(crate) mod viewer {
                     let part = match output {
                         Output::Picture { width, height, bgra } => {
                             let Some(pixels) = image::RgbaImage::from_raw(width, height, bgra) else { continue };
-                            let full = Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
+                            let full = crate::icons::frames_to_show(vec![Frame::new(pixels)]);
                             Part::Picture(if slow.load(Relaxed) { Fitted::plain(full) } else { Fitted::by(&mut tool, full, room) })
                         }
                         Output::Sound(a) => Part::Sound(a),
@@ -2440,6 +2440,8 @@ pub(crate) mod viewer {
                 // (Twice: a screen of another scale changes the size on the way there.)
                 SetWindowPlacement(new as _, &place);
                 SetWindowPlacement(new as _, &place);
+            } else {
+                crate::native::center_window_sized(new as _, SIZE);
             }
             crate::ui::raise_window(new);
             PostMessageW(old as _, WM_CLOSE, 0, 0);
@@ -2461,11 +2463,10 @@ pub(crate) mod viewer {
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                show: instead.is_none(),
-                focus: instead.is_none(),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx))),
+                show: false,
+                focus: false,
                 window_min_size: Some(size(px(LEAST.0), px(LEAST.1))),
                 ..Default::default()
             };
@@ -2482,7 +2483,8 @@ pub(crate) mod viewer {
                             let _ = made.update(cx, |_, window, _| window.toggle_fullscreen());
                         }
                     }
-                    _ => cx.update(|cx| cx.activate(true)),
+                    (None, Ok(new)) => crate::ui::show_sized(new, SIZE),
+                    _ => {}
                 }
             })
             .detach();
