@@ -1450,6 +1450,7 @@ unsafe fn put_away(main: HWND) -> bool {
 unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden: bool) {
     let main = main_window();
     set_busy(true);
+    crate::livepick::take_left();
     // Move our own window out of the way when the capture was started from it.
     let away = from_ui && put_away(main);
     if away {
@@ -1462,6 +1463,9 @@ unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden
     let game = if settings.never_leave_fullscreen && !from_ui { crate::gamecap::fullscreen_foreground() } else { None };
     if let Some(mon) = game {
         game_action(&shared, action, mon, cursor, &settings);
+        if hide {
+            ShowWindow(main, SW_SHOWNA);
+        }
         set_busy(false);
         return;
     }
@@ -2423,6 +2427,10 @@ unsafe fn capture_window(target: HWND) {
     if IsIconic(target) != 0 {
         // (Not waiting for a program that has stopped answering.)
         ShowWindowAsync(target, SW_RESTORE);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while IsIconic(target) != 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
     SetForegroundWindow(target);
     std::thread::sleep(std::time::Duration::from_millis(350));
@@ -2751,6 +2759,8 @@ struct Region {
     windows: Vec<Rect>,
     hover: Option<Rect>,
     drag_start: Option<(i32, i32)>,
+    /// The right button went down in the picker.
+    right_down: bool,
     cursor: (i32, i32),
     result: Option<Rect>,
     done: bool,
@@ -2837,6 +2847,7 @@ unsafe fn select_region(img: &RgbaImage, origin: Rect, windows: Vec<Rect>) -> Op
             windows,
             hover: None,
             drag_start: None,
+            right_down: false,
             cursor,
             result: None,
             done: false,
@@ -3007,9 +3018,15 @@ unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             }
             0
         }
+        WM_RBUTTONDOWN => {
+            REGION.with(|r| r.borrow_mut().as_mut().map(|st| st.right_down = true));
+            0
+        }
         WM_RBUTTONUP => {
-            cancel_or_reset();
-            InvalidateRect(hwnd, null(), 0);
+            if REGION.with(|r| r.borrow_mut().as_mut().is_some_and(|st| std::mem::take(&mut st.right_down))) {
+                cancel_or_reset();
+                InvalidateRect(hwnd, null(), 0);
+            }
             0
         }
         WM_TIMER => {
@@ -3124,7 +3141,11 @@ unsafe fn paint_region(st: &Region) {
     } else {
         crate::livepick::hint(SCROLL_OK.with(|c| c.get()))
     };
-    draw_label(st, dc, &hint, |size| st.look.hint_at(size));
+    if label_size(st, dc, &hint).0 <= st.look.screen.w {
+        draw_label(st, dc, &hint, |size| st.look.hint_at(size));
+    } else {
+        draw_label(st, dc, crate::livepick::SHORT_HINT, |size| st.look.hint_at(size));
+    }
 }
 
 /// RegionCaptureOptions defaults (ScreenCaptureLib token 0x060001a0): MagnifierSize 150 px,
@@ -3212,6 +3233,7 @@ mod wheel_tests {
                 windows: Vec::new(),
                 hover: None,
                 drag_start: drag,
+                right_down: false,
                 cursor,
                 result: None,
                 done: false,
@@ -3235,6 +3257,7 @@ mod wheel_tests {
             let up = || region_proc(null_mut(), WM_LBUTTONUP, 0, (300 << 16) | 200);
             picker(None, (200, 300));
             up();
+            region_proc(null_mut(), WM_RBUTTONUP, 0, 0);
             assert_eq!(REGION.with(|r| r.borrow().as_ref().map(|st| (st.done, st.result))), Some((false, None)));
             region_proc(null_mut(), WM_LBUTTONDOWN, 0, (300 << 16) | 200);
             up();
@@ -3328,6 +3351,7 @@ pub fn measure_picker() -> Option<PickerFacts> {
             windows: vec![win],
             hover: None,
             drag_start: None,
+            right_down: false,
             cursor: (200, 150),
             result: None,
             done: false,

@@ -101,6 +101,9 @@ pub fn hint(scrolls: bool) -> String {
     format!(" Drag over an area{wheel}  \u{00B7}  Click a window  \u{00B7}  Arrow keys = move  \u{00B7}  F = this screen  \u{00B7}  Enter = everything  \u{00B7}  Esc = cancel ")
 }
 
+/// The help for a screen that is too narrow for all of it.
+pub const SHORT_HINT: &str = " Esc = cancel ";
+
 /// An arrow key moves the pointer by a pixel, with Shift by ten. False: it's another key.
 pub unsafe fn move_pointer(key: u16) -> bool {
     let step = if GetKeyState(VK_SHIFT as i32) < 0 { 10 } else { 1 };
@@ -123,6 +126,7 @@ pub unsafe fn move_pointer(key: u16) -> bool {
 pub struct Front {
     seen: isize,
     since: std::time::Instant,
+    settled: bool,
 }
 
 impl Front {
@@ -134,13 +138,15 @@ impl Front {
     pub unsafe fn watch(picker: HWND) -> Front {
         SetTimer(picker, Self::TIMER, 100, None);
         LEFT.with(|l| l.set(false));
-        Front { seen: GetForegroundWindow() as isize, since: std::time::Instant::now() }
+        Front { seen: GetForegroundWindow() as isize, since: std::time::Instant::now(), settled: false }
     }
 
     pub fn left(&mut self) -> bool {
         let (window, mut pid) = (unsafe { GetForegroundWindow() }, 0);
         unsafe { GetWindowThreadProcessId(window, &mut pid) };
-        let left = self.now(window as isize, pid == std::process::id()) && self.since.elapsed() > Self::SETTLES;
+        // (What came to the front before the first look after that time still doesn't count.)
+        let left = self.now(window as isize, pid == std::process::id()) && self.settled;
+        self.settled = self.since.elapsed() > Self::SETTLES;
         if left {
             LEFT.with(|l| l.set(true));
         }
@@ -170,6 +176,8 @@ struct Pick {
     bits: *mut u8,
     look: Look,
     start: Option<(i32, i32)>,
+    /// The right button went down in the picker.
+    right_down: bool,
     cursor: (i32, i32),
     /// What the last drawing changed, to put the plain layer back there.
     drawn: Vec<RECT>,
@@ -269,6 +277,7 @@ unsafe fn begin(origin: Rect, windows: Vec<Rect>) -> bool {
             bits: bits as *mut u8,
             look: Look::new(origin, cursor),
             start: None,
+            right_down: false,
             cursor,
             drawn: Vec::new(),
             result: None,
@@ -394,7 +403,13 @@ unsafe fn draw() {
             drawn.push(hl);
             drawn.push(vl);
         }
-        drawn.push(label(st, &hint(true), |size| st.look.hint_at(size)));
+        let at = |size| st.look.hint_at(size);
+        let mut help = label(st, &hint(true), at);
+        if help.right - help.left > st.look.screen.w {
+            fill(st, help, [0, 0, 0, DIM]);
+            help = label(st, SHORT_HINT, at);
+        }
+        drawn.push(help);
         st.drawn = drawn;
     });
 }
@@ -483,9 +498,15 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             });
             0
         }
+        WM_RBUTTONDOWN => {
+            with(&mut |st| st.right_down = true);
+            0
+        }
         WM_RBUTTONUP => {
-            cancel_or_reset();
-            redraw(hwnd);
+            if PICK.with(|p| p.borrow_mut().as_mut().is_some_and(|st| std::mem::take(&mut st.right_down))) {
+                cancel_or_reset();
+                redraw(hwnd);
+            }
             0
         }
         WM_TIMER => {
@@ -612,7 +633,7 @@ mod tests {
     /// Only another program that comes to the front closes the picker.
     #[test]
     fn another_program_in_front() {
-        let mut f = Front { seen: 7, since: std::time::Instant::now() };
+        let mut f = Front { seen: 7, since: std::time::Instant::now(), settled: true };
         assert!(!f.now(7, false), "in front all along: the picker didn't get the front");
         assert!(!f.now(0, false), "nothing is, for a moment");
         assert!(!f.now(8, true), "the picker, or another window of Sharecrab");
@@ -626,6 +647,7 @@ mod tests {
         unsafe {
             assert!(begin(Rect { x: 0, y: 0, w: 600, h: 400 }, Vec::new()));
             proc_(null_mut(), WM_LBUTTONUP, 0, (50 << 16) | 60);
+            proc_(null_mut(), WM_RBUTTONUP, 0, 0);
             assert!(!PICK.with(|p| p.borrow().as_ref().unwrap().done));
             proc_(null_mut(), WM_LBUTTONDOWN, 0, (50 << 16) | 60);
             proc_(null_mut(), WM_LBUTTONUP, 0, (50 << 16) | 60);

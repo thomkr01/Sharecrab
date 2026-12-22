@@ -183,7 +183,8 @@ mod win {
     /// Top-down rows of blue, green, red, 255. Screens are read through the graphics driver, which
     /// sees exactly what's shown; GDI's copy is there for a screen the driver can't read.
     fn grab_raw(r: Rect, with_cursor: bool) -> Option<Vec<u8>> {
-        if r.w <= 0 || r.h <= 0 {
+        // (Also a last area that was on a screen that is gone now.)
+        if r.w <= 0 || r.h <= 0 || !monitor_list().iter().any(|(m, _)| m.intersect(&r).is_some()) {
             return None;
         }
         unsafe {
@@ -365,25 +366,21 @@ mod win {
         }
     }
 
-    /// The window's own pixels, drawn by the window itself (PrintWindow, full content): nothing
-    /// behind it and nothing in front of it, only the window. `frame` is its visible frame (on the
-    /// screen); the result is that part. None when the window can't draw itself this way (some
-    /// games and protected video show black) or doesn't do it soon: the screen is used then.
-    pub fn print_window(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaImage> {
-        print_later(hwnd, frame, with_cursor)()
-    }
-
     /// Asks the window now; what this returns waits for its picture.
     fn print_later(hwnd: HWND, frame: Rect, with_cursor: bool) -> impl FnOnce() -> Option<RgbaImage> + Send {
         // Windows waits for the program to draw, however long that takes. So it's asked on a thread of
         // its own: one that has stopped answering holds up that thread, not the hotkeys.
         let (window, (done, picture)) = (hwnd as isize, std::sync::mpsc::channel());
-        std::thread::spawn(move || done.send(print_and_wait(window as HWND, frame, with_cursor)));
+        std::thread::spawn(move || done.send(print_window(window as HWND, frame, with_cursor)));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
         move || picture.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).ok().flatten()
     }
 
-    fn print_and_wait(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaImage> {
+    /// The window's own pixels, drawn by the window itself (PrintWindow, full content): nothing
+    /// behind it and nothing in front of it, only the window. `frame` is its visible frame (on the
+    /// screen); the result is that part. None when the window can't draw itself this way (some
+    /// games and protected video show black). It waits for the window, which may be the caller's own.
+    pub fn print_window(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaImage> {
         unsafe {
             let mut wr: RECT = std::mem::zeroed();
             if GetWindowRect(hwnd, &mut wr) == 0 {
@@ -810,7 +807,14 @@ pub use other::*;
 mod window_only {
     use super::*;
 
-    /// A window whose program has stopped answering holds nobody up, and is still captured.
+    /// An area on no screen gives no picture, not a black one.
+    #[test]
+    fn nothing_outside_the_screens() {
+        assert!(grab(Rect { x: -30_000, y: -30_000, w: 200, h: 100 }, false).is_none());
+    }
+
+    /// A window whose program has stopped answering holds nobody up. Its picture comes from the graphics
+    /// card, where Windows gives pictures of a window.
     #[test]
     fn a_hung_window_is_not_waited_for() {
         use windows_sys::Win32::Graphics::Gdi::*;

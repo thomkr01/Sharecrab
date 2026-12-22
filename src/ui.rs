@@ -3067,6 +3067,7 @@ impl App {
         let busy = visible(self.hwnd)
             || self.recording
             || tasks::working()
+            || crate::native::busy()
             || self.editor.is_some()
             || self.opening > 0
             || OPENING.with_borrow(|o| !o.is_empty())
