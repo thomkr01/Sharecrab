@@ -403,7 +403,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_HOTKEY | WM_KEY_COMBO => {
             let idx = wp as usize;
             // Raw input and Windows' hotkey can both report one press: it runs once.
-            if !first_press(idx) {
+            if !first_press(idx, pressed_at(msg, lp, GetMessageTime())) {
                 return 0;
             }
             let action = HOST.with(|h| {
@@ -1040,7 +1040,8 @@ unsafe fn raw_key(hwnd: HWND, lp: LPARAM) {
     // RI_KEY_BREAK = 1 (up), RI_KEY_E0 = 2 (an extended key).
     let down = k.Flags & 1 == 0;
     if let Some(row) = combo_press(k.VKey as u32, k.MakeCode as u32, k.Flags & 2 != 0, down) {
-        PostMessageW(hwnd, WM_KEY_COMBO, row, 0);
+        // (With the time of the press: this can be read long after it.)
+        PostMessageW(hwnd, WM_KEY_COMBO, row, GetMessageTime() as LPARAM);
     }
 }
 
@@ -1049,19 +1050,25 @@ static HELD_MODS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new
 /// The key last pressed and still held (so a held key repeating isn't a new press).
 static HELD_KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// When a hotkey's press was reported, in ms. Raw input's message carries that time (0: it's the
+/// message's own); Windows' own carries the keys there.
+fn pressed_at(msg: u32, lp: LPARAM, message: i32) -> i32 {
+    if msg == WM_KEY_COMBO && lp != 0 { lp as i32 } else { message }
+}
+
 /// A hotkey's press is new: not the same row run a moment ago (Windows' hotkey and raw input
-/// both reporting one press). Only the helper thread calls this.
-fn first_press(row: usize) -> bool {
+/// both reporting one press). `at`: when it was reported, in ms, not when its turn came, which can
+/// be long after when the first one was slow. Only the helper thread calls this.
+fn first_press(row: usize, at: i32) -> bool {
     thread_local! {
-        static LAST: RefCell<Option<(usize, std::time::Instant)>> = const { RefCell::new(None) };
+        static LAST: RefCell<Option<(usize, i32)>> = const { RefCell::new(None) };
     }
     LAST.with(|l| {
-        let now = std::time::Instant::now();
         let mut l = l.borrow_mut();
-        if l.is_some_and(|(r, t)| r == row && now.duration_since(t) < std::time::Duration::from_millis(350)) {
+        if l.is_some_and(|(r, t)| r == row && at.wrapping_sub(t).unsigned_abs() < 350) {
             return false;
         }
-        *l = Some((row, now));
+        *l = Some((row, at));
         true
     })
 }
@@ -3169,9 +3176,12 @@ mod hotkey_watch_tests {
         combo_press(VK_RSHIFT as u32, 0x36, false, true);
         assert_eq!(combo_press('G' as u32, 0x22, false, true), Some(3));
         // Windows' own hotkey too, a moment later: once.
-        assert!(first_press(3));
-        assert!(!first_press(3));
-        assert!(first_press(1));
+        assert_eq!(pressed_at(WM_HOTKEY, 0x2C_0002, 500), 500, "the keys aren't a time");
+        assert_eq!((pressed_at(WM_KEY_COMBO, 480, 500), pressed_at(WM_KEY_COMBO, 0, 500)), (480, 500));
+        assert!(first_press(3, i32::MAX));
+        assert!(!first_press(3, i32::MIN + 9));
+        assert!(first_press(3, i32::MIN + 400));
+        assert!(first_press(1, i32::MIN + 401));
         *COMBOS.lock().unwrap() = Vec::new();
     }
 }
