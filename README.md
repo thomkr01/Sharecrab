@@ -197,7 +197,7 @@ From the project root run `cargo test --bin sharecrab -- playback::tests --ignor
 ## Privacy
 
 Sharecrab sends nothing about you. It asks GitHub's public release list for a newer
-version (once a day; can be turned off in Application settings › Updates) and keeps a local log in
+version once a day and keeps a local log in
 Documents\Sharecrab\Logs. Uploads go only where you choose.
 If you switch on the unofficial Imgur option and Imgur refuses an upload, that file goes to Catbox.
 
