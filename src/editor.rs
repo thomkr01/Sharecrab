@@ -841,7 +841,7 @@ impl Editor {
         self.drop_selection();
         if let Some(s) = self.undo.pop() {
             self.redo.push((self.base.clone(), self.shapes.clone(), self.step));
-            (self.base, self.shapes, self.step) = s;
+            self.go_to(s);
         }
     }
 
@@ -849,8 +849,20 @@ impl Editor {
         self.drop_selection();
         if let Some(s) = self.redo.pop() {
             self.undo.push((self.base.clone(), self.shapes.clone(), self.step));
-            (self.base, self.shapes, self.step) = s;
+            self.go_to(s);
         }
+    }
+
+    fn go_to(&mut self, (base, shapes, step): Snapshot) {
+        self.new_base(base);
+        (self.shapes, self.step) = (shapes, step);
+    }
+
+    /// Another picture under the shapes. The adjustments start again from this one: they would
+    /// bring the old one back, with what was redacted in it.
+    fn new_base(&mut self, base: Arc<RgbaImage>) {
+        self.base = base;
+        (self.adjusting, self.sliding) = (None, None);
     }
 
     /// The finished picture with every shape drawn in.
@@ -879,7 +891,7 @@ impl Editor {
             Tool::Crop => {
                 // Draw the shapes in first so nothing drawn is lost, then cut.
                 let flat = render(&self.base, &self.shapes);
-                self.base = Arc::new(image::imageops::crop_imm(&flat, x0, y0, rw, rh).to_image());
+                self.new_base(Arc::new(image::imageops::crop_imm(&flat, x0, y0, rw, rh).to_image()));
                 self.shapes.clear();
                 self.drop_selection();
             }
@@ -891,7 +903,7 @@ impl Editor {
                         img.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
                     }
                 }
-                self.base = Arc::new(img);
+                self.new_base(Arc::new(img));
             }
             Tool::Blur | Tool::Pixelate => {
                 let mut img = (*self.base).clone();
@@ -904,7 +916,7 @@ impl Editor {
                     pixelate(&sub, (rw.min(rh) / 10).clamp(8, 24))
                 };
                 image::imageops::replace(&mut img, &done, x0 as i64, y0 as i64);
-                self.base = Arc::new(img);
+                self.new_base(Arc::new(img));
             }
             _ => {}
         }
@@ -1797,10 +1809,9 @@ impl Editor {
         self.snapshot();
         let mut recipe = crate::photo_edit::Recipe::default();
         recipe.turn(t);
-        self.base = Arc::new(recipe.apply(render(&self.base, &self.shapes)));
+        self.new_base(Arc::new(recipe.apply(render(&self.base, &self.shapes))));
         self.shapes.clear();
         self.drop_selection();
-        self.adjusting = None;
     }
 
     fn remove_background(&mut self, model: PathBuf, gpu: bool, cx: &mut Context<Self>) {
@@ -1819,8 +1830,7 @@ impl Editor {
                     Ok(_) if !Arc::ptr_eq(&e.base, &base) => e.note = Some("The picture changed meanwhile: remove the background again.".into()),
                     Ok(img) => {
                         e.snapshot();
-                        e.base = Arc::new(img);
-                        e.adjusting = None;
+                        e.new_base(Arc::new(img));
                         e.note = None;
                     }
                     Err(m) => e.note = Some(m),
@@ -2678,6 +2688,31 @@ mod tests {
 
     fn white(w: u32, h: u32) -> Editor {
         Editor::new(RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255])), None, None)
+    }
+
+    /// The adjustments go on from the picture as it is: what was redacted, cut or undone stays so.
+    #[test]
+    fn adjustments_keep_what_was_done() {
+        let slide = |e: &mut Editor, light: f32| {
+            e.sliding = Some(Adjust { light, ..Default::default() });
+            e.apply_levels();
+        };
+        let secret = RgbaImage::from_fn(40, 40, |x, _| image::Rgba([(x * 6) as u8, 90, 200, 255]));
+        let mut e = Editor::new(secret, None, None);
+        slide(&mut e, 30.0);
+        e.raster_op(Tool::Redact, Pos2::new(5.0, 5.0), Pos2::new(35.0, 35.0));
+        slide(&mut e, 10.0);
+        let first = *e.base.get_pixel(6, 20);
+        assert!((5..35).all(|x| *e.base.get_pixel(x, 20) == first), "redacted text is back");
+        e.raster_op(Tool::Crop, Pos2::new(0.0, 0.0), Pos2::new(20.0, 20.0));
+        slide(&mut e, 20.0);
+        assert_eq!(e.base.dimensions(), (20, 20), "the cut part is back");
+        while !e.undo.is_empty() {
+            e.undo();
+        }
+        let plain = e.base.clone();
+        slide(&mut e, 0.0);
+        assert_eq!(e.base, plain);
     }
 
     /// The pointer at a place in the picture.
