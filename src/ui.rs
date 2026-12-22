@@ -1232,6 +1232,7 @@ impl App {
                     settings::Action::OpenHistory => self.go(Page::History),
                     settings::Action::OpenImageHistory => self.go(Page::Home),
                     settings::Action::OpenEditor if self.editor.is_some() => self.show_editor(cx),
+                    settings::Action::OpenEditor => home::pick_picture(cx, App::open_editor_file),
                     settings::Action::BorderlessPicker => {
                         self.tool_page.tool = crate::toolpage::Tool::Borderless;
                         self.go(Page::Tools);
@@ -3268,7 +3269,7 @@ mod home {
     }
 
     /// Ask for a picture file, then go on with it.
-    fn pick_picture(cx: &mut Context<App>, then: fn(&mut App, &Path, &mut Context<App>)) {
+    pub(super) fn pick_picture(cx: &mut Context<App>, then: fn(&mut App, &Path, &mut Context<App>)) {
         ask(cx, || rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file(), move |app, f, cx| then(app, &f, cx));
     }
 
