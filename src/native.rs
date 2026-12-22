@@ -2830,7 +2830,9 @@ unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_LBUTTONUP => {
             ReleaseCapture();
             REGION.with(|r| {
-                if let Some(st) = r.borrow_mut().as_mut() {
+                // (Without a press here it isn't a click: the button was down when the picker opened,
+                // or Esc has ended the drag.)
+                if let Some(st) = r.borrow_mut().as_mut().filter(|st| st.drag_start.is_some()) {
                     st.cursor = (x, y);
                     if PICK.with(|p| p.get()) {
                         st.result = Some(Rect { x, y, w: 1, h: 1 });
@@ -3085,6 +3087,21 @@ mod wheel_tests {
         region_proc(null_mut(), WM_MOUSEWHEEL, ((-120i16 as u16 as usize) << 16) as WPARAM, 0);
         let st = REGION.with(|r| r.borrow_mut().take()).unwrap();
         (st.result.filter(|_| st.done), SCROLL_ASKED.with(|a| a.take()))
+    }
+
+    /// Letting go of a button that wasn't pressed in the picker takes nothing; a click does.
+    #[test]
+    fn a_click_begins_in_the_picker() {
+        unsafe {
+            let up = || region_proc(null_mut(), WM_LBUTTONUP, 0, (300 << 16) | 200);
+            picker(None, (200, 300));
+            up();
+            assert_eq!(REGION.with(|r| r.borrow().as_ref().map(|st| (st.done, st.result))), Some((false, None)));
+            region_proc(null_mut(), WM_LBUTTONDOWN, 0, (300 << 16) | 200);
+            up();
+            let st = REGION.with(|r| r.borrow_mut().take()).unwrap();
+            assert_eq!((st.done, st.result), (true, Some(Rect { x: 0, y: 0, w: 1000, h: 800 })));
+        }
     }
 
     /// The wheel while dragging an area in the region picker asks for a scrolling capture of

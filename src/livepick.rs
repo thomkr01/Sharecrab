@@ -318,8 +318,11 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         WM_LBUTTONUP => {
             ReleaseCapture();
             with(&mut |st| {
+                // (Without a press here it isn't a click: the button was down when the picker opened,
+                // or Esc has ended the drag.)
+                let Some((sx, sy)) = st.start else { return };
                 st.cursor = (x, y);
-                let dragged = st.start.map(|(sx, sy)| (sx - x).abs() > 3 || (sy - y).abs() > 3).unwrap_or(false);
+                let dragged = (sx - x).abs() > 3 || (sy - y).abs() > 3;
                 let sel = if dragged {
                     selection(st)
                 } else {
@@ -425,6 +428,19 @@ mod tests {
             assert_eq!(px(300, 300), [0, 0, 0, DIM]);
             assert_eq!(px(150, 200), [0, 0, 0, CLEAR]);
             assert!(end().is_some());
+        }
+    }
+
+    /// The live picker: letting go of a button that wasn't pressed in it takes nothing.
+    #[test]
+    fn a_click_begins_in_the_picker() {
+        unsafe {
+            assert!(begin(Rect { x: 0, y: 0, w: 600, h: 400 }, Vec::new()));
+            proc_(null_mut(), WM_LBUTTONUP, 0, (50 << 16) | 60);
+            assert!(!PICK.with(|p| p.borrow().as_ref().unwrap().done));
+            proc_(null_mut(), WM_LBUTTONDOWN, 0, (50 << 16) | 60);
+            proc_(null_mut(), WM_LBUTTONUP, 0, (50 << 16) | 60);
+            assert_eq!(end().unwrap().result, Some(Rect { x: 0, y: 0, w: 600, h: 400 }));
         }
     }
 
