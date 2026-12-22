@@ -633,7 +633,7 @@ impl App {
     }
 
     fn woken(&mut self, cx: &mut Context<Self>) {
-        self.thumbs.poll(cx);
+        self.thumbs.poll(self.shot.is_some() || visible(self.hwnd), cx);
         self.handle_events(cx);
         self.silent_update(cx);
         // The helper thread can change the last region; kept lazily.
@@ -779,6 +779,7 @@ impl App {
     /// Close the window to the tray. The first time ever, a notification says Sharecrab still runs there.
     fn hide_to_tray(&mut self, cx: &mut Context<Self>) {
         hide(self.hwnd);
+        self.thumbs.clear(cx);
         if !self.shared.settings().told_about_tray {
             self.edit(cx, |s| s.told_about_tray = true);
             crate::native::message("Still running in the tray", "Hotkeys keep working. Right-click the tray icon for the menu or to exit.");

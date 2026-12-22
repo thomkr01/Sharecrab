@@ -131,10 +131,13 @@ impl Thumbs {
         Thumbs { map: HashMap::new(), sharp: false, order: VecDeque::new(), pixels: 0, pending: HashSet::new(), tx, rx }
     }
 
-    /// Take in the ones made since the last time.
-    pub fn poll(&mut self, cx: &mut gpui::App) {
+    /// Take in the ones made since the last time. Not `shown`: nobody looks, they're let go again.
+    pub fn poll(&mut self, shown: bool, cx: &mut gpui::App) {
         while let Ok((key, img)) = self.rx.try_recv() {
             self.pending.remove(&key);
+            if !shown {
+                continue;
+            }
             let t = match img {
                 Some(pic) => {
                     self.pixels += pixels(&pic);
@@ -167,6 +170,17 @@ impl Thumbs {
         }
         let other = SIZES.into_iter().rev().find(|s| self.map.contains_key(&(*s, path.to_string())))?;
         self.map.get(&(other, path.to_string()))
+    }
+
+    /// Let go of all of them. They're read again from the disk when they're shown.
+    pub fn clear(&mut self, cx: &mut gpui::App) {
+        for (_, t) in self.map.drain() {
+            if let Thumb::Ready(pic) = t {
+                pic.free(cx);
+            }
+        }
+        self.order.clear();
+        self.pixels = 0;
     }
 
     pub fn forget(&mut self, path: &str, cx: &mut gpui::App) {
