@@ -408,7 +408,7 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
         DrawTextW(mem, v.as_ptr(), v.len() as i32, &mut rc, flags | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     };
     draw(&text, RECT { left: px(12), top: 0, right: px(TEXT_W - 6), bottom: r.bottom }, rgb(0xEE, 0xEE, 0xEE), DT_LEFT | DT_END_ELLIPSIS);
-    let main = crate::icons::palette(true, crate::icons::theme()).select;
+    let main = crate::icons::screen_palette().select;
     let mut left = px(TEXT_W);
     for (i, (label, bw)) in labels(auto).iter().zip(BUTTONS).enumerate() {
         let right = left + px(bw);
@@ -537,7 +537,7 @@ mod picture {
                     [px[i + 2], px[i + 1], px[i]]
                 };
                 assert_eq!(at(2, 2), [0x26, 0x26, 0x28]);
-                let main = crate::icons::palette(true, crate::icons::theme()).select;
+                let main = crate::icons::screen_palette().select;
                 assert_eq!(at(TEXT_W + BUTTONS[0] + 6, 8), [main.r(), main.g(), main.b()], "Done is the main one");
                 if let Ok(dir) = std::env::var("SHARECRAB_SHOT_DIR") {
                     let img = image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {

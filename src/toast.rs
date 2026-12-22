@@ -287,7 +287,7 @@ pub fn recording(gif: bool) -> std::sync::mpsc::Sender<std::path::PathBuf> {
     use crate::icons::geo::{pos2, Color32};
     let (tx, rx) = std::sync::mpsc::channel::<std::path::PathBuf>();
     if let Some(mut pm) = tiny_skia::Pixmap::new(300, 76) {
-        let back = crate::icons::palette(true, crate::icons::theme()).bg;
+        let back = crate::icons::screen_palette().bg;
         pm.fill(tiny_skia::Color::from_rgba8(back.r(), back.g(), back.b(), 255));
         let title = if gif { "Saving GIF" } else { "Saving video" };
         crate::editor::draw_text(&mut pm, pos2(18.0, 10.0), title, Color32::WHITE, 22.0, false);

@@ -12,7 +12,9 @@ make your own theme in Sharecrab and share it as a theme file.
 4. Type a name for your theme.
 5. Click a colour to change it. The colour wheel opens, and the preview shows the change immediately.
 6. A theme has one set of colours for the dark look and one for the light look. Set **Look** to the
-   other look to change its colours.
+   other look to change its colours. If you want one look only, select **Always dark** or
+   **Always light** in place of **Dark and light**. Sharecrab then uses this look with your theme,
+   and **Look** has no effect.
 7. Below **Logo**, select the logo of one of the themes. The logo of the theme that you started from
    is selected first. To use your own logo, click **Your own…** and select an SVG drawing or a
    picture (PNG, JPEG, WebP or BMP). Sharecrab makes it square.
@@ -29,7 +31,7 @@ keeps your colours as they are, also when the contrast is too low.
 ## The theme file
 
 A theme file is a JSON file of at most 512 KB. Each colour has the form `#rrggbb`, for example
-`#1a2b3c`. All colours are necessary. Sharecrab does not open a file with a missing or incorrect
+`#1a2b3c`. All colours of a look are necessary. Sharecrab does not open a file with a missing or incorrect
 colour, and it tells you which colour is wrong. This example has the colours of Peacock:
 
 ```json
@@ -52,6 +54,8 @@ colour, and it tells you which colour is wrong. This example has the colours of 
   "logo": "peacock"
 }
 ```
+
+A theme with one look has only `dark` or only `light`.
 
 `dark` and `light` have the same names:
 

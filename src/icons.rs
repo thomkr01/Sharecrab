@@ -37,6 +37,8 @@ pub struct Theme {
     pub name: String,
     /// Its colours in the light look and in the dark look.
     looks: [Palette; 2],
+    /// The one look it has: true, dark. None: it has both.
+    pub only: Option<bool>,
     /// The logo's colours: of each blade, its lit side and its shaded side. Of an own picture, from the icons.
     logo_colours: [Color32; 10],
     logo: Logo,
@@ -86,6 +88,8 @@ impl Theme {
     /// A theme from its part of app-themes.json or from a theme file. `fixed`: its colours as they are (a
     /// custom theme); else small text, the accent and the icons are moved as far as it takes to be read.
     pub fn parse(t: &serde_json::Value, fixed: bool) -> Result<Theme, String> {
+        let both = fixed.then(|| Theme::with_both_looks(t));
+        let t = both.as_ref().unwrap_or(t);
         let hex = |v: &serde_json::Value, what: &str| -> Result<Color32, String> {
             let s = v.as_str().ok_or_else(|| format!("{what} is missing."))?;
             let digits = s.strip_prefix('#').filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -162,7 +166,41 @@ impl Theme {
                 Logo::Drawn(resvg::usvg::Tree::from_str(&drawing, &Default::default()).map_err(|e| format!("The logo couldn't be drawn: {e}"))?)
             }
         };
-        Ok(Theme { id, name: name.to_string(), looks, logo_colours, logo, logo_from })
+        let only = t["only"].as_str().filter(|_| fixed).map(|l| l == "dark");
+        Ok(Theme { id, name: name.to_string(), looks, only, logo_colours, logo, logo_from })
+    }
+
+    /// A theme file with both looks. The one it may not have is that of the theme with the nearest accent,
+    /// and `only` says which one it had.
+    pub fn with_both_looks(file: &serde_json::Value) -> serde_json::Value {
+        let mut both = file.clone();
+        for (has, other) in [("dark", "light"), ("light", "dark")] {
+            if file[has].is_object() && file[other].is_null() {
+                let accent = file[has]["accent"].as_str().and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok()).unwrap_or(0).to_be_bytes();
+                let far = |t: &Theme| {
+                    let c = t.looks[usize::from(has == "dark")].accent;
+                    [c.r(), c.g(), c.b()].iter().zip(&accent[1..]).map(|(a, b)| u32::from(a.abs_diff(*b)).pow(2)).sum::<u32>()
+                };
+                if let Some(near) = themes().iter().min_by_key(|t| far(t)) {
+                    both[other] = near.to_file("")[other].take();
+                }
+                both["only"] = has.into();
+            }
+        }
+        both
+    }
+
+    /// The same as it is saved: without the look it doesn't use.
+    pub fn as_saved(file: &serde_json::Value) -> serde_json::Value {
+        let mut file = file.clone();
+        if let Some(f) = file.as_object_mut() {
+            match f.remove("only").as_ref().and_then(|o| o.as_str()) {
+                Some("dark") => _ = f.remove("light"),
+                Some("light") => _ = f.remove("dark"),
+                _ => {}
+            }
+        }
+        file
     }
 
     pub fn logo_from(&self) -> &LogoFrom {
@@ -181,7 +219,10 @@ impl Theme {
             LogoFrom::Theme(id) => file["logo"] = id.as_str().into(),
             LogoFrom::Picture(data) => file["logo_picture"] = data.as_str().into(),
         }
-        file
+        if let Some(dark) = self.only {
+            file["only"] = if dark { "dark" } else { "light" }.into();
+        }
+        Theme::as_saved(&file)
     }
 
     /// Its logo, `size` pixels wide and high.
@@ -202,8 +243,12 @@ impl Theme {
         render_image(self.logo_rgba((side * window.scale_factor()).round().max(1.0) as u32))
     }
 
-    /// Its colours in the dark or the light look, as they are shown.
+    /// Its colours in the dark or the light look, or in the only one it has, as they are shown.
     pub fn look(&self, dark: bool) -> Palette {
+        self.shown(self.only.unwrap_or(dark))
+    }
+
+    fn shown(&self, dark: bool) -> Palette {
         let p = self.looks[usize::from(dark)];
         if COLOUR_BLIND_ON.load(std::sync::atomic::Ordering::Relaxed) == 1 { p.for_colour_blind() } else { p }
     }
@@ -340,9 +385,13 @@ fn choose_theme(id: &str, custom: &str) -> usize {
     n
 }
 
-/// The accent colour on the small dark windows and frames over the screen.
+/// The colours of the small windows and frames over the screen, which are always dark.
+pub fn screen_palette() -> Palette {
+    with_theme(theme(), |t| t.shown(true))
+}
+
 pub fn screen_accent() -> Color32 {
-    palette(true, theme()).accent
+    screen_palette().accent
 }
 
 /// The logo in a theme's colours, `size` pixels wide and high.
@@ -4062,6 +4111,17 @@ mod tests {
         assert!(Theme::parse(&mine, true).err().unwrap().contains("base64"));
         assert_eq!(super::from_base64(&super::to_base64(b"Sharecrab!")).unwrap(), b"Sharecrab!");
         assert_eq!(super::choose_theme(super::CUSTOM, "not a theme"), find_theme(""));
+        // With one look: used for both, saved without the other, and that one is there when it's wanted.
+        let mut one = file.clone();
+        one.as_object_mut().unwrap().remove("dark");
+        let light = Theme::parse(&one, true).unwrap();
+        assert!(light.only == Some(false) && light.look(true) == light.look(false) && !light.look(true).dark);
+        assert_eq!((light.to_file("Mine"), Theme::as_saved(&Theme::with_both_looks(&one))), (one.clone(), one.clone()));
+        assert_eq!(Theme::with_both_looks(&one)["dark"], file["dark"], "of the theme with that accent");
+        assert!(light.shown(true).dark, "the small windows over the screen stay dark");
+        one["light"]["bg"] = "red".into();
+        assert!(Theme::parse(&one, true).err().unwrap().contains("light colour \"bg\""));
+        assert!(Theme::parse(&serde_json::json!({ "name": "x" }), true).is_err());
         // The example in the theme guide can be opened and read.
         let guide = include_str!("../docs/themes.md");
         let example = guide.split("```json").nth(1).and_then(|s| s.split("```").next()).unwrap();
