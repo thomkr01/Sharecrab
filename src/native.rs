@@ -475,6 +475,32 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             0
         }
+        // Windows is about to sign out or shut down. It gives a program with a reason more time.
+        WM_QUERYENDSESSION => {
+            let busy = tasks::working() || HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.recording.is_some()));
+            if busy {
+                windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide("Saving your recording").as_ptr());
+            }
+            1
+        }
+        WM_ENDSESSION => {
+            if wp == 0 {
+                windows_sys::Win32::System::Shutdown::ShutdownBlockReasonDestroy(hwnd);
+                return 0;
+            }
+            // Windows ends the program when this returns: the way out runs in here, until the program
+            // ends itself.
+            if let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) {
+                shared.send(Event::Exit { ask: false });
+            }
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                DispatchMessageW(&msg);
+            }
+            HOST_HWND.store(0, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_secs(185));
+            0
+        }
         WM_QUIT_HOST => {
             remove_tray(hwnd);
             crate::recbar::hide();
