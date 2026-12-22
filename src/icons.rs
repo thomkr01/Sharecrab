@@ -702,7 +702,7 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
         if b.made != (theme, w, h) || b.pictures.is_none() {
             b.made = (theme, w, h);
             let back = render_image(banner_back(theme, w, h));
-            let mark = render_image(banner_mark(mark_px.0, mark_px.1));
+            let mark = render_image(banner_mark(mark_px.0, mark_px.1, MARK_ON_DARK));
             old = b.pictures.replace((back, mark));
         }
         (b.pictures.clone(), old)
@@ -711,11 +711,11 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
         let _ = window.drop_image(back);
         let _ = window.drop_image(mark);
     }
-    // The C of the wordmark, in its picture. The turning logo's C takes 83% of its frame. Standing
+    // The C of the wordmark, in its picture. Standing
     // still, it shows its first frame (a turn that's over at once): the same picture it turns from.
     let c_side = mark_w * c[2].max(c[3]) / view[2];
     let c_centre = ((width - mark_w) / 2.0 + mark_w * (c[0] + c[2] / 2.0 - view[0]) / view[2], mark_top + mark_h * (c[1] + c[3] / 2.0 - view[1]) / view[3]);
-    let spin_side = c_side / 0.83;
+    let spin_side = c_side / SPIN_C;
     let names: [&'static str; 3] = match key {
         "setup-banner" => ["setup-banner-c", "setup-banner-still", "setup-banner-wave"],
         _ => ["banner-c", "banner-still", "banner-wave"],
@@ -816,12 +816,56 @@ fn wordmark_view() -> ([f32; 4], [f32; 4]) {
     })
 }
 
-/// The white letters of the banner's wordmark (its C is drawn apart), `w` by `h`.
-fn banner_mark(w: u32, h: u32) -> image::RgbaImage {
+/// The letters' colours on the banner, which is always dark.
+const MARK_ON_DARK: [Color32; 2] = [Color32::WHITE, Color32::from_rgb(0xae, 0xbb, 0xd4)];
+/// The part of its frame that the turning logo's C takes.
+const SPIN_C: f32 = 0.83;
+
+/// The wordmark on a page, `width` wide, its letters in the theme's text colour. `c` draws its C, as a
+/// `logo_pose` this wide and high.
+pub fn wordmark(key: &'static str, width: f32, window: &mut Window, cx: &mut App, c: impl FnOnce(f32, &mut Window, &mut App) -> AnyElement) -> Div {
+    type Letters = Option<((u32, u32, [Color32; 2]), Arc<RenderImage>)>;
+    let (view, at) = wordmark_view();
+    let k = width / view[2];
+    let height = view[3] * k;
+    let px_of = |v: f32| (v * window.scale_factor()).round().max(1.0) as u32;
+    let p = pal();
+    let made = (px_of(width), px_of(height), [p.text, p.weak]);
+    let state = window.use_keyed_state(key, cx, |_, cx| {
+        cx.on_release(|l: &mut Letters, cx| {
+            if let Some((_, old)) = l.take() {
+                cx.defer(move |cx| cx.drop_image(old, None));
+            }
+        })
+        .detach();
+        Letters::None
+    });
+    let (letters, old) = state.update(cx, |l, _| {
+        let old = if l.as_ref().is_some_and(|l| l.0 == made) { None } else { l.replace((made, render_image(banner_mark(made.0, made.1, made.2)))) };
+        (l.as_ref().map(|l| l.1.clone()), old)
+    });
+    if let Some((_, old)) = old {
+        let _ = window.drop_image(old);
+    }
+    let side = at[2].max(at[3]) * k / SPIN_C * POSE_C;
+    let (x, y) = ((at[0] + at[2] / 2.0 - view[0]) * k, (at[1] + at[3] / 2.0 - view[1]) * k);
+    div()
+        .flex_none()
+        .relative()
+        .w(px(width))
+        .h(px(height))
+        .children(letters.map(|l| gpui::img(l).size_full()))
+        .child(div().absolute().left(px(x - side / 2.0)).top(px(y - side / 2.0)).child(c(side, window, cx)))
+}
+
+/// The letters of the banner's wordmark (its C is drawn apart), `w` by `h`, from one colour at the top
+/// to another at the bottom.
+fn banner_mark(w: u32, h: u32, colours: [Color32; 2]) -> image::RgbaImage {
+    let [top, bottom] = colours.map(|c| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()));
     let letters = banner_paths(&["peacock-wordmark-on-dark-linear-gradient-1"]);
     let [vx, vy, vw, vh] = wordmark_view().0;
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{vx} {vy} {vw} {vh}" preserveAspectRatio="none"><defs><linearGradient id="peacock-wordmark-on-dark-linear-gradient-1" x1="0" y1="80" x2="0" y2="290" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#aebbd4"/></linearGradient></defs><g transform="matrix(0.85 0 0 0.85 212 22)">{letters}</g></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{vx} {vy} {vw} {vh}" preserveAspectRatio="none"><defs><linearGradient id="peacock-wordmark-on-dark-linear-gradient-1" x1="0" y1="80" x2="0" y2="290" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></linearGradient></defs><g transform="matrix(0.85 0 0 0.85 212 22)">{letters}</g></svg>"##
     );
     svg_rgba(&svg, w, h)
 }
@@ -3986,7 +4030,7 @@ mod tests {
     fn banner_parts_draw() {
         let (view, c) = super::wordmark_view();
         let (w, h) = (600u32, (600.0 * view[3] / view[2]).round() as u32);
-        let mark = super::banner_mark(w, h);
+        let mark = super::banner_mark(w, h, super::MARK_ON_DARK);
         assert!(mark.pixels().filter(|p| p[3] > 200).count() > (w * h / 8) as usize);
         let empty = |x: u32| (0..h).all(|y| mark.get_pixel(x, y)[3] == 0);
         assert!((0..4).all(empty) && (w - 4..w).all(empty), "a letter touches an end");

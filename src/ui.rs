@@ -6034,7 +6034,7 @@ mod pages {
                 ("credits", "\u{E8FD}", "Third-party licences", "The open-source libraries in Sharecrab and their licences.", format!("{repo}/blob/main/CREDITS.md")),
             ];
             div()
-                .child(row().gap(px(10.0)).mt(px(8.0)).mb(px(12.0)).child(self.about_logo(window, cx)).child(strong(crate::APP_NAME).text_size(px(28.0)).line_height(px(36.0))))
+                .child(div().mt(px(8.0)).mb(px(14.0)).child(self.about_mark(window, cx)))
                 .child({
                     // This version's changes again, when it has notes.
                     let new = crate::updates::NOTES.filter(|n| !crate::updates::whats_new(n).changes.is_empty()).map(|_| {
@@ -6076,11 +6076,14 @@ mod pages {
             Some(div().child(heading("Uninstall")).child(card("\u{E74D}", "Uninstall Sharecrab", "Removes Sharecrab from this PC. Your pictures and recordings are kept.", btn("Uninstall").click(start))))
         }
 
-        /// The logo on About, drawn as the loading animation stands still. A click (a hidden one: the
+        /// The wordmark on About. Its C is the logo as the loading animation stands still. A click on it (a hidden one: the
         /// pointer stays an arrow) turns it once round, from that picture back to it, slowly at both ends.
         /// Not with Windows animations off.
-        fn about_logo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-            let side = 40.0;
+        fn about_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+            // As wide as this, or as the page in a narrow window (the menus and the margins beside it take the rest).
+            const WIDTH: f32 = 260.0;
+            const BESIDE: f32 = 445.0;
+            let width = (f32::from(window.viewport_size().width) - BESIDE).clamp(100.0, WIDTH);
             let turn = match self.about_spin {
                 Some(began) if began.elapsed().as_secs_f32() < crate::icons::TURN => {
                     window.request_animation_frame();
@@ -6091,12 +6094,13 @@ mod pages {
                     0.0
                 }
             };
-            crate::icons::logo_pose("about-logo", side, turn, window, cx).id("about-logo").on_click(cx.listener(|app, _, _, cx| {
+            let start = cx.listener(|app, _, _, cx| {
                 if app.about_spin.is_none() && crate::icons::animations_on() {
                     app.about_spin = Some(std::time::Instant::now());
                     cx.notify();
                 }
-            }))
+            });
+            crate::icons::wordmark("about-mark", width, window, cx, |side, window, cx| crate::icons::logo_pose("about-logo", side, turn, window, cx).id("about-logo").on_click(start).into_any_element())
         }
 
         /// What's known about updates, and the button for the next step.
