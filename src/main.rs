@@ -361,6 +361,7 @@ fn main() -> Ended {
         wake: Default::default(),
     });
     tasks::is_shared(&shared);
+    tasks::spawn(|| tasks::clean_working_files(&std::env::temp_dir()));
     if let (true, Some(v)) = (args.iter().any(|a| a == "--after-update"), shared.settings().update_failed) {
         tasks::failed(format!("Sharecrab {v} couldn't be installed. Try it again in Settings \u{203A} About."));
     }
