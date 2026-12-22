@@ -131,7 +131,7 @@ pub fn failed(says: String) {
 
 impl Shared {
     pub fn send(&self, e: Event) {
-        // The local log keeps what happened (as ShareX's log does); nothing leaves this PC.
+        // The local log keeps what happened; nothing leaves this PC.
         match &e {
             Event::Failed(m) => crate::applog::line(&format!("Error: {m}")),
             Event::NotSaved(n) => crate::applog::line(&format!("Error: {}", n.says)),
@@ -151,10 +151,11 @@ impl Shared {
     }
 }
 
-/// Encode with the chosen format. Rule from TaskHelpers.PrepareImage (token 0x0600119f): when
+/// Encode with the chosen format. When
 /// "auto use JPEG" is on and the format isn't JPEG, a result bigger than size_kb * 1000 bytes is
 /// re-saved as JPEG — at the set quality, or (auto quality) starting at 100 and stepping down by
-/// 2 until it fits or reaches 70 (SkiaImageHelpers.SaveJPEGAutoQuality, token 0x060005a5).
+/// 2 until it fits or reaches 70.
+/// Adapted from ShareX (TaskHelpers.PrepareImage), changed for Rust.
 pub fn encode(img: &RgbaImage, s: &Settings) -> Result<(Vec<u8>, &'static str), String> {
     let mut buf = Vec::new();
     let ext = match s.image_format {
@@ -187,6 +188,7 @@ pub fn encode(img: &RgbaImage, s: &Settings) -> Result<(Vec<u8>, &'static str), 
     Ok((buf, ext))
 }
 
+/// Adapted from ShareX (SkiaImageHelpers.SaveJPEGAutoQuality), changed for Rust.
 fn jpeg_auto_quality(img: &RgbaImage, limit: u64, step: u8, min_q: u8, max_q: u8) -> Result<Vec<u8>, String> {
     let step = step.clamp(1, 100) as i32;
     let (min_q, max_q) = (min_q.min(100) as i32, max_q.min(100) as i32);
@@ -369,7 +371,7 @@ pub fn saves_done() {
 
 /// Upload what was on the clipboard: a picture goes through the usual after-capture steps (and is
 /// uploaded even when uploading is off), files are uploaded as they are, text is saved as a .txt
-/// file in the screenshots folder and uploaded (as ShareX's text upload does).
+/// file in the screenshots folder and uploaded.
 pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
     let shared = shared.clone();
     spawn(move || upload_content_here(&shared, c));
@@ -412,7 +414,7 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
     }
 }
 
-/// The small copy saved beside a capture (ShareX's thumbnail step): `thumbnail_width` wide, the
+/// The small copy saved beside a capture: `thumbnail_width` wide, the
 /// height in proportion, never bigger than the picture, named "<name>-thumbnail". Its path.
 pub fn save_thumbnail(img: &RgbaImage, beside: &Path, s: &Settings) -> Result<PathBuf, String> {
     let w = s.thumbnail_width.clamp(1, img.width().max(1));
@@ -428,7 +430,7 @@ pub fn save_thumbnail(img: &RgbaImage, beside: &Path, s: &Settings) -> Result<Pa
     Ok(to)
 }
 
-/// Share a link with the chosen service (ShareX's "Share URL" after-upload step): its share page
+/// Share a link with the chosen service: its share page
 /// opens in the browser (or the mail program), or Pushbullet gets it.
 pub fn share_link(s: &Settings, url: &str) -> Result<(), String> {
     share_link_with(s, s.share_service, url)
@@ -457,7 +459,7 @@ pub fn share_link_with(s: &Settings, service: crate::settings::ShareService, url
 }
 
 /// The after-capture steps for one capture: the settings', or what the quick task menu or the
-/// after-capture window chose. In ShareX's order (AfterCaptureTasks).
+/// after-capture window chose. In the order they run.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Steps {
     pub beautify: bool,
@@ -535,7 +537,7 @@ impl Steps {
     }
 }
 
-/// The quick task menu's choices (ShareX's default quick tasks): words and steps.
+/// The quick task menu's choices: words and steps. Adapted from ShareX (its default quick tasks), changed for Rust.
 pub fn quick_tasks() -> Vec<(&'static str, Steps)> {
     let st = |f: &dyn Fn(&mut Steps)| {
         let mut s = Steps::default();
@@ -1168,7 +1170,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
 }
 
 /// Fetch what a link points to (up to 200 MB), keep it in the screenshots folder, and upload it
-/// to the chosen destination (ShareX's "Upload URL").
+/// to the chosen destination.
 pub fn upload_from_link(shared: Arc<Shared>, link: String) {
     spawn(move || {
         shared.send(Event::Status(format!("Fetching {link}\u{2026}")));
@@ -1265,8 +1267,7 @@ pub fn start_upload(shared: Arc<Shared>, item: Item) {
     start_upload_with(shared, item, false);
 }
 
-/// Upload; `delete_after`: the file is deleted from this PC once it's uploaded (ShareX's
-/// "Delete file after upload" step).
+/// Upload; `delete_after`: the file is deleted from this PC once it's uploaded.
 pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
     spawn(move || {
         let s = shared.settings();
@@ -1337,7 +1338,7 @@ pub fn open_url(url: &str) {
 mod tests {
     use super::*;
 
-    /// Sharing a link: each of ShareX's services gets the link, made safe for an address;
+    /// Sharing a link: each of the services gets the link, made safe for an address;
     /// a custom address takes it where {url} is; Pushbullet sends instead of opening a page.
     #[test]
     fn share_addresses() {
@@ -1538,7 +1539,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    /// Every ShareX after-capture step has its switch, the quick task menu offers ShareX's
+    /// Every after-capture step has its switch, the quick task menu offers its
     /// choices, the picture steps change the picture, and an action's command line is right.
     #[test]
     fn after_capture_steps() {

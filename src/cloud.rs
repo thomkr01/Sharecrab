@@ -4,7 +4,7 @@
 //! the service's own sign-in page, the service sends the answer back to this computer only
 //! (http://localhost:53682), and only a "refresh token" is kept, in Windows' Credential Manager
 //! (never in Sharecrab's files). The services want each program registered with them: the person
-//! registers a free app once and pastes its key (ShareX's own keys belong to ShareX).
+//! registers a free app once and pastes its key.
 
 use crate::settings::{Service, Settings};
 use std::io::{BufRead, BufReader, Write};

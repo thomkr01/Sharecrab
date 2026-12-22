@@ -1,10 +1,10 @@
 //! Reading text from a picture (OCR) with the text reader built into Windows 10/11.
-//! Defaults follow the original's OCROptions (ShareX.Tools token 0x06000f0a):
-//! language "en", picture enlarged 2x first, multi-line text.
+//! By default: language "en", picture enlarged 2x first, multi-line text.
 
 use image::RgbaImage;
 
-/// Search and translate links offered with the text (OCROptions.DefaultServiceLinks, 0x06000f09).
+/// Search and translate links offered with the text as the person chooses.
+/// Adapted from ShareX (OCROptions.DefaultServiceLinks), changed for Rust.
 pub const SERVICE_LINKS: [(&str, &str); 6] = [
     ("Google Translate", "https://translate.google.com/?sl=auto&tl=en&text={0}&op=translate"),
     ("Google Search", "https://www.google.com/search?q={0}"),

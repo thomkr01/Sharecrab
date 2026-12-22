@@ -168,6 +168,7 @@ pub fn gif_filter_pub(stats: &str, dither: &str, bayer_scale: u32) -> String {
     gif_filter(stats, dither, bayer_scale)
 }
 
+/// Adapted from ShareX (ScreenRecorder, its GIF filter), changed for Rust.
 fn gif_filter(stats: &str, dither: &str, bayer_scale: u32) -> String {
     let stats = GIF_STATS_MODES.iter().find(|m| **m == stats).copied().unwrap_or("full");
     let dither = GIF_DITHERS.iter().find(|d| **d == dither).copied().unwrap_or("sierra2_4a");
@@ -323,7 +324,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
         cmd.args(["-y", "-hide_banner", "-loglevel", "error"])
             .args(&input)
             .args(&audio_in)
-            // FFmpegOptions defaults (ScreenCaptureLib token 0x060001fe): libx264, preset ultrafast, CRF 28.
+            // By default: libx264, preset ultrafast, CRF 28.
             .args(&enc_args)
             .args(&audio_enc)
             .arg(&temp)

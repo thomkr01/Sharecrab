@@ -1,5 +1,5 @@
 //! Network monitor: pings a few places every second and keeps how long each answer took, so
-//! drops and slow moments show up (ShareX's Network monitor).
+//! drops and slow moments show up.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

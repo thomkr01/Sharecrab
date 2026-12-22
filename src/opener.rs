@@ -176,7 +176,7 @@ pub fn file_manager() -> Option<FileManager> {
 }
 
 /// Whether a program knows `/select,`: its own code has that text (as Explorer-compatible file
-/// managers such as RustyFiles do). Looked up once per version of the program.
+/// managers do). Looked up once per version of the program.
 fn knows_select(exe: &Path) -> bool {
     static SEEN: LazyLock<Mutex<HashMap<PathBuf, (Option<std::time::SystemTime>, bool)>>> = LazyLock::new(Default::default);
     let stamp = std::fs::metadata(exe).and_then(|m| m.modified()).ok();
@@ -257,7 +257,7 @@ pub fn print_command(ext: &str) -> Option<String> {
     (hr == 0).then(|| String::from_utf16_lossy(&buf[..(n as usize).saturating_sub(1)]))
 }
 
-/// Print a file with the program Windows prints it with (ShareX's "Print" step).
+/// Print a file with the program Windows prints it with.
 pub fn print(file: &Path) -> bool {
     let (verb, f) = (wide("print"), wide(file));
     unsafe {

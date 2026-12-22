@@ -1,8 +1,7 @@
-//! The video converter (ShareX's Video converter): a video to another kind of file. MP4 (H.264 or
+//! The video converter: a video to another kind of file. MP4 (H.264 or
 //! H.265), WMV, GIF, animated WebP and animated PNG are made by Sharecrab itself through Windows'
 //! encoders and its own writers. WebM (VP9 or VP8), AV1 and Xvid have no encoder in Windows; they
-//! are made with ffmpeg when there is one on this PC (ShareX's own copy is found), as ShareX's
-//! converter does for every format.
+//! are made with ffmpeg when there is one on this PC (also one that came with ShareX).
 
 use crate::rec_native::mf;
 use std::path::{Path, PathBuf};
@@ -66,7 +65,7 @@ impl Format {
 }
 
 /// Quality levels: name, bits per pixel for Windows' encoders, and ffmpeg's quality numbers for
-/// VP9, VP8, AV1 (lower is better), Xvid (-q:v) and x264 (CRF; ShareX's default is 23).
+/// VP9, VP8, AV1 (lower is better), Xvid (-q:v) and x264 (CRF).
 pub const QUALITY: [(&str, f64, [u32; 5]); 4] = [
     ("Small", 0.05, [40, 30, 44, 8, 28]),
     ("Good", 0.1, [33, 18, 36, 5, 23]),

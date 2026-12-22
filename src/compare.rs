@@ -5,9 +5,8 @@
 //!   and settings, and (only when asked) from starting it once and closing it again.
 //! - Sharecrab's come from its program file, its running copy, its saved files, and test runs
 //!   of its own capture, saving and recording code.
-//! The feature list is ShareX 22.4's own list of 84 actions (ShareX.dll, enum HotkeyType,
-//! token 0x02000034), each marked as a Sharecrab shortcut, in Sharecrab's menus, partly, or
-//! missing.
+//! The feature list is ShareX 22.4's own list of 84 actions (ShareX.dll, enum HotkeyType), each
+//! marked as a Sharecrab shortcut, in Sharecrab's menus, partly, or missing.
 
 use crate::capture::{self, Rect};
 use crate::history::{self, Item, Kind};
@@ -1789,7 +1788,7 @@ fn time_start(exe: &Path, args: &[&str]) -> Option<Duration> {
 
 // ---------------------------------------------------------------- ShareX's actions
 
-/// ShareX 22.4's HotkeyType values (ShareX.dll, token 0x02000034), in its order, minus None.
+/// ShareX 22.4's HotkeyType values (ShareX.dll), in its order, minus None.
 pub const FEATURES: &[(&str, Has, &str)] = &[
     ("FileUpload", Has::InApp, "Upload → Upload file"),
     ("FolderUpload", Has::InApp, "Upload → Upload folder (zip)"),

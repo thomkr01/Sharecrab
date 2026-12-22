@@ -1,4 +1,4 @@
-//! Pick a region on the live screen (ShareX's "Capture region (transparent)"): a dim, see-through
+//! Pick a region on the live screen: a dim, see-through
 //! layer over every monitor with the picked area clear, so videos, games and anything moving stay
 //! visible and keep running while picking. Nothing is frozen: the picture is taken once the layer
 //! is gone, so it shows the screen at the moment the area was picked.

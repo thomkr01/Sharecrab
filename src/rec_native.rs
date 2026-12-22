@@ -2,8 +2,7 @@
 //! the graphics driver for fullscreen games) on one thread and go through a small queue to an
 //! encoder thread, so a slow encoder drops a frame instead of stalling the capture:
 //! - MP4: Windows' own H.264 encoder (Media Foundation sink writer, on the graphics card when
-//!   it has one). The original records natively by default too: TaskSettingsCapture
-//!   (token 0x06001341) ScreenRecordUseNative = true at 10,000 kbps.
+//!   it has one).
 //! - GIF: straight from the recorded pictures (no video in between), see gifrec.rs.
 
 use crate::capture::{PickedWindow, Rect};
@@ -1009,7 +1008,7 @@ pub(crate) mod mf {
                 }
                 let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs)
                     .map_err(|e| format!("Couldn't create the video file: {e}"))?;
-                // H.264 ends at 4096 pixels a side; bigger recordings are H.265 (the same limits as ShareX's).
+                // H.264 ends at 4096 pixels a side; bigger recordings are H.265.
                 let big = w.max(h) > 4096 || w as u64 * h as u64 > 9_437_184;
                 let (kind, name, profile) = match setup.codec {
                     Codec::Wmv => (&MFVideoFormat_WMV3, "WMV 9", None),

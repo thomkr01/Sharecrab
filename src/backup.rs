@@ -1,5 +1,5 @@
-//! Settings safety the way ShareX does it: every save keeps the previous good copy in Backup\,
-//! plus one copy per week named like ShareX's ("settings-2026-11-W48.json"); old weekly copies
+//! Settings safety: every save keeps the previous good copy in Backup\,
+//! plus one copy per week (named "settings-2026-11-W48.json"); old weekly copies
 //! are kept unless clean-up is on (then the newest 10 stay). Export/Import puts settings and
 //! history in one backup file for another PC.
 
@@ -10,7 +10,7 @@ pub fn dir() -> PathBuf {
     crate::settings::data_dir().join("Backup")
 }
 
-/// ISO week number (ShareX's weekly backups use it: 2026-11-23 → 48).
+/// ISO week number, for the weekly backups (2026-11-23 → 48).
 pub fn iso_week(y: u32, m: u32, d: u32) -> u32 {
     let leap = |y: u32| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
     const CUM: [u32; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];

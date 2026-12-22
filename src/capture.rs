@@ -213,8 +213,7 @@ mod win {
             let mut all_read = true;
             for (mon, _) in monitor_list() {
                 let Some(part) = mon.intersect(&r).filter(|p| !parts.iter().any(|(q, _)| q == p)) else { continue };
-                // A window drawn straight on the graphics card (RustyFiles' dock, apps made with GPUI or
-                // DirectComposition) is empty in GDI's copy: the driver's picture is needed, and waited for.
+                // A window drawn straight on the graphics card (apps made with GPUI or DirectComposition) is empty in GDI's copy: the driver's picture is needed, and waited for.
                 let needed = gpu_drawn_window_over(part);
                 // GDI is as quick for a small part, and a driver that's ready for most of a screen.
                 let quicker = part.w as i64 * part.h as i64 * 2 > mon.w as i64 * mon.h as i64;
@@ -597,12 +596,12 @@ mod win {
         }
     }
 
-    /// Whether a visible window can be picked in region selection, as ShareX decides
-    /// (ScreenCaptureLib WindowsRectangleList.CheckHandle): every visible, uncloaked window except
+    /// Whether a visible window can be picked in region selection: every visible, uncloaked window except
     /// tool windows that never take focus (shadows, tooltips: WS_EX_TOOLWINDOW together with
     /// WS_EX_NOACTIVATE) and NVIDIA's overlay (class CEF-OSC-WIDGET). So pop-ups such as the
     /// taskbar's hidden-icons window count. Click-through overlays spread over everything are also
     /// left out, so they don't hide the windows under them.
+    /// Adapted from ShareX (WindowsRectangleList.CheckHandle), changed for Rust.
     pub fn snappable(ex: u32, class: &str, w: i32, h: i32) -> bool {
         if w <= 4 || h <= 4 || class == "CEF-OSC-WIDGET" {
             return false;

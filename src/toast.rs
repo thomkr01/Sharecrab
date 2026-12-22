@@ -1,6 +1,6 @@
-//! The small picture of a capture in the corner of the screen, as ShareX's toast window: shown for
+//! The small picture of a capture in the corner of the screen: shown for
 //! a few seconds (longer while the pointer is on it), then it fades away. Clicking it opens the
-//! picture in the editor; a right-click closes it. Unlike ShareX's it never takes the focus (it
+//! picture in the editor; a right-click closes it. It never takes the focus (it
 //! can't pull a fullscreen game out of fullscreen): it's only shown, on top. Never over a fullscreen
 //! or borderless program.
 
@@ -13,7 +13,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "SharecrabToast";
-/// How long it stays (ShareX: 3 s, then a 1 s fade), and how long the fade takes.
+/// How long it stays (3 s, then a 1 s fade), and how long the fade takes.
 const SHOW: Duration = Duration::from_millis(3000);
 const FADE: Duration = Duration::from_millis(1000);
 const TIMER: usize = 1;
@@ -109,7 +109,7 @@ unsafe fn run(img: image::RgbaImage, on_click: Box<dyn Fn() + Send>) {
         lpszClassName: class.as_ptr(),
     };
     RegisterClassW(&wc); // fails harmlessly when already registered
-    // The screen the pointer is on, its lower right corner (as ShareX places it).
+    // The screen the pointer is on, its lower right corner.
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
     let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);

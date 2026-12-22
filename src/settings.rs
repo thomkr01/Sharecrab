@@ -348,7 +348,7 @@ pub struct Settings {
     pub colour_blind: bool,
     pub close_to_tray: bool,
     pub show_notification: bool,
-    /// The capture's picture in the corner of the screen for a few seconds (ShareX's toast);
+    /// The capture's picture in the corner of the screen for a few seconds;
     /// clicking it opens the editor. It never takes the focus.
     pub toast_preview: bool,
     pub internal_viewer: bool,
@@ -385,7 +385,7 @@ pub struct Settings {
     pub upload_image: bool,
     pub copy_file_path: bool,
     pub open_folder: bool,
-    /// More after-capture steps (ShareX AfterCaptureTasks): editor, pin, Save as, copy file, sound.
+    /// More after-capture steps: editor, pin, Save as, copy file, sound.
     pub open_editor: bool,
     pub pin_to_screen: bool,
     pub save_as_dialog: bool,
@@ -418,7 +418,7 @@ pub struct Settings {
     pub webcam_margin: u32,
     pub webcam_mirror: bool,
     /// Also keep an exact copy (lossless animated WebP, every pixel as on screen) of recordings,
-    /// except of fullscreen games. Off by default: like ShareX, one recording makes one file.
+    /// except of fullscreen games. Off by default: one recording makes one file.
     pub exact_copy: bool,
     /// The exact copy was on by default in earlier versions; switched off once.
     #[serde(default)]
@@ -456,7 +456,7 @@ pub struct Settings {
     pub gdrive_client_secret: String,
     /// The "bring over your ShareX setup" question was answered.
     pub sharex_import_asked: bool,
-    /// Remove old weekly backups, keeping the newest `backup_keep` (ShareX: off, 10).
+    /// Remove old weekly backups, keeping the newest `backup_keep`.
     pub backup_cleanup: bool,
     pub backup_keep: u32,
     /// With a fullscreen game in front: never open a picker or window (the game would drop out
@@ -533,11 +533,11 @@ pub struct Settings {
     /// Scrolling capture starts with the person scrolling (else Sharecrab scrolls; either can
     /// switch while it runs).
     pub scroll_yourself: bool,
-    /// After capture: also save a small copy beside the picture (ShareX's SaveThumbnailImageToFile:
-    /// 200 px wide, the height kept in proportion, "-thumbnail" added to the name).
+    /// After capture: also save a small copy beside the picture (200 px wide, the height kept
+    /// in proportion, "-thumbnail" added to the name).
     pub save_thumbnail: bool,
     pub thumbnail_width: u32,
-    /// The rest of ShareX's after-capture steps (AfterCaptureTasks), in its order.
+    /// The rest of the after-capture steps, in their order.
     pub quick_task_menu: bool,
     pub after_capture_window: bool,
     pub beautify_image: bool,
@@ -557,19 +557,18 @@ pub struct Settings {
     /// Image effect (index in the effects list) and its strength.
     pub effect: usize,
     pub effect_strength: f32,
-    /// Other programs run on each capture (ShareX's actions).
+    /// Other programs run on each capture.
     pub actions: Vec<ExternalAction>,
-    /// After upload: ShareX's after-upload window and sharing the link.
+    /// After upload: the after-upload window and sharing the link.
     pub after_upload_window: bool,
     pub share_url: bool,
     pub share_service: ShareService,
     pub share_custom: String,
     pub pushbullet_token: String,
-    /// Updates, as ShareX: checked on GitHub at start and every day (AutoCheckUpdate on).
+    /// Updates: checked on GitHub at start and every day.
     pub auto_check_update: bool,
     pub check_prerelease: bool,
-    /// Download new versions in the background (installed only when the person chooses Install now) (RustyFiles'
-    /// "Download updates automatically").
+    /// Download new versions in the background (installed only when the person chooses Install now).
     pub auto_download_update: bool,
     /// Install a downloaded update by itself, silently: only while Sharecrab sits in the tray with
     /// nothing under way (no recording, no editor, no fullscreen game in front); it starts again in
@@ -594,7 +593,7 @@ pub struct Settings {
     pub told_about_tray: bool,
 }
 
-/// ShareX's link-sharing services (URLSharingServices), in its order.
+/// The link-sharing services. Adapted from ShareX (URLSharingServices), changed for Rust.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ShareService {
     #[default]
@@ -687,7 +686,7 @@ pub struct ExternalAction {
     pub program: String,
     pub args: String,
     pub enabled: bool,
-    /// Run without showing its window (ShareX's HiddenWindow).
+    /// Run without showing its window.
     pub hidden: bool,
 }
 
@@ -754,8 +753,7 @@ impl Default for Settings {
             name_pattern_window: "%pn_%ra{10}".into(),
             image_format: ImageFormat::Png,
             jpeg_quality: 90,
-            // ShareX switches big PNGs to JPEG (on, 2048 KB) to keep uploads small; Sharecrab keeps
-            // every screenshot lossless unless the person switches this on.
+            // Every screenshot stays lossless unless the person switches this on.
             auto_jpeg: false,
             fast_png: false,
             lossless_default_applied: true,
@@ -835,7 +833,7 @@ impl Default for Settings {
             record_bitrate_kbps: 3000,
             record_cursor: true,
             recorder_native: true,
-            // ShareX's own recorder uses 10,000 kbps whatever the size; used when automatic is off.
+            // Used when automatic is off.
             native_bitrate_kbps: 10_000,
             auto_bitrate: true,
             video_quality: 0,
@@ -970,8 +968,7 @@ pub const DEFAULT_MIC: &str = "Windows default microphone";
 /// with the pixels per second. Measured here (off screen, H.264, 1080p and 1440p at 30 and 60
 /// fps): 0.14 bits per pixel keeps hard, game-like motion at about 34.5 dB (0.055 gave 30.5, 0.2
 /// gave 36.5), and the encoder spends far less when it doesn't need it (scrolling text used a
-/// third of it, a still screen almost nothing). Never below ShareX's fixed 10,000, so no recording
-/// gets fewer bits than ShareX would give it.
+/// third of it, a still screen almost nothing). Never below 10,000.
 /// The quality levels for recordings: name, bits per pixel, most kbps, and what was measured
 /// (2560 x 1440 at 30 frames, off screen, brightness PSNR on game-like motion and scrolling text).
 pub const VIDEO_QUALITY: [(&str, f64, u32, &str); 3] = [
@@ -1048,7 +1045,7 @@ impl Settings {
         data_dir().join("settings.json")
     }
 
-    /// The settings in a file and its text. Like ShareX: if the file is missing or damaged, the
+    /// The settings in a file and its text. If the file is missing or damaged, the
     /// last good copy.
     fn read(path: &Path) -> Option<(Settings, String)> {
         let parsed = |t: String| serde_json::from_str::<Settings>(&t).ok().map(|s| (s, t));
@@ -1171,7 +1168,7 @@ impl Settings {
         if old == text {
             return true; // nothing changed
         }
-        // Keep the previous copy (and a weekly one) in Backup\, like ShareX. A damaged one
+        // Keep the previous copy (and a weekly one) in Backup\. A damaged one
         // would take the place of the last good copy.
         if serde_json::from_str::<Settings>(&old).is_ok() {
             crate::backup::before_save(path, self.backup_cleanup.then_some(self.backup_keep as usize));

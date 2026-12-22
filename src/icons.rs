@@ -1163,7 +1163,7 @@ pub struct Palette {
     pub sep: Color32,
     pub hover: Color32,
     pub accent: Color32,
-    /// The page beside the menu (a shade lighter than the menu, as ShareX 22.5).
+    /// The page beside the menu (a shade lighter than the menu).
     pub panel: Color32,
     /// The thin dark line between the menu and the page, and around the gallery tiles.
     pub edge: Color32,

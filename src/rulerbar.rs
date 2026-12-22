@@ -1,4 +1,4 @@
-//! The ruler bar (ShareX's classic ruler): a see-through bar with pixel marks that stays on top.
+//! The ruler bar: a see-through bar with pixel marks that stays on top.
 //! Drag it anywhere; it shows how far the pointer is from its start, live. R turns it upright or
 //! flat, the arrow keys move it a pixel (Shift: 10), the mouse wheel makes it longer or shorter,
 //! Ctrl+C copies the distance, Esc or the menu closes it.

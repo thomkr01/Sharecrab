@@ -1,4 +1,4 @@
-//! Analyse a picture with an AI model (ShareX's "Analyze image"): the picture goes to an
+//! Analyse a picture with an AI model: the picture goes to an
 //! OpenAI-style chat service (OpenAI, a local Ollama or LM Studio, OpenRouter...) with a question,
 //! and the answer is shown. The key is kept in Windows' Credential Manager.
 

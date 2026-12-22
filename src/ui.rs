@@ -24,7 +24,7 @@ enum Part {
     Page(Page),
 }
 
-/// A part of Settings in its list (as RustyFiles has them): icon, name, words the search finds it
+/// A part of Settings in its list: icon, name, words the search finds it
 /// by, and what it shows.
 struct SettingsPart {
     icon: &'static str,
@@ -1028,7 +1028,7 @@ impl App {
             match e {
                 Event::Captured(item) => {
                     let s = self.shared.settings();
-                    // A picture: its toast in the corner (instead of the notification, as ShareX).
+                    // A picture: its toast in the corner (instead of the notification).
                     let toasted = s.toast_preview && item.kind == Kind::Image;
                     if toasted {
                         let (path, shared) = (PathBuf::from(&item.path), self.shared.clone());
@@ -1539,7 +1539,7 @@ impl App {
         }
     }
 
-    /// Settings as RustyFiles has them: "Settings", a search box and the list of parts on the
+    /// Settings: "Settings", a search box and the list of parts on the
     /// left, the chosen part beside it.
     fn settings_view(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
@@ -3701,7 +3701,7 @@ mod home {
                 .child(page(at(10), Page::Stats, "\u{E9D2}", "Stats...", self.page == Page::Stats))
                 .child(separator())
                 .child(opens(cx, at(11), "\u{EBE8}", "Debug", App::debug_menu))
-                // Settings and About in the last group, beside Debug (as ShareX's last group).
+                // Settings and About in the last group, beside Debug.
                 .child(page(at(12), Page::AppSettings, "\u{E713}", "Settings...", in_settings(self.page) && self.page != Page::About))
                 .child(page(at(13), Page::About, "\u{E946}", "About...", self.page == Page::About));
             scroll("menu", rows).into_any_element()
@@ -6127,7 +6127,7 @@ mod pages {
                 .child(self.test_button(s, cx))
         }
 
-        /// About, as RustyFiles has it: the program and its version, updates, and GitHub.
+        /// About: the program and its version, updates, and GitHub.
         fn about_part(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Div {
             let built = |v: Option<&str>| v.filter(|c| !c.is_empty()).map(|c| format!(" \u{B7} {c}")).unwrap_or_default();
             let version = format!("Version: {}{}{}", crate::updates::shown_version(), built(option_env!("SHARECRAB_COMMIT")), built(option_env!("SHARECRAB_BUILT")));
@@ -7035,7 +7035,7 @@ mod dialogs {
 
         // ------------------------------------------------------------- before and after a capture or upload
 
-        /// ShareX's after-upload window: the file, its link, and what to do with it.
+        /// The after-upload window: the file, its link, and what to do with it.
         fn after_upload_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
             let v = self.after_upload.as_ref()?;
             let button = |s: &'static str, act: fn(&mut App, &Item, &str)| {
@@ -7136,7 +7136,7 @@ mod dialogs {
             self.toast("Capture dropped.", false);
         }
 
-        /// ShareX's before-upload window: the file that's about to go, to say yes or no.
+        /// The before-upload window: the file that's about to go, to say yes or no.
         fn before_upload_view(&self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
             let v = self.before_view.front()?;
             let answer = App::with(cx, |app, k: usize, _, _| {
@@ -7159,8 +7159,7 @@ mod dialogs {
             self.toast("Not uploaded; the file is kept.", false);
         }
 
-        /// What's on the clipboard, shown before it's uploaded (ShareX's clipboard upload with the
-        /// content viewer).
+        /// What's on the clipboard, shown before it's uploaded.
         fn clip_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
             let v = self.clip.as_ref()?;
             let body = match &v.content {

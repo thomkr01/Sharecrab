@@ -1,4 +1,4 @@
-//! Background remover: an image-segmentation model (ONNX, chosen by the person, as in ShareX)
+//! Background remover: an image-segmentation model (ONNX, chosen by the person)
 //! run by Windows ML, which is part of Windows and uses the graphics card when it can. The model's
 //! answer becomes the picture's transparency.
 

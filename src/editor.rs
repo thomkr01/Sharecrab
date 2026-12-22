@@ -26,7 +26,7 @@ pub enum Tool {
     Step,
     Blur,
     Pixelate,
-    /// Paint the area solid black, as Acrobat's redaction does: the pixels underneath are gone
+    /// Paint the area solid black: the pixels underneath are gone
     /// from the saved picture, so no text reading (OCR or AI) can bring them back.
     Redact,
     Crop,
@@ -184,7 +184,7 @@ pub struct Editor {
     /// The text being retyped (its index), while `typing`.
     editing: Option<usize>,
     /// Guidelines: what's placed or moved lines up with the other things and the picture's
-    /// edges and middle (as in PowerPoint). Hold Alt to place freely.
+    /// edges and middle. Hold Alt to place freely.
     pub guides: bool,
     guide_lines: Vec<Guide>,
     /// The line each way (across, down) that holds what's dragged, and which of its values is on it.
@@ -2304,7 +2304,7 @@ impl Editor {
                         b.path(&corners, true, 1.5, accent);
                     }
                     Handle::Rotate => {
-                        // A stem from the top's middle up to a round grip, as in PowerPoint.
+                        // A stem from the top's middle up to a round grip.
                         b.line(p + rot(vec2(0.0, ROTATE_REACH - 4.0), frame_angle), p, 1.5, accent);
                         b.dot(p, 6.5, Color32::WHITE);
                         b.ring(p, 6.5, 1.5, accent);

@@ -1,11 +1,10 @@
-//! Checking for a newer Sharecrab the way ShareX does (ShareX.HelpersLib GitHubUpdateChecker):
+//! Checking for a newer Sharecrab:
 //! ask GitHub's public API for the project's releases (api.github.com/repos/<owner>/<repo>/releases)
 //! and offer the most recently published one (pre-releases are test versions, only taken with "Take
 //! test versions too") when it isn't this program: its Sharecrab-Setup.exe fingerprint differs from
 //! this program's own and it was published after this program was built. Only that request is made: GitHub sees an ordinary visit from this
 //! PC with "Sharecrab/<version>" as the program name, nothing else is sent. Downloading happens only
-//! when the person says so, or by itself with "Download updates automatically" on (as RustyFiles
-//! does): the setup is downloaded in the background and checked against the release's SHA-256.
+//! when the person says so, or by itself with "Download updates automatically" on: the setup is downloaded in the background and checked against the release's SHA-256.
 //! It's installed only when the person chooses Install now (settings and pictures stay).
 
 use std::path::{Path, PathBuf};
@@ -161,8 +160,8 @@ pub fn newer(a: &str, b: &str) -> bool {
 }
 
 /// The setup for this PC (and its .sha256) among a release's files: (lower-case name, address).
-/// As ShareX picks: the one for its processor ("setup-x64.exe", "setup-arm64.exe"), else the
-/// plain "setup.exe".
+/// The one for its processor ("setup-x64.exe", "setup-arm64.exe"), else the
+/// plain "setup.exe". Adapted from ShareX (GitHubUpdateChecker), changed for Rust.
 fn pick_setup(assets: &[(String, String)]) -> (Option<String>, Option<String>) {
     let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
     let pick = |end: &str| assets.iter().find(|(n, _)| n.ends_with(end)).map(|(_, u)| u.clone());
@@ -1044,7 +1043,7 @@ SHA256: B06F&lt;/p&gt;</content></entry><entry>
         assert_eq!(repository(&s).as_deref(), Some("thomkr01/Sharecrab"));
     }
 
-    /// The same request ShareX makes, against ShareX's own public repository: its latest
+    /// The same request, against ShareX's public repository: its latest
     /// release is read, with a version and its setup program.
     #[test]
     #[ignore]

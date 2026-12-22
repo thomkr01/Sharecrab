@@ -1,6 +1,5 @@
-//! Sharecrab's own log, kept on this PC only, the way ShareX keeps one (Documents\ShareX\Logs,
-//! ShareX-Log-YYYY-MM.txt): one file a month in Documents\Sharecrab\Logs, a line per event in
-//! ShareX's form "YYYY-MM-DD HH:MM:SS.mmm - what happened". It holds how Sharecrab started (version,
+//! Sharecrab's own log, kept on this PC only: one file a month in Documents\Sharecrab\Logs, a line per event in
+//! the form "YYYY-MM-DD HH:MM:SS.mmm - what happened". It holds how Sharecrab started (version,
 //! Windows, folders, start-up time), which hotkeys it got, and what it did (captures, uploads,
 //! problems). Nothing in it is ever sent anywhere; Settings can switch it off.
 
@@ -143,7 +142,7 @@ pub fn windows_version() -> String {
         };
         let display = get("DisplayVersion").unwrap_or_default();
         let build = get("CurrentBuild").unwrap_or_default();
-        // Windows 11 still calls itself "Windows 10" there (ShareX's log repeats that): build 22000
+        // Windows 11 still calls itself "Windows 10" there: build 22000
         // and later is Windows 11.
         let mut product = get("ProductName").unwrap_or_else(|| "Windows".into());
         if build.parse::<u32>().is_ok_and(|b| b >= 22000) {

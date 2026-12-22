@@ -444,7 +444,7 @@ unsafe fn register_hotkeys(hwnd: HWND) {
 }
 
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    // Explorer (or another tray, such as RustyFiles') asks every program to add its tray icon
+    // Explorer (or another tray) asks every program to add its tray icon
     // again: after Explorer restarts, or when a tray of its own starts.
     let created = TASKBAR_CREATED.load(Ordering::SeqCst);
     if created != 0 && msg == created {
@@ -2375,7 +2375,7 @@ unsafe fn finish_with(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<Rgb
     }
 }
 
-/// ShareX's quick task menu: right after a capture, a menu at the pointer says what to do with
+/// The quick task menu: right after a capture, a menu at the pointer says what to do with
 /// it. None: called off (the capture is dropped).
 unsafe fn quick_task_menu() -> Option<tasks::Steps> {
     let host = HOST_HWND.load(Ordering::SeqCst) as HWND;
@@ -2454,7 +2454,7 @@ unsafe fn capture_window(target: HWND) {
     set_busy(false);
 }
 
-/// Auto capture (ShareX's AutoCapture): a capture every N seconds until switched off.
+/// Auto capture: a capture every N seconds until switched off.
 /// Every hotkey but the one that switches them back on is off.
 static HOTKEYS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Windows made borderless: their style and place before.
@@ -2503,7 +2503,7 @@ pub fn is_borderless(w: isize) -> bool {
     BORDERLESS.lock().map(|l| l.iter().any(|b| b.0 == w)).unwrap_or(false)
 }
 
-/// Make any program's window borderless, filling its monitor (ShareX's borderless window), or put
+/// Make any program's window borderless, filling its monitor, or put
 /// its border and place back.
 pub fn set_borderless(w: isize, on: bool) -> Result<(), String> {
     unsafe {
@@ -3160,8 +3160,7 @@ unsafe fn paint_region(st: &Region) {
     }
 }
 
-/// RegionCaptureOptions defaults (ScreenCaptureLib token 0x060001a0): MagnifierSize 150 px,
-/// MagnifierPixelCount 15, ShowInfo on. The zoomed square follows the pointer, and is as large on a
+/// The zoomed square follows the pointer, and is as large on a
 /// screen with a larger scale.
 const MAGNIFIER_CELL: i32 = 10;
 const MAGNIFIER_PIXELS: i32 = 15;
