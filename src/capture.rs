@@ -91,20 +91,58 @@ mod win {
 
     /// Copy a part of the screen (screen coordinates, physical pixels).
     pub fn grab(r: Rect, with_cursor: bool) -> Option<RgbaImage> {
-        grab_by(r, with_cursor, true)
-    }
-
-    /// The same with GDI only: for the keyboard hook, which must not wait for the graphics driver.
-    pub fn grab_at_once(r: Rect) -> Option<RgbaImage> {
-        grab_by(r, false, false)
-    }
-
-    fn grab_by(r: Rect, with_cursor: bool, driver: bool) -> Option<RgbaImage> {
-        let mut px = grab_raw(r, with_cursor, driver)?;
+        let mut px = grab_raw(r, with_cursor)?;
         for p in px.chunks_exact_mut(4) {
             p.swap(0, 2);
         }
         RgbaImage::from_raw(r.w as u32, r.h as u32, px)
+    }
+
+    /// The screen as Windows copied it: made into a picture only when one is wanted.
+    pub struct ScreenCopy {
+        area: Rect,
+        dib: HBITMAP,
+        bits: *const u8,
+    }
+
+    // The bitmap belongs to the process, and nothing draws on it any more.
+    unsafe impl Send for ScreenCopy {}
+
+    impl ScreenCopy {
+        /// None when `r` isn't all in it.
+        pub fn part(&self, r: Rect) -> Option<RgbaImage> {
+            let a = self.area;
+            if r.w <= 0 || r.h <= 0 || r.intersect(&a) != Some(r) {
+                return None;
+            }
+            let all = unsafe { std::slice::from_raw_parts(self.bits, (a.w * a.h * 4) as usize) };
+            let mut px = Vec::with_capacity((r.w * r.h * 4) as usize);
+            for y in r.y - a.y..r.y - a.y + r.h {
+                let row = &all[((y * a.w + r.x - a.x) * 4) as usize..][..(r.w * 4) as usize];
+                px.extend(row.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]));
+            }
+            RgbaImage::from_raw(r.w as u32, r.h as u32, px)
+        }
+    }
+
+    impl Drop for ScreenCopy {
+        fn drop(&mut self) {
+            unsafe { DeleteObject(self.dib as _) };
+        }
+    }
+
+    /// Only Windows' own copy, for the keyboard hook: every key press of every program waits for that,
+    /// so not for the graphics card, nor for making a picture.
+    pub fn grab_at_once(r: Rect) -> Option<ScreenCopy> {
+        let mut g = GdiGrabber::new(r.w, r.h)?;
+        unsafe {
+            if BitBlt(g.mem, 0, 0, r.w, r.h, g.screen, r.x, r.y, RASTER) == 0 {
+                return None;
+            }
+            GdiFlush();
+            SelectObject(g.mem, g.old);
+        }
+        Some(ScreenCopy { area: r, dib: std::mem::replace(&mut g.dib, null_mut()), bits: g.bits })
     }
 
     /// A shown window of another program over `r` is drawn straight on the graphics card
@@ -142,9 +180,9 @@ mod win {
         f.found
     }
 
-    /// Top-down rows of blue, green, red, 255. `driver`: screens are read through the graphics driver,
-    /// which sees exactly what's shown; GDI's copy is there for a screen the driver can't read.
-    fn grab_raw(r: Rect, with_cursor: bool, driver: bool) -> Option<Vec<u8>> {
+    /// Top-down rows of blue, green, red, 255. Screens are read through the graphics driver, which
+    /// sees exactly what's shown; GDI's copy is there for a screen the driver can't read.
+    fn grab_raw(r: Rect, with_cursor: bool) -> Option<Vec<u8>> {
         if r.w <= 0 || r.h <= 0 {
             return None;
         }
@@ -176,10 +214,10 @@ mod win {
                 let Some(part) = mon.intersect(&r).filter(|p| !parts.iter().any(|(q, _)| q == p)) else { continue };
                 // A window drawn straight on the graphics card (RustyFiles' dock, apps made with GPUI or
                 // DirectComposition) is empty in GDI's copy: the driver's picture is needed, and waited for.
-                let needed = driver && gpu_drawn_window_over(part);
+                let needed = gpu_drawn_window_over(part);
                 // GDI is as quick for a small part, and a driver that's ready for most of a screen.
                 let quicker = part.w as i64 * part.h as i64 * 2 > mon.w as i64 * mon.h as i64;
-                let px = if needed || driver && quicker { crate::gamecap::read_screen(mon, part, needed) } else { None };
+                let px = if needed || quicker { crate::gamecap::read_screen(mon, part, needed) } else { None };
                 match px {
                     Some(px) => parts.push((part, px)),
                     None => all_read = false,

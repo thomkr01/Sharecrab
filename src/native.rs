@@ -422,11 +422,11 @@ unsafe fn register_hotkeys(hwnd: HWND) {
     }
     // The same keys for key presses Windows reports (only those Windows gave us, so nothing
     // another program owns is taken).
+    let ours = |id: i32| settings.hotkeys.get(id as usize - 1).map(|hk| (id as usize, hk.key, (hk.ctrl as u8 * M_CTRL) | (hk.alt as u8 * M_ALT) | (hk.shift as u8 * M_SHIFT) | (hk.win as u8 * M_WIN)));
     if let Ok(mut c) = COMBOS.lock() {
-        *c = ok
-            .iter()
-            .filter_map(|&id| settings.hotkeys.get(id as usize - 1).map(|hk| (id as usize, hk.key, (hk.ctrl as u8 * M_CTRL) | (hk.alt as u8 * M_ALT) | (hk.shift as u8 * M_SHIFT) | (hk.win as u8 * M_WIN))))
-            .collect();
+        *c = ok.iter().filter_map(|&id| ours(id)).collect();
+        let early = c.iter().filter(|(row, _, _)| takes_picture(settings.hotkeys[row - 1].action)).fold(0, |all, (_, _, mods)| all | mods);
+        EARLY_KEYS.store(early, Ordering::SeqCst);
     }
     adminkeys::update(hwnd, &shared, COMBOS.lock().map(|c| c.clone()).unwrap_or_default());
     HOST.with(|h| {
@@ -1041,7 +1041,9 @@ unsafe fn icon_from_rgba(size: u32, rgba: &[u8]) -> HICON {
 /// A picture taken the moment Ctrl, Shift, Alt or Win went down while a menu or a taskbar
 /// flyout was open. Those close as soon as a key reaches them, which is before the hotkey's
 /// Print Screen arrives, so without this the picture never had the menu in it.
-static EARLY: std::sync::Mutex<Option<(std::time::Instant, Rect, RgbaImage)>> = std::sync::Mutex::new(None);
+static EARLY: std::sync::Mutex<Option<(std::time::Instant, capture::ScreenCopy)>> = std::sync::Mutex::new(None);
+/// The modifiers in hotkeys that take a picture: only those are worth an early one.
+static EARLY_KEYS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static MODIFIER_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// How long an early picture stays usable (holding the modifier, then pressing Print Screen).
 const EARLY_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3);
@@ -1146,6 +1148,17 @@ fn first_press(row: usize, at: i32) -> bool {
     })
 }
 
+/// Ctrl, Alt, Shift and Win as in a hotkey's modifiers; 0: another key.
+fn modifier_bit(vk: u32) -> u8 {
+    match vk as u16 {
+        VK_LCONTROL | VK_RCONTROL | VK_CONTROL => M_CTRL,
+        VK_LMENU | VK_RMENU | VK_MENU => M_ALT,
+        VK_LSHIFT | VK_RSHIFT | VK_SHIFT => M_SHIFT,
+        VK_LWIN | VK_RWIN => M_WIN,
+        _ => 0,
+    }
+}
+
 /// One key going down or up: Sharecrab's hotkey when it is one. Returns the row to run.
 fn combo_press(vk: u32, scan: u32, extended: bool, down: bool) -> Option<usize> {
     // Print Screen comes with a made-up Shift (scan code 2A or 36, marked extended) on many
@@ -1153,13 +1166,7 @@ fn combo_press(vk: u32, scan: u32, extended: bool, down: bool) -> Option<usize> 
     if (extended && (scan == 0x2A || scan == 0x36)) || vk == 0xFF {
         return None;
     }
-    let bit = match vk as u16 {
-        VK_LCONTROL | VK_RCONTROL | VK_CONTROL => M_CTRL,
-        VK_LMENU | VK_RMENU | VK_MENU => M_ALT,
-        VK_LSHIFT | VK_RSHIFT | VK_SHIFT => M_SHIFT,
-        VK_LWIN | VK_RWIN => M_WIN,
-        _ => 0,
-    };
+    let bit = modifier_bit(vk);
     if bit != 0 {
         if down {
             HELD_MODS.fetch_or(bit, Ordering::SeqCst);
@@ -1182,27 +1189,22 @@ fn combo_press(vk: u32, scan: u32, extended: bool, down: bool) -> Option<usize> 
 unsafe extern "system" fn key_watch(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = &*(lp as *const KBDLLHOOKSTRUCT);
-        let modifier = matches!(
-            k.vkCode as u16,
-            VK_LCONTROL | VK_RCONTROL | VK_LSHIFT | VK_RSHIFT | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN
-        );
-        if modifier {
+        if modifier_bit(k.vkCode) & EARLY_KEYS.load(Ordering::SeqCst) != 0 {
             let down = wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN;
             // Only the first press, not the key repeating while held.
             if down && !MODIFIER_DOWN.swap(true, Ordering::SeqCst) && menu_or_flyout_open() {
                 // Taken here, before the key reaches the menu, so the menu is still showing.
-                let r = capture::virtual_screen();
-                if let Some(img) = capture::grab_at_once(r) {
+                if let Some(copy) = capture::grab_at_once(capture::virtual_screen()) {
                     let at = std::time::Instant::now();
                     crate::trace("menu open as a modifier went down: early picture taken");
                     if let Ok(mut e) = EARLY.lock() {
-                        *e = Some((at, r, img));
+                        *e = Some((at, copy));
                     }
                     // Not used for a capture: let the memory go again.
                     std::thread::spawn(move || {
                         std::thread::sleep(EARLY_MAX_AGE);
                         if let Ok(mut e) = EARLY.lock() {
-                            if e.as_ref().is_some_and(|(t, _, _)| *t == at) {
+                            if e.as_ref().is_some_and(|(t, _)| *t == at) {
                                 *e = None;
                             }
                         }
@@ -1238,6 +1240,15 @@ unsafe fn menu_or_flyout_open() -> bool {
     is_flyout_class(&class)
 }
 
+/// It shows or saves what is on the screen when its hotkey is pressed, open menus too.
+fn takes_picture(action: Action) -> bool {
+    use Action::*;
+    matches!(
+        action,
+        Region | RegionLive | LastRegion | CustomRegion | PinRegion | Fullscreen | ActiveMonitor | ActiveWindow | ScrollingCapture | Ocr | QrScan | ColorPicker | Ruler | AnalyzeImage | RecordVideo | RecordGif | RecordCustomRegion | RecordGifCustomRegion
+    )
+}
+
 fn is_flyout_class(class: &str) -> bool {
     matches!(
         class,
@@ -1256,17 +1267,7 @@ fn is_flyout_class(class: &str) -> bool {
 /// taken; otherwise a fresh picture.
 fn screen_picture(r: Rect, cursor: bool) -> Option<RgbaImage> {
     let early = EARLY.lock().ok().and_then(|mut e| e.take());
-    if let Some((at, area, img)) = early {
-        if at.elapsed() <= EARLY_MAX_AGE {
-            if let Some(part) = r.intersect(&area).filter(|p| *p == r) {
-                return Some(
-                    image::imageops::crop_imm(&img, (part.x - area.x) as u32, (part.y - area.y) as u32, part.w as u32, part.h as u32)
-                        .to_image(),
-                );
-            }
-        }
-    }
-    capture::grab(r, cursor)
+    early.filter(|(at, _)| at.elapsed() <= EARLY_MAX_AGE).and_then(|(_, copy)| copy.part(r)).or_else(|| capture::grab(r, cursor))
 }
 
 const UNREAD: &str = "Couldn't read the screen.";
