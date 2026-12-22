@@ -2787,6 +2787,16 @@ unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             InvalidateRect(hwnd, null(), 0);
             0
         }
+        // Alt+F4: called off. (The window goes once the picking has ended.)
+        WM_CLOSE => {
+            REGION.with(|r| {
+                if let Some(st) = r.borrow_mut().as_mut() {
+                    st.result = None;
+                    st.done = true;
+                }
+            });
+            0
+        }
         WM_KEYDOWN => {
             if wp as u16 == VK_ESCAPE {
                 cancel_or_reset();

@@ -357,6 +357,14 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             redraw(hwnd);
             0
         }
+        // Alt+F4: called off. (The window goes once the picking has ended.)
+        WM_CLOSE => {
+            with(&mut |st| {
+                st.result = None;
+                st.done = true;
+            });
+            0
+        }
         WM_KEYDOWN => {
             if wp as u16 == VK_ESCAPE {
                 cancel_or_reset();
