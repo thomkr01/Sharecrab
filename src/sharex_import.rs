@@ -728,7 +728,13 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         let empty = Value::Null;
         let up = found.uploaders.as_ref().unwrap_or(&empty);
         let listed = s(up, &["CustomUploadersList"]).and_then(|x| x.as_array()).cloned().unwrap_or_default();
-        let read: Vec<Option<crate::settings::Uploader>> = listed.iter().map(|c| crate::upload::import_sxcu(&c.to_string()).ok()).collect();
+        let read: Vec<Option<crate::settings::Uploader>> = listed
+            .iter()
+            .map(|c| {
+                let read = crate::upload::import_sxcu(&c.to_string());
+                read.map_err(|e| skipped.push(format!("custom uploader \"{}\" ({e})", text(c, &["Name"]).unwrap_or_default()))).ok()
+            })
+            .collect();
         // ShareX's choice is a place in its own list, with the ones that can't be used here.
         let sel = s(up, &["CustomImageUploaderSelected"]).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
         let chosen = read.get(sel).cloned().flatten();

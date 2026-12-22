@@ -263,6 +263,11 @@ pub fn import_sxcu(text: &str) -> Result<Uploader, String> {
     if !body.is_empty() && body != "MultipartFormData" {
         return Err(format!("this uploader sends \"{body}\"; only file-form uploaders are supported"));
     }
+    // (Older files call it RequestType.)
+    let method = Some(get("RequestMethod")).filter(|m| !m.is_empty()).unwrap_or_else(|| get("RequestType"));
+    if !method.is_empty() && !method.eq_ignore_ascii_case("post") {
+        return Err(format!("this uploader sends with {method}; only POST is supported"));
+    }
     let pairs = |k: &str| -> Vec<(String, String)> {
         v.get(k)
             .and_then(|o| o.as_object())
@@ -292,6 +297,16 @@ pub fn import_sxcu(text: &str) -> Result<Uploader, String> {
         out
     };
     let link = template("URL");
+    // Taken along as it is, each of these would give uploads that fail, or a wrong link.
+    if !pairs("Parameters").is_empty() {
+        return Err("this uploader has \"Parameters\", which aren't supported".into());
+    }
+    let sent = pairs("Headers").into_iter().chain(pairs("Arguments")).map(|(_, v)| (v, false));
+    for (text, answer) in sent.chain([(url.clone(), false), (link.clone(), true)]) {
+        if let Some(what) = foreign(&text, answer) {
+            return Err(format!("this uploader uses {{{what}}}, which isn't supported"));
+        }
+    }
     Ok(Uploader {
         enabled: true,
         name: if get("Name").is_empty() { "Imported uploader".into() } else { get("Name") },
@@ -301,6 +316,17 @@ pub fn import_sxcu(text: &str) -> Result<Uploader, String> {
         arguments: pairs("Arguments"),
         url_template: if link.is_empty() { "{response}".into() } else { link },
         delete_template: template("DeletionURL"),
+    })
+}
+
+/// What ShareX would fill in here and Sharecrab doesn't: `{filename}`, `{regex:1}` and the like.
+/// Older files write `$filename$`. `answer`: made from the server's answer, where `{json:…}` and `{response}` are known.
+fn foreign(text: &str, answer: bool) -> Option<&str> {
+    const SHAREX: [&str; 12] = ["response", "responseurl", "header", "json", "xml", "regex", "filename", "input", "random", "select", "prompt", "base64"];
+    let older = text.split('$').skip(1).step_by(2);
+    text.split('{').skip(1).filter_map(|p| p.split_once('}')).map(|(token, _)| token).chain(older).find(|token| {
+        let word = token.split(':').next().unwrap_or("");
+        SHAREX.contains(&word) && !(answer && (*token == "response" || word == "json"))
     })
 }
 
@@ -444,6 +470,11 @@ mod tests {
         let old = r#"{"RequestURL":"https://x.test","URL":"$json:link$","DeletionURL":"https://x.test/del/$json:id$"}"#;
         let u = super::import_sxcu(old).unwrap();
         assert_eq!((u.url_template.as_str(), u.delete_template.as_str()), ("{json:link}", "https://x.test/del/{json:id}"));
+        // What can't be done is said, not left out. (JSON in an argument is only text.)
+        for part in [r#""RequestMethod":"PUT""#, r#""Parameters":{"a":"1"}"#, r#""Arguments":{"n":"{filename}"}"#, r#""Arguments":{"n":"$filename$"}"#, r#""RequestType":"GET""#, r#""URL":"{regex:1}""#] {
+            assert!(super::import_sxcu(&format!(r#"{{"RequestURL":"https://x.test",{part}}}"#)).is_err(), "{part}");
+        }
+        assert!(super::import_sxcu(r#"{"RequestURL":"https://x.test","Arguments":{"o":"{\"a\":1}"}}"#).is_ok());
     }
 
     #[test]
