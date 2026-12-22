@@ -1525,6 +1525,11 @@ pub(crate) mod viewer {
             self.cut = if self.cut.is_some() || third < SHORT { None } else { Some((self.start + third, self.end - third)) };
         }
 
+        /// It would be saved as something else than the video is.
+        fn changed(&self) -> bool {
+            self.start > 0. || self.end < self.length || self.cut.is_some() || self.crop.is_some()
+        }
+
         fn kept(&self) -> f64 {
             self.end - self.start - self.cut.map_or(0., |(a, b)| b - a)
         }
@@ -1569,6 +1574,8 @@ pub(crate) mod viewer {
 
     /// Held by each viewer that is a program of its own, for as long as it runs.
     pub const OPEN: &str = "SharecrabViewer";
+    /// On the window of a viewer that asks before it closes, or saves first: another program sees that.
+    pub const CLOSES: windows_sys::core::PCWSTR = windows_sys::w!("SharecrabCloses");
     pub const SIZE: (f32, f32) = (960., 640.);
     pub const LEAST: (f32, f32) = (600., 390.);
 
@@ -1588,6 +1595,8 @@ pub(crate) mod viewer {
         place: Place,
         /// A video is being edited.
         edit: Option<Edit>,
+        /// It was asked to close with an edit that isn't saved: that's a question, or it's being saved.
+        closes: bool,
         media: Media,
         /// A picture is being read. One at a time: stepping fast doesn't pile up work.
         loading: bool,
@@ -1608,10 +1617,12 @@ pub(crate) mod viewer {
         pub fn new(path: PathBuf, here: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
+            let this = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| this.update(cx, |view, cx| view.closing(window, cx)).unwrap_or(true));
             // (Until the window is laid out.)
             let (all, k) = (window.viewport_size(), window.scale_factor());
             let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus };
+            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, closes: false, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus };
             viewer.load(window, cx);
             viewer
         }
@@ -1765,6 +1776,45 @@ pub(crate) mod viewer {
             .detach();
         }
 
+        /// The window's close button, or another program closes it. Whether it really goes.
+        fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+            let Some(edit) = self.edit.as_ref().filter(|e| !self.leaving && (e.saving.is_some() || e.changed())) else { return true };
+            // One that's being saved is finished without its window, which comes back when that fails.
+            if edit.saving.is_some() {
+                self.set_closes(true, window);
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(crate::ui::hwnd_of(window) as _, 0) };
+                return false;
+            }
+            self.set_closes(true, window);
+            crate::ui::raise_window(crate::ui::hwnd_of(window));
+            cx.notify();
+            false
+        }
+
+        fn set_closes(&mut self, on: bool, window: &Window) {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{RemovePropW, SetPropW};
+            self.closes = on;
+            let w = crate::ui::hwnd_of(window) as _;
+            unsafe {
+                if on {
+                    SetPropW(w, CLOSES, 1 as _);
+                } else {
+                    RemovePropW(w, CLOSES);
+                }
+            }
+        }
+
+        /// The question about an edit that isn't saved: 0 stays, 1 closes without it, 2 saves it first.
+        fn answer_close(&mut self, choice: usize, window: &mut Window, cx: &mut Context<Self>) {
+            window.focus(&self.focus, cx);
+            match choice {
+                0 => self.set_closes(false, window),
+                1 => window.remove_window(),
+                _ => self.save_edit("mp4", window, cx),
+            }
+            cx.notify();
+        }
+
         fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             let path = self.path.clone();
             let job = cx.background_spawn({
@@ -1853,12 +1903,17 @@ pub(crate) mod viewer {
                 let done = job.await;
                 let _ = this.update_in(cx, |view, window, cx| {
                     match done {
+                        Ok(_) if view.closes => window.remove_window(),
                         // The new file is shown.
                         Ok(to) => {
                             view.path = to;
                             view.load(window, cx);
                         }
                         Err(e) => {
+                            if view.closes {
+                                view.set_closes(false, window);
+                                crate::ui::raise_window(crate::ui::hwnd_of(window));
+                            }
                             if let Some(edit) = &mut view.edit {
                                 edit.saving = None;
                                 edit.note = e;
@@ -2027,6 +2082,10 @@ pub(crate) mod viewer {
             window.toggle_fullscreen();
         }
 
+        fn asks_to_close(&self) -> bool {
+            self.closes && self.edit.as_ref().is_some_and(|e| e.saving.is_none())
+        }
+
         fn key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
             // The file chosen isn't the one that's still shown.
             if self.leaving {
@@ -2038,6 +2097,16 @@ pub(crate) mod viewer {
                 match k.key.as_str() {
                     "enter" if plain => self.answer(true, window, cx),
                     "escape" if plain => self.answer(false, window, cx),
+                    _ => {}
+                }
+                return;
+            }
+            if self.asks_to_close() {
+                match k.key.as_str() {
+                    "enter" if plain => self.answer_close(2, window, cx),
+                    "s" if k.modifiers.control && !e.is_held => self.answer_close(2, window, cx),
+                    "d" if plain => self.answer_close(1, window, cx),
+                    "escape" if plain => self.answer_close(0, window, cx),
                     _ => {}
                 }
                 return;
@@ -2259,17 +2328,23 @@ pub(crate) mod viewer {
                     .child(sign)
                     .on_click(cx.listener(move |view, _, window, cx| view.step(forward, window, cx)))
             };
-            let question = self.asking.then(|| {
-                use crate::icons::{ask_delete, pal};
+            let question = (self.asking || self.asks_to_close()).then(|| {
+                use crate::icons::{ask_buttons, ask_delete, ask_head, col, over};
                 let name = self.path.file_name().unwrap_or_default().to_string_lossy();
                 let view = cx.weak_entity();
-                div()
-                    .absolute()
-                    .inset_0()
-                    .text_color(pal().text)
-                    .child(ask_delete(format!("{name} goes to the Recycle Bin."), "Delete", move |yes, window, cx| {
+                let asks = if self.asking {
+                    ask_delete(format!("{name} goes to the Recycle Bin."), "Delete", move |yes, window, cx| {
                         let _ = view.update(cx, |view, cx| view.answer(yes, window, cx));
-                    }))
+                    })
+                } else {
+                    let stay = cx.listener(|view, _: &(), window, cx| view.answer_close(0, window, cx));
+                    let buttons = ask_buttons(&[("Cancel", false), ("Don't save", false), ("Save as MP4", true)], move |k, window, cx| {
+                        let _ = view.update(cx, |view, cx| view.answer_close(k, window, cx));
+                    });
+                    let head = ask_head("\u{E74E}", "Save your changes?", format!("{name} has changes that aren't saved yet."));
+                    over("leave-edit", 440.0, move |window, cx| stay(&(), window, cx), col().child(head).child(buttons))
+                };
+                div().absolute().inset_0().text_color(pal().text).child(asks)
             });
             div()
                 .relative()
@@ -2431,8 +2506,13 @@ pub(crate) mod viewer {
     #[test]
     fn video_edit_stays_in_order() {
         let mut e = Edit::new(10.);
+        assert!(!e.changed(), "nothing to ask about");
         assert!(e.nearest(0.05, 0.1) == Grip::Start && e.nearest(9.95, 0.1) == Grip::End && e.nearest(5., 0.1) == Grip::Now);
+        e.crop = Some([0.25, 0.5, 1., 1.]);
+        assert!(e.changed());
+        e.crop = None;
         e.drag(Grip::Start, 1.);
+        assert!(e.changed());
         e.drag(Grip::End, 7.);
         e.switch_cut();
         assert_eq!((e.cut, e.kept()), (Some((3., 5.)), 4.));

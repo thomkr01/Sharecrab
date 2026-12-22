@@ -288,15 +288,59 @@ fn still_running(open: &[&str]) -> Option<String> {
     })
 }
 
+fn viewers(of: &[u32]) -> Vec<isize> {
+    open_windows(of.to_vec()).into_iter().filter(|w| w.1 == VIEWER).map(|w| w.0).collect()
+}
+
+/// As with their own close button: one with an edit that isn't saved asks.
+fn close_viewers(of: &[u32]) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SendMessageTimeoutW, ASFW_ANY, SMTO_ABORTIFHUNG, WM_CLOSE};
+    for w in viewers(of) {
+        unsafe {
+            AllowSetForegroundWindow(ASFW_ANY);
+            SendMessageTimeoutW(w as _, WM_CLOSE, 0, 0, SMTO_ABORTIFHUNG, 2000, std::ptr::null_mut());
+        }
+    }
+}
+
+/// How the viewers that were asked to close are: Some(true), one asks or saves; Some(false), one
+/// stays open; None, none is left.
+fn viewers_leaving(of: &[u32]) -> Option<bool> {
+    let asks = |w: &isize| unsafe { !windows_sys::Win32::UI::WindowsAndMessaging::GetPropW(*w as _, crate::viewer::CLOSES).is_null() };
+    let open = viewers(of);
+    (!open.is_empty()).then(|| open.iter().all(asks))
+}
+
+/// Close the videos that are open in programs of their own, with their questions. False: one stays.
+pub fn close_videos() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let others = || copies_of(&exe).into_iter().filter(|p| *p != std::process::id()).collect::<Vec<_>>();
+    close_viewers(&others());
+    let (mut heard, mut stays) = (std::time::Instant::now(), 0);
+    while crate::updates::held(crate::viewer::OPEN) {
+        let others = others();
+        match viewers_leaving(&others) {
+            Some(true) => (heard, stays) = (std::time::Instant::now(), 0),
+            Some(false) => stays += 1,
+            // Another copy of Sharecrab has it open.
+            None if others.is_empty() => stays += 1,
+            // Its window is gone, and it finishes its work.
+            None => {}
+        }
+        if stays > 1 || heard.elapsed().as_secs() > finishing_takes() {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    true
+}
+
 /// Close what's open in this program and end it, as with its own close buttons and Exit: pictures
-/// that aren't saved get their question, and a recording is saved. False: it's still open, as you chose
+/// and videos that aren't saved get their question, and a recording is saved. False: it's still open, as you chose
 /// in a question. Nothing is ended by force.
 fn close_open(exe: &Path) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
     let of = copies_of(exe);
-    for (w, _) in open_windows(of.clone()).into_iter().filter(|w| w.1 == VIEWER) {
-        unsafe { PostMessageW(w as _, WM_CLOSE, 0, 0) };
-    }
+    close_viewers(&of);
     crate::native::exit_with_questions(&of);
     let (mut heard, mut stays) = (std::time::Instant::now(), 0);
     loop {
@@ -305,7 +349,7 @@ fn close_open(exe: &Path) -> bool {
         if of.is_empty() {
             return true;
         }
-        match crate::native::still_leaving(&of) {
+        match crate::native::still_leaving(&of).or_else(|| viewers_leaving(&of)) {
             Some(true) => (heard, stays) = (std::time::Instant::now(), 0),
             // (Twice: between a question and what follows it there can be a moment.)
             Some(false) => stays += 1,
@@ -334,7 +378,7 @@ pub fn stopped(title: &str) -> String {
     } else if title.contains(RECORDER) && !title.contains(" and ") {
         "The recording is saved before Sharecrab closes."
     } else {
-        "Sharecrab asks first if a picture isn't saved."
+        "Sharecrab asks first if a picture or video isn't saved."
     };
     format!("{title}\n{does}")
 }

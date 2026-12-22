@@ -190,6 +190,8 @@ pub struct App {
     update_note: Option<String>,
     /// A downloaded version waiting for Install now.
     update_ready: Option<String>,
+    /// Open videos are being closed for the update.
+    closing_videos: bool,
     update_checking: bool,
     update_downloading: bool,
     /// When the logo on About was clicked: it plays one turn of the loading animation.
@@ -480,6 +482,7 @@ impl App {
             update_hidden: false,
             update_note: None,
             update_ready: crate::updates::pending(),
+            closing_videos: false,
             update_checking: false,
             update_downloading: false,
             about_spin: None,
@@ -3126,7 +3129,17 @@ impl App {
     /// where its window is now.
     fn install_update(&mut self, cx: &mut Context<Self>) {
         if crate::updates::held(crate::viewer::OPEN) {
-            self.toast("Close the open video first: the update would stop it.", true);
+            // The update would stop an open video: it's closed first, and asks if an edit isn't saved.
+            if !std::mem::replace(&mut self.closing_videos, true) {
+                in_background(cx, || Some(crate::install::close_videos()), |app, closed, cx| {
+                    app.closing_videos = false;
+                    if closed {
+                        app.install_update(cx);
+                    } else {
+                        app.toast("A video is still open: the update would stop it.", true);
+                    }
+                });
+            }
             return;
         }
         let place = crate::native::place_of(self.hwnd);
