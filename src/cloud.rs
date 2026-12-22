@@ -271,6 +271,11 @@ pub fn sign_out(svc: Service) {
 
 // ---------------------------------------------------------------- signing in
 
+/// JSON for a header, which holds plain letters only: the others as \u and their number.
+fn ascii(json: &str) -> String {
+    json.encode_utf16().map(|u| if (0x20..0x7F).contains(&u) { char::from(u as u8).to_string() } else { format!("\\u{u:04x}") }).collect()
+}
+
 /// Open the service's sign-in page and wait (up to 3 minutes) for its answer on this computer.
 pub fn sign_in(s: &Settings, svc: Service) -> Result<(), String> {
     let k = kind(svc).ok_or("not a sign-in service")?;
@@ -378,7 +383,7 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<(String, String
                 post("https://content.dropboxapi.com/2/files/upload")
                     .header("Authorization", &auth)
                     .header("Content-Type", "application/octet-stream")
-                    .header("Dropbox-API-Arg", &arg)
+                    .header("Dropbox-API-Arg", ascii(&arg))
                     .send(crate::cloud::body(data.clone())),
             )?;
             let v = ok(st, &text, "uploading")?;
@@ -505,6 +510,15 @@ mod tests {
         assert!(start.elapsed().as_secs() < 5);
         drop(r);
         assert!(taken.join().unwrap() > 50_000, "it had everything");
+    }
+
+    #[test]
+    fn file_names_fit_in_a_header() {
+        let name = r#"{"path":"/Skjermbilde på \u{1F600}.png"}"#.replace("\\u{1F600}", "\u{1F600}");
+        let sent = ascii(&name);
+        assert!(sent.is_ascii() && sent.contains("p\\u00e5 \\ud83d\\ude00"), "{sent}");
+        let read = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap();
+        assert_eq!(read(&sent), read(&name));
     }
 
     #[test]
