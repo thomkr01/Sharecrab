@@ -1249,6 +1249,18 @@ fn screen_picture(r: Rect, cursor: bool) -> Option<RgbaImage> {
     capture::grab(r, cursor)
 }
 
+const UNREAD: &str = "Couldn't read the screen.";
+
+/// All screens, and where they are, to pick on. Says so when they can't be read.
+fn whole_screen(shared: &Arc<Shared>) -> Option<(Rect, RgbaImage)> {
+    let screen = capture::virtual_screen();
+    let picture = screen_picture(screen, false);
+    if picture.is_none() {
+        shared.send(Event::Failed(UNREAD.into()));
+    }
+    picture.map(|p| (screen, p))
+}
+
 // ---------------------------------------------------------------- actions
 
 unsafe fn do_action(action: Action, from_ui: bool) {
@@ -1400,8 +1412,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             finish(&shared, screen_picture(r, cursor), NameInfo::default(), false, "Last region");
         }
         Action::ScrollingCapture => {
-            let screen = capture::virtual_screen();
-            if let Some(full) = screen_picture(screen, false) {
+            if let Some((screen, full)) = whole_screen(&shared) {
                 let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 SCROLL_OK.with(|c| c.set(true));
                 let picked = select_region(&full, screen, capture::visible_windows(&skip));
@@ -1422,8 +1433,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             }
         }
         Action::AnalyzeImage | Action::PinRegion => {
-            let screen = capture::virtual_screen();
-            if let Some(full) = screen_picture(screen, false) {
+            if let Some((screen, full)) = whole_screen(&shared) {
                 let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 if let Some(sel) = select_region(&full, screen, capture::visible_windows(&skip)) {
                     let crop = image::imageops::crop_imm(&full, (sel.x - screen.x) as u32, (sel.y - screen.y) as u32, sel.w as u32, sel.h as u32).to_image();
@@ -1436,8 +1446,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             }
         }
         Action::Ruler => {
-            let screen = capture::virtual_screen();
-            if let Some(full) = screen_picture(screen, false) {
+            if let Some((screen, full)) = whole_screen(&shared) {
                 if let Some(sel) = select_region(&full, screen, Vec::new()) {
                     let d = ((sel.w as f64).powi(2) + (sel.h as f64).powi(2)).sqrt();
                     let angle = (sel.h as f64).atan2(sel.w as f64).to_degrees();
@@ -1466,8 +1475,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             }
         }
         Action::Region | Action::LastRegion => {
-            let screen = capture::virtual_screen();
-            if let Some(full) = screen_picture(screen, false) {
+            if let Some((screen, full)) = whole_screen(&shared) {
                 let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 let windows = capture::visible_windows(&skip);
                 // Turning the wheel while dragging starts a scrolling capture of the area.
@@ -1527,8 +1535,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             }
         }
         Action::ColorPicker => {
-            let screen = capture::virtual_screen();
-            if let Some(full) = screen_picture(screen, false) {
+            if let Some((screen, full)) = whole_screen(&shared) {
                 if let Some((x, y)) = pick_point(&full, screen) {
                     let p = full.get_pixel((x - screen.x) as u32, (y - screen.y) as u32);
                     let hex = format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2]);
@@ -1538,8 +1545,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             }
         }
         Action::QrScan => {
-            let screen = capture::virtual_screen();
-            if let Some(full) = screen_picture(screen, false) {
+            if let Some((screen, full)) = whole_screen(&shared) {
                 let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 let windows = capture::visible_windows(&skip);
                 if let Some(sel) = select_region(&full, screen, windows) {
@@ -1550,8 +1556,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         }
         Action::Ocr => {
             // Pick an area of the frozen screen, then read its text (nothing is saved).
-            let screen = capture::virtual_screen();
-            if let Some(full) = screen_picture(screen, false) {
+            if let Some((screen, full)) = whole_screen(&shared) {
                 let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 let windows = capture::visible_windows(&skip);
                 if let Some(sel) = select_region(&full, screen, windows) {
@@ -1569,8 +1574,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         }
         Action::RecordVideo | Action::RecordGif => {
             let gif = action == Action::RecordGif;
-            let screen = capture::virtual_screen();
-            if let Some(full) = capture::grab(screen, false) {
+            if let Some((screen, full)) = whole_screen(&shared) {
                 let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 let windows = capture::visible_windows(&skip);
                 if let Some(sel) = select_region(&full, screen, windows) {
@@ -2075,7 +2079,7 @@ unsafe fn fixed_region(shared: &Arc<Shared>) -> Option<Rect> {
         }
         return on_screen;
     }
-    let full = screen_picture(screen, false)?;
+    let (screen, full) = whole_screen(shared)?;
     let skip = [HOST_HWND.load(Ordering::SeqCst)];
     let sel = select_region(&full, screen, capture::visible_windows(&skip))?;
     if let Ok(mut s) = shared.settings.lock() {
@@ -2207,7 +2211,7 @@ unsafe fn pause_recording(shared: &Arc<Shared>) {
 
 unsafe fn finish(shared: &Arc<Shared>, img: Option<RgbaImage>, info: NameInfo, window: bool, source: &str) {
     let Some(img) = img else {
-        shared.send(Event::Failed("Couldn't read the screen.".into()));
+        shared.send(Event::Failed(UNREAD.into()));
         return;
     };
     let s = shared.settings();
@@ -2453,8 +2457,12 @@ unsafe fn auto_capture_tick() {
         .filter(|m| s.never_leave_fullscreen && *m == r)
         .and_then(crate::gamecap::grab_monitor)
         .or_else(|| capture::grab(r, s.show_cursor));
+    // Said once, not at each picture (the screen can be locked for hours).
+    static UNREAD_BEFORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let told = UNREAD_BEFORE.swap(img.is_none(), Ordering::SeqCst);
     match img {
         Some(img) => tasks::after_capture(&shared, img, NameInfo::default(), false, tasks::AUTO),
+        None if told => {}
         None => shared.send(Event::Failed("Auto capture couldn't read the screen.".into())),
     }
 }

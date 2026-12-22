@@ -185,8 +185,13 @@ mod win {
                     None => all_read = false,
                 }
             }
-            if !all_read {
-                BitBlt(mem, 0, 0, r.w, r.h, screen, r.x, r.y, RASTER);
+            // (Windows refuses while the screen is locked or asks for an administrator: that would be black.)
+            if !all_read && BitBlt(mem, 0, 0, r.w, r.h, screen, r.x, r.y, RASTER) == 0 {
+                SelectObject(mem, old);
+                DeleteObject(dib as _);
+                DeleteDC(mem);
+                ReleaseDC(null_mut(), screen);
+                return None;
             }
             GdiFlush();
             for (part, px) in parts {
