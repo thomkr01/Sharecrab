@@ -342,8 +342,8 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     }
     // Starting with Windows and Print Screen as chosen; the first start then leaves them alone.
     crate::autostart::set_enabled_for(&exe, o.autostart);
-    if o.print_screen {
-        crate::autostart::set_print_screen_free(true);
+    if o.print_screen != crate::autostart::print_screen_is_free() {
+        crate::autostart::set_print_screen_free(o.print_screen);
     }
     let mut s = crate::settings::Settings::load();
     s.autostart_listed = true;
