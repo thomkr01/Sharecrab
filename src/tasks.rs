@@ -237,12 +237,51 @@ pub fn read_clipboard() -> Option<ClipContent> {
     Some(ClipContent::Text(text))
 }
 
+static WORKING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Work that the program finishes before it ends: saving, uploading, converting.
+pub struct Work(());
+
+impl Work {
+    pub fn start() -> Work {
+        WORKING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Work(())
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        WORKING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// `std::thread::spawn` for such work.
+pub fn spawn<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+    let work = Work::start();
+    std::thread::spawn(move || {
+        let _work = work;
+        job()
+    })
+}
+
+pub fn working() -> bool {
+    WORKING.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+/// Wait for that work, 3 minutes at most.
+pub fn finish_work() {
+    let since = std::time::Instant::now();
+    while working() && since.elapsed().as_secs() < 180 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Upload what was on the clipboard: a picture goes through the usual after-capture steps (and is
 /// uploaded even when uploading is off), files are uploaded as they are, text is saved as a .txt
 /// file in the screenshots folder and uploaded (as ShareX's text upload does).
 pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
     let shared = shared.clone();
-    std::thread::spawn(move || {
+    spawn(move || {
         let file = |p: PathBuf| {
             let item = Item {
                 id: history::new_id(),
@@ -883,7 +922,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
 /// Fetch what a link points to (up to 200 MB), keep it in the screenshots folder, and upload it
 /// to the chosen destination (ShareX's "Upload URL").
 pub fn upload_from_link(shared: Arc<Shared>, link: String) {
-    std::thread::spawn(move || {
+    spawn(move || {
         shared.send(Event::Status(format!("Fetching {link}\u{2026}")));
         let s = shared.settings();
         match fetch_link(&s, &link) {
@@ -981,7 +1020,7 @@ pub fn start_upload(shared: Arc<Shared>, item: Item) {
 /// Upload; `delete_after`: the file is deleted from this PC once it's uploaded (ShareX's
 /// "Delete file after upload" step).
 pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
-    std::thread::spawn(move || {
+    spawn(move || {
         let s = shared.settings();
         shared.send(Event::Status(format!("Uploading {} to {}…", item.file_name(), s.service.short())));
         match crate::upload::send(&s, Path::new(&item.path)) {

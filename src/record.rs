@@ -364,7 +364,7 @@ pub fn abort(shared: Arc<Shared>, mut rec: Recording) {
 }
 
 pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+    crate::tasks::spawn(move || {
         // One channel per toast. A click can arrive before or after finalization.
         // Dropping the sender on any failure cancels the pending open.
         #[cfg(windows)]

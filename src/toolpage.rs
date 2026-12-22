@@ -558,7 +558,7 @@ impl ToolPage {
             sound: self.sound,
             ffmpeg: self.ffmpeg.clone(),
         };
-        std::thread::spawn(move || {
+        crate::tasks::spawn(move || {
             let mut out = Outcome::default();
             if let Err(e) = job.run(&mut out) {
                 out.error = Some(e);

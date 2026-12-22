@@ -85,6 +85,7 @@ fn known_folder(which: KnownFolder) -> Option<PathBuf> {
     };
     unsafe {
         let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+        // (Where it is said to be, also when that drive isn't there: a first look would give none.)
         if SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) != 0 || p.is_null() {
             return None;
         }
@@ -160,20 +161,27 @@ fn running_copies() -> Vec<(u32, PathBuf)> {
     out
 }
 
-/// Ask running Sharecrabs to quit (they finish recordings first), then end any still running
-/// after `wait`. `only`: just the copies of this program file.
-fn close_running(only: Option<&Path>, wait: std::time::Duration) {
+/// Ask running Sharecrabs to quit, then end any still running after 10 seconds, or after what they
+/// say they finish first. `only`: just the copies of this program file. A viewer doesn't know that
+/// it's asked, and could be saving a video: nothing is closed while one is open.
+fn close_running(only: Option<&Path>) -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
     let pick = |c: &(u32, PathBuf)| only.is_none_or(|o| same_path(&c.1, o));
     if !running_copies().iter().any(pick) {
-        return;
+        return Ok(());
     }
+    let viewer = || if crate::updates::held(crate::viewer::OPEN) { Err("Close Sharecrab's viewer first, then try again.".to_string()) } else { Ok(()) };
+    viewer()?;
     crate::native::ask_to_exit();
-    let until = std::time::Instant::now() + wait;
-    while std::time::Instant::now() < until && running_copies().iter().any(pick) {
+    let since = std::time::Instant::now();
+    // (A recording and the work after it may take 3 minutes each.)
+    let most = || if crate::updates::held(crate::updates::FINISHING) { 370 } else { 10 };
+    while since.elapsed().as_secs() < most() && running_copies().iter().any(pick) {
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
+    // (Also one that was opened since. The copy that was asked is gone by now, so the next start works.)
+    viewer()?;
     for (pid, _) in running_copies().into_iter().filter(|c| pick(c)) {
         unsafe {
             let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
@@ -184,6 +192,7 @@ fn close_running(only: Option<&Path>, wait: std::time::Duration) {
         }
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
+    Ok(())
 }
 
 // ---------------------------------------------------------------- shortcuts
@@ -278,7 +287,7 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     let updating = exe.is_file() && !same_path(from, &exe);
     // The installed copy, if running, is asked to close first (it's replaced). Other copies
     // (the builder's DevSharecrab) are left alone.
-    close_running(Some(&exe), std::time::Duration::from_secs(10));
+    close_running(Some(&exe))?;
     std::fs::create_dir_all(&p.dir).map_err(|e| format!("Couldn't make {}: {e}", p.dir.display()))?;
     save_shortcuts(p)?;
     if !same_path(from, &exe) {
@@ -351,7 +360,7 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
 pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
     use crate::autostart::reg;
     let mut done = Vec::new();
-    close_running(Some(&p.exe()), std::time::Duration::from_secs(10));
+    close_running(Some(&p.exe()))?;
     // Keep the uninstaller and the baseline available if a registry write fails.
     if !crate::autostart::remove_installed() || !crate::autostart::give_print_screen_back() ||
         !crate::associations::unregister() {
@@ -460,6 +469,25 @@ pub enum Mode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A viewer could be saving a video: it isn't ended while it's open.
+    #[test]
+    fn an_open_viewer_is_not_closed() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-close-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("sharecrab-stand-in.exe");
+        std::fs::copy(r"C:\Windows\System32\PING.EXE", &exe).unwrap();
+        let mut viewer = std::process::Command::new(&exe).args(["-n", "20", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        // (Held until the tests end; nothing else here looks at it.)
+        crate::updates::only_setup(crate::viewer::OPEN);
+        let refused = close_running(Some(&exe));
+        let runs = viewer.try_wait().unwrap().is_none();
+        let _ = viewer.kill();
+        let _ = viewer.wait();
+        assert!(refused.is_err() && runs);
+        assert!(close_running(Some(&exe)).is_ok(), "nothing runs any more");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// Install into a temp folder (shortcuts there too, a test registry key), then uninstall:
     /// everything made is there, then gone. Startup apps and Print Screen aren't touched here

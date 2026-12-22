@@ -643,6 +643,9 @@ pub fn only_setup(name: &str) -> bool {
     unsafe { !(!CreateMutexW(std::ptr::null(), 0, session_name(name).as_ptr()).is_null() && GetLastError() == ERROR_ALREADY_EXISTS) }
 }
 
+/// Held by a Sharecrab that was asked to exit and still finishes a recording or an upload.
+pub const FINISHING: &str = "SharecrabFinishing";
+
 /// Some program of this Windows session holds this name (`only_setup`).
 pub fn held(name: &str) -> bool {
     use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE}};

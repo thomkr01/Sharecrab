@@ -190,6 +190,8 @@ pub struct App {
     next_editors: std::collections::VecDeque<crate::editor::Editor>,
     /// The version Sharecrab updated itself to, said once its window is open.
     installed_note: Option<String>,
+    /// On the way out (`quit`).
+    quitting: bool,
     /// The silent update's setup was started (once).
     update_started: bool,
     /// The part of Settings shown (General and capture parts; others are pages of their own).
@@ -462,6 +464,7 @@ impl App {
             leaving: None,
             next_editors: Default::default(),
             installed_note: None,
+            quitting: false,
             update_started: false,
             settings_part: 0,
             theme_draft: pages::ThemeDraft::of_settings(&s),
@@ -808,16 +811,36 @@ impl App {
             return false;
         }
         self.quit(cx);
-        true
+        false
     }
 
+    /// Out of sight at once, and gone when what still runs (a recording, an upload) is finished.
     fn quit(&mut self, cx: &mut Context<Self>) {
-        hide(self.hwnd);
-        if self.shot.is_none() {
-            self.shared.settings().save();
+        if std::mem::replace(&mut self.quitting, true) {
+            return;
         }
-        crate::native::shutdown();
-        cx.quit();
+        hide(self.hwnd);
+        self.close_pins(cx);
+        if self.shot.is_some() {
+            return cx.quit();
+        }
+        self.shared.settings().save();
+        if self.recording || tasks::working() {
+            crate::updates::only_setup(crate::updates::FINISHING);
+        }
+        let done = cx.background_executor().spawn(async {
+            crate::native::shutdown();
+            tasks::finish_work();
+        });
+        cx.spawn(async move |this, cx| {
+            done.await;
+            let _ = this.update(cx, |app, cx| {
+                // What it brought goes into the history.
+                app.handle_events(cx);
+                cx.quit();
+            });
+        })
+        .detach();
     }
 
     /// Close the window to the tray. The first time ever, a notification says Sharecrab still runs there.
@@ -832,7 +855,7 @@ impl App {
 
     /// Show the main window (it may be hidden in the tray) so a result can be seen.
     fn bring_to_front(&mut self, cx: &Cx) {
-        if self.shot.is_some() {
+        if self.shot.is_some() || self.quitting {
             return;
         }
         let hwnd = self.hwnd;
@@ -2162,7 +2185,7 @@ impl App {
         if edited {
             steps.save = true;
         }
-        std::thread::spawn(move || tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps));
+        tasks::spawn(move || tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps));
     }
 
     /// The editor has edits that aren't saved and is being left: two buttons, Discard and Save.
@@ -2597,6 +2620,7 @@ impl App {
         }
         let busy = visible(self.hwnd)
             || self.recording
+            || tasks::working()
             || self.editor.is_some()
             || self.opening > 0
             || OPENING.with_borrow(|o| !o.is_empty())
@@ -2650,6 +2674,10 @@ impl App {
     /// Install the new version: the downloaded one, or download it first. Sharecrab restarts with it,
     /// where its window is now.
     fn install_update(&mut self, cx: &mut Context<Self>) {
+        if crate::updates::held(crate::viewer::OPEN) {
+            self.toast("Close the open video first: the update would stop it.", true);
+            return;
+        }
         let place = crate::native::place_of(self.hwnd);
         self.edit(cx, |s| s.after_update_window = place);
         self.install_now(cx);
@@ -2699,6 +2727,10 @@ impl App {
             // The setup closes this copy once its card is up. Still here long after: the setup stopped
             // before that, and this copy stays, with its window back.
             std::thread::sleep(Duration::from_secs(30));
+            // (Or this copy is still finishing its work.)
+            while crate::updates::held(crate::updates::FINISHING) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
             if let Ok(mut s) = shared.settings.lock() {
                 s.update_installed = None;
                 s.save();
@@ -6115,7 +6147,7 @@ mod dialogs {
             let Some(im) = self.import.as_mut() else { return };
             im.running = true;
             let (found, choices, history, shared) = (im.found.clone(), im.choices.clone(), self.items.clone(), self.shared.clone());
-            std::thread::spawn(move || {
+            tasks::spawn(move || {
                 let out = crate::sharex_import::apply(&found, choices, &shared.settings(), &history);
                 shared.send(Event::ShareXImported(Box::new(out)));
             });
@@ -6220,7 +6252,7 @@ mod dialogs {
         pub(super) fn upload_folder(&mut self, dir: PathBuf) {
             let shared = self.shared.clone();
             self.toast(format!("Packing {}…", dir.display()), false);
-            std::thread::spawn(move || match crate::extras::zip_folder(&dir) {
+            tasks::spawn(move || match crate::extras::zip_folder(&dir) {
                 Ok(zip) => {
                     let item = Item {
                         id: history::new_id(),
@@ -6412,7 +6444,7 @@ mod dialogs {
             } else {
                 let shared = self.shared.clone();
                 let p = v.pending;
-                std::thread::spawn(move || tasks::after_capture_with(&shared, v.img, p.info, p.window, &p.source, steps));
+                tasks::spawn(move || tasks::after_capture_with(&shared, v.img, p.info, p.window, &p.source, steps));
             }
         }
 

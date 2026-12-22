@@ -1701,7 +1701,12 @@ pub(crate) mod viewer {
             edit.note.clear();
             let (from, ext) = (self.path.clone(), ext.to_string());
             let (start, end, sound) = (edit.start, edit.end, !video.muted);
-            let job = cx.background_spawn(async move { crate::vidtools::export(&from, &ext, start, end, sound, &how) });
+            // (Closed meanwhile: it's still finished.)
+            let work = crate::tasks::Work::start();
+            let job = cx.background_spawn(async move {
+                let _work = work;
+                crate::vidtools::export(&from, &ext, start, end, sound, &how)
+            });
             cx.spawn_in(window, async move |this, cx| {
                 let done = job.await;
                 let _ = this.update_in(cx, |view, window, cx| {
@@ -2228,6 +2233,7 @@ pub(crate) mod viewer {
         crate::icons::run(move |cx: &mut App| {
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
+                    crate::tasks::finish_work();
                     cx.quit();
                 }
             })
