@@ -184,6 +184,10 @@ pub struct Editor {
     /// edges and middle (as in PowerPoint). Hold Alt to place freely.
     pub guides: bool,
     guide_lines: Vec<Guide>,
+    /// The line each way (across, down) that holds what's dragged, and which of its values is on it.
+    held: [Option<(usize, f32)>; 2],
+    /// Whether the start of what's drawn is on a line, each way.
+    start_on: [bool; 2],
     /// Where the picture is in the window, and its scale.
     view: (Rect, f32),
     /// The area it's shown in.
@@ -239,6 +243,12 @@ enum Handle {
 /// How far above the selection the turning grip sits (screen points).
 const ROTATE_REACH: f32 = 26.0;
 
+/// How near a guideline catches (screen points), and, as a share of that, how far something on it
+/// has to be pulled to come off, and how much nearer another line has to be to take over.
+const CATCH: f32 = 10.0;
+const LET_GO: f32 = 1.6;
+const TAKE_OVER: f32 = 0.3;
+
 const COLORS: [Color32; 9] = [
     Color32::from_rgb(0xE5, 0x39, 0x35),
     Color32::from_rgb(0xFB, 0x8C, 0x00),
@@ -285,6 +295,8 @@ impl Editor {
             editing: None,
             guides: true,
             guide_lines: Vec::new(),
+            held: [None; 2],
+            start_on: [false; 2],
             view: (Rect::NOTHING, 1.0),
             canvas: Rect::NOTHING,
             recent_colors: Vec::new(),
@@ -584,6 +596,11 @@ impl Editor {
             xs.extend([(r.min.x, 0), (r.center().x, 1), (r.max.x, 2)]);
             ys.extend([(r.min.y, 0), (r.center().y, 1), (r.max.y, 2)]);
         }
+        // A box being drawn isn't pulled flat onto the lines it starts on.
+        if let (Some(a), Tool::Rect | Tool::Ellipse | Tool::Highlight) = (self.drag_start, self.tool) {
+            xs.retain(|t| (t.0 - a.x).abs() > 0.5);
+            ys.retain(|t| (t.0 - a.y).abs() > 0.5);
+        }
         (xs, ys)
     }
 
@@ -608,16 +625,18 @@ impl Editor {
     /// up). A value with a kind only meets guidelines of that kind.
     fn snap_values(&mut self, mx: &[(f32, Option<u8>)], my: &[(f32, Option<u8>)], skip: &[usize], tol: f32, alt: bool) -> Vec2 {
         if !self.guides || alt {
+            self.held = [None; 2];
             return Vec2::ZERO;
         }
         let (xs, ys) = self.snap_targets(skip);
+        self.held = [nearest(mx, &xs, tol, self.held[0]), nearest(my, &ys, tol, self.held[1])];
         let mut d = Vec2::ZERO;
-        if let Some((dx, x)) = nearest(mx, &xs, tol) {
-            d.x = dx;
+        if let Some((i, x)) = self.held[0] {
+            d.x = x - mx[i].0;
             self.guide_lines.push(Guide::V(x));
         }
-        if let Some((dy, y)) = nearest(my, &ys, tol) {
-            d.y = dy;
+        if let Some((i, y)) = self.held[1] {
+            d.y = y - my[i].0;
             self.guide_lines.push(Guide::H(y));
         }
         d
@@ -1313,9 +1332,14 @@ impl Editor {
         pos2(q.x.clamp(0.0, self.base.width() as f32), q.y.clamp(0.0, self.base.height() as f32))
     }
 
-    /// How near counts (a pick, a guideline): a few screen pixels, in picture pixels.
+    /// How near counts for a pick: a few screen points, in picture pixels.
     fn tol(&self) -> f32 {
         7.0 / self.view.1
+    }
+
+    /// How near a guideline catches, in picture pixels.
+    fn catch(&self) -> f32 {
+        CATCH / self.view.1
     }
 
     /// Fit the picture into the canvas: at most one picture pixel per screen pixel (also on
@@ -1418,7 +1442,10 @@ impl Editor {
         self.guide_lines.clear();
         self.pointer = Some(t.at);
         match (t.press, t.button) {
-            (Press::Down, MouseButton::Left) => self.press = Some((t.at, false)),
+            (Press::Down, MouseButton::Left) => {
+                self.held = [None; 2];
+                self.press = Some((t.at, false));
+            }
             (Press::Drag, MouseButton::Left) => match self.press {
                 Some((_, true)) => self.drag(t.at, t.mods),
                 Some((from, false)) if from.distance(t.at) > 6.0 => {
@@ -1457,7 +1484,10 @@ impl Editor {
         self.commit_typing();
         let a = self.to_img(p);
         if self.tool != Tool::Select {
-            let a = if self.tool.snaps() { self.snap_point(a, &[], self.tol(), mods.alt) } else { a };
+            let a = if self.tool.snaps() { self.snap_point(a, &[], self.catch(), mods.alt) } else { a };
+            // (The other end isn't held by what the start is on.)
+            self.start_on = std::mem::take(&mut self.held).map(|h| h.is_some());
+            self.guide_lines.clear();
             self.drag_start = Some(a);
             self.live = self.make(a, a);
             return;
@@ -1489,7 +1519,7 @@ impl Editor {
     fn drag(&mut self, p: Pos2, mods: Modifiers) {
         let b = self.to_img(p);
         if self.tool == Tool::Select {
-            return self.drag_select(b, self.tol(), mods.alt, mods.shift);
+            return self.drag_select(b, self.catch(), mods.alt, mods.shift);
         }
         let Some(a) = self.drag_start else { return };
         if let Some(Shape::Pen { points, .. }) = &mut self.live {
@@ -1497,9 +1527,21 @@ impl Editor {
                 points.push(b);
             }
         } else {
-            let b = if self.tool.snaps() { self.snap_point(b, &[], self.tol(), mods.alt) } else { b };
+            let (a, b) = if self.tool.snaps() { self.line_up(a, b, mods) } else { (a, b) };
             self.live = self.make(a, b);
         }
+    }
+
+    /// Both ends of what's drawn from `a` to `b`, on the guidelines near them: a box with its
+    /// outside, as it's drawn.
+    fn line_up(&mut self, a: Pos2, b: Pos2, mods: Modifiers) -> (Pos2, Pos2) {
+        let half = match self.tool {
+            Tool::Rect | Tool::Ellipse if !self.fill => self.width / 2.0,
+            _ => 0.0,
+        };
+        let out = vec2(if b.x < a.x { -half } else { half }, if b.y < a.y { -half } else { half });
+        let a = a + vec2(if self.start_on[0] { out.x } else { 0.0 }, if self.start_on[1] { out.y } else { 0.0 });
+        (a, self.snap_point(b + out, &[], self.catch(), mods.alt) - out)
     }
 
     fn end_drag(&mut self, p: Pos2) {
@@ -1550,12 +1592,12 @@ impl Editor {
                 // A click on a text that's there: retype it.
                 Some(i) if is_text(self, i) => self.edit_text(i),
                 _ => {
-                    let at = self.snap_point(at, &[], self.tol(), mods.alt);
+                    let at = self.snap_point(at, &[], self.catch(), mods.alt);
                     self.typing = Some((at, String::new()));
                 }
             },
             Tool::Step => {
-                let at = self.snap_point(at, &[], self.tol(), mods.alt);
+                let at = self.snap_point(at, &[], self.catch(), mods.alt);
                 let n = self.step;
                 self.commit(Shape::Step { pos: at, n, color: self.color, size: self.text_size });
                 self.step = n + 1;
@@ -2019,6 +2061,8 @@ impl Editor {
         if let Some((_, pic)) = &self.tex {
             b.pic(img_rect, pic, 0.0);
         }
+        // Behind what's drawn, so the edges that meet on a line stay in sight.
+        self.paint_guides(b);
         for (i, s) in self.shapes.iter().enumerate() {
             if self.editing != Some(i) {
                 paint_shape(b, s, &to_screen, scale);
@@ -2085,16 +2129,28 @@ impl Editor {
         if let Some(SelDrag::Marquee { a, b: to }) = &self.sel_drag {
             b.rect(Rect::from_two_pos(to_screen(*a), to_screen(*to)), 0.0, accent.gamma_multiply(0.15), 1.0, accent);
         }
-        let (iw, ih) = (self.base.width() as f32, self.base.height() as f32);
-        for (i, g) in self.guide_lines.iter().enumerate() {
-            if self.guide_lines[..i].contains(g) {
-                continue;
-            }
-            let pts = match *g {
-                Guide::V(x) => [pos2(x, 0.0), pos2(x, ih)],
-                Guide::H(y) => [pos2(0.0, y), pos2(iw, y)],
+    }
+
+    /// The guidelines, on whole screen pixels and with a light and a dark edge: clear on any picture.
+    fn paint_guides(&self, b: &mut Brush) {
+        let k = b.window.scale_factor();
+        let (core, edge) = ((1.5 * k).round().max(1.0), (0.7 * k).round().max(1.0));
+        let on_pixel = |v: f32| ((v * k).round() + if core % 2.0 == 1.0 { 0.5 } else { 0.0 }) / k;
+        let end = self.view.0.max;
+        for g in &self.guide_lines {
+            let (from, to) = match *g {
+                Guide::V(x) => {
+                    let x = on_pixel(self.to_screen(pos2(x, 0.0)).x);
+                    (pos2(x, self.view.0.min.y), pos2(x, end.y))
+                }
+                Guide::H(y) => {
+                    let y = on_pixel(self.to_screen(pos2(0.0, y)).y);
+                    (pos2(self.view.0.min.x, y), pos2(end.x, y))
+                }
             };
-            b.dashed(&pts.map(to_screen), false, 1.0, 6.0, 4.0, Color32::from_rgb(0xFF, 0x4D, 0x8D));
+            for (w, c) in [(core + 4.0 * edge, Color32::from_black_alpha(120)), (core + 2.0 * edge, Color32::WHITE), (core, Color32::from_rgb(0xF5, 0x00, 0x6A))] {
+                b.line(from, to, w / k, c);
+            }
         }
     }
 }
@@ -2350,25 +2406,36 @@ fn set_fill(s: &mut Shape, v: bool) {
     }
 }
 
-/// The smallest move that puts one of `moving` on one of `targets` that fits it, within `tol`:
-/// (move, line). An edge meets an edge, either the same side (bottoms on one line) or the other
-/// side (sitting right against the outside of a line); a middle meets only a middle. A value
-/// without a kind (a point) meets anything.
-fn nearest(moving: &[(f32, Option<u8>)], targets: &[(f32, u8)], tol: f32) -> Option<(f32, f32)> {
-    let fits = |mk: u8, tk: u8| if mk == 1 || tk == 1 { mk == tk } else { true };
-    let mut best: Option<(f32, f32)> = None;
-    for &(m, mk) in moving {
+/// Which of `moving` goes on which of `targets`: the nearest that fits, within `tol`. An edge
+/// meets an edge, either the same side (bottoms on one line) or the other side (sitting right
+/// against the outside of a line); a middle meets only a middle. A value without a kind (a point)
+/// meets anything. The line it was on (`held`) keeps it until it's pulled well away, or clearly
+/// nearer to another: it doesn't flicker at the edge or hop between lines that are close together.
+fn nearest(moving: &[(f32, Option<u8>)], targets: &[(f32, u8)], tol: f32, held: Option<(usize, f32)>) -> Option<(usize, f32)> {
+    let fits = |mk: Option<u8>, tk: u8| mk.is_none_or(|mk| if mk == 1 || tk == 1 { mk == tk } else { true });
+    let mut best: Option<(f32, usize, f32)> = None;
+    for (i, &(m, mk)) in moving.iter().enumerate() {
         for &(t, tk) in targets {
-            if mk.is_some_and(|k| !fits(k, tk)) {
-                continue;
-            }
-            let d = t - m;
-            if d.abs() <= tol && best.is_none_or(|(bd, _)| d.abs() < bd.abs()) {
-                best = Some((d, t));
+            let d = (t - m).abs();
+            if fits(mk, tk) && d <= tol && best.is_none_or(|b| d < b.0) {
+                best = Some((d, i, t));
             }
         }
     }
-    best
+    if let Some((i, t)) = held {
+        if let Some(&(m, mk)) = moving.get(i) {
+            let d = (t - m).abs();
+            // (Of two lines very close together, both can still be reached.)
+            let nearer = |(b, bi, bt): (f32, usize, f32)| {
+                let apart = ((bt - moving[bi].0) - (t - m)).abs();
+                b + (tol * TAKE_OVER).min(apart / 2.0) + 0.001 < d
+            };
+            if d <= tol * LET_GO && targets.iter().any(|&(x, k)| x == t && fits(mk, k)) && !best.is_some_and(nearer) {
+                return held;
+            }
+        }
+    }
+    best.map(|(_, i, t)| (i, t))
 }
 
 fn pixelate(img: &RgbaImage, block: u32) -> RgbaImage {
@@ -2995,6 +3062,47 @@ mod tests {
         // Bottom pulled to 158: drawn bottom 163, 2 px from the other box's drawn bottom (165).
         e.drag_select(Pos2::new(from.max.x, 158.0), 6.0, false, false);
         assert!(matches!(e.shapes[2], Shape::Rect { b, .. } if (b.y - 160.0).abs() < 0.01), "{:?}", e.shapes[2]);
+    }
+
+    /// A line holds what's on it: no flicker where it lets go, no hopping between lines that are
+    /// close together, and both of those can still be reached.
+    #[test]
+    fn guidelines_hold() {
+        let on = |m: f32, targets: &[(f32, u8)], held| nearest(&[(m, None)], targets, 10.0, held).map(|h| h.1);
+        let one = [(100.0, 0)];
+        assert_eq!(on(111.0, &one, None), None);
+        let held = nearest(&[(109.0, None)], &one, 10.0, None);
+        assert_eq!(held, Some((0, 100.0)));
+        assert_eq!(on(115.0, &one, held), Some(100.0), "still held");
+        assert_eq!(on(117.0, &one, held), None, "pulled away");
+        let two = [(100.0, 0), (106.0, 0)];
+        for m in [103.0, 103.5, 104.0, 102.5] {
+            assert_eq!(on(m, &two, held), Some(100.0));
+            assert_eq!(on(m, &two, Some((0, 106.0))), Some(106.0));
+        }
+        assert_eq!(on(106.0, &two, held), Some(106.0));
+        let close = [(100.0, 0), (102.0, 0)];
+        assert_eq!(on(102.0, &close, held), Some(102.0), "both can be reached");
+        // Something gone (or the wrong kind) holds nothing.
+        assert_eq!(on(108.0, &[(300.0, 0)], held), None);
+        assert_eq!(nearest(&[(103.0, Some(1))], &one, 10.0, held), None);
+    }
+
+    /// A box drawn from one box's side to another's lies with its outside on both lines, and one
+    /// that starts on a line isn't pulled flat onto it.
+    #[test]
+    fn drawn_boxes_line_up_by_their_outside() {
+        let mut e = white(900, 700);
+        for x in [100.0, 500.0] {
+            e.add_for_test(Shape::Rect { a: Pos2::new(x, 60.0), b: Pos2::new(x + 100.0, 120.0), color: COLORS[0], width: 10.0, fill: false, angle: 0.0 });
+        }
+        e.tool = Tool::Rect;
+        e.width = 6.0;
+        drag(&mut e, Pos2::new(98.0, 200.0), Pos2::new(608.0, 290.0));
+        let r = outer_bounds(&e.shapes[2]);
+        assert!((r.min.x - 95.0).abs() < 0.01 && (r.max.x - 605.0).abs() < 0.01, "{r:?}");
+        drag(&mut e, Pos2::new(98.0, 400.0), Pos2::new(107.0, 490.0));
+        assert!(outer_bounds(&e.shapes[3]).width() > 8.0, "{:?}", e.shapes[3]);
     }
 
     /// Copy and paste, cut and duplicate of drawn things; pasting again lands further along.
