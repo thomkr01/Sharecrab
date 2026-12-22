@@ -172,6 +172,8 @@ pub struct App {
     failure_told: Option<(String, Instant)>,
     /// Drawn again shortly: a toast goes, the recording's time runs.
     ticking: bool,
+    /// Made for the tray: its first frame, which nobody sees, stays empty and takes no memory.
+    unseen: bool,
     recording: bool,
     hotkey_problems: Vec<String>,
     takeover: Option<Takeover>,
@@ -361,9 +363,10 @@ pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option
         window_min_size: Some(gpui::size(px(560.0), px(380.0))),
         ..Default::default()
     };
-    let made = cx.open_window(options, |window, cx| {
+    let unseen = matches!(opens, Opens::Hidden);
+    let made = cx.open_window(options, move |window, cx| {
         crate::trace("window and graphics ready");
-        cx.new(|cx| App::new(window, cx, shared, rx, shot))
+        cx.new(|cx| App { unseen, ..App::new(window, cx, shared, rx, shot) })
     });
     cx.spawn(async move |cx| match made.await {
         Ok(window) => drop(window.update(cx, |app, window, cx| app.placed((w, h), aside, opens, window, cx))),
@@ -397,6 +400,8 @@ impl App {
         let hwnd = self.hwnd;
         if matches!(opens, Opens::Hidden) {
             crate::native::center_next_show();
+            // (What it shows is drawn once it's opened.)
+            cx.notify();
         }
         outside(cx, move || {
             unsafe { crate::native::center_window_sized(hwnd as _, (w, h)) };
@@ -474,6 +479,7 @@ impl App {
             failure: None,
             failure_told: None,
             ticking: false,
+            unseen: false,
             recording: false,
             hotkey_problems: Vec::new(),
             takeover: None,
@@ -1688,6 +1694,9 @@ impl App {
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.unseen) {
+            return div().into_any_element();
+        }
         begin_view(window);
         self.check_viewer(window, cx);
         self.look_for_installed();
@@ -1757,6 +1766,7 @@ impl Render for App {
             .child(div().flex_1().min_w_0().h_full().pl(px(8.0)).pr(px(4.0)).pt(px(8.0)).pb(px(4.0)).child(central))
             .children(dialogs)
             .child(toasts)
+            .into_any_element()
     }
 }
 
