@@ -575,22 +575,15 @@ pub(crate) mod mf {
             let native = reader.GetNativeMediaType(vs, 0).map_err(e)?;
             let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(30u64 << 32 | 1);
             let fps = (((rate >> 32) as f64 / (rate & 0xFFFF_FFFF).max(1) as f64).round() as u32).clamp(1, 240);
-            let want = MFCreateMediaType().map_err(e)?;
-            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(e)?;
-            want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(e)?;
-            reader.SetCurrentMediaType(vs, None, &want).map_err(|x| format!("This video can't be read: {x}"))?;
-            let cur = reader.GetCurrentMediaType(vs).map_err(e)?;
-            let size = cur.GetUINT64(&MF_MT_FRAME_SIZE).map_err(e)?;
-            let (fw, fh) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
-            let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(fw as i32 * 4);
-            let mut area = shown_area(&reader, vs, &cur, fw, fh);
+            let mut pictures = Pictures::ask(&reader, vs, true).map_err(|x| format!("This video can't be read: {x}"))?;
             if let Some((x, y, w, h)) = edit.crop {
-                if w == 0 || h == 0 || x + w > area.2 || y + h > area.3 {
+                let all = pictures.area;
+                if w == 0 || h == 0 || x + w > all.2 || y + h > all.3 {
                     return Err("that part isn't inside the picture".into());
                 }
-                area = (area.0 + x, area.1 + y, w, h);
+                pictures.area = (all.0 + x, all.1 + y, w, h);
             }
-            let (w, h) = (area.2, area.3);
+            let (_, _, w, h) = pictures.area;
             let (skip_from, skip_to) = edit.skip.unwrap_or((i64::MAX, i64::MAX));
             let skipped = skip_to - skip_from;
             let mut audio = if sound { sound_reader(&reader, au) } else { None };
@@ -631,13 +624,10 @@ pub(crate) mod mf {
                     edit.at.store(time, std::sync::atomic::Ordering::Relaxed);
                     let time = if time + frame / 2 >= skip_to { time - skipped } else { time };
                     let b = *base.get_or_insert(time);
-                    let mut px = cut(pixels(&s, fw, fh, stride)?, fw, area);
+                    let mut px = pictures.bgrx(&s)?;
                     if (ow, oh) != (w, h) {
                         let img = image::RgbaImage::from_raw(w, h, px).ok_or("bad picture")?;
                         px = image::imageops::resize(&img, ow, oh, image::imageops::FilterType::Lanczos3).into_raw();
-                    }
-                    for p in px.chunks_exact_mut(4) {
-                        p[3] = 255;
                     }
                     // Each picture lasts until the next one.
                     if let Some((prev, pt)) = held.take() {
@@ -750,6 +740,12 @@ pub(crate) mod mf {
         play_with(path, start, None, &mut emit)
     }
 
+    /// `play` as it is on a PC without a usable graphics card.
+    #[cfg(test)]
+    pub fn play_soft(path: &std::path::Path, mut emit: impl FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
+        play_with(path, 0., None, &mut emit)
+    }
+
     fn play_with(path: &std::path::Path, start: f64, gpu: Option<&IMFDXGIDeviceManager>, emit: &mut dyn FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
         use crate::playback::{Audio, Output};
         let e = |e: windows::core::Error| e.to_string();
@@ -770,23 +766,12 @@ pub(crate) mod mf {
             let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
             reader.SetStreamSelection(vs, true).map_err(|_| "There is no picture in this file.")?;
             let vidx = reader_index(&reader, MFMediaType_Video);
-            let want = MFCreateMediaType().map_err(e)?;
-            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(e)?;
-            want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(e)?;
-            reader.SetCurrentMediaType(vs, None, &want).map_err(|_| "Windows has no decoder for this video.")?;
+            let mut pictures = Pictures::ask(&reader, vs, gpu.is_none()).map_err(|_| "Windows has no decoder for this video.")?;
             let has_sound = reader.GetNativeMediaType(au, 0).is_ok();
             let mut audio = sound_reader(&reader, au);
             if has_sound && audio.is_none() && !emit(start, Output::SilentTrack) {
                 return Ok(());
             }
-            let shape = || -> Result<_, String> {
-                let cur = reader.GetCurrentMediaType(vs).map_err(e)?;
-                let size = cur.GetUINT64(&MF_MT_FRAME_SIZE).map_err(e)?;
-                let (w, h) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
-                let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
-                Ok((w, h, stride, shown_area(&reader, vs, &cur, w, h)))
-            };
-            let (mut w, mut h, mut stride, mut area) = shape()?;
             if start > 0. {
                 // (A file that can't jump is read from its beginning up to there.)
                 let _ = reader.SetCurrentPosition(&GUID::zeroed(), &position((start * 1e7) as i64));
@@ -806,7 +791,7 @@ pub(crate) mod mf {
                     continue;
                 }
                 if idx == vidx && flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
-                    (w, h, stride, area) = shape()?;
+                    pictures = Pictures::given(&reader, vs, pictures.own).map_err(e)?;
                 }
                 let Some(s) = sample else { continue };
                 let t = time as f64 / 1e7;
@@ -825,12 +810,8 @@ pub(crate) mod mf {
                             return Ok(());
                         }
                     }
-                    let mut bgra = cut(pixels(&s, w, h, stride)?, w, area);
-                    for p in bgra.chunks_exact_mut(4) {
-                        p[3] = 255;
-                    }
                     shown = true;
-                    if !emit(t, Output::Picture { width: area.2, height: area.3, bgra }) {
+                    if !emit(t, Output::Picture { width: pictures.area.2, height: pictures.area.3, bgra: pictures.bgrx(&s)? }) {
                         return Ok(());
                     }
                 } else if let Some((conv, float)) = audio.as_mut() {
@@ -842,11 +823,7 @@ pub(crate) mod mf {
             }
             if !shown {
                 let s = before.ok_or("Past the end of the video")?;
-                let mut bgra = cut(pixels(&s, w, h, stride)?, w, area);
-                for p in bgra.chunks_exact_mut(4) {
-                    p[3] = 255;
-                }
-                if !emit(start, Output::Picture { width: area.2, height: area.3, bgra }) {
+                if !emit(start, Output::Picture { width: pictures.area.2, height: pictures.area.3, bgra: pictures.bgrx(&s)? }) {
                     return Ok(());
                 }
             }
@@ -1285,6 +1262,106 @@ pub(crate) mod mf {
         }
     }
 
+    /// The colour standard a video says it has, as H.264 numbers them.
+    unsafe fn stored_matrix(reader: &IMFSourceReader, stream: u32) -> Option<u8> {
+        let stored = reader.GetNativeMediaType(stream, 0).ok()?;
+        match stored.GetUINT32(&MF_MT_YUV_MATRIX) {
+            Ok(1) => return Some(1),
+            Ok(2) => return Some(6),
+            Ok(3) => return Some(7),
+            Ok(4 | 5) => return Some(9),
+            _ => {}
+        }
+        // Windows doesn't say it for H.264, but hands over the part of the file that does.
+        use rust_h264::nal::{parse_annex_b, parse_sps_info};
+        let mut head = vec![0; stored.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()? as usize];
+        stored.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut head, None).ok()?;
+        parse_annex_b(&head).iter().find_map(|n| parse_sps_info(n).ok()).map(|i| i.matrix)
+    }
+
+    /// How a reader gives its pictures.
+    struct Pictures {
+        w: u32,
+        h: u32,
+        stride: i32,
+        area: (u32, u32, u32, u32),
+        /// They come as they were stored (NV12), and get the screen's colours here.
+        own: Option<crate::gpu::Yuv>,
+    }
+
+    impl Pictures {
+        /// Ask for pictures in the screen's colours. Windows' converter on the processor (`soft`)
+        /// takes every video for limited range, and one of more than 576 rows for BT.709. Where the
+        /// file says something else, the pictures are converted here.
+        unsafe fn ask(reader: &IMFSourceReader, stream: u32, soft: bool) -> windows::core::Result<Pictures> {
+            let set = |subtype: &GUID| {
+                let want = MFCreateMediaType()?;
+                want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                want.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+                reader.SetCurrentMediaType(stream, None, &want)
+            };
+            if soft && set(&MFVideoFormat_NV12).is_ok() {
+                let cur = reader.GetCurrentMediaType(stream)?;
+                let h = cur.GetUINT64(&MF_MT_FRAME_SIZE)? as u32;
+                let matrix = stored_matrix(reader, stream).unwrap_or(2);
+                let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
+                let known = matches!(matrix, 1 | 2) || (h <= 576 && matches!(matrix, 5 | 6));
+                if full || !known {
+                    return Pictures::given(reader, stream, Some(crate::gpu::Yuv::new(matrix, full, h)));
+                }
+            }
+            set(&MFVideoFormat_RGB32)?;
+            Pictures::given(reader, stream, None)
+        }
+
+        unsafe fn given(reader: &IMFSourceReader, stream: u32, own: Option<crate::gpu::Yuv>) -> windows::core::Result<Pictures> {
+            let cur = reader.GetCurrentMediaType(stream)?;
+            let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let (w, h) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
+            let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
+            Ok(Pictures { w, h, stride, area: shown_area(reader, stream, &cur, w, h), own })
+        }
+
+        /// The part of a picture that is shown, as solid B,G,R,X.
+        fn bgrx(&self, sample: &IMFSample) -> Result<Vec<u8>, String> {
+            let px = match &self.own {
+                Some(colours) => self.convert(sample, colours).map_err(|e| e.to_string())?,
+                None => pixels(sample, self.w, self.h, self.stride)?,
+            };
+            let mut px = cut(px, self.w, self.area);
+            for p in px.chunks_exact_mut(4) {
+                p[3] = 255;
+            }
+            Ok(px)
+        }
+
+        fn convert(&self, sample: &IMFSample, colours: &crate::gpu::Yuv) -> windows::core::Result<Vec<u8>> {
+            let (w, h) = (self.w as usize, self.h as usize);
+            let mut out = vec![0; w * h * 4];
+            unsafe {
+                let buf = sample.ConvertToContiguousBuffer()?;
+                let (mut p, mut len) = (std::ptr::null_mut(), 0u32);
+                buf.Lock(&mut p, None, Some(&mut len))?;
+                let data = std::slice::from_raw_parts(p, len as usize);
+                // Brightness for each pixel, then colour for each two by two. Decoders store whole
+                // blocks: rows and columns are padded to the size that fits the buffer.
+                let padded = [1usize, 16, 32, 64].map(|a| (w.div_ceil(a) * a, h.div_ceil(a) * a));
+                // (Both to the same size first: other pairs can fit by chance.)
+                let fit = padded.into_iter().chain(padded.iter().flat_map(|p| padded.map(|q| (p.0, q.1)))).find(|(p, r)| p * r * 3 / 2 == data.len());
+                if let Some((pitch, rows)) = fit {
+                    let (ys, uvs) = data.split_at(pitch * rows);
+                    for (n, out) in out.chunks_exact_mut(w * 4).enumerate() {
+                        let uv = &uvs[(n / 2 * pitch).min(uvs.len() - w)..][..w];
+                        let (u, v): (Vec<u8>, Vec<u8>) = uv.chunks_exact(2).map(|c| (c[0], c[1])).unzip();
+                        colours.row(&ys[n * pitch..][..w], &u, &v, out);
+                    }
+                }
+                buf.Unlock()?;
+                fit.map(|_| out).ok_or(MF_E_INVALIDMEDIATYPE.into())
+            }
+        }
+    }
+
     /// The part of a decoded picture that is shown: decoders give whole blocks (H.265 pictures
     /// of 90 rows come out as 96), and the file says which part is the picture. (x, y, w, h).
     fn shown_area(reader: &IMFSourceReader, stream: u32, t: &IMFMediaType, w: u32, h: u32) -> (u32, u32, u32, u32) {
@@ -1329,16 +1406,8 @@ pub(crate) mod mf {
             let attrs = attrs.ok_or("no attributes")?;
             attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(|e| e.to_string())?;
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(|e| e.to_string())?;
-            let want = MFCreateMediaType().map_err(|e| e.to_string())?;
-            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| e.to_string())?;
-            want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).map_err(|e| e.to_string())?;
             let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-            reader.SetCurrentMediaType(stream, None, &want).map_err(|e| e.to_string())?;
-            let cur = reader.GetCurrentMediaType(stream).map_err(|e| e.to_string())?;
-            let size = cur.GetUINT64(&MF_MT_FRAME_SIZE).map_err(|e| e.to_string())?;
-            let (w, h) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
-            let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
-            let area = shown_area(&reader, stream, &cur, w, h);
+            let pictures = Pictures::ask(&reader, stream, true).map_err(|e| e.to_string())?;
             if start > 0 {
                 reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start)).map_err(|e| e.to_string())?;
             }
@@ -1353,12 +1422,11 @@ pub(crate) mod mf {
                     break;
                 }
                 let Some(sample) = sample else { continue };
-                let mut rgba = cut(pixels(&sample, w, h, stride)?, w, area);
+                let mut rgba = pictures.bgrx(&sample)?;
                 for p in rgba.chunks_exact_mut(4) {
                     p.swap(0, 2);
-                    p[3] = 255;
                 }
-                if !each(rgba, area.2, area.3, time) {
+                if !each(rgba, pictures.area.2, pictures.area.3, time) {
                     break;
                 }
             }
@@ -3097,7 +3165,7 @@ mod tests {
         let _turn = one_at_a_time();
         let colours = [[30u8, 200, 20], [200, 30, 40], [20, 40, 220], [240, 220, 30], [128, 128, 128], [255, 255, 255], [0, 0, 0], [255, 0, 255]];
         let mut worst = 0;
-        for (w, h) in [(640u32, 360u32), (1280, 720), (1920, 1080), (2560, 1440)] {
+        for (w, h) in [(640u32, 360u32), (852, 486), (1280, 720), (1920, 1080), (2560, 1440)] {
             for texture in [false, true] {
                 let px: Vec<u8> = (0..w * h).flat_map(|i| { let c = colours[((i % w) * 8 / w) as usize]; [c[2], c[1], c[0], 255] }).collect();
                 let out = std::env::temp_dir().join(format!("sharecrab-col-{}.mp4", crate::naming::random_u64()));

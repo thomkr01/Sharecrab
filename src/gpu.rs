@@ -124,6 +124,68 @@ float4 over(float4 pos : SV_Position) : SV_Target {
 }
 "#;
 
+/// From a video's colours back to the screen's.
+#[derive(Clone, Copy)]
+pub struct Yuv {
+    low: i32,
+    y: i32,
+    rv: i32,
+    gu: i32,
+    gv: i32,
+    bu: i32,
+}
+
+impl Yuv {
+    /// `matrix` is H.264's number for the colour standard. A video that doesn't say which has the old
+    /// one (BT.601) up to 576 rows, as players take it.
+    pub fn new(matrix: u8, full: bool, h: u32) -> Yuv {
+        let (kr, kb) = match matrix {
+            1 => (0.2126, 0.0722),
+            4 => (0.30, 0.11),
+            5 | 6 => (0.299, 0.114),
+            7 => (0.212, 0.087),
+            9 | 10 => (0.2627, 0.0593),
+            _ if h <= 576 => (0.299, 0.114),
+            _ => (0.2126, 0.0722),
+        };
+        let (low, ys, cs) = if full { (0, 1.0, 1.0) } else { (16, 255.0 / 219.0, 255.0 / 224.0) };
+        // 16.14 fixed point.
+        let f = |v: f64| (v * 16384.0).round() as i32;
+        let (r, b): (f64, f64) = (2.0 - 2.0 * kr, 2.0 - 2.0 * kb);
+        Yuv { low, y: f(ys), rv: f(r * cs), gu: f(b * kb / (1.0 - kr - kb) * cs), gv: f(r * kr / (1.0 - kr - kb) * cs), bu: f(b * cs) }
+    }
+
+    /// One row as B,G,R,X: `y` has a value for each pixel, `u` and `v` one for each two.
+    pub fn row(&self, y: &[u8], u: &[u8], v: &[u8], out: &mut [u8]) {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has AVX2.
+            return unsafe { self.row_avx2(y, u, v, out) };
+        }
+        self.row_any(y, u, v, out)
+    }
+
+    /// The same code, built for processors that do eight pixels at a time.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn row_avx2(&self, y: &[u8], u: &[u8], v: &[u8], out: &mut [u8]) {
+        self.row_any(y, u, v, out)
+    }
+
+    #[inline(always)]
+    fn row_any(&self, y: &[u8], u: &[u8], v: &[u8], out: &mut [u8]) {
+        let clip = |v: i32| ((v + 8192) >> 14).clamp(0, 255) as u8;
+        for (((o, y), u), v) in out.chunks_exact_mut(8).zip(y.chunks_exact(2)).zip(u).zip(v) {
+            let (u, v) = (*u as i32 - 128, *v as i32 - 128);
+            let (r, g, b) = (self.rv * v, self.gu * u + self.gv * v, self.bu * u);
+            for (o, y) in o.chunks_exact_mut(4).zip(y) {
+                let l = (*y as i32 - self.low) * self.y;
+                o.copy_from_slice(&[clip(l + b), clip(l - g), clip(l + r), 255]);
+            }
+        }
+    }
+}
+
 /// The same conversion by the processor (top-down B,G,R,X in, NV12 out), for PCs where the
 /// graphics card can't.
 pub fn to_nv12(px: &[u8], w: usize, h: usize) -> Vec<u8> {
