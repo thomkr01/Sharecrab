@@ -177,7 +177,6 @@ pub fn signal_existing_instance(wake: bool) -> bool {
     }
 }
 
-#[allow(dead_code)]
 struct Host {
     shared: Arc<Shared>,
     registered: Vec<i32>,

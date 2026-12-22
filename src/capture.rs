@@ -686,7 +686,6 @@ mod win {
         v
     }
 
-    #[allow(dead_code)]
     pub fn monitors() -> Vec<Rect> {
         unsafe extern "system" fn cb(_m: HMONITOR, _dc: HDC, rc: *mut RECT, lp: LPARAM) -> windows_sys::core::BOOL {
             let v = &mut *(lp as *mut Vec<Rect>);

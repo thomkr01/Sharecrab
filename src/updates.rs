@@ -161,6 +161,8 @@ pub fn newer(a: &str, b: &str) -> bool {
 }
 
 /// The setup for this PC (and its .sha256) among a release's files: (lower-case name, address).
+/// As ShareX picks: the one for its processor ("setup-x64.exe", "setup-arm64.exe"), else the
+/// plain "setup.exe".
 fn pick_setup(assets: &[(String, String)]) -> (Option<String>, Option<String>) {
     let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
     let pick = |end: &str| assets.iter().find(|(n, _)| n.ends_with(end)).map(|(_, u)| u.clone());
@@ -174,14 +176,10 @@ fn pick_setup(assets: &[(String, String)]) -> (Option<String>, Option<String>) {
 
 fn release_from(v: &serde_json::Value) -> Option<Release> {
     let tag = v["tag_name"].as_str()?;
-    // As ShareX picks: the setup for this PC's processor ("setup-x64.exe", "setup-arm64.exe"),
-    // else the plain "setup.exe".
-    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
     let assets: Vec<(String, String)> = v["assets"]
         .as_array()
         .map(|list| list.iter().filter_map(|a| Some((a["name"].as_str()?.to_ascii_lowercase(), a["browser_download_url"].as_str()?.to_string()))).collect())
         .unwrap_or_default();
-    let _ = arch;
     let (setup, checksum) = pick_setup(&assets);
     Some(Release {
         version: tag.trim_start_matches(['v', 'V']).to_string(),

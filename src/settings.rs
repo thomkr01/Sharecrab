@@ -306,7 +306,6 @@ impl Service {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Uploader {
-    pub enabled: bool,
     pub name: String,
     pub request_url: String,
     pub file_form_name: String,
@@ -321,7 +320,6 @@ pub struct Uploader {
 impl Default for Uploader {
     fn default() -> Self {
         Uploader {
-            enabled: false,
             name: "My uploader".into(),
             request_url: String::new(),
             file_form_name: "file".into(),

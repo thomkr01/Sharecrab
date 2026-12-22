@@ -305,7 +305,7 @@ pub fn ask<T: 'static, R: Send + 'static>(cx: &mut Context<T>, question: impl Fn
         return;
     }
     let question = move || {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(question)).unwrap_or(None);
+        let r = question();
         OPEN.store(false, Ordering::SeqCst);
         r
     };
@@ -5672,7 +5672,6 @@ mod pages {
                 row().child("Saved uploaders").child(dropdown("custom-list", s.custom_uploaders.iter().map(|u| u.name.clone()), at, pick).width(260.0).says(now.name.clone()))
             });
             let url = App::put(cx, |s, v: String| {
-                s.uploader.enabled = !v.is_empty();
                 s.uploader.request_url = v;
             });
             let wide = 110.0;

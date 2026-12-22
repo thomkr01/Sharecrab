@@ -176,7 +176,6 @@ pub fn effective(s: &Settings) -> Result<Uploader, String> {
             s.uploader.clone()
         }
         Service::Catbox => Uploader {
-            enabled: true,
             name: "Catbox".into(),
             request_url: CATBOX.into(),
             file_form_name: "fileToUpload".into(),
@@ -194,7 +193,6 @@ pub fn effective(s: &Settings) -> Result<Uploader, String> {
         Service::Litterbox => {
             let time = ["1h", "12h", "24h", "72h"].iter().find(|t| **t == s.litterbox_time).copied().unwrap_or("24h");
             Uploader {
-                enabled: true,
                 name: "Litterbox".into(),
                 request_url: "https://litterbox.catbox.moe/resources/internals/api.php".into(),
                 file_form_name: "fileToUpload".into(),
@@ -211,7 +209,6 @@ pub fn effective(s: &Settings) -> Result<Uploader, String> {
             }
             // Same address and answer field the original uses (UploadersLib: api.imgur.com/3/upload, data.link).
             Uploader {
-                enabled: true,
                 name: "Imgur".into(),
                 request_url: format!("{IMGUR}/upload"),
                 file_form_name: "image".into(),
@@ -223,7 +220,6 @@ pub fn effective(s: &Settings) -> Result<Uploader, String> {
         }
         // The original's Uguu address returns the link as plain text.
         Service::Uguu => Uploader {
-            enabled: true,
             name: "Uguu".into(),
             request_url: "https://uguu.se/upload.php?output=text".into(),
             file_form_name: "files[]".into(),
@@ -236,7 +232,6 @@ pub fn effective(s: &Settings) -> Result<Uploader, String> {
             return Err("this destination uploads through its own sign-in, not a form".into());
         }
         Service::Vgyme => Uploader {
-            enabled: true,
             name: "vgy.me".into(),
             request_url: "https://vgy.me/upload".into(),
             file_form_name: "file".into(),
@@ -308,7 +303,6 @@ pub fn import_sxcu(text: &str) -> Result<Uploader, String> {
         }
     }
     Ok(Uploader {
-        enabled: true,
         name: if get("Name").is_empty() { "Imported uploader".into() } else { get("Name") },
         request_url: url,
         file_form_name: if get("FileFormName").is_empty() { "file".into() } else { get("FileFormName") },
