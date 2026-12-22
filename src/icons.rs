@@ -485,25 +485,14 @@ pub fn loading_as(key: &'static str, side: f32, done: bool, window: &mut Window,
         .detach();
         Loading::new(moves())
     });
-    let (picture, old, over) = state.update(cx, |l, _| {
+    let over = state.update(cx, |l, _| {
         l.tick(done);
-        let (n, theme) = (l.at as usize % LOADING_FRAMES, theme());
-        let old = if l.shown != (n, theme) || l.picture.is_none() {
-            l.shown = (n, theme);
-            let new = render_image(l.paint(n, theme));
-            l.picture.replace(new)
-        } else {
-            None
-        };
-        (l.picture.clone(), old, l.over())
+        l.over()
     });
-    if let Some(old) = old {
-        let _ = window.drop_image(old);
-    }
     if !over {
         window.request_animation_frame();
     }
-    (div().flex_none().size(px(side)).children(picture.map(|p| gpui::img(p).size_full())), over)
+    (state.update(cx, |l, _| l.show(l.at as usize % LOADING_FRAMES, side, side, window)), over)
 }
 
 /// Seconds of one turn of the About logo.
@@ -528,22 +517,7 @@ pub fn logo_pose(key: &'static str, side: f32, turn: f32, window: &mut Window, c
         .detach();
         Loading::new(true)
     });
-    let (picture, old) = state.update(cx, |l, _| {
-        let (n, theme) = (pose_frame(turn), theme());
-        let old = if l.shown != (n, theme) || l.picture.is_none() {
-            l.shown = (n, theme);
-            let new = render_image(l.paint(n, theme));
-            l.picture.replace(new)
-        } else {
-            None
-        };
-        (l.picture.clone(), old)
-    });
-    if let Some(old) = old {
-        let _ = window.drop_image(old);
-    }
-    let frame = side / POSE_C;
-    div().flex_none().relative().size(px(side)).children(picture.map(|p| div().absolute().left(px((side - frame) / 2.0)).top(px((side - frame) / 2.0)).size(px(frame)).child(gpui::img(p).size_full())))
+    state.update(cx, |l, _| l.show(pose_frame(turn), side, side / POSE_C, window))
 }
 
 /// How big the loading animation's frame is next to the logo: its C takes less of its frame than the
@@ -973,8 +947,8 @@ struct Loading {
     goal: Option<f32>,
     speed: f32,
     last: Instant,
-    /// The frame and theme in `picture`.
-    shown: (usize, usize),
+    /// The frame and theme in `picture`, and its width in screen pixels.
+    shown: (usize, usize, u32),
     picture: Option<Arc<RenderImage>>,
 }
 
@@ -999,7 +973,7 @@ impl Loading {
             })
             .collect();
         let squares = |most: f32| -> [f32; 256] { std::array::from_fn(|i| (i as f32 / 255.0).powi(2) * most / 2.5 * 4096.0) };
-        Loading { frames, curve, shade: squares(1.75), shine: squares(0.3), ramp: None, moves, at: 0.0, goal: None, speed: 1.0, last: Instant::now(), shown: (0, 0), picture: None }
+        Loading { frames, curve, shade: squares(1.75), shine: squares(0.3), ramp: None, moves, at: 0.0, goal: None, speed: 1.0, last: Instant::now(), shown: (0, 0, 0), picture: None }
     }
 
     fn over(&self) -> bool {
@@ -1039,6 +1013,24 @@ impl Loading {
         })
     }
 
+    /// Frame `n`, `frame` wide, in the middle of a box `side` wide. The picture is made in the size it has on
+    /// the screen: the graphics card skips pixels when it shrinks one, which makes the edges jagged.
+    fn show(&mut self, n: usize, side: f32, frame: f32, window: &mut Window) -> Div {
+        let scale = window.scale_factor();
+        let pixels = (frame * scale).round().max(1.0) as u32;
+        let shown = (n, theme(), pixels);
+        if self.shown != shown || self.picture.is_none() {
+            self.shown = shown;
+            let new = render_image(shrink(self.paint(n, shown.1), pixels));
+            if let Some(old) = self.picture.replace(new) {
+                let _ = window.drop_image(old);
+            }
+        }
+        let frame = pixels as f32 / scale;
+        let edge = px((side - frame) / 2.0);
+        div().flex_none().relative().size(px(side)).children(self.picture.clone().map(|p| div().absolute().left(edge).top(edge).size(px(frame)).child(gpui::img(p).size_full())))
+    }
+
     /// Frame `n` in the colours of a theme.
     fn paint(&mut self, n: usize, theme: usize) -> image::RgbaImage {
         let blades = with_theme(theme, Theme::blades);
@@ -1069,6 +1061,36 @@ impl Loading {
         }
         to
     }
+}
+
+/// A square picture made `side` wide, if it's wider: each new pixel is the mean of all it covers, and a
+/// clear pixel's colour doesn't count.
+fn shrink(img: image::RgbaImage, side: u32) -> image::RgbaImage {
+    let from = img.width();
+    if side >= from {
+        return img;
+    }
+    let step = from as f32 / side as f32;
+    // The pixels under each new one, and how much of each is.
+    let under: Vec<Vec<(u32, f32)>> = (0..side)
+        .map(|i| {
+            let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
+            (a as u32..(b.ceil() as u32).min(from)).map(|p| (p, (b.min(p as f32 + 1.0) - a.max(p as f32)).max(0.0) / step)).collect()
+        })
+        .collect();
+    image::RgbaImage::from_fn(side, side, |x, y| {
+        let mut sum = [0.0f32; 4];
+        for &(v, high) in &under[y as usize] {
+            for &(u, wide) in &under[x as usize] {
+                let [r, g, b, a] = img.get_pixel(u, v).0.map(f32::from);
+                let part = a * high * wide;
+                sum = [sum[0] + r * part, sum[1] + g * part, sum[2] + b * part, sum[3] + part];
+            }
+        }
+        let [r, g, b, a] = sum;
+        let c = |v: f32| (v / a.max(f32::MIN_POSITIVE)).round() as u8;
+        image::Rgba([c(r), c(g), c(b), a.round() as u8])
+    })
 }
 
 /// How far apart two colours are to the eye, 1 to 21 (WCAG); text needs 4.5.
@@ -3977,6 +3999,28 @@ mod tests {
         let mut still = super::Loading::new(false);
         wait(&mut still, 1.0, false);
         assert!(still.over() && still.at == 0.0);
+    }
+
+    /// The turning logo in the sizes it's shown in: its edge is soft on every frame, and as much is
+    /// covered as in the large picture.
+    #[test]
+    fn turning_logo_has_a_smooth_edge() {
+        let mut l = super::Loading::new(true);
+        for side in [38u32, 57, 71, 86, 114] {
+            for n in [0usize, 20, 45, 77, 90, 133] {
+                let big = l.paint(n, 0);
+                let small = super::shrink(big.clone(), side);
+                assert_eq!(small.dimensions(), (side, side));
+                let solid = |p: &image::RgbaImage| p.pixels().map(|p| p[3] as f64 / 255.0).sum::<f64>() / f64::from(p.width() * p.height());
+                assert!((solid(&big) - solid(&small)).abs() < 0.002, "{side} {n}");
+                // Along a round edge, a pixel in every two or so is partly covered.
+                let soft = small.pixels().filter(|p| (90..230).contains(&p[3])).count();
+                assert!(soft as f32 > side as f32 * 0.9, "{side} {n}: {soft}");
+            }
+        }
+        // The colour of a clear pixel stays out.
+        let two = image::RgbaImage::from_fn(2, 2, |x, _| if x == 0 { image::Rgba([200, 100, 50, 255]) } else { image::Rgba([0, 0, 0, 0]) });
+        assert_eq!(super::shrink(two, 1).get_pixel(0, 0).0, [200, 100, 50, 128]);
     }
 
     /// The About click: it starts and ends on the still logo, with no jump at any step.
