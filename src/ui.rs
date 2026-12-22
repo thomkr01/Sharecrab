@@ -147,6 +147,10 @@ pub struct App {
     shared: Arc<Shared>,
     rx: Receiver<Event>,
     items: Vec<Item>,
+    /// The files of `items` that are gone, as last looked at (`look_for_files`).
+    gone: std::collections::HashSet<String>,
+    /// What `gone` was looked up for: how many items, and the newest.
+    looked: (usize, Option<u64>),
     thumbs: Thumbs,
     /// Keys go here while no text box has them.
     focus: FocusHandle,
@@ -413,7 +417,16 @@ impl App {
             });
         })
         .detach();
+        // Back from another program, which may have moved or deleted files.
+        cx.observe_window_activation(window, |app, window, cx| {
+            if window.is_window_active() {
+                app.look_for_files(cx);
+            }
+        })
+        .detach();
         let mut app = App {
+            gone: Default::default(),
+            looked: (0, None),
             thumbs: Thumbs::new(shared.wake.clone()),
             saved_region: s.last_region,
             shared,
@@ -635,6 +648,9 @@ impl App {
     fn woken(&mut self, cx: &mut Context<Self>) {
         self.thumbs.poll(self.shot.is_some() || visible(self.hwnd), cx);
         self.handle_events(cx);
+        if self.looked != (self.items.len(), self.items.first().map(|i| i.id)) {
+            self.look_for_files(cx);
+        }
         self.silent_update(cx);
         // The helper thread can change the last region; kept lazily.
         let s = self.shared.settings();
@@ -643,6 +659,28 @@ impl App {
             s.save();
         }
         cx.notify();
+    }
+
+    /// Which files are gone. Asked in the background: a question to the disk for each picture in
+    /// each frame makes scrolling slow.
+    fn look_for_files(&mut self, cx: &mut Context<Self>) {
+        self.looked = (self.items.len(), self.items.first().map(|i| i.id));
+        let paths: Vec<String> = self.items.iter().map(|i| i.path.clone()).collect();
+        let job = cx.background_spawn(async move { paths.into_iter().filter(|p| !Path::new(p).exists()).collect() });
+        cx.spawn(async move |this, cx| {
+            let gone = job.await;
+            let _ = this.update(cx, |app: &mut App, cx| {
+                if app.gone != gone {
+                    // Those that are back get their small pictures now.
+                    for back in app.gone.difference(&gone) {
+                        app.thumbs.forget(back, cx);
+                    }
+                    app.gone = gone;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     // ------------------------------------------------------------- what controls do
@@ -3408,7 +3446,7 @@ mod home {
         fn tile(&mut self, it: Item, w: f32, h: f32, window: &Window, cx: &mut Context<Self>) -> Popup {
             let p = pal();
             let (pic_w, pic_h) = (w - 6.0, h - 29.0);
-            let missing = !it.exists();
+            let missing = self.gone.contains(&it.path);
             let mut shown = None;
             if it.kind == Kind::Image && !missing {
                 if let Some(Thumb::Ready(pic)) = self.thumbs.get(&it.path, pic_w.max(pic_h) * window.scale_factor()) {
@@ -3606,6 +3644,7 @@ mod home {
                     if app.items.iter().any(|i| i.id == id && !i.deletable()) {
                         app.remove_item(id, cx);
                     }
+                    app.look_for_files(cx);
                 }),
             }
         }
@@ -3713,7 +3752,7 @@ mod home {
             // Where the picture is kept: its online link, or its folder on this PC.
             let place = if !it.url.is_empty() {
                 hyperlink(&format!("🌐 {}", short_link(&it.url)), &it.url).tip(it.url.clone()).into_any_element()
-            } else if it.exists() {
+            } else if !self.gone.contains(&it.path) {
                 let tip = format!("{path}\nClick to show it in its folder");
                 link("folder", &format!("📁 {}", folder_words(&path)), move |_, _| tasks::show_in_folder(Path::new(&shown))).tip(tip).into_any_element()
             } else {
