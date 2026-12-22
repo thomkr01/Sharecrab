@@ -5579,7 +5579,8 @@ mod pages {
                     app.toast(format!("Sign in to {} in your browser…", k.name), false);
                     std::thread::spawn(move || {
                         shared.send(match crate::cloud::sign_in(&s, svc) {
-                            Ok(()) => Event::Status(format!("Signed in to {}.", svc.short())),
+                            Ok(false) => return,
+                            Ok(true) => Event::Status(format!("Signed in to {}.", svc.short())),
                             Err(e) => Event::Failed(format!("Signing in to {} didn't work: {e}", svc.short())),
                         });
                     });

@@ -277,13 +277,22 @@ fn ascii(json: &str) -> String {
 }
 
 /// Open the service's sign-in page and wait (up to 3 minutes) for its answer on this computer.
-pub fn sign_in(s: &Settings, svc: Service) -> Result<(), String> {
+/// False: a newer try took over.
+pub fn sign_in(s: &Settings, svc: Service) -> Result<bool, String> {
     let k = kind(svc).ok_or("not a sign-in service")?;
     let (id, secret) = keys(s, svc);
     if id.is_empty() {
         return Err(format!("Paste the {} app key first.", k.name));
     }
-    let listener = std::net::TcpListener::bind(("127.0.0.1", PORT)).map_err(|e| format!("port {PORT} on this computer is in use: {e}"))?;
+    // A new try takes over from one that still waits (its page was closed, for one).
+    static TRY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let this = TRY.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let open = || std::net::TcpListener::bind(("127.0.0.1", PORT));
+    let listener = open().or_else(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        open()
+    });
+    let listener = listener.map_err(|e| format!("port {PORT} on this computer is in use: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let verifier = random(64);
     let challenge = {
@@ -306,6 +315,9 @@ pub fn sign_in(s: &Settings, svc: Service) -> Result<(), String> {
     crate::tasks::open_url(&url);
     let started = std::time::Instant::now();
     let code = loop {
+        if TRY.load(std::sync::atomic::Ordering::SeqCst) != this {
+            return Ok(false);
+        }
         if started.elapsed().as_secs() > 180 {
             return Err("no answer from the sign-in page within 3 minutes".into());
         }
@@ -318,6 +330,8 @@ pub fn sign_in(s: &Settings, svc: Service) -> Result<(), String> {
             Err(e) => return Err(e.to_string()),
         };
         let _ = stream.set_nonblocking(false);
+        // Browsers can open a connection that they don't use.
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
         let mut line = String::new();
         let mut reader = BufReader::new(&stream);
         let _ = reader.read_line(&mut line);
@@ -337,6 +351,7 @@ pub fn sign_in(s: &Settings, svc: Service) -> Result<(), String> {
         let _ = w.write_all(page("Sharecrab wasn't signed in.").as_bytes());
         return Err(format!("the sign-in was refused: {why}"));
     };
+    drop(listener);
     let mut form = vec![("grant_type", "authorization_code".to_string()), ("code", code), ("redirect_uri", REDIRECT.into()), ("client_id", id), ("code_verifier", verifier)];
     if !secret.is_empty() {
         form.push(("client_secret", secret));
@@ -344,7 +359,7 @@ pub fn sign_in(s: &Settings, svc: Service) -> Result<(), String> {
     let (st, text) = answer(post(k.token).send_form(form.iter().map(|(a, b)| (*a, b.as_str()))))?;
     let v = ok(st, &text, "signing in")?;
     let refresh = field(&v, &["refresh_token"]).ok_or("the service gave no lasting sign-in (refresh token)")?;
-    store(svc, Some(&refresh))
+    store(svc, Some(&refresh)).map(|_| true)
 }
 
 /// A fresh access token from the kept sign-in.
