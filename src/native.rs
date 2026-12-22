@@ -183,7 +183,7 @@ struct Host {
     registered: Vec<i32>,
     recording: Option<crate::record::Recording>,
     /// A recording that starts in a moment: its area, GIF or not, when.
-    pending: Option<(Rect, bool, Option<capture::PickedWindow>, std::time::Instant)>,
+    pending: Option<(Planned, std::time::Instant)>,
     /// Recordings still being written after they were stopped.
     finishing: Vec<std::thread::JoinHandle<()>>,
     busy: bool,
@@ -1303,7 +1303,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
     }
     let settings = shared.settings();
     let delay = settings.capture_delay_secs.clamp(0.0, 60.0);
-    if delay > 0.0 && !matches!(action, Action::RecordVideo | Action::RecordGif) {
+    if delay > 0.0 && !matches!(action, Action::RecordVideo | Action::RecordGif | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::RecordActiveWindow | Action::RecordGifActiveWindow) {
         std::thread::sleep(std::time::Duration::from_secs_f32(delay));
     }
     let cursor = settings.show_cursor;
@@ -1395,13 +1395,13 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         }
         Action::RecordCustomRegion | Action::RecordGifCustomRegion => {
             if let Some(r) = fixed_region(&shared) {
-                begin_recording(&shared, &settings, r, action == Action::RecordGifCustomRegion, None);
+                begin_recording(&shared, &settings, Planned { area: r, gif: action == Action::RecordGifCustomRegion, window: None, game: false });
             }
         }
         Action::RecordActiveWindow | Action::RecordGifActiveWindow => {
             let w = capture::foreground_window();
             match capture::window_rect(w).and_then(|r| r.intersect(&capture::virtual_screen())) {
-                Some(r) => begin_recording(&shared, &settings, r, action == Action::RecordGifActiveWindow, capture::picked_window(w, r)),
+                Some(r) => begin_recording(&shared, &settings, Planned { area: r, gif: action == Action::RecordGifActiveWindow, window: capture::picked_window(w, r), game: false }),
                 None => shared.send(Event::Failed("No active window to record.".into())),
             }
         }
@@ -1514,7 +1514,8 @@ unsafe fn do_action(action: Action, from_ui: bool) {
                 let skip = [HOST_HWND.load(Ordering::SeqCst)];
                 let windows = capture::visible_windows(&skip);
                 if let Some(sel) = select_region(&full, screen, windows) {
-                    begin_recording(&shared, &settings, sel, gif, capture::window_picked(sel, &skip).and_then(|w| capture::picked_window(w, sel)));
+                    let window = capture::window_picked(sel, &skip).and_then(|w| capture::picked_window(w, sel));
+                    begin_recording(&shared, &settings, Planned { area: sel, gif, window, game: false });
                 }
             }
         }
@@ -1602,20 +1603,7 @@ unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: b
         Action::CustomRegion => finish(shared, game_screen(), game_info, true, "Game"),
         Action::RecordVideo | Action::RecordGif | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::RecordActiveWindow | Action::RecordGifActiveWindow => {
             let gif = matches!(action, Action::RecordGif | Action::RecordGifCustomRegion | Action::RecordGifActiveWindow);
-            match crate::record::start_game(shared, mon, gif) {
-                Ok(rec) => {
-                    HOST.with(|h| {
-                        if let Some(host) = h.borrow_mut().as_mut() {
-                            host.recording = Some(rec);
-                        }
-                    });
-                    set_tray_tip(&format!("{} \u{2014} recording the game (press the hotkey again to stop)", crate::APP_NAME));
-                    shared.send(Event::Recording(true));
-                    // No bar over a fullscreen game.
-                    recording_begins(settings, None);
-                }
-                Err(e) => shared.send(Event::Failed(e)),
-            }
+            begin_recording(shared, settings, Planned { area: mon, gif, window: None, game: true });
         }
         _ => {}
     }
@@ -1986,19 +1974,28 @@ unsafe fn transparent_window(hwnd: HWND, r: Rect) -> Option<RgbaImage> {
     (x0 <= x1).then(|| image::imageops::crop_imm(&out, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image())
 }
 
-/// Start recording an area now, or after the start delay.
-unsafe fn begin_recording(shared: &Arc<Shared>, settings: &crate::settings::Settings, area: Rect, gif: bool, window: Option<capture::PickedWindow>) {
+/// What is to be recorded. `game`: a fullscreen game, read through the driver, with no bar over it.
+#[derive(Clone, Copy)]
+struct Planned {
+    area: Rect,
+    gif: bool,
+    window: Option<capture::PickedWindow>,
+    game: bool,
+}
+
+/// Start recording now, or after the start delay.
+unsafe fn begin_recording(shared: &Arc<Shared>, settings: &crate::settings::Settings, plan: Planned) {
     let wait = settings.record_delay_secs.min(60) as u64;
     if wait > 0 {
         HOST.with(|h| {
             if let Some(host) = h.borrow_mut().as_mut() {
-                host.pending = Some((area, gif, window, std::time::Instant::now() + std::time::Duration::from_secs(wait)));
+                host.pending = Some((plan, std::time::Instant::now() + std::time::Duration::from_secs(wait)));
             }
         });
         shared.send(Event::Recording(true));
-        recording_begins(settings, Some(area));
+        recording_begins(settings, plan);
     } else {
-        start_recording(shared, area, gif, window);
+        start_recording(shared, plan);
     }
 }
 
@@ -2019,17 +2016,18 @@ unsafe fn fixed_region(shared: &Arc<Shared>) -> Option<Rect> {
     Some(sel)
 }
 
-unsafe fn start_recording(shared: &Arc<Shared>, area: Rect, gif: bool, window: Option<capture::PickedWindow>) {
-    match crate::record::start(shared, area, gif, window) {
+unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
+    let Planned { area, gif, window, game } = plan;
+    match if game { crate::record::start_game(shared, area, gif) } else { crate::record::start(shared, area, gif, window) } {
         Ok(rec) => {
             HOST.with(|h| {
                 if let Some(host) = h.borrow_mut().as_mut() {
                     host.recording = Some(rec);
                 }
             });
-            set_tray_tip(&format!("{} \u{2014} recording (click tray menu to stop)", crate::APP_NAME));
+            set_tray_tip(&format!("{} \u{2014} {}", crate::APP_NAME, if game { "recording the game (press the hotkey again to stop)" } else { "recording (click tray menu to stop)" }));
             shared.send(Event::Recording(true));
-            recording_begins(&shared.settings(), Some(area));
+            recording_begins(&shared.settings(), plan);
         }
         Err(e) => {
             recording_over();
@@ -2039,10 +2037,10 @@ unsafe fn start_recording(shared: &Arc<Shared>, area: Rect, gif: bool, window: O
     }
 }
 
-/// The bar (when it's wanted and `area` is given) and the ticking.
-unsafe fn recording_begins(s: &crate::settings::Settings, area: Option<Rect>) {
-    if let (true, Some(area), Some(state)) = (s.record_bar, area, bar_state()) {
-        crate::recbar::show(area, state);
+/// The bar (when it's wanted) and the ticking.
+unsafe fn recording_begins(s: &crate::settings::Settings, plan: Planned) {
+    if let (true, Some(state)) = (s.record_bar && !plan.game, bar_state()) {
+        crate::recbar::show(plan.area, state);
     }
     SetTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, REC_TIMER, 200, None);
 }
@@ -2068,7 +2066,7 @@ fn bar_state() -> Option<crate::recbar::State> {
     HOST.with(|h| {
         let b = h.borrow();
         let host = b.as_ref()?;
-        if let Some((_, _, _, at)) = &host.pending {
+        if let Some((_, at)) = &host.pending {
             let left = at.saturating_duration_since(std::time::Instant::now());
             return Some(crate::recbar::State { secs: left.as_secs_f64().ceil() as u64, counting_down: true, ..Default::default() });
         }
@@ -2081,19 +2079,19 @@ unsafe fn recording_tick() {
     let Some((shared, due, over)) = HOST.with(|h| {
         let mut b = h.borrow_mut();
         let host = b.as_mut()?;
-        let due = host.pending.filter(|(_, _, _, at)| *at <= std::time::Instant::now());
+        let due = host.pending.filter(|(_, at)| *at <= std::time::Instant::now());
         let over = host.recording.as_mut().is_some_and(|r| r.ended() || r.limit > 0 && r.elapsed().as_secs() >= r.limit);
         Some((host.shared.clone(), due, over))
     }) else {
         return;
     };
-    if let Some((area, gif, window, _)) = due {
+    if let Some((plan, _)) = due {
         HOST.with(|h| {
             if let Some(host) = h.borrow_mut().as_mut() {
                 host.pending = None;
             }
         });
-        start_recording(&shared, area, gif, window);
+        start_recording(&shared, plan);
         return;
     }
     if over {
