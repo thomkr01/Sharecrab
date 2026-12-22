@@ -2150,6 +2150,7 @@ impl App {
                                 it.bytes = bytes;
                                 it.width = img.width();
                                 it.height = img.height();
+                                history::append(it);
                             }
                             // The edited picture is the one on the clipboard now.
                             let copied = tasks::copy_image(img).is_ok();
@@ -3602,7 +3603,7 @@ mod home {
             // Beside the menu, without the page's edges and the scroll bar.
             let room = f32::from(window.viewport_size().width) - MENU_WIDTH - 24.0;
             let w = tile_width(room);
-            let n = if found.len() == self.items.len() { format!("{} items", found.len()) } else { format!("{} of {}", found.len(), self.items.len()) };
+            let n = self.counted(found.len());
             let bar = wrap()
                 .flex_none()
                 .mb(px(6.0))
@@ -3641,6 +3642,11 @@ mod home {
             let f = self.filter.to_lowercase();
             let fits = |i: &Item| f.is_empty() || i.path.to_lowercase().contains(&f) || i.time.contains(&f) || i.url.to_lowercase().contains(&f);
             self.items.iter().enumerate().filter(|(_, i)| fits(i)).map(|(n, _)| n).collect()
+        }
+
+        /// How many are shown, of how many.
+        fn counted(&self, shown: usize) -> String {
+            if shown == self.items.len() { format!("{shown} items") } else { format!("{shown} of {}", self.items.len()) }
         }
 
         fn empty_state(&mut self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {
@@ -3969,8 +3975,8 @@ mod home {
         // ------------------------------------------------------------- history
 
         pub(super) fn history_page(&mut self, _s: &Settings, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-            let mut found = self.found();
-            found.truncate(2000);
+            let found = self.found();
+            let items = self.counted(found.len());
             let count = found.len() + 1;
             let rows = cx.processor(move |app, rows: std::ops::Range<usize>, _, cx| {
                 rows.map(|n| match n.checked_sub(1) {
@@ -3989,7 +3995,7 @@ mod home {
                 .flex_col()
                 .size_full()
                 .min_h_0()
-                .child(row().flex_none().child(self.search_box(320.0, cx)).child(weak(format!("{} items", self.items.len()))))
+                .child(row().flex_none().child(self.search_box(320.0, cx)).child(weak(items)))
                 .child(rule().my(px(6.0)))
                 .child(
                     div()
