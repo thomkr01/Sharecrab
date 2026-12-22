@@ -22,6 +22,47 @@ pub fn accent() -> [u8; 4] {
     [c.b(), c.g(), c.r(), 0xFF]
 }
 
+/// Watches for another program coming to the front while an area is picked: the picker then closes, as
+/// it would stay on top of that program without the keyboard.
+pub struct Front {
+    seen: isize,
+    since: std::time::Instant,
+}
+
+impl Front {
+    /// How long the front may still change hands by itself: open menus and Start close as the picker opens.
+    const SETTLES: std::time::Duration = std::time::Duration::from_millis(500);
+    const TIMER: usize = 1;
+
+    /// For a picker that has just opened: it looks ten times a second.
+    pub unsafe fn watch(picker: HWND) -> Front {
+        SetTimer(picker, Self::TIMER, 100, None);
+        LEFT.with(|l| l.set(false));
+        Front { seen: GetForegroundWindow() as isize, since: std::time::Instant::now() }
+    }
+
+    pub fn left(&mut self) -> bool {
+        let (window, mut pid) = (unsafe { GetForegroundWindow() }, 0);
+        unsafe { GetWindowThreadProcessId(window, &mut pid) };
+        let left = self.now(window as isize, pid == std::process::id()) && self.since.elapsed() > Self::SETTLES;
+        if left {
+            LEFT.with(|l| l.set(true));
+        }
+        left
+    }
+
+    /// Another program's window is in front, and wasn't before. (A window that was there all along
+    /// doesn't count: Windows can refuse a picker the front.)
+    fn now(&mut self, window: isize, ours: bool) -> bool {
+        window != 0 && std::mem::replace(&mut self.seen, window) != window && !ours
+    }
+}
+
+/// Whether the last pick ended because another program came to the front.
+pub fn take_left() -> bool {
+    LEFT.with(|l| l.take())
+}
+
 struct Pick {
     w: i32,
     h: i32,
@@ -38,9 +79,11 @@ struct Pick {
     drawn: Vec<RECT>,
     result: Option<Rect>,
     done: bool,
+    front: Option<Front>,
 }
 
 thread_local! {
+    static LEFT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
     /// The wheel turned while dragging: the turn (a scrolling capture of the area follows).
     static SCROLL: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
@@ -75,6 +118,8 @@ pub unsafe fn pick(origin: Rect, windows: Vec<Rect>) -> Option<Rect> {
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
+        let front = Front::watch(hwnd);
+        PICK.with(|p| p.borrow_mut().as_mut().map(|st| st.front = Some(front)));
         let mut msg: MSG = std::mem::zeroed();
         loop {
             if PICK.with(|p| p.borrow().as_ref().map(|x| x.done).unwrap_or(true)) {
@@ -134,6 +179,7 @@ unsafe fn begin(origin: Rect, windows: Vec<Rect>) -> bool {
             drawn: Vec::new(),
             result: None,
             done: false,
+            front: None,
         })
     });
     true
@@ -360,8 +406,18 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             redraw(hwnd);
             0
         }
-        // Alt+F4: called off. (The window goes once the picking has ended.)
-        WM_CLOSE => {
+        WM_TIMER => {
+            with(&mut |st| {
+                if st.front.as_mut().is_some_and(|f| f.left()) {
+                    st.result = None;
+                    st.done = true;
+                }
+            });
+            0
+        }
+        // Alt+F4, or a screen came, went or changed its size: called off. (The window goes once the
+        // picking has ended.)
+        WM_CLOSE | WM_DISPLAYCHANGE => {
             with(&mut |st| {
                 st.result = None;
                 st.done = true;
@@ -429,6 +485,17 @@ mod tests {
             assert_eq!(px(150, 200), [0, 0, 0, CLEAR]);
             assert!(end().is_some());
         }
+    }
+
+    /// Only another program that comes to the front closes the picker.
+    #[test]
+    fn another_program_in_front() {
+        let mut f = Front { seen: 7, since: std::time::Instant::now() };
+        assert!(!f.now(7, false), "in front all along: the picker didn't get the front");
+        assert!(!f.now(0, false), "nothing is, for a moment");
+        assert!(!f.now(8, true), "the picker, or another window of Sharecrab");
+        assert!(f.now(7, false));
+        assert!(!f.now(7, false));
     }
 
     /// The live picker: letting go of a button that wasn't pressed in it takes nothing.

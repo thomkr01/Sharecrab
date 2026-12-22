@@ -1586,7 +1586,8 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         _ => {}
     }
     if hide {
-        ShowWindow(main, SW_SHOW);
+        // (Behind the program that came to the front while an area was picked.)
+        ShowWindow(main, if crate::livepick::take_left() { SW_SHOWNA } else { SW_SHOW });
     }
     set_busy(false);
 }
@@ -2628,6 +2629,7 @@ struct Region {
     cursor: (i32, i32),
     result: Option<Rect>,
     done: bool,
+    front: Option<crate::livepick::Front>,
 }
 
 thread_local! {
@@ -2715,6 +2717,7 @@ unsafe fn select_region(img: &RgbaImage, origin: Rect, windows: Vec<Rect>) -> Op
             cursor: (pt.x - origin.x, pt.y - origin.y),
             result: None,
             done: false,
+            front: None,
         })
     });
     update_hover();
@@ -2738,6 +2741,8 @@ unsafe fn select_region(img: &RgbaImage, origin: Rect, windows: Vec<Rect>) -> Op
     if !hwnd.is_null() {
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
+        let front = crate::livepick::Front::watch(hwnd);
+        REGION.with(|r| r.borrow_mut().as_mut().map(|st| st.front = Some(front)));
         let mut msg: MSG = std::mem::zeroed();
         loop {
             let done = REGION.with(|r| r.borrow().as_ref().map(|x| x.done).unwrap_or(true));
@@ -2884,8 +2889,20 @@ unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             InvalidateRect(hwnd, null(), 0);
             0
         }
-        // Alt+F4: called off. (The window goes once the picking has ended.)
-        WM_CLOSE => {
+        WM_TIMER => {
+            REGION.with(|r| {
+                if let Some(st) = r.borrow_mut().as_mut() {
+                    if st.front.as_mut().is_some_and(|f| f.left()) {
+                        st.result = None;
+                        st.done = true;
+                    }
+                }
+            });
+            0
+        }
+        // Alt+F4, or a screen came, went or changed its size: called off. (The window goes once the
+        // picking has ended.)
+        WM_CLOSE | WM_DISPLAYCHANGE => {
             REGION.with(|r| {
                 if let Some(st) = r.borrow_mut().as_mut() {
                     st.result = None;
@@ -3077,6 +3094,7 @@ mod wheel_tests {
                 cursor,
                 result: None,
                 done: false,
+                front: None,
             })
         });
         SCROLL_ASKED.with(|a| a.set(None));
@@ -3176,6 +3194,7 @@ pub fn measure_picker() -> Option<PickerFacts> {
             cursor: (200, 150),
             result: None,
             done: false,
+            front: None,
         };
         REGION.with(|r| *r.borrow_mut() = None);
         paint_region(&st);
