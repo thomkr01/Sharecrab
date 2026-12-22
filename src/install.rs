@@ -1641,6 +1641,8 @@ pub(crate) mod setup {
         version: String,
         /// The install and what follows it, until the card starts them.
         jobs: Jobs,
+        /// What follows the install, once.
+        then: Option<Box<dyn FnOnce()>>,
         result: Option<Result<(), String>>,
     }
 
@@ -1648,6 +1650,7 @@ pub(crate) mod setup {
         /// The card is on the screen (over the one Sharecrab showed): the install may close that copy now.
         fn start(&mut self, cx: &mut Context<Self>) {
             let Some((work, then)) = self.jobs.borrow_mut().take() else { return };
+            self.then = Some(then);
             let task = cx.background_spawn(async move { work() });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
@@ -1657,10 +1660,25 @@ pub(crate) mod setup {
                     cx.notify();
                 });
                 cx.background_executor().timer(std::time::Duration::from_millis(hold)).await;
-                then();
+                let _ = this.update(cx, |card, _| card.go_on());
                 cx.update(|cx| cx.quit());
             })
             .detach();
+        }
+
+        fn go_on(&mut self) {
+            if let Some(then) = self.then.take() {
+                then();
+            }
+        }
+
+        /// Closed, as with Alt+F4: not while it installs, as that would leave half a program.
+        fn closing(&mut self) -> bool {
+            let done = self.result.is_some();
+            if done {
+                self.go_on();
+            }
+            done
         }
     }
 
@@ -1718,6 +1736,7 @@ pub(crate) mod setup {
                 let card = UpdateCard {
                     version,
                     jobs: card_jobs,
+                    then: None,
                     result,
                 };
                 if let Some(path) = shot {
@@ -1732,7 +1751,10 @@ pub(crate) mod setup {
                     })
                     .detach();
                 }
-                cx.new(|_| card)
+                let card = cx.new(|_| card);
+                let weak = card.downgrade();
+                window.on_window_should_close(cx, move |_, cx| weak.update(cx, |card, _| card.closing()).unwrap_or(true));
+                card
             });
             cx.spawn(async move |cx| {
                 let made = made.await;
