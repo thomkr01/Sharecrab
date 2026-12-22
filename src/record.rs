@@ -462,7 +462,7 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
             crate::tasks::copy_text(&item.path);
         }
         if s.upload_image {
-            crate::tasks::start_upload(shared.clone(), item.clone());
+            crate::tasks::upload_step(&shared, &crate::tasks::Steps::from(&s), item.clone());
         }
         shared.send(Event::Recording(false));
         let clip = (item.width, item.height);

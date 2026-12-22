@@ -797,11 +797,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         }
     }
     if st.upload {
-        if st.before_upload {
-            shared.send(Event::BeforeUpload(Box::new((item.clone(), st.delete_after))));
-        } else {
-            start_upload_with(shared.clone(), item.clone(), st.delete_after);
-        }
+        upload_step(shared, &st, item.clone());
     }
     // Squeezing waits when the file may be deleted after uploading.
     let (id, squeeze) = (item.id, s.shrink_png && st.save && ext == "png" && !(st.upload && st.delete_after));
@@ -894,6 +890,15 @@ fn fetch_link(s: &Settings, link: &str) -> Result<PathBuf, String> {
     }
     std::fs::write(&path, &data).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// The upload step of a new capture or recording: asks first when that is chosen.
+pub fn upload_step(shared: &Arc<Shared>, st: &Steps, item: Item) {
+    if st.before_upload {
+        shared.send(Event::BeforeUpload(Box::new((item, st.delete_after))));
+    } else {
+        start_upload_with(shared.clone(), item, st.delete_after);
+    }
 }
 
 pub fn start_upload(shared: Arc<Shared>, item: Item) {
@@ -1023,6 +1028,22 @@ mod tests {
             eprintln!(".{ext} prints with {c:?}");
             assert!(c.is_some_and(|c| !c.is_empty()), ".{ext} has no print command");
         }
+    }
+
+    fn shared(settings: Settings) -> (Arc<Shared>, std::sync::mpsc::Receiver<Event>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (Arc::new(Shared { settings: Mutex::new(settings), tx: Mutex::new(tx), wake: Default::default() }), rx)
+    }
+
+    /// Asked first, with what was chosen for the file after it; nothing goes before the answer.
+    #[test]
+    fn upload_step_asks() {
+        let s = Settings { before_upload_window: true, delete_after_upload: true, ..Default::default() };
+        let (st, (shared, rx)) = (Steps::from(&s), shared(s));
+        upload_step(&shared, &st, history::parse(r#"{"id":7,"path":"C:/x/clip.mp4","kind":"Video","unix":1}"#).remove(0));
+        let Ok(Event::BeforeUpload(asked)) = rx.try_recv() else { panic!("not asked") };
+        assert_eq!((asked.0.id, asked.1), (7, true));
+        assert!(rx.try_recv().is_err());
     }
 
     /// Every ShareX after-capture step has its switch, the quick task menu offers ShareX's
