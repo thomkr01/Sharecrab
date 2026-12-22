@@ -3,6 +3,7 @@
 Sharecrab uses the open-source Rust libraries in this list. Thank you to everyone who made them.
 
 Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](LICENSE)).
+Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
 ## Libraries (349)
