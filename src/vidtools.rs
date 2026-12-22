@@ -152,11 +152,14 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
 /// Keep `start`..`end` seconds of a GIF (0 = to the end). Pictures are taken as the GIF shows them.
 pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, String> {
     let file = std::io::BufReader::new(std::fs::File::open(from).map_err(|e| e.to_string())?);
-    let frames = image::codecs::gif::GifDecoder::new(file).map_err(|e| e.to_string())?.into_frames().collect_frames().map_err(|e| e.to_string())?;
+    let frames = image::codecs::gif::GifDecoder::new(file).map_err(|e| e.to_string())?.into_frames();
     let (start, end) = ((start * S) as i64, if end > start { (end * S) as i64 } else { i64::MAX });
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
-    let (mut at, mut kept, mut last) = (0i64, 0, 0i64);
-    for f in &frames {
+    let (mut at, mut all, mut kept, mut last) = (0i64, 0, 0, 0i64);
+    // One picture at a time: all of a long GIF take gigabytes.
+    for f in frames {
+        let f = f.map_err(|e| e.to_string())?;
+        all += 1;
         let (n, d) = f.delay().numer_denom_ms();
         let len = (n as i64 * 10_000) / d.max(1) as i64;
         let (from_t, to_t) = (at, at + len);
@@ -176,7 +179,7 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
     }
     let mut rec = rec.ok_or("nothing of the GIF is in that time")?;
     rec.finish(to, last, false)?;
-    Ok(format!("{kept} of {} pictures kept, {:.2} s.", frames.len(), last as f64 / S))
+    Ok(format!("{kept} of {all} pictures kept, {:.2} s.", last as f64 / S))
 }
 
 #[cfg(test)]
