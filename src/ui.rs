@@ -4851,8 +4851,9 @@ mod pages {
                 let question = || rfd::FileDialog::new().set_title("Open a Sharecrab or ShareX backup").add_filter("Backups", &["zip", "sxb"]).pick_file();
                 ask(cx, question, |app, from, cx| match crate::backup::read(&from) {
                     Ok(Some(r)) => app.restore(r, cx),
+                    Err(e) => app.toast(format!("Couldn't read the backup: {e}"), true),
                     // Not a Sharecrab backup: maybe one from ShareX.
-                    Ok(None) | Err(_) => app.offer_import(crate::sharex_import::read_backup(&from), false),
+                    Ok(None) => app.offer_import(crate::sharex_import::read_backup(&from), false),
                 });
             });
             let folder = btn("Open backup folder").click(|_, _| {
@@ -4878,6 +4879,7 @@ mod pages {
 
         /// Settings and history from a backup; what's in the history already stays.
         fn restore(&mut self, r: crate::backup::Restored, cx: &mut Context<Self>) {
+            let what = if r.settings.is_some() { "settings and " } else { "" };
             if let Some(mut restored) = r.settings {
                 // Answered questions stay answered on this PC.
                 restored.sharex_import_asked = true;
@@ -4894,7 +4896,7 @@ mod pages {
             let mut oldest_first = self.items.clone();
             oldest_first.reverse();
             history::rewrite(&oldest_first);
-            self.toast(format!("Backup restored: settings and {added} history items."), false);
+            self.toast(format!("Backup restored: {what}{added} history items."), false);
         }
     }
 
