@@ -1025,6 +1025,14 @@ impl App {
                 }
                 Event::CaptureOver => self.tell_failure(),
                 Event::Exit { ask: true } => self.leave_all(Leave::Quit, cx),
+                #[cfg(windows)]
+                Event::LookAgain => {
+                    let asks = |l: &Option<Leave>| matches!(l, Some(Leave::Quit));
+                    let on = self.quitting || self.opening > 0 || asks(&self.leaving) || self.waiting.as_ref().is_some_and(|w| asks(&w.then)) || tasks::working();
+                    crate::native::ON_THE_WAY_OUT.store(on, std::sync::atomic::Ordering::SeqCst);
+                    let waits = self.holds() || self.import.as_ref().is_some_and(|i| i.running);
+                    crate::native::SOMETHING_WAITS.store(waits, std::sync::atomic::Ordering::SeqCst);
+                }
                 // (A picture that's still being opened counts too.)
                 Event::Exit { ask: false } if self.opening > 0 => {
                     let shared = self.shared.clone();
@@ -1835,6 +1843,17 @@ enum Comes {
 // The windows on their way, by title.
 thread_local!(static OPENING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) });
 
+/// The windows' titles; the uninstaller knows them by these.
+pub fn editor_title() -> String {
+    format!("{} editor", crate::APP_NAME)
+}
+
+pub fn after_capture_title() -> String {
+    format!("After capture — {}", crate::APP_NAME)
+}
+
+pub const PIN_TITLE: &str = "Pinned picture";
+
 /// Open a window of its own in the middle of the screen the pointer is on. Call it from
 /// `cx.defer`: what it draws reads the app. Asked again while it's being opened, nothing more happens.
 fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32), least: Option<(f32, f32)>, comes: Comes, make: impl FnOnce(&mut Window, &mut Cx) -> Entity<V> + 'static) {
@@ -2058,7 +2077,7 @@ impl App {
                 return;
             }
             let owner = app.clone();
-            own_window(cx, &format!("{} editor", crate::APP_NAME), (1180.0, 800.0), Some((640.0, 420.0)), comes, move |window, cx| {
+            own_window(cx, &editor_title(), (1180.0, 800.0), Some((640.0, 420.0)), comes, move |window, cx| {
                 let app = owner.clone();
                 let me = window.window_handle();
                 // Closed again while its window was being made.
@@ -2718,7 +2737,7 @@ pub fn raise_window(hwnd: isize) {
 }
 
 /// The lone update window's title (Sharecrab's own window is "Sharecrab").
-const UPDATE_TITLE: &str = if cfg!(debug_assertions) { "DevSharecrab update" } else { "Sharecrab update" };
+pub const UPDATE_TITLE: &str = if cfg!(debug_assertions) { "DevSharecrab update" } else { "Sharecrab update" };
 
 /// What each choice of "When an update is found" does (settings::UPDATE_WHEN), said under it.
 const UPDATE_WHEN_TEXT: [&str; 4] = [
@@ -3182,7 +3201,7 @@ pub(crate) mod capture_review {
             };
             let made = cx.open_window(options, move |window, cx| {
                 crate::ui::style_title_bar(hwnd_of(window), pal().dark);
-                window.set_window_title(&format!("After capture — {}", crate::APP_NAME));
+                window.set_window_title(&super::after_capture_title());
                 cx.new(|_| review)
             });
             cx.spawn(async move |cx| {
@@ -6799,7 +6818,7 @@ mod dialogs {
             cx.spawn(async move |this, cx| {
                 let pic = made.await;
                 let options = WindowOptions {
-                    titlebar: Some(TitlebarOptions { title: Some("Pinned picture".into()), ..Default::default() }),
+                    titlebar: Some(TitlebarOptions { title: Some(super::PIN_TITLE.into()), ..Default::default() }),
                     kind: WindowKind::PopUp,
                     focus: false,
                     show: false,

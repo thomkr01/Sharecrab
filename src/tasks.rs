@@ -24,6 +24,9 @@ pub enum Event {
     ShowWindow,
     /// `ask`: about pictures at stake in the editor. Else they're saved.
     Exit { ask: bool },
+    /// The uninstaller asks if the Exit it asked for still goes on, and if something waits here.
+    #[cfg(windows)]
+    LookAgain,
     HotkeyProblems(Vec<String>),
     /// Text read from a picture (or why it couldn't be read), and whether it was copied.
     OcrText(Result<(String, bool), String>),

@@ -140,8 +140,9 @@ Click **Custom** to set each colour yourself. You can save your theme as a file 
 
 ## Uninstall
 
-**Settings › Apps › Sharecrab › Uninstall** (or run `Sharecrab.exe --uninstall`). It puts back what
-Sharecrab changed in Windows:
+**Settings › Apps › Sharecrab › Uninstall** (or run `Sharecrab.exe --uninstall`). When the
+editor, the viewer or a recording is still open, **Close and remove** closes it and asks about pictures
+that aren't saved. The uninstaller puts back what Sharecrab changed in Windows:
 
 - Sharecrab's startup entry removed or its saved previous value restored
 - the helper for hotkeys and its scheduled task removed (Windows asks for permission)

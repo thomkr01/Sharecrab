@@ -1469,8 +1469,10 @@ pub(crate) mod viewer {
     pub const SIZE: (f32, f32) = (960., 640.);
     pub const LEAST: (f32, f32) = (600., 390.);
 
+    pub const TITLE_END: &str = " — Sharecrab Viewer";
+
     pub fn title(path: &Path) -> String {
-        format!("{} — Sharecrab Viewer", path.file_name().unwrap_or_default().to_string_lossy())
+        format!("{}{TITLE_END}", path.file_name().unwrap_or_default().to_string_lossy())
     }
 
     pub struct Viewer {

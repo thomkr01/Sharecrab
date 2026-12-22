@@ -396,7 +396,7 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     let mode = match preview.as_deref() {
         Some("installer" | "installing" | "installed" | "setup-flow") if shot.is_some() => install::Mode::Install,
-        Some("uninstaller" | "uninstalled") if shot.is_some() => install::Mode::Uninstall,
+        Some("uninstaller" | "uninstall-blocked" | "uninstalled") if shot.is_some() => install::Mode::Uninstall,
         Some("update-installing" | "update-updated") if shot.is_some() => {
             setup::run_update("0.4.3".into(), || Ok(()), || {}, shot);
             return Some(Ok(()));

@@ -44,6 +44,51 @@ pub fn ask_to_exit() {
         }
     }
 }
+
+/// What `WM_EXIT_APP` asks (its wparam): 0, end now, with everything saved.
+const ASK: usize = 1;
+const RECORDS: usize = 2;
+/// These two answer how it was at the last such question, and have the window look again.
+const LEAVING: usize = 3;
+const WAITS: usize = 4;
+/// Exit was asked for and still goes on: a question is open, or work is being finished.
+pub static ON_THE_WAY_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Something in the main window would be lost: a capture that isn't saved, or a ShareX setup on its way in.
+pub static SOMETHING_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks the running Sharecrab when it's one of these programs. None: it's none of them, or it doesn't answer.
+fn ask_running(what: usize, of: &[u32]) -> Option<bool> {
+    unsafe {
+        let h = FindWindowW(wide(HOST_CLASS).as_ptr(), null());
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        let mut says = 0;
+        (!h.is_null() && of.contains(&pid) && SendMessageTimeoutW(h, WM_EXIT_APP, what, 0, SMTO_ABORTIFHUNG, 2000, &mut says) != 0).then_some(says == 1)
+    }
+}
+
+/// Exit as from the menu, with the questions about pictures that aren't saved. Whether it was asked.
+pub fn exit_with_questions(of: &[u32]) -> bool {
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    ask_running(ASK, of).is_some()
+}
+
+/// That Exit still goes on (as it was at the last call).
+pub fn still_leaving(of: &[u32]) -> Option<bool> {
+    ask_running(LEAVING, of)
+}
+
+pub fn records(of: &[u32]) -> bool {
+    ask_running(RECORDS, of) == Some(true)
+}
+
+/// Something in its main window waits for an answer. None: it can't be asked, also when it's ending.
+pub fn waits(of: &[u32]) -> Option<bool> {
+    ask_running(WAITS, of)?;
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    ask_running(WAITS, of)
+}
+
 /// Marks the message that carries a picture's path to the running Sharecrab.
 const EDIT_FILE: usize = 0x5343_4544;
 
@@ -468,11 +513,20 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             shared.send(Event::EditFile(std::ffi::OsString::from_wide(&path).into()));
             1
         }
+        WM_EXIT_APP if wp == RECORDS => recording() as LRESULT,
         WM_EXIT_APP => {
+            let was = match wp {
+                LEAVING => ON_THE_WAY_OUT.load(Ordering::SeqCst),
+                WAITS => SOMETHING_WAITS.load(Ordering::SeqCst),
+                _ => false,
+            };
             if let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) {
-                shared.send(Event::Exit { ask: false });
+                if wp == ASK {
+                    ON_THE_WAY_OUT.store(true, Ordering::SeqCst);
+                }
+                shared.send(if matches!(wp, LEAVING | WAITS) { Event::LookAgain } else { Event::Exit { ask: wp == ASK } });
             }
-            0
+            was as LRESULT
         }
         // Windows is about to sign out or shut down. It gives a program with a reason more time.
         WM_QUERYENDSESSION => {

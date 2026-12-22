@@ -165,6 +165,12 @@ fn running_copies() -> Vec<(u32, PathBuf)> {
     out
 }
 
+/// Seconds that a Sharecrab which was asked to end gets. (A recording and the work after it may take
+/// 3 minutes each. A closed viewer can still be saving a video.)
+fn finishing_takes() -> u64 {
+    if crate::updates::held(crate::updates::FINISHING) || crate::updates::held(crate::viewer::OPEN) { 370 } else { 10 }
+}
+
 /// Ask running Sharecrabs to quit, then end any still running after 10 seconds, or after what they
 /// say they finish first. `only`: just the copies of this program file. A viewer doesn't know that
 /// it's asked, and could be saving a video: nothing is closed while one is open.
@@ -179,9 +185,7 @@ fn close_running(only: Option<&Path>) -> Result<(), String> {
     viewer()?;
     crate::native::ask_to_exit();
     let since = std::time::Instant::now();
-    // (A recording and the work after it may take 3 minutes each.)
-    let most = || if crate::updates::held(crate::updates::FINISHING) { 370 } else { 10 };
-    while since.elapsed().as_secs() < most() && running_copies().iter().any(pick) {
+    while since.elapsed().as_secs() < finishing_takes() && running_copies().iter().any(pick) {
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
     // (Also one that was opened since. The copy that was asked is gone by now, so the next start works.)
@@ -197,6 +201,142 @@ fn close_running(only: Option<&Path>) -> Result<(), String> {
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
     Ok(())
+}
+
+/// What a window of a running Sharecrab is, when it holds something of yours: an editor, a viewer or
+/// a capture that waits. None: the update's window, a pinned picture.
+fn holds(title: &str) -> Option<&'static str> {
+    if title == crate::APP_NAME {
+        Some(MAIN)
+    } else if ["", crate::ui::UPDATE_TITLE, crate::ui::PIN_TITLE].contains(&title) {
+        None
+    } else if title == crate::ui::editor_title() {
+        Some("editor")
+    } else if title == crate::ui::after_capture_title() {
+        Some(AFTER_CAPTURE)
+    } else {
+        // (The viewer's title is its file, or for a while what it just did.)
+        Some(VIEWER)
+    }
+}
+
+/// (Counts only when something in it waits.)
+const MAIN: &str = "main window";
+const VIEWER: &str = "viewer";
+const AFTER_CAPTURE: &str = "after-capture window";
+const RECORDER: &str = "recorder";
+
+fn copies_of(exe: &Path) -> Vec<u32> {
+    running_copies().into_iter().filter(|c| same_path(&c.1, exe)).map(|c| c.0).collect()
+}
+
+/// The windows of these programs that hold something, also behind other windows, minimised or on
+/// another desktop.
+fn open_windows(of: Vec<u32>) -> Vec<(isize, &'static str)> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    struct Find {
+        of: Vec<u32>,
+        found: Vec<(isize, &'static str)>,
+    }
+    unsafe extern "system" fn each(w: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
+        let f = &mut *(lp as *mut Find);
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, &mut pid);
+        if IsWindowVisible(w) != 0 && f.of.contains(&pid) {
+            let (mut class, mut title) = ([0u16; 64], [0u16; 512]);
+            let n = GetClassNameW(w, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+            let t = GetWindowTextW(w, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
+            // (Not the recording bar and the like.)
+            if String::from_utf16_lossy(&class[..n]) == "Zed::Window" {
+                f.found.extend(holds(&String::from_utf16_lossy(&title[..t])).map(|what| (w as isize, what)));
+            }
+        }
+        1
+    }
+    let mut f = Find { of, found: Vec::new() };
+    unsafe { EnumWindows(Some(each), &mut f as *mut Find as LPARAM) };
+    f.found
+}
+
+/// What you may still be working in, as a title: "The editor is still running".
+fn in_use(exe: &Path) -> Option<String> {
+    let of = copies_of(exe);
+    let mut open: Vec<_> = open_windows(of.clone()).into_iter().map(|w| w.1).collect();
+    if crate::native::records(&of) {
+        open.push(RECORDER);
+    }
+    // (Ending, it hides that window. Still there, it asks something.)
+    let waits = crate::native::waits(&of).unwrap_or(open.contains(&MAIN));
+    open.retain(|w| *w != MAIN);
+    if waits && open.is_empty() {
+        return Some(SHARECRAB.into());
+    }
+    open.sort();
+    open.dedup();
+    still_running(&open)
+}
+
+const SHARECRAB: &str = "Sharecrab is still running";
+
+fn still_running(open: &[&str]) -> Option<String> {
+    Some(match open {
+        [] => return None,
+        [a] => format!("The {a} is still running"),
+        [a, b] => format!("The {a} and the {b} are still running"),
+        _ => "Several parts of Sharecrab are still running".into(),
+    })
+}
+
+/// Close what's open in this program and end it, as with its own close buttons and Exit: pictures
+/// that aren't saved get their question, and a recording is saved. False: it's still open, as you chose
+/// in a question. Nothing is ended by force.
+fn close_open(exe: &Path) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let of = copies_of(exe);
+    for (w, _) in open_windows(of.clone()).into_iter().filter(|w| w.1 == VIEWER) {
+        unsafe { PostMessageW(w as _, WM_CLOSE, 0, 0) };
+    }
+    crate::native::exit_with_questions(&of);
+    let (mut heard, mut stays) = (std::time::Instant::now(), 0);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let of = copies_of(exe);
+        if of.is_empty() {
+            return true;
+        }
+        match crate::native::still_leaving(&of) {
+            Some(true) => (heard, stays) = (std::time::Instant::now(), 0),
+            // (Twice: between a question and what follows it there can be a moment.)
+            Some(false) => stays += 1,
+            // It finishes its work, or it hangs.
+            None => {}
+        }
+        if stays > 1 || heard.elapsed().as_secs() > finishing_takes() {
+            return false;
+        }
+    }
+}
+
+/// The uninstaller's window: stop when something is open. `close`: close it first. An error of two
+/// lines is that stop: its title, and what "Close and remove" does.
+pub fn uninstall_asked(p: &Places, remove_data: bool, close: bool) -> Result<Vec<String>, String> {
+    let exe = p.exe();
+    if if close { close_open(&exe) } else { in_use(&exe).is_none() } {
+        return uninstall(p, remove_data);
+    }
+    Err(stopped(&in_use(&exe).unwrap_or_else(|| SHARECRAB.into())))
+}
+
+pub fn stopped(title: &str) -> String {
+    let does = if title.contains(AFTER_CAPTURE) {
+        "Choose in that window what to do with the capture first."
+    } else if title.contains(RECORDER) && !title.contains(" and ") {
+        "The recording is saved before Sharecrab closes."
+    } else {
+        "Sharecrab asks first if a picture isn't saved."
+    };
+    format!("{title}\n{does}")
 }
 
 // ---------------------------------------------------------------- shortcuts
@@ -365,6 +505,10 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
 pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
     use crate::autostart::reg;
     let mut done = Vec::new();
+    // Nothing is closed that you may still be working in.
+    if let Some(open) = in_use(&p.exe()) {
+        return Err(format!("{open}. Close it first, then try again."));
+    }
     close_running(Some(&p.exe()))?;
     // Keep the uninstaller and the baseline available if a registry write fails.
     if !crate::autostart::remove_installed() || !crate::autostart::give_print_screen_back() ||
@@ -474,6 +618,19 @@ pub enum Mode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the uninstaller waits for, by the windows' own titles.
+    #[test]
+    fn what_holds_the_uninstaller() {
+        assert!([crate::ui::UPDATE_TITLE, crate::ui::PIN_TITLE, ""].iter().all(|t| holds(t).is_none()));
+        assert_eq!(holds(&crate::ui::editor_title()), Some("editor"));
+        assert_eq!(holds(&crate::ui::after_capture_title()), Some(AFTER_CAPTURE));
+        assert_eq!(holds(&crate::viewer::title(Path::new("a.mp4"))), Some(VIEWER));
+        assert_eq!(holds("Copied to clipboard"), Some(VIEWER));
+        assert_eq!(still_running(&[]), None);
+        assert_eq!(still_running(&["editor"]).as_deref(), Some("The editor is still running"));
+        assert_eq!(still_running(&["editor", VIEWER]).as_deref(), Some("The editor and the viewer are still running"));
+    }
 
     /// A viewer could be saving a video: it isn't ended while it's open.
     #[test]
@@ -955,6 +1112,8 @@ pub(crate) mod setup {
         restore: Option<String>,
         /// The window is the card; when the work began and when its end was shown.
         card: bool,
+        /// It closes what is open before it removes anything.
+        closing: bool,
         began: Option<Instant>,
         done_at: Option<Instant>,
         /// The title and line shown, and the ones before them while they change.
@@ -990,6 +1149,7 @@ pub(crate) mod setup {
                 stage: match std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() {
                     Ok("installing") if preview => Stage::Working,
                     Ok("installed") if preview => Stage::Done(Ok(vec![r"Installed in C:\Programs\Sharecrab".into()])),
+                    Ok("uninstall-blocked") if preview => Stage::Done(Err(install::stopped("The editor is still running"))),
                     Ok("uninstalled") if preview => Stage::Done(Ok(vec![
                         "Startup and Print Screen settings restored. Viewer registration removed.".into(),
                         "Previous desktop and Start menu shortcuts restored".into(),
@@ -1000,6 +1160,7 @@ pub(crate) mod setup {
                     _ => Stage::Ask,
                 },
                 card: false,
+                closing: false,
                 began: None,
                 done_at: None,
                 text: Default::default(),
@@ -1015,9 +1176,15 @@ pub(crate) mod setup {
         }
 
         fn start(&mut self, cx: &mut Context<Self>) {
-            if !matches!(self.stage, Stage::Ask) || self.preview {
+            // (The uninstaller also starts again after something was in its way.)
+            let again = !self.installing && matches!(self.stage, Stage::Done(Err(_)));
+            if !(again || matches!(self.stage, Stage::Ask)) || self.preview {
                 return;
             }
+            self.done_at = None;
+            // (Only after it said what is open.)
+            self.closing = matches!(&self.stage, Stage::Done(Err(e)) if e.contains('\n'));
+            let close = self.closing;
             self.stage = Stage::Working;
             self.began = Some(Instant::now());
             let (installing, places, options, remove, viewer) = (
@@ -1028,7 +1195,7 @@ pub(crate) mod setup {
                 self.viewer,
             );
             let work = cx.background_spawn(async move {
-                if !installing { return install::uninstall(&places, remove); }
+                if !installing { return install::uninstall_asked(&places, remove, close); }
                 let me = std::env::current_exe().map_err(|e| e.to_string())?;
                 install::install(&places, &options, &me)?;
                 let guide = if !viewer && associations::registered() { associations::restore_guide() } else { None };
@@ -1214,10 +1381,14 @@ pub(crate) mod setup {
                 ),
                 Stage::Ask => (tool_name(false, None).into(), kept.into()),
                 _ if !done && self.installing => (if updating { "Updating" } else { "Installing" }.into(), "Setting things up\u{2026}".into()),
+                _ if !done && self.closing => ("Closing Sharecrab".into(), "Then it's removed.".into()),
                 _ if !done => ("Removing".into(), kept.into()),
                 Stage::Done(Ok(_)) if self.installing => ("Installed".into(), "Everything is ready.".into()),
                 Stage::Done(Ok(_)) => ("Removed".into(), "Your pictures and recordings were kept.".into()),
-                Stage::Done(Err(e)) => ("Setup needs attention".into(), e.clone()),
+                Stage::Done(Err(e)) => match e.split_once('\n') {
+                    Some((open, does)) => (open.into(), does.into()),
+                    None => (if self.installing { "Setup needs attention" } else { "Not removed yet" }.into(), e.clone()),
+                },
                 _ => Default::default(),
             };
             // A new title fades in where the old one fades out.
@@ -1307,6 +1478,8 @@ pub(crate) mod setup {
                             buttons = buttons.child(self.button("Close", Close, cx));
                             if self.installing {
                                 buttons = buttons.child(self.button("Open Sharecrab", Open, cx));
+                            } else if let Err(e) = result {
+                                buttons = buttons.child(self.button(if e.contains('\n') { "Close and remove" } else { "Try again" }, Start, cx));
                             }
                         }
                         card = card.child(
