@@ -66,6 +66,8 @@ pub enum Event {
     QrFound(Vec<String>),
     /// A colour picked from the screen (#RRGGBB), and whether it was copied.
     ColorPicked(String, bool),
+    /// A capture or recording that its folder couldn't take.
+    NotSaved(Box<NotSaved>),
     /// Show what's on the clipboard before uploading it (true: bring the window forward).
     ClipboardPreview(bool),
     /// Auto capture switched on or off.
@@ -128,6 +130,7 @@ impl Shared {
         // The local log keeps what happened (as ShareX's log does); nothing leaves this PC.
         match &e {
             Event::Failed(m) => crate::applog::line(&format!("Error: {m}")),
+            Event::NotSaved(n) => crate::applog::line(&format!("Error: {}", n.says)),
             Event::Captured(it) => crate::applog::line(&format!("{} saved: {}", it.source, it.path)),
             Event::Uploaded { url, .. } => crate::applog::line(&format!("Upload completed: {url}")),
             Event::Recording(on) => crate::applog::line(if *on { "Screen recording started." } else { "Screen recording stopped." }),
@@ -332,7 +335,7 @@ pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
                 let p = new_path(&s, &NameInfo::default(), false, "txt");
                 match keep(p, text.as_bytes(), &other_folders(), false) {
                     Ok((p, _)) => file(p),
-                    Err(e) => shared.send(Event::Failed(e)),
+                    Err(e) => shared.send(Event::Failed(e.says(&s))),
                 }
             }
         }
@@ -571,11 +574,125 @@ fn with_ending(path: PathBuf, ext: &str) -> PathBuf {
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // (A name of its own: two threads can write the same file.)
     let tmp = path.with_extension(format!("{}.{:x}.tmp", path.extension().unwrap_or_default().to_string_lossy(), crate::naming::random_u64()));
-    let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let done = stand_in_full(path).and_then(|()| std::fs::write(&tmp, bytes)).and_then(|()| std::fs::rename(&tmp, path));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     done
+}
+
+/// Why a file couldn't be saved.
+#[derive(Debug)]
+pub struct Trouble {
+    pub path: PathBuf,
+    pub error: std::io::Error,
+}
+
+impl Trouble {
+    fn full(&self) -> bool {
+        matches!(self.error.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded)
+    }
+
+    /// The drive (or the shared folder) isn't there.
+    fn gone(&self) -> bool {
+        self.path.ancestors().last().is_some_and(|root| root.has_root() && !root.exists())
+    }
+
+    /// The folder to name: the chosen one, not the month's inside it.
+    fn folder(&self, s: &Settings) -> PathBuf {
+        chosen_folder(&self.path, s)
+    }
+
+    pub fn says(&self, s: &Settings) -> String {
+        let folder = self.folder(s);
+        if self.full() {
+            is_full(&folder)
+        } else if self.gone() {
+            format!("The drive of {} isn't connected.", folder.display())
+        } else {
+            format!("Couldn't save {}: {}.", self.path.display(), self.error)
+        }
+    }
+}
+
+pub fn chosen_folder(file: &Path, s: &Settings) -> PathBuf {
+    let root = s.screenshots_root();
+    if file.starts_with(&root) { root } else { file.parent().unwrap_or(file).to_path_buf() }
+}
+
+pub fn is_full(folder: &Path) -> String {
+    format!("The drive of {} is full.", folder.display())
+}
+
+/// What the window says about it, and what it keeps until there's room.
+pub struct NotSaved {
+    pub full: bool,
+    /// The folder that couldn't take it.
+    pub folder: PathBuf,
+    pub says: String,
+    pub held: Held,
+}
+
+pub enum Held {
+    Nothing,
+    /// A capture that is only here, with the steps that are left, and its file's size.
+    Capture(Box<(RgbaImage, crate::editor::Pending)>, u64),
+    /// What there is of a recording: its files, their places in the history (when they can be played)
+    /// and what comes after it (copy, upload).
+    Recording { files: Vec<(PathBuf, Option<u64>)>, rest: Box<dyn FnOnce() + Send> },
+}
+
+impl NotSaved {
+    pub fn new(t: &Trouble, s: &Settings, then: &str, held: Held) -> Box<Self> {
+        Box::new(NotSaved { full: t.full(), folder: t.folder(s), says: format!("{} {then}", t.says(s)).trim_end().to_string(), held })
+    }
+}
+
+/// What a recording leaves free: closing its file needs some, and a video that isn't closed can't
+/// be played.
+const LEAST_ROOM: u64 = 100 << 20;
+
+/// The bytes free for a file in this folder; None when that can't be told.
+fn room(folder: &Path) -> Option<u64> {
+    if stand_in_full(folder).is_err() {
+        return Some(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        // (A folder that isn't made yet: the one it goes in.)
+        let name: Vec<u16> = folder.ancestors().find(|f| f.is_dir())?.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut free = 0u64;
+        let told = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(name.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0;
+        told.then_some(free)
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// There's (almost) no room left on this folder's drive.
+pub fn nearly_full(folder: &Path) -> bool {
+    room(folder).is_some_and(|free| free < LEAST_ROOM)
+}
+
+/// This folder can take files of so many bytes now (0: a recording). It's tried with a small one.
+pub fn takes(folder: &Path, bytes: u64) -> bool {
+    let needed = if bytes == 0 { LEAST_ROOM } else { bytes + (1 << 20) };
+    if room(folder).is_some_and(|free| free < needed) || std::fs::create_dir_all(folder).is_err() {
+        return false;
+    }
+    let trial = folder.join(format!("sharecrab-{:x}", naming::random_u64()));
+    let fits = write_whole(&trial, b"room?").is_ok();
+    let _ = std::fs::remove_file(trial);
+    fits
+}
+
+/// For trying it out in the test build: a folder with a file "drive is full" in it takes nothing.
+fn stand_in_full(folder: &Path) -> std::io::Result<()> {
+    if cfg!(debug_assertions) && folder.ancestors().any(|f| f.join("drive is full").exists()) {
+        return Err(std::io::ErrorKind::StorageFull.into());
+    }
+    Ok(())
 }
 
 /// Write a new file. When another one took the name in the meantime, a number goes after it.
@@ -598,13 +715,13 @@ fn write_new(mut path: PathBuf, bytes: &[u8]) -> std::io::Result<PathBuf> {
 
 /// Save a capture. When its folder can't take it (as on a drive that is gone), the first of
 /// `others` that can does. `replace`: the person chose this very file in "Save as". Where it is now, and what went wrong with its own folder.
-pub fn keep(path: PathBuf, bytes: &[u8], others: &[PathBuf], replace: bool) -> Result<(PathBuf, Option<String>), String> {
+pub fn keep(path: PathBuf, bytes: &[u8], others: &[PathBuf], replace: bool) -> Result<(PathBuf, Option<Trouble>), Trouble> {
     let first = if replace { write_whole(&path, bytes).map(|()| path.clone()) } else { write_new(path.clone(), bytes) };
     let e = match first {
         Ok(path) => return Ok((path, None)),
         Err(e) => e,
     };
-    let e = format!("Couldn't save {}: {e}", path.display());
+    let e = Trouble { path: path.clone(), error: e };
     let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
     for dir in others {
         let _ = std::fs::create_dir_all(dir);
@@ -614,6 +731,11 @@ pub fn keep(path: PathBuf, bytes: &[u8], others: &[PathBuf], replace: bool) -> R
         }
     }
     Err(e)
+}
+
+/// Where a capture is when another folder took it.
+pub fn is_in(path: &Path) -> String {
+    format!("The capture is in {} instead.", path.parent().unwrap_or(path).display())
 }
 
 /// Where captures go when their own folder can't take them.
@@ -834,8 +956,8 @@ pub fn after_capture(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, windo
 }
 
 /// Run these after-capture steps on a capture (the editor, pinning, the quick task menu and the
-/// after-capture window have been dealt with before).
-pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, window_capture: bool, source: &str, st: Steps) {
+/// after-capture window have been dealt with before). False when no folder took it.
+pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, window_capture: bool, source: &str, st: Steps) -> bool {
     let s = shared.settings();
     let img = image_steps(img, &st, &s);
     if st.analyze {
@@ -858,13 +980,13 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
                 Err(e) => shared.send(Event::Failed(format!("Couldn't copy the picture: {e}"))),
             }
         }
-        return;
+        return true;
     }
     let (bytes, ext) = match encode(&img, &s) {
         Ok(v) => v,
         Err(e) => {
             shared.send(Event::Failed(format!("Couldn't encode the picture: {e}")));
-            return;
+            return true;
         }
     };
     if st.copy_image {
@@ -887,7 +1009,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
             Some(p) => with_ending(p, ext),
             None => {
                 shared.send(Event::Status("Not saved (Save as was cancelled).".into()));
-                return;
+                return true;
             }
         }
     } else if st.save {
@@ -900,17 +1022,15 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     let path = match keep(path, &bytes, &other_folders(), st.save && st.save_dialog) {
         Ok((path, None)) => path,
         Ok((path, Some(e))) => {
-            shared.send(Event::Failed(format!("{e}. It's in {} instead.", path.parent().unwrap_or(&path).display())));
+            shared.send(Event::NotSaved(NotSaved::new(&e, &s, &is_in(&path), Held::Nothing)));
             path
         }
         Err(e) => {
-            shared.send(Event::Failed(e));
-            // Nowhere to put it: it stays open in the editor. (Not each of a series.)
-            if source != AUTO {
-                let steps = Steps { beautify: false, effects: false, annotate: false, ..st };
-                shared.send(Event::EditCapture(Box::new((img, crate::editor::Pending { info, window: window_capture, source: source.into(), steps: Some(steps) }))));
-            }
-            return;
+            // Nowhere to put it: the window keeps it, with the steps that are left.
+            let steps = Steps { beautify: false, effects: false, annotate: false, copy_image: false, pin: false, save_dialog: false, analyze: false, qr: false, ocr: false, ..st };
+            let kept = (img, crate::editor::Pending { info, window: window_capture, source: source.into(), steps: Some(steps) });
+            shared.send(Event::NotSaved(NotSaved::new(&e, &s, "", Held::Capture(Box::new(kept), bytes.len() as u64))));
+            return false;
         }
     };
     let t = naming::now();
@@ -973,6 +1093,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     if squeeze {
         crate::squeeze::later(shared, id, &path);
     }
+    true
 }
 
 /// Fetch what a link points to (up to 200 MB), keep it in the screenshots folder, and upload it
@@ -1203,6 +1324,48 @@ mod tests {
         (Arc::new(Shared { settings: Mutex::new(settings), tx: Mutex::new(tx), wake: Default::default() }), rx)
     }
 
+    /// Another screenshots folder is for new captures: the history still finds the earlier ones.
+    #[test]
+    fn another_folder_keeps_the_history() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-folders-{}", crate::naming::random_u64()));
+        let mut lines = String::new();
+        for folder in ["first", "second"] {
+            let s = Settings { screenshots_folder: dir.join(folder).display().to_string(), ..Default::default() };
+            let (path, wrong) = keep(new_path(&s, &NameInfo::default(), false, "png"), b"one", &[], false).unwrap();
+            assert!(wrong.is_none() && path.starts_with(dir.join(folder)));
+            lines += &format!("{}\n", serde_json::json!({ "id": history::new_id(), "kind": "Image", "path": path, "unix": 1 }));
+        }
+        let kept = history::parse(&lines);
+        assert!(kept.len() == 2 && kept.iter().all(|i| i.exists()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A full drive and one that isn't there are told apart, and the chosen folder is named.
+    #[test]
+    fn why_it_was_not_saved() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-full-{}", crate::naming::random_u64()));
+        let (full, spare) = (dir.join("full"), dir.join("spare"));
+        std::fs::create_dir_all(full.join("2026-12")).unwrap();
+        std::fs::write(full.join("drive is full"), "").unwrap();
+        let s = Settings { screenshots_folder: full.display().to_string(), ..Default::default() };
+        let one = full.join("2026-12").join("a.png");
+        let (path, wrong) = keep(one.clone(), b"one", &[spare.clone()], false).unwrap();
+        assert_eq!(path, spare.join("a.png"));
+        assert_eq!(wrong.unwrap().says(&s), is_full(&full));
+        assert!(nearly_full(&full.join("2026-12")) && !nearly_full(&spare));
+        let e = keep(one.clone(), b"one", &[], false).unwrap_err();
+        assert!(e.full() && e.folder(&s) == full && !one.exists());
+        std::fs::remove_file(full.join("drive is full")).unwrap();
+        assert_eq!(keep(one.clone(), b"one", &[], false).unwrap().0, one);
+        std::fs::remove_dir_all(dir).unwrap();
+        // What Windows says for a full drive (112), and a drive letter that nothing has.
+        assert!(Trouble { path: one, error: std::io::Error::from_raw_os_error(112) }.full());
+        if let Some(root) = ('D'..='Z').rev().map(|c| format!("{c}:\\")).find(|r| !Path::new(r).exists()) {
+            let e = keep(Path::new(&root).join("Shots").join("a.png"), b"one", &[], false).unwrap_err();
+            assert!(!e.full() && e.says(&s).ends_with("isn't connected."), "{}", e.says(&s));
+        }
+    }
+
     /// Captures of one moment get the same name from a pattern with the time: none is lost.
     #[test]
     fn captures_of_one_moment_are_all_kept() {
@@ -1235,15 +1398,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&gone, "a file, not a folder").unwrap();
         let (path, wrong) = keep(dir.join("a.png"), b"one", &[], false).unwrap();
-        assert_eq!((path, wrong), (dir.join("a.png"), None));
+        assert!(path == dir.join("a.png") && wrong.is_none());
         for name in ["a.png", "a (1).png"] {
             let (path, wrong) = keep(gone.join("a.png"), b"two", &[gone.join("too"), spare.clone()], false).unwrap();
             assert_eq!(path, spare.join(name));
-            assert!(wrong.unwrap().contains("gone") && std::fs::read(path).unwrap() == b"two");
+            assert!(wrong.unwrap().path.starts_with(&gone) && std::fs::read(path).unwrap() == b"two");
         }
         assert!(keep(gone.join("a.png"), b"two", &[gone.join("too")], false).is_err());
         // "Save as" over a file that's there.
-        assert_eq!(keep(dir.join("a.png"), b"three", &[], true).unwrap(), (dir.join("a.png"), None));
+        let (path, wrong) = keep(dir.join("a.png"), b"three", &[], true).unwrap();
+        assert!(path == dir.join("a.png") && wrong.is_none());
         assert_eq!(std::fs::read(dir.join("a.png")).unwrap(), b"three");
         // Nothing half done stays behind.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count() + std::fs::read_dir(&spare).unwrap().count(), 3 + 2);

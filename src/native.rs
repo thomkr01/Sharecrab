@@ -2101,7 +2101,12 @@ unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
         Err(e) => {
             recording_over();
             shared.send(Event::Recording(false));
-            shared.send(Event::Failed(e));
+            let folder = shared.settings().screenshots_root();
+            shared.send(if tasks::nearly_full(&folder) {
+                Event::NotSaved(Box::new(tasks::NotSaved { full: true, says: format!("{} There's no room for a recording.", tasks::is_full(&folder)), folder, held: tasks::Held::Nothing }))
+            } else {
+                Event::Failed(e)
+            });
         }
     }
 }

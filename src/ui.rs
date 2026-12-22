@@ -205,6 +205,14 @@ pub struct App {
     installed_note: Option<String>,
     /// On the way out (`quit`).
     quitting: bool,
+    /// Told to end by Windows or the setup: no time for questions.
+    forced: bool,
+    /// What a folder couldn't take, and what waits here for room (see `not_saved`).
+    waiting: Option<Waiting>,
+    /// Looking every few seconds if there's room for it.
+    looking_for_room: bool,
+    /// The full folder that was told about while other folders took the captures: once is enough.
+    full_told: Option<PathBuf>,
     /// The silent update's setup was started (once).
     update_started: bool,
     /// The part of Settings shown (General and capture parts; others are pages of their own).
@@ -480,6 +488,10 @@ impl App {
             next_editors: Default::default(),
             installed_note: None,
             quitting: false,
+            forced: false,
+            waiting: None,
+            looking_for_room: false,
+            full_told: None,
             update_started: false,
             settings_part: 0,
             theme_draft: pages::ThemeDraft::of_settings(&s),
@@ -578,6 +590,11 @@ impl App {
                 }
             }
             Ok("after-capture") => app.after_view.push_back(AfterView { img: crate::testimage::make(), pending: crate::editor::Pending { info: Default::default(), window: false, source: "Region".into(), steps: Some(tasks::Steps::from(&settings::Settings::default())) } }),
+            Ok("not-saved") => {
+                let folder = PathBuf::from(r"D:\Screenshots");
+                let img = crate::testimage::make();
+                app.waiting = Some(Waiting { full: true, says: tasks::is_full(&folder), folder, captures: vec![(img.clone(), as_it_is("Region")), (img, as_it_is("Region"))], size: 0, files: Vec::new(), open: true, shown: true, then: None });
+            }
             Ok("clip-preview") => app.clip = Some(ClipView::new(tasks::ClipContent::Picture(crate::testimage::make()))),
             Ok("clip-text") => app.clip = Some(ClipView::new(tasks::ClipContent::Text("Hello from the clipboard.\nA second line, uploaded as a text file.".into()))),
             Ok("tools") => app.page = Page::Tools,
@@ -656,6 +673,7 @@ impl App {
             cx.background_executor().timer(Duration::from_secs(60)).await;
             let looked = this.update(cx, |app, cx| {
                 app.tell_failure();
+                app.show_waiting(cx);
                 app.silent_update(cx);
             });
             if looked.is_err() {
@@ -848,6 +866,12 @@ impl App {
         if self.recording || tasks::working() {
             crate::updates::only_setup(crate::updates::FINISHING);
         }
+        self.end(cx);
+    }
+
+    /// End when all work is done. A capture that no folder takes keeps the window open: `end` again
+    /// when that's answered.
+    fn end(&mut self, cx: &mut Context<Self>) {
         let done = cx.background_executor().spawn(async {
             crate::native::shutdown();
             tasks::finish_work();
@@ -857,6 +881,22 @@ impl App {
             let _ = this.update(cx, |app, cx| {
                 // What it brought goes into the history.
                 app.handle_events(cx);
+                if app.holds() {
+                    // (Also when it can wait: Windows may end Sharecrab meanwhile.)
+                    let says = app.waiting.as_ref().map(|w| format!("{} {LOST}", w.says)).unwrap_or_default();
+                    app.say_at_next_start(says, cx);
+                    if !app.forced {
+                        return app.show_waiting(cx);
+                    }
+                }
+                // A recording that had no room for more is kept, and what comes after it is done first.
+                if let Some(w) = app.waiting.take().filter(|w| !w.files.is_empty()) {
+                    if w.captures.is_empty() {
+                        app.say_at_next_start(w.says, cx);
+                    }
+                    w.files.into_iter().for_each(|f| (f.rest)());
+                    return app.end(cx);
+                }
                 // Questions nobody can answer any more: the files stay, and the next start says so.
                 let left: Vec<String> = app.before_view.drain(..).map(|v| v.item.file_name()).collect();
                 if !left.is_empty() {
@@ -881,7 +921,8 @@ impl App {
 
     /// Show the main window (it may be hidden in the tray) so a result can be seen.
     fn bring_to_front(&mut self, cx: &Cx) {
-        if self.shot.is_some() || self.quitting {
+        // (On the way out only for what can't be left behind.)
+        if self.shot.is_some() || self.quitting && self.waiting.is_none() {
             return;
         }
         let hwnd = self.hwnd;
@@ -982,6 +1023,10 @@ impl App {
                         };
                         crate::native::announce(title, &item.path);
                     }
+                    // The folder has room again.
+                    if self.full_told.as_ref().is_some_and(|f| Path::new(&item.path).starts_with(f)) {
+                        self.full_told = None;
+                    }
                     history::append(&item);
                     self.items.insert(0, item);
                 }
@@ -1023,7 +1068,11 @@ impl App {
                         self.show_update_window(cx);
                     }
                 }
-                Event::CaptureOver => self.tell_failure(),
+                Event::CaptureOver => {
+                    self.tell_failure();
+                    self.show_waiting(cx);
+                }
+                Event::NotSaved(n) => self.not_saved(*n, cx),
                 Event::Exit { ask: true } => self.leave_all(Leave::Quit, cx),
                 #[cfg(windows)]
                 Event::LookAgain => {
@@ -1042,6 +1091,7 @@ impl App {
                     });
                 }
                 Event::Exit { ask: false } => {
+                    self.forced = true;
                     self.save_all(cx);
                     self.quit(cx);
                 }
@@ -1094,7 +1144,7 @@ impl App {
                 // No window comes any more: the capture is saved as it is.
                 Event::EditCapture(b) | Event::AfterCaptureWindow(b) if self.quitting => {
                     let (img, pending) = *b;
-                    self.save_at_exit(&img, &pending.source, cx);
+                    self.save_at_exit(img, &pending.source, cx);
                 }
                 Event::EditCapture(b) => {
                     let (img, pending) = *b;
@@ -1572,22 +1622,14 @@ impl App {
     fn central(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let stop = self.recording.then(|| {
             let stop = App::on(cx, |app, _, _| app.run(Action::StopRecording));
-            reach(row().id("recording").relative())
-                .flex_none()
-                .h(px(34.0))
-                .px(px(12.0))
-                .mr(px(8.0))
-                .mb(px(8.0))
-                .rounded(px(6.0))
-                .bg(Color32::from_rgb(0xB3, 0x26, 0x1E))
-                .text_color(Color32::WHITE)
-                .cursor_pointer()
-                .child("●")
-                .child("Recording the screen — click here to stop")
-                .on_click(move |_, w, cx| stop(w, cx))
+            strip("recording", "Recording the screen — click here to stop".into(), stop)
+        });
+        let waits = self.waiting.as_ref().filter(|w| !w.open).map(|w| w.captures.len()).map(|n| {
+            let show = App::on(cx, |app, _, cx| app.reopen_waiting(cx));
+            strip("waiting", if n == 1 { "1 capture isn't saved yet \u{2014} click here".into() } else { format!("{n} captures aren't saved yet \u{2014} click here") }, show)
         });
         let body = if self.page == Page::Home { self.gallery(s, window, cx) } else { self.page_view(s, window, cx) };
-        div().flex().flex_col().size_full().min_h_0().children(stop).child(div().flex_1().min_h_0().w_full().child(body)).into_any_element()
+        div().flex().flex_col().size_full().min_h_0().children(stop).children(waits).child(div().flex_1().min_h_0().w_full().child(body)).into_any_element()
     }
 
     /// Earlier builds' viewer registration, brought up to date only when the window is in use.
@@ -2189,18 +2231,18 @@ impl App {
                             self.toast(format!("Saved {}{}", path.display(), if copied { " and copied" } else { "" }), false);
                             false
                         }
-                        Err(e) => {
-                            self.toast(format!("Couldn't save: {e}"), true);
+                        Err(error) => {
+                            self.still_in_editor(&tasks::Trouble { path, error }, cx);
                             true
                         }
                     }
                 } else {
                     // A picture from no file: saved as a new one.
-                    !self.save_edited(img)
+                    !self.save_edited(img, cx)
                 }
             }
             Outcome::SaveCopy(img) => {
-                if self.save_edited(img) {
+                if self.save_edited(img, cx) {
                     ed.update(cx, |ed, _| ed.mark_saved());
                 }
                 true
@@ -2221,7 +2263,7 @@ impl App {
                         ed.update(cx, |ed, _| ed.mark_saved());
                         tasks::start_upload(self.shared.clone(), item);
                     }
-                    Err(e) => self.toast(e, true),
+                    Err(t) => self.still_in_editor(&t, cx),
                 }
                 true
             }
@@ -2235,7 +2277,7 @@ impl App {
     }
 
     /// Save the edited picture as a new one and copy it. Returns whether it was saved.
-    fn save_edited(&mut self, img: &image::RgbaImage) -> bool {
+    fn save_edited(&mut self, img: &image::RgbaImage, cx: &mut Context<Self>) -> bool {
         match self.save_new_picture(img, "Edited") {
             Ok((item, says)) => {
                 let copied = tasks::copy_image(img).is_ok();
@@ -2243,10 +2285,20 @@ impl App {
                 self.toast(says.unwrap_or_else(|| format!("Saved as {}{}", item.file_name(), if copied { " and copied" } else { "" })), wrong);
                 true
             }
-            Err(e) => {
-                self.toast(e, true);
+            Err(t) => {
+                self.still_in_editor(&t, cx);
                 false
             }
+        }
+    }
+
+    /// The editor's picture couldn't be saved: it stays there.
+    fn still_in_editor(&mut self, t: &tasks::Trouble, cx: &mut Context<Self>) {
+        let n = tasks::NotSaved::new(t, &self.shared.settings(), "The picture is still open in the editor: save it again when there's room.", tasks::Held::Nothing);
+        if n.full {
+            self.not_saved(*n, cx);
+        } else {
+            self.toast(n.says, true);
         }
     }
 
@@ -2258,7 +2310,9 @@ impl App {
         if edited {
             steps.save = true;
         }
-        tasks::spawn(move || tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps));
+        tasks::spawn(move || {
+            tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps);
+        });
     }
 
     /// The editor has edits that aren't saved and is being left: two buttons, Discard and Save.
@@ -2359,6 +2413,15 @@ impl App {
             .detach();
             return;
         }
+        // It keeps Sharecrab open until it's saved or discarded. (A recording is saved already.)
+        if self.holds() {
+            if let Some(w) = self.waiting.as_mut() {
+                w.then = Some(to);
+            }
+            self.reopen_waiting(cx);
+            return;
+        }
+        self.close_waiting(cx);
         let waits = if !self.reviews.is_empty() || !self.after_view.is_empty() {
             "A capture still waits for your choice in its window."
         } else if self.import.as_ref().is_some_and(|i| i.running) {
@@ -2383,14 +2446,20 @@ impl App {
 
     /// Asked to end by Windows or the setup, with no time for questions: the pictures at stake are saved.
     fn save_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(w) = self.waiting.take() {
+            w.files.into_iter().for_each(|f| (f.rest)());
+            for (img, pending) in w.captures {
+                self.save_at_exit(img, &pending.source, cx);
+            }
+        }
         let unanswered: Vec<_> = self.reviews.drain(..).chain(self.after_view.drain(..).map(|v| Arc::new(v.img))).collect();
         for img in unanswered {
-            self.save_at_exit(&img, "Region", cx);
+            self.save_at_exit(Arc::unwrap_or_clone(img), "Region", cx);
         }
         loop {
             if let Some(ed) = self.editor.clone().filter(|e| e.read(cx).at_stake()) {
                 let img = ed.update(cx, |ed, _| ed.finish());
-                self.save_at_exit(&img, "Edited", cx);
+                self.save_at_exit(img, "Edited", cx);
             }
             if !self.next_editor(cx) {
                 return self.close_editor(cx);
@@ -2398,11 +2467,17 @@ impl App {
         }
     }
 
-    /// Save a picture while Sharecrab ends: what goes wrong is said at the next start.
-    fn save_at_exit(&mut self, img: &image::RgbaImage, source: &str, cx: &mut Context<Self>) {
-        match self.save_new_picture(img, source) {
+    /// Save a picture while Sharecrab ends. When no folder takes it, it waits in the window (see
+    /// `end`).
+    fn save_at_exit(&mut self, img: image::RgbaImage, source: &str, cx: &mut Context<Self>) {
+        let s = self.shared.settings();
+        match self.save_new_picture(&img, source) {
             Ok((_, None)) => {}
-            Ok((_, Some(says))) | Err(says) => self.say_at_next_start(says, cx),
+            Ok((_, Some(says))) => self.say_at_next_start(says, cx),
+            Err(t) => {
+                let size = img.as_raw().len() as u64;
+                self.not_saved(*tasks::NotSaved::new(&t, &s, "", tasks::Held::Capture(Box::new((img, as_it_is(source))), size)), cx);
+            }
         }
     }
 
@@ -2413,13 +2488,13 @@ impl App {
 
     /// Save a picture as a new capture in the screenshots folder and add it to the history. With
     /// what to say when that folder didn't take it and another one did.
-    fn save_new_picture(&mut self, img: &image::RgbaImage, source: &str) -> Result<(Item, Option<String>), String> {
+    fn save_new_picture(&mut self, img: &image::RgbaImage, source: &str) -> Result<(Item, Option<String>), tasks::Trouble> {
         let s = self.shared.settings();
-        let (bytes, ext) = tasks::encode(img, &s)?;
+        let (bytes, ext) = tasks::encode(img, &s).map_err(|e| tasks::Trouble { path: s.screenshots_root(), error: std::io::Error::other(e) })?;
         let info = crate::naming::NameInfo { width: img.width(), height: img.height(), ..Default::default() };
         let path = tasks::new_path(&s, &info, false, ext);
         let (path, wrong) = tasks::keep(path, &bytes, &tasks::other_folders(), false)?;
-        let says = wrong.map(|e| format!("{e}. It's in {} instead.", path.parent().unwrap_or(&path).display()));
+        let says = wrong.map(|t| format!("{} {}", t.says(&s), tasks::is_in(&path)));
         let item = Item {
             id: history::new_id(),
             kind: Kind::Image,
@@ -2448,17 +2523,17 @@ fn saved_as(path: &Path) -> Option<image::ImageFormat> {
 
 /// Save a picture over a file, in that file's format. Returns the new size in bytes. The file is
 /// only touched once the new picture is ready.
-fn save_picture(img: &image::RgbaImage, path: &Path) -> Result<u64, String> {
-    let format = saved_as(path).ok_or("this kind of file can't be saved")?;
+fn save_picture(img: &image::RgbaImage, path: &Path) -> std::io::Result<u64> {
+    let format = saved_as(path).ok_or_else(|| std::io::Error::other("this kind of file can't be saved"))?;
     let mut bytes = std::io::Cursor::new(Vec::new());
     let result = if format == image::ImageFormat::Jpeg {
         image::DynamicImage::ImageRgba8(img.clone()).to_rgb8().write_to(&mut bytes, format)
     } else {
         img.write_to(&mut bytes, format)
     };
-    result.map_err(|e| e.to_string())?;
+    result.map_err(std::io::Error::other)?;
     let bytes = bytes.into_inner();
-    tasks::write_whole(path, &bytes).map_err(|e| e.to_string())?;
+    tasks::write_whole(path, &bytes)?;
     Ok(bytes.len() as u64)
 }
 
@@ -2544,6 +2619,56 @@ impl QrView {
     fn new(text: String, editable: bool) -> QrView {
         QrView { text, shown_for: String::from("\u{0}"), img: None, pic: None, editable }
     }
+}
+
+/// A red line over the page that something is done with.
+fn strip(id: &'static str, says: String, act: impl Fn(&mut Window, &mut gpui::App) + 'static) -> impl IntoElement {
+    reach(row().id(id).relative())
+        .flex_none()
+        .h(px(34.0))
+        .px(px(12.0))
+        .mr(px(8.0))
+        .mb(px(8.0))
+        .rounded(px(6.0))
+        .bg(Color32::from_rgb(0xB3, 0x26, 0x1E))
+        .text_color(Color32::WHITE)
+        .cursor_pointer()
+        .child("●")
+        .child(says)
+        .on_click(move |_, w, cx| act(w, cx))
+}
+
+/// Said at the next start (after the reason) when there was no room until the end.
+const LOST: &str = "A capture was lost when Sharecrab had to close.";
+
+/// What couldn't be saved.
+struct Waiting {
+    full: bool,
+    folder: PathBuf,
+    says: String,
+    /// They are only here, with the steps that are left.
+    captures: Vec<(image::RgbaImage, crate::editor::Pending)>,
+    /// What `captures` need on the drive.
+    size: u64,
+    /// Recordings that had no room for more.
+    files: Vec<Partial>,
+    /// The question is open (else a line over the page leads back to it).
+    open: bool,
+    /// The window was brought forward for it.
+    shown: bool,
+    /// Where Sharecrab was going: on when it's answered.
+    then: Option<Leave>,
+}
+
+struct Partial {
+    files: Vec<(PathBuf, Option<u64>)>,
+    rest: Box<dyn FnOnce() + Send>,
+}
+
+/// The steps for a picture that is only to be saved.
+fn as_it_is(source: &str) -> crate::editor::Pending {
+    let steps = tasks::Steps { save: true, ..Default::default() };
+    crate::editor::Pending { info: Default::default(), window: false, source: source.into(), steps: Some(steps) }
 }
 
 /// The after-capture window's capture.
@@ -2755,6 +2880,157 @@ impl App {
         self.shot.is_none() && s.auto_install_update && !failed && crate::updates::can_self_update()
     }
 
+    /// A capture is only in this window, because no folder takes it.
+    fn holds(&self) -> bool {
+        self.waiting.as_ref().is_some_and(|w| !w.captures.is_empty())
+    }
+
+    /// A folder couldn't take a capture or a recording. One question for all of them, and what isn't
+    /// saved waits here until there's room.
+    fn not_saved(&mut self, n: tasks::NotSaved, cx: &mut Context<Self>) {
+        let nothing = matches!(n.held, tasks::Held::Nothing);
+        if nothing && self.quitting {
+            return self.say_at_next_start(n.says, cx);
+        }
+        // Another folder took it: asked about once while this one is full, or not at all when the
+        // folder just isn't there.
+        if nothing && (!n.full || self.waiting.is_some() || self.full_told.as_ref() == Some(&n.folder)) {
+            return self.fail(n.says);
+        }
+        let w = self.waiting.get_or_insert_with(|| Waiting { full: true, folder: PathBuf::new(), says: String::new(), captures: Vec::new(), size: 0, files: Vec::new(), open: false, shown: false, then: None });
+        (w.full, w.folder, w.says) = (n.full, n.folder, n.says);
+        match n.held {
+            tasks::Held::Nothing => {}
+            tasks::Held::Capture(c, size) => {
+                // A series would fill the memory instead.
+                if c.1.source == tasks::AUTO && crate::native::auto_capture_on() {
+                    crate::native::run(Action::AutoCapture, false);
+                }
+                w.captures.push(*c);
+                w.size += size;
+            }
+            tasks::Held::Recording { files, rest } => w.files.push(Partial { files, rest }),
+        }
+        w.open = true;
+        w.shown &= visible(self.hwnd);
+        // (On the way out `end` shows it.)
+        if !self.quitting {
+            self.show_waiting(cx);
+        }
+        self.look_for_room(cx);
+        cx.notify();
+    }
+
+    /// Bring the question forward, once. Never over a fullscreen game or a capture: it waits.
+    fn show_waiting(&mut self, cx: &Cx) {
+        let Some(w) = self.waiting.as_mut().filter(|w| w.open && !w.shown) else { return };
+        if crate::native::busy() || crate::gamecap::fullscreen_foreground().is_some() {
+            return;
+        }
+        w.shown = true;
+        self.bring_to_front(cx);
+    }
+
+    fn reopen_waiting(&mut self, cx: &mut Context<Self>) {
+        if let Some(w) = self.waiting.as_mut() {
+            (w.open, w.shown) = (true, false);
+        }
+        self.show_waiting(cx);
+        cx.notify();
+    }
+
+    /// The question is closed: captures go on waiting, a recording is kept as it is.
+    fn close_waiting(&mut self, cx: &mut Context<Self>) {
+        let Some(w) = self.waiting.as_mut() else { return };
+        (w.open, w.then) = (false, None);
+        w.files.drain(..).for_each(|f| (f.rest)());
+        if w.captures.is_empty() {
+            self.full_told = w.full.then(|| w.folder.clone());
+            self.waiting = None;
+        }
+        cx.notify();
+    }
+
+    /// Every few seconds, for as long as something waits.
+    fn look_for_room(&mut self, cx: &mut Context<Self>) {
+        if self.waiting.as_ref().is_none_or(|w| w.captures.is_empty() && w.files.is_empty()) || std::mem::replace(&mut self.looking_for_room, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let asked = this.update(cx, |app, _| {
+                let w = app.waiting.as_ref().filter(|w| !w.captures.is_empty() || !w.files.is_empty());
+                app.looking_for_room = w.is_some();
+                w.map(|w| (w.folder.clone(), if w.files.is_empty() { w.size } else { 0 }, !w.captures.is_empty()))
+            });
+            let Ok(Some((folder, size, other))) = asked else { break };
+            let room = cx.background_executor().spawn(async move { tasks::takes(&folder, size) || other && tasks::other_folders().iter().any(|f| tasks::takes(f, size)) }).await;
+            if room && this.update(cx, |app, cx| app.save_waiting(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// There's room, or another folder: what waited is saved, with the steps that were left.
+    fn save_waiting(&mut self, cx: &mut Context<Self>) {
+        let Some(w) = self.waiting.take() else { return };
+        w.files.into_iter().for_each(|f| (f.rest)());
+        if w.captures.is_empty() {
+            return self.answered(w.then, cx);
+        }
+        let (shared, then) = (self.shared.clone(), w.then);
+        let (tx, saved) = std::sync::mpsc::channel();
+        tasks::spawn(move || {
+            let done = w.captures.into_iter().map(|(img, p)| tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, p.steps.unwrap_or_default())).filter(|saved| *saved).count();
+            match done {
+                0 => {}
+                1 => shared.send(Event::Status("Your capture is saved now.".into())),
+                n => shared.send(Event::Status(format!("Your {n} captures are saved now."))),
+            }
+            let _ = tx.send(());
+        });
+        in_background(cx, move || saved.recv().ok(), move |app, (), cx| {
+            app.handle_events(cx);
+            // It didn't work after all: it's asked about again, and Exit waits for that.
+            match app.waiting.as_mut().filter(|w| !w.captures.is_empty()) {
+                Some(w) if !app.quitting => w.then = then,
+                _ => app.answered(then, cx),
+            }
+        });
+    }
+
+    /// Another screenshots folder ("": Sharecrab's own). Earlier captures stay where they are.
+    fn change_folder(&mut self, folder: String, cx: &mut Context<Self>) {
+        self.edit(cx, |s| s.screenshots_folder = folder);
+        self.full_told = None;
+        self.save_waiting(cx);
+    }
+
+    /// "Discard": all that waits goes, also what there is of a recording, and nothing follows.
+    fn discard_waiting(&mut self, cx: &mut Context<Self>) {
+        let Some(w) = self.waiting.take() else { return };
+        for (file, id) in w.files.into_iter().flat_map(|f| f.files) {
+            match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => self.toast(format!("Couldn't delete {}: {e}", file.display()), true),
+                _ => id.into_iter().for_each(|id| self.remove_item(id, cx)),
+            }
+        }
+        self.answered(w.then, cx);
+    }
+
+    /// Nothing waits any more: on with Exit, if that was asked.
+    fn answered(&mut self, then: Option<Leave>, cx: &mut Context<Self>) {
+        if self.quitting {
+            self.edit(cx, |s| s.at_next_start.retain(|t| !t.ends_with(LOST)));
+            hide(self.hwnd);
+            self.end(cx);
+        } else if let Some(to) = then {
+            self.leave_all(to, cx);
+        }
+        cx.notify();
+    }
+
     /// Something didn't work: said in the window, or as a Windows notification.
     fn fail(&mut self, says: String) {
         self.failure = Some(says.clone());
@@ -2795,6 +3071,7 @@ impl App {
             || self.opening > 0
             || OPENING.with_borrow(|o| !o.is_empty())
             || self.leaving.is_some()
+            || self.waiting.is_some()
             || !self.reviews.is_empty()
             || !self.after_view.is_empty()
             || !self.before_view.is_empty()
@@ -4010,7 +4287,7 @@ mod home {
             });
         }
 
-        fn remove_item(&mut self, id: u64, cx: &mut Context<Self>) {
+        pub(super) fn remove_item(&mut self, id: u64, cx: &mut Context<Self>) {
             if let Some(pos) = self.items.iter().position(|i| i.id == id) {
                 let it = self.items.remove(pos);
                 self.thumbs.forget(&it.path, cx);
@@ -4747,9 +5024,9 @@ mod pages {
                 .child(toggle(cx, "colour-blind", "\u{E7B3}", "Colour-blind friendly", "The logo and icons step clearly from dark to light, so their colours are told apart without red and green.", s.colour_blind, |s, v| s.colour_blind = v)),
                 2 => {
                     let browse = App::on(cx, |_, _, cx| {
-                        ask(cx, || rfd::FileDialog::new().pick_folder(), |app, d, cx| app.edit(cx, |s| s.screenshots_folder = d.display().to_string()));
+                        ask(cx, || rfd::FileDialog::new().pick_folder(), |app, d, cx| app.change_folder(d.display().to_string(), cx));
                     });
-                    let own = App::on(cx, |app, _, cx| app.edit(cx, |s| s.screenshots_folder.clear()));
+                    let own = App::on(cx, |app, _, cx| app.change_folder(String::new(), cx));
                     let folder = row()
                         .child(btn("Browse…").click(browse))
                         .children((!s.screenshots_folder.is_empty()).then(|| btn("Default").tip("Use Sharecrab's own folder again").click(own)));
@@ -6127,6 +6404,7 @@ mod dialogs {
                 || self.installed_note.is_some()
                 || self.update_over_page()
                 || self.deleting.is_some()
+                || self.waiting.as_ref().is_some_and(|w| w.open)
                 || self.over_questions()
         }
 
@@ -6154,13 +6432,48 @@ mod dialogs {
                 self.import_report_view(cx),
                 self.import_view(window, cx),
                 self.delete_view(cx),
+                self.waiting_view(cx),
             ];
             all.into_iter().flatten().collect()
+        }
+
+        /// No room for a capture or a recording: where to make some, another folder, or let it go.
+        fn waiting_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+            let w = self.waiting.as_ref().filter(|w| w.open)?;
+            let when = if w.full { "there's room" } else { "the folder works again" };
+            let says = match w.captures.len() {
+                0 => w.says.clone(),
+                1 => format!("{} Your capture waits here, and is saved as soon as {when}.", w.says),
+                n => format!("{} Your {n} captures wait here, and are saved as soon as {when}.", w.says),
+            };
+            let folder = w.folder.clone();
+            let change = App::on(cx, |_, _, cx| {
+                ask(cx, || rfd::FileDialog::new().pick_folder(), |app, d, cx| app.change_folder(d.display().to_string(), cx))
+            });
+            let held = w.captures.len() + w.files.len();
+            let discard = (held > 0).then(|| {
+                let label = if held == 1 { "Discard".into() } else { format!("Discard all {held}") };
+                btn(label).id("discard").size(120.0, 32.0).click(App::on(cx, |app, _, cx| app.discard_waiting(cx)))
+            });
+            let buttons = row()
+                .justify_between()
+                .mt(px(12.0))
+                .child(row().gap(px(10.0)).child(btn("Open folder").size(120.0, 32.0).click(move |_, _| tasks::open_path(&folder))).child(btn("Change folder").main().size(140.0, 32.0).click(change)))
+                .children(discard);
+            let title = if w.full { "The drive is full" } else { "Not saved yet" };
+            Some(dialog("not-saved", title, 520.0, App::on(cx, |app, _, cx| app.close_waiting(cx)), col().child(text(says)).child(buttons)).into_any_element())
         }
 
         /// The keys of what's open over the page. Esc answers the update questions (and the editor's);
         /// the others wait for a button. Returns whether one took the key.
         pub(super) fn dialog_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+            if self.waiting.as_ref().is_some_and(|w| w.open) {
+                if e.keystroke.key == "escape" && !e.is_held {
+                    self.close_waiting(cx);
+                    return true;
+                }
+                return false;
+            }
             if self.deleting.is_some() {
                 let yes = e.keystroke.key == "enter";
                 let takes = (yes || e.keystroke.key == "escape") && !for_control(e, window, cx);
@@ -6676,7 +6989,9 @@ mod dialogs {
             } else {
                 let shared = self.shared.clone();
                 let p = v.pending;
-                tasks::spawn(move || tasks::after_capture_with(&shared, v.img, p.info, p.window, &p.source, steps));
+                tasks::spawn(move || {
+                    tasks::after_capture_with(&shared, v.img, p.info, p.window, &p.source, steps);
+                });
             }
         }
 

@@ -3,10 +3,11 @@
 use crate::capture::{PickedWindow, Rect};
 use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
-use crate::tasks::{Event, Shared};
+use crate::tasks::{Event, Held, NotSaved, Shared};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub struct Recording {
@@ -23,12 +24,31 @@ pub struct Recording {
     exact: Option<PathBuf>,
     /// Stops by itself after this many seconds (0 = not).
     pub limit: u64,
+    /// The drive is almost full (`watch_room`).
+    full: Arc<AtomicBool>,
+}
+
+/// Looks every second if there's still room for a recording. (In a thread of its own: a drive in
+/// the network can take its time.) Ends with the recording.
+fn watch_room(target: &Path, temp: &Path) -> Arc<AtomicBool> {
+    let full = Arc::new(AtomicBool::new(false));
+    let (seen, files) = (Arc::downgrade(&full), [target.to_path_buf(), temp.to_path_buf()]);
+    std::thread::spawn(move || {
+        while let Some(full) = seen.upgrade() {
+            if files.iter().filter_map(|f| f.parent()).any(crate::tasks::nearly_full) {
+                return full.store(true, Ordering::SeqCst);
+            }
+            drop(full);
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+    full
 }
 
 impl Recording {
-    /// The encoder has stopped by itself: there's nothing more to record.
+    /// The encoder has stopped by itself, or there's no room for more.
     pub fn ended(&mut self) -> bool {
-        self.native.as_ref().is_some_and(|n| n.ended()) || self.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
+        self.full.load(Ordering::SeqCst) || self.native.as_ref().is_some_and(|n| n.ended()) || self.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
     }
 
     /// Recorded time so far, pauses left out.
@@ -209,6 +229,9 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, window: Option<Picke
 
 fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window: Option<PickedWindow>) -> Result<Recording, String> {
     let s = shared.settings();
+    if crate::tasks::nearly_full(&s.screenshots_root()) {
+        return Err("There's no room for a recording.".into());
+    }
     // H.264 needs even sizes.
     let w = (region.w / 2 * 2).max(2);
     let h = (region.h / 2 * 2).max(2);
@@ -254,7 +277,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
                     let with = if sound.is_empty() { String::new() } else { format!(", sound: {}", sound.join(" + ")) };
                     shared.send(Event::Status(format!("Recording with {}{with}", n.encoder_name)));
                 }
-                return Ok(Recording { exact, child: None, native: Some(n), temp, target, gif, size: (w as u32, h as u32), started: std::time::Instant::now(), limit: s.record_length_secs as u64 });
+                return Ok(Recording { full: watch_room(&target, &temp), exact, child: None, native: Some(n), temp, target, gif, size: (w as u32, h as u32), started: std::time::Instant::now(), limit: s.record_length_secs as u64 });
             }
             Err(e) if found.is_none() => return Err(format!("Couldn't start recording: {e}")),
             Err(_) => {} // try ffmpeg instead
@@ -341,7 +364,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
         }
         None => spawn(gdi)?,
     };
-    Ok(Recording { exact: None, child: Some(child), native: None, temp, target, gif, size: (w as u32, h as u32), started: std::time::Instant::now(), limit: s.record_length_secs as u64 })
+    Ok(Recording { full: watch_room(&target, &temp), exact: None, child: Some(child), native: None, temp, target, gif, size: (w as u32, h as u32), started: std::time::Instant::now(), limit: s.record_length_secs as u64 })
 }
 
 /// Record a whole monitor that a fullscreen game is on, without any picker.
@@ -379,16 +402,29 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
         if was_native && rec.gif {
             shared.send(Event::Status("Making the GIF\u{2026}".into()));
         }
+        // A full drive is the reason for whatever went wrong.
+        let folder = [&rec.target, &rec.temp].into_iter().find(|f| f.parent().is_some_and(crate::tasks::nearly_full)).map(|f| crate::tasks::chosen_folder(f, &shared.settings()));
+        let no_room = |folder: &PathBuf, then: &str, held| Event::NotSaved(Box::new(NotSaved { full: true, folder: folder.clone(), says: format!("{} {then}", crate::tasks::is_full(folder)), held }));
+        // Nothing that can be played: "Discard" takes away what there is.
+        let failed = |says: String, then: &str, files: &[&Path]| {
+            shared.send(match &folder {
+                Some(folder) => no_room(folder, then, Held::Recording { files: files.iter().map(|f| (f.to_path_buf(), None)).collect(), rest: Box::new(|| {}) }),
+                None => Event::Failed(says),
+            })
+        };
+        let mut stopped = rec.full.load(Ordering::SeqCst).then(|| "the drive is almost full".to_string());
         if let Some(n) = rec.native.take() {
             match n.finish() {
-                Ok(crate::rec_native::Done { cut: Some(why), .. }) => shared.send(Event::Failed(format!("The recording stopped early: {why}. It's saved up to there."))),
+                Ok(crate::rec_native::Done { cut: Some(why), .. }) => {
+                    stopped.get_or_insert(why);
+                }
                 Ok(d) if d.dropped > d.frames / 10 && d.dropped > 5 => shared.send(Event::Status(format!(
                     "{} frames were skipped because the encoder couldn't keep up; a lower frame rate or bitrate helps.",
                     d.dropped
                 ))),
                 Ok(_) => {}
                 Err(e) => {
-                    shared.send(Event::Failed(format!("The recording couldn't be finished: {e}")));
+                    failed(format!("The recording couldn't be finished: {e}"), "The recording couldn't be finished.", &[&rec.target]);
                     shared.send(Event::Recording(false));
                     return;
                 }
@@ -401,7 +437,7 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
             }
             if !child.wait().is_ok_and(|status| status.success()) {
                 let part = if std::fs::metadata(&rec.temp).is_ok_and(|m| m.len() > 0) { format!(" What it wrote is in {}.", rec.temp.display()) } else { String::new() };
-                shared.send(Event::Failed(format!("The recording encoder failed.{part}")));
+                failed(format!("The recording encoder failed.{part}"), &format!("The recording couldn't be finished.{part}"), &[&rec.temp]);
                 shared.send(Event::Recording(false));
                 return;
             }
@@ -424,14 +460,15 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
                 no_window(&mut cmd).status().is_ok_and(|status| status.success())
             });
             if !converted {
-                shared.send(Event::Failed(format!("GIF conversion failed. Source kept at {}", rec.temp.display())));
+                let kept = format!("Source kept at {}", rec.temp.display());
+                failed(format!("GIF conversion failed. {kept}"), &format!("The GIF couldn't be made. {kept}"), &[&rec.temp, &rec.target]);
                 shared.send(Event::Recording(false));
                 return;
             }
             let _ = std::fs::remove_file(&rec.temp);
         }
         if !rec.target.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
-            shared.send(Event::Failed("The recording couldn't be saved.".into()));
+            failed("The recording couldn't be saved.".into(), "The recording couldn't be saved.", &[&rec.target]);
             shared.send(Event::Recording(false));
             return;
         }
@@ -459,18 +496,35 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
         if let Some(tx) = ready {
             let _ = tx.send(rec.target.clone());
         }
-        // The recording itself goes to the clipboard, ready to paste into a chat, an e-mail or a
-        // folder: "Copy image to clipboard" means the recording here (there's no picture to copy),
-        // as does "Copy file to clipboard".
-        if s.copy_file || s.copy_image {
-            copy_recording(&rec.target);
-        }
-        if s.copy_file_path {
-            crate::tasks::copy_text(&item.path);
-        }
-        if s.upload_image {
-            crate::tasks::upload_step(&shared, &crate::tasks::Steps::from(&s), item.clone());
-        }
+        // What comes after it. When there was no room for all of it, the window asks first.
+        let rest = {
+            let (shared, item, target) = (shared.clone(), item.clone(), rec.target.clone());
+            move || {
+                // The recording itself goes to the clipboard, ready to paste into a chat, an e-mail or
+                // a folder: "Copy image to clipboard" means the recording here (there's no picture to
+                // copy), as does "Copy file to clipboard".
+                if s.copy_file || s.copy_image {
+                    copy_recording(&target);
+                }
+                if s.copy_file_path {
+                    crate::tasks::copy_text(&item.path);
+                }
+                if s.upload_image {
+                    crate::tasks::upload_step(&shared, &crate::tasks::Steps::from(&s), item);
+                }
+            }
+        };
+        let mut files = vec![(rec.target.clone(), Some(item.id))];
+        let ask = match (stopped, &folder) {
+            (Some(_), Some(folder)) => Some((folder, rest)),
+            (stopped, _) => {
+                if let Some(why) = stopped {
+                    shared.send(Event::Failed(format!("The recording stopped early: {why}. It's saved up to there.")));
+                }
+                rest();
+                None
+            }
+        };
         shared.send(Event::Recording(false));
         let clip = (item.width, item.height);
         shared.send(Event::Captured(item));
@@ -495,10 +549,15 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
                         width: clip.0,
                         height: clip.1,
                     };
+                    files.push((path, Some(item.id)));
                     shared.send(Event::Captured(item));
                 }
                 Err(e) => shared.send(Event::Status(format!("No exact copy of this recording: {e}."))),
             }
+        }
+        // Asked when all of it is there, so "Discard" takes all of it away.
+        if let Some((folder, rest)) = ask {
+            shared.send(no_room(folder, "The recording stopped, and is saved up to there.", Held::Recording { files, rest: Box::new(rest) }));
         }
     })
 }
