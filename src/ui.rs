@@ -165,7 +165,7 @@ pub struct App {
     takeover: Option<Takeover>,
     ocr: Option<OcrView>,
     clip: Option<ClipView>,
-    after_view: Option<AfterView>,
+    after_view: std::collections::VecDeque<AfterView>,
     reviews_open: usize,
     after_upload: Option<AfterUploadView>,
     /// A newer release (and whether its window was put away).
@@ -197,7 +197,7 @@ pub struct App {
     /// The custom theme being made, shown only in its preview until it is saved.
     theme_draft: Option<pages::ThemeDraft>,
     settings_search: String,
-    before_view: Option<BeforeView>,
+    before_view: std::collections::VecDeque<BeforeView>,
     /// What's being asked about deleting.
     deleting: Option<(Gone, Item)>,
     /// The items whose uploads are being deleted now.
@@ -446,7 +446,7 @@ impl App {
             takeover: None,
             ocr: None,
             clip: None,
-            after_view: None,
+            after_view: Default::default(),
             reviews_open: 0,
             after_upload: None,
             update: None,
@@ -466,7 +466,7 @@ impl App {
             settings_part: 0,
             theme_draft: pages::ThemeDraft::of_settings(&s),
             settings_search: String::new(),
-            before_view: None,
+            before_view: Default::default(),
             deleting: None,
             deleting_online: Vec::new(),
             editor: None,
@@ -559,7 +559,7 @@ impl App {
                     app.after_upload = Some(AfterUploadView { item, url: "https://files.catbox.moe/example.png".into() });
                 }
             }
-            Ok("after-capture") => app.after_view = Some(AfterView { img: crate::testimage::make(), pending: crate::editor::Pending { info: Default::default(), window: false, source: "Region".into(), steps: Some(tasks::Steps::from(&settings::Settings::default())) } }),
+            Ok("after-capture") => app.after_view.push_back(AfterView { img: crate::testimage::make(), pending: crate::editor::Pending { info: Default::default(), window: false, source: "Region".into(), steps: Some(tasks::Steps::from(&settings::Settings::default())) } }),
             Ok("clip-preview") => app.clip = Some(ClipView::new(tasks::ClipContent::Picture(crate::testimage::make()))),
             Ok("clip-text") => app.clip = Some(ClipView::new(tasks::ClipContent::Text("Hello from the clipboard.\nA second line, uploaded as a text file.".into()))),
             Ok("tools") => app.page = Page::Tools,
@@ -1062,7 +1062,7 @@ impl App {
                         });
                         continue;
                     }
-                    self.after_view = Some(AfterView { img, pending });
+                    self.after_view.push_back(AfterView { img, pending });
                     self.bring_to_front(cx);
                 }
                 Event::CaptureReviewed(b) => {
@@ -1076,7 +1076,7 @@ impl App {
                         Ok(None) => self.toast("Capture dropped.", false),
                         Err(e) => {
                             self.toast(format!("Could not open GPUI preview. {e}"), true);
-                            self.after_view = Some(AfterView { img, pending });
+                            self.after_view.push_back(AfterView { img, pending });
                             self.bring_to_front(cx);
                         }
                     }
@@ -1157,7 +1157,7 @@ impl App {
                 }
                 Event::BeforeUpload(b) => {
                     let (item, delete) = *b;
-                    self.before_view = Some(BeforeView { item, delete });
+                    self.before_view.push_back(BeforeView { item, delete });
                     if crate::gamecap::fullscreen_foreground().is_none() {
                         self.bring_to_front(cx);
                     }
@@ -2602,8 +2602,8 @@ impl App {
             || OPENING.with_borrow(|o| !o.is_empty())
             || self.leaving.is_some()
             || self.reviews_open != 0
-            || self.after_view.is_some()
-            || self.before_view.is_some()
+            || !self.after_view.is_empty()
+            || !self.before_view.is_empty()
             || !self.pins.is_empty()
             // Another window of its own, as the viewer's.
             || cx.windows().len() > 1
@@ -5864,7 +5864,7 @@ mod dialogs {
             self.takeover.is_some()
                 || self.ocr.is_some()
                 || self.clip.is_some()
-                || self.after_view.is_some()
+                || !self.after_view.is_empty()
                 || self.after_upload.is_some()
                 || self.leaving.is_some()
                 || self.installed_note.is_some()
@@ -5875,7 +5875,7 @@ mod dialogs {
 
         /// One of those in front of the questions that Esc answers.
         fn over_questions(&self) -> bool {
-            self.before_view.is_some() || self.qr.is_some() || self.text_upload.is_some() || self.link_upload.is_some() || self.import_report.is_some() || self.import.is_some()
+            !self.before_view.is_empty() || self.qr.is_some() || self.text_upload.is_some() || self.link_upload.is_some() || self.import_report.is_some() || self.import.is_some()
         }
 
         /// What's open over the page, the one in front last.
@@ -6419,13 +6419,13 @@ mod dialogs {
         /// When the review window couldn't open, and for pictures of the app: the capture and its
         /// steps, changed before they run.
         fn after_capture_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-            let v = self.after_view.as_mut()?;
+            let v = self.after_view.front_mut()?;
             let mut body = col().child(picture(Source::Image(&v.img), (600.0, 260.0), window, cx)).child(small(format!("{} × {} pixels · tick what happens to it", v.img.width(), v.img.height())));
             if let Some(steps) = v.pending.steps.as_mut() {
                 let mut columns = [(); 3].map(|_| col().gap(px(4.0)));
                 for (i, (name, on)) in steps.rows().into_iter().enumerate() {
                     let set = App::with(cx, move |app, on, _, _| {
-                        if let Some(s) = app.after_view.as_mut().and_then(|v| v.pending.steps.as_mut()) {
+                        if let Some(s) = app.after_view.front_mut().and_then(|v| v.pending.steps.as_mut()) {
                             *s.rows()[i].1 = on;
                         }
                     });
@@ -6434,7 +6434,7 @@ mod dialogs {
                 body = body.child(div().flex().gap(px(14.0)).children(columns));
             }
             let go = App::on(cx, |app, _, cx| {
-                if let Some(v) = app.after_view.take() {
+                if let Some(v) = app.after_view.pop_front() {
                     app.apply_capture(v, cx);
                 }
             });
@@ -6443,17 +6443,17 @@ mod dialogs {
         }
 
         fn drop_capture(&mut self) {
-            self.after_view = None;
+            self.after_view.pop_front();
             self.toast("Capture dropped.", false);
         }
 
         /// ShareX's before-upload window: the file that's about to go, to say yes or no.
         fn before_upload_view(&self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-            let v = self.before_view.as_ref()?;
+            let v = self.before_view.front()?;
             let answer = App::with(cx, |app, k: usize, _, _| {
                 if k == 0 {
                     app.keep_file();
-                } else if let Some(v) = app.before_view.take() {
+                } else if let Some(v) = app.before_view.pop_front() {
                     tasks::start_upload_with(app.shared.clone(), v.item, v.delete);
                 }
             });
@@ -6466,7 +6466,7 @@ mod dialogs {
         }
 
         fn keep_file(&mut self) {
-            self.before_view = None;
+            self.before_view.pop_front();
             self.toast("Not uploaded; the file is kept.", false);
         }
 
