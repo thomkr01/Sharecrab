@@ -102,8 +102,9 @@ impl Tool {
 pub enum Shape {
     Rect { a: Pos2, b: Pos2, color: Color32, width: f32, fill: bool, angle: f32 },
     Ellipse { a: Pos2, b: Pos2, color: Color32, width: f32, fill: bool, angle: f32 },
-    Arrow { a: Pos2, b: Pos2, color: Color32, width: f32 },
-    Line { a: Pos2, b: Pos2, color: Color32, width: f32 },
+    /// `bends`: the points it goes through on its way, in a smooth curve.
+    Arrow { a: Pos2, b: Pos2, bends: Vec<Pos2>, color: Color32, width: f32 },
+    Line { a: Pos2, b: Pos2, bends: Vec<Pos2>, color: Color32, width: f32 },
     Pen { points: Vec<Pos2>, color: Color32, width: f32 },
     Highlight { a: Pos2, b: Pos2, color: Color32, angle: f32 },
     Text { pos: Pos2, text: String, color: Color32, size: f32, angle: f32 },
@@ -231,16 +232,16 @@ enum SelDrag {
     /// The turning grip: about `center`, from the pointer's first direction `start`; `base` is
     /// the single shape's turn before (0 for several), `turned` the turn now (shown).
     Rotate { center: Pos2, start: f32, base: f32, turned: f32, orig: Vec<Shape> },
-    /// One end of a single line or arrow (false: its start).
-    End { end: bool, orig: Vec<Shape> },
+    /// A point of a single line or arrow: its start, its bends in order, its end.
+    Point { i: usize, orig: Vec<Shape> },
     Marquee { a: Pos2, b: Pos2 },
 }
 
-/// A grip on the selection: a side or corner of its box, or an end of a line.
+/// A grip on the selection: a side or corner of its box, or an end or a bend of a line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Handle {
     Side(i8, i8),
-    End(bool),
+    Point(usize),
     /// The round grip above the selection that turns it.
     Rotate,
 }
@@ -457,6 +458,7 @@ impl Editor {
             return;
         }
         self.commit_typing();
+        self.sel_drag = None;
         self.snapshot();
         let start = self.shapes.len();
         for mut s in shapes {
@@ -707,17 +709,52 @@ impl Editor {
         self.selection_bounds().filter(|r| r.is_finite()).map(|r| (r, 0.0))
     }
 
-    /// The grips of the selection, on screen: both ends of a single line or arrow, else the
+    /// The one selected line or arrow: its place in the drawing order and its points.
+    fn one_line(&self) -> Option<(usize, Vec<Pos2>)> {
+        match self.selected[..] {
+            [i] => Some((i, self.shapes.get(i).and_then(line_points)?)),
+            _ => None,
+        }
+    }
+
+    /// The bend of the one selected line or arrow at a place in the picture.
+    fn bend_at(&self, p: Pos2) -> Option<usize> {
+        match self.handle_at(self.to_screen(p)) {
+            Some(Handle::Point(i)) if i > 0 && self.one_line().is_some_and(|(_, pts)| i + 1 < pts.len()) => Some(i - 1),
+            _ => None,
+        }
+    }
+
+    /// A new bend in the selected line or arrow, on it where it was right-clicked.
+    fn add_bend(&mut self) {
+        let (Some((i, pts)), Some(p)) = (self.one_line(), self.menu_at) else { return };
+        let near = (0..pts.len() - 1).flat_map(|n| piece(&pts, n).windows(2).map(|w| (n, seg_near(p, w[0], w[1]))).collect::<Vec<_>>());
+        let Some((n, at)) = near.min_by(|x, y| x.1.distance(p).total_cmp(&y.1.distance(p))) else { return };
+        self.snapshot();
+        if let Shape::Arrow { bends, .. } | Shape::Line { bends, .. } = &mut self.shapes[i] {
+            bends.insert(n, at);
+        }
+        self.sel_snapped = false;
+    }
+
+    fn remove_bend(&mut self) {
+        let (Some((i, _)), Some(k)) = (self.one_line(), self.menu_at.and_then(|p| self.bend_at(p))) else { return };
+        self.snapshot();
+        if let Shape::Arrow { bends, .. } | Shape::Line { bends, .. } = &mut self.shapes[i] {
+            bends.remove(k);
+        }
+        self.sel_snapped = false;
+    }
+
+    /// The grips of the selection, on screen: the ends and bends of a single line or arrow, else the
     /// corners and sides of the selection's box (corners only for text and steps, which keep
     /// their shape), and the turning grip above it.
     fn handles(&self, to_screen: &dyn Fn(Pos2) -> Pos2) -> Vec<(Handle, Pos2)> {
         if self.tool != Tool::Select || self.selected.is_empty() || self.typing.is_some() {
             return Vec::new();
         }
-        if self.selected.len() == 1 {
-            if let Some(Shape::Line { a, b, .. } | Shape::Arrow { a, b, .. }) = self.shapes.get(self.selected[0]) {
-                return vec![(Handle::End(false), to_screen(*a)), (Handle::End(true), to_screen(*b))];
-            }
+        if let Some((_, pts)) = self.one_line() {
+            return pts.into_iter().enumerate().map(|(i, p)| (Handle::Point(i), to_screen(p))).collect();
         }
         let Some((r, angle)) = self.sel_frame() else { return Vec::new() };
         let corners_only = self.selected.iter().all(|&i| matches!(self.shapes.get(i), Some(Shape::Text { .. } | Shape::Step { .. })));
@@ -860,22 +897,23 @@ impl Editor {
                 }
                 self.sel_drag = Some(SelDrag::Resize { sx, sy, start, from, angle, orig });
             }
-            Some(SelDrag::End { end, orig }) => {
-                // Shift: straight from its other end.
-                let other = match sel.first().and_then(|&i| self.shapes.get(i)) {
-                    Some(Shape::Line { a, b, .. } | Shape::Arrow { a, b, .. }) if keep_shape => Some(if end { *a } else { *b }),
-                    _ => None,
-                };
-                let q = match other {
-                    Some(o) => self.straight(o, p, false, 0.0, &sel, tol, alt),
-                    None => self.snap_point(p, &sel, tol, alt),
-                };
-                if let (Some(&i), true) = (sel.first(), sel.len() == 1) {
-                    if let Some(Shape::Line { a, b, .. } | Shape::Arrow { a, b, .. }) = self.shapes.get_mut(i) {
-                        if end { *b = q } else { *a = q }
-                    }
+            Some(SelDrag::Point { i, orig }) => {
+                if let Some((s, pts)) = self.one_line() {
+                    // Shift: straight from the point next to it.
+                    let q = if keep_shape {
+                        self.straight(pts.get(if i == 0 { 1 } else { i - 1 }).copied().unwrap_or(p), p, false, 0.0, &sel, tol, alt)
+                    } else {
+                        self.snap_point(p, &sel, tol, alt)
+                    };
+                    let mut n = 0;
+                    each_point(&mut self.shapes[s], |x| {
+                        if n == i {
+                            *x = q;
+                        }
+                        n += 1;
+                    });
                 }
-                self.sel_drag = Some(SelDrag::End { end, orig });
+                self.sel_drag = Some(SelDrag::Point { i, orig });
             }
             Some(SelDrag::Marquee { a, .. }) => self.sel_drag = Some(SelDrag::Marquee { a, b: p }),
             None => {}
@@ -885,7 +923,7 @@ impl Editor {
     /// A Select drag ended: a move or resize is one undo step; a box picks what's wholly inside it.
     fn end_select_drag(&mut self, min_size: f32) {
         match self.sel_drag.take() {
-            Some(SelDrag::Move { orig, .. } | SelDrag::Resize { orig, .. } | SelDrag::End { orig, .. } | SelDrag::Rotate { orig, .. }) => {
+            Some(SelDrag::Move { orig, .. } | SelDrag::Resize { orig, .. } | SelDrag::Point { orig, .. } | SelDrag::Rotate { orig, .. }) => {
                 if orig != self.shapes {
                     self.undo.push((self.base.clone(), orig, self.step));
                     if self.undo.len() > 60 {
@@ -1058,8 +1096,8 @@ impl Editor {
         Some(match self.tool {
             Tool::Rect => Shape::Rect { a, b, color, width, fill, angle: 0.0 },
             Tool::Ellipse => Shape::Ellipse { a, b, color, width, fill, angle: 0.0 },
-            Tool::Arrow => Shape::Arrow { a, b, color, width },
-            Tool::Line => Shape::Line { a, b, color, width },
+            Tool::Arrow => Shape::Arrow { a, b, bends: Vec::new(), color, width },
+            Tool::Line => Shape::Line { a, b, bends: Vec::new(), color, width },
             Tool::Pen => Shape::Pen { points: vec![a, b], color, width },
             Tool::Highlight => Shape::Highlight { a, b, color, angle: 0.0 },
             _ => return None,
@@ -1072,7 +1110,7 @@ impl Editor {
         let c = Pos2::new(w * 0.35, h * 0.45);
         self.shapes.push(Shape::Rect { a: c - vec2(w * 0.12, h * 0.08), b: c + vec2(w * 0.12, h * 0.08), color: COLORS[0], width: 6.0, fill: false, angle: 0.35 });
         self.shapes.push(Shape::Text { pos: c + vec2(w * 0.2, -h * 0.03), text: "Turned and lined up".into(), color: COLORS[2], size: (h * 0.05).max(20.0), angle: 0.0 });
-        self.shapes.push(Shape::Arrow { a: c + vec2(-w * 0.25, h * 0.25), b: c + vec2(-w * 0.13, h * 0.1), color: COLORS[4], width: 6.0 });
+        self.shapes.push(Shape::Arrow { a: c + vec2(-w * 0.25, h * 0.25), b: c + vec2(-w * 0.13, h * 0.1), bends: vec![], color: COLORS[4], width: 6.0 });
         self.tool = Tool::Select;
         self.selected = vec![0];
         self.recent_colors = vec![COLORS[4], COLORS[1], Color32::from_rgba_unmultiplied(120, 200, 80, 160)];
@@ -1275,7 +1313,8 @@ fn bounds(s: &Shape) -> Rect {
         };
     }
     match s {
-        Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } | Shape::Highlight { a, b, .. } => Rect::from_two_pos(*a, *b),
+        Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Highlight { a, b, .. } => Rect::from_two_pos(*a, *b),
+        Shape::Arrow { a, b, bends, .. } | Shape::Line { a, b, bends, .. } => hull(&curve(*a, bends, *b)),
         Shape::Pen { points, .. } => hull(points),
         Shape::Text { pos, text, size, .. } => text_rect(*pos, text, *size),
         Shape::Step { pos, size, .. } => Rect::from_center_size(*pos, Vec2::splat(size * 1.5)),
@@ -1310,9 +1349,10 @@ fn outer_bounds(s: &Shape) -> Rect {
         };
     }
     match s {
-        Shape::Arrow { a, b, width, .. } => {
-            let (_, head) = arrow_head(*a, *b, *width);
-            head.iter().fold(Rect::from_min_max(*a, *a).expand(width / 2.0), |r, p| r.union(Rect::from_min_max(*p, *p)))
+        Shape::Arrow { a, b, bends, width, .. } => {
+            let (shaft, head) = arrow_parts(*a, bends, *b, *width);
+            let shaft = if bends.is_empty() { &shaft[..1] } else { &shaft };
+            hull(shaft).expand(width / 2.0).union(hull(&head))
         }
         _ => bounds(s).expand(line_pad(s)),
     }
@@ -1347,13 +1387,8 @@ fn rotate_shape(s: &mut Shape, about: Pos2, d: f32) {
         return;
     }
     match s {
-        Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } => {
-            *a = rotate_about(*a, about, d);
-            *b = rotate_about(*b, about, d);
-        }
-        Shape::Pen { points, .. } => points.iter_mut().for_each(|p| *p = rotate_about(*p, about, d)),
         Shape::Step { pos, .. } => *pos = rotate_about(*pos, about, d),
-        _ => {}
+        _ => each_point(s, |p| *p = rotate_about(*p, about, d)),
     }
 }
 
@@ -1610,7 +1645,7 @@ impl Editor {
         let orig = self.shapes.clone();
         let (from, angle) = self.sel_frame().unwrap_or((Rect::NOTHING, 0.0));
         self.sel_drag = Some(match self.handle_at(p) {
-            Some(Handle::End(end)) => SelDrag::End { end, orig },
+            Some(Handle::Point(i)) => SelDrag::Point { i, orig },
             Some(Handle::Side(sx, sy)) => SelDrag::Resize { sx, sy, start: a, from, angle, orig },
             Some(Handle::Rotate) => {
                 let center = from.center();
@@ -1745,6 +1780,10 @@ impl Editor {
         self.commit_typing();
         let at = self.to_img(p);
         self.menu_at = Some(at);
+        // A point of the selected line keeps it selected, whatever is drawn over it.
+        if matches!(self.handle_at(p), Some(Handle::Point(_))) {
+            return;
+        }
         match self.hit_at(at, self.tol()) {
             Some(i) => {
                 if !self.selected.contains(&i) {
@@ -1780,7 +1819,7 @@ impl Editor {
                     Some(Handle::Side(_, 0)) => CursorStyle::ResizeLeftRight,
                     Some(Handle::Side(a, b)) if a == b => CursorStyle::ResizeUpLeftDownRight,
                     Some(Handle::Side(..)) => CursorStyle::ResizeUpRightDownLeft,
-                    Some(Handle::End(_)) => CursorStyle::Crosshair,
+                    Some(Handle::Point(_)) => CursorStyle::Crosshair,
                     _ if self.pick_at(self.to_img(p)).is_some() => CursorStyle::OpenHand,
                     _ => CursorStyle::Arrow,
                 },
@@ -2120,6 +2159,10 @@ impl Editor {
             let copy: Act = Rc::new(move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(t.clone())));
             [item(true, "Edit text", "Enter", |e| e.edit_text(e.selected[0])), line(true, "Copy the words", "", copy)]
         });
+        let bend = self.one_line().map(|_| match self.menu_at.and_then(|p| self.bend_at(p)) {
+            Some(_) => item(true, "Remove bend", "", Self::remove_bend),
+            None => item(true, "Add bend", "", Self::add_bend),
+        });
         let copy = item(true, "Copy", "Ctrl+C", |e| {
             e.copy_selected();
         });
@@ -2135,6 +2178,7 @@ impl Editor {
             .child(item(true, "Delete", "Del", Self::delete_selected))
             .child(between())
             .children(words.into_iter().flatten())
+            .children(bend)
             .child(item(true, "Turn right 90°", "Ctrl+R", |e| e.turn_selected(FRAC_PI_2)))
             .child(item(true, "Turn left 90°", "Ctrl+Shift+R", |e| e.turn_selected(-FRAC_PI_2)))
             .child(item(true, "Bring to front", "", |e| e.restack_selected(true)))
@@ -2228,11 +2272,14 @@ impl Editor {
         }
         if !matches!(self.sel_drag, Some(SelDrag::Move { .. })) {
             let frame_angle = self.sel_frame().map(|f| f.1).unwrap_or(0.0);
-            for (h, p) in self.handles(&to_screen) {
+            let grips = self.handles(&to_screen);
+            for &(h, p) in &grips {
                 match h {
-                    Handle::End(_) => {
-                        b.dot(p, 5.0, Color32::WHITE);
-                        b.ring(p, 5.0, 1.5, accent);
+                    Handle::Point(i) => {
+                        // Bends are filled, the ends are open.
+                        let bend = i > 0 && i + 1 < grips.len();
+                        b.dot(p, 5.0, if bend { accent } else { Color32::WHITE });
+                        b.ring(p, 5.0, 1.5, if bend { Color32::WHITE } else { accent });
                     }
                     Handle::Side(..) => {
                         let corners = corners(Rect::from_center_size(p, vec2(9.0, 9.0)), frame_angle);
@@ -2371,10 +2418,71 @@ impl Render for Editor {
     }
 }
 
-fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+/// The nearest place to `p` on the way from `a` to `b`.
+fn seg_near(p: Pos2, a: Pos2, b: Pos2) -> Pos2 {
     let ab = b - a;
     let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-    (a + ab * t).distance(p)
+    a + ab * t
+}
+
+fn path_dist(p: Pos2, path: &[Pos2]) -> f32 {
+    path.windows(2).map(|w| seg_near(p, w[0], w[1]).distance(p)).fold(f32::INFINITY, f32::min)
+}
+
+/// The points of a line or arrow: its start, its bends, its end.
+fn line_points(s: &Shape) -> Option<Vec<Pos2>> {
+    match s {
+        Shape::Arrow { a, b, bends, .. } | Shape::Line { a, b, bends, .. } => Some([&[*a], &bends[..], &[*b]].concat()),
+        _ => None,
+    }
+}
+
+/// Every point of a line, an arrow (in order) or the pen.
+fn each_point(s: &mut Shape, mut f: impl FnMut(&mut Pos2)) {
+    match s {
+        Shape::Arrow { a, b, bends, .. } | Shape::Line { a, b, bends, .. } => {
+            f(a);
+            bends.iter_mut().for_each(&mut f);
+            f(b);
+        }
+        Shape::Pen { points, .. } => points.iter_mut().for_each(f),
+        _ => {}
+    }
+}
+
+/// The way from point `n` to the next in a smooth curve through all of them, as short straight
+/// pieces. With only two points it's straight; with one between them it's one even arc.
+fn piece(pts: &[Pos2], n: usize) -> Vec<Pos2> {
+    let last = pts.len() - 2;
+    if last == 0 {
+        return pts.to_vec();
+    }
+    // The time each way takes grows with the root of its length: no loops where points are uneven.
+    let time = |i: usize| pts[i].distance(pts[i + 1]).sqrt().max(0.01);
+    let speed = |i: usize| (pts[i + 1] - pts[i]) / time(i);
+    // The speed through a point between two ways, and at the ends as an even arc has it.
+    let through = |i: usize| (speed(i) * time(i - 1) + speed(i - 1) * time(i)) / (time(i - 1) + time(i));
+    let v0 = if n == 0 { speed(0) * 2.0 - through(1) } else { through(n) };
+    let v1 = if n == last { speed(last) * 2.0 - through(last) } else { through(n + 1) };
+    let (p0, p1, h) = (pts[n], pts[n + 1], time(n));
+    let steps = (p0.distance(p1) / 4.0).clamp(16.0, 96.0) as usize;
+    (0..=steps)
+        .map(|k| {
+            let t = k as f32 / steps as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            p0 + (p1 - p0) * (3.0 * t2 - 2.0 * t3) + v0 * (h * (t3 - 2.0 * t2 + t)) + v1 * (h * (t3 - t2))
+        })
+        .collect()
+}
+
+/// A line's whole way from `a` to `b` through its bends.
+fn curve(a: Pos2, bends: &[Pos2], b: Pos2) -> Vec<Pos2> {
+    let pts = [&[a], bends, &[b]].concat();
+    let mut way = vec![a];
+    for n in 0..pts.len() - 1 {
+        way.extend_from_slice(&piece(&pts, n)[1..]);
+    }
+    way
 }
 
 /// Whether a point is on a shape: 2 on it, 1 inside an outline (a weaker pick), 0 not.
@@ -2418,14 +2526,13 @@ fn hit(s: &Shape, p: Pos2, tol: f32) -> u8 {
                 0
             }
         }
-        Shape::Line { a, b, width, .. } => on(seg_dist(p, *a, *b) <= width / 2.0 + tol),
-        Shape::Arrow { a, b, width, .. } => on(seg_dist(p, *a, *b) <= width * 1.75 + tol),
+        Shape::Line { a, b, bends, width, .. } => on(path_dist(p, &curve(*a, bends, *b)) <= width / 2.0 + tol),
+        Shape::Arrow { a, b, bends, width, .. } => on(path_dist(p, &curve(*a, bends, *b)) <= width * 1.75 + tol),
         Shape::Pen { points, width, .. } => {
             let m = width / 2.0 + tol;
             on(match points.len() {
-                0 => false,
                 1 => points[0].distance(p) <= m,
-                _ => points.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= m),
+                _ => path_dist(p, points) <= m,
             })
         }
         Shape::Highlight { a, b, .. } => on(Rect::from_two_pos(*a, *b).expand(tol).contains(p)),
@@ -2436,11 +2543,11 @@ fn hit(s: &Shape, p: Pos2, tol: f32) -> u8 {
 
 fn shift(s: &mut Shape, d: Vec2) {
     match s {
-        Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } | Shape::Highlight { a, b, .. } => {
+        Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Highlight { a, b, .. } => {
             *a += d;
             *b += d;
         }
-        Shape::Pen { points, .. } => points.iter_mut().for_each(|p| *p += d),
+        Shape::Arrow { .. } | Shape::Line { .. } | Shape::Pen { .. } => each_point(s, |p| *p += d),
         Shape::Text { pos, .. } | Shape::Step { pos, .. } => *pos += d,
     }
 }
@@ -2467,11 +2574,11 @@ fn remap(s: &mut Shape, from: Rect, to: Rect) {
         return;
     }
     match s {
-        Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Arrow { a, b, .. } | Shape::Line { a, b, .. } | Shape::Highlight { a, b, .. } => {
+        Shape::Rect { a, b, .. } | Shape::Ellipse { a, b, .. } | Shape::Highlight { a, b, .. } => {
             *a = m(*a);
             *b = m(*b);
         }
-        Shape::Pen { points, .. } => points.iter_mut().for_each(|p| *p = m(*p)),
+        Shape::Arrow { .. } | Shape::Line { .. } | Shape::Pen { .. } => each_point(s, |p| *p = m(*p)),
         Shape::Text { pos, size, .. } => {
             *pos = m(*pos);
             *size = (*size * ky).clamp(4.0, 400.0);
@@ -2600,17 +2707,37 @@ fn highlight_color(c: Color32) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, (90 * a as u32 / 255) as u8)
 }
 
-fn arrow_head(a: Pos2, b: Pos2, width: f32) -> (Pos2, [Pos2; 3]) {
-    let dir = (b - a).normalized();
-    let len = (width * 3.5).max(12.0).min((b - a).length() * 0.6);
-    let base = b - dir * len;
+/// An arrow's line up to its head, and the head's corners. The head points along the last part.
+fn arrow_parts(a: Pos2, bends: &[Pos2], b: Pos2, width: f32) -> (Vec<Pos2>, [Pos2; 3]) {
+    let mut way = curve(a, bends, b);
+    let all: f32 = way.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let len = (width * 3.5).max(12.0).min(all * 0.6);
+    // Back along the way to where the head starts.
+    let mut left = len;
+    let mut base = b;
+    while let Some(p) = way.pop() {
+        let step = p.distance(base);
+        if step >= left {
+            base = base + (p - base).normalized() * left;
+            way.push(p);
+            break;
+        }
+        left -= step;
+        base = p;
+    }
+    let dir = (b - base).normalized();
     let n = vec2(-dir.y, dir.x) * len * 0.55;
-    (base + dir * 1.0, [b, base + n, base - n])
+    way.push(base + dir * 1.0);
+    (way, [b, base + n, base - n])
 }
 
 /// On screen, scaled.
 fn paint_shape(br: &mut Brush, s: &Shape, to_screen: &dyn Fn(Pos2) -> Pos2, scale: f32) {
     let poly = |r: Rect, a: f32| corners(r, a).map(to_screen);
+    let way = |br: &mut Brush, pts: &[Pos2], w: f32, c: Color32| match pts {
+        [a, b] => br.line(to_screen(*a), to_screen(*b), w, c),
+        _ => br.path(&pts.iter().map(|p| to_screen(*p)).collect::<Vec<_>>(), false, w, c),
+    };
     match s {
         Shape::Rect { a, b, color, width, fill, angle } => {
             let r = Rect::from_two_pos(*a, *b);
@@ -2632,12 +2759,12 @@ fn paint_shape(br: &mut Brush, s: &Shape, to_screen: &dyn Fn(Pos2) -> Pos2, scal
                 .collect();
             if *fill { br.poly(&pts, *color) } else { br.path(&pts, true, width * scale, *color) }
         }
-        Shape::Arrow { a, b, color, width } => {
-            let (base, head) = arrow_head(*a, *b, *width);
-            br.line(to_screen(*a), to_screen(base), width * scale, *color);
+        Shape::Arrow { a, b, bends, color, width } => {
+            let (shaft, head) = arrow_parts(*a, bends, *b, *width);
+            way(br, &shaft, width * scale, *color);
             br.poly(&head.map(to_screen), *color);
         }
-        Shape::Line { a, b, color, width } => br.line(to_screen(*a), to_screen(*b), width * scale, *color),
+        Shape::Line { a, b, bends, color, width } => way(br, &curve(*a, bends, *b), width * scale, *color),
         Shape::Pen { points, color, width } => {
             let pts: Vec<Pos2> = points.iter().map(|q| to_screen(*q)).collect();
             br.path(&pts, false, width * scale, *color);
@@ -2731,6 +2858,16 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
     };
     let stroke_of = |width: f32| TStroke { width: width.max(0.5), line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
     let rect_of = |a: Pos2, b: Pos2| tiny_skia::Rect::from_ltrb(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x).max(a.x.min(b.x) + 0.5), a.y.max(b.y).max(a.y.min(b.y) + 0.5));
+    let path_of = |pts: &[Pos2]| {
+        let mut pb = PathBuilder::new();
+        let f = pts.first()?;
+        pb.move_to(f.x, f.y);
+        pts[1..].iter().for_each(|q| pb.line_to(q.x, q.y));
+        if pts.len() == 1 {
+            pb.line_to(f.x + 0.1, f.y);
+        }
+        pb.finish()
+    };
     let id = Transform::identity();
     let mut texts: Vec<(Pos2, String, Color32, f32, bool, f32)> = Vec::new();
     // A turn about the middle of a box (degrees for tiny-skia).
@@ -2764,12 +2901,9 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
                     }
                 }
             }
-            Shape::Arrow { a, b, color, width } => {
-                let (base_pt, head) = arrow_head(*a, *b, *width);
-                let mut pb = PathBuilder::new();
-                pb.move_to(a.x, a.y);
-                pb.line_to(base_pt.x, base_pt.y);
-                if let Some(path) = pb.finish() {
+            Shape::Arrow { a, b, bends, color, width } => {
+                let (shaft, head) = arrow_parts(*a, bends, *b, *width);
+                if let Some(path) = path_of(&shaft) {
                     pm.stroke_path(&path, &paint_of(*color), &stroke_of(*width), id, None);
                 }
                 let mut pb = PathBuilder::new();
@@ -2781,26 +2915,13 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
                     pm.fill_path(&path, &paint_of(*color), FillRule::Winding, id, None);
                 }
             }
-            Shape::Line { a, b, color, width } => {
-                let mut pb = PathBuilder::new();
-                pb.move_to(a.x, a.y);
-                pb.line_to(b.x, b.y);
-                if let Some(path) = pb.finish() {
+            Shape::Line { a, b, bends, color, width } => {
+                if let Some(path) = path_of(&curve(*a, bends, *b)) {
                     pm.stroke_path(&path, &paint_of(*color), &stroke_of(*width), id, None);
                 }
             }
             Shape::Pen { points, color, width } => {
-                let mut pb = PathBuilder::new();
-                if let Some(f) = points.first() {
-                    pb.move_to(f.x, f.y);
-                    for q in points.iter().skip(1) {
-                        pb.line_to(q.x, q.y);
-                    }
-                    if points.len() == 1 {
-                        pb.line_to(f.x + 0.1, f.y);
-                    }
-                }
-                if let Some(path) = pb.finish() {
+                if let Some(path) = path_of(points) {
                     pm.stroke_path(&path, &paint_of(*color), &stroke_of(*width), id, None);
                 }
             }
@@ -2945,7 +3066,7 @@ mod tests {
         let mut e = Editor::new(base, None, None);
         let red = COLORS[0];
         e.add_for_test(Shape::Rect { a: Pos2::new(10.0, 10.0), b: Pos2::new(60.0, 50.0), color: red, width: 4.0, fill: false, angle: 0.0 });
-        e.add_for_test(Shape::Arrow { a: Pos2::new(80.0, 100.0), b: Pos2::new(180.0, 20.0), color: red, width: 4.0 });
+        e.add_for_test(Shape::Arrow { a: Pos2::new(80.0, 100.0), b: Pos2::new(180.0, 20.0), bends: vec![], color: red, width: 4.0 });
         e.add_for_test(Shape::Text { pos: Pos2::new(10.0, 70.0), text: "Hi".into(), color: Color32::BLACK, size: 30.0, angle: 0.0 });
         e.add_for_test(Shape::Step { pos: Pos2::new(150.0, 90.0), n: 3, color: red, size: 24.0 });
         let out = e.flatten();
@@ -2975,7 +3096,7 @@ mod tests {
         let red = COLORS[0];
         e.add_for_test(Shape::Rect { a: Pos2::new(100.0, 100.0), b: Pos2::new(200.0, 160.0), color: red, width: 4.0, fill: false, angle: 0.0 });
         e.add_for_test(Shape::Text { pos: Pos2::new(250.0, 40.0), text: "Note".into(), color: red, size: 20.0, angle: 0.0 });
-        e.add_for_test(Shape::Line { a: Pos2::new(20.0, 250.0), b: Pos2::new(80.0, 250.0), color: red, width: 3.0 });
+        e.add_for_test(Shape::Line { a: Pos2::new(20.0, 250.0), b: Pos2::new(80.0, 250.0), bends: vec![], color: red, width: 3.0 });
 
         // A click on the box's edge picks it; inside it too when nothing else is there.
         assert_eq!(e.hit_at(Pos2::new(101.0, 130.0), 5.0), Some(0));
@@ -3270,7 +3391,7 @@ mod tests {
         e.tool = Tool::Select;
         e.guides = false;
         e.selected = vec![0];
-        e.sel_drag = Some(SelDrag::End { end: true, orig: e.shapes.clone() });
+        e.sel_drag = Some(SelDrag::Point { i: 1, orig: e.shapes.clone() });
         e.drag_select(p(212.0, 380.0), 5.0, false, true);
         assert!(matches!(e.shapes[0], Shape::Arrow { a, b, .. } if a.x == b.x && (b.y - 380.0).abs() < 0.1), "{:?}", e.shapes[0]);
         // A corner with Shift: the line shown is the one its side is on.
@@ -3299,6 +3420,79 @@ mod tests {
         assert!((h - 320.0).abs() < 0.01 && g.is_empty(), "{h} {g:?}");
         let (h, g) = pull(p(420.0, 200.0), 100.0, p(420.0, 107.0));
         assert!((h - 7.0).abs() < 0.01 && g.is_empty(), "{h} {g:?}");
+    }
+
+    /// Bends: added where the arrow is right-clicked, dragged, removed; one undo step each. The
+    /// arrow is picked, moved, turned, stretched and saved along its curve.
+    #[test]
+    fn arrows_bend() {
+        let right = |e: &mut Editor, at: Pos2| {
+            point(e, Press::Down, MouseButton::Right, at);
+            point(e, Press::Up, MouseButton::Right, at);
+        };
+        let pts = |e: &Editor| line_points(&e.shapes[0]).unwrap();
+        let near = |a: Pos2, b: Pos2| a.distance(b) < 0.6;
+        let p = Pos2::new;
+        let mut e = white(900, 700);
+        e.guides = false;
+        e.add_for_test(Shape::Arrow { a: p(100.0, 300.0), b: p(500.0, 300.0), bends: vec![], color: Color32::BLACK, width: 6.0 });
+        let straight = e.flatten();
+        right(&mut e, p(300.0, 303.0));
+        assert_eq!(e.selected, [0]);
+        e.add_bend();
+        assert!(near(pts(&e)[1], p(300.0, 300.0)), "on the arrow itself: {:?}", pts(&e));
+        assert_eq!(e.flatten(), straight, "a new bend changes nothing yet");
+        // Pulled up, then another one in the second half, pulled down.
+        drag(&mut e, p(300.0, 300.0), p(300.0, 200.0));
+        assert!(near(pts(&e)[1], p(300.0, 200.0)), "{:?}", pts(&e));
+        assert_eq!(e.undo.len(), 3);
+        let one = e.shapes[0].clone();
+        let on = curve(p(100.0, 300.0), &pts(&e)[1..2], p(500.0, 300.0));
+        // One bend in the middle makes an even arc.
+        let spot = on.iter().copied().min_by(|a, b| (a.x - 400.0).abs().total_cmp(&(b.x - 400.0).abs())).unwrap();
+        assert!((spot.y - 225.0).abs() < 2.0, "{spot:?}");
+        right(&mut e, spot);
+        assert!(e.bend_at(spot).is_none());
+        e.add_bend();
+        assert!(near(pts(&e)[2], spot), "in order: {:?}", pts(&e));
+        drag(&mut e, spot, p(420.0, 400.0));
+        let two = pts(&e);
+        assert!(near(two[2], p(420.0, 400.0)) && near(two[1], p(300.0, 200.0)) && near(two[3], p(500.0, 300.0)), "{two:?}");
+        // The curve goes through every point, and is picked there and not on the old straight line.
+        assert!(two.iter().all(|&q| hit(&e.shapes[0], q, 1.0) == 2));
+        assert_eq!(hit(&e.shapes[0], p(200.0, 300.0), 2.0), 0);
+        // Dragged beside its points it moves as a whole.
+        let way = curve(two[0], &two[1..3], two[3]);
+        let grab = way[way.len() / 6];
+        drag(&mut e, grab, grab + vec2(50.0, 40.0));
+        assert!(pts(&e).iter().zip(&two).all(|(a, b)| near(*a, *b + vec2(50.0, 40.0))), "{:?}", pts(&e));
+        e.undo();
+        assert_eq!(pts(&e), two);
+        // Saved along the curve, inside the box it's said to take.
+        let (img, r) = (e.flatten(), outer_bounds(&e.shapes[0]));
+        assert!(img.get_pixel(300, 200)[0] < 60 && img.get_pixel(200, 300)[0] > 200);
+        let dark = img.enumerate_pixels().filter(|x| x.2[0] < 128).fold(Rect::NOTHING, |r, x| r.union(Rect::from_min_size(p(x.0 as f32, x.1 as f32), vec2(1.0, 1.0))));
+        assert!(r.expand(1.0).contains_rect(dark) && dark.expand(2.0).contains_rect(r), "{dark:?} in {r:?}");
+        // The head points along the last part: here back up to the right.
+        let (_, head) = arrow_parts(two[0], &two[1..3], two[3], 6.0);
+        let dir = head[0] - head[1].lerp(head[2], 0.5);
+        assert!(dir.x > 0.0 && dir.y < -dir.x, "{dir:?}");
+        // Turned and stretched, every point goes along.
+        let mut s = e.shapes[0].clone();
+        rotate_shape(&mut s, p(0.0, 0.0), std::f32::consts::PI);
+        assert!(line_points(&s).unwrap().iter().zip(&two).all(|(a, b)| near(*a, p(-b.x, -b.y))));
+        remap(&mut s, Rect::from_two_pos(p(0.0, 0.0), p(1.0, 1.0)), Rect::from_two_pos(p(0.0, 0.0), p(2.0, 2.0)));
+        assert!(line_points(&s).unwrap().iter().zip(&two).all(|(a, b)| near(*a, p(-2.0 * b.x, -2.0 * b.y))));
+        // Right-click on a bend: it can go again.
+        e.selected = vec![0];
+        right(&mut e, two[2]);
+        assert_eq!(e.bend_at(e.menu_at.unwrap()), Some(1));
+        e.remove_bend();
+        assert_eq!(e.shapes[0], one);
+        // Points on one spot do no harm.
+        assert!(curve(p(5.0, 5.0), &[p(5.0, 5.0), p(5.0, 5.0)], p(5.0, 5.0)).iter().all(|q| q.x.is_finite() && q.y.is_finite()));
+        let (shaft, head) = arrow_parts(p(5.0, 5.0), &[p(5.0, 5.0)], p(5.0, 5.0), 4.0);
+        assert!(shaft.iter().chain(&head).all(|q| q.x.is_finite()));
     }
 
     /// With one text selected, letters are for it and not for the tools; everything else still is
@@ -3514,11 +3708,11 @@ mod tests {
 
         let base = RgbaImage::from_pixel(200, 200, image::Rgba([0, 0, 0, 255]));
         let mut e = Editor::new(base, None, None);
-        e.add_for_test(Shape::Arrow { a: Pos2::new(10.0, 10.0), b: Pos2::new(50.0, 10.0), color: Color32::WHITE, width: 4.0 });
+        e.add_for_test(Shape::Arrow { a: Pos2::new(10.0, 10.0), b: Pos2::new(50.0, 10.0), bends: vec![], color: Color32::WHITE, width: 4.0 });
         e.tool = Tool::Select;
         e.selected = vec![0];
         assert_eq!(e.handles(&|p: Pos2| p).len(), 2);
-        e.sel_drag = Some(SelDrag::End { end: true, orig: e.shapes.clone() });
+        e.sel_drag = Some(SelDrag::Point { i: 1, orig: e.shapes.clone() });
         e.drag_select(Pos2::new(98.0, 60.0), 4.0, false, false);
         e.end_select_drag(1.0);
         // The end lands on the picture's middle (100), a guideline.
