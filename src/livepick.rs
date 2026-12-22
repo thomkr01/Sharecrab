@@ -104,6 +104,9 @@ pub fn hint(scrolls: bool) -> String {
 /// The help for a screen that is too narrow for all of it.
 pub const SHORT_HINT: &str = " Esc = cancel ";
 
+/// In a key message's lparam: the key was down before.
+pub const REPEATED: isize = 1 << 30;
+
 /// An arrow key moves the pointer by a pixel, with Shift by ten. False: it's another key.
 pub unsafe fn move_pointer(key: u16) -> bool {
     let step = if GetKeyState(VK_SHIFT as i32) < 0 { 10 } else { 1 };
@@ -532,6 +535,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 cancel_or_reset();
                 redraw(hwnd);
             } else if wp as u16 == VK_RETURN || wp as u16 == VK_F {
+                // Still down from the hotkey that opened the picker: not meant for it.
+                if lp & REPEATED != 0 {
+                    return 0;
+                }
                 with(&mut |st| {
                     st.result = Some(if wp as u16 == VK_F { st.look.screen } else { Rect { x: 0, y: 0, w: st.w, h: st.h } });
                     st.done = true;

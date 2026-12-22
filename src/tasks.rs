@@ -243,7 +243,18 @@ pub enum ClipContent {
 /// What the clipboard holds: a picture first, then copied files, then text (text that is the path
 /// of a file counts as that file).
 pub fn read_clipboard() -> Option<ClipContent> {
-    let mut cb = arboard::Clipboard::new().ok()?;
+    from_clipboard(clip_content)
+}
+
+/// Read the clipboard, for two seconds at most: the program that copied may have to make its data
+/// first, and one that hangs would hold up every capture that waits to be saved.
+pub fn from_clipboard<T: Send + 'static>(read: impl FnOnce(arboard::Clipboard) -> Option<T> + Send + 'static) -> Option<T> {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(arboard::Clipboard::new().ok().and_then(read)));
+    wait.recv_timeout(std::time::Duration::from_secs(2)).ok()?
+}
+
+fn clip_content(mut cb: arboard::Clipboard) -> Option<ClipContent> {
     if let Ok(img) = cb.get_image() {
         if let Some(rgba) = RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned()) {
             return Some(ClipContent::Picture(rgba));
@@ -359,41 +370,44 @@ pub fn saves_done() {
 /// file in the screenshots folder and uploaded (as ShareX's text upload does).
 pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
     let shared = shared.clone();
-    spawn(move || {
-        let file = |p: PathBuf| {
-            let item = Item {
-                id: history::new_id(),
-                kind: Kind::File,
-                path: p.to_string_lossy().into_owned(),
-                time: naming::now().text(),
-                unix: naming::unix_time(),
-                url: String::new(),
-                uploads: Vec::new(),
-                source: "Clipboard".into(),
-                width: 0,
-                height: 0,
-                bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
-            };
-            shared.send(Event::Captured(item.clone()));
-            start_upload(shared.clone(), item);
+    spawn(move || upload_content_here(&shared, c));
+}
+
+/// The same on this thread.
+pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
+    let file = |p: PathBuf| {
+        let item = Item {
+            id: history::new_id(),
+            kind: Kind::File,
+            path: p.to_string_lossy().into_owned(),
+            time: naming::now().text(),
+            unix: naming::unix_time(),
+            url: String::new(),
+            uploads: Vec::new(),
+            source: "Clipboard".into(),
+            width: 0,
+            height: 0,
+            bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
         };
-        match c {
-            ClipContent::Picture(rgba) => {
-                // This one is uploaded even if uploading is off.
-                let steps = Steps { upload: true, ..Steps::from(&shared.settings()) };
-                after_capture_with(&shared, rgba, NameInfo::default(), false, "Clipboard", steps);
-            }
-            ClipContent::Files(list) => list.into_iter().for_each(file),
-            ClipContent::Text(text) => {
-                let s = shared.settings();
-                let p = new_path(&s, &NameInfo::default(), false, "txt");
-                match keep(p, text.as_bytes(), &other_folders(), false) {
-                    Ok((p, _)) => file(p),
-                    Err(e) => shared.send(Event::Failed(e.says(&s))),
-                }
+        shared.send(Event::Captured(item.clone()));
+        start_upload(shared.clone(), item);
+    };
+    match c {
+        ClipContent::Picture(rgba) => {
+            // This one is uploaded even if uploading is off.
+            let steps = Steps { upload: true, ..Steps::from(&shared.settings()) };
+            after_capture_with(shared, rgba, NameInfo::default(), false, "Clipboard", steps);
+        }
+        ClipContent::Files(list) => list.into_iter().for_each(file),
+        ClipContent::Text(text) => {
+            let s = shared.settings();
+            let p = new_path(&s, &NameInfo::default(), false, "txt");
+            match keep(p, text.as_bytes(), &other_folders(), false) {
+                Ok((p, _)) => file(p),
+                Err(e) => shared.send(Event::Failed(e.says(&s))),
             }
         }
-    });
+    }
 }
 
 /// The small copy saved beside a capture (ShareX's thumbnail step): `thumbnail_width` wide, the

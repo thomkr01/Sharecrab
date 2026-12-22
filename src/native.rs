@@ -1362,12 +1362,12 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             return;
         }
         Action::PinClipboard => {
-            return tasks::after_saves(move || match arboard::Clipboard::new().and_then(|mut c| c.get_image()) {
-                Ok(i) => match RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()) {
+            return tasks::after_saves(move || match tasks::from_clipboard(|mut c| c.get_image().ok()) {
+                Some(i) => match RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()) {
                     Some(img) => shared.send(Event::Pin(Box::new(img))),
                     None => shared.send(Event::Failed("The copied picture couldn't be read.".into())),
                 },
-                Err(_) => shared.send(Event::Failed("There's no picture on the clipboard.".into())),
+                None => shared.send(Event::Failed("There's no picture on the clipboard.".into())),
             });
         }
         Action::ClosePins => return shared.send(Event::ClosePins),
@@ -1641,7 +1641,8 @@ unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden
                 let windows = capture::visible_windows(&skip);
                 if let Some(sel) = select_region(&full, screen, windows) {
                     let crop = image::imageops::crop_imm(&full, (sel.x - screen.x) as u32, (sel.y - screen.y) as u32, sel.w as u32, sel.h as u32).to_image();
-                    shared.send(Event::QrFound(crate::extras::qr_read(&crop)));
+                    let shared = shared.clone();
+                    tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&crop))));
                 }
             }
         }
@@ -1754,7 +1755,10 @@ unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: b
             None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
         },
         Action::QrScan => match game_screen() {
-            Some(img) => shared.send(Event::QrFound(crate::extras::qr_read(&img))),
+            Some(img) => {
+                let shared = shared.clone();
+                tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&img))));
+            }
             None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
         },
         Action::Ocr => match game_screen() {
@@ -2725,7 +2729,7 @@ fn say(icon: u32, title: &str, text: &str) {
 
 /// Upload the file a copied link points to.
 fn upload_link(shared: &Arc<Shared>) {
-    let link = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
+    let link = tasks::from_clipboard(|mut c| c.get_text().ok()).unwrap_or_default();
     let link = link.trim();
     if link.starts_with("http://") || link.starts_with("https://") {
         tasks::upload_from_link(shared.clone(), link.to_string());
@@ -2737,7 +2741,7 @@ fn upload_link(shared: &Arc<Shared>) {
 fn upload_clipboard(shared: &Arc<Shared>) {
     let shared = shared.clone();
     tasks::after_saves(move || match tasks::read_clipboard() {
-        Some(c) => tasks::upload_content(&shared, c),
+        Some(c) => tasks::upload_content_here(&shared, c),
         None => shared.send(Event::Failed("The clipboard has no picture, file or text to upload.".into())),
     });
 }
@@ -3056,6 +3060,10 @@ unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 cancel_or_reset();
                 InvalidateRect(hwnd, null(), 0);
             } else if wp as u16 == VK_RETURN || wp as u16 == VK_F {
+                // Still down from the hotkey that opened the picker: not meant for it.
+                if lp & crate::livepick::REPEATED != 0 {
+                    return 0;
+                }
                 REGION.with(|r| {
                     if let Some(st) = r.borrow_mut().as_mut() {
                         st.result = Some(match (PICK.with(|p| p.get()), wp as u16) {

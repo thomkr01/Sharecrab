@@ -2310,7 +2310,7 @@ impl App {
         if edited {
             steps.save = true;
         }
-        tasks::spawn(move || {
+        tasks::after_saves(move || {
             tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps);
         });
     }
