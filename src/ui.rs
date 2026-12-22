@@ -322,6 +322,11 @@ pub fn ask<T: 'static, R: Send + 'static>(cx: &mut Context<T>, question: impl Fn
     in_background(cx, question, then);
 }
 
+/// "1 item", "2 items".
+pub fn s_of(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
 /// Do something long off the window's thread, then go on with what came of it.
 pub fn in_background<T: 'static, R: Send + 'static>(cx: &mut Context<T>, question: impl FnOnce() -> Option<R> + Send + 'static, then: impl FnOnce(&mut T, R, &mut Context<T>) + 'static) {
     let answer = cx.background_executor().spawn(async move { question() });
@@ -3994,7 +3999,7 @@ mod home {
 
         /// How many are shown, of how many.
         fn counted(&self, shown: usize) -> String {
-            if shown == self.items.len() { format!("{shown} items") } else { format!("{shown} of {}", self.items.len()) }
+            if shown == self.items.len() { format!("{shown} item{}", s_of(shown)) } else { format!("{shown} of {}", self.items.len()) }
         }
 
         fn empty_state(&mut self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {
@@ -5244,7 +5249,7 @@ mod pages {
             let mut oldest_first = self.items.clone();
             oldest_first.reverse();
             history::rewrite(&oldest_first);
-            self.toast(format!("Backup restored: {what}{added} history items."), false);
+            self.toast(format!("Backup restored: {what}{added} history item{}.", s_of(added)), false);
         }
     }
 

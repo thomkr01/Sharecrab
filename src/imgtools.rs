@@ -631,7 +631,7 @@ pub fn folder_list(dir: &Path) -> String {
     let mut out = String::new();
     let mut n = 0;
     let total = walk(dir, 1, &mut out, &mut n);
-    format!("{}  ({total} bytes, {n} items)\n{out}", dir.display())
+    format!("{}  ({total} bytes, {n} item{})\n{out}", dir.display(), crate::ui::s_of(n))
 }
 
 #[cfg(test)]
