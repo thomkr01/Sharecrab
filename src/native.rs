@@ -1296,6 +1296,10 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         return;
     }
     crate::applog::line(&format!("Action: {}{}{}", action.label(), if from_ui { " (from the window)" } else { "" }, if recording { " (while recording)" } else { "" }));
+    if matches!(action, Action::UploadUrl | Action::UploadClipboard | Action::ClipboardPreview | Action::PinClipboard) {
+        // What was just captured is on the clipboard first.
+        tasks::saves_done();
+    }
     match action {
         Action::OpenMainWindow => return open_main(),
         Action::OpenScreenshotsFolder => {
@@ -1480,7 +1484,7 @@ unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden
                 Some(r) => {
                     let wi = capture::window_info(w);
                     let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32 };
-                    finish(&shared, window_picture(w, r, &settings), info, true, "Active window");
+                    finish_with(&shared, window_picture(w, r, &settings, hide), info, true, "Active window");
                 }
                 None => shared.send(Event::Failed("No active window to capture.".into())),
             }
@@ -1583,8 +1587,8 @@ unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden
                     } else {
                         let info = NameInfo { width: sel.w as u32, height: sel.h as u32, ..Default::default() };
                         // A window was clicked: only that window.
-                        let picture = window_alone(sel, false).unwrap_or(crop);
-                        finish(&shared, Some(picture), info, false, "Region");
+                        let window = window_alone(sel, false);
+                        finish_with(&shared, now_or_later(hide, move || window.and_then(|w| w()).or(Some(crop))), info, false, "Region");
                     }
                 }
             }
@@ -1608,8 +1612,10 @@ unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden
                     }
                 } else {
                     let info = NameInfo { width: sel.w as u32, height: sel.h as u32, ..Default::default() };
-                    let picture = window_alone(sel, cursor).or_else(|| screen_picture(sel, cursor));
-                    finish(&shared, picture, info, false, "Region");
+                    match window_alone(sel, cursor) {
+                        Some(w) => finish_with(&shared, now_or_later(hide, move || w().or_else(|| capture::grab(sel, cursor))), info, false, "Region"),
+                        None => finish(&shared, screen_picture(sel, cursor), info, false, "Region"),
+                    }
                 }
             }
         }
@@ -1674,14 +1680,28 @@ unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden
 /// A picked area that is a window (clicked in region selection): only that window, as the
 /// active-window capture takes it, so its see-through border and whatever is behind or in front of
 /// it stay out, and its round corners are see-through. None for any other area.
-unsafe fn window_alone(sel: Rect, cursor: bool) -> Option<RgbaImage> {
+unsafe fn window_alone(sel: Rect, cursor: bool) -> Option<impl FnOnce() -> Option<RgbaImage> + Send> {
     let w = capture::window_picked(sel, &[HOST_HWND.load(Ordering::SeqCst)])?;
-    let mut img = capture::window_only(w, sel, cursor)?;
-    if let Some(rad) = capture::corner_radius(w) {
-        crate::imgtools::round_corners(&mut img, rad);
+    let (drawn, round) = (capture::window_only(w, sel, cursor), capture::corner_radius(w));
+    Some(move || {
+        let mut img = drawn()?;
+        if let Some(rad) = round {
+            crate::imgtools::round_corners(&mut img, rad);
+        }
+        crate::applog::line("Picked window drawn by itself.");
+        Some(img)
+    })
+}
+
+/// Makes a picture on another thread, begun at once; what this returns waits for it. `now`: it's made
+/// here, as Sharecrab's window comes back right after this and could be in it.
+fn now_or_later(now: bool, picture: impl FnOnce() -> Option<RgbaImage> + Send + 'static) -> Box<dyn FnOnce() -> Option<RgbaImage> + Send> {
+    if now {
+        let picture = picture();
+        return Box::new(move || picture);
     }
-    crate::applog::line("Picked window drawn by itself.");
-    Some(img)
+    let made = std::thread::spawn(picture);
+    Box::new(move || made.join().ok().flatten())
 }
 
 /// Captures while a fullscreen game is in front: no area picker and no windows, so the game
@@ -2290,11 +2310,17 @@ unsafe fn pause_recording(shared: &Arc<Shared>) {
     }
 }
 
-unsafe fn finish(shared: &Arc<Shared>, img: Option<RgbaImage>, info: NameInfo, window: bool, source: &str) {
+unsafe fn finish(shared: &Arc<Shared>, img: Option<RgbaImage>, info: NameInfo, window: bool, source: &'static str) {
     let Some(img) = img else {
         shared.send(Event::Failed(UNREAD.into()));
         return;
     };
+    finish_with(shared, move || Some(img), info, window, source);
+}
+
+/// The same with a picture that is still being made (by the window itself, which can take its time):
+/// that is waited for on the thread that saves it.
+unsafe fn finish_with(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaImage> + Send + 'static, info: NameInfo, window: bool, source: &'static str) {
     let s = shared.settings();
     if s.play_sound {
         crate::extras::play_capture_sound();
@@ -2308,24 +2334,34 @@ unsafe fn finish(shared: &Arc<Shared>, img: Option<RgbaImage>, info: NameInfo, w
             None => return,
         }
     }
-    if s.after_capture_window && !in_game {
-        let pending = crate::editor::Pending { info, window, source: source.to_string(), steps: Some(steps) };
-        shared.send(Event::AfterCaptureWindow(Box::new((img, pending))));
-        return;
-    }
     if in_game {
         (steps.pin, steps.annotate) = (false, false);
     }
-    if steps.pin {
-        shared.send(Event::Pin(Box::new(img.clone())));
+    let review = s.after_capture_window && !in_game;
+    // (The dialog belongs in front, before Sharecrab's window comes back: that one is waited for here.)
+    let here = steps.save_dialog && !review && !steps.annotate;
+    let shared = shared.clone();
+    let rest = move || {
+        let Some(img) = picture() else { return shared.send(Event::Failed(UNREAD.into())) };
+        let pending = |steps| crate::editor::Pending { info: info.clone(), window, source: source.into(), steps: Some(steps) };
+        if review {
+            return shared.send(Event::AfterCaptureWindow(Box::new((img, pending(steps)))));
+        }
+        if steps.pin {
+            shared.send(Event::Pin(Box::new(img.clone())));
+        }
+        if steps.annotate {
+            // The editor's Done button runs the remaining after-capture steps.
+            return shared.send(Event::EditCapture(Box::new((img, pending(steps)))));
+        }
+        tasks::after_capture_with(&shared, img, info, window, source, steps);
+    };
+    if here {
+        tasks::saves_done();
+        rest();
+    } else {
+        tasks::save_in_order(rest);
     }
-    if steps.annotate {
-        // The editor's Done button runs the remaining after-capture steps.
-        let pending = crate::editor::Pending { info, window, source: source.to_string(), steps: Some(steps) };
-        shared.send(Event::EditCapture(Box::new((img, pending))));
-        return;
-    }
-    tasks::after_capture_with(shared, img, info, window, source, steps);
 }
 
 /// ShareX's quick task menu: right after a capture, a menu at the pointer says what to do with
@@ -2349,20 +2385,24 @@ unsafe fn quick_task_menu() -> Option<tasks::Steps> {
 }
 
 /// A picture of a window that's in front.
-unsafe fn window_picture(w: HWND, r: Rect, s: &crate::settings::Settings) -> Option<RgbaImage> {
-    let screen = || screen_picture(r, s.show_cursor);
+unsafe fn window_picture(w: HWND, r: Rect, s: &crate::settings::Settings, now: bool) -> Box<dyn FnOnce() -> Option<RgbaImage> + Send> {
+    let cursor = s.show_cursor;
     // See-through corners and the shadow, when wanted (the window must be in front).
     if s.window_transparent {
-        return transparent_window(w, r).or_else(screen);
+        let picture = transparent_window(w, r).or_else(|| screen_picture(r, cursor));
+        return Box::new(move || picture);
     }
     // Only the window: drawn by itself, so nothing behind it or on top of it comes along (the
     // screen when it can't draw itself, as some games).
-    let mut picture = capture::window_only(w, r, s.show_cursor).or_else(screen)?;
-    // Windows 11's round corners: what shows behind them isn't the window.
-    if let Some(rad) = capture::corner_radius(w) {
-        crate::imgtools::round_corners(&mut picture, rad);
-    }
-    Some(picture)
+    let (drawn, round) = (capture::window_only(w, r, cursor), capture::corner_radius(w));
+    now_or_later(now, move || {
+        let mut picture = drawn().or_else(|| screen_picture(r, cursor))?;
+        // Windows 11's round corners: what shows behind them isn't the window.
+        if let Some(rad) = round {
+            crate::imgtools::round_corners(&mut picture, rad);
+        }
+        Some(picture)
+    })
 }
 
 /// Capture one window: bring it to the front, then take its picture.
@@ -2389,7 +2429,7 @@ unsafe fn capture_window(target: HWND) {
         Some(r) => {
             let wi = capture::window_info(target);
             let info = NameInfo { process: wi.process, title: wi.title, width: r.w as u32, height: r.h as u32 };
-            finish(&shared, window_picture(target, r, &s), info, true, "Window");
+            finish_with(&shared, window_picture(target, r, &s, hide), info, true, "Window");
         }
         None => shared.send(Event::Failed("That window can't be captured (it may be closed or off screen).".into())),
     }
@@ -2525,7 +2565,8 @@ unsafe fn auto_capture_tick() {
     let Some((shared, busy)) = HOST.with(|h| h.borrow().as_ref().map(|x| (x.shared.clone(), x.busy))) else {
         return;
     };
-    if busy {
+    // (On a slow drive: not more than it can take.)
+    if busy || tasks::saving() {
         return;
     }
     let s = shared.settings();
@@ -2542,7 +2583,7 @@ unsafe fn auto_capture_tick() {
     static UNREAD_BEFORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let told = UNREAD_BEFORE.swap(img.is_none(), Ordering::SeqCst);
     match img {
-        Some(img) => tasks::after_capture(&shared, img, NameInfo::default(), false, tasks::AUTO),
+        Some(img) => tasks::save_in_order(move || tasks::after_capture(&shared, img, NameInfo::default(), false, tasks::AUTO)),
         None if told => {}
         None => shared.send(Event::Failed("Auto capture couldn't read the screen.".into())),
     }

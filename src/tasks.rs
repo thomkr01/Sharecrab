@@ -300,6 +300,52 @@ pub fn finish_work() {
     }
 }
 
+/// The newest capture being saved.
+static LAST_SAVE: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+static SAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// So many captures wait to be saved at most, as each one holds its picture.
+const MOST_SAVES: usize = 4;
+
+struct Save;
+
+impl Drop for Save {
+    fn drop(&mut self) {
+        SAVES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Save a capture on another thread, after all captures before it: they come onto the clipboard and
+/// into the history in the order they were taken.
+pub fn save_in_order(job: impl FnOnce() + Send + 'static) {
+    if SAVES.load(std::sync::atomic::Ordering::SeqCst) >= MOST_SAVES {
+        saves_done();
+    }
+    SAVES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let one = Save;
+    let mut last = LAST_SAVE.lock().unwrap_or_else(|e| e.into_inner());
+    let before = last.take();
+    *last = Some(spawn(move || {
+        let _one = one;
+        if let Some(b) = before {
+            let _ = b.join();
+        }
+        job();
+    }));
+}
+
+/// A capture is still being saved.
+pub fn saving() -> bool {
+    SAVES.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+/// Wait until every capture is saved.
+pub fn saves_done() {
+    let last = LAST_SAVE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(last) = last {
+        let _ = last.join();
+    }
+}
+
 /// Upload what was on the clipboard: a picture goes through the usual after-capture steps (and is
 /// uploaded even when uploading is off), files are uploaded as they are, text is saved as a .txt
 /// file in the screenshots folder and uploaded (as ShareX's text upload does).
@@ -1508,6 +1554,28 @@ mod tests {
         let (prog, args) = a.command(Path::new(r"C:\My Pictures\shot 1.png"));
         assert!(prog.to_ascii_lowercase().ends_with(r"windows\notepad.exe"), "{prog}");
         assert_eq!(args, vec!["/a".to_string(), r"C:\My Pictures\shot 1.png".into(), "--b".into()]);
+    }
+
+    /// Captures are saved one after the other, in the order they were taken, also when the first is
+    /// the slowest; and taking them doesn't wait for that.
+    #[test]
+    fn saves_keep_their_order() {
+        let (done, order) = std::sync::mpsc::channel();
+        let began = std::time::Instant::now();
+        for (n, ms) in [(1, 300), (2, 50), (3, 0)] {
+            let done = done.clone();
+            save_in_order(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                done.send(n).unwrap();
+            });
+        }
+        assert!(began.elapsed().as_millis() < 200 && saving() && working());
+        // One that fails doesn't stop those after it.
+        save_in_order(|| std::panic::resume_unwind(Box::new(())));
+        save_in_order(move || done.send(4).unwrap());
+        saves_done();
+        assert_eq!(order.iter().collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert!(!saving());
     }
 
     fn noise(w: u32, h: u32) -> RgbaImage {

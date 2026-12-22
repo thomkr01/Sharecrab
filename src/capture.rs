@@ -332,11 +332,17 @@ mod win {
     /// screen); the result is that part. None when the window can't draw itself this way (some
     /// games and protected video show black) or doesn't do it soon: the screen is used then.
     pub fn print_window(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaImage> {
+        print_later(hwnd, frame, with_cursor)()
+    }
+
+    /// Asks the window now; what this returns waits for its picture.
+    fn print_later(hwnd: HWND, frame: Rect, with_cursor: bool) -> impl FnOnce() -> Option<RgbaImage> + Send {
         // Windows waits for the program to draw, however long that takes. So it's asked on a thread of
         // its own: one that has stopped answering holds up that thread, not the hotkeys.
         let (window, (done, picture)) = (hwnd as isize, std::sync::mpsc::channel());
         std::thread::spawn(move || done.send(print_and_wait(window as HWND, frame, with_cursor)));
-        picture.recv_timeout(std::time::Duration::from_secs(1)).ok().flatten()
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        move || picture.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).ok().flatten()
     }
 
     fn print_and_wait(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaImage> {
@@ -409,8 +415,10 @@ mod win {
     /// Only this window, whatever is behind it or in front of it. Windows doesn't let a program that
     /// runs as administrator (Task Manager) draw itself for us: that one is read from the graphics card,
     /// and so is one that has stopped answering.
-    pub fn window_only(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaImage> {
-        print_window(hwnd, frame, with_cursor).or_else(|| picked_window(hwnd, frame).and_then(|w| crate::rec_native::window_picture(w, frame, with_cursor)))
+    /// The window is asked now; what this returns waits for its picture.
+    pub fn window_only(hwnd: HWND, frame: Rect, with_cursor: bool) -> impl FnOnce() -> Option<RgbaImage> + Send {
+        let (window, drawn) = (hwnd as isize, print_later(hwnd, frame, with_cursor));
+        move || drawn().or_else(|| picked_window(window as HWND, frame).and_then(|w| crate::rec_native::window_picture(w, frame, with_cursor)))
     }
 
     /// Draw the pointer into a device context whose top-left is screen point (ox, oy).
@@ -764,6 +772,44 @@ pub use other::*;
 mod window_only {
     use super::*;
 
+    /// A window whose program has stopped answering holds nobody up, and is still captured.
+    #[test]
+    fn a_hung_window_is_not_waited_for() {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let frame = Rect { x: -20_000, y: -20_000, w: 200, h: 100 };
+        let (shown, shows) = std::sync::mpsc::channel();
+        let (end, ends) = std::sync::mpsc::channel::<()>();
+        let program = std::thread::spawn(move || unsafe {
+            let (name, null) = ("Static\0".encode_utf16().collect::<Vec<u16>>(), std::ptr::null_mut());
+            let w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name.as_ptr(), std::ptr::null(), WS_POPUP, frame.x, frame.y, frame.w, frame.h, null, null, null, std::ptr::null());
+            // Layered: Windows keeps what is painted outside the screens too.
+            SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA);
+            ShowWindow(w, SW_SHOWNOACTIVATE);
+            let (dc, brush) = (GetDC(w), CreateSolidBrush(0x0000FF));
+            FillRect(dc, &windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 200, bottom: 100 }, brush);
+            DeleteObject(brush as _);
+            ReleaseDC(w, dc);
+            GdiFlush();
+            shown.send(w as isize).unwrap();
+            // It answers nothing until the end.
+            let _ = ends.recv();
+            DestroyWindow(w);
+        });
+        let w = shows.recv().unwrap() as windows_sys::Win32::Foundation::HWND;
+        let began = std::time::Instant::now();
+        let picture = window_only(w, frame, false);
+        assert!(began.elapsed().as_millis() < 200, "asking waited {:?}", began.elapsed());
+        let picture = picture();
+        assert!(began.elapsed().as_secs() < 4, "took {:?}", began.elapsed());
+        match picture {
+            Some(p) => assert_eq!(p.get_pixel(100, 50).0, [255, 0, 0, 255]),
+            None => eprintln!("no pictures of a window here"),
+        }
+        drop(end);
+        program.join().unwrap();
+    }
+
     /// A window by its title, drawn by itself (nothing behind it), saved for a look. Run on
     /// purpose with --ignored and SHARECRAB_TEST_WINDOW=<title>.
     #[test]
@@ -782,7 +828,7 @@ mod window_only {
         assert!(!h.is_null(), "no window called {title}");
         eprintln!("rect {:?} screen {:?}", window_rect(h), virtual_screen());
         let r = window_rect(h).unwrap();
-        let mut img = window_only(h, r, false).expect("drawn");
+        let mut img = window_only(h, r, false)().expect("drawn");
         if let Some(rad) = corner_radius(h) {
             crate::imgtools::round_corners(&mut img, rad);
         }

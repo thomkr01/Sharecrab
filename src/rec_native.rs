@@ -3147,7 +3147,7 @@ mod tests {
             assert!(done.frames > 0);
         }
         last_frame(Path::new("target/window-alone.mp4")).unwrap().save("target/window-alone.png").unwrap();
-        crate::capture::window_only(w, area, false).unwrap().save("target/window-alone-still.png").unwrap();
+        crate::capture::window_only(w, area, false)().unwrap().save("target/window-alone-still.png").unwrap();
     }
 
     /// A GIF lasts as long as what was recorded, at any frame rate.
