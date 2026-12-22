@@ -2224,6 +2224,7 @@ pub(crate) mod viewer {
         let mut before = before.split(',').map(|n| n.parse().unwrap_or(0));
         let before: Place = std::array::from_fn(|_| before.next().unwrap_or(0));
         let path = std::path::absolute(&path).unwrap_or(path);
+        crate::updates::only_setup(OPEN);
         crate::icons::run(move |cx: &mut App| {
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -2241,7 +2242,6 @@ pub(crate) mod viewer {
             };
             let made = cx.open_window(options, move |window, cx| {
                 crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
-        crate::updates::only_setup(OPEN);
                 cx.new(|cx| Viewer::new(path, false, window, cx))
             });
             cx.spawn(async move |cx| {

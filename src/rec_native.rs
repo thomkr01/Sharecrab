@@ -595,8 +595,9 @@ pub(crate) mod mf {
             let setup = Setup { codec, tuned: true, ..OURS };
             let tracks = usize::from(audio.is_some());
             let writer = if codec == Codec::Wmv { Writer::with(to, ow, oh, fps, kbps, None, tracks, setup)? } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup)? };
+            let (late, sound_late) = crate::mp4meta::starts_at(from);
             if start > 0 {
-                reader.SetCurrentPosition(&GUID::zeroed(), &position(start)).map_err(e)?;
+                reader.SetCurrentPosition(&GUID::zeroed(), &position(start + late)).map_err(e)?;
             }
             let frame = 10_000_000 / fps as i64;
             let mut base: Option<i64> = None;
@@ -609,6 +610,7 @@ pub(crate) mod mf {
                 let Some((idx, flags, time, sample)) = next_sample(&reader, at)? else { break };
                 at = at.max(time);
                 let video = idx == vidx;
+                let time = time - if video { late } else { sound_late };
                 let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (end > start && time >= end);
                 if ended {
                     let _ = reader.SetStreamSelection(idx, false);
@@ -772,9 +774,10 @@ pub(crate) mod mf {
             if has_sound && audio.is_none() && !emit(start, Output::SilentTrack) {
                 return Ok(());
             }
+            let (late, sound_late) = crate::mp4meta::starts_at(path);
             if start > 0. {
                 // (A file that can't jump is read from its beginning up to there.)
-                let _ = reader.SetCurrentPosition(&GUID::zeroed(), &position((start * 1e7) as i64));
+                let _ = reader.SetCurrentPosition(&GUID::zeroed(), &position((start * 1e7) as i64 + late));
             }
             let mut sounds = std::collections::VecDeque::<(f64, Audio)>::new();
             let mut open = 1 + usize::from(audio.is_some());
@@ -794,7 +797,7 @@ pub(crate) mod mf {
                     pictures = Pictures::given(&reader, vs, pictures.own).map_err(e)?;
                 }
                 let Some(s) = sample else { continue };
-                let t = time as f64 / 1e7;
+                let t = (time - if idx == vidx { late } else { sound_late }) as f64 / 1e7;
                 if idx == vidx {
                     // (Times are rounded: a picture within 1 ms of the start counts as on it.)
                     if t + 0.001 < start {
@@ -1219,8 +1222,9 @@ pub(crate) mod mf {
             if !streams.iter().any(|s| s.2) {
                 return Err("no picture found in that file".into());
             }
+            let (late, sound_late) = crate::mp4meta::starts_at(from);
             if start > 0 {
-                reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start)).map_err(e)?;
+                reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start + late)).map_err(e)?;
             }
             writer.BeginWriting().map_err(e)?;
             let mut base: Option<i64> = None;
@@ -1233,6 +1237,7 @@ pub(crate) mod mf {
                     .ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample))
                     .map_err(e)?;
                 let Some(&(_, out, video)) = streams.iter().find(|s| s.0 == idx) else { continue };
+                let time = time - if video { late } else { sound_late };
                 let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (time > end && end > start);
                 if ended {
                     // That stream is done: no more of it.
@@ -1408,8 +1413,9 @@ pub(crate) mod mf {
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(|e| e.to_string())?;
             let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             let pictures = Pictures::ask(&reader, stream, true).map_err(|e| e.to_string())?;
+            let (late, _) = crate::mp4meta::starts_at(path);
             if start > 0 {
-                reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start)).map_err(|e| e.to_string())?;
+                reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start + late)).map_err(|e| e.to_string())?;
             }
             loop {
                 let mut flags = 0u32;
@@ -1426,7 +1432,7 @@ pub(crate) mod mf {
                 for p in rgba.chunks_exact_mut(4) {
                     p.swap(0, 2);
                 }
-                if !each(rgba, pictures.area.2, pictures.area.3, time) {
+                if !each(rgba, pictures.area.2, pictures.area.3, time - late) {
                     break;
                 }
             }

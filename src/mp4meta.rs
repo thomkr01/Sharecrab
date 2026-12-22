@@ -61,6 +61,73 @@ fn clean(d: &mut [u8], start: usize, end: usize, depth: u32) -> usize {
     changed
 }
 
+/// The boxes in `d`, with what is in them.
+fn boxes(mut d: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let size = u32::from_be_bytes(d.get(..4)?.try_into().ok()?) as usize;
+        let (head, size) = match size {
+            0 => (8, d.len()),
+            1 => (16, u64::from_be_bytes(d.get(8..16)?.try_into().ok()?) as usize),
+            n => (8, n),
+        };
+        let it = (d.get(4..8)?, d.get(head..size)?);
+        d = &d[size..];
+        Some(it)
+    })
+}
+
+fn inside<'a>(d: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
+    boxes(d).find(|b| b.0 == kind).map(|b| b.1)
+}
+
+/// How far into each track the file starts to play (100 ns): the pictures, the sound. Windows'
+/// reader doesn't look at this. A file with B pictures usually starts some pictures in.
+pub fn starts_at(path: &Path) -> (i64, i64) {
+    fn moov(path: &Path) -> Option<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(path).ok()?;
+        let mut head = [0u8; 16];
+        loop {
+            f.read_exact(&mut head[..8]).ok()?;
+            let (mut size, mut read) = (u32::from_be_bytes(head[..4].try_into().ok()?) as u64, 8);
+            if size == 1 {
+                f.read_exact(&mut head[8..]).ok()?;
+                (size, read) = (u64::from_be_bytes(head[8..].try_into().ok()?), 16);
+            }
+            // (Not an MP4, or the last box, which is as long as the rest of the file.)
+            if size < read || !head[4..8].is_ascii() {
+                return None;
+            }
+            if &head[4..8] == b"moov" {
+                let mut d = Vec::new();
+                f.take((size - read).min(256 * 1024 * 1024)).read_to_end(&mut d).ok()?;
+                return Some(d);
+            }
+            f.seek(SeekFrom::Current(i64::try_from(size - read).ok()?)).ok()?;
+        }
+    }
+    moov(path).map_or((0, 0), |d| (track_start(&d, b"vide"), track_start(&d, b"soun")))
+}
+
+/// The start of the first track of a kind, as the movie box says it.
+fn track_start(moov: &[u8], kind: &[u8; 4]) -> i64 {
+    let of = |trak: &[u8]| -> Option<i64> {
+        let mdhd = inside(inside(trak, b"mdia")?, b"mdhd")?;
+        let at = if *mdhd.first()? == 1 { 20 } else { 12 };
+        let clock = u32::from_be_bytes(mdhd.get(at..at + 4)?.try_into().ok()?);
+        let elst = inside(inside(trak, b"edts")?, b"elst")?;
+        let wide = *elst.first()? == 1;
+        // (A part without a place in the track is a wait before it.)
+        let from = elst.get(8..)?.chunks_exact(if wide { 20 } else { 12 }).find_map(|e| {
+            let t = if wide { i64::from_be_bytes(e[8..16].try_into().ok()?) } else { i32::from_be_bytes(e[4..8].try_into().ok()?) as i64 };
+            (t >= 0).then_some(t)
+        })?;
+        (clock > 0).then(|| (from as i128 * 10_000_000 / clock as i128) as i64)
+    };
+    let is = |trak: &[u8]| inside(trak, b"mdia").and_then(|m| inside(m, b"hdlr")).and_then(|h| h.get(8..12)) == Some(kind);
+    boxes(moov).find(|b| b.0 == b"trak" && is(b.1)).and_then(|b| of(b.1)).unwrap_or(0)
+}
+
 /// Clean an MP4 held in memory. Returns how many details were cleared.
 pub fn clean_bytes(d: &mut [u8]) -> usize {
     let n = d.len();
@@ -133,6 +200,30 @@ mod tests {
         v.extend_from_slice(kind);
         v.extend_from_slice(body);
         v
+    }
+
+    /// Where each track starts to play, in both sizes of the boxes; nothing said or no MP4: at 0.
+    #[test]
+    fn tracks_start_where_the_file_says() {
+        let be = |n: &[u32]| n.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<u8>>();
+        let track = |kind: &[u8; 4], mdhd: &[u32], elst: &[u32]| {
+            let hdlr = boxed(b"hdlr", &[&[0; 8], &kind[..], &[0; 13]].concat());
+            let edts = if elst.is_empty() { Vec::new() } else { boxed(b"edts", &boxed(b"elst", &be(elst))) };
+            boxed(b"trak", &[edts, boxed(b"mdia", &[boxed(b"mdhd", &be(mdhd)), hdlr].concat())].concat())
+        };
+        let file = std::env::temp_dir().join(format!("sharecrab-starts-{}.mp4", crate::naming::random_u64()));
+        let of = |tracks: &[Vec<u8>]| {
+            std::fs::write(&file, [boxed(b"ftyp", b"isom"), boxed(b"mdat", &[7; 40]), boxed(b"moov", &tracks.concat())].concat()).unwrap();
+            starts_at(&file)
+        };
+        // 1024 of 12288 a second; after a wait of its own, 480 of 48000.
+        let video = track(b"vide", &[0, 0, 0, 12_288, 0, 0], &[0, 1, 1000, 1024, 0x10000]);
+        let sound = track(b"soun", &[1 << 24, 0, 0, 0, 0, 48_000, 0, 0, 0], &[1 << 24, 2, 0, 5, u32::MAX, u32::MAX, 0x10000, 0, 1000, 0, 480, 0x10000]);
+        assert_eq!(of(&[sound.clone(), video]), (833_333, 100_000));
+        assert_eq!(of(&[track(b"vide", &[0, 0, 0, 12_288, 0, 0], &[]), sound]), (0, 100_000));
+        std::fs::write(&file, b"RIFF, and not an MP4 at all").unwrap();
+        assert_eq!(starts_at(&file), (0, 0));
+        std::fs::remove_file(&file).unwrap();
     }
 
     /// Times zeroed, the writer's version and tag list turned into padding, sizes unchanged.
