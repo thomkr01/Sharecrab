@@ -71,8 +71,8 @@ const TILE_GAP: f32 = 13.0;
 /// Where to go once the editor's unsaved edits are answered for.
 enum Leave {
     Close,
-    /// Another picture to open in the editor.
-    Open(Box<crate::editor::Editor>),
+    /// The first of `next_editors`.
+    Next,
 }
 
 /// Which place the main area shows. Home is the picture grid; every menu item with its own
@@ -186,6 +186,8 @@ pub struct App {
     update_window: Option<AnyWindowHandle>,
     /// Leaving the editor with unsaved edits: where to, while the question is open.
     leaving: Option<Leave>,
+    /// Pictures that wait until the editor is done with the one it has.
+    next_editors: std::collections::VecDeque<crate::editor::Editor>,
     /// The version Sharecrab updated itself to, said once its window is open.
     installed_note: Option<String>,
     /// The silent update's setup was started (once).
@@ -458,6 +460,7 @@ impl App {
             about_spin: None,
             update_window: None,
             leaving: None,
+            next_editors: Default::default(),
             installed_note: None,
             update_started: false,
             settings_part: 0,
@@ -1866,16 +1869,17 @@ impl App {
         .detach();
     }
 
-    /// One with unsaved edits in the editor is asked about first.
+    /// One with unsaved edits in the editor is asked about first; more pictures wait their turn.
     fn editor_ready(&mut self, ed: crate::editor::Editor, cx: &mut Context<Self>) {
         let busy = self.editor.as_ref().is_some_and(|e| {
             let e = e.read(cx);
             e.unsaved() || e.pending.is_some()
         });
+        self.next_editors.push_back(ed);
         if busy {
-            self.ask_leave(Leave::Open(Box::new(ed)));
+            self.ask_leave(Leave::Next);
         } else {
-            self.put_editor(ed, cx);
+            self.next_editor(cx);
         }
         // Previews (pictures of the app) show the editor inside the main window.
         if self.shot.is_some() {
@@ -1933,23 +1937,32 @@ impl App {
         self.editor = Some(ed);
     }
 
-    /// The editor goes, with its pictures on the graphics card.
+    /// The next waiting picture takes the editor. False: none waits.
+    fn next_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        let next = self.next_editors.pop_front();
+        next.map(|ed| self.put_editor(ed, cx)).is_some()
+    }
+
     fn show_qr(&mut self, qr: QrView, cx: &mut Context<Self>) {
         if let Some(pic) = self.qr.replace(qr).and_then(|q| q.pic) {
             pic.free(cx);
         }
     }
 
+    /// The editor goes, with its pictures on the graphics card.
     fn drop_editor(&mut self, cx: &mut Context<Self>) {
         if let Some(old) = self.editor.take() {
             old.update(cx, |ed, cx| ed.free(cx));
         }
     }
 
-    /// Closed: its window goes too.
+    /// Closed: the next picture opens in its window, or that goes too.
     fn close_editor(&mut self, cx: &mut Context<Self>) {
-        self.drop_editor(cx);
         self.leaving = None;
+        if self.next_editor(cx) {
+            return self.show_editor(cx);
+        }
+        self.drop_editor(cx);
         if let Some(w) = self.editor_window.take() {
             close_window(w, cx);
         }
@@ -1997,10 +2010,13 @@ impl App {
     /// The editor window's close button: closing it with changes that aren't saved asks first.
     fn editor_closing(&mut self, cx: &mut Context<Self>) -> bool {
         cx.notify();
-        if self.editor.as_ref().is_some_and(|e| e.read(cx).unsaved()) {
+        if self.leaving.is_some() || self.editor.as_ref().is_some_and(|e| e.read(cx).unsaved()) {
             if self.leaving.is_none() {
                 self.ask_leave(Leave::Close);
             }
+            return false;
+        }
+        if self.next_editor(cx) {
             return false;
         }
         self.drop_editor(cx);
@@ -2152,7 +2168,7 @@ impl App {
     /// The editor has edits that aren't saved and is being left: two buttons, Discard and Save.
     /// Enter or Ctrl+S saves, D discards; Esc or a click beside it stays in the editor.
     fn leaving_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let opening = matches!(self.leaving.as_ref()?, Leave::Open(_));
+        let next = matches!(self.leaving.as_ref()?, Leave::Next).then_some(self.next_editors.len()).unwrap_or(0);
         let Some(ed) = self.editor.as_ref() else {
             self.leaving = None;
             return None;
@@ -2168,8 +2184,10 @@ impl App {
             (true, false) => ("Finish this capture?", "The capture in the editor isn't finished yet.".to_string(), "Discard capture", "Save capture"),
             (false, _) => ("Save your changes?", format!("{} has changes that aren't saved yet.", ed.title()), "Discard changes", "Save changes"),
         };
-        if opening {
-            body.push_str(" Another picture opens after.");
+        match next {
+            0 => {}
+            1 => body.push_str(" Another picture opens after."),
+            n => body.push_str(&format!(" {n} more pictures open after.")),
         }
         let stay = App::on(cx, |app, _, _| app.stay_in_editor());
         let answer = App::with(cx, |app, k: usize, _, cx| app.leave_editor(k == 1, cx));
@@ -2213,7 +2231,7 @@ impl App {
             let img = ed.update(cx, |ed, _| ed.finish());
             if self.editor_outcome(&ed, &crate::editor::Outcome::Done(img), cx) {
                 // Not saved (the reason is shown): stay, still asking when a picture waits.
-                if matches!(leave, Leave::Open(_)) {
+                if matches!(leave, Leave::Next) {
                     self.ask_leave(leave);
                 }
                 return;
@@ -2225,14 +2243,7 @@ impl App {
                 self.finish_capture(p, e.original_image(), false);
             }
         }
-        // Closed: the window goes. Another picture: it opens in the window.
-        match leave {
-            Leave::Open(next) => {
-                self.put_editor(*next, cx);
-                self.show_editor(cx);
-            }
-            Leave::Close => self.close_editor(cx),
-        }
+        self.close_editor(cx);
     }
 
     /// Save a picture as a new capture in the screenshots folder and add it to the history.
