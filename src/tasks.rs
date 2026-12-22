@@ -533,6 +533,17 @@ fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
     path
 }
 
+/// A name typed in "Save as", with the ending of what's in the file.
+fn with_ending(path: PathBuf, ext: &str) -> PathBuf {
+    let has = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if has == ext || has == "jpeg" && ext == "jpg" {
+        return path;
+    }
+    // (Windows asked about replacing the name as it was typed, not this one.)
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    free_path(path.parent().unwrap_or(Path::new("")), &name, ext)
+}
+
 /// Write a whole file or nothing: what was there stays until the new one is complete.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // (A name of its own: two threads can write the same file.)
@@ -793,7 +804,9 @@ pub const AUTO: &str = "Auto capture";
 
 /// Run the after-capture tasks for one picture.
 pub fn after_capture(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, window_capture: bool, source: &str) {
-    let steps = Steps::from(&shared.settings());
+    let mut steps = Steps::from(&shared.settings());
+    // No question at each picture of a series.
+    steps.save_dialog &= source != AUTO;
     after_capture_with(shared, img, info, window_capture, source, steps);
 }
 
@@ -845,9 +858,10 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
             .set_title("Save the capture")
             .set_directory(suggested.parent().unwrap_or(Path::new(".")))
             .set_file_name(suggested.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            .add_filter(format!("{} picture", ext.to_uppercase()), &[ext])
             .save_file();
         match picked {
-            Some(p) => p,
+            Some(p) => with_ending(p, ext),
             None => {
                 shared.send(Event::Status("Not saved (Save as was cancelled).".into()));
                 return;
@@ -1214,6 +1228,16 @@ mod tests {
     }
 
     /// Asked first, with what was chosen for the file after it; nothing goes before the answer.
+    #[test]
+    fn saved_names_have_the_right_ending() {
+        let of = |n: &str, ext| with_ending(PathBuf::from(n), ext).to_string_lossy().into_owned();
+        assert_eq!(of("a.png", "png"), "a.png");
+        assert_eq!(of("a.JPEG", "jpg"), "a.JPEG");
+        assert_eq!(of("a", "png"), "a.png");
+        assert_eq!(of("v1.2", "png"), "v1.2.png");
+        assert_eq!(of("a.jpg", "png"), "a.jpg.png");
+    }
+
     #[test]
     fn upload_step_asks() {
         let s = Settings { before_upload_window: true, delete_after_upload: true, ..Default::default() };
