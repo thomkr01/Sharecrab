@@ -1740,7 +1740,7 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
     let mut travel = 0u32;
     let mut cancelled = false;
     // Frequent intermediate frames need not shorten the maximum page length.
-    while stitch.height() < 30_000 {
+    while stitch.height() < LONGEST_SCROLL {
         if crate::scrollui::pump().iter().any(|i| scroll_hotkeys.contains(i)) {
             break;
         }
@@ -1877,7 +1877,7 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
         }
     }
     // Done, the hotkey and mouse release can all precede the final animation frames.
-    if !cancelled && stitch.height() < 30_000 {
+    if !cancelled && stitch.height() < LONGEST_SCROLL {
         let mut quiet = 0;
         for _ in 0..12 {
             pause(25);
@@ -1891,7 +1891,7 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
                 gap = stitch.join(frame, shift).is_none();
                 sideways.set(stitch.sideways);
             }
-            if stitch.height() >= 30_000 { break; }
+            if stitch.height() >= LONGEST_SCROLL { break; }
         }
     }
     drop(outline);
@@ -1914,11 +1914,16 @@ unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart
         shared.send(Event::Failed("No scrolling overlap found. Select a taller area inside the page and scroll in smaller steps.".into()));
         return None;
     }
-    if gap {
+    if stitch.height() >= LONGEST_SCROLL {
+        shared.send(Event::Status(format!("The scrolling capture stopped at its limit: {LONGEST_SCROLL} pixels.")));
+    } else if gap {
         shared.send(Event::Status("Only the continuous part of the scrolling capture could be joined.".into()));
     }
     Some(stitch.finish())
 }
+
+/// A scrolling capture ends at this many pixels.
+const LONGEST_SCROLL: u32 = 30_000;
 
 /// The window with see-through corners and its shadow: it's photographed over white and over
 /// black (a plain window put right behind it for a moment), and the difference gives how
