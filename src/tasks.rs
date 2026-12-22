@@ -108,8 +108,7 @@ impl Shared {
         match &e {
             Event::Failed(m) => crate::applog::line(&format!("Error: {m}")),
             Event::Captured(it) => crate::applog::line(&format!("{} saved: {}", it.source, it.path)),
-            // Only a real link: a custom uploader set up wrong can give the server's whole answer.
-            Event::Uploaded { url, .. } => crate::applog::line(&format!("Upload completed{}", if url.starts_with("http") && !url.contains(char::is_whitespace) { format!(": {url}") } else { ".".into() })),
+            Event::Uploaded { url, .. } => crate::applog::line(&format!("Upload completed: {url}")),
             Event::Recording(on) => crate::applog::line(if *on { "Screen recording started." } else { "Screen recording stopped." }),
             _ => {}
         }

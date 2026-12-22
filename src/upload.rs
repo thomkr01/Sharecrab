@@ -354,20 +354,15 @@ fn post_file(u: &Uploader, path: &Path) -> Result<String, Failure> {
 }
 
 fn link_in(u: &Uploader, answer: &str) -> Result<String, String> {
-    let url = extract_url(&u.url_template, answer);
-    if url.trim().is_empty() {
-        Err("the server answered, but no link was found in its answer".into())
-    } else {
-        Ok(url.trim().to_string())
-    }
+    let template = if u.url_template.trim().is_empty() { "{response}" } else { &u.url_template };
+    fill(template, answer).filter(|l| is_link(l)).ok_or_else(|| "the server answered, but no link was found in its answer".into())
 }
 
-/// The link in the server's answer; what the answer doesn't have is left out.
-fn extract_url(template: &str, response: &str) -> String {
-    filled(if template.trim().is_empty() { "{response}" } else { template }, response).0
+pub fn is_link(text: &str) -> bool {
+    text.split_once("://").is_some_and(|(kind, rest)| matches!(kind, "http" | "https") && !rest.is_empty()) && !text.contains(char::is_whitespace)
 }
 
-/// The same, but None when the answer doesn't have everything the template asks for.
+/// The template with the answer's values, or None when the answer doesn't have all it asks for.
 fn fill(template: &str, response: &str) -> Option<String> {
     let (text, whole) = filled(template, response);
     whole.then(|| text.trim().to_string())
@@ -426,9 +421,14 @@ mod tests {
     #[test]
     fn json_links() {
         let r = r#"{"data":{"link":"https://x.test/a.png"},"files":[{"url":"u1"}]}"#;
-        assert_eq!(super::extract_url("{json:data.link}", r), "https://x.test/a.png");
-        assert_eq!(super::extract_url("{json:files[0].url}", r), "u1");
-        assert_eq!(super::extract_url("", " plain "), "plain");
+        assert_eq!(fill("{json:data.link}", r).unwrap(), "https://x.test/a.png");
+        assert_eq!(fill("{json:files[0].url}", r).unwrap(), "u1");
+        let link = |template: &str, answer| link_in(&Uploader { url_template: template.into(), ..Default::default() }, answer).ok();
+        assert_eq!(link("", " https://x.test/a.png\n").unwrap(), "https://x.test/a.png");
+        // "Delete the file after uploading" trusts this: only a whole link is one.
+        for (template, answer) in [("", "<html>Log in</html>"), ("", "https://x.test/a b"), ("", ""), ("https://x.test/{json:id}", r), ("{json:files[0].url}", r), ("{regex:1}", r)] {
+            assert_eq!(link(template, answer), None, "{template} {answer}");
+        }
     }
 
     #[test]
