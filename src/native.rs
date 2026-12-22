@@ -111,6 +111,8 @@ pub fn edit_in_running(p: &std::path::Path) -> bool {
 const AUTO_TIMER: usize = 77;
 /// Ticks while recording (or counting down to it): the bar's time, the fixed length, the start.
 const REC_TIMER: usize = 78;
+/// A capture's delay is over.
+const DELAY_TIMER: usize = 79;
 static AUTO_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Sharecrab's tray menu is open; a hotkey pressed meanwhile waits until it has closed.
 static IN_TRAY_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -228,9 +230,18 @@ struct Host {
     recording: Option<crate::record::Recording>,
     /// A recording that starts in a moment: its area, GIF or not, when.
     pending: Option<(Planned, std::time::Instant)>,
+    /// A capture that waits out its delay.
+    delayed: Option<Delayed>,
     /// Recordings still being written after they were stopped.
     finishing: Vec<std::thread::JoinHandle<()>>,
     busy: bool,
+}
+
+struct Delayed {
+    action: Action,
+    from_ui: bool,
+    /// Sharecrab's window was put away for it.
+    hidden: bool,
 }
 
 thread_local! {
@@ -284,6 +295,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
             registered: Vec::new(),
             recording: None,
             pending: None,
+            delayed: None,
             finishing: Vec::new(),
             busy: false,
         })
@@ -482,6 +494,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_TIMER if wp == REC_TIMER => {
             recording_tick();
+            0
+        }
+        WM_TIMER if wp == DELAY_TIMER => {
+            delay_over();
             0
         }
         WM_RELOAD_HOTKEYS => {
@@ -1092,6 +1108,10 @@ unsafe fn raw_key(hwnd: HWND, lp: LPARAM) {
     let k = raw.data.keyboard;
     // RI_KEY_BREAK = 1 (up), RI_KEY_E0 = 2 (an extended key).
     let down = k.Flags & 1 == 0;
+    // (Esc in the tray menu, or while an area is picked, is for those.)
+    if down && k.VKey == VK_ESCAPE && DELAYED.load(Ordering::SeqCst) && !BUSY.load(Ordering::SeqCst) && !IN_TRAY_MENU.load(Ordering::SeqCst) {
+        call_off_delay();
+    }
     if let Some(row) = combo_press(k.VKey as u32, k.MakeCode as u32, k.Flags & 2 != 0, down) {
         // (With the time of the press: this can be read long after it.)
         PostMessageW(hwnd, WM_KEY_COMBO, row, GetMessageTime() as LPARAM);
@@ -1264,10 +1284,10 @@ fn whole_screen(shared: &Arc<Shared>) -> Option<(Rect, RgbaImage)> {
 // ---------------------------------------------------------------- actions
 
 unsafe fn do_action(action: Action, from_ui: bool) {
-    let Some((shared, main, busy, recording)) = HOST.with(|h| {
+    let Some((shared, busy, recording)) = HOST.with(|h| {
         h.borrow()
             .as_ref()
-            .map(|x| (x.shared.clone(), main_window(), x.busy, x.recording.is_some() || x.pending.is_some()))
+            .map(|x| (x.shared.clone(), x.busy, x.recording.is_some() || x.pending.is_some()))
     }) else {
         return;
     };
@@ -1366,18 +1386,77 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         Action::Exit => return shared.send(Event::Exit { ask: true }),
         _ => {}
     }
+    let delay = shared.settings().capture_delay_secs.clamp(0.0, 60.0);
+    if delay > 0.0 && !matches!(action, Action::RecordVideo | Action::RecordGif | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::RecordActiveWindow | Action::RecordGifActiveWindow) {
+        capture_later(action, from_ui, delay);
+    } else {
+        capture_now(shared, action, from_ui, false);
+    }
+}
+
+/// A capture waits out its delay.
+static DELAYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Capture after the delay. Meanwhile everything else goes on; Esc calls it off, and another capture
+/// takes its place.
+unsafe fn capture_later(action: Action, from_ui: bool, secs: f32) {
+    DELAYED.store(true, Ordering::SeqCst);
+    let hidden = from_ui && put_away(main_window());
+    HOST.with(|h| {
+        if let Some(host) = h.borrow_mut().as_mut() {
+            let hidden = hidden || host.delayed.as_ref().is_some_and(|d| d.hidden);
+            host.delayed = Some(Delayed { action, from_ui, hidden });
+        }
+    });
+    // (A moment more for the window to be gone from the screen.)
+    let ms = secs * 1000.0 + if hidden { 250.0 } else { 0.0 };
+    SetTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, DELAY_TIMER, ms as u32, None);
+}
+
+unsafe fn delay_over() {
+    let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
+    // Another capture, or the tray menu, is finished first.
+    if BUSY.load(Ordering::SeqCst) || IN_TRAY_MENU.load(Ordering::SeqCst) {
+        SetTimer(h, DELAY_TIMER, 50, None);
+        return;
+    }
+    KillTimer(h, DELAY_TIMER);
+    if let Some((shared, d)) = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| Some((x.shared.clone(), x.delayed.take()?)))) {
+        capture_now(shared, d.action, d.from_ui, d.hidden);
+    }
+}
+
+unsafe fn call_off_delay() {
+    KillTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, DELAY_TIMER);
+    let Some((shared, d)) = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| Some((x.shared.clone(), x.delayed.take()?)))) else { return };
+    if d.hidden {
+        // (Not in front: Esc can have been meant for another program too.)
+        ShowWindow(main_window(), SW_SHOWNA);
+    }
+    set_busy(false);
+    shared.send(Event::Status("The capture was called off.".into()));
+}
+
+/// Move our own window out of the way. Whether it was there.
+unsafe fn put_away(main: HWND) -> bool {
+    let shown = !main.is_null() && IsWindowVisible(main) != 0 && IsIconic(main) == 0;
+    if shown {
+        ShowWindow(main, SW_HIDE);
+    }
+    shown
+}
+
+/// `hidden`: Sharecrab's window was put away already, and comes back afterwards.
+unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden: bool) {
+    let main = main_window();
     set_busy(true);
     // Move our own window out of the way when the capture was started from it.
-    let hide = from_ui && !main.is_null() && IsWindowVisible(main) != 0 && IsIconic(main) == 0;
-    if hide {
-        ShowWindow(main, SW_HIDE);
+    let away = from_ui && put_away(main);
+    if away {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
+    let hide = hidden || away;
     let settings = shared.settings();
-    let delay = settings.capture_delay_secs.clamp(0.0, 60.0);
-    if delay > 0.0 && !matches!(action, Action::RecordVideo | Action::RecordGif | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::RecordActiveWindow | Action::RecordGifActiveWindow) {
-        std::thread::sleep(std::time::Duration::from_secs_f32(delay));
-    }
     let cursor = settings.show_cursor;
     // A fullscreen game in front: show nothing and take no focus, so the game keeps running.
     let game = if settings.never_leave_fullscreen && !from_ui { crate::gamecap::fullscreen_foreground() } else { None };
@@ -1676,13 +1755,14 @@ unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: b
 
 static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A capture is being made.
+/// A capture is being made, or waits out its delay.
 pub fn busy() -> bool {
-    BUSY.load(Ordering::SeqCst)
+    BUSY.load(Ordering::SeqCst) || DELAYED.load(Ordering::SeqCst)
 }
 
 fn set_busy(b: bool) {
     BUSY.store(b, Ordering::SeqCst);
+    DELAYED.store(HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.delayed.is_some())), Ordering::SeqCst);
     HOST.with(|h| {
         if let Some(host) = h.borrow_mut().as_mut() {
             host.busy = b;
