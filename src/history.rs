@@ -94,9 +94,11 @@ pub fn path() -> PathBuf {
 
 /// Loads every item.
 pub fn load() -> Vec<Item> {
-    let Ok(text) = std::fs::read_to_string(path()) else {
+    let Ok(bytes) = std::fs::read(path()) else {
         return Vec::new();
     };
+    // One damaged line doesn't take the others with it.
+    let text = String::from_utf8_lossy(&bytes);
     let items = parse(&text);
     // A file written before lines were kept small: write it again in the small form once.
     // Later lines replace earlier ones; tidy the file when many have piled up.
@@ -134,10 +136,9 @@ pub fn append(item: &Item) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-        if let Ok(line) = serde_json::to_string(item) {
-            let _ = writeln!(f, "{line}");
-        }
+    if let Ok(line) = serde_json::to_string(item) {
+        let written = std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
+        crate::backup::check(&p, written);
     }
 }
 
@@ -146,7 +147,6 @@ pub fn rewrite(items: &[Item]) {
     let p = path();
     // Keep the previous history (and a weekly copy) in Backup\ before it's rewritten.
     crate::backup::before_save(&p, None);
-    let tmp = p.with_extension("jsonl.tmp");
     let mut text = String::new();
     for item in items {
         if let Ok(line) = serde_json::to_string(item) {
@@ -154,9 +154,7 @@ pub fn rewrite(items: &[Item]) {
             text.push('\n');
         }
     }
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, &p);
-    }
+    crate::backup::check(&p, crate::tasks::write_whole(&p, text.as_bytes()));
 }
 
 /// First start: list captures made earlier with ShareX (Documents\ShareX\Screenshots, or its

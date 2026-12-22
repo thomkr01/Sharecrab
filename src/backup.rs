@@ -47,7 +47,7 @@ pub fn before_save(file: &Path, keep: Option<usize>) {
     if !file.is_file() {
         return;
     }
-    let d = dir();
+    let d = file.with_file_name("Backup");
     let _ = std::fs::create_dir_all(&d);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let _ = std::fs::copy(file, d.join(&name));
@@ -81,9 +81,14 @@ pub fn before_save(file: &Path, keep: Option<usize>) {
     }
 }
 
-/// The last good copy, for when the main file can't be read.
-pub fn last_good(name: &str) -> Option<String> {
-    std::fs::read_to_string(dir().join(name)).ok()
+/// The last good copy of `file`, for when it can't be read itself.
+pub fn last_good(file: &Path) -> Option<String> {
+    std::fs::read_to_string(file.with_file_name("Backup").join(file.file_name()?)).ok()
+}
+
+/// Were the settings or the history written? It's said when they weren't.
+pub fn check(file: &Path, written: std::io::Result<()>) -> bool {
+    written.map_err(|e| crate::tasks::failed(format!("Couldn't save {}: {e}", file.display()))).is_ok()
 }
 
 /// Write settings (and history) into one backup file. Returns what was written.

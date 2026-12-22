@@ -103,6 +103,21 @@ pub struct Shared {
     pub wake: crate::icons::Wake,
 }
 
+static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
+
+/// The running program's, for what goes wrong where it isn't at hand.
+pub fn is_shared(s: &Arc<Shared>) {
+    let _ = SHARED.set(s.clone());
+}
+
+/// Tell the person that something didn't work (the log only, in a program without the window).
+pub fn failed(says: String) {
+    match SHARED.get() {
+        Some(s) => s.send(Event::Failed(says)),
+        None => crate::applog::line(&format!("Error: {says}")),
+    }
+}
+
 impl Shared {
     pub fn send(&self, e: Event) {
         // The local log keeps what happened (as ShareX's log does); nothing leaves this PC.
@@ -518,7 +533,8 @@ fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
 
 /// Write a whole file or nothing: what was there stays until the new one is complete.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", path.extension().unwrap_or_default().to_string_lossy()));
+    // (A name of its own: two threads can write the same file.)
+    let tmp = path.with_extension(format!("{}.{:x}.tmp", path.extension().unwrap_or_default().to_string_lossy(), crate::naming::random_u64()));
     let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);

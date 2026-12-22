@@ -1014,14 +1014,15 @@ impl Settings {
         data_dir().join("settings.json")
     }
 
+    /// The settings in a file and its text. Like ShareX: if the file is missing or damaged, the
+    /// last good copy.
+    fn read(path: &Path) -> Option<(Settings, String)> {
+        let parsed = |t: String| serde_json::from_str::<Settings>(&t).ok().map(|s| (s, t));
+        std::fs::read_to_string(path).ok().and_then(parsed).or_else(|| crate::backup::last_good(path).and_then(parsed))
+    }
+
     pub fn load() -> Settings {
-        // Like ShareX: if the settings file is missing or damaged, use the last good copy.
-        let main = std::fs::read_to_string(Self::path()).ok();
-        let parsed = main.as_deref().and_then(|t| serde_json::from_str::<Settings>(t).ok().map(|s| (s, t.to_string())));
-        let Some((mut s, text)) = parsed.or_else(|| {
-            let t = crate::backup::last_good("settings.json")?;
-            serde_json::from_str::<Settings>(&t).ok().map(|s| (s, t))
-        }) else {
+        let Some((mut s, text)) = Self::read(&Self::path()) else {
             return Settings::default();
         };
         // Settings saved before services existed: keep a custom uploader that was set up.
@@ -1105,22 +1106,25 @@ impl Settings {
     pub fn save(&self) {
         #[cfg(windows)]
         crate::viewer::set_preferred(self.internal_viewer);
-        let path = Self::path();
+        self.write(&Self::path());
+    }
+
+    /// Whether the file holds them now.
+    fn write(&self, path: &Path) -> bool {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            if std::fs::read_to_string(&path).map(|old| old == text).unwrap_or(false) {
-                return; // nothing changed
-            }
-            // Keep the previous copy (and a weekly one) in Backup\, like ShareX.
-            crate::backup::before_save(&path, self.backup_cleanup.then_some(self.backup_keep as usize));
-            // Write to a temporary file first so a crash never leaves half a file.
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+        let Ok(text) = serde_json::to_string_pretty(self) else { return false };
+        let old = std::fs::read_to_string(path).unwrap_or_default();
+        if old == text {
+            return true; // nothing changed
         }
+        // Keep the previous copy (and a weekly one) in Backup\, like ShareX. A damaged one
+        // would take the place of the last good copy.
+        if serde_json::from_str::<Settings>(&old).is_ok() {
+            crate::backup::before_save(path, self.backup_cleanup.then_some(self.backup_keep as usize));
+        }
+        crate::backup::check(path, crate::tasks::write_whole(path, text.as_bytes()))
     }
 
     pub fn screenshots_root(&self) -> PathBuf {
@@ -1135,6 +1139,31 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A damaged settings file gives the last good copy, and never takes that copy's place.
+    #[test]
+    fn a_damaged_file_leaves_the_good_copy() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-settings-{}", crate::naming::random_u64()));
+        let path = dir.join("settings.json");
+        let with = |jpeg_quality| Settings { jpeg_quality, ..Default::default() };
+        let quality = || Settings::read(&path).map(|(s, _)| s.jpeg_quality);
+        assert_eq!(quality(), None);
+        with(61).write(&path);
+        with(62).write(&path);
+        assert_eq!(quality(), Some(62));
+        for damaged in ["", "{\"jpeg_quality\": 6", "\0\0\0\0"] {
+            std::fs::write(&path, damaged).unwrap();
+            assert_eq!(quality(), Some(61), "the copy from before the last save");
+            with(63).write(&path);
+            assert_eq!(quality(), Some(63));
+            std::fs::write(&path, damaged).unwrap();
+            assert_eq!(quality(), Some(61), "still that copy");
+        }
+        // A place that can't be written is said.
+        let blocked = dir.join("settings.json").join("settings.json");
+        assert!(with(64).write(&path) && !with(64).write(&blocked));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// The three old update switches show as the choice that does the same; each choice gives them back.
     #[test]

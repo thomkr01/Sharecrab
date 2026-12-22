@@ -357,6 +357,7 @@ fn main() -> Ended {
         tx: Mutex::new(tx),
         wake: Default::default(),
     });
+    tasks::is_shared(&shared);
     // Tray icon and hotkeys first: right after sign-in Windows can take a while to get the
     // graphics going, and Print Screen should work during that time already.
     #[cfg(windows)]
