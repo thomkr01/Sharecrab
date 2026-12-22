@@ -1304,6 +1304,23 @@ pub(crate) mod mf {
         parse_annex_b(&head).iter().find_map(|n| parse_sps_info(n).ok()).map(|i| i.matrix)
     }
 
+    /// No other frame rate than the file's own pictures. The graphics card's converter makes as many
+    /// a second as the file says it has, and some MKV files say half of what they have.
+    unsafe fn every_picture(reader: &IMFSourceReader, stream: u32) {
+        use windows::core::Interface;
+        let Ok(reader) = reader.cast::<IMFSourceReaderEx>() else { return };
+        for i in 0.. {
+            let mut step = None;
+            if reader.GetTransformForStream(stream, i, None, &mut step).is_err() {
+                break;
+            }
+            // (The others don't know this one, and leave it.)
+            if let Some(attrs) = step.and_then(|s| s.GetAttributes().ok()) {
+                let _ = attrs.SetUINT32(&MF_XVP_DISABLE_FRC, 1);
+            }
+        }
+    }
+
     /// How a reader gives its pictures.
     struct Pictures {
         w: u32,
@@ -1336,6 +1353,7 @@ pub(crate) mod mf {
                 }
             }
             set(&MFVideoFormat_RGB32)?;
+            every_picture(reader, stream);
             Pictures::given(reader, stream, None)
         }
 
@@ -2710,6 +2728,21 @@ mod tests {
         while rec.clock.elapsed() < Duration::from_millis(ms) {
             assert!(since.elapsed() < Duration::from_secs(20), "the recording doesn't run");
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The MKV file says 12 pictures a second and has 24.
+    #[test]
+    #[ignore = "requires local test clips as documented in README.md"]
+    fn windows_gives_every_picture() {
+        for ext in ["mp4", "mkv"] {
+            let mut n = 0;
+            mf::play(&PathBuf::from(format!("tests/media/b-frames.{ext}")), 0., |_, out| {
+                n += u32::from(matches!(out, crate::playback::Output::Picture { .. }));
+                true
+            })
+            .unwrap();
+            assert_eq!(n, 24, "{ext}");
         }
     }
 
