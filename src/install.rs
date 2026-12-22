@@ -62,7 +62,9 @@ impl Default for Options {
     }
 }
 
-enum KnownFolder {
+pub enum KnownFolder {
+    Profile,
+    Documents,
     LocalAppData,
     Programs,
     Desktop,
@@ -74,10 +76,12 @@ pub fn program_files() -> Option<PathBuf> {
     known_folder(KnownFolder::ProgramFiles)
 }
 
-fn known_folder(which: KnownFolder) -> Option<PathBuf> {
+pub fn known_folder(which: KnownFolder) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_Programs};
+    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_Programs};
     let id = match which {
+        KnownFolder::Profile => &FOLDERID_Profile,
+        KnownFolder::Documents => &FOLDERID_Documents,
         KnownFolder::LocalAppData => &FOLDERID_LocalAppData,
         KnownFolder::Programs => &FOLDERID_Programs,
         KnownFolder::Desktop => &FOLDERID_Desktop,
@@ -86,7 +90,7 @@ fn known_folder(which: KnownFolder) -> Option<PathBuf> {
     unsafe {
         let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
         // (Where it is said to be, also when that drive isn't there: a first look would give none.)
-        if SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) != 0 || p.is_null() {
+        if SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, std::ptr::null_mut(), &mut p) != 0 || p.is_null() {
             return None;
         }
         let n = (0..).take_while(|i| *p.add(*i) != 0).count();

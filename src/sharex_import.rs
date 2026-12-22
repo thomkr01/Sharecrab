@@ -388,9 +388,7 @@ pub fn find_local() -> Option<PathBuf> {
             return Some(dir.join("ShareX"));
         }
     }
-    let home = std::env::var_os("USERPROFILE")?;
-    let p = PathBuf::from(home).join("Documents").join("ShareX");
-    p.join("ApplicationConfig.json").is_file().then_some(p)
+    crate::settings::documents_dirs().into_iter().map(|d| d.join("ShareX")).find(|p| p.join("ApplicationConfig.json").is_file())
 }
 
 /// Replace %NAME% with environment values (unknown names stay as they are).

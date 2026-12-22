@@ -916,17 +916,41 @@ pub fn leads_to_own_screenshots(p: &Path) -> bool {
 
 /// The app's own folder: Documents\Sharecrab. The test build uses it too.
 pub fn data_dir() -> PathBuf {
-    documents_dir().unwrap_or_else(std::env::temp_dir).join("Sharecrab")
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| own_folder(&documents_dirs(), &std::env::temp_dir())).clone()
 }
 
-fn documents_dir() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        let docs = PathBuf::from(home).join("Documents");
-        if docs.is_dir() {
-            return Some(docs);
+/// The places Documents can be: in the person's folder, and where Windows says it was moved to
+/// (another drive, OneDrive).
+pub fn documents_dirs() -> Vec<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    #[cfg(windows)]
+    let moved = {
+        use crate::install::{known_folder, KnownFolder};
+        // Another USERPROFILE than Windows' own was set to keep a run apart: it stays in there.
+        (home == known_folder(KnownFolder::Profile)).then(|| known_folder(KnownFolder::Documents)).flatten()
+    };
+    #[cfg(not(windows))]
+    let moved = None;
+    home.map(|h| h.join("Documents")).into_iter().chain(moved).collect()
+}
+
+/// Sharecrab's folder in Documents: where it is already, else in the last of `documents` (where
+/// they are now). It was in the temporary folder when Documents had been moved; the settings and
+/// the history come over from there, and captures stay where the history finds them.
+fn own_folder(documents: &[PathBuf], temp: &Path) -> PathBuf {
+    let temp = temp.join("Sharecrab");
+    // (Only for now when their drive isn't there yet: a new folder in the old place would stay in use.)
+    let there = || documents.last().filter(|d| d.is_dir()).map(|d| d.join("Sharecrab"));
+    let Some(own) = documents.iter().map(|d| d.join("Sharecrab")).find(|d| d.is_dir()).or_else(there) else { return temp };
+    if !own.join("settings.json").exists() && temp.join("settings.json").is_file() && std::fs::create_dir_all(&own).is_ok() {
+        for name in ["history.jsonl", "settings.json"] {
+            if !own.join(name).exists() {
+                let _ = std::fs::copy(temp.join(name), own.join(name));
+            }
         }
     }
-    None
+    own
 }
 
 /// `record_mic` value meaning Windows' default microphone.
@@ -1178,6 +1202,31 @@ mod tests {
         // One that was only typed stays when another is brought in.
         assert_eq!(change(|s| s.custom_uploaders.clear()), Vec::<String>::new());
         assert_eq!(change(|s| (s.uploader, s.custom_uploaders) = (named("n"), vec![named("n")])), ["n ", "b y"]);
+    }
+
+    /// Documents on another drive: Sharecrab's folder is there, with what it had kept before.
+    #[test]
+    fn documents_can_be_moved() {
+        let base = std::env::temp_dir().join(format!("sharecrab-docs-{}", crate::naming::random_u64()));
+        let (home, moved, temp) = (base.join("home"), base.join("moved"), base.join("temp"));
+        for d in [&home, &moved, &temp.join("Sharecrab").join("Screenshots")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let both = [home.clone(), moved.clone()];
+        assert_eq!(own_folder(&[], &temp), temp.join("Sharecrab"));
+        assert_eq!(own_folder(&both, &temp), moved.join("Sharecrab"));
+        assert_eq!(own_folder(&[home.clone(), base.join("drive that is gone")], &temp), temp.join("Sharecrab"));
+        let was = |n: &str| temp.join("Sharecrab").join(n);
+        for n in ["settings.json", "history.jsonl", "Screenshots/a.png"] {
+            std::fs::write(was(n), n).unwrap();
+        }
+        assert_eq!(own_folder(&both, &temp), moved.join("Sharecrab"));
+        assert_eq!(std::fs::read_to_string(moved.join("Sharecrab").join("settings.json")).unwrap(), "settings.json");
+        assert!(moved.join("Sharecrab").join("history.jsonl").is_file() && was("Screenshots/a.png").is_file());
+        // One in the old place stays in use.
+        std::fs::create_dir_all(home.join("Sharecrab")).unwrap();
+        assert_eq!(own_folder(&both, &base), home.join("Sharecrab"));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// A damaged settings file gives the last good copy, and never takes that copy's place.

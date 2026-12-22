@@ -142,6 +142,22 @@ pub fn append(item: &Item) {
     }
 }
 
+/// Bring over the history of a run that had to use the temporary folder (Documents was on a drive
+/// that wasn't there yet), once. The captures stay where they are.
+pub fn take_over(from: &std::path::Path, to: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(from) else { return };
+    if from == to {
+        return;
+    }
+    let there = parse(&std::fs::read_to_string(to).unwrap_or_default());
+    let new: String = parse(&text).iter().filter(|i| there.iter().all(|t| t.id != i.id)).filter_map(|i| serde_json::to_string(i).ok()).map(|l| l + "\n").collect();
+    let added = std::fs::OpenOptions::new().create(true).append(true).open(to).and_then(|mut f| f.write_all(new.as_bytes()).and_then(|()| f.sync_all()));
+    if added.is_ok() {
+        // (Kept under another name: a line that can't be read isn't lost with it.)
+        let _ = std::fs::rename(from, from.with_extension("jsonl.added"));
+    }
+}
+
 /// Rewrite the whole file (used after deletes, keeps it compact).
 pub fn rewrite(items: &[Item]) {
     let p = path();
@@ -160,10 +176,9 @@ pub fn rewrite(items: &[Item]) {
 /// First start: list captures made earlier with ShareX (Documents\ShareX\Screenshots, or its
 /// custom folder) so switching over keeps them. Files are only listed, never moved.
 pub fn import_previous() -> Vec<Item> {
-    let Some(home) = std::env::var_os("USERPROFILE") else {
+    let Some(base) = crate::settings::documents_dirs().into_iter().map(|d| d.join("ShareX")).find(|d| d.is_dir()) else {
         return Vec::new();
     };
-    let base = PathBuf::from(home).join("Documents").join("ShareX");
     let mut root = base.join("Screenshots");
     if let Ok(text) = std::fs::read_to_string(base.join("ApplicationConfig.json")) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) {
@@ -267,6 +282,24 @@ pub fn new_id() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_without_documents_is_added_once() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-history-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("temp.jsonl"), dir.join("own.jsonl"));
+        let line = |id: u32| format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"C:/x/{id}.png\",\"unix\":1}}\n");
+        std::fs::write(&from, line(2) + &line(3)).unwrap();
+        std::fs::write(&to, line(1) + &line(2)).unwrap();
+        take_over(&to, &to);
+        for _ in 0..2 {
+            take_over(&from, &to);
+            let ids: Vec<_> = parse(&std::fs::read_to_string(&to).unwrap()).iter().map(|i| i.id).collect();
+            assert_eq!(ids, [1, 2, 3]);
+        }
+        assert!(!from.exists() && dir.join("temp.jsonl.added").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn uploads_and_their_keys() {

@@ -322,6 +322,9 @@ fn main() -> Ended {
 
     let _ = STARTED.set(std::time::Instant::now());
     let mut settings = settings::Settings::load();
+    if shot.is_none() && !bench {
+        history::take_over(&std::env::temp_dir().join("Sharecrab").join("history.jsonl"), &history::path());
+    }
     #[cfg(windows)]
     viewer::set_preferred(settings.internal_viewer);
     applog::set_enabled(!settings.disable_logging && shot.is_none() && !bench);
