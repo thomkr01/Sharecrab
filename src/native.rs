@@ -2735,13 +2735,15 @@ fn upload_clipboard(shared: &Arc<Shared>) {
 
 // ---------------------------------------------------------------- region picker
 
+use crate::livepick::Look;
+
 struct Region {
     bright: HDC,
     dim: HDC,
     back: HDC,
     bitmaps: [HBITMAP; 3],
     olds: [HGDIOBJ; 3],
-    font: HFONT,
+    look: Look,
     w: i32,
     h: i32,
     origin: Rect,
@@ -2815,13 +2817,11 @@ unsafe fn select_region(img: &RgbaImage, origin: Rect, windows: Vec<Rect>) -> Op
         }
     });
     let (back, b3, o3) = dib_from(screen_dc, w, h, |_| {});
-    let dpi = GetDeviceCaps(screen_dc, LOGPIXELSY as i32).max(96);
     ReleaseDC(null_mut(), screen_dc);
-    let face = wide("Segoe UI");
-    let font = CreateFontW(-(15 * dpi / 96), 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, 5, 0, face.as_ptr());
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
+    let cursor = (pt.x - origin.x, pt.y - origin.y);
     REGION.with(|r| {
         *r.borrow_mut() = Some(Region {
             bright,
@@ -2829,14 +2829,14 @@ unsafe fn select_region(img: &RgbaImage, origin: Rect, windows: Vec<Rect>) -> Op
             back,
             bitmaps: [b1, b2, b3],
             olds: [o1, o2, o3],
-            font,
+            look: Look::new(origin, cursor),
             w,
             h,
             origin,
             windows,
             hover: None,
             drag_start: None,
-            cursor: (pt.x - origin.x, pt.y - origin.y),
+            cursor,
             result: None,
             done: false,
             front: None,
@@ -2891,13 +2891,13 @@ unsafe fn select_region(img: &RgbaImage, origin: Rect, windows: Vec<Rect>) -> Op
         DeleteObject(state.bitmaps[i] as _);
         DeleteDC(dc);
     }
-    DeleteObject(state.font as _);
     state.result.map(|r| Rect { x: r.x + origin.x, y: r.y + origin.y, w: r.w, h: r.h })
 }
 
 fn update_hover() {
     REGION.with(|r| {
         if let Some(st) = r.borrow_mut().as_mut() {
+            st.look.at(st.cursor);
             let (cx, cy) = (st.cursor.0 + st.origin.x, st.cursor.1 + st.origin.y);
             st.hover = st
                 .windows
@@ -3037,13 +3037,19 @@ unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             if wp as u16 == VK_ESCAPE {
                 cancel_or_reset();
                 InvalidateRect(hwnd, null(), 0);
-            } else if wp as u16 == VK_RETURN {
+            } else if wp as u16 == VK_RETURN || wp as u16 == VK_F {
                 REGION.with(|r| {
                     if let Some(st) = r.borrow_mut().as_mut() {
-                        st.result = Some(Rect { x: 0, y: 0, w: st.w, h: st.h });
+                        st.result = Some(match (PICK.with(|p| p.get()), wp as u16) {
+                            (true, _) => Rect { x: st.cursor.0, y: st.cursor.1, w: 1, h: 1 },
+                            (_, VK_F) => st.look.screen,
+                            _ => Rect { x: 0, y: 0, w: st.w, h: st.h },
+                        });
                         st.done = true;
                     }
                 });
+            } else {
+                crate::livepick::move_pointer(wp as u16);
             }
             0
         }
@@ -3097,7 +3103,7 @@ unsafe fn paint_region(st: &Region) {
             sel.w,
             sel.h
         );
-        draw_label(st, dc, sel.x, (sel.y - 30).max(4), &label);
+        draw_label(st, dc, &label, |size| st.look.label_at(sel, size));
     }
     // crosshair lines while not dragging
     if st.drag_start.is_none() {
@@ -3113,43 +3119,38 @@ unsafe fn paint_region(st: &Region) {
     }
     draw_magnifier(st, dc);
     let hint = if PICK.with(|p| p.get()) {
-        " Click to pick a colour (copied as #RRGGBB)  \u{00B7}  Esc = cancel "
+        " Click or Enter = pick this colour (copied as #RRGGBB)  \u{00B7}  Arrow keys = move  \u{00B7}  Esc = cancel ".into()
     } else {
-        " Drag to select an area (keep holding and turn the wheel for a scrolling capture, with Shift sideways)  \u{00B7}  click a window to take it  \u{00B7}  Enter = whole screen  \u{00B7}  Esc = cancel "
+        crate::livepick::hint(SCROLL_OK.with(|c| c.get()))
     };
-    let mon = capture::cursor_monitor();
-    let mx = mon.x - st.origin.x + mon.w / 2;
-    let my = mon.y - st.origin.y + 16;
-    let size = text_size(st, dc, hint);
-    draw_label(st, dc, mx - size.0 / 2, my, hint);
+    draw_label(st, dc, &hint, |size| st.look.hint_at(size));
 }
 
 /// RegionCaptureOptions defaults (ScreenCaptureLib token 0x060001a0): MagnifierSize 150 px,
-/// MagnifierPixelCount 15, ShowInfo on. The zoomed square follows the pointer.
-const MAGNIFIER_SIZE: i32 = 150;
+/// MagnifierPixelCount 15, ShowInfo on. The zoomed square follows the pointer, and is as large on a
+/// screen with a larger scale.
+const MAGNIFIER_CELL: i32 = 10;
 const MAGNIFIER_PIXELS: i32 = 15;
 
 unsafe fn draw_magnifier(st: &Region, dc: HDC) {
     let (cx, cy) = st.cursor;
     let half = MAGNIFIER_PIXELS / 2;
-    let size = MAGNIFIER_SIZE;
-    let gap = 20;
-    let mut x = cx + gap;
-    let mut y = cy + gap;
-    if x + size > st.w {
-        x = cx - gap - size;
-    }
-    if y + size + 40 > st.h {
-        y = cy - gap - size - 40;
-    }
+    let cell = st.look.px(MAGNIFIER_CELL);
+    let size = cell * MAGNIFIER_PIXELS;
+    // Pointer info under the magnifier: position and colour.
+    let px = GetPixel(st.bright, cx, cy);
+    let (r, g, b) = (px & 0xFF, (px >> 8) & 0xFF, (px >> 16) & 0xFF);
+    let info = format!(" X: {} Y: {}  #{:02X}{:02X}{:02X} ", cx + st.origin.x, cy + st.origin.y, r, g, b);
+    let (info_w, info_h) = label_size(st, dc, &info);
+    let gap = st.look.px(4);
+    let (x, y) = st.look.beside(st.cursor, (size.max(info_w), size + gap + info_h));
     SetStretchBltMode(dc, COLORONCOLOR as _);
     StretchBlt(dc, x, y, size, size, st.bright, cx - half, cy - half, MAGNIFIER_PIXELS, MAGNIFIER_PIXELS, SRCCOPY);
     // Grid between the zoomed pixels and a box around the centre pixel.
-    let cell = size as f32 / MAGNIFIER_PIXELS as f32;
     let grid = CreatePen(PS_SOLID, 1, 0x00404040);
     let old = SelectObject(dc, grid as _);
     for i in 1..MAGNIFIER_PIXELS {
-        let o = (i as f32 * cell) as i32;
+        let o = i * cell;
         MoveToEx(dc, x + o, y, null_mut());
         LineTo(dc, x + o, y + size);
         MoveToEx(dc, x, y + o, null_mut());
@@ -3158,35 +3159,32 @@ unsafe fn draw_magnifier(st: &Region, dc: HDC) {
     SelectObject(dc, old);
     DeleteObject(grid as _);
     let white = CreateSolidBrush(0x00FFFFFF);
-    let c0 = (half as f32 * cell) as i32;
-    let c1 = ((half + 1) as f32 * cell) as i32;
+    let (c0, c1) = (half * cell, (half + 1) * cell);
     FrameRect(dc, &RECT { left: x + c0, top: y + c0, right: x + c1 + 1, bottom: y + c1 + 1 }, white);
     FrameRect(dc, &RECT { left: x - 1, top: y - 1, right: x + size + 1, bottom: y + size + 1 }, white);
     DeleteObject(white as _);
-    // Pointer info under the magnifier: position and colour.
-    let px = GetPixel(st.bright, cx, cy);
-    let (r, g, b) = (px & 0xFF, (px >> 8) & 0xFF, (px >> 16) & 0xFF);
-    let info = format!(" X: {} Y: {}  #{:02X}{:02X}{:02X} ", cx + st.origin.x, cy + st.origin.y, r, g, b);
-    draw_label(st, dc, x, y + size + 4, &info);
+    draw_label(st, dc, &info, |_| (x, y + size + gap));
 }
 
-unsafe fn text_size(st: &Region, dc: HDC, text: &str) -> (i32, i32) {
-    let old = SelectObject(dc, st.font as _);
+unsafe fn label_size(st: &Region, dc: HDC, text: &str) -> (i32, i32) {
+    let old = SelectObject(dc, st.look.font as _);
     let w = wide(text);
     let mut sz = SIZE { cx: 0, cy: 0 };
     GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32 - 1, &mut sz);
     SelectObject(dc, old);
-    (sz.cx, sz.cy)
+    let pad = st.look.px(8);
+    (sz.cx + pad, sz.cy + pad)
 }
 
-unsafe fn draw_label(st: &Region, dc: HDC, x: i32, y: i32, text: &str) {
-    let (tw, th) = text_size(st, dc, text);
-    let pad = 4;
-    let rc = RECT { left: x, top: y, right: x + tw + pad * 2, bottom: y + th + pad * 2 };
+/// A label, put where `at` says for its size.
+unsafe fn draw_label(st: &Region, dc: HDC, text: &str, at: impl FnOnce((i32, i32)) -> (i32, i32)) {
+    let (lw, lh) = label_size(st, dc, text);
+    let ((x, y), pad) = (at((lw, lh)), st.look.px(8) / 2);
+    let rc = RECT { left: x, top: y, right: x + lw, bottom: y + lh };
     let bg = CreateSolidBrush(0x00202020);
     FillRect(dc, &rc, bg);
     DeleteObject(bg as _);
-    let old = SelectObject(dc, st.font as _);
+    let old = SelectObject(dc, st.look.font as _);
     SetBkMode(dc, TRANSPARENT as _);
     SetTextColor(dc, 0x00FFFFFF);
     let w = wide(text);
@@ -3206,7 +3204,7 @@ mod wheel_tests {
                 back: null_mut(),
                 bitmaps: [null_mut(); 3],
                 olds: [null_mut(); 3],
-                font: null_mut(),
+                look: Look::on(vec![(Rect { x: 0, y: 0, w: 500, h: 800 }, 96), (Rect { x: 500, y: 0, w: 500, h: 800 }, 96)], cursor),
                 w: 1000,
                 h: 800,
                 origin: Rect { x: 0, y: 0, w: 1000, h: 800 },
@@ -3241,6 +3239,24 @@ mod wheel_tests {
             up();
             let st = REGION.with(|r| r.borrow_mut().take()).unwrap();
             assert_eq!((st.done, st.result), (true, Some(Rect { x: 0, y: 0, w: 1000, h: 800 })));
+        }
+    }
+
+    /// F takes the pointer's screen and Enter everything; in the colour picker Enter takes the colour
+    /// at the pointer.
+    #[test]
+    fn keys_take_a_screen_or_a_colour() {
+        unsafe {
+            let press = |colour: bool, key: u16| {
+                picker(None, (700, 300));
+                PICK.with(|p| p.set(colour));
+                region_proc(null_mut(), WM_KEYDOWN, key as WPARAM, 0);
+                PICK.with(|p| p.set(false));
+                REGION.with(|r| r.borrow_mut().take()).unwrap().result
+            };
+            assert_eq!(press(false, VK_F), Some(Rect { x: 500, y: 0, w: 500, h: 800 }));
+            assert_eq!(press(false, VK_RETURN), Some(Rect { x: 0, y: 0, w: 1000, h: 800 }));
+            assert_eq!(press(true, VK_RETURN), Some(Rect { x: 700, y: 300, w: 1, h: 1 }));
         }
     }
 
@@ -3296,8 +3312,6 @@ pub fn measure_picker() -> Option<PickerFacts> {
         let mut back_bits: *mut u8 = null_mut();
         let (back, b3, o3) = dib_from(screen, w, h, |px| back_bits = px.as_mut_ptr());
         ReleaseDC(null_mut(), screen);
-        let face = wide("Segoe UI");
-        let font = CreateFontW(-15, 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, 5, 0, face.as_ptr());
         let origin = Rect { x: 0, y: 0, w, h };
         let win = Rect { x: 560, y: 380, w: 200, h: 150 };
         let mut st = Region {
@@ -3306,7 +3320,7 @@ pub fn measure_picker() -> Option<PickerFacts> {
             back,
             bitmaps: [b1, b2, b3],
             olds: [o1, o2, o3],
-            font,
+            look: Look::on(vec![(origin, 96)], (200, 150)),
             w,
             h,
             origin,
@@ -3359,7 +3373,6 @@ pub fn measure_picker() -> Option<PickerFacts> {
             DeleteObject(st.bitmaps[i] as _);
             DeleteDC(dc);
         }
-        DeleteObject(st.font as _);
         Some(PickerFacts { dim, magnifier, magnified: colours.len(), window_hover })
     }
 }

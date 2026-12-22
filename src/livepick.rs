@@ -22,6 +22,102 @@ pub fn accent() -> [u8; 4] {
     [c.b(), c.g(), c.r(), 0xFF]
 }
 
+/// The screen the pointer is on, with text and sizes in that screen's scale. Everything is in the
+/// picker's own coordinates.
+pub struct Look {
+    screens: Vec<(Rect, u32)>,
+    pub screen: Rect,
+    dpi: i32,
+    pub font: HFONT,
+}
+
+impl Look {
+    /// For a picker over `area`, with the screens as they are now.
+    pub fn new(area: Rect, pointer: (i32, i32)) -> Look {
+        Look::on(crate::capture::monitor_list().into_iter().map(|(s, dpi)| (Rect { x: s.x - area.x, y: s.y - area.y, ..s }, dpi)).collect(), pointer)
+    }
+
+    pub fn on(screens: Vec<(Rect, u32)>, pointer: (i32, i32)) -> Look {
+        let mut look = Look { screens, screen: Rect { x: 0, y: 0, w: 0, h: 0 }, dpi: 0, font: null_mut() };
+        look.at(pointer);
+        look
+    }
+
+    /// The pointer is here now.
+    pub fn at(&mut self, (x, y): (i32, i32)) {
+        let Some(&(screen, dpi)) = self.screens.iter().find(|(s, _)| s.contains(x, y)).or(self.screens.first().filter(|_| self.dpi == 0)) else { return };
+        self.screen = screen;
+        if self.dpi != dpi as i32 {
+            self.dpi = dpi as i32;
+            unsafe {
+                DeleteObject(self.font as _);
+                self.font = CreateFontW(-self.px(15), 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+            }
+        }
+    }
+
+    /// A size meant for 100 % in this screen's pixels.
+    pub fn px(&self, n: i32) -> i32 {
+        (n * self.dpi + 48) / 96
+    }
+
+    /// Where an area's label of this size goes: above it, else below it, else in it.
+    pub fn label_at(&self, area: Rect, (w, h): (i32, i32)) -> (i32, i32) {
+        let (s, gap) = (self.screen, self.px(4));
+        let (above, below) = (area.y - gap - h, area.y + area.h + gap);
+        let y = if above >= s.y {
+            above
+        } else if below + h <= s.y + s.h {
+            below
+        } else {
+            area.y.max(s.y) + gap
+        };
+        (area.x.min(s.x + s.w - w).max(s.x), y)
+    }
+
+    /// The help: at the top of the screen, in the middle.
+    pub fn hint_at(&self, (w, _): (i32, i32)) -> (i32, i32) {
+        (self.screen.x + ((self.screen.w - w) / 2).max(0), self.screen.y + self.px(16))
+    }
+
+    /// Where something of this size goes beside the pointer: right of it and below it where the screen
+    /// has the room.
+    pub fn beside(&self, (x, y): (i32, i32), (w, h): (i32, i32)) -> (i32, i32) {
+        let (s, gap) = (self.screen, self.px(20));
+        let side = |at: i32, size: i32, end: i32| if at + gap + size > end { at - gap - size } else { at + gap };
+        (side(x, w, s.x + s.w), side(y, h, s.y + s.h))
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        unsafe { DeleteObject(self.font as _) };
+    }
+}
+
+/// The help both pickers show. `scrolls`: turning the wheel takes a scrolling capture.
+pub fn hint(scrolls: bool) -> String {
+    let wheel = if scrolls { " (and turn the wheel to scroll it)" } else { "" };
+    format!(" Drag over an area{wheel}  \u{00B7}  Click a window  \u{00B7}  Arrow keys = move  \u{00B7}  F = this screen  \u{00B7}  Enter = everything  \u{00B7}  Esc = cancel ")
+}
+
+/// An arrow key moves the pointer by a pixel, with Shift by ten. False: it's another key.
+pub unsafe fn move_pointer(key: u16) -> bool {
+    let step = if GetKeyState(VK_SHIFT as i32) < 0 { 10 } else { 1 };
+    let (x, y) = match key {
+        VK_LEFT => (-step, 0),
+        VK_RIGHT => (step, 0),
+        VK_UP => (0, -step),
+        VK_DOWN => (0, step),
+        _ => return false,
+    };
+    let mut p = POINT { x: 0, y: 0 };
+    if GetCursorPos(&mut p) != 0 {
+        SetCursorPos(p.x + x, p.y + y);
+    }
+    true
+}
+
 /// Watches for another program coming to the front while an area is picked: the picker then closes, as
 /// it would stay on top of that program without the keyboard.
 pub struct Front {
@@ -72,7 +168,7 @@ struct Pick {
     bmp: HBITMAP,
     old: HGDIOBJ,
     bits: *mut u8,
-    font: HFONT,
+    look: Look,
     start: Option<(i32, i32)>,
     cursor: (i32, i32),
     /// What the last drawing changed, to put the plain layer back there.
@@ -149,20 +245,18 @@ unsafe fn begin(origin: Rect, windows: Vec<Rect>) -> bool {
     bi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
     let mut bits: *mut core::ffi::c_void = null_mut();
     let bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-    let dpi = GetDeviceCaps(screen, LOGPIXELSY as i32).max(96);
     ReleaseDC(null_mut(), screen);
     if bmp.is_null() || bits.is_null() {
         return false;
     }
     let mem = CreateCompatibleDC(null_mut());
     let old = SelectObject(mem, bmp as _);
-    let face = wide("Segoe UI");
-    let font = CreateFontW(-(15 * dpi / 96), 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, 5, 0, face.as_ptr());
     // The plain layer everywhere.
     let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
     px.fill(u32::from_le_bytes([0, 0, 0, DIM]));
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
+    let cursor = (pt.x - origin.x, pt.y - origin.y);
     PICK.with(|p| {
         *p.borrow_mut() = Some(Pick {
             w,
@@ -173,9 +267,9 @@ unsafe fn begin(origin: Rect, windows: Vec<Rect>) -> bool {
             bmp,
             old,
             bits: bits as *mut u8,
-            font,
+            look: Look::new(origin, cursor),
             start: None,
-            cursor: (pt.x - origin.x, pt.y - origin.y),
+            cursor,
             drawn: Vec::new(),
             result: None,
             done: false,
@@ -191,7 +285,6 @@ unsafe fn end() -> Option<Pick> {
     SelectObject(st.mem, st.old);
     DeleteObject(st.bmp as _);
     DeleteDC(st.mem);
-    DeleteObject(st.font as _);
     Some(st)
 }
 
@@ -230,24 +323,15 @@ unsafe fn fill(st: &Pick, r: RECT, c: [u8; 4]) {
     }
 }
 
-unsafe fn measure(st: &Pick, text: &str) -> i32 {
+/// A label: dark box with white text, solid, put where `at` says for its size. Returns the box.
+unsafe fn label(st: &Pick, text: &str, at: impl FnOnce((i32, i32)) -> (i32, i32)) -> RECT {
     let t: Vec<u16> = text.encode_utf16().collect();
-    let of = SelectObject(st.mem, st.font as _);
+    let of = SelectObject(st.mem, st.look.font as _);
     let mut size = SIZE { cx: 0, cy: 0 };
     GetTextExtentPoint32W(st.mem, t.as_ptr(), t.len() as i32, &mut size);
-    SelectObject(st.mem, of);
-    size.cx
-}
-
-/// A label: dark box with white text, solid. Returns the box.
-unsafe fn label(st: &Pick, x: i32, y: i32, text: &str) -> RECT {
-    let t: Vec<u16> = text.encode_utf16().collect();
-    let of = SelectObject(st.mem, st.font as _);
-    let mut size = SIZE { cx: 0, cy: 0 };
-    GetTextExtentPoint32W(st.mem, t.as_ptr(), t.len() as i32, &mut size);
-    let x = x.clamp(0, (st.w - size.cx - 8).max(0));
-    let y = y.clamp(0, (st.h - size.cy - 6).max(0));
-    let r = RECT { left: x, top: y, right: x + size.cx + 8, bottom: y + size.cy + 6 };
+    let (w, h) = (size.cx + st.look.px(8), size.cy + st.look.px(6));
+    let (x, y) = at((w, h));
+    let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
     fill(st, r, [0x28, 0x26, 0x26, 0xFF]);
     SetBkMode(st.mem, TRANSPARENT as _);
     SetTextColor(st.mem, 0x00FFFFFF);
@@ -289,6 +373,7 @@ unsafe fn draw() {
         for r in std::mem::take(&mut st.drawn) {
             fill(st, r, [0, 0, 0, DIM]);
         }
+        st.look.at(st.cursor);
         let mut drawn = Vec::new();
         if let Some(s) = selection(st) {
             let outer = RECT { left: s.x - 2, top: s.y - 2, right: s.x + s.w + 2, bottom: s.y + s.h + 2 };
@@ -296,7 +381,7 @@ unsafe fn draw() {
             fill(st, RECT { left: s.x, top: s.y, right: s.x + s.w, bottom: s.y + s.h }, [0, 0, 0, CLEAR]);
             drawn.push(outer);
             let text = format!(" X: {} Y: {} W: {} H: {} ", s.x + st.origin.x, s.y + st.origin.y, s.w, s.h);
-            drawn.push(label(st, s.x, s.y - 30, &text));
+            drawn.push(label(st, &text, |size| st.look.label_at(s, size)));
         }
         if st.start.is_none() {
             // Crosshair through the pointer.
@@ -309,10 +394,7 @@ unsafe fn draw() {
             drawn.push(hl);
             drawn.push(vl);
         }
-        let hint = " Live screen: drag to select an area (keep holding and turn the wheel to scroll it, with Shift sideways)  \u{00B7}  click a window  \u{00B7}  Enter = whole screen  \u{00B7}  Esc = cancel ";
-        let mon = crate::capture::cursor_monitor();
-        let wdt = measure(st, hint) + 8;
-        drawn.push(label(st, mon.x - st.origin.x + (mon.w - wdt) / 2, mon.y - st.origin.y + 16, hint));
+        drawn.push(label(st, &hint(true), |size| st.look.hint_at(size)));
         st.drawn = drawn;
     });
 }
@@ -428,11 +510,13 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             if wp as u16 == VK_ESCAPE {
                 cancel_or_reset();
                 redraw(hwnd);
-            } else if wp as u16 == VK_RETURN {
+            } else if wp as u16 == VK_RETURN || wp as u16 == VK_F {
                 with(&mut |st| {
-                    st.result = Some(Rect { x: 0, y: 0, w: st.w, h: st.h });
+                    st.result = Some(if wp as u16 == VK_F { st.look.screen } else { Rect { x: 0, y: 0, w: st.w, h: st.h } });
                     st.done = true;
                 });
+            } else {
+                move_pointer(wp as u16);
             }
             0
         }
@@ -484,6 +568,44 @@ mod tests {
             assert_eq!(px(300, 300), [0, 0, 0, DIM]);
             assert_eq!(px(150, 200), [0, 0, 0, CLEAR]);
             assert!(end().is_some());
+        }
+    }
+
+    /// Labels and the magnifier stay on the pointer's screen, in that screen's scale.
+    #[test]
+    fn each_screen_has_its_own_look() {
+        let (left, right) = (Rect { x: 0, y: 0, w: 1920, h: 1080 }, Rect { x: 1920, y: 200, w: 3840, h: 2160 });
+        let mut look = Look::on(vec![(left, 96), (right, 192)], (5, 5));
+        let small = look.font;
+        assert_eq!((look.screen, look.px(15)), (left, 15));
+        // Above the area, below it, in it.
+        assert_eq!(look.label_at(Rect { x: 300, y: 200, w: 400, h: 300 }, (120, 26)), (300, 170));
+        assert_eq!(look.label_at(Rect { x: 1900, y: 10, w: 20, h: 300 }, (120, 26)), (1800, 314));
+        assert_eq!(look.label_at(left, (120, 26)), (0, 4));
+        assert_eq!(look.beside((100, 100), (150, 180)), (120, 120));
+        assert_eq!(look.beside((1900, 1070), (150, 180)), (1730, 870), "not over to the other screen");
+        look.at((2000, 300));
+        assert_eq!((look.screen, look.px(15)), (right, 30));
+        assert!(!look.font.is_null() && look.font != small);
+        // The other screen begins at 200: there is no room above this one.
+        assert_eq!(look.label_at(Rect { x: 1800, y: 210, w: 600, h: 300 }, (240, 52)), (1920, 518));
+        assert_eq!(look.hint_at((840, 52)), (3420, 232));
+        // Between the screens nothing changes.
+        look.at((5, 5000));
+        assert_eq!(look.screen, right);
+    }
+
+    /// F takes the screen the pointer is on, Enter everything.
+    #[test]
+    fn whole_screens_by_key() {
+        let (one, two) = (Rect { x: 0, y: 0, w: 300, h: 400 }, Rect { x: 300, y: 0, w: 300, h: 300 });
+        for (key, takes) in [(VK_F, two), (VK_RETURN, Rect { x: 0, y: 0, w: 600, h: 400 })] {
+            unsafe {
+                assert!(begin(Rect { x: 0, y: 0, w: 600, h: 400 }, Vec::new()));
+                PICK.with(|p| p.borrow_mut().as_mut().unwrap().look = Look::on(vec![(one, 96), (two, 96)], (400, 50)));
+                proc_(null_mut(), WM_KEYDOWN, key as WPARAM, 0);
+                assert_eq!(end().unwrap().result, Some(takes));
+            }
         }
     }
 
