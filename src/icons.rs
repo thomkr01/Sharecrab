@@ -1303,7 +1303,7 @@ pub fn set_colours(id: &str, custom: &str) {
     THEME.store(choose_theme(id, custom), std::sync::atomic::Ordering::Relaxed);
 }
 
-static GRADIENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static GRADIENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the icons go along the logo's colours (settings: gradients) or have one solid colour.
 pub fn gradients() -> bool {
@@ -3986,7 +3986,7 @@ mod tests {
                     ok("accent", p.accent, under);
                     ok("red", p.red, under);
                     ok("green", p.green, under);
-                    (0..=13).for_each(|n| ok("icon", p.icon_at(n as f32 / 13.0), under));
+                    p.icons.into_iter().for_each(|c| ok("icon", c, under));
                     // With the gradient off: the one solid colour.
                     ok("solid icon", p.solid, under);
                 }

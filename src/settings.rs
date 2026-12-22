@@ -342,6 +342,7 @@ pub struct Settings {
     /// Custom themes kept under their names, as theme files, to choose again (at most `SAVED_THEMES`).
     pub saved_themes: Vec<String>,
     /// Icons in a gradient along the logo's colours; off: one solid colour, the accent.
+    #[serde(default = "yes")]
     pub gradients: bool,
     /// Sharecrab's themes in colours that are told apart without red and green.
     pub colour_blind: bool,
@@ -725,6 +726,11 @@ impl ExternalAction {
     }
 }
 
+/// For what is off by default since: settings saved before it was a setting had it on.
+fn yes() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -732,7 +738,7 @@ impl Default for Settings {
             colour_theme: String::new(),
             custom_theme: String::new(),
             saved_themes: Vec::new(),
-            gradients: true,
+            gradients: false,
             colour_blind: false,
             close_to_tray: true,
             show_notification: true,
@@ -1348,6 +1354,7 @@ mod tests {
     fn older_settings_become_lossless() {
         let old: Settings = serde_json::from_str(r#"{"auto_jpeg": true}"#).unwrap();
         assert!(!old.lossless_default_applied);
+        assert!(old.gradients && !Settings::default().gradients, "only a new Sharecrab starts without gradients");
         assert!(Settings::default().lossless_default_applied);
         assert!(!Settings::default().auto_jpeg);
     }
