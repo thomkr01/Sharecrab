@@ -44,18 +44,28 @@ fn make(path: &str, side: u32) -> Option<image::RgbaImage> {
     let t = if full.width() <= side && full.height() <= side { full } else { full.resize(side, side, image::imageops::FilterType::Lanczos3) }.into_rgba8();
     if let Some(c) = cached {
         let _ = store(&c, &t);
+        // The picture changed while it was read: this one would never be found again.
+        if cache_file(path, side).as_ref() != Some(&c) {
+            let _ = std::fs::remove_file(&c);
+        }
     }
     Some(t)
 }
 
 fn cache_dir() -> std::path::PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join("sharecrab-test-thumbnails");
+    }
     crate::settings::data_dir().join("Thumbnails")
 }
 
 /// Named after the file's path, size and time, so a changed file gets a new small picture.
 fn cache_file(path: &str, side: u32) -> Option<std::path::PathBuf> {
+    Some(cache_dir().join(cache_name(path, &std::fs::metadata(path).ok()?, side)?))
+}
+
+fn cache_name(path: &str, meta: &std::fs::Metadata, side: u32) -> Option<String> {
     use std::hash::{Hash, Hasher};
-    let meta = std::fs::metadata(path).ok()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut h);
     meta.len().hash(&mut h);
@@ -63,7 +73,26 @@ fn cache_file(path: &str, side: u32) -> Option<std::path::PathBuf> {
     side.hash(&mut h);
     // Those made before pictures were shown in their own colours aren't used any more.
     "colours".hash(&mut h);
-    Some(cache_dir().join(format!("{:016x}.webp", h.finish())))
+    Some(format!("{:016x}.webp", h.finish()))
+}
+
+/// Delete the kept small pictures that aren't of one of these files as it is now: they still show what
+/// was redacted or deleted since.
+pub fn keep_only(paths: &[String]) {
+    let mut fit = HashSet::new();
+    for p in paths {
+        if let Ok(meta) = std::fs::metadata(p) {
+            fit.extend(SIZES.into_iter().filter_map(|s| cache_name(p, &meta, s)));
+        }
+    }
+    for e in std::fs::read_dir(cache_dir()).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // (Only files named as they are here.)
+        let ours = name.split_once('.').is_some_and(|(n, end)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()) && ["webp", "tmp"].contains(&end));
+        if ours && !fit.contains(&name) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 fn store(file: &std::path::Path, t: &image::RgbaImage) -> Result<(), String> {
@@ -223,7 +252,24 @@ mod sizes {
         let path = p.to_string_lossy().to_string();
         assert_eq!(super::make(&path, 420).unwrap().dimensions(), (420, 210));
         assert_eq!(super::make(&path, 1280).unwrap().dimensions(), (1280, 640));
-        assert_eq!(super::make(&small.to_string_lossy(), 1920).unwrap().dimensions(), (300, 200));
+        let small = small.to_string_lossy().to_string();
+        assert_eq!(super::make(&small, 1920).unwrap().dimensions(), (300, 200));
+        // A picture that is redacted, deleted or taken from the history leaves no small picture behind.
+        let kept = || std::fs::read_dir(super::cache_dir()).unwrap().count();
+        let other = super::cache_dir().join("mine.webp");
+        std::fs::write(&other, "x").unwrap();
+        super::keep_only(&[path.clone(), small.clone()]);
+        assert_eq!(kept(), 4);
+        image::RgbaImage::new(2000, 1000).save(&p).unwrap();
+        super::make(&path, 420).unwrap();
+        assert_eq!(kept(), 5, "the old ones are still there");
+        super::keep_only(&[path.clone(), small.clone()]);
+        assert_eq!(kept(), 3);
+        assert_eq!(super::make(&path, 420).unwrap().get_pixel(9, 9)[2], 0);
+        std::fs::remove_file(&p).unwrap();
+        super::keep_only(&[path]);
+        assert!(kept() == 1 && other.is_file());
+        let _ = std::fs::remove_dir_all(super::cache_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

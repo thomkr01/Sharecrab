@@ -455,6 +455,7 @@ impl App {
         cx.observe_window_activation(window, |app, window, cx| {
             if window.is_window_active() {
                 app.look_for_files(cx);
+                app.tidy_thumbs(cx);
             }
         })
         .detach();
@@ -720,6 +721,14 @@ impl App {
             s.save();
         }
         cx.notify();
+    }
+
+    /// Small pictures on the disk go when their picture is changed or gone, or no longer in the history.
+    fn tidy_thumbs(&self, cx: &mut Context<Self>) {
+        if self.shot.is_none() {
+            let paths: Vec<String> = self.items.iter().map(|i| i.path.clone()).collect();
+            cx.background_spawn(async move { crate::thumbs::keep_only(&paths) }).detach();
+        }
     }
 
     /// Which files are gone. Asked in the background: a question to the disk for each picture in
@@ -1043,6 +1052,12 @@ impl App {
                         self.full_told = None;
                     }
                     history::append(&item);
+                    // Saved over one that was there.
+                    let same: Vec<String> = self.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&item.path)).map(|i| i.path.clone()).collect();
+                    if !same.is_empty() {
+                        same.iter().for_each(|p| self.thumbs.forget(p, cx));
+                        self.tidy_thumbs(cx);
+                    }
                     self.items.insert(0, item);
                 }
                 Event::Uploaded { item, url, key, copied } => {
@@ -1069,6 +1084,10 @@ impl App {
                     self.toast(m, true)
                 }
                 Event::Status(m) => self.toast(m, false),
+                Event::FileGone => {
+                    self.look_for_files(cx);
+                    self.tidy_thumbs(cx);
+                }
                 Event::Recording(r) => {
                     // (One that's saved now doesn't end the next one.)
                     self.recording = r || crate::native::recording();
@@ -1335,6 +1354,7 @@ impl App {
                         it.bytes = bytes;
                         history::append(it);
                     }
+                    self.tidy_thumbs(cx);
                 }
                 Event::AutoCapture(on) => {
                     self.auto_capture = on;
@@ -2241,6 +2261,7 @@ impl App {
                                 it.height = img.height();
                                 history::append(it);
                             }
+                            self.tidy_thumbs(cx);
                             // The edited picture is the one on the clipboard now.
                             let copied = tasks::copy_image(img).is_ok();
                             self.toast(format!("Saved {}{}", path.display(), if copied { " and copied" } else { "" }), false);
@@ -4277,6 +4298,7 @@ mod home {
                         app.remove_item(id, cx);
                     }
                     app.look_for_files(cx);
+                    app.tidy_thumbs(cx);
                 }),
             }
         }
@@ -4329,6 +4351,7 @@ mod home {
                 let mut all = self.items.clone();
                 all.reverse();
                 history::rewrite(&all);
+                self.tidy_thumbs(cx);
             }
         }
 

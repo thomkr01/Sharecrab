@@ -27,6 +27,8 @@ pub enum Event {
     /// The uninstaller asks if the Exit it asked for still goes on, and if something waits here.
     #[cfg(windows)]
     LookAgain,
+    /// A file of the history is deleted.
+    FileGone,
     HotkeyProblems(Vec<String>),
     /// Text read from a picture (or why it couldn't be read), and whether it was copied.
     OcrText(Result<(String, bool), String>),
@@ -1301,7 +1303,10 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                 }
                 if delete_after {
                     match std::fs::remove_file(&item.path) {
-                        Ok(()) => shared.send(Event::Status(format!("{} deleted from this PC after uploading", item.file_name()))),
+                        Ok(()) => {
+                            shared.send(Event::Status(format!("{} deleted from this PC after uploading", item.file_name())));
+                            shared.send(Event::FileGone);
+                        }
                         Err(e) => shared.send(Event::Failed(format!("Uploaded, but couldn't delete the file: {e}"))),
                     }
                 }
