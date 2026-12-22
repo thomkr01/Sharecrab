@@ -345,7 +345,9 @@ pub fn save_thumbnail(img: &RgbaImage, beside: &Path, s: &Settings) -> Result<Pa
     let stem = beside.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = beside.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| "png".into());
     let to = beside.with_file_name(format!("{stem}-thumbnail.{ext}"));
-    let (bytes, _) = encode(&small, &Settings { auto_jpeg: false, ..s.clone() })?;
+    // In the kind its ending says: a big capture may have become a JPEG by itself.
+    let image_format = if ["jpg", "jpeg"].iter().any(|j| ext.eq_ignore_ascii_case(j)) { ImageFormat::Jpeg } else { s.image_format };
+    let (bytes, _) = encode(&small, &Settings { auto_jpeg: false, image_format, ..s.clone() })?;
     std::fs::write(&to, bytes).map_err(|e| e.to_string())?;
     Ok(to)
 }
@@ -1228,6 +1230,18 @@ mod tests {
     }
 
     /// Asked first, with what was chosen for the file after it; nothing goes before the answer.
+    #[test]
+    fn thumbnails_are_what_their_ending_says() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-small-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = RgbaImage::from_pixel(40, 20, image::Rgba([200, 10, 10, 255]));
+        for (name, kind) in [("a.jpg", image::ImageFormat::Jpeg), ("c.JPEG", image::ImageFormat::Jpeg), ("b.png", image::ImageFormat::Png)] {
+            let to = save_thumbnail(&img, &dir.join(name), &Settings::default()).unwrap();
+            assert_eq!(image::guess_format(&std::fs::read(&to).unwrap()).unwrap(), kind, "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn saved_names_have_the_right_ending() {
         let of = |n: &str, ext| with_ending(PathBuf::from(n), ext).to_string_lossy().into_owned();
