@@ -287,8 +287,9 @@ pub(crate) mod playback {
     //! clock and device, keeping the codecs independent of the window and OS.
     use crate::gpu::Yuv;
     use rust_h264::{
-        decoder::{Frame, OrderedDecoder},
+        decoder::Frame,
         nal::{parse_avcc, parse_avcc_config, parse_sps_info},
+        threading::ThreadedDecoder,
     };
     use std::{collections::VecDeque, path::Path};
     use symphonia::core::{
@@ -387,7 +388,7 @@ pub(crate) mod playback {
         Ok((self::reader(path)?, false))
     }
 
-    /// H.264 with more pixels than this is too slow for the decoder here, so Windows plays it.
+    /// H.264 with more pixels than this takes three times the processor's work here, so Windows plays it.
     /// (u32::MAX: the decoder here plays every size.)
     const LARGE: u32 = 1280 * 720;
     const TOO_LARGE: &str = "Too large for the decoder here";
@@ -445,11 +446,14 @@ pub(crate) mod playback {
             .ok_or("Missing AVC configuration")?;
         let config = parse_avcc_config(&extra.data)?;
         let length = config.length_size;
-        let mut decoder = OrderedDecoder::<f64>::new();
-        for nal in config.sps_nals.iter().chain(config.pps_nals.iter()) {
-            decoder.decode_nal_with_meta(nal, 0.).map_err(|e| format!("{e:?}"))?;
-        }
         let says = config.sps_nals.first().and_then(|n| parse_sps_info(n).ok()).ok_or("Missing AVC configuration")?;
+        // More than four at a time cost more work and memory for little speed. Pictures wait for
+        // earlier ones only as long as the file says they must (it may not say: 16, the most there is).
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        let mut decoder = ThreadedDecoder::with_max_depth(threads, says.max_reorder_frames.map_or(16, |n| n as usize));
+        for nal in config.sps_nals.iter().chain(config.pps_nals.iter()) {
+            decoder.decode_nal(nal).map_err(|e| format!("{e:?}"))?;
+        }
         let colours = Yuv::new(says.matrix, says.full_range, says.height);
         let audio_track = reader.default_track(TrackType::Audio);
         let mut audio = audio_track.and_then(|t| {
@@ -487,9 +491,10 @@ pub(crate) mod playback {
             Ok(emit(pts, convert(frame, colours)?))
         };
         // The callback for progress also services cancellation while seeking.
-        // Some demuxers supply decode-order times even for B frames. OrderedDecoder
+        // Some demuxers supply decode-order times even for B frames. The decoder
         // already emits display order, so pair it with the earliest outstanding PTS.
         let mut stamps = VecDeque::<f64>::new();
+        let mut last = 0.;
         let mut decoded = 0;
         while let Some(packet) = reader.next_packet().map_err(|e| e.to_string())? {
             if packet.track_id == id {
@@ -502,10 +507,11 @@ pub(crate) mod playback {
                     return Err("Too many packets without a picture".into());
                 }
                 stamps.insert(stamps.partition_point(|t| *t <= pts), pts);
+                last = pts;
                 for nal in parse_avcc(&packet.data, length) {
-                    for (frame, t) in decoder.decode_nal_with_meta(&nal, pts).map_err(|e| format!("{e:?}"))? {
+                    for frame in decoder.decode_nal(&nal).map_err(|e| format!("{e:?}"))? {
                         decoded += 1;
-                        if !show(frame, stamps.pop_front().unwrap_or(t), &mut sounds)? {
+                        if !show(frame, stamps.pop_front().unwrap_or(pts), &mut sounds)? {
                             return Ok(());
                         }
                     }
@@ -532,9 +538,9 @@ pub(crate) mod playback {
                 }
             }
         }
-        for (frame, t) in decoder.flush_with_meta() {
+        for frame in decoder.flush() {
             decoded += 1;
-            if !show(frame, stamps.pop_front().unwrap_or(t), &mut sounds)? {
+            if !show(frame, stamps.pop_front().unwrap_or(last), &mut sounds)? {
                 return Ok(());
             }
         }
