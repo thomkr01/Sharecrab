@@ -175,9 +175,9 @@ impl Track {
 #[cfg(windows)]
 fn capture(source: Source, track: usize, clock: Arc<RecClock>, volume: f32, stop: Arc<AtomicBool>, tx: Sender<Chunk>, wav: Option<PathBuf>) {
     let mut t = Track { track, clock, written: 0, tx, wav: wav.and_then(|p| Wav::create(&p)) };
-    // A source that can't be opened still gives a silent track of the right length.
+    // A source that can't be opened, or stops, still gives a track of the right length: silent.
     if let Err(e) = unsafe { capture_device(&source, &mut t, volume, &stop) } {
-        eprintln!("{} not recorded: {e}", source.label());
+        crate::tasks::failed(format!("The recording goes on without {}: {e}", source.label()));
         while !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(50));
             t.fill_silence(0);
@@ -304,7 +304,8 @@ unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &Ato
         loop {
             let n = match cap.GetNextPacketSize() {
                 Ok(n) => n,
-                Err(_) => break,
+                // Unplugged, for one.
+                Err(e) => return Err(e.to_string()),
             };
             if n == 0 {
                 break;
