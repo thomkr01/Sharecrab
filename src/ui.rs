@@ -2697,7 +2697,9 @@ const UPDATE_WHEN_TEXT: [&str; 4] = [
 impl App {
     /// This copy installs updates by itself ("Update silently in the background" on, the installed release).
     fn updates_itself(&self) -> bool {
-        self.shot.is_none() && self.shared.settings().auto_install_update && crate::updates::can_self_update()
+        let s = self.shared.settings();
+        let failed = s.update_failed.is_some() && s.update_failed == self.offered();
+        self.shot.is_none() && s.auto_install_update && !failed && crate::updates::can_self_update()
     }
 
     /// Something didn't work: said in the window, or as a Windows notification.
@@ -2774,7 +2776,10 @@ impl App {
         }
         let Some(v) = self.shared.settings.lock().ok().and_then(|mut s| s.update_installed.take()) else { return };
         self.shared.settings().save();
-        self.installed_note = Some(v);
+        // (The setup may have been stopped before it was done.)
+        if !crate::updates::newer(&v, &crate::updates::shown_version()) {
+            self.installed_note = Some(v);
+        }
     }
 
     /// The version the update window offers, when there's one to offer.

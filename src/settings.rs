@@ -580,6 +580,8 @@ pub struct Settings {
     pub notify_update: bool,
     /// The version installed by itself, to say so when the window next opens.
     pub update_installed: Option<String>,
+    /// The version that couldn't be installed: it's asked about, not tried again by itself.
+    pub update_failed: Option<String>,
     /// Where the window was when "Install now" restarted Sharecrab (x, y, width, height in points,
     /// 1 when maximised): the updated Sharecrab opens there, then this is cleared.
     pub after_update_window: Option<Vec<f32>>,
@@ -873,6 +875,7 @@ impl Default for Settings {
             auto_install_update: true,
             notify_update: true,
             update_installed: None,
+            update_failed: None,
             after_update_window: None,
             update_repo: String::new(),
             disable_logging: false,

@@ -361,6 +361,9 @@ fn main() -> Ended {
         wake: Default::default(),
     });
     tasks::is_shared(&shared);
+    if let (true, Some(v)) = (args.iter().any(|a| a == "--after-update"), shared.settings().update_failed) {
+        tasks::failed(format!("Sharecrab {v} couldn't be installed. Try it again in Settings \u{203A} About."));
+    }
     // Tray icon and hotkeys first: right after sign-in Windows can take a while to get the
     // graphics going, and Print Screen should work during that time already.
     #[cfg(windows)]
@@ -459,12 +462,21 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
 fn update_from(me: &std::path::Path) -> Result<(), String> {
     let places = install::Places::standard();
     let r = install::install(&places, &install::Options::current(&places), me);
+    // (Something after the program itself, such as a shortcut, can go wrong too.)
+    let installed = r.is_ok() || std::fs::read(places.exe()).is_ok_and(|there| std::fs::read(me).is_ok_and(|new| new == there));
     // The installed program is this file: remember which release it is.
-    if let (Ok(_), Some(tag)) = (&r, updates::release_of_setup(me)) {
+    if let (true, Some(tag)) = (installed, updates::release_of_setup(me)) {
         updates::remember_release(updates::own_sha256(), &tag);
         autostart::reg::set_string(install::UNINSTALL_KEY, "DisplayVersion", &tag);
     }
-    applog::set_enabled(!settings::Settings::load().disable_logging);
+    let mut s = settings::Settings::load();
+    applog::set_enabled(!s.disable_logging);
+    if !installed {
+        // Not installed: that's what is said, in place of what's new.
+        s.update_failed = updates::release_of_setup(me).or(s.update_installed.take());
+        s.update_installed = None;
+        s.save();
+    }
     applog::line(&match &r {
         Ok(_) => format!("Updated to {}.", updates::release_of_setup(me).unwrap_or_else(|| crate::VERSION.into())),
         Err(e) => format!("Update to {} failed: {e}", crate::VERSION),

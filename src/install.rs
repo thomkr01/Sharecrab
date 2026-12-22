@@ -351,6 +351,7 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     s.auto_install_update = o.auto_update;
     if updating {
         s.update_installed = Some(crate::updates::release_of_setup(from).unwrap_or_else(|| crate::VERSION.into()));
+        s.update_failed = None;
     }
     s.save();
     icons_changed();

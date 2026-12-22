@@ -598,7 +598,7 @@ fn version_of(name: &str) -> Option<String> {
 
 /// The downloaded update waiting to be installed, if there is one: intact (checked again against
 /// the fingerprint saved with it; a changed file is thrown away) and not this very program. The
-/// latest download wins.
+/// newest version wins; of one version, the latest download.
 pub fn pending_in(dir: &Path, own_sha: &str) -> Option<(String, PathBuf)> {
     let mut best: Option<(String, PathBuf, std::time::SystemTime)> = None;
     for e in std::fs::read_dir(dir).ok()?.flatten() {
@@ -615,7 +615,7 @@ pub fn pending_in(dir: &Path, own_sha: &str) -> Option<(String, PathBuf)> {
             continue;
         }
         let when = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-        if best.as_ref().is_none_or(|b| when > b.2) {
+        if best.as_ref().is_none_or(|b| newer(&v, &b.0) || !newer(&b.0, &v) && when > b.2) {
             best = Some((v, f, when));
         }
     }
