@@ -358,14 +358,14 @@ pub fn share_link(s: &Settings, url: &str) -> Result<(), String> {
 
 pub fn share_link_with(s: &Settings, service: crate::settings::ShareService, url: &str) -> Result<(), String> {
     match service.address(url, &s.share_custom) {
-        Some(a) if a.trim().is_empty() => Err("set the custom address first (Destinations \u{203A} Share links)".into()),
+        Some(a) if a.trim().is_empty() => Err("set the custom address first (in the After upload tasks menu)".into()),
         Some(a) => {
             open_url_any(&a);
             Ok(())
         }
         None => {
             if s.pushbullet_token.trim().is_empty() {
-                return Err("Pushbullet needs your access token (Destinations \u{203A} Share links)".into());
+                return Err("Pushbullet needs your access token (in the After upload tasks menu)".into());
             }
             let body = serde_json::json!({"type": "link", "title": "Sharecrab", "url": url}).to_string();
             crate::cloud::agent().post("https://api.pushbullet.com/v2/pushes")
@@ -936,7 +936,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     }
     if st.actions {
         match run_actions(&s, &path) {
-            Ok(0) => shared.send(Event::Status("No action is switched on (Task settings \u{203A} Actions).".into())),
+            Ok(0) => shared.send(Event::Status("No action is switched on (Settings \u{203A} After capture).".into())),
             Ok(_) => {}
             Err(e) => shared.send(Event::Failed(format!("An action didn't start: {e}"))),
         }

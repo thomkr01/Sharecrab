@@ -141,7 +141,7 @@ pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
             Ok(format!("{count} pictures, {:.1} s, no sound.", end as f64 / S))
         }
         Format::X264 | Format::Vp9 | Format::Vp8 | Format::Av1 | Format::Xvid => {
-            let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Recording, or pick MP4, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
+            let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Screen recording, or pick MP4, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
             let mut args: Vec<String> = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into()];
             if o.start > 0.0 {
                 args.extend(["-ss".into(), format!("{:.3}", o.start)]);

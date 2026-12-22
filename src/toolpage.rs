@@ -504,7 +504,7 @@ impl ToolPage {
                     self.ffmpeg = crate::record::find_ffmpeg(&s.ffmpeg_path);
                     then = then.child(match &self.ffmpeg {
                         Some(p) => small(format!("Made with ffmpeg: {}", p.display())).text_color(pal().text),
-                        None => text("Needs ffmpeg, and none was found (Settings \u{203A} Recording). MP4, WMV, GIF, WebP and PNG need nothing.").text_color(pal().red),
+                        None => text("Needs ffmpeg, and none was found (Settings \u{203A} Screen recording). MP4, WMV, GIF, WebP and PNG need nothing.").text_color(pal().red),
                     });
                 }
                 col().child(first).child(then)

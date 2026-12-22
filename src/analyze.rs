@@ -18,7 +18,7 @@ pub fn set_key(key: &str) -> Result<(), String> {
 /// Ask about a picture; the service's answer.
 pub fn ask(s: &Settings, img: &RgbaImage) -> Result<String, String> {
     if s.ai_endpoint.trim().is_empty() || s.ai_model.trim().is_empty() {
-        return Err("Set the service and model in Task settings › Analyse pictures.".into());
+        return Err("Set the service and model in Settings › Text reading.".into());
     }
     // Big pictures are made smaller first (the services shrink them anyway, and pay by size).
     let img = if img.width().max(img.height()) > 2048 {

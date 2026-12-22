@@ -2029,7 +2029,7 @@ unsafe fn fixed_region(shared: &Arc<Shared>) -> Option<Rect> {
     if let Ok(mut s) = shared.settings.lock() {
         s.custom_region = Some([sel.x, sel.y, sel.w, sel.h]);
     }
-    shared.send(Event::Status("Kept as your fixed region; Task settings › Capture changes it.".into()));
+    shared.send(Event::Status("Kept as your fixed region; Settings › Capture changes it.".into()));
     Some(sel)
 }
 

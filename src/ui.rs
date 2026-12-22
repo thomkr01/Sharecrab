@@ -3345,7 +3345,7 @@ mod home {
                 box_line(cx, "Read the text (OCR)", s.do_ocr, |s, v| s.do_ocr = v),
                 box_line(cx, "Ask before uploading", s.before_upload_window, |s, v| s.before_upload_window = v),
                 box_line(cx, "Delete the file after uploading", s.delete_after_upload, |s, v| s.delete_after_upload = v),
-                Mi::Head("Beautify, effect and actions: Task settings".into()),
+                Mi::Head("Beautify, effect and actions: Settings › After capture".into()),
                 Mi::Line,
                 box_line(cx, "Play capture sound", s.play_sound, |s, v| s.play_sound = v),
                 Mi::Line,
@@ -3468,7 +3468,7 @@ mod home {
             }
             out.push(sub("🗔  Window", windows));
             let auto = if self.auto_capture { "⏹  Stop auto capture" } else { "\u{E823}  Auto capture" };
-            out.extend([runs(cx, auto, Action::AutoCapture).hint("A capture every few seconds (Task settings › Auto capture)"), Mi::Line]);
+            out.extend([runs(cx, auto, Action::AutoCapture).hint("A capture every few seconds (Settings › Capture)"), Mi::Line]);
             if self.recording {
                 out.push(runs(cx, "⏹  Stop screen recording", Action::StopRecording));
             } else {
