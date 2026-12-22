@@ -247,8 +247,8 @@ fn open_windows(of: Vec<u32>) -> Vec<(isize, &'static str)> {
             let (mut class, mut title) = ([0u16; 64], [0u16; 512]);
             let n = GetClassNameW(w, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
             let t = GetWindowTextW(w, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
-            // (Not the recording bar and the like.)
-            if String::from_utf16_lossy(&class[..n]) == "Zed::Window" {
+            // (Not the recording bar and the like. The second name is the one of version 0.4.7 and older.)
+            if matches!(String::from_utf16_lossy(&class[..n]).as_str(), "GPUI::Window" | "Zed::Window") {
                 f.found.extend(holds(&String::from_utf16_lossy(&title[..t])).map(|what| (w as isize, what)));
             }
         }
