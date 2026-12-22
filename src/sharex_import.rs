@@ -122,6 +122,36 @@ pub fn find_locations(found: &Found) -> Vec<Location> {
         .collect()
 }
 
+/// Do two files hold the same? Read a piece at a time: recordings can be large.
+fn same_contents(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let open = |p: &Path| Some((std::fs::metadata(p).ok()?.len(), std::fs::File::open(p).ok()?));
+    let (Some((len, a)), Some((len_b, b))) = (open(a), open(b)) else { return false };
+    let (mut x, mut y) = (Vec::new(), Vec::new());
+    len == len_b
+        && (0..=len / (1 << 20)).all(|_| {
+            x.clear();
+            y.clear();
+            (&a).take(1 << 20).read_to_end(&mut x).is_ok() && (&b).take(1 << 20).read_to_end(&mut y).is_ok() && x == y
+        })
+}
+
+/// Where `file` goes when it's to be `target`: beside another file of that name, never over it.
+/// And whether it's there already.
+fn place(file: &Path, target: PathBuf) -> (PathBuf, bool) {
+    let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, ext) = (part(target.file_stem()), part(target.extension()));
+    let (mut to, mut k) = (target.clone(), 1);
+    while to.exists() {
+        if same_contents(file, &to) {
+            return (to, true);
+        }
+        to = target.with_file_name(format!("{stem} ({k}).{ext}"));
+        k += 1;
+    }
+    (to, false)
+}
+
 /// Move a folder's pictures and videos into another, renaming whole subfolders when the target
 /// doesn't have them yet. Records (old, new) for every media file moved; returns failures.
 fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> usize {
@@ -144,28 +174,15 @@ fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> usi
             }
             failed += move_tree(&p, &target, moved);
         } else if is_media(&p) {
-            let len = e.metadata().map(|m| m.len()).unwrap_or(0);
-            let mut to = target.clone();
-            if to.exists() {
-                if std::fs::metadata(&to).map(|m| m.len() == len).unwrap_or(false) {
-                    // Already there (same size): drop the duplicate.
-                    if std::fs::remove_file(&p).is_ok() {
-                        moved.push((p, to));
-                    } else {
-                        failed += 1;
-                    }
-                    continue;
-                }
-                let stem = to.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                let ext = to.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-                let mut k = 1;
-                while to.exists() {
-                    to = target.with_file_name(format!("{stem} ({k}).{ext}"));
-                    k += 1;
-                }
-            }
+            let (to, there) = place(&p, target);
+            // Already there: drop the duplicate, unless it's the very same file seen through a link.
             // Same drive: an instant rename. Another drive: copy, then remove the original.
-            if std::fs::rename(&p, &to).is_ok() || (std::fs::copy(&p, &to).is_ok() && std::fs::remove_file(&p).is_ok()) {
+            let done = if there {
+                std::fs::canonicalize(&p).ok() == std::fs::canonicalize(&to).ok() || std::fs::remove_file(&p).is_ok()
+            } else {
+                std::fs::rename(&p, &to).is_ok() || (std::fs::copy(&p, &to).is_ok() && std::fs::remove_file(&p).is_ok())
+            };
+            if done {
                 moved.push((p, to));
             } else {
                 failed += 1;
@@ -301,6 +318,43 @@ pub struct Outcome {
     pub items: Vec<Item>,
     pub done: Vec<String>,
     pub skipped: Vec<String>,
+    /// The settings and history it started from.
+    from: (Settings, Vec<Item>),
+}
+
+impl Outcome {
+    /// What the import changed, on top of what the settings and the history are by now: captures
+    /// and choices made while it ran stay.
+    pub fn onto(&mut self, now: &Settings, items: &[Item]) {
+        let fields = |s: &Settings| serde_json::to_value(s).ok();
+        if let (Some(from), Some(Value::Object(new)), Some(mut all)) = (fields(&self.from.0), fields(&self.settings), fields(now)) {
+            for (k, v) in new {
+                if from[&k] != v {
+                    all[&k] = v;
+                }
+            }
+            if let Ok(s) = serde_json::from_value(all) {
+                self.settings = s;
+            }
+        }
+        let was: std::collections::HashMap<u64, &Item> = self.from.1.iter().map(|i| (i.id, i)).collect();
+        let mut out: std::collections::HashMap<u64, Item> = std::mem::take(&mut self.items).into_iter().map(|i| (i.id, i)).collect();
+        for i in items {
+            let mut i = i.clone();
+            if let (Some(new), Some(was)) = (out.remove(&i.id), was.get(&i.id)) {
+                if new.path != was.path {
+                    i.path = new.path;
+                }
+                if i.url.is_empty() && was.url.is_empty() {
+                    i.url = new.url;
+                }
+            }
+            self.items.push(i);
+        }
+        // Those that weren't in the history before; one that was, and is gone now, was removed.
+        self.items.extend(out.into_values().filter(|i| !was.contains_key(&i.id)));
+        self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+    }
 }
 
 fn json_file(path: &Path) -> Option<Value> {
@@ -675,19 +729,30 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
     if ch.destinations && (found.uploaders.is_some() || found.app.is_some()) {
         let empty = Value::Null;
         let up = found.uploaders.as_ref().unwrap_or(&empty);
-        let customs: Vec<crate::settings::Uploader> = s(up, &["CustomUploadersList"])
-            .and_then(|x| x.as_array())
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|c| crate::upload::import_sxcu(&c.to_string()).ok())
-            .collect();
+        let listed = s(up, &["CustomUploadersList"]).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        let read: Vec<Option<crate::settings::Uploader>> = listed.iter().map(|c| crate::upload::import_sxcu(&c.to_string()).ok()).collect();
+        // ShareX's choice is a place in its own list, with the ones that can't be used here.
+        let sel = s(up, &["CustomImageUploaderSelected"]).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+        let chosen = read.get(sel).cloned().flatten();
+        let customs: Vec<_> = read.into_iter().flatten().collect();
         if !customs.is_empty() {
-            let sel = s(up, &["CustomImageUploaderSelected"]).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
-            st.uploader = customs.get(sel).cloned().unwrap_or_else(|| customs[0].clone());
+            // Nothing that was set up here is lost: one that was only typed goes into the list, and
+            // one with the name of another keeps its contents under a name of its own.
+            if !st.uploader.request_url.is_empty() && !st.custom_uploaders.contains(&st.uploader) {
+                st.custom_uploaders.push(st.uploader.clone());
+            }
+            st.custom_uploaders.retain(|old| !customs.contains(old));
+            for old in st.custom_uploaders.iter_mut().chain([&mut st.uploader]).filter(|old| customs.iter().any(|u| u.name == old.name && u != *old)) {
+                old.name += " (before)";
+            }
+            // The one in use stays when the one chosen in ShareX can't be used here.
+            if let Some(u) = chosen.clone().or_else(|| st.uploader.request_url.is_empty().then(|| customs[0].clone())) {
+                st.uploader = u;
+            }
             done.push(format!("{} custom uploader(s)", customs.len()));
-            st.custom_uploaders = customs;
+            st.custom_uploaders.extend(customs);
         }
+        let custom_chosen = chosen.is_some();
         if let Some(k) = text(up, &["VgymeUserKey"]).filter(|k| !k.is_empty()) {
             st.vgyme_user_key = k;
             done.push("vgy.me key".into());
@@ -716,8 +781,8 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                 }
             };
             if let Some(c) = chosen {
-                if c == Service::Custom && st.uploader.request_url.is_empty() {
-                    skipped.push("custom uploader destination (no uploader was set up in ShareX)".into());
+                if c == Service::Custom && !custom_chosen {
+                    skipped.push(format!("custom uploader destination (ShareX's can't be used here; kept {})", st.service.short()));
                 } else {
                     st.service = c;
                     done.push(format!("uploads go to {}", c.short()));
@@ -815,8 +880,8 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                 if let Some(d) = dst.parent() {
                     let _ = std::fs::create_dir_all(d);
                 }
-                let same_there = dst.is_file() && std::fs::metadata(&dst).map(|m| m.len() == *len).unwrap_or(false);
-                if same_there || std::fs::copy(src, &dst).is_ok() {
+                let (dst, there) = place(src, dst);
+                if there || std::fs::copy(src, &dst).is_ok() {
                     pairs.push((src.clone(), dst, *len, *modified));
                 } else {
                     failed += 1;
@@ -900,7 +965,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
 
     st.sharex_import_asked = true;
     items.sort_by_key(|i| std::cmp::Reverse(i.unix));
-    Outcome { settings: st, items, done, skipped }
+    Outcome { settings: st, items, done, skipped, from: (current.clone(), history.to_vec()) }
 }
 
 fn map_job(job: &str) -> Option<Action> {
@@ -1049,7 +1114,7 @@ fn read_history(db: &[u8]) -> Result<Vec<Item>, String> {
     let result = (|| -> Result<Vec<Item>, String> {
         let mut out = Vec::new();
         for [path, when, kind, url, short, _tags] in history_rows(db)? {
-            if path.is_empty() && url.is_empty() {
+            if path.is_empty() && url.is_empty() && short.is_empty() {
                 continue;
             }
             let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -1059,6 +1124,9 @@ fn read_history(db: &[u8]) -> Result<Vec<Item>, String> {
                 ("Image", _) => Kind::Image,
                 _ => Kind::File,
             };
+            let url = if short.is_empty() { url } else { short };
+            // An upload without a file here is known by its link: an empty path means "removed".
+            let path = if path.is_empty() { url.clone() } else { path };
             let (time, unix) = parse_time(&when);
             let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             out.push(Item {
@@ -1067,7 +1135,7 @@ fn read_history(db: &[u8]) -> Result<Vec<Item>, String> {
                 path,
                 time,
                 unix,
-                url: if short.is_empty() { url } else { short },
+                url,
                 uploads: Vec::new(),
                 source: "ShareX".into(),
                 width: 0,
@@ -1236,13 +1304,39 @@ mod tests {
         ch.dest = base.join("Sharecrab");
         ch.leave_link = false;
         ch.transfer = vec![(sx2.join("Screenshots"), FileAction::Move)];
+        // As long as the one that's there, and another picture.
+        std::fs::write(sx2.join("Screenshots").join("2026-11").join("b.mp4"), b"viDeo").unwrap();
         let out2 = apply(&found2, ch, &Settings::default(), &[]);
+        let read = |n: &str| std::fs::read(own.join("2026-11").join(n)).unwrap();
+        assert_eq!((read("b.mp4"), read("b (1).mp4")), (b"video".to_vec(), b"viDeo".to_vec()), "same name and size: both kept");
         assert!(own.join("2026-11").join("d.png").is_file());
         assert!(own.join("2026-11").join("a (1).png").is_file(), "same name, different file: both kept");
         assert!(own.join("2026-10").join("e.png").is_file(), "a month folder that wasn't there is renamed over");
         assert!(!sx2.join("Screenshots").exists(), "emptied folders are tidied away");
-        assert_eq!(out2.items.len(), 3);
+        assert_eq!(out2.items.len(), 4);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// What happens while the import runs isn't lost.
+    #[test]
+    fn keeps_what_was_done_meanwhile() {
+        let item = |id: u64, path: &str, url: &str| Item {
+            id, kind: Kind::Image, path: path.into(), time: String::new(), unix: id, url: url.into(),
+            uploads: Vec::new(), source: String::new(), width: 0, height: 0, bytes: 0,
+        };
+        let from = (Settings::default(), vec![item(3, "c", ""), item(2, "b", ""), item(1, "a", "")]);
+        let mut out = Outcome {
+            settings: Settings { jpeg_quality: 61, ..from.0.clone() },
+            // It moved a and c, and found another.
+            items: vec![item(3, "C", ""), item(2, "b", ""), item(1, "A", "x"), item(9, "found", "")],
+            done: Vec::new(), skipped: Vec::new(), from: from.clone(),
+        };
+        // Meanwhile: another setting, a new capture, b removed, c uploaded.
+        let now = Settings { show_cursor: !from.0.show_cursor, ..from.0.clone() };
+        out.onto(&now, &[item(4, "d", ""), item(3, "c", "link"), item(1, "a", "")]);
+        assert_eq!(out.settings, Settings { jpeg_quality: 61, ..now });
+        let got: Vec<_> = out.items.iter().map(|i| (i.id, i.path.as_str(), i.url.as_str())).collect();
+        assert_eq!(got, [(9, "found", ""), (4, "d", ""), (3, "C", "link"), (1, "A", "x")]);
     }
 
     #[test]
@@ -1256,11 +1350,28 @@ mod tests {
         let hk: Value = serde_json::from_str(r#"{"Hotkeys":[
             {"HotkeyInfo":{"Hotkey":"D1, Control","Win":false},"TaskSettings":{"Job":"RectangleRegion"}},
             {"HotkeyInfo":{"Hotkey":"PrintScreen","Win":false},"TaskSettings":{"Job":"NetworkMonitor"}}]}"#).unwrap();
-        let found = Found { app: Some(app), hotkeys: Some(hk), folder: Some(PathBuf::from(r"C:\X\ShareX")), ..Default::default() };
+        // The chosen one is counted with the one that can't be used here.
+        let up: Value = serde_json::from_str(r#"{"CustomImageUploaderSelected":2,"CustomUploadersList":[
+            {"Name":"no address"},
+            {"Name":"first","RequestURL":"https://a.example/up","FileFormName":"f"},
+            {"Name":"chosen","RequestURL":"https://b.example/up","FileFormName":"f"},
+            {"Name":"last","RequestURL":"https://c.example/up","FileFormName":"f"}]}"#).unwrap();
+        let found = Found { app: Some(app), uploaders: Some(up), hotkeys: Some(hk), folder: Some(PathBuf::from(r"C:\X\ShareX")), ..Default::default() };
+        // One that was only typed here, with a name that ShareX has too.
+        let mine = Settings { uploader: crate::settings::Uploader { name: "last".into(), request_url: "https://mine.example".into(), ..Default::default() }, ..Default::default() };
+        let mut names: Vec<_> = apply(&found, Choices::default(), &mine, &[]).settings.custom_uploaders.into_iter().map(|u| (u.name, u.request_url)).collect();
+        assert_eq!(names.remove(0), ("last (before)".to_string(), "https://mine.example".to_string()));
+        assert_eq!(names.len(), 3);
+        // ShareX's choice can't be used here: the one in use stays, and has the same name in the list.
+        let mut first = Found { app: None, uploaders: found.uploaders.clone(), ..Default::default() };
+        first.uploaders.as_mut().unwrap()["CustomImageUploaderSelected"] = 0.into();
+        let st = apply(&first, Choices::default(), &mine, &[]).settings;
+        assert_eq!((st.uploader.name.as_str(), st.custom_uploaders.contains(&st.uploader)), ("last (before)", true));
         let out = apply(&found, Choices::default(), &Settings::default(), &[]);
         let st = out.settings;
         assert!(st.upload_image && st.open_url && !st.show_cursor);
         assert_eq!(st.service, Service::Uguu);
+        assert_eq!((st.custom_uploaders.len(), st.uploader.name.as_str()), (3, "chosen"));
         assert_eq!(st.image_format, ImageFormat::Jpeg);
         assert_eq!(st.jpeg_quality, 80);
         assert_eq!(st.record_crf, 23);

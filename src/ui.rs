@@ -1052,8 +1052,7 @@ impl App {
                 Event::ShareXImported(out) => {
                     let mut out = *out;
                     if let Ok(mut g) = self.shared.settings.lock() {
-                        // (Windows' question about the key helper may have been answered meanwhile.)
-                        (out.settings.admin_keys, out.settings.admin_keys_asked) = (g.admin_keys, g.admin_keys_asked);
+                        out.onto(&g, &self.items);
                         *g = out.settings.clone();
                     }
                     out.settings.save();
