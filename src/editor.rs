@@ -162,6 +162,8 @@ pub struct Editor {
     drag_start: Option<Pos2>,
     live: Option<Shape>,
     typing: Option<(Pos2, String)>,
+    /// How many texts were typed: each has its own text box, with its own caret.
+    typed: usize,
     pub changed: bool,
     /// The photo editor's adjustments, while open: the picture before them and the settings.
     adjusting: Option<(Arc<RgbaImage>, Adjust)>,
@@ -285,6 +287,7 @@ impl Editor {
             drag_start: None,
             live: None,
             typing: None,
+            typed: 0,
             changed: false,
             adjusting: None,
             sliding: None,
@@ -364,8 +367,7 @@ impl Editor {
         self.sel_drag = None;
         self.sel_snapped = false;
         if self.editing.is_some() {
-            self.editing = None;
-            self.typing = None;
+            self.stop_typing();
         }
     }
 
@@ -1012,9 +1014,17 @@ impl Editor {
         }
     }
 
+    /// Where a text was typed, what, and which one it was before.
+    fn stop_typing(&mut self) -> (Option<(Pos2, String)>, Option<usize>) {
+        self.typed += 1;
+        (self.typing.take(), self.editing.take())
+    }
+
     fn commit_typing(&mut self) {
-        let editing = self.editing.take();
-        if let Some((pos, text)) = self.typing.take() {
+        if self.typing.is_none() {
+            return;
+        }
+        if let (Some((pos, text)), editing) = self.stop_typing() {
             // A retyped text keeps its turn.
             let angle = match editing.and_then(|i| self.shapes.get(i)) {
                 Some(Shape::Text { angle, .. }) => *angle,
@@ -1474,8 +1484,12 @@ impl Editor {
                 self.sel_snapped = false;
             }
             "enter" if self.one_text().is_some() => self.edit_text(self.selected[0]),
+            // The caret stays at the end of a selected text; any other key types on it.
+            "home" | "end" if self.ready_text().is_some() => {}
+            "left" | "right" if ctrl && self.ready_text().is_some() => {}
             _ if ctrl => return (false, None),
             _ if nudge != Vec2::ZERO && !self.selected.is_empty() => self.edit_selected(|s| shift(s, nudge)),
+            _ if self.ready_text().is_some() => return (false, None),
             _ => match Tool::ALL.into_iter().find(|t| !k.modifiers.alt && t.key().eq_ignore_ascii_case(key)) {
                 Some(t) => self.set_tool(t),
                 None => return (false, None),
@@ -1501,6 +1515,26 @@ impl Editor {
             },
             _ => None,
         }
+    }
+
+    /// The one selected text, when letters typed now go on at its end.
+    fn ready_text(&self) -> Option<usize> {
+        (self.tool == Tool::Select && self.typing.is_none() && self.one_text().is_some()).then(|| self.selected[0])
+    }
+
+    /// A key that isn't typed text goes to the editor. Returns whether it was for it.
+    fn take_key(&mut self, k: &Keystroke, typing: bool, cx: &mut Context<Self>) -> bool {
+        let closed = k.key == "escape" && close_popup(cx);
+        let pasted = if !typing && k.key == "v" && k.modifiers.control { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
+        let (used, out) = self.key(k, typing, pasted);
+        if let Some(out) = out {
+            cx.emit(out);
+        }
+        if used || closed {
+            cx.stop_propagation();
+            cx.notify();
+        }
+        used || closed
     }
 
     /// The pointer on the canvas: a press that moves is a drag, one that doesn't a click.
@@ -1817,7 +1851,7 @@ impl Editor {
         let tools = Tool::ALL.map(|t| {
             let key = t.key();
             let tip = if t == Tool::Select {
-                format!("Pick what you drew: click it, or drag a box around several. Then move it, pull its corners, change its colour or size, or click a text again to retype it. Shortcut: {key}")
+                format!("Pick what you drew: click it, or drag a box around several. Then move it, pull its corners, change its colour or size, or type on a text you picked. Shortcut: {key}")
             } else {
                 format!("Shortcut: {key}")
             };
@@ -1906,7 +1940,7 @@ impl Editor {
         if has_sel {
             line = line.child(split_line()).child(weak(format!("{} selected", picked.len())));
             if self.one_text().is_some() && self.typing.is_none() {
-                line = line.child(btn("Edit text").tip("Or click the text again, or press Enter").click(Self::act(cx, |e| e.edit_text(e.selected[0]))));
+                line = line.child(btn("Edit text").tip("Or just start typing, double-click the text, or press Enter").click(Self::act(cx, |e| e.edit_text(e.selected[0]))));
             }
             line = line
                 .child(btn("Duplicate").tip("A copy beside it (Ctrl+D). Ctrl+C and Ctrl+V copy and paste too, also into another picture").click(Self::act(cx, Self::duplicate_selected)))
@@ -2110,26 +2144,37 @@ impl Editor {
             .into_any_element()
     }
 
-    /// The text being typed, its letters exactly where they'll stay.
+    /// The text being typed, its letters exactly where they'll stay. It's there, but not shown,
+    /// for a selected text too: the first letter typed then goes straight into it, also one made
+    /// with an accent key or an input method.
     fn typing_box(&self, focus: &FocusHandle, window: &Window, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let (pos, t) = self.typing.as_ref()?;
+        let ready = self.ready_text().and_then(|i| self.shapes.get(i));
+        let (pos, t) = match (&self.typing, ready) {
+            (Some((pos, t)), _) => (pos, t),
+            (None, Some(Shape::Text { pos, text, .. })) => (pos, text),
+            _ => return None,
+        };
+        let hidden = self.typing.is_none().then(|| gpui::ContentMask { bounds: gpui::Bounds::default() });
         let size = (self.text_size * self.view.1).max(12.0);
         let at = self.to_screen(*pos) + vec2(0.0, lift(window, size, (size * 1.3).round()));
         let wide = ((t.chars().count() as f32 + 4.0) * size * 0.6).max(160.0).min((self.canvas.right() - at.x).max(40.0));
         let change = Self::set(cx, |e, t| {
+            if let Some(i) = e.ready_text() {
+                e.edit_text(i);
+            }
             if let Some(typing) = &mut e.typing {
                 typing.1 = t;
             }
         });
-        let text = field("editor-text", t.clone(), change).bare().focus(focus).width(wide).font_size(size).color(self.color).hint("Type, then Enter");
+        let text = field(format!("editor-text-{}", self.typed), t.clone(), change).bare().focus(focus).width(wide).font_size(size).color(self.color).hint("Type, then Enter");
         let text = div().w(px(wide)).occlude().bg(pal().field).child(text);
         // Put there by hand: laid out with the rest, it would go to the nearest whole point.
         let put = move |_, window: &mut Window, cx: &mut App| {
             let mut text = text.into_any_element();
-            text.prepaint_as_root(at.into(), gpui::AvailableSpace::min_size(), window, cx);
+            window.with_content_mask(hidden, |window| text.prepaint_as_root(at.into(), gpui::AvailableSpace::min_size(), window, cx));
             text
         };
-        Some(gpui::canvas(put, |_, mut text, window, cx| text.paint(window, cx)).absolute().inset_0())
+        Some(gpui::canvas(put, move |_, mut text, window, cx| window.with_content_mask(hidden, |window| text.paint(window, cx))).absolute().inset_0())
     }
 
     fn paint(&mut self, b: &mut Brush, canvas: Rect, over: bool) {
@@ -2259,7 +2304,7 @@ impl Render for Editor {
         let first = self.focus.is_none();
         let (focus, text_focus) = self.focus.get_or_insert_with(|| (cx.focus_handle(), cx.focus_handle())).clone();
         if first || window.focused(cx).is_none_or(|f| f == text_focus || f.contains(&focus, window)) {
-            window.focus(if self.typing.is_some() { &text_focus } else { &focus }, cx);
+            window.focus(if self.typing.is_some() || self.ready_text().is_some() { &text_focus } else { &focus }, cx);
         }
 
         let ed = cx.entity();
@@ -2290,31 +2335,25 @@ impl Render for Editor {
             .flex_col()
             .gap(px(6.0))
             .capture_key_down(cx.listener(move |e, k: &KeyDownEvent, window, cx| {
-                if e.typing.is_none() || !text_keys.is_focused(window) {
+                if !text_keys.is_focused(window) {
+                    return;
+                }
+                if e.typing.is_none() {
+                    e.take_key(&k.keystroke, false, cx);
                     return;
                 }
                 match k.keystroke.key.as_str() {
                     "enter" => e.commit_typing(),
                     // A retyped text stays as it was.
-                    "escape" => (e.typing, e.editing) = (None, None),
+                    "escape" => _ = e.stop_typing(),
                     _ => return,
                 }
                 cx.stop_propagation();
                 cx.notify();
             }))
             .on_key_down(cx.listener(move |e, k: &KeyDownEvent, window, cx| {
-                let k = &k.keystroke;
-                let closed = k.key == "escape" && close_popup(cx);
                 let typing = text.is_focused(window) || crate::icons::in_text(window);
-                let pasted = if !typing && k.key == "v" && k.modifiers.control { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
-                let (used, out) = e.key(k, typing, pasted);
-                if let Some(out) = out {
-                    cx.emit(out);
-                }
-                if used || closed {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
+                e.take_key(&k.keystroke, typing, cx);
             }))
             // Alt and Shift count at once, also while the pointer rests.
             .on_modifiers_changed(cx.listener(|e, m: &gpui::ModifiersChangedEvent, _, cx| {
@@ -3260,6 +3299,36 @@ mod tests {
         assert!((h - 320.0).abs() < 0.01 && g.is_empty(), "{h} {g:?}");
         let (h, g) = pull(p(420.0, 200.0), 100.0, p(420.0, 107.0));
         assert!((h - 7.0).abs() < 0.01 && g.is_empty(), "{h} {g:?}");
+    }
+
+    /// With one text selected, letters are for it and not for the tools; everything else still is
+    /// the editor's.
+    #[test]
+    fn letters_go_to_the_selected_text() {
+        let mut e = white(400, 300);
+        for y in [50.0, 150.0] {
+            e.add_for_test(Shape::Text { pos: Pos2::new(50.0, y), text: "Note".into(), color: COLORS[0], size: 30.0, angle: 0.0 });
+        }
+        e.tool = Tool::Select;
+        e.selected = vec![0];
+        assert_eq!(e.ready_text(), Some(0));
+        let press = |e: &mut Editor, k: &'static str| e.key(&Keystroke::parse(k).unwrap(), false, None).0;
+        for k in ["r", "v", "shift-a", "space", "1"] {
+            assert!(!press(&mut e, k) && e.tool == Tool::Select, "{k} is typed");
+        }
+        for k in ["ctrl-left", "ctrl-shift-left", "ctrl-home", "end"] {
+            assert!(press(&mut e, k), "{k} would move the caret unseen");
+        }
+        assert!(press(&mut e, "right") && press(&mut e, "ctrl-d"));
+        assert_eq!((e.shapes.len(), e.selected.clone()), (3, vec![2]));
+        assert!(press(&mut e, "delete") && e.shapes.len() == 2);
+        e.selected = vec![0, 1];
+        assert!(e.ready_text().is_none(), "two are selected");
+        assert!(press(&mut e, "r") && e.tool == Tool::Rect);
+        e.set_tool(Tool::Select);
+        e.selected = vec![1];
+        assert!(press(&mut e, "escape") && e.ready_text().is_none());
+        assert!(press(&mut e, "t") && e.tool == Tool::Text);
     }
 
     /// A double-click retypes a text, also inside a selected box, under a highlight and when the
