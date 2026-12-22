@@ -2294,7 +2294,8 @@ unsafe fn capture_window(target: HWND) {
         ShowWindow(main, SW_HIDE);
     }
     if IsIconic(target) != 0 {
-        ShowWindow(target, SW_RESTORE);
+        // (Not waiting for a program that has stopped answering.)
+        ShowWindowAsync(target, SW_RESTORE);
     }
     SetForegroundWindow(target);
     std::thread::sleep(std::time::Duration::from_millis(350));

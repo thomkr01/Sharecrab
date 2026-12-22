@@ -325,8 +325,16 @@ mod win {
     /// The window's own pixels, drawn by the window itself (PrintWindow, full content): nothing
     /// behind it and nothing in front of it, only the window. `frame` is its visible frame (on the
     /// screen); the result is that part. None when the window can't draw itself this way (some
-    /// games and protected video show black): the screen is used then.
+    /// games and protected video show black) or doesn't do it soon: the screen is used then.
     pub fn print_window(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaImage> {
+        // Windows waits for the program to draw, however long that takes. So it's asked on a thread of
+        // its own: one that has stopped answering holds up that thread, not the hotkeys.
+        let (window, (done, picture)) = (hwnd as isize, std::sync::mpsc::channel());
+        std::thread::spawn(move || done.send(print_and_wait(window as HWND, frame, with_cursor)));
+        picture.recv_timeout(std::time::Duration::from_secs(1)).ok().flatten()
+    }
+
+    fn print_and_wait(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaImage> {
         unsafe {
             let mut wr: RECT = std::mem::zeroed();
             if GetWindowRect(hwnd, &mut wr) == 0 {
@@ -394,7 +402,8 @@ mod win {
     }
 
     /// Only this window, whatever is behind it or in front of it. Windows doesn't let a program that
-    /// runs as administrator (Task Manager) draw itself for us: that one is read from the graphics card.
+    /// runs as administrator (Task Manager) draw itself for us: that one is read from the graphics card,
+    /// and so is one that has stopped answering.
     pub fn window_only(hwnd: HWND, frame: Rect, with_cursor: bool) -> Option<RgbaImage> {
         print_window(hwnd, frame, with_cursor).or_else(|| picked_window(hwnd, frame).and_then(|w| crate::rec_native::window_picture(w, frame, with_cursor)))
     }
