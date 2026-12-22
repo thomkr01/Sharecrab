@@ -2606,7 +2606,9 @@ impl App {
             || self.before_view.is_some()
             || !self.pins.is_empty()
             // Another window of its own, as the viewer's.
-            || cx.windows().len() > 1;
+            || cx.windows().len() > 1
+            // A video or GIF, or an edit of one being saved, in a program of its own.
+            || crate::updates::held(crate::viewer::OPEN);
         // (A game in front is fine: the install shows nothing and Sharecrab starts again hidden.)
         if busy {
             return;

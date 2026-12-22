@@ -639,9 +639,21 @@ pub fn clear() {
 /// would get in each other's way, and the last one decides if Sharecrab's window comes back.
 pub fn only_setup(name: &str) -> bool {
     use windows_sys::Win32::{Foundation::*, System::Threading::CreateMutexW};
-    let name: Vec<u16> = format!("Local\\{name}").encode_utf16().chain(Some(0)).collect();
     // (Never closed: it is held for the life of the process.)
-    unsafe { !(!CreateMutexW(std::ptr::null(), 0, name.as_ptr()).is_null() && GetLastError() == ERROR_ALREADY_EXISTS) }
+    unsafe { !(!CreateMutexW(std::ptr::null(), 0, session_name(name).as_ptr()).is_null() && GetLastError() == ERROR_ALREADY_EXISTS) }
+}
+
+/// Some program of this Windows session holds this name (`only_setup`).
+pub fn held(name: &str) -> bool {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE}};
+    unsafe {
+        let it = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, session_name(name).as_ptr());
+        !it.is_null() && CloseHandle(it) != 0
+    }
+}
+
+fn session_name(name: &str) -> Vec<u16> {
+    format!("Local\\{name}").encode_utf16().chain(Some(0)).collect()
 }
 
 /// Start the waiting update, once: it installs quietly (closing this copy) and starts Sharecrab again.
@@ -797,7 +809,9 @@ mod tests {
     #[test]
     fn one_setup_at_a_time() {
         let name = format!("SharecrabTest{}", std::process::id());
+        assert!(!held(&name));
         assert!(only_setup(&name));
+        assert!(held(&name));
         assert!(!only_setup(&name), "a second one while the first runs");
     }
 

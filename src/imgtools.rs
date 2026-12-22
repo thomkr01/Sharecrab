@@ -1464,6 +1464,8 @@ pub(crate) mod viewer {
         }
     }
 
+    /// Held by each viewer that is a program of its own, for as long as it runs.
+    pub const OPEN: &str = "SharecrabViewer";
     pub const SIZE: (f32, f32) = (960., 640.);
     pub const LEAST: (f32, f32) = (600., 390.);
 
@@ -2222,6 +2224,7 @@ pub(crate) mod viewer {
             };
             let made = cx.open_window(options, move |window, cx| {
                 crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
+        crate::updates::only_setup(OPEN);
                 cx.new(|cx| Viewer::new(path, false, window, cx))
             });
             cx.spawn(async move |cx| {
