@@ -1000,10 +1000,17 @@ pub(crate) mod viewer {
         Ok(frames.swap_remove(0).into_buffer())
     }
 
-    /// As the window draws them: blue, green, red.
+    /// As the window draws them: blue, green, red, and no larger than the graphics card can.
     fn frames_to_draw(path: &Path) -> Result<Vec<Frame>, String> {
-        let mut data = decode(path, &extension(path))?;
+        const MOST: u32 = crate::icons::MOST_DRAWN;
+        let mut data = decode(path, usize::MAX)?;
         for frame in &mut data {
+            let (w, h) = frame.buffer().dimensions();
+            if w.max(h) > MOST {
+                let to = |side: u32| (side as u64 * MOST as u64 / w.max(h) as u64).max(1) as u32;
+                let small = image::imageops::resize(frame.buffer(), to(w), to(h), image::imageops::FilterType::Triangle);
+                *frame = Frame::from_parts(small, 0, 0, frame.delay());
+            }
             for p in frame.buffer_mut().pixels_mut() {
                 p.0.swap(0, 2);
             }

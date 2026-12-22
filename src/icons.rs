@@ -1252,6 +1252,9 @@ impl Wake {
 
 // ------------------------------------------------------------- pictures
 
+/// The widest and highest picture that a graphics card draws. A larger one stays blank.
+pub const MOST_DRAWN: u32 = 16384;
+
 /// A picture ready to draw, with smaller copies: shown smaller than it is, the closest copy is
 /// used, so it stays clear (no grain or shimmer) instead of skipping pixels.
 #[derive(Clone)]
@@ -1270,17 +1273,18 @@ fn render_image(mut img: image::RgbaImage) -> Arc<RenderImage> {
 
 impl Pic {
     pub fn new(img: &image::RgbaImage) -> Pic {
-        let mut levels = vec![render_image(img.clone())];
+        let mut levels = Vec::new();
         let mut last = None::<image::RgbaImage>;
         loop {
             let from = last.as_ref().unwrap_or(img);
             let (w, h) = from.dimensions();
-            if w.max(h) <= 256 || w < 2 || h < 2 {
-                break;
+            if w.max(h) <= MOST_DRAWN {
+                levels.push(render_image(from.clone()));
+                if w.max(h) <= 256 || w < 2 || h < 2 {
+                    break;
+                }
             }
-            let half = image::imageops::resize(from, w / 2, h / 2, image::imageops::FilterType::Triangle);
-            levels.push(render_image(half.clone()));
-            last = Some(half);
+            last = Some(image::imageops::resize(from, (w / 2).max(1), (h / 2).max(1), image::imageops::FilterType::Triangle));
         }
         Pic { size: [img.width(), img.height()], levels }
     }
