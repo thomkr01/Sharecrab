@@ -270,9 +270,9 @@ pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
             ClipContent::Text(text) => {
                 let s = shared.settings();
                 let p = new_path(&s, &NameInfo::default(), false, "txt");
-                match std::fs::write(&p, text.as_bytes()) {
-                    Ok(()) => file(p),
-                    Err(e) => shared.send(Event::Failed(format!("Couldn't save the text to upload it: {e}"))),
+                match keep(p, text.as_bytes(), &other_folders(), false) {
+                    Ok((p, _)) => file(p),
+                    Err(e) => shared.send(Event::Failed(e)),
                 }
             }
         }
@@ -462,7 +462,11 @@ pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) 
     } else {
         &s.name_pattern
     };
-    let base = naming::expand(pattern, info, 0);
+    free_path(&dir, &naming::expand(pattern, info, 0), ext)
+}
+
+/// A file with this name, or with a number after it when that is taken.
+fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
     let mut path = dir.join(format!("{base}.{ext}"));
     let mut n = 1;
     while path.exists() {
@@ -470,6 +474,60 @@ pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) 
         n += 1;
     }
     path
+}
+
+/// Write a whole file or nothing: what was there stays until the new one is complete.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", path.extension().unwrap_or_default().to_string_lossy()));
+    let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// Write a new file. When another one took the name in the meantime, a number goes after it.
+fn write_new(mut path: PathBuf, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let base = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ext = path.extension().unwrap_or_default().to_string_lossy().into_owned();
+    // (Empty at first: from here on the name is taken.)
+    while let Err(e) = std::fs::File::create_new(&path) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(e);
+        }
+        path = free_path(path.parent().unwrap_or(Path::new("")), &base, &ext);
+    }
+    if let Err(e) = write_whole(&path, bytes) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(path)
+}
+
+/// Save a capture. When its folder can't take it (as on a drive that is gone), the first of
+/// `others` that can does. `replace`: the person chose this very file in "Save as". Where it is now, and what went wrong with its own folder.
+pub fn keep(path: PathBuf, bytes: &[u8], others: &[PathBuf], replace: bool) -> Result<(PathBuf, Option<String>), String> {
+    let first = if replace { write_whole(&path, bytes).map(|()| path.clone()) } else { write_new(path.clone(), bytes) };
+    let e = match first {
+        Ok(path) => return Ok((path, None)),
+        Err(e) => e,
+    };
+    let e = format!("Couldn't save {}: {e}", path.display());
+    let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    for dir in others {
+        let _ = std::fs::create_dir_all(dir);
+        let to = free_path(dir, &part(path.file_stem()), &part(path.extension()));
+        if let Ok(to) = write_new(to, bytes) {
+            return Ok((to, Some(e)));
+        }
+    }
+    Err(e)
+}
+
+/// Where captures go when their own folder can't take them.
+pub fn other_folders() -> Vec<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    std::iter::once(crate::settings::data_dir().join("Screenshots")).chain(home.map(|h| h.join("Pictures"))).collect()
 }
 
 pub fn copy_image(img: &RgbaImage) -> Result<(), String> {
@@ -672,6 +730,9 @@ pub fn show_in_folder(p: &Path) {
     }
 }
 
+/// The source of the pictures that auto capture takes.
+pub const AUTO: &str = "Auto capture";
+
 /// Run the after-capture tasks for one picture.
 pub fn after_capture(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, window_capture: bool, source: &str) {
     let steps = Steps::from(&shared.settings());
@@ -741,10 +802,22 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         let _ = std::fs::create_dir_all(&dir);
         dir.join(format!("{}.{ext}", naming::expand(&s.name_pattern, &info, 0)))
     };
-    if let Err(e) = std::fs::write(&path, &bytes) {
-        shared.send(Event::Failed(format!("Couldn't save {}: {e}", path.display())));
-        return;
-    }
+    let path = match keep(path, &bytes, &other_folders(), st.save && st.save_dialog) {
+        Ok((path, None)) => path,
+        Ok((path, Some(e))) => {
+            shared.send(Event::Failed(format!("{e}. It's in {} instead.", path.parent().unwrap_or(&path).display())));
+            path
+        }
+        Err(e) => {
+            shared.send(Event::Failed(e));
+            // Nowhere to put it: it stays open in the editor. (Not each of a series.)
+            if source != AUTO {
+                let steps = Steps { beautify: false, effects: false, annotate: false, ..st };
+                shared.send(Event::EditCapture(Box::new((img, crate::editor::Pending { info, window: window_capture, source: source.into(), steps: Some(steps) }))));
+            }
+            return;
+        }
+    };
     let t = naming::now();
     let item = Item {
         id: history::new_id(),
@@ -1033,6 +1106,53 @@ mod tests {
     fn shared(settings: Settings) -> (Arc<Shared>, std::sync::mpsc::Receiver<Event>) {
         let (tx, rx) = std::sync::mpsc::channel();
         (Arc::new(Shared { settings: Mutex::new(settings), tx: Mutex::new(tx), wake: Default::default() }), rx)
+    }
+
+    /// Captures of one moment get the same name from a pattern with the time: none is lost.
+    #[test]
+    fn captures_of_one_moment_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-same-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = std::sync::Barrier::new(8);
+        let kept: std::collections::HashSet<PathBuf> = std::thread::scope(|t| {
+            let all: Vec<_> = (0..8u8)
+                .map(|n| {
+                    let (start, path) = (&start, dir.join("12-00-00.png"));
+                    t.spawn(move || {
+                        start.wait();
+                        let (path, _) = keep(path, &[n; 9], &[], false).unwrap();
+                        assert_eq!(std::fs::read(&path).unwrap(), [n; 9]);
+                        path
+                    })
+                })
+                .collect();
+            all.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!((kept.len(), std::fs::read_dir(&dir).unwrap().count()), (8, 8));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A capture goes to the first folder that takes it, and never over another file.
+    #[test]
+    fn captures_are_kept() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-keep-{}", crate::naming::random_u64()));
+        let (gone, spare) = (dir.join("gone"), dir.join("spare"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&gone, "a file, not a folder").unwrap();
+        let (path, wrong) = keep(dir.join("a.png"), b"one", &[], false).unwrap();
+        assert_eq!((path, wrong), (dir.join("a.png"), None));
+        for name in ["a.png", "a (1).png"] {
+            let (path, wrong) = keep(gone.join("a.png"), b"two", &[gone.join("too"), spare.clone()], false).unwrap();
+            assert_eq!(path, spare.join(name));
+            assert!(wrong.unwrap().contains("gone") && std::fs::read(path).unwrap() == b"two");
+        }
+        assert!(keep(gone.join("a.png"), b"two", &[gone.join("too")], false).is_err());
+        // "Save as" over a file that's there.
+        assert_eq!(keep(dir.join("a.png"), b"three", &[], true).unwrap(), (dir.join("a.png"), None));
+        assert_eq!(std::fs::read(dir.join("a.png")).unwrap(), b"three");
+        // Nothing half done stays behind.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count() + std::fs::read_dir(&spare).unwrap().count(), 3 + 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Asked first, with what was chosen for the file after it; nothing goes before the answer.

@@ -2324,7 +2324,7 @@ unsafe fn auto_capture_tick() {
         .and_then(crate::gamecap::grab_monitor)
         .or_else(|| capture::grab(r, s.show_cursor));
     match img {
-        Some(img) => tasks::after_capture(&shared, img, NameInfo::default(), false, "Auto capture"),
+        Some(img) => tasks::after_capture(&shared, img, NameInfo::default(), false, tasks::AUTO),
         None => shared.send(Event::Failed("Auto capture couldn't read the screen.".into())),
     }
 }

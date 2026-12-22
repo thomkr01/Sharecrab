@@ -2252,7 +2252,7 @@ impl App {
         let (bytes, ext) = tasks::encode(img, &s)?;
         let info = crate::naming::NameInfo { width: img.width(), height: img.height(), ..Default::default() };
         let path = tasks::new_path(&s, &info, false, ext);
-        std::fs::write(&path, &bytes).map_err(|e| format!("Couldn't save: {e}"))?;
+        let (path, _) = tasks::keep(path, &bytes, &tasks::other_folders(), false)?;
         let item = Item {
             id: history::new_id(),
             kind: Kind::Image,
@@ -2291,7 +2291,7 @@ fn save_picture(img: &image::RgbaImage, path: &Path) -> Result<u64, String> {
     };
     result.map_err(|e| e.to_string())?;
     let bytes = bytes.into_inner();
-    std::fs::write(path, &bytes).map_err(|e| e.to_string())?;
+    tasks::write_whole(path, &bytes).map_err(|e| e.to_string())?;
     Ok(bytes.len() as u64)
 }
 
