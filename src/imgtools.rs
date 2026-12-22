@@ -50,10 +50,12 @@ pub fn beside(src: &Path, what: &str, ext: &str) -> PathBuf {
 /// The most a decoded picture may take.
 pub(crate) const LIMIT: u64 = 512 * 1024 * 1024;
 
-/// A picture file as it's meant to look: upright, and in the colours its profile means.
+/// A picture file as it's meant to look: upright, in the colours its profile means, and with the
+/// light values of HDR and EXR files brought to the screen's.
 pub fn open(path: &Path) -> Result<RgbaImage, String> {
     let e = |e: image::ImageError| e.to_string();
     let reader = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
+    let light = matches!(reader.format(), Some(image::ImageFormat::Hdr | image::ImageFormat::OpenExr));
     let mut decoder = reader.into_decoder().map_err(e)?;
     if decoder.total_bytes() > LIMIT {
         return Err("Image exceeds the decoded size limit".into());
@@ -61,7 +63,7 @@ pub fn open(path: &Path) -> Result<RgbaImage, String> {
     let (upright, colours) = (decoder.orientation().map_err(e)?, profile(&mut decoder));
     let mut img = DynamicImage::from_decoder(decoder).map_err(e)?;
     img.apply_orientation(upright);
-    Ok(on_screen(img, colours.as_ref()))
+    Ok(if light { from_light(img) } else { on_screen(img, colours.as_ref()) })
 }
 
 /// The colours a picture file says it has, when they aren't plainly the screen's.
@@ -112,6 +114,22 @@ pub(crate) fn on_screen(img: DynamicImage, colours: Option<&ColorProfile>) -> Rg
             let _ = t.transform(a, b);
         });
     }
+    out
+}
+
+/// Light values (1 is white) as the screen's colours. What's brighter keeps its detail.
+fn from_light(img: DynamicImage) -> RgbaImage {
+    let img = img.into_rgba32f();
+    let peak = img.pixels().flat_map(|p| [p[0], p[1], p[2]]).filter(|v| v.is_finite()).fold(1.0, f32::max);
+    let tone = crate::gpu::Tone::picture(peak);
+    let mut out = RgbaImage::new(img.width(), img.height());
+    let row = img.width() as usize * 4;
+    in_bands(&img, &mut out, (row, row), |a, b| {
+        for (a, b) in a.chunks_exact(4).zip(b.chunks_exact_mut(4)) {
+            let [r, g, b2] = tone.apply([a[0], a[1], a[2]].map(|v| v.min(peak)));
+            b.copy_from_slice(&[r, g, b2, a[3]].map(|v| (v * 255.0).round() as u8));
+        }
+    });
     out
 }
 
@@ -731,6 +749,28 @@ mod colour_tests {
         // Grey ones have profiles too: linear light, here.
         let grey = ColorProfile::new_gray_with_gamma(1.0).encode().unwrap();
         near(&write("grey.png", Some(&grey), &vec![46; (w * h) as usize], ExtendedColorType::L8), [118; 3], "grey");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// HDR and EXR files hold light: middle grey looks middle grey, and what's brighter than white
+    /// still differs.
+    #[test]
+    fn light_values_are_shown_right() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-light-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for bright in [1.0f32, 8.0] {
+            let light = [0.18, 0.5, 1.0, bright];
+            let img = image::Rgb32FImage::from_fn(8, 8, |x, _| image::Rgb([light[x as usize / 2]; 3]));
+            for name in ["a.hdr", "a.exr"] {
+                let file = dir.join(name);
+                image::DynamicImage::from(img.clone()).save(&file).unwrap();
+                let got = open(&file).unwrap();
+                let v = [0, 2, 4, 6].map(|x| got.get_pixel(x, 0)[1]);
+                println!("{name} up to {bright}: {v:?}");
+                assert!(v[0].abs_diff(118) <= 1 && v[1].abs_diff(188) <= 1, "{name}: {v:?}");
+                assert!(v[3] == 255 && if bright > 1.0 { (235..250).contains(&v[2]) } else { v[2] == 255 }, "{name}: {v:?}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

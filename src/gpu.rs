@@ -53,8 +53,12 @@ impl Tone {
         Tone { scale: 80.0 / white, peak, knee: if bright && peak > 1.02 { 0.75 } else { 1.0 }, pad: 0.0 }
     }
 
-    /// The conversion of one linear colour, as the graphics card does it (for checking it).
-    #[cfg(test)]
+    /// For a picture of light values, where 1 is white: brighter ones up to `peak` keep their detail.
+    pub fn picture(peak: f32) -> Tone {
+        Tone { scale: 1.0, peak, knee: if peak > 1.02 { 0.75 } else { 1.0 }, pad: 0.0 }
+    }
+
+    /// The conversion of one linear colour, as the graphics card does it.
     pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
         let mut c = c.map(|v| (v * self.scale).max(0.0));
         let m = c[0].max(c[1]).max(c[2]);
