@@ -1875,7 +1875,7 @@ pub(crate) mod viewer {
                 return;
             }
             if !window.is_fullscreen() {
-                self.place = place_of(crate::ui::hwnd_of(window)).map_or(Place::default(), |p| edges(p.rcNormalPosition));
+                self.place = place_now(crate::ui::hwnd_of(window));
             }
             window.toggle_fullscreen();
         }
@@ -2160,6 +2160,23 @@ pub(crate) mod viewer {
             let mut place: WINDOWPLACEMENT = std::mem::zeroed();
             place.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
             (GetWindowPlacement(window as _, &mut place) != 0).then_some(place)
+        }
+    }
+
+    /// Where a window is. (Windows' own answer for one snapped to a side is its place before that.)
+    /// Of a maximized one, the place it goes back to.
+    fn place_now(window: isize) -> Place {
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed};
+        unsafe {
+            let (mut r, mut screen): (_, MONITORINFO) = (std::mem::zeroed(), std::mem::zeroed());
+            screen.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if IsZoomed(window as _) != 0 || GetWindowRect(window as _, &mut r) == 0 || GetMonitorInfoW(MonitorFromWindow(window as _, MONITOR_DEFAULTTONEAREST), &mut screen) == 0 {
+                return place_of(window).map_or(Place::default(), |p| edges(p.rcNormalPosition));
+            }
+            // (Places to go back to are counted from the part of the screen that the taskbar leaves free.)
+            let (x, y) = (screen.rcWork.left - screen.rcMonitor.left, screen.rcWork.top - screen.rcMonitor.top);
+            [r.left - x, r.top - y, r.right - x, r.bottom - y]
         }
     }
 
