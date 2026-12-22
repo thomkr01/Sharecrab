@@ -797,7 +797,8 @@ pub fn copy_image(img: &RgbaImage) -> Result<(), String> {
 /// Put a picture on the clipboard in the two forms apps read fastest: a "PNG" (the very bytes
 /// that were saved, when given, so nothing is encoded twice) and a classic 24-bit CF_DIB, which
 /// every Windows program understands and Windows turns into its other picture formats on request.
-/// Screenshots have no transparency, so there's no alpha to carry or for apps to process.
+/// The PNG is first, for programs that take the first form they know: only that one has the
+/// see-through corners of a window.
 pub fn copy_image_with(img: &RgbaImage, saved_png: Option<&[u8]>) -> Result<(), String> {
     let png_owned;
     let png: &[u8] = match saved_png {
@@ -810,7 +811,7 @@ pub fn copy_image_with(img: &RgbaImage, saved_png: Option<&[u8]>) -> Result<(), 
     let dib = dib24(img);
     #[cfg(windows)]
     {
-        win_clipboard::set(&[(win_clipboard::Format::Dib, &dib), (win_clipboard::Format::Png, png)])
+        win_clipboard::set(&[(win_clipboard::Format::Png, png), (win_clipboard::Format::Dib, &dib)])
     }
     #[cfg(not(windows))]
     {
