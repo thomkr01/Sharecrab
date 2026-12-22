@@ -203,6 +203,8 @@ pub struct App {
     editor: Option<Entity<crate::editor::Editor>>,
     /// The editor's own window.
     editor_window: Option<AnyWindowHandle>,
+    /// Pictures on their way to a window.
+    opening: usize,
     pins: Vec<AnyWindowHandle>,
     qr: Option<QrView>,
     text_upload: Option<String>,
@@ -466,6 +468,7 @@ impl App {
             deleting_online: Vec::new(),
             editor: None,
             editor_window: None,
+            opening: 0,
             pins: Vec::new(),
             qr: None,
             text_upload: None,
@@ -1832,8 +1835,28 @@ impl Render for EditorWindow {
 }
 
 impl App {
-    /// Open a picture in the editor's window; one with unsaved edits there is asked about first.
-    fn open_editor(&mut self, ed: crate::editor::Editor, cx: &mut Context<Self>) {
+    /// Open a picture in the editor's window, once what it draws is made in the background.
+    fn open_editor(&mut self, mut ed: crate::editor::Editor, cx: &mut Context<Self>) {
+        // Previews go on with the open editor at once.
+        if self.shot.is_some() {
+            return self.editor_ready(ed, cx);
+        }
+        self.opening += 1;
+        let make = ed.drawn();
+        let job = cx.background_spawn(async move { make() });
+        cx.spawn(async move |this, cx| {
+            ed.set_drawn(job.await);
+            let _ = this.update(cx, |app, cx| {
+                app.opening -= 1;
+                app.editor_ready(ed, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// One with unsaved edits in the editor is asked about first.
+    fn editor_ready(&mut self, ed: crate::editor::Editor, cx: &mut Context<Self>) {
         let busy = self.editor.as_ref().is_some_and(|e| {
             let e = e.read(cx);
             e.unsaved() || e.pending.is_some()
@@ -1852,7 +1875,28 @@ impl App {
     }
 
     fn open_editor_file(&mut self, p: &Path, cx: &mut Context<Self>) {
-        match crate::viewer::still(p) {
+        if self.shot.is_some() {
+            return self.opened(p, crate::viewer::still(p), cx);
+        }
+        self.opening += 1;
+        let path = p.to_path_buf();
+        let job = cx.background_spawn({
+            let path = path.clone();
+            async move { crate::viewer::still(&path) }
+        });
+        cx.spawn(async move |this, cx| {
+            let img = job.await;
+            let _ = this.update(cx, |app, cx| {
+                app.opening -= 1;
+                app.opened(&path, img, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn opened(&mut self, p: &Path, img: Result<image::RgbaImage, String>, cx: &mut Context<Self>) {
+        match img {
             // Kinds that can't hold the edited picture (an SVG): "Save" makes a new picture.
             Ok(img) => self.open_editor(crate::editor::Editor::new(img, saved_as(p).map(|_| p.to_path_buf()), None), cx),
             Err(e) => {
@@ -2532,6 +2576,7 @@ impl App {
         let busy = visible(self.hwnd)
             || self.recording
             || self.editor.is_some()
+            || self.opening > 0
             || self.leaving.is_some()
             || self.reviews_open != 0
             || self.after_view.is_some()

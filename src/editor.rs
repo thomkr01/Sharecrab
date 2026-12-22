@@ -307,6 +307,19 @@ impl Editor {
         self.changed = false;
     }
 
+    /// Makes the picture to draw. It takes a while, so not on the window's own thread.
+    pub fn drawn(&self) -> impl FnOnce() -> (Arc<RgbaImage>, Pic) + Send + 'static {
+        let base = self.base.clone();
+        move || {
+            let pic = Pic::new(&base);
+            (base, pic)
+        }
+    }
+
+    pub fn set_drawn(&mut self, drawn: (Arc<RgbaImage>, Pic)) {
+        self.tex = Some(drawn);
+    }
+
     /// Its pictures go off the graphics card (it's being closed).
     pub fn free(&mut self, cx: &mut gpui::App) {
         if let Some((_, pic)) = self.tex.take() {
