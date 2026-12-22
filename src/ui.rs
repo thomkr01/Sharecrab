@@ -1527,7 +1527,7 @@ impl App {
         if let Some((more, heading)) = part.also {
             body = body.child(strong(heading).text_size(px(16.0)).mt(px(12.0)).mb(px(6.0))).child(self.settings_part(more, s, window, cx));
         }
-        let search = field("settings-search", self.settings_search.clone(), App::with(cx, |app, t, _, _| app.settings_search = t)).hint("Search settings");
+        let search = search_field("settings-search", &self.settings_search, "Search settings", None, App::with(cx, |app, t, _, _| app.settings_search = t));
         div()
             .flex()
             .size_full()
@@ -1543,7 +1543,7 @@ impl App {
                     .border_r_1()
                     .border_color(p.sep)
                     .child(text("Settings").text_size(px(22.0)).line_height(px(28.0)))
-                    .child(row().child(icon("\u{E721}", 13.0, p.weak)).child(search))
+                    .child(search)
                     .child(scroll("settings-list", list)),
             )
             .child(div().flex_1().min_w_0().h_full().pl(px(16.0)).child(div().relative().size_full().child(scroll(format!("settings-{cur}"), body)).child(scrollbar("settings-sideways", &self.seen.sideways).sideways())))
@@ -3953,13 +3953,8 @@ mod home {
             page.child(div().relative().flex_1().min_h_0().w_full().child(list).child(scrollbar("captures-bar", &at))).into_any_element()
         }
 
-        /// The search field, its magnifier in the middle of its height.
         fn search_box(&self, width: f32, cx: &Context<Self>) -> Div {
-            div()
-                .relative()
-                .flex_none()
-                .child(field("filter", self.filter.clone(), App::with(cx, |app, t, _, _| app.filter = t)).hint("Search names, dates and links").width(width).left(29.0))
-                .child(div().absolute().left(px(9.5)).top_0().bottom_0().flex().items_center().child(icon("\u{E721}", 13.0, pal().weak)))
+            search_field("filter", &self.filter, "Search names, dates and links", Some(width), App::with(cx, |app, t, _, _| app.filter = t))
         }
 
         /// The items the search finds, newest first (their places in the list).

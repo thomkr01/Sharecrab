@@ -2409,7 +2409,7 @@ pub struct Field {
     start: bool,
     focus: Option<FocusHandle>,
     color: Option<Color32>,
-    left: f32,
+    sides: (f32, f32),
     size: f32,
     bare: bool,
     tip: SharedString,
@@ -2418,7 +2418,7 @@ pub struct Field {
 }
 
 pub fn field(id: impl Into<SharedString>, value: impl Into<String>, change: impl Fn(String, &mut Window, &mut App) + 'static) -> Field {
-    Field { id: id.into(), value: value.into(), hint: "".into(), width: None, rows: None, password: false, fixed: false, start: false, focus: None, color: None, left: 6.0, size: BODY, bare: false, tip: "".into(), change: Rc::new(change), done: None }
+    Field { id: id.into(), value: value.into(), hint: "".into(), width: None, rows: None, password: false, fixed: false, start: false, focus: None, color: None, sides: (6.0, 6.0), size: BODY, bare: false, tip: "".into(), change: Rc::new(change), done: None }
 }
 
 impl Field {
@@ -2459,11 +2459,6 @@ impl Field {
         self.color = Some(c);
         self
     }
-    /// Room at the left (for an icon drawn there).
-    pub fn left(mut self, v: f32) -> Self {
-        self.left = v;
-        self
-    }
     pub fn font_size(mut self, v: f32) -> Self {
         self.size = v;
         self
@@ -2482,6 +2477,37 @@ impl Field {
         self.done = Some(Rc::new(f));
         self
     }
+}
+
+/// The search box: the magnifier's size, the cross's, and the space on both sides of each.
+const SEARCH_ICON: f32 = 16.0;
+const SEARCH_CROSS: f32 = 11.0;
+const SEARCH_GAP: f32 = 8.0;
+
+/// A text box to search with: a magnifier in it at the left, and at the right a cross that empties it.
+pub fn search_field(id: &'static str, value: &str, hint: &str, width: Option<f32>, change: impl Fn(String, &mut Window, &mut App) + 'static) -> Div {
+    let p = pal();
+    let change: Set<String> = Rc::new(change);
+    let empty = change.clone();
+    let mut box_ = field(id, value, move |t, w, cx| change(t, w, cx)).hint(hint);
+    box_.width = width;
+    box_.sides = (SEARCH_ICON + 2.0 * SEARCH_GAP, SEARCH_CROSS + 2.0 * SEARCH_GAP);
+    let at = || div().absolute().top_0().bottom_0().flex().items_center();
+    let cross = div()
+        .id(SharedString::from(format!("{id}-empty")))
+        .p(px(3.0))
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(move |d| d.bg(p.button_hover))
+        .tip("Clear")
+        .child(icon("\u{E711}", SEARCH_CROSS, p.weak))
+        .on_click(move |_, w, cx| empty(String::new(), w, cx));
+    div()
+        .relative()
+        .map(|d| if width.is_some() { d.flex_none() } else { d.w_full() })
+        .child(box_)
+        .child(at().left(px(SEARCH_GAP)).child(icon("\u{E721}", SEARCH_ICON, p.text)))
+        .children((!value.is_empty()).then(|| at().right(px(SEARCH_GAP - 3.0)).child(cross)))
 }
 
 impl RenderOnce for Field {
@@ -2593,7 +2619,7 @@ impl RenderOnce for Field {
             None => d.w_full(),
         };
         if !self.bare {
-            d = d.pl(px(self.left)).pr(px(6.0)).py(px(4.0)).rounded(px(4.0)).border_1().border_color(if focused { p.accent } else { p.button }).bg(p.field);
+            d = d.pl(px(self.sides.0)).pr(px(self.sides.1)).py(px(4.0)).rounded(px(4.0)).border_1().border_color(if focused { p.accent } else { p.button }).bg(p.field);
         }
         if let Some(c) = self.color {
             d = d.text_color(c);
