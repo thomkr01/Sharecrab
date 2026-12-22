@@ -1894,10 +1894,7 @@ impl App {
 
     /// One with unsaved edits in the editor is asked about first; more pictures wait their turn.
     fn editor_ready(&mut self, ed: crate::editor::Editor, cx: &mut Context<Self>) {
-        let busy = self.editor.as_ref().is_some_and(|e| {
-            let e = e.read(cx);
-            e.unsaved() || e.pending.is_some()
-        });
+        let busy = self.editor.as_ref().is_some_and(|e| e.read(cx).at_stake());
         self.next_editors.push_back(ed);
         if busy {
             self.ask_leave(Leave::Next);
@@ -2033,7 +2030,7 @@ impl App {
     /// The editor window's close button: closing it with changes that aren't saved asks first.
     fn editor_closing(&mut self, cx: &mut Context<Self>) -> bool {
         cx.notify();
-        if self.leaving.is_some() || self.editor.as_ref().is_some_and(|e| e.read(cx).unsaved()) {
+        if self.leaving.is_some() || self.editor.as_ref().is_some_and(|e| e.read(cx).at_stake()) {
             if self.leaving.is_none() {
                 self.ask_leave(Leave::Close);
             }
@@ -2083,7 +2080,7 @@ impl App {
                 });
             }
             // Closing with edits that aren't saved: asked first.
-            Outcome::Close if ed.read(cx).unsaved() => self.ask_leave(Leave::Close),
+            Outcome::Close if ed.read(cx).at_stake() => self.ask_leave(Leave::Close),
             out => {
                 // Closed (saved, or Close without changes): its window goes.
                 if !self.editor_outcome(ed, out, cx) {

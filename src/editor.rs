@@ -302,6 +302,11 @@ impl Editor {
         self.changed || self.typing.as_ref().is_some_and(|t| !t.1.trim().is_empty())
     }
 
+    /// Closing it now would lose something: edits, or a new capture that isn't finished.
+    pub fn at_stake(&self) -> bool {
+        self.unsaved() || self.pending.is_some()
+    }
+
     /// Saved elsewhere (as a new picture): nothing left to ask about.
     pub fn mark_saved(&mut self) {
         self.changed = false;
