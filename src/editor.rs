@@ -1584,7 +1584,8 @@ impl Editor {
                 // also when the pointer slips before the button comes up.
                 if t.clicks == 2 && self.tool == Tool::Select {
                     self.commit_typing();
-                    if let Some(i) = self.text_at(self.to_img(t.at)) {
+                    // (In a narrow window the picture may have moved since the first press.)
+                    if let Some(i) = self.text_at(self.to_img(t.at)).or(self.ready_text()) {
                         self.press = None;
                         self.edit_text(i);
                     }
@@ -1911,7 +1912,7 @@ impl Editor {
         self.edit_selected(|s| *color_mut(s) = c);
     }
 
-    /// Colour, size and actions: for what's selected, else for what's drawn next.
+    /// Colour and size: for what's selected, else for what's drawn next.
     fn options(&self, cx: &Context<Self>) -> gpui::Div {
         let picked: Vec<&Shape> = self.selected.iter().filter_map(|&i| self.shapes.get(i)).collect();
         let has_sel = !picked.is_empty();
@@ -1975,17 +1976,6 @@ impl Editor {
         }
         if self.tool == Tool::Step && !has_sel {
             line = line.child(weak(format!("next: {}", self.step))).child(btn("restart at 1").small().click(Self::act(cx, |e| e.step = 1)));
-        }
-        if has_sel {
-            line = line.child(split_line()).child(weak(format!("{} selected", picked.len())));
-            if self.one_text().is_some() && self.typing.is_none() {
-                line = line.child(btn("Edit text").tip("Or just start typing, double-click the text, or press Enter").click(Self::act(cx, |e| e.edit_text(e.selected[0]))));
-            }
-            line = line
-                .child(btn("Duplicate").tip("A copy beside it (Ctrl+D). Ctrl+C and Ctrl+V copy and paste too, also into another picture").click(Self::act(cx, Self::duplicate_selected)))
-                .child(btn("To front").tip("In front of everything else drawn").click(Self::act(cx, |e| e.restack_selected(true))))
-                .child(btn("To back").tip("Behind everything else drawn").click(Self::act(cx, |e| e.restack_selected(false))))
-                .child(btn("Delete").tip("Delete key").click(Self::act(cx, Self::delete_selected)));
         }
         let adjust = Self::act(cx, |e| {
             e.adjust_open = !e.adjust_open;
@@ -2111,14 +2101,28 @@ impl Editor {
             .children(self.note.clone().map(|n| text(n).text_color(pal().red)))
     }
 
-    /// What to do with the picture.
+    /// What to do with the picture, and with what's selected. (Beside the colours those buttons
+    /// took a second line, and the picture moved away from under the pointer.)
     fn actions(&self, cx: &Context<Self>) -> gpui::Div {
         let (done, tip) = if self.pending.is_some() {
             ("✔ Done", "Finish: save, copy and upload as your after-capture steps say (Ctrl+S)")
         } else {
             ("💾 Save", "Save over the picture (Ctrl+S)")
         };
-        row()
+        let sel = (!self.selected.is_empty()).then(|| {
+            row()
+                .flex_none()
+                .child(split_line())
+                .child(weak(format!("{} selected", self.selected.len())))
+                .children((self.one_text().is_some() && self.typing.is_none()).then(|| {
+                    btn("Edit text").tip("Or just start typing, double-click the text, or press Enter").click(Self::act(cx, |e| e.edit_text(e.selected[0])))
+                }))
+                .child(btn("Duplicate").tip("A copy beside it (Ctrl+D). Ctrl+C and Ctrl+V copy and paste too, also into another picture").click(Self::act(cx, Self::duplicate_selected)))
+                .child(btn("To front").tip("In front of everything else drawn").click(Self::act(cx, |e| e.restack_selected(true))))
+                .child(btn("To back").tip("Behind everything else drawn").click(Self::act(cx, |e| e.restack_selected(false))))
+                .child(btn("Delete").tip("Delete key").click(Self::act(cx, Self::delete_selected)))
+        });
+        wrap()
             .flex_none()
             .child(btn(done).main().tip(tip).click(Self::say(cx, |e| Outcome::Done(e.finish()))))
             .children(self.source.is_some().then(|| btn("Save as new picture").tip("Ctrl+Shift+S").click(Self::say(cx, |e| Outcome::SaveCopy(e.finish())))))
@@ -2127,6 +2131,7 @@ impl Editor {
             .child(btn("Pin to screen").click(Self::say(cx, |e| Outcome::Pin(e.finish()))))
             .child(btn("Close").tip("Ctrl+W").click(Self::say(cx, |_| Outcome::Close)))
             .child(weak(format!("{} × {}", self.base.width(), self.base.height())))
+            .children(sel)
     }
 
     /// The right-click menu: for what's selected (copy, cut, paste, duplicate, delete, text,
@@ -2223,7 +2228,10 @@ impl Editor {
 
     fn paint(&mut self, b: &mut Brush, canvas: Rect, over: bool) {
         let before = self.view;
-        self.place(canvas, b.window.scale_factor());
+        // While the button is down the picture stays where it is, whatever happens around it.
+        if self.press.is_none() {
+            self.place(canvas, b.window.scale_factor());
+        }
         if self.view != before {
             // The picture moved: the typed text and the cursor follow.
             b.window.request_animation_frame();
