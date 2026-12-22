@@ -73,6 +73,10 @@ enum Leave {
     Close,
     /// The first of `next_editors`.
     Next,
+    /// Out of Sharecrab.
+    Quit,
+    /// To the new version.
+    Install,
 }
 
 /// Which place the main area shows. Home is the picture grid; every menu item with its own
@@ -166,7 +170,8 @@ pub struct App {
     ocr: Option<OcrView>,
     clip: Option<ClipView>,
     after_view: std::collections::VecDeque<AfterView>,
-    reviews_open: usize,
+    /// The captures that wait in after-capture windows of their own.
+    reviews: Vec<Arc<image::RgbaImage>>,
     after_upload: Option<AfterUploadView>,
     /// A newer release (and whether its window was put away).
     update: Option<crate::updates::Release>,
@@ -449,7 +454,7 @@ impl App {
             ocr: None,
             clip: None,
             after_view: Default::default(),
-            reviews_open: 0,
+            reviews: Vec::new(),
             after_upload: None,
             update: None,
             viewer_checked: false,
@@ -810,7 +815,7 @@ impl App {
             crate::native::center_next_show();
             return false;
         }
-        self.quit(cx);
+        self.leave_all(Leave::Quit, cx);
         false
     }
 
@@ -996,7 +1001,19 @@ impl App {
                         self.show_update_window(cx);
                     }
                 }
-                Event::Exit => self.quit(cx),
+                Event::Exit { ask: true } => self.leave_all(Leave::Quit, cx),
+                // (A picture that's still being opened counts too.)
+                Event::Exit { ask: false } if self.opening > 0 => {
+                    let shared = self.shared.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(100));
+                        shared.send(Event::Exit { ask: false });
+                    });
+                }
+                Event::Exit { ask: false } => {
+                    self.save_all(cx);
+                    self.quit(cx);
+                }
                 Event::Analysis(r) => match r {
                     Ok(text) => {
                         self.ocr = Some(OcrView { title: "What the picture shows", text, copied: false, link: 0 });
@@ -1075,7 +1092,8 @@ impl App {
                 Event::AfterCaptureWindow(b) => {
                     let (img, pending) = *b;
                     if self.shot.is_none() {
-                        self.reviews_open += 1;
+                        let img = Arc::new(img);
+                        self.reviews.push(img.clone());
                         let shared = self.shared.clone();
                         let dark = shared.settings().dark_theme;
                         std::thread::spawn(move || {
@@ -1089,8 +1107,9 @@ impl App {
                     self.bring_to_front(cx);
                 }
                 Event::CaptureReviewed(b) => {
-                    self.reviews_open = self.reviews_open.saturating_sub(1);
                     let (img, mut pending, choice) = *b;
+                    self.reviews.retain(|r| !Arc::ptr_eq(r, &img));
+                    let img = Arc::unwrap_or_clone(img);
                     match choice {
                         Ok(Some(steps)) => {
                             pending.steps = Some(steps);
@@ -2239,7 +2258,7 @@ impl App {
 
     /// Not with another picture waiting: that one needs an answer.
     fn stay_in_editor(&mut self) {
-        if matches!(self.leaving, Some(Leave::Close)) {
+        if !matches!(self.leaving, Some(Leave::Next)) {
             self.leaving = None;
         }
     }
@@ -2263,7 +2282,67 @@ impl App {
                 self.finish_capture(p, e.original_image(), false);
             }
         }
-        self.close_editor(cx);
+        match leave {
+            Leave::Close | Leave::Next => self.close_editor(cx),
+            Leave::Quit | Leave::Install => {
+                self.drop_editor(cx);
+                self.leave_all(leave, cx);
+            }
+        }
+    }
+
+    /// Go on to `Quit` or `Install` when no picture in the editor or waiting for it is at stake.
+    fn leave_all(&mut self, to: Leave, cx: &mut Context<Self>) {
+        // A picture that's still being opened: a moment later it can be asked about.
+        if self.opening > 0 {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let _ = this.update(cx, |app, cx| app.leave_all(to, cx));
+            })
+            .detach();
+            return;
+        }
+        let waits = if !self.reviews.is_empty() || !self.after_view.is_empty() {
+            "A capture still waits for your choice in its window."
+        } else if self.import.as_ref().is_some_and(|i| i.running) {
+            "Your ShareX setup is still being brought over."
+        } else {
+            ""
+        };
+        if !waits.is_empty() {
+            self.toast(waits, true);
+            self.bring_to_front(cx);
+            return;
+        }
+        while !self.editor.as_ref().is_some_and(|e| e.read(cx).at_stake()) {
+            if !self.next_editor(cx) {
+                self.close_editor(cx);
+                return if matches!(to, Leave::Quit) { self.quit(cx) } else { self.install_now(cx) };
+            }
+        }
+        self.ask_leave(to);
+        self.show_editor(cx);
+    }
+
+    /// Asked to end by Windows or the setup, with no time for questions: the pictures at stake are saved.
+    fn save_all(&mut self, cx: &mut Context<Self>) {
+        let unanswered: Vec<_> = self.reviews.drain(..).chain(self.after_view.drain(..).map(|v| Arc::new(v.img))).collect();
+        for img in unanswered {
+            if let Err(e) = self.save_new_picture(&img, "Region") {
+                self.toast(e, true);
+            }
+        }
+        loop {
+            if let Some(ed) = self.editor.clone().filter(|e| e.read(cx).at_stake()) {
+                let img = ed.update(cx, |ed, _| ed.finish());
+                if let Err(e) = self.save_new_picture(&img, "Edited") {
+                    self.toast(e, true);
+                }
+            }
+            if !self.next_editor(cx) {
+                return self.close_editor(cx);
+            }
+        }
     }
 
     /// Save a picture as a new capture in the screenshots folder and add it to the history.
@@ -2622,7 +2701,7 @@ impl App {
             || self.opening > 0
             || OPENING.with_borrow(|o| !o.is_empty())
             || self.leaving.is_some()
-            || self.reviews_open != 0
+            || !self.reviews.is_empty()
             || !self.after_view.is_empty()
             || !self.before_view.is_empty()
             || !self.pins.is_empty()
@@ -2677,7 +2756,7 @@ impl App {
         }
         let place = crate::native::place_of(self.hwnd);
         self.edit(cx, |s| s.after_update_window = place);
-        self.install_now(cx);
+        self.leave_all(Leave::Install, cx);
         cx.notify();
     }
 

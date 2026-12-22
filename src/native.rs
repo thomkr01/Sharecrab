@@ -471,7 +471,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_EXIT_APP => {
             if let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) {
-                shared.send(Event::Exit);
+                shared.send(Event::Exit { ask: false });
             }
             0
         }
@@ -784,7 +784,7 @@ unsafe fn tray_menu(hwnd: HWND) {
     if cmd == 2000 {
         let shared = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone()));
         if let Some(s) = shared {
-            s.send(Event::Exit);
+            s.send(Event::Exit { ask: true });
         }
     } else if cmd >= 1000 {
         if let Some(a) = Action::from_id(cmd as usize - 1000) {
@@ -1257,7 +1257,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             show_main();
             return shared.send(Event::OpenPage(action));
         }
-        Action::Exit => return shared.send(Event::Exit),
+        Action::Exit => return shared.send(Event::Exit { ask: true }),
         _ => {}
     }
     set_busy(true);

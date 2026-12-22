@@ -20,7 +20,8 @@ pub enum Event {
     Status(String),
     Recording(bool),
     ShowWindow,
-    Exit,
+    /// `ask`: about pictures at stake in the editor. Else they're saved.
+    Exit { ask: bool },
     HotkeyProblems(Vec<String>),
     /// Text read from a picture (or why it couldn't be read), and whether it was copied.
     OcrText(Result<(String, bool), String>),
@@ -35,7 +36,7 @@ pub enum Event {
     /// The after-capture window: the capture and its steps, to change before they run.
     AfterCaptureWindow(Box<(RgbaImage, crate::editor::Pending)>),
     #[cfg(windows)]
-    CaptureReviewed(Box<(RgbaImage, crate::editor::Pending, std::io::Result<Option<Steps>>)>),
+    CaptureReviewed(Box<(Arc<RgbaImage>, crate::editor::Pending, std::io::Result<Option<Steps>>)>),
     /// A newer Sharecrab is on GitHub.
     UpdateAvailable(Box<crate::updates::Release>),
     /// A newer Sharecrab is downloaded and waits for Install now.
