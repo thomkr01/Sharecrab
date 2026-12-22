@@ -4894,15 +4894,21 @@ mod pages {
                             .hint(if has { "kept (type to replace)" } else { "none" })
                             .width(160.0),
                         )
-                        .child(btn("Keep").small().click(App::on(cx, |_, _, _| {
-                            if let Ok(mut k) = AI_KEY.lock() {
-                                let _ = crate::analyze::set_key(&k);
-                                k.clear();
+                        .child(btn("Keep").small().click(App::on(cx, |app, _, _| {
+                            // Nothing typed: the key that's kept stays ("Forget" removes it).
+                            let Ok(mut k) = AI_KEY.lock() else { return };
+                            if !k.trim().is_empty() {
+                                match crate::analyze::set_key(&k) {
+                                    Ok(()) => k.clear(),
+                                    Err(e) => app.toast(format!("Couldn't keep the key: {e}"), true),
+                                }
                             }
                         })))
                         .children(has.then(|| {
-                            btn("Forget").small().click(App::on(cx, |_, _, _| {
-                                let _ = crate::analyze::set_key("");
+                            btn("Forget").small().click(App::on(cx, |app, _, _| {
+                                if let Err(e) = crate::analyze::set_key("") {
+                                    app.toast(format!("Couldn't remove the key: {e}"), true);
+                                }
                             }))
                         }));
                     div()
