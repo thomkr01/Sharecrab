@@ -3215,7 +3215,7 @@ impl App {
 #[cfg(windows)]
 pub(crate) mod capture_review {
     use super::hwnd_of;
-    use crate::icons::{lit, pal, set_theme};
+    use crate::icons::{lit, pal, set_theme, Fitted, Room};
     use crate::tasks::Steps;
     use gpui::{
         div, img, prelude::*, px, rgb, size, App, Bounds, Context, ObjectFit,
@@ -3259,8 +3259,8 @@ pub(crate) mod capture_review {
         let preview = if w.max(h) > MAX {
             let fit =
                 |x: u32| ((u64::from(x) * u64::from(MAX) / u64::from(w.max(h))) as u32).max(1);
-            scaled = image::imageops::thumbnail(original, fit(w), fit(h));
-            &scaled
+            scaled = crate::imgtools::Shrink::default().make(original, (w, h), (fit(w), fit(h)));
+            scaled.as_ref().ok_or(io::ErrorKind::InvalidData)?
         } else {
             original
         };
@@ -3296,7 +3296,8 @@ pub(crate) mod capture_review {
         }
         let frame = Frame::new(RgbaImage::from_raw(pw, ph, raw)?);
         Some(Review {
-            image: Arc::new(RenderImage::new(vec![frame])),
+            image: Fitted::new(Arc::new(RenderImage::new(vec![frame])), &Room::default()),
+            room: Room::default(),
             w,
             h,
             steps,
@@ -3320,15 +3321,24 @@ pub(crate) mod capture_review {
     }
 
     struct Review {
-        image: Arc<RenderImage>,
+        image: Fitted,
+        room: Room,
         w: u32,
         h: u32,
         steps: Steps,
         dark: bool,
     }
     impl Render for Review {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let p = pal();
+            if !self.image.fits(&self.room) {
+                let new = Fitted::new(self.image.full.clone(), &self.room);
+                let _ = window.drop_image(std::mem::replace(&mut self.image, new).drawn().clone());
+            }
+            let view = cx.weak_entity();
+            let measure = self.room.measure(move |_, cx| {
+                let _ = view.update(cx, |_, cx| cx.notify());
+            });
             let mut groups = div().id("steps").flex_1().min_h_0().overflow_y_scroll();
             let mut items = self.steps.clone();
             let enabled = items.rows().iter().filter(|(_, on)| **on).count();
@@ -3386,13 +3396,15 @@ pub(crate) mod capture_review {
                 .gap_2()
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .bg(p.field)
                         .rounded_lg()
                         .overflow_hidden()
+                        .child(measure)
                         .child(
-                            img(self.image.clone())
+                            img(self.image.drawn().clone())
                                 .size_full()
                                 .object_fit(ObjectFit::Contain),
                         ),
@@ -3503,6 +3515,7 @@ pub(crate) mod capture_review {
             && view.steps.rows().into_iter().all(|(_, flag)| *flag)
             && view
                 .image
+                .full
                 .as_bytes(0)
                 .is_some_and(|data| data[..4] == [30, 20, 10, 255])
         {
@@ -3541,6 +3554,7 @@ pub(crate) mod capture_review {
                     && view.steps == steps
                     && view
                         .image
+                        .full
                         .as_bytes(0)
                         .is_some_and(|data| data[..4] == [30, 20, 10, 255])
             })

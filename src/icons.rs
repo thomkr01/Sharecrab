@@ -1389,6 +1389,101 @@ impl Pic {
     }
 }
 
+/// How many screen pixels there are for a picture, as its window was last laid out. The threads that
+/// make pictures look at it too.
+#[derive(Clone, Default)]
+pub struct Room(Arc<std::sync::atomic::AtomicU64>);
+
+impl Room {
+    pub fn of(w: f32, h: f32) -> Room {
+        let room = Room::default();
+        room.set(w, h);
+        room
+    }
+
+    fn get(&self) -> (u32, u32) {
+        let v = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        ((v >> 32) as u32, v as u32)
+    }
+
+    /// Whether it's another size now.
+    fn set(&self, w: f32, h: f32) -> bool {
+        let v = (w.round().max(0.0) as u64) << 32 | h.round().max(0.0) as u64;
+        self.0.swap(v, std::sync::atomic::Ordering::Relaxed) != v
+    }
+
+    /// Measures the element it's laid over; `changed` when that has another size.
+    pub fn measure(&self, changed: impl FnOnce(&mut Window, &mut App) + 'static) -> Div {
+        let room = self.clone();
+        let look = move |b: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let k = window.scale_factor();
+            if room.set(f32::from(b.size.width) * k, f32::from(b.size.height) * k) {
+                window.defer(cx, changed);
+            }
+        };
+        div().absolute().inset_0().child(canvas(look, |_, _, _, _| {}).size_full())
+    }
+
+    /// A picture's size here when it's too large for it.
+    fn smaller(&self, (w, h): (u32, u32)) -> Option<(u32, u32)> {
+        let (rw, rh) = self.get();
+        if rw == 0 || rh == 0 || (w <= rw && h <= rh) {
+            return None;
+        }
+        let k = (rw as f64 / w as f64).min(rh as f64 / h as f64);
+        let side = |v: u32, most: u32| ((v as f64 * k).round() as u32).clamp(1, most);
+        Some((side(w, rw), side(h, rh)))
+    }
+}
+
+/// A picture (or animation) with a copy at exactly the size it's shown at, when that's smaller. The
+/// graphics card looks at four pixels for each one it draws, so a picture made much smaller by it is rough.
+#[derive(Clone)]
+pub struct Fitted {
+    pub full: Arc<RenderImage>,
+    small: Option<Arc<RenderImage>>,
+}
+
+impl Fitted {
+    pub fn new(full: Arc<RenderImage>, room: &Room) -> Fitted {
+        Fitted::by(&mut Default::default(), full, room)
+    }
+
+    pub fn by(tool: &mut crate::imgtools::Shrink, full: Arc<RenderImage>, room: &Room) -> Fitted {
+        let mut small = |n: usize| {
+            let from = pixels_of(&full, n);
+            let to = room.smaller(from)?;
+            Some(image::Frame::from_parts(tool.make(full.as_bytes(n)?, from, to)?, 0, 0, full.delay(n)))
+        };
+        // (All its pictures or none.)
+        let small: Option<Vec<_>> = (0..full.frame_count()).map(&mut small).collect();
+        Fitted { small: small.filter(|s| !s.is_empty()).map(|s| Arc::new(RenderImage::new(s))), full }
+    }
+
+    /// Without a copy.
+    pub fn plain(full: Arc<RenderImage>) -> Fitted {
+        Fitted { full, small: None }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        pixels_of(&self.full, 0)
+    }
+
+    pub fn drawn(&self) -> &Arc<RenderImage> {
+        self.small.as_ref().unwrap_or(&self.full)
+    }
+
+    /// Whether it was made for the room there is now.
+    pub fn fits(&self, room: &Room) -> bool {
+        self.small.as_ref().map(|s| pixels_of(s, 0)) == room.smaller(self.size())
+    }
+}
+
+fn pixels_of(img: &RenderImage, frame: usize) -> (u32, u32) {
+    let s = img.size(frame);
+    (s.width.0 as u32, s.height.0 as u32)
+}
+
 // ------------------------------------------------------------- drawing
 
 impl From<Pos2> for Point<Pixels> {
@@ -3808,6 +3903,20 @@ pub fn ask_delete(what: impl Into<SharedString>, yes: &'static str, answer: impl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Shown smaller, a picture is made at just that size; one that fits is shown as it is.
+    #[test]
+    fn pictures_fit_their_room() {
+        let full = || Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1920, 1080)); 2]));
+        let small = Fitted::new(full(), &Room::of(960.0, 700.0));
+        assert_eq!((pixels_of(small.drawn(), 1), small.drawn().frame_count(), small.size()), ((960, 540), 2, (1920, 1080)));
+        assert!(small.fits(&Room::of(960.0, 540.0)) && !small.fits(&Room::of(959.0, 700.0)) && !small.fits(&Room::of(2000.0, 1100.0)));
+        for room in [Room::of(1920.0, 1080.0), Room::of(3000.0, 3000.0), Room::default()] {
+            let same = Fitted::new(full(), &room);
+            assert!(Arc::ptr_eq(same.drawn(), &same.full) && same.fits(&room));
+        }
+        assert_eq!(Room::of(50.0, 50.0).smaller((9000, 3)), Some((50, 1)));
+    }
 
     /// Every theme can be read in both looks: text, small text, links, icons, buttons, what's chosen.
     #[test]

@@ -5,7 +5,7 @@ Sharecrab uses the open-source Rust libraries in this list. Thank you to everyon
 Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](LICENSE)).
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (346)
+## Libraries (349)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -56,6 +56,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [derive_more-impl](https://github.com/JelteF/derive_more) | 2.1.1 | MIT | Copyright (c) 2016 Jelte Fennema |
 | [digest](https://github.com/RustCrypto/traits) | 0.11.3 | MIT OR Apache-2.0 | Copyright (c) 2017-2025 RustCrypto Developers; Copyright (c) 2017 Artyom Pavlov |
 | [displaydoc](https://github.com/yaahc/displaydoc) | 0.2.7 | MIT OR Apache-2.0 | The authors of displaydoc |
+| [document-features](https://github.com/slint-ui/document-features) | 0.2.12 | MIT OR Apache-2.0 | Copyright (c) 2020 Olivier Goffart |
 | [dunce](https://gitlab.com/kornelski/dunce) | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | The authors of dunce |
 | [dyn-clone](https://github.com/dtolnay/dyn-clone) | 1.0.20 | MIT OR Apache-2.0 | The authors of dyn-clone |
 | [either](https://github.com/rayon-rs/either) | 1.19.0 | MIT OR Apache-2.0 | Copyright (c) 2015 |
@@ -67,6 +68,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [event-listener](https://github.com/smol-rs/event-listener) | 5.4.2 | Apache-2.0 OR MIT | The authors of event-listener |
 | [event-listener-strategy](https://github.com/smol-rs/event-listener-strategy) | 0.5.4 | Apache-2.0 OR MIT | The authors of event-listener-strategy |
 | [exr](https://github.com/johannesvollmer/exrs) | 1.74.3 | BSD-3-Clause | Copyright (c) Contributors to the OpenEXR Project; Copyright (c) Contributors to the exrs Project |
+| [fast_image_resize](https://github.com/cykooz/fast_image_resize) | 6.2.0 | MIT OR Apache-2.0 | Copyright (c) 2021 Kirill Kuzminykh |
 | [fax](https://github.com/pdf-rs/fax) | 0.2.7 | MIT | Copyright © 2021 The pdf-rs contributers |
 | [fdeflate](https://github.com/image-rs/fdeflate) | 0.3.7 | MIT OR Apache-2.0 | The authors of fdeflate |
 | [find-msvc-tools](https://github.com/rust-lang/cc-rs) | 0.1.15 | MIT OR Apache-2.0 | Copyright (c) 2014 Alex Crichton |
@@ -149,6 +151,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [libdeflate_nrp](https://github.com/OctoKeights/libdeflate_nrp) | 0.3.0 | MIT | Copyright 2026 OctoKeights, is offered under the same terms; Copyright 2016 Eric Biggers; Copyright 2024 Google LLC |
 | [libm](https://github.com/rust-lang/compiler-builtins) | 0.2.16 | MIT | Copyright (c) 2018 Jorge Aparicio; Copyright © 2005-2020 Rich Felker, et al; Copyright © 1993,2004 Sun Microsystems or; Copyright © 2003-2011 David Schultz or; Copyright © 2003-2009 Steven G. Kargl or; Copyright © 2003-2009 Bruce D. Evans or; Copyright © 2008 Stephen L. Moshier or; Copyright © 2017-2018 Arm Limited |
 | [litemap](https://github.com/unicode-org/icu4x) | 0.8.3 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc |
+| [litrs](https://github.com/LukasKalbertodt/litrs) | 1.1.0 | MIT OR Apache-2.0 | Copyright (c) 2020 Project Developers |
 | [lock_api](https://github.com/Amanieu/parking_lot) | 0.4.14 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
 | [log](https://github.com/rust-lang/log) | 0.4.35 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [lru](https://github.com/jeromefroe/lru-rs.git) | 0.18.5 | MIT | Copyright (c) 2016 Jerome Froelich |

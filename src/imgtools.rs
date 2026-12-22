@@ -194,6 +194,29 @@ pub fn resize(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     imageops::resize(img, w.min(20_000), h.min(20_000), FilterType::Lanczos3)
 }
 
+/// Makes pictures smaller for the screen. For the pictures of a video, one is kept: it's faster then.
+#[derive(Default)]
+pub(crate) struct Shrink {
+    tool: fast_image_resize::Resizer,
+    /// Every pixel is known to be solid.
+    pub solid: bool,
+}
+
+impl Shrink {
+    /// Four bytes for each pixel (the last is how solid it is).
+    pub fn make(&mut self, px: &[u8], from: (u32, u32), to: (u32, u32)) -> Option<RgbaImage> {
+        use fast_image_resize::{images::{Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions};
+        let mut out = RgbaImage::new(to.0, to.1);
+        let clear = !self.solid && px.chunks_exact(4).any(|p| p[3] != 255);
+        let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom)).use_alpha(clear);
+        let src = ImageRef::new(from.0, from.1, px, PixelType::U8x4).ok()?;
+        let mut dst = Image::from_slice_u8(to.0, to.1, &mut out, PixelType::U8x4).ok()?;
+        self.tool.resize(&src, &mut dst, &how).ok()?;
+        drop(dst);
+        Some(out)
+    }
+}
+
 /// Pictures one after the other, with a gap.
 pub fn combine(list: &[RgbaImage], vertical: bool, gap: u32) -> Option<RgbaImage> {
     let n = list.len() as u32;
@@ -627,6 +650,20 @@ mod tests {
         assert!(warm.get_pixel(8, 0)[0] > img.get_pixel(8, 0)[0] && warm.get_pixel(8, 0)[2] < img.get_pixel(8, 0)[2]);
     }
 
+    /// Thin lines keep an even brightness when a picture is made smaller, and see-through pixels
+    /// don't colour what's beside them.
+    #[test]
+    fn shrinks_evenly() {
+        let lines = RgbaImage::from_fn(1000, 400, |x, _| if x % 4 == 0 { Rgba([255; 4]) } else { Rgba([0, 0, 0, 255]) });
+        let mut tool = Shrink::default();
+        let small = tool.make(&lines, (1000, 400), (230, 92)).unwrap();
+        assert_eq!(small.dimensions(), (230, 92));
+        assert!(small.enumerate_pixels().filter(|(x, _, _)| (4..226).contains(x)).all(|(_, _, p)| p[0].abs_diff(64) < 40 && p[3] == 255));
+        let half = RgbaImage::from_fn(400, 100, |x, _| if x < 200 { Rgba([200, 10, 10, 255]) } else { Rgba([0, 255, 0, 0]) });
+        assert!(tool.make(&half, (400, 100), (99, 25)).unwrap().pixels().filter(|p| p[3] > 8).all(|p| p[1] < 20 && p[0] > 180));
+        assert!(tool.make(&half, (400, 100), (0, 0)).is_none_or(|p| p.is_empty()));
+    }
+
     fn pic(w: u32, h: u32) -> RgbaImage {
         RgbaImage::from_fn(w, h, |x, y| Rgba([x as u8, y as u8, (x ^ y) as u8, 255]))
     }
@@ -804,7 +841,7 @@ pub(crate) mod viewer {
     //! The viewer: a window of the running Sharecrab for a picture opened there, else a program of its
     //! own. That one never starts a second tray host, runs setup, or changes startup or hotkey preferences.
     use crate::associations::{IMAGES, VIDEOS};
-    use crate::icons::{geo::Color32, icon, lit, pal, text_font, Tipped, BODY};
+    use crate::icons::{geo::Color32, icon, lit, pal, text_font, Fitted, Room, Tipped, BODY};
     use gpui::{
         div, img, prelude::*, px, rgb, size, App, Bounds, Context, ObjectFit, RenderImage,
         StyledImage, Window, WindowBounds, WindowOptions,
@@ -1078,12 +1115,49 @@ pub(crate) mod viewer {
     }
 
     const BAR: f32 = 60.;
-    use crate::playback::Output;
+    use crate::playback::{Audio, Output};
     use crate::speaker::Speaker;
-    use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
     use std::time::Instant;
 
-    type Message = Result<(f64, Output), String>;
+    /// `Output` with its pictures ready to be drawn.
+    enum Part {
+        Picture(Fitted),
+        Sound(Audio),
+        SilentTrack,
+        Progress,
+    }
+
+    type Message = Result<(f64, Part), String>;
+
+    /// What the decoder makes, ready to be drawn. On a thread of its own, so the next picture is decoded
+    /// meanwhile.
+    fn prepare(made: Receiver<Result<(f64, Output), String>>, ready: SyncSender<Message>, solid: bool, room: &Room, slow: &AtomicBool) {
+        let mut tool = crate::imgtools::Shrink { solid, ..Default::default() };
+        loop {
+            let Ok(next) = made.recv() else { return };
+            let message = match next {
+                Err(e) => Err(e),
+                Ok((pts, output)) => {
+                    let part = match output {
+                        Output::Picture { width, height, bgra } => {
+                            let Some(pixels) = image::RgbaImage::from_raw(width, height, bgra) else { continue };
+                            let full = Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
+                            Part::Picture(if slow.load(Relaxed) { Fitted::plain(full) } else { Fitted::by(&mut tool, full, room) })
+                        }
+                        Output::Sound(a) => Part::Sound(a),
+                        Output::SilentTrack => Part::SilentTrack,
+                        Output::Progress => Part::Progress,
+                    };
+                    Ok((pts, part))
+                }
+            };
+            if ready.send(message).is_err() {
+                return;
+            }
+        }
+    }
 
     // A screen recording can represent gigabytes of uncompressed GIF frames.
     // Only keep the current frame and a short queue, even for looping files.
@@ -1146,8 +1220,15 @@ pub(crate) mod viewer {
     struct Video {
         path: PathBuf,
         rx: Receiver<Message>,
-        pending: Option<(f64, Output)>,
-        frame: Option<Arc<RenderImage>>,
+        pending: Option<(f64, Part)>,
+        frame: Option<Fitted>,
+        room: Room,
+        /// It fell behind: its pictures are drawn as they are from now on, which is less work.
+        slow: Arc<AtomicBool>,
+        /// So many pictures in a row were shown too late.
+        late: u32,
+        /// When it was last looked at, and whether that had taken long.
+        looked: (Instant, bool),
         speaker: Option<Speaker>,
         /// How long the video is, once that's been looked up.
         length: Arc<std::sync::OnceLock<f64>>,
@@ -1164,10 +1245,13 @@ pub(crate) mod viewer {
     }
 
     impl Video {
-        fn open(path: PathBuf, offset: f64) -> Self {
+        fn open(path: PathBuf, offset: f64, room: &Room, slow: Arc<AtomicBool>) -> Self {
             // Backpressure caps the number of full-size decoded frames. Replacing
             // the receiver on seek/close also cancels its decoder.
-            let (tx, rx) = sync_channel(5);
+            let (tx, made) = sync_channel(1);
+            let (ready, rx) = sync_channel(5);
+            let (solid, place, keeps) = (!is_gif(&path), room.clone(), slow.clone());
+            std::thread::spawn(move || prepare(made, ready, solid, &place, &keeps));
             let source = path.clone();
             std::thread::spawn(move || {
                 let emit = |pts, data| tx.send(Ok((pts, data))).is_ok();
@@ -1185,6 +1269,10 @@ pub(crate) mod viewer {
                 rx,
                 pending: None,
                 frame: None,
+                room: room.clone(),
+                slow,
+                late: 0,
+                looked: (Instant::now(), false),
                 speaker: None,
                 length: Arc::default(),
                 started: None,
@@ -1202,7 +1290,7 @@ pub(crate) mod viewer {
         }
         /// Go to `time` and play from there, or show only its picture. What's shown stays until then.
         fn seek(&mut self, time: f64, play: bool) {
-            let mut next = Self::open(self.path.clone(), time);
+            let mut next = Self::open(self.path.clone(), time, &self.room, self.slow.clone());
             next.frame = self.frame.take();
             next.muted = self.muted;
             next.length = self.length.clone();
@@ -1244,19 +1332,35 @@ pub(crate) mod viewer {
                 }
             }
         }
-        fn picture(&mut self, width: u32, height: u32, bgra: Vec<u8>, window: &mut Window) {
+        fn picture(&mut self, frame: Fitted, window: &mut Window) {
             self.pictures += 1;
-            if let Some(pixels) = image::RgbaImage::from_raw(width, height, bgra) {
-                let frame = Arc::new(RenderImage::new(vec![Frame::new(pixels)]));
-                if let Some(old) = self.frame.replace(frame) {
-                    let _ = window.drop_image(old);
-                }
+            if let Some(old) = self.frame.replace(frame) {
+                let _ = window.drop_image(old.drawn().clone());
             }
+        }
+        /// A picture is shown, so many seconds late.
+        fn keep_pace(&mut self, behind: f64) {
+            self.late = if behind > 0.1 { self.late + 1 } else { 0 };
+            if self.late == 10 && !self.slow.swap(true, Relaxed) {
+                // (Its sound came as late: the clock goes back to both.)
+                self.offset -= behind;
+            }
+        }
+        /// Nothing is looked at while the window is minimized or held up: the clock stood still then.
+        /// Not when it's always so slow.
+        fn looks(&mut self) {
+            let gap = self.started.map_or(0., |s| self.looked.0.max(s).elapsed().as_secs_f64());
+            let long = gap > 0.1;
+            if long && !self.looked.1 {
+                self.offset -= gap;
+            }
+            self.looked = (Instant::now(), long);
         }
         fn tick(&mut self, window: &mut Window) {
             if (self.paused && !self.waiting) || self.ended {
                 return;
             }
+            self.looks();
             window.request_animation_frame();
             for _ in 0..128 {
                 let (pts, output) = match self.pending.take() {
@@ -1278,17 +1382,17 @@ pub(crate) mod viewer {
                         }
                     },
                 };
-                if matches!(output, Output::Progress) {
+                if matches!(output, Part::Progress) {
                     self.status = format!("Seeking… {:.1}s", pts);
                     continue;
                 }
-                if matches!(output, Output::SilentTrack) {
+                if matches!(output, Part::SilentTrack) {
                     self.status = "Unsupported audio".into();
                     continue;
                 }
                 if self.waiting {
-                    if let Output::Picture { width, height, bgra } = output {
-                        self.picture(width, height, bgra, window);
+                    if let Part::Picture(frame) = output {
+                        self.picture(frame, window);
                         self.waiting = false;
                         self.status.clear();
                         return;
@@ -1301,7 +1405,7 @@ pub(crate) mod viewer {
                         self.status.clear();
                     }
                 }
-                let early = if matches!(output, Output::Sound(_)) {
+                let early = if matches!(output, Part::Sound(_)) {
                     0.12
                 } else {
                     0.
@@ -1311,12 +1415,11 @@ pub(crate) mod viewer {
                     return;
                 }
                 match output {
-                    Output::Picture {
-                        width,
-                        height,
-                        bgra,
-                    } => self.picture(width, height, bgra, window),
-                    Output::Sound(audio) if !self.muted => {
+                    Part::Picture(frame) => {
+                        self.keep_pace(self.time() - pts);
+                        self.picture(frame, window);
+                    }
+                    Part::Sound(audio) if !self.muted => {
                         if self.speaker.is_none() {
                             self.speaker = Speaker::new(&audio);
                         }
@@ -1334,7 +1437,7 @@ pub(crate) mod viewer {
 
     enum Media {
         Video(Video),
-        Picture(Arc<RenderImage>),
+        Picture(Fitted),
         Note(String),
     }
 
@@ -1494,6 +1597,10 @@ pub(crate) mod viewer {
         clicked: bool,
         /// Pictures no longer shown, to be taken off the graphics card.
         retired: Vec<Arc<RenderImage>>,
+        /// For the picture, on the screen.
+        room: Room,
+        /// What's shown is being made for another room.
+        fitting: bool,
         focus: gpui::FocusHandle,
     }
 
@@ -1501,7 +1608,10 @@ pub(crate) mod viewer {
         pub fn new(path: PathBuf, here: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), focus };
+            // (Until the window is laid out.)
+            let (all, k) = (window.viewport_size(), window.scale_factor());
+            let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
+            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus };
             viewer.load(window, cx);
             viewer
         }
@@ -1534,7 +1644,7 @@ pub(crate) mod viewer {
             let media = if !path.is_file() {
                 Media::Note("File not found".into())
             } else if plays(&path) {
-                let video = Video::open(path.clone(), 0.);
+                let video = Video::open(path.clone(), 0., &self.room, Arc::default());
                 if !is_gif(&path) {
                     let length = video.length.clone();
                     std::thread::spawn(move || seconds(&path).map(|t| length.set(t)));
@@ -1544,8 +1654,8 @@ pub(crate) mod viewer {
                 if !self.loading {
                     self.loading = true;
                     let job = cx.background_spawn({
-                        let (path, here) = (path.clone(), self.here);
-                        async move { picture(&path, here) }
+                        let (path, here, room) = (path.clone(), self.here, self.room.clone());
+                        async move { picture(&path, here).map(|p| Fitted::new(p, &room)) }
                     });
                     cx.spawn_in(window, async move |this, cx| {
                         let loaded = job.await;
@@ -1574,10 +1684,40 @@ pub(crate) mod viewer {
 
         fn show(&mut self, media: Media) {
             match std::mem::replace(&mut self.media, media) {
-                Media::Picture(old) => self.retired.push(old),
-                Media::Video(old) => self.retired.extend(old.frame),
+                Media::Picture(old) => self.retired.push(old.drawn().clone()),
+                Media::Video(old) => self.retired.extend(old.frame.map(|f| f.drawn().clone())),
                 Media::Note(_) => {}
             }
+        }
+
+        /// The still picture or animation that's shown. A video that plays has its next one soon.
+        fn shown(&mut self) -> Option<&mut Fitted> {
+            match &mut self.media {
+                Media::Picture(p) => Some(p),
+                Media::Video(v) if v.paused || v.ended => v.frame.as_mut(),
+                _ => None,
+            }
+        }
+
+        /// Make what's shown again when the window has another size. Until then the old one is stretched.
+        fn refit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            let room = self.room.clone();
+            if self.fitting {
+                return;
+            }
+            let Some(full) = self.shown().filter(|p| !p.fits(&room)).map(|p| p.full.clone()) else { return };
+            self.fitting = true;
+            let job = cx.background_spawn(async move { Fitted::new(full, &room) });
+            cx.spawn_in(window, async move |this, cx| {
+                let made = job.await;
+                let _ = this.update(cx, |view, cx| {
+                    view.fitting = false;
+                    let old = view.shown().filter(|p| Arc::ptr_eq(&p.full, &made.full)).map(|p| std::mem::replace(p, made));
+                    view.retired.extend(old.map(|o| o.drawn().clone()));
+                    cx.notify();
+                });
+            })
+            .detach();
         }
 
         fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1689,13 +1829,13 @@ pub(crate) mod viewer {
 
         fn save_edit(&mut self, ext: &str, window: &mut Window, cx: &mut Context<Self>) {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
-            let Some(size) = video.frame.as_ref().map(|f| f.size(0)) else { return };
+            let Some((width, height)) = video.frame.as_ref().map(Fitted::size) else { return };
             if !video.paused && !video.ended {
                 video.control("Play / pause");
             }
             let units = |t: f64| (t * 1e7) as i64;
             let how = crate::rec_native::mf::Edit {
-                crop: edit.crop_pixels(size.width.0 as u32, size.height.0 as u32),
+                crop: edit.crop_pixels(width, height),
                 skip: edit.cut.map(|(a, b)| (units(a), units(b))),
                 at: Arc::new(std::sync::atomic::AtomicI64::new(units(edit.start))),
             };
@@ -1943,6 +2083,11 @@ pub(crate) mod viewer {
                 let _ = window.drop_image(old);
             }
             self.edit_tick(window);
+            self.refit(window, cx);
+            let view = cx.weak_entity();
+            let measure = self.room.measure(move |_, cx| {
+                let _ = view.update(cx, |_, cx| cx.notify());
+            });
             let mut stage = div()
                 .on_mouse_down(gpui::MouseButton::Left, cx.listener(|view, e: &gpui::MouseDownEvent, window, _| {
                     // Both clicks on the picture: the first one may have been on the play button.
@@ -1959,7 +2104,8 @@ pub(crate) mod viewer {
                 .items_center()
                 .justify_center()
                 .relative()
-                .overflow_hidden();
+                .overflow_hidden()
+                .child(measure);
             let editing = self.edit.is_some();
             // At the bottom: what it says and the buttons on the left, in the middle and on the right.
             let mut says = String::new();
@@ -1969,7 +2115,7 @@ pub(crate) mod viewer {
                     video.tick(window);
                     if let Some(frame) = &video.frame {
                         stage = stage.child(
-                            img(frame.clone())
+                            img(frame.drawn().clone())
                                 .size_full()
                                 .object_fit(ObjectFit::Contain),
                         );
@@ -2031,9 +2177,9 @@ pub(crate) mod viewer {
                 }
                 Media::Picture(image) => {
                     // (An id of its own: an animation's place in its frames is kept under it.)
-                    let photo = img(image.clone()).id(("photo", Arc::as_ptr(image) as usize));
+                    let photo = img(image.drawn().clone()).id(("photo", Arc::as_ptr(&image.full) as usize));
                     stage = stage.child(photo.size_full().object_fit(ObjectFit::Contain));
-                    if image.frame_count() == 1 {
+                    if image.full.frame_count() == 1 {
                         right.push(Tool::new("Edit photo", "\u{E70F}", "").word("Edit photo"));
                     }
                 }
@@ -2044,13 +2190,13 @@ pub(crate) mod viewer {
                 right.push(Tool::new("Open file location", "\u{E8B7}", "Open file location"));
             }
             let video = match &self.media {
-                Media::Video(video) => Some((video.time(), video.frame.as_ref().map(|f| f.size(0)))),
+                Media::Video(video) => Some((video.time(), video.frame.as_ref().map(Fitted::size))),
                 _ => None,
             };
             let (mut line, mut crop) = (None, None);
             if let (Some(edit), Some((now, size))) = (&self.edit, video) {
                 line = Some(self.time_line(edit, edit.want.unwrap_or(now).min(edit.length), cx).into_any_element());
-                crop = size.filter(|_| edit.cropping).map(|s| self.crop_box(edit, s.width.0 as f32, s.height.0 as f32, cx).into_any_element());
+                crop = size.filter(|_| edit.cropping).map(|s| self.crop_box(edit, s.0 as f32, s.1 as f32, cx).into_any_element());
             }
             let group = |tools: Vec<Tool>| {
                 div().flex().flex_none().items_center().gap_1().children(tools.into_iter().map(|tool| {
@@ -2305,6 +2451,50 @@ pub(crate) mod viewer {
         assert_eq!(e.crop_pixels(160, 96), Some((40, 48, 120, 48)));
         e.crop = Some([0.999, 0.999, 1., 1.]);
         assert_eq!(e.crop_pixels(161, 97), Some((113, 49, 48, 48)));
+    }
+
+    /// Video pictures get a copy of the size shown, until ten in a row are late; then none of that
+    /// video does, and its clock goes back to what is shown.
+    #[test]
+    fn a_late_video_gets_no_copies() {
+        let room = Room::of(20.0, 20.0);
+        let mut v = Video::open("none.gif".into(), 5., &room, Arc::default());
+        let copies = |v: &Video| {
+            let (tx, made) = sync_channel(3);
+            (0..3).for_each(|n| tx.send(Ok((n as f64, Output::Picture { width: 40, height: 20, bgra: vec![255; 3200] }))).unwrap());
+            drop(tx);
+            let (ready, rx) = sync_channel(3);
+            prepare(made, ready, true, &room, &v.slow);
+            rx.iter().filter(|m| matches!(m, Ok((_, Part::Picture(p))) if p.fits(&room))).count()
+        };
+        (0..9).for_each(|_| v.keep_pace(0.3));
+        v.keep_pace(0.);
+        (0..9).for_each(|_| v.keep_pace(0.3));
+        assert_eq!((copies(&v), v.offset), (3, 5.));
+        v.keep_pace(0.3);
+        assert_eq!((copies(&v), v.offset), (0, 4.7));
+        (0..20).for_each(|_| v.keep_pace(0.3));
+        v.keep_pace(0.);
+        v.seek(1., true);
+        assert_eq!((copies(&v), v.offset, v.late), (0, 1., 0));
+    }
+
+    /// While its window is minimized, a video's clock stands still.
+    #[test]
+    fn a_video_waits_while_nobody_looks() {
+        let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default());
+        let ago = |s: f64| Instant::now() - std::time::Duration::from_secs_f64(s);
+        (v.started, v.looked) = (Some(ago(9.)), (ago(8.), false));
+        v.looks();
+        assert!((v.time() - 6.).abs() < 0.05);
+        // Looked at rarely all the time: it goes on.
+        v.looked = (ago(0.3), true);
+        v.looks();
+        assert!((v.time() - 6.).abs() < 0.05);
+        // Not looked at while it was paused.
+        (v.started, v.looked, v.offset) = (Some(Instant::now()), (ago(30.), false), 5.);
+        v.looks();
+        assert!((v.time() - 5.).abs() < 0.05);
     }
 
     /// The folder's pictures and videos come one after the other as Windows sorts them, round and
