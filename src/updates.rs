@@ -624,6 +624,29 @@ pub fn pending() -> Option<String> {
     can_self_update().then(|| pending_in(&folder(), own_sha256()).map(|(v, _)| v)).flatten()
 }
 
+/// Held while a downloaded setup is chosen and started, and while older ones are deleted.
+static CHOOSING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Delete the downloaded setups of other releases than `version`: its setup is here now. (Windows
+/// keeps one that runs. Its fingerprint stays with it, and the next download tries again.)
+fn drop_others(dir: &Path, version: &str) {
+    let _one = CHOOSING.lock();
+    if STARTED.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let setup = name.strip_suffix(".sha256").unwrap_or(&name);
+        if version_of(setup).is_none_or(|v| v == version) {
+            continue;
+        }
+        let f = dir.join(setup);
+        if std::fs::remove_file(&f).is_ok() || !f.exists() {
+            let _ = std::fs::remove_file(dir.join(format!("{setup}.sha256")));
+        }
+    }
+}
+
 /// Empty the updates folder (after an update ran, whether it worked or not).
 pub fn clear() {
     if let Ok(list) = std::fs::read_dir(folder()) {
@@ -670,6 +693,7 @@ pub fn apply_pending(silent: bool) -> bool {
     if !can_self_update() {
         return false;
     }
+    let _one = CHOOSING.lock();
     let Some((v, f)) = pending_in(&folder(), own_sha256()) else { return false };
     // "Install now" hides the window while its setup starts: that is no quiet moment for a second one.
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -756,6 +780,7 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
     let sum_file = dir.join(format!("Sharecrab-Setup-{}.exe.sha256", r.version));
     if let (Ok(b), Some(want)) = (std::fs::read(&to), std::fs::read_to_string(&sum_file).ok().and_then(|t| expected_sha256(&t))) {
         if sha256_hex(&b) == want {
+            drop_others(dir, &r.version);
             return Ok(to);
         }
     }
@@ -796,6 +821,7 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     std::fs::write(&to, &bytes).map_err(|e| e.to_string())?;
     std::fs::write(&sum_file, sha256_hex(&bytes)).map_err(|e| e.to_string())?;
+    drop_others(dir, &r.version);
     Ok(to)
 }
 
@@ -925,6 +951,39 @@ mod tests {
         assert!(!d.join("Sharecrab-Setup-0.1-beta3.exe").exists(), "a changed file is thrown away");
         put("0.1-beta4", b"MZ newer", &sha256_hex(b"MZ newer"));
         assert_eq!(pending_in(&d, &sha256_hex(me)).map(|(v, _)| v).as_deref(), Some("0.1-beta4"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Only the newest downloaded update is kept, and only once it's there and right.
+    #[test]
+    fn an_older_download_goes_when_the_newer_one_is_ready() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("sharecrab-upd-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&d).unwrap();
+        let put = |v: &str| {
+            std::fs::write(d.join(format!("Sharecrab-Setup-{v}.exe")), v).unwrap();
+            std::fs::write(d.join(format!("Sharecrab-Setup-{v}.exe.sha256")), sha256_hex(v.as_bytes())).unwrap();
+        };
+        let left = || {
+            let mut l: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+            l.sort();
+            l
+        };
+        let release = |v: &str| Release { version: v.into(), page: String::new(), setup: Some("http://127.0.0.1:9/none".into()), checksum: None, notes: String::new(), prerelease: false, published: String::new(), sha256: None };
+        put("0.4.6");
+        put("0.4.7");
+        std::fs::write(d.join("other.txt"), "x").unwrap();
+        assert!(download(&release("0.4.8"), &d).is_err());
+        assert_eq!(left().len(), 5, "a download that failed takes nothing away");
+        // One that runs can't be deleted.
+        let runs = std::fs::OpenOptions::new().read(true).share_mode(1).open(d.join("Sharecrab-Setup-0.4.6.exe")).unwrap();
+        put("0.4.8");
+        assert!(download(&release("0.4.8"), &d).is_ok());
+        assert_eq!(left(), ["Sharecrab-Setup-0.4.6.exe", "Sharecrab-Setup-0.4.6.exe.sha256", "Sharecrab-Setup-0.4.8.exe", "Sharecrab-Setup-0.4.8.exe.sha256", "other.txt"]);
+        assert_eq!(pending_in(&d, "").map(|(v, _)| v).as_deref(), Some("0.4.8"));
+        drop(runs);
+        assert!(download(&release("0.4.8"), &d).is_ok());
+        assert_eq!(left(), ["Sharecrab-Setup-0.4.8.exe", "Sharecrab-Setup-0.4.8.exe.sha256", "other.txt"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
