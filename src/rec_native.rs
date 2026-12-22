@@ -1552,6 +1552,17 @@ struct WindowPictures {
     size: windows::Graphics::SizeInt32,
 }
 
+/// Keep Windows' COM (its MTA) until Sharecrab ends. It would end with the last thread that asked
+/// for it, and the libraries behind a window's pictures would be unloaded: a crash, also when that
+/// is just after the last picture, as they still work on their own threads then.
+#[cfg(windows)]
+fn keep_com() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
+    });
+}
+
 #[cfg(windows)]
 impl WindowPictures {
     fn new(window: PickedWindow, device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> windows::core::Result<WindowPictures> {
@@ -1560,6 +1571,7 @@ impl WindowPictures {
         use windows::Graphics::DirectX::DirectXPixelFormat;
         use windows::Win32::Graphics::Dxgi::IDXGIDevice;
         use windows::Win32::System::WinRT::{Direct3D11::CreateDirect3D11DeviceFromDXGIDevice, Graphics::Capture::IGraphicsCaptureItemInterop};
+        keep_com();
         unsafe {
             let device = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
             let item: GraphicsCaptureItem = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(windows::Win32::Foundation::HWND(window.hwnd as _))?;
@@ -3026,10 +3038,21 @@ mod tests {
         unsafe { SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA) };
         unsafe { ShowWindow(w, SW_SHOWNOACTIVATE) };
         paint(0x0000FF);
+        // Another thread that works with video begins before the pictures, and ends during them.
+        let (begun, begins) = std::sync::mpsc::channel();
+        let (end, ends) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
+            let _s = mf::Session::start().unwrap();
+            begun.send(()).unwrap();
+            let _ = ends.recv();
+        });
+        begins.recv().unwrap();
         let Some(mut d) = Duplicator::of_window(crate::capture::picked_window(w, frame).unwrap(), frame, false) else {
             eprintln!("no pictures of a window here");
             return;
         };
+        drop(end);
+        other.join().unwrap();
         let shows = |d: &mut Duplicator, colour: [u8; 3]| {
             let mut px = vec![0u8; 200 * 100 * 4];
             let until = Instant::now() + Duration::from_secs(2);
