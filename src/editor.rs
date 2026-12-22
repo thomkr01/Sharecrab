@@ -1511,6 +1511,15 @@ impl Editor {
             (Press::Down, MouseButton::Left) => {
                 self.held = [None; 2];
                 self.press = Some((t.at, false));
+                // A double-click on a text retypes it, whatever else is there or selected, and
+                // also when the pointer slips before the button comes up.
+                if t.clicks == 2 && self.tool == Tool::Select {
+                    self.commit_typing();
+                    if let Some(i) = self.text_at(self.to_img(t.at)) {
+                        self.press = None;
+                        self.edit_text(i);
+                    }
+                }
             }
             (Press::Drag, MouseButton::Left) => match self.press {
                 Some((_, true)) => self.drag(t.at, t.mods),
@@ -1543,6 +1552,12 @@ impl Editor {
     /// (a pasted copy over its original).
     fn pick_at(&self, p: Pos2) -> Option<usize> {
         self.selected_at(p, self.tol()).or_else(|| self.hit_at(p, self.tol()))
+    }
+
+    /// The text at a place in the picture: the selected one, else the topmost.
+    fn text_at(&self, p: Pos2) -> Option<usize> {
+        let on = |i: &usize| self.shapes.get(*i).is_some_and(|s| matches!(s, Shape::Text { .. }) && hit(s, p, self.tol()) > 0);
+        self.selected.iter().copied().find(on).or_else(|| (0..self.shapes.len()).rev().find(on))
     }
 
     /// A drag began at `p`: drawing, or dragging with Select.
@@ -1633,7 +1648,14 @@ impl Editor {
     fn click(&mut self, p: Pos2, mods: Modifiers) {
         let at = self.to_img(p);
         self.commit_typing();
-        let hit = if self.tool == Tool::Select { self.pick_at(at) } else { self.hit_at(at, self.tol()) };
+        let hit = match self.tool {
+            // A text inside the box of what's selected, but not on it: the text.
+            Tool::Select => match self.pick_at(at) {
+                Some(i) if hit(&self.shapes[i], at, self.tol()) < 2 => self.text_at(at).or(Some(i)),
+                on => on,
+            },
+            _ => self.hit_at(at, self.tol()),
+        };
         let is_text = |e: &Editor, i: usize| matches!(e.shapes.get(i), Some(Shape::Text { .. }));
         match self.tool {
             Tool::Select => match hit {
@@ -3238,6 +3260,44 @@ mod tests {
         assert!((h - 320.0).abs() < 0.01 && g.is_empty(), "{h} {g:?}");
         let (h, g) = pull(p(420.0, 200.0), 100.0, p(420.0, 107.0));
         assert!((h - 7.0).abs() < 0.01 && g.is_empty(), "{h} {g:?}");
+    }
+
+    /// A double-click retypes a text, also inside a selected box, under a highlight and when the
+    /// pointer slips on the second press.
+    #[test]
+    fn double_click_retypes_a_text() {
+        let mut e = white(900, 700);
+        let double = |e: &mut Editor, at: Pos2, slip: Vec2| {
+            point(e, Press::Down, MouseButton::Left, at);
+            point(e, Press::Up, MouseButton::Left, at);
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+            e.touch(Touch { press: Press::Down, at: e.to_screen(at), rect, button: MouseButton::Left, clicks: 2, mods: Modifiers::default() });
+            point(e, Press::Drag, MouseButton::Left, at + slip);
+            point(e, Press::Up, MouseButton::Left, at + slip);
+        };
+        let (a, b, color) = (Pos2::new(100.0, 100.0), Pos2::new(500.0, 400.0), COLORS[0]);
+        e.add_for_test(Shape::Text { pos: Pos2::new(200.0, 200.0), text: "Note".into(), color, size: 40.0, angle: 0.0 });
+        e.add_for_test(Shape::Rect { a, b, color, width: 4.0, fill: false, angle: 0.0 });
+        let at = bounds(&e.shapes[0]).center();
+        for (selected, slip) in [(vec![], 0.0), (vec![0], 0.0), (vec![1], 0.0), (vec![0, 1], 9.0)] {
+            (e.tool, e.selected) = (Tool::Select, selected);
+            let before = e.shapes.clone();
+            double(&mut e, at, vec2(slip, 0.0));
+            assert_eq!(e.editing, Some(0), "slip {slip}");
+            assert_eq!(e.typing.as_ref().map(|t| t.1.as_str()), Some("Note"));
+            e.commit_typing();
+            assert_eq!(e.shapes, before, "nothing moved");
+        }
+        e.add_for_test(Shape::Highlight { a, b, color, angle: 0.0 });
+        e.selected.clear();
+        double(&mut e, at, Vec2::ZERO);
+        assert_eq!(e.editing, Some(0), "under a highlight");
+        // One click picks a text inside a selected box.
+        e.commit_typing();
+        e.shapes.pop();
+        e.selected = vec![1];
+        drag(&mut e, at, at);
+        assert_eq!(e.selected, [0]);
     }
 
     /// Copy and paste, cut and duplicate of drawn things; pasting again lands further along.
