@@ -5385,6 +5385,9 @@ mod pages {
             s.record_preset = d.record_preset;
             s.record_use_bitrate = d.record_use_bitrate;
             s.record_bitrate_kbps = d.record_bitrate_kbps;
+            s.auto_bitrate = d.auto_bitrate;
+            s.video_quality = d.video_quality;
+            s.native_bitrate_kbps = d.native_bitrate_kbps;
             s.gif_fps = d.gif_fps;
             s.gif_stats_mode = d.gif_stats_mode;
             s.gif_dither = d.gif_dither;
