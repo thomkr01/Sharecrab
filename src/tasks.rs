@@ -94,11 +94,13 @@ pub fn start_ocr(shared: Arc<Shared>, img: RgbaImage) {
         let s = shared.settings();
         shared.send(Event::Status("Reading the text…".into()));
         let result = crate::ocr::read_text(&img, &s.ocr_language, s.ocr_scale, s.ocr_single_line);
-        let result = result.map(|text| {
-            let copied = s.ocr_auto_copy && !text.trim().is_empty() && copy_text(&text);
-            (text, copied)
+        after_saves(move || {
+            let result = result.map(|text| {
+                let copied = s.ocr_auto_copy && !text.trim().is_empty() && copy_text(&text);
+                (text, copied)
+            });
+            shared.send(Event::OcrText(result));
         });
-        shared.send(Event::OcrText(result));
     });
 }
 
@@ -322,10 +324,17 @@ pub fn save_in_order(job: impl FnOnce() + Send + 'static) {
     }
     SAVES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let one = Save;
+    after_saves(move || {
+        let _one = one;
+        job();
+    });
+}
+
+/// Do something with the clipboard on another thread, once every capture taken before it is there.
+pub fn after_saves(job: impl FnOnce() + Send + 'static) {
     let mut last = LAST_SAVE.lock().unwrap_or_else(|e| e.into_inner());
     let before = last.take();
     *last = Some(spawn(move || {
-        let _one = one;
         if let Some(b) = before {
             let _ = b.join();
         }
@@ -340,10 +349,9 @@ pub fn saving() -> bool {
 
 /// Wait until every capture is saved.
 pub fn saves_done() {
-    let last = LAST_SAVE.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(last) = last {
-        let _ = last.join();
-    }
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    after_saves(move || drop(done));
+    let _ = wait.recv();
 }
 
 /// Upload what was on the clipboard: a picture goes through the usual after-capture steps (and is

@@ -1297,10 +1297,6 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         return;
     }
     crate::applog::line(&format!("Action: {}{}{}", action.label(), if from_ui { " (from the window)" } else { "" }, if recording { " (while recording)" } else { "" }));
-    if matches!(action, Action::UploadUrl | Action::UploadClipboard | Action::ClipboardPreview | Action::PinClipboard) {
-        // What was just captured is on the clipboard first.
-        tasks::saves_done();
-    }
     match action {
         Action::OpenMainWindow => return open_main(),
         Action::OpenScreenshotsFolder => {
@@ -1316,7 +1312,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
         {
             return stop_recording(&shared)
         }
-        Action::UploadUrl => return upload_link(&shared),
+        Action::UploadUrl => return tasks::after_saves(move || upload_link(&shared)),
         Action::StopUploads => {
             crate::upload::stop_all();
             return shared.send(Event::Status("Uploads stopped.".into()));
@@ -1345,7 +1341,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             } else {
                 show_main();
             }
-            return shared.send(Event::ClipboardPreview(!game));
+            return tasks::after_saves(move || shared.send(Event::ClipboardPreview(!game)));
         }
         Action::RulerBar => {
             if !from_ui && !crate::rulerbar::ruler_open() && crate::gamecap::fullscreen_foreground().is_some() && shared.settings().never_leave_fullscreen {
@@ -1366,14 +1362,13 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             return;
         }
         Action::PinClipboard => {
-            match arboard::Clipboard::new().and_then(|mut c| c.get_image()) {
+            return tasks::after_saves(move || match arboard::Clipboard::new().and_then(|mut c| c.get_image()) {
                 Ok(i) => match RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()) {
                     Some(img) => shared.send(Event::Pin(Box::new(img))),
                     None => shared.send(Event::Failed("The copied picture couldn't be read.".into())),
                 },
                 Err(_) => shared.send(Event::Failed("There's no picture on the clipboard.".into())),
-            }
-            return;
+            });
         }
         Action::ClosePins => return shared.send(Event::ClosePins),
         Action::TopMost => return toggle_top_most(&shared),
@@ -1535,8 +1530,11 @@ unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden
                     let d = ((sel.w as f64).powi(2) + (sel.h as f64).powi(2)).sqrt();
                     let angle = (sel.h as f64).atan2(sel.w as f64).to_degrees();
                     let text = format!("{} \u{00D7} {} px", sel.w, sel.h);
-                    let copied = if tasks::copy_text(&text) { " (copied)" } else { "" };
-                    shared.send(Event::Status(format!("{text}{copied} \u{00B7} from {}, {} \u{00B7} diagonal {d:.0} px at {angle:.1}\u{00B0}", sel.x, sel.y)));
+                    let shared = shared.clone();
+                    tasks::after_saves(move || {
+                        let copied = if tasks::copy_text(&text) { " (copied)" } else { "" };
+                        shared.send(Event::Status(format!("{text}{copied} \u{00B7} from {}, {} \u{00B7} diagonal {d:.0} px at {angle:.1}\u{00B0}", sel.x, sel.y)));
+                    });
                 }
             }
         }
@@ -1625,8 +1623,11 @@ unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden
                 if let Some((x, y)) = pick_point(&full, screen) {
                     let p = full.get_pixel((x - screen.x) as u32, (y - screen.y) as u32);
                     let hex = format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2]);
-                    let copied = tasks::copy_text(&hex);
-                    shared.send(Event::ColorPicked(hex, copied));
+                    let shared = shared.clone();
+                    tasks::after_saves(move || {
+                        let copied = tasks::copy_text(&hex);
+                        shared.send(Event::ColorPicked(hex, copied));
+                    });
                 }
             }
         }
@@ -2727,7 +2728,7 @@ fn upload_link(shared: &Arc<Shared>) {
 
 fn upload_clipboard(shared: &Arc<Shared>) {
     let shared = shared.clone();
-    std::thread::spawn(move || match tasks::read_clipboard() {
+    tasks::after_saves(move || match tasks::read_clipboard() {
         Some(c) => tasks::upload_content(&shared, c),
         None => shared.send(Event::Failed("The clipboard has no picture, file or text to upload.".into())),
     });
