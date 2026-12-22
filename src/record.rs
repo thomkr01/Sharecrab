@@ -26,6 +26,11 @@ pub struct Recording {
 }
 
 impl Recording {
+    /// The encoder has stopped by itself: there's nothing more to record.
+    pub fn ended(&mut self) -> bool {
+        self.native.as_ref().is_some_and(|n| n.ended()) || self.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
+    }
+
     /// Recorded time so far, pauses left out.
     pub fn elapsed(&self) -> std::time::Duration {
         match &self.native {
@@ -376,6 +381,7 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
         }
         if let Some(n) = rec.native.take() {
             match n.finish() {
+                Ok(crate::rec_native::Done { cut: Some(why), .. }) => shared.send(Event::Failed(format!("The recording stopped early: {why}. It's saved up to there."))),
                 Ok(d) if d.dropped > d.frames / 10 && d.dropped > 5 => shared.send(Event::Status(format!(
                     "{} frames were skipped because the encoder couldn't keep up; a lower frame rate or bitrate helps.",
                     d.dropped
@@ -394,7 +400,8 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
                 let _ = stdin.flush();
             }
             if !child.wait().is_ok_and(|status| status.success()) {
-                shared.send(Event::Failed("The recording encoder failed.".into()));
+                let part = if std::fs::metadata(&rec.temp).is_ok_and(|m| m.len() > 0) { format!(" What it wrote is in {}.", rec.temp.display()) } else { String::new() };
+                shared.send(Event::Failed(format!("The recording encoder failed.{part}")));
                 shared.send(Event::Recording(false));
                 return;
             }

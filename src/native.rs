@@ -2074,10 +2074,10 @@ fn bar_state() -> Option<crate::recbar::State> {
 
 unsafe fn recording_tick() {
     let Some((shared, due, over)) = HOST.with(|h| {
-        let b = h.borrow();
-        let host = b.as_ref()?;
+        let mut b = h.borrow_mut();
+        let host = b.as_mut()?;
         let due = host.pending.filter(|(_, _, _, at)| *at <= std::time::Instant::now());
-        let over = host.recording.as_ref().is_some_and(|r| r.limit > 0 && r.elapsed().as_secs() >= r.limit);
+        let over = host.recording.as_mut().is_some_and(|r| r.ended() || r.limit > 0 && r.elapsed().as_secs() >= r.limit);
         Some((host.shared.clone(), due, over))
     }) else {
         return;

@@ -218,16 +218,31 @@ pub struct NativeRec {
     discard: Arc<AtomicBool>,
     pub clock: Arc<RecClock>,
     capture: Option<JoinHandle<()>>,
-    encoder: Option<JoinHandle<Result<u64, String>>>,
+    encoder: Option<JoinHandle<Result<Written, String>>>,
     dropped: Arc<AtomicU64>,
     unchanged: Arc<AtomicU64>,
     /// Which encoder Windows picked, e.g. "NVIDIA H.264 Encoder MFT (graphics card)".
     pub encoder_name: String,
 }
 
+/// How many pictures an encoder wrote, and why it stopped early when it did.
+type Written = (u64, Option<String>);
+
+/// The end of a recording. One that broke off is still a recording up to there, when its file
+/// could be closed.
+fn written(result: Result<(), String>, closed: Result<(), String>, count: u64) -> Result<Written, String> {
+    match (result, closed) {
+        (Ok(()), closed) => closed.map(|_| (count, None)),
+        (Err(why), Ok(())) if count > 1 => Ok((count, Some(why))),
+        (Err(why), _) => Err(why),
+    }
+}
+
 /// What a finished recording reports.
 pub struct Done {
     pub frames: u64,
+    /// Why it stopped before it was asked to.
+    pub cut: Option<String>,
     pub dropped: u64,
     /// Moments nothing in the area changed: no picture taken, nothing encoded.
     pub unchanged: u64,
@@ -250,17 +265,22 @@ impl NativeRec {
         self.exact.clone()
     }
 
+    /// The encoder has stopped by itself.
+    pub fn ended(&self) -> bool {
+        self.encoder.as_ref().is_some_and(|h| h.is_finished())
+    }
+
     /// Stop and wait for the file to be finished.
     pub fn finish(mut self) -> Result<Done, String> {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(c) = self.capture.take() {
             let _ = c.join();
         }
-        let frames = match self.encoder.take() {
+        let (frames, cut) = match self.encoder.take() {
             Some(h) => h.join().unwrap_or_else(|_| Err("the recorder stopped unexpectedly".into()))?,
-            None => 0,
+            None => (0, None),
         };
-        Ok(Done { frames, dropped: self.dropped.load(Ordering::SeqCst), unchanged: self.unchanged.load(Ordering::SeqCst) })
+        Ok(Done { frames, cut, dropped: self.dropped.load(Ordering::SeqCst), unchanged: self.unchanged.load(Ordering::SeqCst) })
     }
 }
 
@@ -2185,7 +2205,7 @@ fn record_direct(
     extras: Extras,
     exact_slot: ExactSlot,
     discard: Arc<AtomicBool>,
-) -> Result<u64, String> {
+) -> Result<Written, String> {
     use windows::core::Interface;
     use windows::Win32::Graphics::Direct3D11::*;
     use windows::Win32::Graphics::Dxgi::IDXGISurface1;
@@ -2365,9 +2385,7 @@ fn record_direct(
             count += 1;
         }
     }
-    result?;
-    writer.finish()?;
-    Ok(count)
+    written(result, writer.finish(), count)
 }
 
 /// However still the screen is, a fresh picture at least this often (in case a change wasn't
@@ -2526,7 +2544,7 @@ fn encode_mp4(
     audio: crate::audio::AudioPlan,
     clock: Arc<RecClock>,
     mut exact: Option<Exact>,
-) -> Result<u64, String> {
+) -> Result<Written, String> {
     let _session = match mf::Session::start() {
         Ok(s) => s,
         Err(e) => {
@@ -2577,11 +2595,11 @@ fn encode_mp4(
             }
             let _ = free.send(p.px);
         }
-        if f.px.is_empty() {
+        if f.px.is_empty() || result.is_err() {
             if let Some(x) = exact.as_mut() {
                 x.end(f.time);
             }
-            break; // the end
+            break; // the end, or nothing more can be written
         }
         if let Some(x) = exact.as_mut() {
             if let Some(mut px) = x.buffer(f.px.len()) {
@@ -2603,9 +2621,7 @@ fn encode_mp4(
             count += 1;
         }
     }
-    result?;
-    writer.finish()?;
-    Ok(count)
+    written(result, writer.finish(), count)
 }
 
 /// Pictures for a GIF, kept as they come; the GIF is written once its colours are known.
@@ -2623,7 +2639,7 @@ fn encode_gif(
     discard: Arc<AtomicBool>,
     exact: Option<PathBuf>,
     slot: ExactSlot,
-) -> Result<u64, String> {
+) -> Result<Written, String> {
     let mut rec = match GifRecorder::new(w, h) {
         Ok(r) => r,
         Err(e) => {
@@ -2633,23 +2649,26 @@ fn encode_gif(
     };
     rec.round = round;
     let _ = ready.send(Ok("built-in GIF encoder".into()));
-    let mut end = 0;
+    let (mut end, mut cut) = (0, None);
     for f in frames {
         end = f.time;
         if f.px.is_empty() {
             break;
         }
-        rec.push(&f.px, f.time)?;
+        if let Err(e) = rec.push(&f.px, f.time) {
+            cut = Some(e);
+            break;
+        }
         let _ = free.send(f.px);
     }
     if discard.load(Ordering::SeqCst) {
-        return Ok(0);
+        return Ok((0, None));
     }
-    let n = rec.finish(out, end, dither)?;
+    let n = rec.finish(out, end, dither).map_err(|e| cut.clone().unwrap_or(e))?;
     if let (Some(to), Ok(mut s)) = (exact, slot.lock()) {
         *s = std::thread::Builder::new().name("exact-copy".into()).spawn(move || rec.finish_exact(&to, end, &discard).map(|_| 0)).ok();
     }
-    Ok(n)
+    Ok((n, cut))
 }
 
 #[cfg(all(test, windows))]
@@ -2722,6 +2741,31 @@ mod tests {
         assert!(px(160, 40)[0] > 180 && px(160, 40)[2] < 80, "top should be red: {:?}", px(160, 40));
         assert!(px(160, 200)[2] > 180 && px(160, 200)[0] < 80, "bottom should be blue: {:?}", px(160, 200));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When a picture can't be written, the video up to there is still a whole file.
+    #[test]
+    fn a_broken_off_recording_is_kept() {
+        let out = std::env::temp_dir().join(format!("sharecrab-cut-{}.mp4", crate::naming::random_u64()));
+        let (w, h) = (320u32, 240u32);
+        let (frame_tx, frame_rx) = sync_channel::<Frame>(40);
+        let (free_tx, _free) = std::sync::mpsc::channel();
+        let (ready_tx, _ready) = std::sync::mpsc::channel();
+        for i in 0..20i64 {
+            // The sixteenth is no picture.
+            let px = vec![(i * 12) as u8; if i == 15 { 8 } else { (w * h * 4) as usize }];
+            frame_tx.send(Frame { px, time: i * 666_667 }).unwrap();
+        }
+        let done = encode_mp4(&out, w, h, 15, 2000, frame_rx, free_tx, ready_tx, crate::audio::AudioPlan::default(), Default::default(), None);
+        assert!(frame_tx.send(Frame { px: Vec::new(), time: 0 }).is_err(), "it goes on with nothing to write to");
+        assert_eq!(done, Ok((16, Some("frame too small".into()))));
+        let mut n = 0;
+        {
+            let _s = mf::Session::start().unwrap();
+            mf::decode(&out, |_, _, _, _| n += 1).unwrap();
+        }
+        let _ = std::fs::remove_file(&out);
+        assert!(n >= 14, "{n} pictures can be read");
     }
 
     /// The direct path's video shows what's on screen (H.264 is lossy, so close, not identical).
