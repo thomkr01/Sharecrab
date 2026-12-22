@@ -1279,6 +1279,9 @@ impl App {
     }
 
     fn upload_path(&mut self, p: &Path) {
+        if p.is_dir() {
+            return self.upload_folder(p.to_path_buf());
+        }
         if !p.is_file() {
             return;
         }
