@@ -682,9 +682,10 @@ impl Editor {
     /// far across as down; at most to the picture's edge.
     fn straight(&mut self, from: Pos2, to: Pos2, square: bool, out: f32, skip: &[usize], tol: f32, alt: bool) -> Pos2 {
         let d = to - from;
-        let sign = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
+        // (On the edge itself: to the side where there's room.)
+        let sign = |v: f32, from: f32, size: u32| if v < 0.0 || (v <= out + 0.01 && from + out + 0.01 >= size as f32) { -1.0 } else { 1.0 };
         let (way, t) = if square {
-            (vec2(sign(d.x), sign(d.y)), d.x.abs().max(d.y.abs()))
+            (vec2(sign(d.x, from.x, self.base.width()), sign(d.y, from.y, self.base.height())), d.x.abs().max(d.y.abs()))
         } else {
             use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
             const H: f32 = FRAC_1_SQRT_2;
@@ -1063,10 +1064,14 @@ impl Editor {
             return;
         }
         if let (Some((pos, text)), editing) = self.stop_typing() {
-            // A retyped text keeps its turn.
-            let angle = match editing.and_then(|i| self.shapes.get(i)) {
-                Some(Shape::Text { angle, .. }) => *angle,
-                _ => 0.0,
+            // A retyped text keeps its turn. It turns about its middle, which is elsewhere when it gets
+            // longer: its beginning stays where it was.
+            let (pos, angle) = match editing.and_then(|i| self.shapes.get(i)) {
+                Some(Shape::Text { pos: old, text: was, size, angle, .. }) if *angle != 0.0 => {
+                    let by = text_rect(pos, &text, self.text_size).center() - text_rect(*old, was, *size).center();
+                    (pos + rot(by, *angle) - by, *angle)
+                }
+                _ => (pos, 0.0),
             };
             let new = Shape::Text { pos, text: text.clone(), color: self.color, size: self.text_size, angle };
             match editing {
@@ -1690,7 +1695,8 @@ impl Editor {
             Tool::Rect | Tool::Ellipse if !self.fill => self.width / 2.0,
             _ => 0.0,
         };
-        let out = vec2(if b.x < a.x { -half } else { half }, if b.y < a.y { -half } else { half });
+        let back = |a: f32, b: f32, size: u32| if b < a || (b == a && a >= size as f32) { -half } else { half };
+        let out = vec2(back(a.x, b.x, self.base.width()), back(a.y, b.y, self.base.height()));
         let a = a + vec2(if self.start_on[0] { out.x } else { 0.0 }, if self.start_on[1] { out.y } else { 0.0 });
         if mods.shift {
             let line = matches!(self.tool, Tool::Arrow | Tool::Line);
@@ -2164,8 +2170,11 @@ impl Editor {
             let copy: Act = Rc::new(move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(t.clone())));
             [item(true, "Edit text", "Enter", |e| e.edit_text(e.selected[0])), line(true, "Copy the words", "", copy)]
         });
+        let on = self.menu_at.and_then(|p| self.handle_at(self.to_screen(p)));
         let bend = self.one_line().map(|_| match self.menu_at.and_then(|p| self.bend_at(p)) {
             Some(_) => item(true, "Remove bend", "", Self::remove_bend),
+            // (On an end a bend would lie under it.)
+            None if matches!(on, Some(Handle::Point(_))) => item(false, "Add bend", "", |_| ()),
             None => item(true, "Add bend", "", Self::add_bend),
         });
         let copy = item(true, "Copy", "Ctrl+C", |e| {
@@ -3385,6 +3394,10 @@ mod tests {
         assert!(matches!(s, Shape::Arrow { a, b, .. } if a.y == b.y && (b.x - 400.0).abs() < 0.1), "{s:?}");
         let (s, _) = draw(Tool::Line, p(300.0, 500.0), p(390.0, 420.0));
         assert!(matches!(s, Shape::Line { a, b, .. } if ((b.x - a.x) + (b.y - a.y)).abs() < 0.01 && b.x > 380.0), "{s:?}");
+        // From the picture's right edge straight down: the square is on the picture.
+        let (s, _) = draw(Tool::Rect, p(900.0, 100.0), p(900.0, 200.0));
+        let r = outer_bounds(&s);
+        assert!(r.width() > 90.0 && r.max.x <= 900.01, "{r:?}");
         // The picture's middle is at 450: the side goes there, and the box stays square.
         let (s, g) = draw(Tool::Rect, p(300.0, 100.0), p(441.0, 130.0));
         let r = outer_bounds(&s);
@@ -3559,6 +3572,19 @@ mod tests {
             e.commit_typing();
             assert_eq!(e.shapes, before, "nothing moved");
         }
+        // A turned one that gets longer keeps its beginning where it was.
+        let begins = |s: &Shape| {
+            let (r, a) = frame_of(s).unwrap();
+            rotate_about(r.min, r.center(), a)
+        };
+        rotate_shape(&mut e.shapes[0], at, 1.2);
+        let (turned, was) = (e.shapes[0].clone(), begins(&e.shapes[0]));
+        (e.tool, e.selected) = (Tool::Select, vec![0]);
+        double(&mut e, at, Vec2::ZERO);
+        e.typing.as_mut().unwrap().1 = "Note that is longer".into();
+        e.commit_typing();
+        assert!(begins(&e.shapes[0]).distance(was) < 0.01 && e.shapes[0] != turned, "{:?}", e.shapes[0]);
+        e.shapes[0] = turned;
         e.add_for_test(Shape::Highlight { a, b, color, angle: 0.0 });
         e.selected.clear();
         double(&mut e, at, Vec2::ZERO);
