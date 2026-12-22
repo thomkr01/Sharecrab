@@ -3244,6 +3244,7 @@ dependencies = [
  "kamadak-exif",
  "lz4_flex",
  "md-5",
+ "moxcms",
  "oxipng",
  "png 0.18.1",
  "qrcode",

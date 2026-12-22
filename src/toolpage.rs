@@ -737,7 +737,7 @@ struct Job {
 }
 
 fn open(p: &Path) -> Result<RgbaImage, String> {
-    image::open(p).map(|i| i.to_rgba8()).map_err(|e| format!("{}: {e}", p.display()))
+    it::open(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
 /// The file's own kind where it can be written, else PNG.

@@ -874,8 +874,8 @@ impl App {
                     if toasted {
                         let (path, shared) = (PathBuf::from(&item.path), self.shared.clone());
                         std::thread::spawn(move || {
-                            if let Ok(img) = image::open(&path) {
-                                crate::toast::show(img.to_rgba8(), Box::new(move || shared.send(tasks::Event::EditFile(path.clone()))));
+                            if let Ok(img) = crate::imgtools::open(&path) {
+                                crate::toast::show(img, Box::new(move || shared.send(tasks::Event::EditFile(path.clone()))));
                             }
                         });
                     }
@@ -3295,16 +3295,16 @@ mod home {
         }
 
         fn copy_picture(&mut self, p: &Path) {
-            match image::open(p).map_err(|e| e.to_string()).and_then(|i| tasks::copy_image(&i.to_rgba8())) {
+            match crate::imgtools::open(p).and_then(|i| tasks::copy_image(&i)) {
                 Ok(()) => self.toast("Copied to clipboard", false),
                 Err(e) => self.toast(e, true),
             }
         }
 
         fn pin_file(&mut self, p: &Path, cx: &mut Context<Self>) {
-            match image::open(p) {
-                Ok(img) => self.add_pin(img.to_rgba8(), cx),
-                Err(e) => self.toast(e.to_string(), true),
+            match crate::imgtools::open(p) {
+                Ok(img) => self.add_pin(img, cx),
+                Err(e) => self.toast(e, true),
             }
         }
 
@@ -6129,8 +6129,8 @@ mod dialogs {
         }
 
         pub(super) fn ocr_file(&mut self, p: &Path) {
-            match image::open(p) {
-                Ok(img) => tasks::start_ocr(self.shared.clone(), img.to_rgba8()),
+            match crate::imgtools::open(p) {
+                Ok(img) => tasks::start_ocr(self.shared.clone(), img),
                 Err(e) => self.toast(format!("Couldn't open the picture: {e}"), true),
             }
         }
@@ -6550,7 +6550,7 @@ mod dialogs {
             let made = match from {
                 Source::File(i) => {
                     let path = i.path.clone();
-                    cx.background_executor().spawn(async move { image::open(path).ok().map(|i| shrunk(i, 1600)) })
+                    cx.background_executor().spawn(async move { crate::imgtools::open(Path::new(&path)).ok().map(|i| shrunk(i.into(), 1600)) })
                 }
                 Source::Image(i) => {
                     let i = image::DynamicImage::ImageRgba8(i.clone());

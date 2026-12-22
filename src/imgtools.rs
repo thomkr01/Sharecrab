@@ -3,7 +3,8 @@
 //! name next to the original.
 
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, Rgba, RgbaImage};
+use image::{DynamicImage, ImageDecoder, Rgba, RgbaImage};
+use moxcms::ColorProfile;
 use std::path::{Path, PathBuf};
 
 /// `name (what).ext` beside `src`, numbered when it's taken.
@@ -44,6 +45,74 @@ pub fn beside(src: &Path, what: &str, ext: &str) -> PathBuf {
         n += 1;
     }
     p
+}
+
+/// The most a decoded picture may take.
+pub(crate) const LIMIT: u64 = 512 * 1024 * 1024;
+
+/// A picture file as it's meant to look: upright, and in the colours its profile means.
+pub fn open(path: &Path) -> Result<RgbaImage, String> {
+    let e = |e: image::ImageError| e.to_string();
+    let reader = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?;
+    let mut decoder = reader.into_decoder().map_err(e)?;
+    if decoder.total_bytes() > LIMIT {
+        return Err("Image exceeds the decoded size limit".into());
+    }
+    let (upright, colours) = (decoder.orientation().map_err(e)?, profile(&mut decoder));
+    let mut img = DynamicImage::from_decoder(decoder).map_err(e)?;
+    img.apply_orientation(upright);
+    Ok(on_screen(img, colours.as_ref()))
+}
+
+/// The colours a picture file says it has, when they aren't plainly the screen's.
+pub(crate) fn profile(decoder: &mut impl ImageDecoder) -> Option<ColorProfile> {
+    ColorProfile::new_from_slice(&decoder.icc_profile().ok()??).ok()
+}
+
+/// Work on a picture's rows on all cores.
+fn in_bands<A: Sync, B: Send>(from: &[A], to: &mut [B], row: (usize, usize), f: impl Fn(&[A], &mut [B]) + Sync) {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let rows = (from.len() / row.0.max(1)).div_ceil(cores).max(64);
+    std::thread::scope(|s| {
+        for (a, b) in from.chunks(rows * row.0.max(1)).zip(to.chunks_mut(rows * row.1.max(1))) {
+            let f = &f;
+            s.spawn(move || f(a, b));
+        }
+    });
+}
+
+/// A picture's own colours as the screen's (sRGB).
+pub(crate) fn on_screen(img: DynamicImage, colours: Option<&ColorProfile>) -> RgbaImage {
+    use moxcms::{DataColorSpace, Layout};
+    let Some(from) = colours else { return img.into_rgba8() };
+    let (w, h) = (img.width(), img.height());
+    let (to, how) = (ColorProfile::new_srgb(), Default::default());
+    let (n, layout) = match from.color_space {
+        DataColorSpace::Rgb => (4, Layout::Rgba),
+        DataColorSpace::Gray if !img.color().has_color() => (2, Layout::GrayAlpha),
+        _ => return img.into_rgba8(),
+    };
+    let row = (w as usize * n, w as usize * 4);
+    let mut out = RgbaImage::new(w, h);
+    // More than 8 bits a colour: rounded only at the end.
+    if img.color().bytes_per_pixel() / img.color().channel_count() > 1 {
+        let Ok(t) = from.create_transform_16bit(layout, &to, Layout::Rgba, how) else { return img.into_rgba8() };
+        let px = if n == 4 { img.into_rgba16().into_raw() } else { img.into_luma_alpha16().into_raw() };
+        in_bands(&px, &mut out, row, |a, b| {
+            let mut deep = vec![0u16; b.len()];
+            let _ = t.transform(a, &mut deep);
+            for (b, d) in b.iter_mut().zip(deep) {
+                *b = ((d as u32 + 128) / 257) as u8;
+            }
+        });
+    } else {
+        let Ok(t) = from.create_transform_8bit(layout, &to, Layout::Rgba, how) else { return img.into_rgba8() };
+        let px = if n == 4 { img.into_rgba8().into_raw() } else { img.into_luma_alpha8().into_raw() };
+        in_bands(&px, &mut out, row, |a, b| {
+            let _ = t.transform(a, b);
+        });
+    }
+    out
 }
 
 /// Save as the file name's kind says: png, jpg, webp, bmp, gif or ico.
@@ -614,6 +683,59 @@ mod tests {
 }
 
 #[cfg(test)]
+mod colour_tests {
+    use super::*;
+    use image::{ExtendedColorType, ImageEncoder};
+    use moxcms::ColorProfile;
+
+    fn near(got: &RgbaImage, want: [u8; 3], what: &str) {
+        let p = got.get_pixel(1, 1);
+        assert!((0..3).all(|c| p[c].abs_diff(want[c]) <= 1) && p[3] == 255, "{what}: {p:?} for {want:?}");
+    }
+
+    /// Photos are shown in the colours their profile means, in every kind of file that can hold one;
+    /// pictures without one stay exactly as they are.
+    #[test]
+    fn colour_profiles_are_used() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-icc-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p3 = ColorProfile::new_display_p3().encode().unwrap();
+        let (w, h) = (64, 48);
+        let rgb = [200u8, 80, 60].repeat((w * h) as usize);
+        let deep: Vec<u8> = [200u16, 80, 60].map(|v| v * 257).iter().flat_map(|v| v.to_ne_bytes()).collect::<Vec<_>>().repeat((w * h) as usize);
+        let write = |name: &str, icc: Option<&Vec<u8>>, px: &[u8], kind| {
+            let file = dir.join(name);
+            let out = std::io::BufWriter::new(std::fs::File::create(&file).unwrap());
+            macro_rules! with {
+                ($e:expr) => {{
+                    let mut e = $e;
+                    if let Some(icc) = icc {
+                        e.set_icc_profile(icc.clone()).unwrap();
+                    }
+                    e.write_image(px, w, h, kind).unwrap();
+                }};
+            }
+            match name.rsplit('.').next().unwrap() {
+                "png" => with!(image::codecs::png::PngEncoder::new(out)),
+                "webp" => with!(image::codecs::webp::WebPEncoder::new_lossless(out)),
+                _ => with!(image::codecs::jpeg::JpegEncoder::new_with_quality(out, 100)),
+            }
+            open(&file).unwrap()
+        };
+        for name in ["a.png", "a.webp", "a.jpg"] {
+            near(&write(name, Some(&p3), &rgb, ExtendedColorType::Rgb8), [216, 69, 50], name);
+            near(&write(name, None, &rgb, ExtendedColorType::Rgb8), [200, 80, 60], name);
+            near(&write(name, Some(&vec![7; 300]), &rgb, ExtendedColorType::Rgb8), [200, 80, 60], "a broken profile");
+        }
+        near(&write("deep.png", Some(&p3), &deep, ExtendedColorType::Rgb16), [216, 69, 50], "16 bits");
+        // Grey ones have profiles too: linear light, here.
+        let grey = ColorProfile::new_gray_with_gamma(1.0).encode().unwrap();
+        near(&write("grey.png", Some(&grey), &vec![46; (w * h) as usize], ExtendedColorType::L8), [118; 3], "grey");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod corner_tests {
     /// Round window corners: the very corner is see-through, the middle and edges' centres aren't.
     #[test]
@@ -641,7 +763,9 @@ pub(crate) mod viewer {
         div, img, prelude::*, px, rgb, size, App, Bounds, Context, ObjectFit, RenderImage,
         StyledImage, Window, WindowBounds, WindowOptions,
     };
+    use super::{on_screen, profile, LIMIT};
     use image::{AnimationDecoder, Frame, ImageDecoder};
+    use moxcms::ColorProfile;
 
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::{
@@ -736,9 +860,7 @@ pub(crate) mod viewer {
         PREFERRED.load(Ordering::Relaxed) && supported_file(path) && launch(path)
     }
 
-    const LIMIT: u64 = 512 * 1024 * 1024;
-
-    fn frames(input: image::Frames<'_>) -> Result<Vec<Frame>, String> {
+    fn frames(input: image::Frames<'_>, colours: Option<ColorProfile>) -> Result<Vec<Frame>, String> {
         let mut result = Vec::new();
         let mut left = LIMIT;
         for frame in input {
@@ -746,7 +868,8 @@ pub(crate) mod viewer {
             left = left
                 .checked_sub(frame.buffer().as_raw().len() as u64)
                 .ok_or("Animation exceeds the 512 MiB decoded frame limit")?;
-            result.push(frame);
+            let (delay, left, top) = (frame.delay(), frame.left(), frame.top());
+            result.push(Frame::from_parts(on_screen(frame.into_buffer().into(), colours.as_ref()), left, top, delay));
         }
         if result.is_empty() {
             return Err("Empty animation".into());
@@ -778,32 +901,22 @@ pub(crate) mod viewer {
                 return Ok(vec![Frame::new(crate::icons::straight(pixmap))]);
             }
             "webp" => {
-                let d = image::codecs::webp::WebPDecoder::new(file()?).map_err(|e| e.to_string())?;
+                let mut d = image::codecs::webp::WebPDecoder::new(file()?).map_err(|e| e.to_string())?;
                 if d.has_animation() {
-                    return frames(d.into_frames());
+                    let colours = profile(&mut d);
+                    return frames(d.into_frames(), colours);
                 }
             }
             "png" | "apng" => {
-                let d = image::codecs::png::PngDecoder::new(file()?).map_err(|e| e.to_string())?;
+                let mut d = image::codecs::png::PngDecoder::new(file()?).map_err(|e| e.to_string())?;
                 if d.is_apng().unwrap_or(false) {
-                    return frames(d.apng().map_err(|e| e.to_string())?.into_frames());
+                    let colours = profile(&mut d);
+                    return frames(d.apng().map_err(|e| e.to_string())?.into_frames(), colours);
                 }
             }
             _ => {}
         }
-        let mut decoder = image::ImageReader::open(path)
-            .map_err(|e| e.to_string())?
-            .with_guessed_format()
-            .map_err(|e| e.to_string())?
-            .into_decoder()
-            .map_err(|e| e.to_string())?;
-        let orientation = decoder.orientation().map_err(|e| e.to_string())?;
-        if decoder.total_bytes() > LIMIT {
-            return Err("Image exceeds the decoded size limit".into());
-        }
-        let mut picture = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-        picture.apply_orientation(orientation);
-        Ok(vec![Frame::new(picture.into_rgba8())])
+        Ok(vec![Frame::new(super::open(path)?)])
     }
 
     fn extension(path: &Path) -> String {

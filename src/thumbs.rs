@@ -39,9 +39,9 @@ fn make(path: &str, side: u32) -> Option<image::RgbaImage> {
             return Some(i.to_rgba8());
         }
     }
-    let full = image::open(path).ok()?;
+    let full = image::DynamicImage::from(crate::imgtools::open(std::path::Path::new(path)).ok()?);
     // Never bigger than the picture itself; shrunk with a good filter.
-    let t = if full.width() <= side && full.height() <= side { full.to_rgba8() } else { full.resize(side, side, image::imageops::FilterType::Lanczos3).to_rgba8() };
+    let t = if full.width() <= side && full.height() <= side { full } else { full.resize(side, side, image::imageops::FilterType::Lanczos3) }.into_rgba8();
     if let Some(c) = cached {
         let _ = store(&c, &t);
     }
@@ -61,10 +61,8 @@ fn cache_file(path: &str, side: u32) -> Option<std::path::PathBuf> {
     meta.len().hash(&mut h);
     meta.modified().ok()?.hash(&mut h);
     side.hash(&mut h);
-    // Before sizes were chosen, the usual one was made with a quicker filter.
-    if side != MAX_SIDE {
-        "lanczos".hash(&mut h);
-    }
+    // Those made before pictures were shown in their own colours aren't used any more.
+    "colours".hash(&mut h);
     Some(cache_dir().join(format!("{:016x}.webp", h.finish())))
 }
 
