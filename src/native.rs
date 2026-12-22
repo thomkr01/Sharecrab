@@ -756,15 +756,17 @@ unsafe fn tray_menu(hwnd: HWND) {
     let recording = HOST.with(|h| h.borrow().as_ref().map(|x| x.recording.is_some() || x.pending.is_some()).unwrap_or(false));
     let paused = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.recording.as_ref().filter(|r| r.can_pause()).map(|r| r.paused())));
     let menu = CreatePopupMenu();
+    // Each with its own keys, as they are set.
+    let hotkeys = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.settings().hotkeys)).unwrap_or_default();
     let add = |id: usize, text: &str| {
-        let t = wide(text);
-        AppendMenuW(menu, MF_STRING, id, t.as_ptr());
+        let keys = hotkeys.iter().find(|h| h.key != 0 && 1000 + h.action.id() == id).map(|h| format!("\t{}", h.text().replace(" + ", "+")));
+        AppendMenuW(menu, MF_STRING, id, wide(&format!("{text}{}", keys.unwrap_or_default())).as_ptr());
     };
-    add(1000 + Action::Region.id(), "Capture region\tCtrl+PrtSc");
-    add(1000 + Action::Fullscreen.id(), "Capture entire screen\tPrtSc");
-    add(1000 + Action::ActiveWindow.id(), "Capture active window\tAlt+PrtSc");
+    add(1000 + Action::Region.id(), "Capture region");
+    add(1000 + Action::Fullscreen.id(), "Capture entire screen");
+    add(1000 + Action::ActiveWindow.id(), "Capture active window");
     add(1000 + Action::LastRegion.id(), "Capture last region");
-    add(1000 + Action::Ocr.id(), "Capture text (OCR)\tCtrl+Alt+PrtSc");
+    add(1000 + Action::Ocr.id(), "Capture text (OCR)");
     add(1000 + Action::ColorPicker.id(), "Screen colour picker");
     add(1000 + Action::AutoCapture.id(), if auto_capture_on() { "Stop auto capture" } else { "Start auto capture" });
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -775,8 +777,8 @@ unsafe fn tray_menu(hwnd: HWND) {
         }
         add(1000 + Action::AbortRecording.id(), "Throw the recording away");
     } else {
-        add(1000 + Action::RecordVideo.id(), "Screen recording\tShift+PrtSc");
-        add(1000 + Action::RecordGif.id(), "Screen recording (GIF)\tCtrl+Shift+PrtSc");
+        add(1000 + Action::RecordVideo.id(), "Screen recording");
+        add(1000 + Action::RecordGif.id(), "Screen recording (GIF)");
     }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     add(1000 + Action::UploadClipboard.id(), "Upload from clipboard");
