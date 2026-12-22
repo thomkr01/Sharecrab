@@ -1,8 +1,8 @@
 //! History: one compact JSON line per item, newest at the end of the file.
 
 use serde::{Deserialize, Serialize};
-use std::io::Write;
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -131,15 +131,61 @@ pub fn parse(text: &str) -> Vec<Item> {
     items
 }
 
-pub fn append(item: &Item) {
+/// Whether it was written. When it wasn't, that's said.
+pub fn append(item: &Item) -> bool {
     let p = path();
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Ok(line) = serde_json::to_string(item) {
-        let written = std::fs::OpenOptions::new().create(true).append(true).open(&p).and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
-        crate::backup::check(&p, written);
+    let Ok(line) = serde_json::to_string(item) else { return false };
+    crate::backup::check(&p, add_lines(&p, &format!("{line}\n"), |f, b| f.write_all(b)))
+}
+
+/// Lines at the end of a history file, all of them or nothing: on a full drive a part of them can be
+/// written, and the next line would be glued to that. An end that was left so gets a line of its own.
+/// Another Sharecrab can write too: one at a time.
+fn add_lines(p: &Path, lines: &str, write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut f = when_free(|| open_alone(p))?;
+    let end = f.seek(SeekFrom::End(0))?;
+    let mut last = [b'\n'];
+    if end > 0 {
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
     }
+    let start = if last == [b'\n'] { "" } else { "\n" };
+    let written = write(&mut f, format!("{start}{lines}").as_bytes());
+    if written.is_err() {
+        let _ = f.set_len(end);
+    }
+    written
+}
+
+/// Open for writing, while others can only read.
+fn open_alone(p: &Path) -> std::io::Result<std::fs::File> {
+    let mut how = std::fs::OpenOptions::new();
+    how.create(true).truncate(false).read(true).write(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut how, windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+    how.open(p)
+}
+
+/// All of a history file new.
+fn write_all_of(p: &Path, text: &str) -> std::io::Result<()> {
+    let write = || crate::tasks::write_whole(p, text.as_bytes());
+    // (A file in use and one that can't be written fail alike: opening it tells them apart.)
+    when_free(|| write().or_else(|_| open_alone(p).and_then(|_| write())))
+}
+
+/// Do this with a history file, up to a second later when another Sharecrab is writing in it.
+fn when_free<T>(mut what: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    for _ in 0..50 {
+        match what() {
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            done => return done,
+        }
+    }
+    what()
 }
 
 /// Bring over the history of a run that had to use the temporary folder (Documents was on a drive
@@ -151,7 +197,7 @@ pub fn take_over(from: &std::path::Path, to: &std::path::Path) {
     }
     let there = parse(&std::fs::read_to_string(to).unwrap_or_default());
     let new: String = parse(&text).iter().filter(|i| there.iter().all(|t| t.id != i.id)).filter_map(|i| serde_json::to_string(i).ok()).map(|l| l + "\n").collect();
-    let added = std::fs::OpenOptions::new().create(true).append(true).open(to).and_then(|mut f| f.write_all(new.as_bytes()).and_then(|()| f.sync_all()));
+    let added = add_lines(to, &new, |f, b| f.write_all(b).and_then(|()| f.sync_all()));
     if added.is_ok() {
         // (Kept under another name: a line that can't be read isn't lost with it.)
         let _ = std::fs::rename(from, from.with_extension("jsonl.added"));
@@ -170,7 +216,7 @@ pub fn rewrite(items: &[Item]) {
             text.push('\n');
         }
     }
-    crate::backup::check(&p, crate::tasks::write_whole(&p, text.as_bytes()));
+    crate::backup::check(&p, write_all_of(&p, &text));
 }
 
 /// First start: list captures made earlier with ShareX (Documents\ShareX\Screenshots, or its
@@ -299,6 +345,41 @@ mod tests {
         }
         assert!(!from.exists() && dir.join("temp.jsonl.added").is_file());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A full drive: nothing of the new line stays, and half a line from before doesn't take the next one.
+    #[test]
+    fn a_line_is_written_whole_or_not_at_all() {
+        let p = std::env::temp_dir().join(format!("sharecrab-history-{}.jsonl", crate::naming::random_u64()));
+        let line = |id: u32| format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"C:/x/{id}.png\",\"unix\":1}}\n");
+        let ids = || parse(&std::fs::read_to_string(&p).unwrap()).iter().map(|i| i.id).collect::<Vec<_>>();
+        let all = |f: &mut std::fs::File, b: &[u8]| f.write_all(b);
+        add_lines(&p, &line(1), all).unwrap();
+        let full = |f: &mut std::fs::File, b: &[u8]| f.write_all(&b[..b.len() / 2]).and(Err(std::io::ErrorKind::StorageFull.into()));
+        assert!(add_lines(&p, &line(2), full).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), line(1));
+        // Left by a version that didn't cut it off, and a whole line without its end.
+        for (left, after) in [(&line(3)[..20], vec![1, 4]), (line(5).trim_end(), vec![1, 4, 5, 4])] {
+            std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(left.as_bytes()).unwrap();
+            add_lines(&p, &line(4), all).unwrap();
+            assert_eq!(ids(), after.into_iter().fold(vec![], |mut v, i| { if !v.contains(&i) { v.push(i) } v }));
+        }
+        // Several at the same time.
+        std::fs::remove_file(&p).unwrap();
+        std::thread::scope(|s| (0..4).for_each(|t| _ = s.spawn({ let p = &p; move || (1..=25).for_each(|n| add_lines(p, &line(t * 100 + n), all).unwrap()) })));
+        assert_eq!(ids().len(), 100);
+        // The whole file is written once the one that adds a line is done.
+        let slow = |f: &mut std::fs::File, b: &[u8]| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            f.write_all(b)
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| add_lines(&p, &line(1000), slow).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            write_all_of(&p, &line(7)).unwrap();
+        });
+        assert_eq!(ids(), [7]);
+        std::fs::remove_file(p).unwrap();
     }
 
     #[test]
