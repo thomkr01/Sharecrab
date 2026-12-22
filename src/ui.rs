@@ -67,6 +67,11 @@ pub static MENU_SHOWN_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::Atom
 const TILE_W: f32 = 205.0;
 const TILE_H: f32 = 176.0;
 const TILE_GAP: f32 = 13.0;
+/// A tile's row with the file name: its place, its height, and how wide the link button at its end is.
+const NAME_TOP: f32 = 6.0;
+const NAME_SIDE: f32 = 4.0;
+const NAME_H: f32 = 18.0;
+const LINK_W: f32 = 22.0;
 
 /// Where to go once the editor's unsaved edits are answered for.
 enum Leave {
@@ -3652,9 +3657,42 @@ mod home {
                     inside.rounded(px(2.0)).bg(p.bg.gamma_multiply(0.9)).pt(px(6.5)).gap(px(7.5)).child(icon(glyph, 30.0, p.weak)).child(says)
                 }
             };
-            let badge = (!it.url.is_empty()).then(|| {
-                div().absolute().top(px(4.0)).right(px(4.0)).w(px(22.0)).h(px(18.0)).rounded(px(4.0)).bg(p.accent).flex().items_center().justify_center().child(icon("🔗", 11.0, p.on_accent()))
+            let online = !it.url.is_empty();
+            let link = online.then(|| {
+                let url = it.url.clone();
+                div()
+                    .id("copy-link")
+                    .absolute()
+                    .top(px(NAME_TOP))
+                    .right(px(NAME_SIDE))
+                    .w(px(LINK_W))
+                    .h(px(NAME_H))
+                    .rounded(px(4.0))
+                    .bg(p.accent)
+                    .hover(move |d| d.bg(lit(p.accent, p.on_accent())))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("🔗", 11.0, p.on_accent()))
+                    .tip("Copy link")
+                    // Not a click on the tile too.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.copy(&url, "Link copied");
+                        cx.notify();
+                    }))
             });
+            // In the middle of the tile, unless a long one needs all the room up to the link.
+            let name = div()
+                .absolute()
+                .top(px(NAME_TOP))
+                .left(px(NAME_SIDE))
+                .right(px(NAME_SIDE))
+                .h(px(NAME_H))
+                .flex()
+                .child(div().flex_1())
+                .child(div().min_w_0().text_size(px(13.5)).line_height(px(NAME_H)).truncate().child(it.file_name()))
+                .child(div().flex_1().when(online, |d| d.min_w(px(LINK_W + NAME_SIDE))));
             let tip = format!(
                 "{}\n{} · {}{}{}",
                 it.path,
@@ -3683,11 +3721,12 @@ mod home {
                 .rounded(px(4.0))
                 .bg(p.tile)
                 .hover(move |d| d.bg(p.tile_hover))
-                .child(div().absolute().top(px(6.0)).left(px(4.0)).right(px(4.0)).text_size(px(13.5)).line_height(px(18.0)).text_center().truncate().child(it.file_name()))
-                .child(div().absolute().top(px(26.0)).left(px(3.0)).child(inside.children(badge)))
+                .child(name)
+                .child(div().absolute().top(px(26.0)).left(px(3.0)).child(inside))
                 // The edge over the picture's corners, then what takes the pointer.
                 .child(div().absolute().inset_0().rounded(px(4.0)).map(|d| if picked { d.border_2().border_color(p.accent) } else { d.border_1().border_color(p.edge) }))
-                .child(div().absolute().inset_0().child(touch));
+                .child(div().absolute().inset_0().child(touch))
+                .children(link);
             self.with_menu(("item", id), face, tip, it, cx)
         }
 
