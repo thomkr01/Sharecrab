@@ -1,6 +1,8 @@
 //! The background helper thread (Windows): global hotkeys, the tray icon, the region picker
 //! and running captures. It works even while the main window is hidden.
 
+use crate::actions::{self, do_action, fixed_region, finish, finish_with, now_or_later, open_main, set_busy, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
+pub use crate::actions::{auto_capture_on, busy};
 use crate::capture::{self, Rect};
 use crate::naming::NameInfo;
 use crate::settings::Action;
@@ -133,7 +135,6 @@ const REC_TIMER: usize = 78;
 const DELAY_TIMER: usize = 79;
 /// While replay is on: look every second if it does what the settings want, and what it does.
 const REPLAY_TIMER: usize = 80;
-static AUTO_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Sharecrab's tray menu is open; a hotkey pressed meanwhile waits until it has closed.
 static IN_TRAY_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PENDING_HOTKEY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -153,9 +154,6 @@ pub fn run_window(hwnd: isize) {
     }
 }
 
-pub fn auto_capture_on() -> bool {
-    AUTO_ON.load(Ordering::SeqCst)
-}
 const WM_TRAY: u32 = WM_APP + 100;
 // The test build has its own, so it runs beside the installed Sharecrab without waking or closing it.
 /// The helper window's name: the test build's, then the released one's.
@@ -291,18 +289,8 @@ struct Host {
     replay: Option<(crate::replay::Plan, crate::replay::Replay)>,
     /// What the settings wanted of it at the last look.
     replay_wanted: Option<crate::replay::Plan>,
-    /// A capture that waits out its delay.
-    delayed: Option<Delayed>,
     /// Recordings still being written after they were stopped.
     finishing: Vec<std::thread::JoinHandle<()>>,
-    busy: bool,
-}
-
-struct Delayed {
-    action: Action,
-    from_ui: bool,
-    /// Sharecrab's window was put away for it.
-    hidden: bool,
 }
 
 thread_local! {
@@ -358,9 +346,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
             pending: None,
             replay: None,
             replay_wanted: None,
-            delayed: None,
             finishing: Vec::new(),
-            busy: false,
         })
     });
     HOST_HWND.store(hwnd as isize, Ordering::SeqCst);
@@ -534,14 +520,14 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     PENDING_HOTKEY.store(a.id() + 1, Ordering::SeqCst);
                     EndMenu();
                 } else {
-                    do_action(a, false);
+                    act(a, false);
                 }
             }
             0
         }
         WM_RUN => {
             if let Some(a) = Action::from_id(wp) {
-                do_action(a, lp != 0);
+                act(a, lp != 0);
             }
             0
         }
@@ -550,7 +536,9 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             0
         }
         WM_TIMER if wp == AUTO_TIMER => {
-            auto_capture_tick();
+            if let Some(shared) = shared() {
+                actions::auto_capture_tick(shared);
+            }
             0
         }
         WM_TIMER if wp == REC_TIMER => {
@@ -558,7 +546,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             0
         }
         WM_TIMER if wp == DELAY_TIMER => {
-            delay_over();
+            actions::delay_over();
             0
         }
         WM_REPLAY => {
@@ -590,7 +578,9 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_SHOW_MAIN => {
-            open_main();
+            if let Some(shared) = shared() {
+                open_main(&shared);
+            }
             0
         }
         WM_COPYDATA => {
@@ -698,7 +688,9 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         show_main();
                         open_about();
                     } else {
-                        open_main();
+                        if let Some(shared) = shared() {
+                            open_main(&shared);
+                        }
                     }
                 }
                 WM_RBUTTONUP | WM_CONTEXTMENU => tray_menu(hwnd),
@@ -823,16 +815,11 @@ pub fn put_back(hwnd: isize, at: &[f32]) {
     }
 }
 
-/// The person opens Sharecrab itself, not one of its tools: a waiting update asks again.
-unsafe fn open_main() {
-    crate::updates::opened();
-    show_main();
-    if let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) {
-        shared.send(Event::AskUpdate);
-    }
+pub fn show_main() {
+    unsafe { show_main_window() }
 }
 
-unsafe fn show_main() {
+unsafe fn show_main_window() {
     let (main, shared) = match HOST.with(|h| h.borrow().as_ref().map(|x| (main_window(), x.shared.clone()))) {
         Some(v) => v,
         None => return,
@@ -969,7 +956,7 @@ unsafe fn tray_menu(hwnd: HWND) {
     let pending = PENDING_HOTKEY.swap(0, Ordering::SeqCst);
     if pending != 0 {
         if let Some(a) = Action::from_id(pending - 1) {
-            do_action(a, false);
+            act(a, false);
         }
         return;
     }
@@ -982,7 +969,7 @@ unsafe fn tray_menu(hwnd: HWND) {
         switch_replay();
     } else if cmd >= 1000 {
         if let Some(a) = Action::from_id(cmd as usize - 1000) {
-            do_action(a, false);
+            act(a, false);
         }
     }
 }
@@ -1238,8 +1225,8 @@ unsafe fn raw_key(hwnd: HWND, lp: LPARAM) {
     // RI_KEY_BREAK = 1 (up), RI_KEY_E0 = 2 (an extended key).
     let down = k.Flags & 1 == 0;
     // (Esc in the tray menu, or while an area is picked, is for those.)
-    if down && k.VKey == VK_ESCAPE && DELAYED.load(Ordering::SeqCst) && !BUSY.load(Ordering::SeqCst) && !IN_TRAY_MENU.load(Ordering::SeqCst) {
-        call_off_delay();
+    if down && k.VKey == VK_ESCAPE && actions::delay_runs() && !IN_TRAY_MENU.load(Ordering::SeqCst) {
+        actions::call_off_delay();
     }
     if let Some(row) = combo_press(k.VKey as u32, k.MakeCode as u32, k.Flags & 2 != 0, down) {
         // (With the time of the press: this can be read long after it.)
@@ -1392,12 +1379,10 @@ fn is_flyout_class(class: &str) -> bool {
 
 /// The screen (part `r`) as it was when the menu was still open, if such a picture was just
 /// taken; otherwise a fresh picture.
-fn screen_picture(r: Rect, cursor: bool) -> Option<RgbaImage> {
+pub fn screen_picture(r: Rect, cursor: bool) -> Option<RgbaImage> {
     let early = EARLY.lock().ok().and_then(|mut e| e.take());
     early.filter(|(at, _)| at.elapsed() <= EARLY_MAX_AGE).and_then(|(_, copy)| copy.part(r)).or_else(|| capture::grab(r, cursor))
 }
-
-const UNREAD: &str = "Couldn't read the screen.";
 
 /// All screens, and where they are, to pick on. Says so when they can't be read.
 fn whole_screen(shared: &Arc<Shared>) -> Option<(Rect, RgbaImage)> {
@@ -1411,430 +1396,236 @@ fn whole_screen(shared: &Arc<Shared>) -> Option<(Rect, RgbaImage)> {
 
 // ---------------------------------------------------------------- actions
 
-unsafe fn do_action(action: Action, from_ui: bool) {
-    let Some((shared, busy, recording)) = HOST.with(|h| {
-        h.borrow()
-            .as_ref()
-            .map(|x| (x.shared.clone(), x.busy, x.recording.is_some() || x.pending.is_some()))
-    }) else {
-        return;
-    };
-    // Also while a capture is made: the seconds would be gone after it.
-    if action == Action::SaveReplay {
-        return save_replay(&shared);
-    }
-    if busy {
-        crate::applog::line(&format!("{} skipped: another capture is still busy.", action.label()));
-        return;
-    }
-    crate::applog::line(&format!("Action: {}{}{}", action.label(), if from_ui { " (from the window)" } else { "" }, if recording { " (while recording)" } else { "" }));
-    match action {
-        Action::OpenMainWindow => return open_main(),
-        Action::OpenScreenshotsFolder => {
-            let dir = shared.settings().screenshots_root();
-            let _ = std::fs::create_dir_all(&dir);
-            tasks::open_path(&dir);
-            return;
-        }
-        Action::StopRecording => return stop_recording(&shared),
-        Action::PauseRecording => return pause_recording(&shared),
-        Action::RecordVideo | Action::RecordGif | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::RecordActiveWindow | Action::RecordGifActiveWindow
-            if recording =>
-        {
-            return stop_recording(&shared)
-        }
-        Action::UploadUrl => return tasks::after_saves(move || upload_link(&shared)),
-        Action::StopUploads => {
-            crate::upload::stop_all();
-            return shared.send(Event::Status("Uploads stopped.".into()));
-        }
-        Action::MonitorTest => return crate::screens::monitor_test(),
-        Action::MouseHighlighter => return crate::screens::toggle_highlighter(),
-        Action::ActionsToolbar => {
-            let s = shared.settings();
-            let was = crate::screens::toolbar_place();
-            crate::screens::toggle_toolbar(s.toolbar_actions.clone(), s.toolbar_place);
-            if let Ok(mut st) = shared.settings.lock() {
-                st.toolbar_open = was.is_none();
-                if was.is_some() {
-                    st.toolbar_place = was;
-                }
-            }
-            return;
-        }
-        Action::TrayMenu => return tray_menu(HOST_HWND.load(Ordering::SeqCst) as HWND),
-        Action::UploadClipboard => return upload_clipboard(&shared),
-        Action::ClipboardPreview => {
-            // Over a fullscreen game nothing pops up: it waits in Sharecrab's window.
-            let game = shared.settings().never_leave_fullscreen && !from_ui && crate::gamecap::fullscreen_foreground().is_some();
-            if game {
-                message("Clipboard ready to upload", "Open Sharecrab to see it and upload it.");
-            } else {
-                show_main();
-            }
-            return tasks::after_saves(move || shared.send(Event::ClipboardPreview(!game)));
-        }
-        Action::RulerBar => {
-            if !from_ui && !crate::rulerbar::ruler_open() && crate::gamecap::fullscreen_foreground().is_some() && shared.settings().never_leave_fullscreen {
-                return message("Ruler bar", "It opens once the game isn't fullscreen (it would take the game out of fullscreen).");
-            }
-            return crate::rulerbar::toggle_ruler();
-        }
-        Action::AutoCapture => return toggle_auto_capture(&shared),
-        Action::AbortRecording => {
-            if cancel_pending(&shared) {
-                return;
-            }
-            let rec = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| x.recording.take()));
-            if let Some(rec) = rec {
-                recording_over();
-                finish_later(crate::record::abort(shared.clone(), rec));
-            }
-            return;
-        }
-        Action::PinClipboard => {
-            return tasks::after_saves(move || match tasks::from_clipboard(|mut c| c.get_image().ok()) {
-                Some(i) => match RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()) {
-                    Some(img) => shared.send(Event::Pin(Box::new(img))),
-                    None => shared.send(Event::Failed("The copied picture couldn't be read.".into())),
-                },
-                None => shared.send(Event::Failed("There's no picture on the clipboard.".into())),
-            });
-        }
-        Action::ClosePins => return shared.send(Event::ClosePins),
-        Action::TopMost => return toggle_top_most(&shared),
-        Action::Borderless => return toggle_borderless(&shared),
-        Action::DisableHotkeys => {
-            let off = !HOTKEYS_OFF.fetch_xor(true, Ordering::SeqCst);
-            shared.send(Event::Status(if off { "Hotkeys are off. The same hotkey switches them on again." } else { "Hotkeys are on again." }.into()));
-            reload_hotkeys();
-            return;
-        }
-        Action::OpenHistory | Action::OpenImageHistory | Action::OpenEditor | Action::OpenTools | Action::BorderlessPicker | Action::VideoConverter => {
-            show_main();
-            return shared.send(Event::OpenPage(action));
-        }
-        Action::Exit => return shared.send(Event::Exit { ask: true }),
-        _ => {}
-    }
-    let delay = shared.settings().capture_delay_secs.clamp(0.0, 60.0);
-    if delay > 0.0 && !matches!(action, Action::RecordVideo | Action::RecordGif | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::RecordActiveWindow | Action::RecordGifActiveWindow) {
-        capture_later(action, from_ui, delay);
-    } else {
-        capture_now(shared, action, from_ui, false);
-    }
-}
-
-/// A capture waits out its delay.
-static DELAYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Capture after the delay. Meanwhile everything else goes on; Esc calls it off, and another capture
-/// takes its place.
-unsafe fn capture_later(action: Action, from_ui: bool, secs: f32) {
-    DELAYED.store(true, Ordering::SeqCst);
-    let hidden = from_ui && put_away(main_window());
-    HOST.with(|h| {
-        if let Some(host) = h.borrow_mut().as_mut() {
-            let hidden = hidden || host.delayed.as_ref().is_some_and(|d| d.hidden);
-            host.delayed = Some(Delayed { action, from_ui, hidden });
-        }
-    });
-    // (A moment more for the window to be gone from the screen.)
-    let ms = secs * 1000.0 + if hidden { 250.0 } else { 0.0 };
-    SetTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, DELAY_TIMER, ms as u32, None);
-}
-
-unsafe fn delay_over() {
-    let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
-    // Another capture, or the tray menu, is finished first.
-    if BUSY.load(Ordering::SeqCst) || IN_TRAY_MENU.load(Ordering::SeqCst) {
-        SetTimer(h, DELAY_TIMER, 50, None);
-        return;
-    }
-    KillTimer(h, DELAY_TIMER);
-    if let Some((shared, d)) = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| Some((x.shared.clone(), x.delayed.take()?)))) {
-        capture_now(shared, d.action, d.from_ui, d.hidden);
-    }
-}
-
-unsafe fn call_off_delay() {
-    KillTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, DELAY_TIMER);
-    let Some((shared, d)) = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| Some((x.shared.clone(), x.delayed.take()?)))) else { return };
-    if d.hidden {
-        // (Not in front: Esc can have been meant for another program too.)
-        ShowWindow(main_window(), SW_SHOWNA);
-    }
-    set_busy(false);
-    shared.send(Event::Status("The capture was called off.".into()));
-}
-
 /// Move our own window out of the way. Whether it was there.
-unsafe fn put_away(main: HWND) -> bool {
-    let shown = !main.is_null() && IsWindowVisible(main) != 0 && IsIconic(main) == 0;
-    if shown {
-        ShowWindow(main, SW_HIDE);
+pub fn put_away() -> bool {
+    let main = main_window();
+    unsafe {
+        let shown = !main.is_null() && IsWindowVisible(main) != 0 && IsIconic(main) == 0;
+        if shown {
+            ShowWindow(main, SW_HIDE);
+        }
+        shown
     }
-    shown
 }
 
-/// `hidden`: Sharecrab's window was put away already, and comes back afterwards.
-unsafe fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden: bool) {
-    let main = main_window();
-    set_busy(true);
-    crate::livepick::take_left();
-    // Move our own window out of the way when the capture was started from it.
-    let away = from_ui && put_away(main);
-    if away {
-        std::thread::sleep(std::time::Duration::from_millis(250));
+/// Our own window comes back; not `in_front`: where it is, and what is in use stays so.
+pub fn bring_back(in_front: bool) {
+    unsafe { ShowWindow(main_window(), if in_front { SW_SHOW } else { SW_SHOWNA }) };
+}
+
+/// Another program came to the front while an area was picked (since this was last asked).
+pub fn take_left() -> bool {
+    crate::livepick::take_left()
+}
+
+/// The tray menu is open.
+pub fn in_tray_menu() -> bool {
+    IN_TRAY_MENU.load(Ordering::SeqCst)
+}
+
+pub fn show_tray_menu() {
+    unsafe { tray_menu(HOST_HWND.load(Ordering::SeqCst) as HWND) }
+}
+
+const fn id_of(timer: Timer) -> usize {
+    match timer {
+        Timer::Auto => AUTO_TIMER,
+        Timer::Delay => DELAY_TIMER,
     }
-    let hide = hidden || away;
-    // For the file name: read before the area picker is in front.
-    let front = program_in_front();
-    let settings = shared.settings();
-    let cursor = settings.show_cursor;
-    // A fullscreen game in front: show nothing and take no focus, so the game keeps running.
-    let game = if settings.never_leave_fullscreen && !from_ui { crate::gamecap::fullscreen_foreground() } else { None };
-    if let Some(mon) = game {
-        game_action(&shared, action, mon, cursor, &settings, front);
-        if hide {
-            ShowWindow(main, SW_SHOWNA);
-        }
-        set_busy(false);
-        return;
+}
+
+/// On the helper thread: it tells `actions` when this is over (each time, until it's stopped).
+pub fn start_timer(timer: Timer, ms: u32) {
+    unsafe { SetTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, id_of(timer), ms, None) };
+}
+
+pub fn stop_timer(timer: Timer) {
+    unsafe { KillTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, id_of(timer)) };
+}
+
+/// A recording runs, or waits out its delay.
+pub fn recording_now() -> bool {
+    HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.recording.is_some() || x.pending.is_some()))
+}
+
+fn shared() -> Option<Arc<Shared>> {
+    HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone()))
+}
+
+fn act(action: Action, from_ui: bool) {
+    if let Some(shared) = shared() {
+        do_action(shared, action, from_ui);
     }
-    match action {
-        Action::Fullscreen => {
-            let r = capture::virtual_screen();
-            finish(&shared, screen_picture(r, cursor), front, false, "Entire screen");
-        }
-        Action::ActiveMonitor => {
-            let r = capture::cursor_monitor();
-            finish(&shared, screen_picture(r, cursor), front, false, "Active monitor");
-        }
-        Action::ActiveWindow => {
-            let w = capture::foreground_window();
-            match capture::window_rect(w) {
-                Some(r) => {
-                    finish_with(&shared, window_picture(w, r, &settings, hide), name_info(w), true, "Active window");
-                }
-                None => shared.send(Event::Failed("No active window to capture.".into())),
+}
+
+/// The actions that only Windows has, apart from captures. False: it's none of them.
+pub fn own_action(shared: &Arc<Shared>, action: Action, from_ui: bool, recording: bool) -> bool {
+    unsafe {
+        match action {
+            Action::StopRecording => stop_recording(shared),
+            Action::PauseRecording => pause_recording(shared),
+            Action::RecordVideo | Action::RecordGif | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::RecordActiveWindow | Action::RecordGifActiveWindow
+                if recording =>
+            {
+                stop_recording(shared)
             }
+            Action::MonitorTest => crate::screens::monitor_test(),
+            Action::MouseHighlighter => crate::screens::toggle_highlighter(),
+            Action::ActionsToolbar => {
+                let s = shared.settings();
+                let was = crate::screens::toolbar_place();
+                crate::screens::toggle_toolbar(s.toolbar_actions.clone(), s.toolbar_place);
+                if let Ok(mut st) = shared.settings.lock() {
+                    st.toolbar_open = was.is_none();
+                    if was.is_some() {
+                        st.toolbar_place = was;
+                    }
+                }
+            }
+            Action::RulerBar => {
+                if !from_ui && !crate::rulerbar::ruler_open() && crate::gamecap::fullscreen_foreground().is_some() && shared.settings().never_leave_fullscreen {
+                    message("Ruler bar", "It opens once the game isn't fullscreen (it would take the game out of fullscreen).");
+                } else {
+                    crate::rulerbar::toggle_ruler();
+                }
+            }
+            Action::AbortRecording => {
+                if cancel_pending(shared) {
+                    return true;
+                }
+                let rec = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| x.recording.take()));
+                if let Some(rec) = rec {
+                    recording_over();
+                    finish_later(crate::record::abort(shared.clone(), rec));
+                }
+            }
+            Action::TopMost => toggle_top_most(shared),
+            Action::Borderless => toggle_borderless(shared),
+            _ => return false,
         }
-        Action::LastRegion if settings.last_region.is_some() => {
-            let [x, y, w, h] = settings.last_region.unwrap_or_default();
-            let r = Rect { x, y, w, h };
-            finish(&shared, screen_picture(r, cursor), front, false, "Last region");
-        }
-        Action::ScrollingCapture => {
-            if let Some((screen, full)) = whole_screen(&shared) {
-                let skip = [HOST_HWND.load(Ordering::SeqCst)];
-                SCROLL_OK.with(|c| c.set(true));
-                let picked = select_region(&full, screen, capture::visible_windows(&skip));
-                SCROLL_OK.with(|c| c.set(false));
-                if let Some(sel) = picked {
+    }
+    true
+}
+
+/// The captures that only Windows has. `hide`: Sharecrab's window comes back after it.
+pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &crate::settings::Settings, front: NameInfo, hide: bool) {
+    let cursor = settings.show_cursor;
+    unsafe {
+        match action {
+            Action::ScrollingCapture => {
+                if let Some(Picked { area: sel, picture }) = pick_area(shared, Pick::Scrolling) {
                     let info = picked_info(sel, front);
                     let wheel = SCROLL_ASKED.with(|a| a.take()).unwrap_or(0);
-                    let crop = image::imageops::crop_imm(&full, (sel.x - screen.x) as u32,
-                        (sel.y - screen.y) as u32, sel.w as u32, sel.h as u32).to_image();
-                    let start = ScrollStart { first: Some(crop), by_hand: wheel != 0, hold: wheel != 0, wheel };
-                    match scrolling_capture(&shared, sel, start) {
-                        Some(img) => finish(&shared, Some(img), info, false, "Scrolling capture"),
-                        None => {}
+                    let start = ScrollStart { first: Some(picture), by_hand: wheel != 0, hold: wheel != 0, wheel };
+                    if let Some(img) = scrolling_capture(shared, sel, start) {
+                        finish(shared, Some(img), info, false, "Scrolling capture");
                     }
                 }
             }
-        }
-        Action::AnalyzeImage | Action::PinRegion => {
-            if let Some((screen, full)) = whole_screen(&shared) {
-                let skip = [HOST_HWND.load(Ordering::SeqCst)];
-                if let Some(sel) = select_region(&full, screen, capture::visible_windows(&skip)) {
-                    let crop = image::imageops::crop_imm(&full, (sel.x - screen.x) as u32, (sel.y - screen.y) as u32, sel.w as u32, sel.h as u32).to_image();
-                    if action == Action::PinRegion {
-                        shared.send(Event::Pin(Box::new(crop)));
-                    } else {
-                        tasks::start_analysis(shared.clone(), crop);
-                    }
+            Action::RecordCustomRegion | Action::RecordGifCustomRegion => {
+                if let Some(r) = fixed_region(shared) {
+                    begin_recording(shared, settings, Planned { area: r, gif: action == Action::RecordGifCustomRegion, window: None, game: false, info: front });
                 }
             }
-        }
-        Action::Ruler => {
-            if let Some((screen, full)) = whole_screen(&shared) {
-                if let Some(sel) = select_region(&full, screen, Vec::new()) {
-                    let d = ((sel.w as f64).powi(2) + (sel.h as f64).powi(2)).sqrt();
-                    let angle = (sel.h as f64).atan2(sel.w as f64).to_degrees();
-                    let text = format!("{} \u{00D7} {} px", sel.w, sel.h);
-                    let shared = shared.clone();
-                    tasks::after_saves(move || {
-                        let copied = if tasks::copy_text(&text) { " (copied)" } else { "" };
-                        shared.send(Event::Status(format!("{text}{copied} \u{00B7} from {}, {} \u{00B7} diagonal {d:.0} px at {angle:.1}\u{00B0}", sel.x, sel.y)));
-                    });
+            Action::RecordActiveWindow | Action::RecordGifActiveWindow => {
+                let w = capture::foreground_window();
+                match capture::window_rect(w).and_then(|r| r.intersect(&capture::virtual_screen())) {
+                    Some(r) => begin_recording(shared, settings, Planned { area: r, gif: action == Action::RecordGifActiveWindow, window: capture::picked_window(w, r), game: false, info: name_info(w) }),
+                    None => shared.send(Event::Failed("No active window to record.".into())),
                 }
             }
-        }
-        Action::CustomRegion => {
-            if let Some(r) = fixed_region(&shared) {
-                finish(&shared, screen_picture(r, cursor), front, false, "Fixed region");
-            }
-        }
-        Action::RecordCustomRegion | Action::RecordGifCustomRegion => {
-            if let Some(r) = fixed_region(&shared) {
-                begin_recording(&shared, &settings, Planned { area: r, gif: action == Action::RecordGifCustomRegion, window: None, game: false, info: front });
-            }
-        }
-        Action::RecordActiveWindow | Action::RecordGifActiveWindow => {
-            let w = capture::foreground_window();
-            match capture::window_rect(w).and_then(|r| r.intersect(&capture::virtual_screen())) {
-                Some(r) => begin_recording(&shared, &settings, Planned { area: r, gif: action == Action::RecordGifActiveWindow, window: capture::picked_window(w, r), game: false, info: name_info(w) }),
-                None => shared.send(Event::Failed("No active window to record.".into())),
-            }
-        }
-        Action::Region | Action::LastRegion => {
-            if let Some((screen, full)) = whole_screen(&shared) {
+            Action::RegionLive => {
+                // Picked on the live screen; the picture is taken once the layer is gone.
+                let screen = capture::virtual_screen();
                 let skip = [HOST_HWND.load(Ordering::SeqCst)];
-                let windows = capture::visible_windows(&skip);
-                // Turning the wheel while dragging starts a scrolling capture of the area.
-                SCROLL_OK.with(|c| c.set(true));
-                let picked = select_region(&full, screen, windows);
-                SCROLL_OK.with(|c| c.set(false));
-                if let Some(sel) = picked {
+                if let Some(sel) = crate::livepick::pick(screen, capture::visible_windows(&skip)) {
                     if let Ok(mut s) = shared.settings.lock() {
                         s.last_region = Some([sel.x, sel.y, sel.w, sel.h]);
                     }
-                    let crop = image::imageops::crop_imm(
-                        &full,
-                        (sel.x - screen.x) as u32,
-                        (sel.y - screen.y) as u32,
-                        sel.w as u32,
-                        sel.h as u32,
-                    )
-                    .to_image();
                     let info = picked_info(sel, front);
-                    if let Some(wheel) = SCROLL_ASKED.with(|a| a.take()) {
-                        // Keep the pre-wheel frame even if the page is already moving.
-                        let start = ScrollStart { first: Some(crop), by_hand: true, hold: true, wheel };
-                        if let Some(img) = scrolling_capture(&shared, sel, start) {
-                            finish(&shared, Some(img), info, false, "Scrolling capture");
+                    // Let the screen redraw without the layer (two frames at 60 Hz and more).
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    if let Some(wheel) = crate::livepick::take_scroll() {
+                        // The wheel turned while dragging: a scrolling capture of the area.
+                        let start = ScrollStart { first: None, by_hand: true, hold: true, wheel };
+                        if let Some(img) = scrolling_capture(shared, sel, start) {
+                            finish(shared, Some(img), info, false, "Scrolling capture");
                         }
                     } else {
-                        // A window was clicked: only that window.
-                        let window = window_alone(sel, false);
-                        finish_with(&shared, now_or_later(hide, move || window.and_then(|w| w()).or(Some(crop))), info, false, "Region");
+                        match window_alone(sel, cursor) {
+                            Some(w) => finish_with(shared, now_or_later(hide, move || w().or_else(|| capture::grab(sel, cursor))), info, false, "Region"),
+                            None => finish(shared, screen_picture(sel, cursor), info, false, "Region"),
+                        }
                     }
                 }
             }
-        }
-        Action::RegionLive => {
-            // Picked on the live screen; the picture is taken once the layer is gone.
-            let screen = capture::virtual_screen();
-            let skip = [HOST_HWND.load(Ordering::SeqCst)];
-            if let Some(sel) = crate::livepick::pick(screen, capture::visible_windows(&skip)) {
-                if let Ok(mut s) = shared.settings.lock() {
-                    s.last_region = Some([sel.x, sel.y, sel.w, sel.h]);
-                }
-                let info = picked_info(sel, front);
-                // Let the screen redraw without the layer (two frames at 60 Hz and more).
-                std::thread::sleep(std::time::Duration::from_millis(60));
-                if let Some(wheel) = crate::livepick::take_scroll() {
-                    // The wheel turned while dragging: a scrolling capture of the area.
-                    let start = ScrollStart { first: None, by_hand: true, hold: true, wheel };
-                    if let Some(img) = scrolling_capture(&shared, sel, start) {
-                        finish(&shared, Some(img), info, false, "Scrolling capture");
-                    }
-                } else {
-                    match window_alone(sel, cursor) {
-                        Some(w) => finish_with(&shared, now_or_later(hide, move || w().or_else(|| capture::grab(sel, cursor))), info, false, "Region"),
-                        None => finish(&shared, screen_picture(sel, cursor), info, false, "Region"),
+            Action::ColorPicker => {
+                if let Some((screen, full)) = whole_screen(shared) {
+                    if let Some((x, y)) = pick_point(&full, screen) {
+                        let p = full.get_pixel((x - screen.x) as u32, (y - screen.y) as u32);
+                        let hex = format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2]);
+                        let shared = shared.clone();
+                        tasks::after_saves(move || {
+                            let copied = tasks::copy_text(&hex);
+                            shared.send(Event::ColorPicked(hex, copied));
+                        });
                     }
                 }
             }
-        }
-        Action::ColorPicker => {
-            if let Some((screen, full)) = whole_screen(&shared) {
-                if let Some((x, y)) = pick_point(&full, screen) {
-                    let p = full.get_pixel((x - screen.x) as u32, (y - screen.y) as u32);
-                    let hex = format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2]);
-                    let shared = shared.clone();
-                    tasks::after_saves(move || {
-                        let copied = tasks::copy_text(&hex);
-                        shared.send(Event::ColorPicked(hex, copied));
-                    });
+            Action::RecordVideo | Action::RecordGif => {
+                let gif = action == Action::RecordGif;
+                if let Some(Picked { area: sel, .. }) = pick_area(shared, Pick::AreaOrWindow) {
+                    let window = capture::window_picked(sel, &[HOST_HWND.load(Ordering::SeqCst)]).and_then(|w| capture::picked_window(w, sel));
+                    begin_recording(shared, settings, Planned { area: sel, gif, window, game: false, info: picked_info(sel, front) });
                 }
             }
+            _ => {}
         }
-        Action::QrScan => {
-            if let Some((screen, full)) = whole_screen(&shared) {
-                let skip = [HOST_HWND.load(Ordering::SeqCst)];
-                let windows = capture::visible_windows(&skip);
-                if let Some(sel) = select_region(&full, screen, windows) {
-                    let crop = image::imageops::crop_imm(&full, (sel.x - screen.x) as u32, (sel.y - screen.y) as u32, sel.w as u32, sel.h as u32).to_image();
-                    let shared = shared.clone();
-                    tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&crop))));
-                }
-            }
-        }
-        Action::Ocr => {
-            // Pick an area of the frozen screen, then read its text (nothing is saved).
-            if let Some((screen, full)) = whole_screen(&shared) {
-                let skip = [HOST_HWND.load(Ordering::SeqCst)];
-                let windows = capture::visible_windows(&skip);
-                if let Some(sel) = select_region(&full, screen, windows) {
-                    let crop = image::imageops::crop_imm(
-                        &full,
-                        (sel.x - screen.x) as u32,
-                        (sel.y - screen.y) as u32,
-                        sel.w as u32,
-                        sel.h as u32,
-                    )
-                    .to_image();
-                    tasks::start_ocr(shared.clone(), crop);
-                }
-            }
-        }
-        Action::RecordVideo | Action::RecordGif => {
-            let gif = action == Action::RecordGif;
-            if let Some((screen, full)) = whole_screen(&shared) {
-                let skip = [HOST_HWND.load(Ordering::SeqCst)];
-                let windows = capture::visible_windows(&skip);
-                if let Some(sel) = select_region(&full, screen, windows) {
-                    let window = capture::window_picked(sel, &skip).and_then(|w| capture::picked_window(w, sel));
-                    begin_recording(&shared, &settings, Planned { area: sel, gif, window, game: false, info: picked_info(sel, front) });
-                }
-            }
-        }
-        _ => {}
     }
-    if hide {
-        // (Behind the program that came to the front while an area was picked.)
-        ShowWindow(main, if crate::livepick::take_left() { SW_SHOWNA } else { SW_SHOW });
-    }
-    set_busy(false);
+}
+
+/// An area of the frozen screen, picked by the person. None: called off, or the screen can't be read.
+pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
+    let (screen, full) = whole_screen(shared)?;
+    let windows = if pick == Pick::Area { Vec::new() } else { capture::visible_windows(&[HOST_HWND.load(Ordering::SeqCst)]) };
+    SCROLL_OK.with(|c| c.set(pick == Pick::Scrolling));
+    let picked = unsafe { select_region(&full, screen, windows) };
+    SCROLL_OK.with(|c| c.set(false));
+    let sel = picked?;
+    let picture = image::imageops::crop_imm(&full, (sel.x - screen.x) as u32, (sel.y - screen.y) as u32, sel.w as u32, sel.h as u32).to_image();
+    Some(Picked { area: sel, picture })
+}
+
+/// The wheel was turned while an area was picked: a scrolling capture of it, with `crop` as its first
+/// picture. Else `crop` is given back.
+pub fn scroll_if_asked(shared: &Arc<Shared>, sel: Rect, crop: RgbaImage) -> Result<Option<RgbaImage>, RgbaImage> {
+    let Some(wheel) = SCROLL_ASKED.with(|a| a.take()) else { return Err(crop) };
+    // Keep the pre-wheel frame even if the page is already moving.
+    let start = ScrollStart { first: Some(crop), by_hand: true, hold: true, wheel };
+    Ok(unsafe { scrolling_capture(shared, sel, start) })
+}
+
+/// A fullscreen game is in front, and the capture was made from it. False: none is.
+pub fn took_from_game(shared: &Arc<Shared>, action: Action, settings: &crate::settings::Settings, front: &NameInfo) -> bool {
+    let Some(mon) = crate::gamecap::fullscreen_foreground() else { return false };
+    unsafe { game_action(shared, action, mon, settings.show_cursor, settings, front.clone()) };
+    true
 }
 
 /// A picked area that is a window (clicked in region selection): only that window, as the
 /// active-window capture takes it, so its see-through border and whatever is behind or in front of
 /// it stay out, and its round corners are see-through. None for any other area.
-unsafe fn window_alone(sel: Rect, cursor: bool) -> Option<impl FnOnce() -> Option<RgbaImage> + Send> {
+pub fn window_alone(sel: Rect, cursor: bool) -> Option<Box<dyn FnOnce() -> Option<RgbaImage> + Send>> {
     let w = capture::window_picked(sel, &[HOST_HWND.load(Ordering::SeqCst)])?;
     let (drawn, round) = (capture::window_only(w, sel, cursor), capture::corner_radius(w));
-    Some(move || {
+    Some(Box::new(move || {
         let mut img = drawn()?;
         if let Some(rad) = round {
             crate::imgtools::round_corners(&mut img, rad);
         }
         crate::applog::line("Picked window drawn by itself.");
         Some(img)
-    })
-}
-
-/// Makes a picture on another thread, begun at once; what this returns waits for it. `now`: it's made
-/// here, as Sharecrab's window comes back right after this and could be in it.
-fn now_or_later(now: bool, picture: impl FnOnce() -> Option<RgbaImage> + Send + 'static) -> Box<dyn FnOnce() -> Option<RgbaImage> + Send> {
-    if now {
-        let picture = picture();
-        return Box::new(move || picture);
-    }
-    let made = std::thread::spawn(picture);
-    Box::new(move || made.join().ok().flatten())
+    }))
 }
 
 /// Captures while a fullscreen game is in front: no area picker and no windows, so the game
@@ -1904,26 +1695,6 @@ unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: b
         }
         _ => {}
     }
-}
-
-static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// A capture is being made, or waits out its delay.
-pub fn busy() -> bool {
-    BUSY.load(Ordering::SeqCst) || DELAYED.load(Ordering::SeqCst)
-}
-
-fn set_busy(b: bool) {
-    BUSY.store(b, Ordering::SeqCst);
-    DELAYED.store(HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.delayed.is_some())), Ordering::SeqCst);
-    HOST.with(|h| {
-        if let Some(host) = h.borrow_mut().as_mut() {
-            host.busy = b;
-            if !b {
-                host.shared.send(Event::CaptureOver);
-            }
-        }
-    });
 }
 
 unsafe fn stop_recording(shared: &Arc<Shared>) {
@@ -2308,27 +2079,6 @@ unsafe fn begin_recording(shared: &Arc<Shared>, settings: &crate::settings::Sett
     }
 }
 
-/// The fixed region from the settings (kept on the screens there are now). Without one yet, it's
-/// picked once on screen and kept.
-unsafe fn fixed_region(shared: &Arc<Shared>) -> Option<Rect> {
-    let screen = capture::virtual_screen();
-    if let Some([x, y, w, h]) = shared.settings().custom_region {
-        let on_screen = Rect { x, y, w, h }.intersect(&screen).filter(|r| r.w > 1 && r.h > 1);
-        if on_screen.is_none() {
-            shared.send(Event::Failed("Your fixed region is on a screen that isn't connected. Settings › Capture changes it.".into()));
-        }
-        return on_screen;
-    }
-    let (screen, full) = whole_screen(shared)?;
-    let skip = [HOST_HWND.load(Ordering::SeqCst)];
-    let sel = select_region(&full, screen, capture::visible_windows(&skip))?;
-    if let Ok(mut s) = shared.settings.lock() {
-        s.custom_region = Some([sel.x, sel.y, sel.w, sel.h]);
-    }
-    shared.send(Event::Status("Kept as your fixed region; Settings › Capture changes it.".into()));
-    Some(sel)
-}
-
 unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
     let Planned { area, gif, window, game, info } = plan;
     // Windows lets a program read a screen only once at a time. (It starts again by itself.)
@@ -2571,7 +2321,7 @@ unsafe fn switch_replay() {
     shared.send(Event::Status(if s.replay { "Replay is on." } else { "Replay is off. What it kept is gone." }.into()));
 }
 
-unsafe fn save_replay(shared: &Arc<Shared>) {
+pub fn save_replay(shared: &Arc<Shared>) {
     let saver = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.replay.as_ref().map(|r| r.1.saver())));
     match saver {
         Some(saver) => {
@@ -2583,64 +2333,13 @@ unsafe fn save_replay(shared: &Arc<Shared>) {
     }
 }
 
-unsafe fn finish(shared: &Arc<Shared>, img: Option<RgbaImage>, info: NameInfo, window: bool, source: &'static str) {
-    let Some(img) = img else {
-        shared.send(Event::Failed(UNREAD.into()));
-        return;
-    };
-    finish_with(shared, move || Some(img), info, window, source);
-}
-
-/// The same with a picture that is still being made (by the window itself, which can take its time):
-/// that is waited for on the thread that saves it.
-unsafe fn finish_with(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaImage> + Send + 'static, mut info: NameInfo, window: bool, source: &'static str) {
-    info.at = Some(crate::naming::taken_now());
-    let s = shared.settings();
-    if s.play_sound {
-        crate::extras::play_capture_sound();
-    }
-    // Windows would pull a fullscreen game out of fullscreen: no menus, windows, editor or pin then.
-    let in_game = s.never_leave_fullscreen && crate::gamecap::fullscreen_foreground().is_some();
-    let mut steps = tasks::Steps::from(&s);
-    if s.quick_task_menu && !in_game {
-        match quick_task_menu() {
-            Some(chosen) => steps = chosen,
-            None => return,
-        }
-    }
-    if in_game {
-        (steps.pin, steps.annotate) = (false, false);
-    }
-    let review = s.after_capture_window && !in_game;
-    // (The dialog belongs in front, before Sharecrab's window comes back: that one is waited for here.)
-    let here = steps.save_dialog && !review && !steps.annotate;
-    let shared = shared.clone();
-    let rest = move || {
-        let Some(img) = picture() else { return shared.send(Event::Failed(UNREAD.into())) };
-        let pending = |steps| crate::editor::Pending { info: info.clone(), window, source: source.into(), steps: Some(steps) };
-        if review {
-            return shared.send(Event::AfterCaptureWindow(Box::new((img, pending(steps)))));
-        }
-        if steps.pin {
-            shared.send(Event::Pin(Box::new(img.clone())));
-        }
-        if steps.annotate {
-            // The editor's Done button runs the remaining after-capture steps.
-            return shared.send(Event::EditCapture(Box::new((img, pending(steps)))));
-        }
-        tasks::after_capture_with(&shared, img, info, window, source, steps);
-    };
-    if here {
-        tasks::saves_done();
-        rest();
-    } else {
-        tasks::save_in_order(rest);
-    }
-}
-
 /// The quick task menu: right after a capture, a menu at the pointer says what to do with
 /// it. None: called off (the capture is dropped).
-unsafe fn quick_task_menu() -> Option<tasks::Steps> {
+pub fn quick_task_menu() -> Option<tasks::Steps> {
+    unsafe { task_menu() }
+}
+
+unsafe fn task_menu() -> Option<tasks::Steps> {
     let host = HOST_HWND.load(Ordering::SeqCst) as HWND;
     let menu = CreatePopupMenu();
     let tasks = tasks::quick_tasks();
@@ -2659,11 +2358,11 @@ unsafe fn quick_task_menu() -> Option<tasks::Steps> {
 }
 
 /// A picture of a window that's in front.
-unsafe fn window_picture(w: HWND, r: Rect, s: &crate::settings::Settings, now: bool) -> Box<dyn FnOnce() -> Option<RgbaImage> + Send> {
+pub fn window_picture(w: HWND, r: Rect, s: &crate::settings::Settings, now: bool) -> Box<dyn FnOnce() -> Option<RgbaImage> + Send> {
     let cursor = s.show_cursor;
     // See-through corners and the shadow, when wanted (the window must be in front).
     if s.window_transparent {
-        let picture = transparent_window(w, r).or_else(|| screen_picture(r, cursor));
+        let picture = unsafe { transparent_window(w, r) }.or_else(|| screen_picture(r, cursor));
         return Box::new(move || picture);
     }
     // Only the window: drawn by itself, so nothing behind it or on top of it comes along (the
@@ -2681,13 +2380,13 @@ unsafe fn window_picture(w: HWND, r: Rect, s: &crate::settings::Settings, now: b
 
 /// Capture one window: bring it to the front, then take its picture.
 unsafe fn capture_window(target: HWND) {
-    let Some((shared, main, busy)) = HOST.with(|h| h.borrow().as_ref().map(|x| (x.shared.clone(), main_window(), x.busy))) else {
+    let (Some(shared), main) = (shared(), main_window()) else {
         return;
     };
-    if busy || IsWindow(target) == 0 {
+    if actions::capturing() || IsWindow(target) == 0 {
         return;
     }
-    set_busy(true);
+    set_busy(&shared, true);
     let hide = !main.is_null() && IsWindowVisible(main) != 0 && IsIconic(main) == 0;
     if hide {
         ShowWindow(main, SW_HIDE);
@@ -2710,12 +2409,9 @@ unsafe fn capture_window(target: HWND) {
     if hide {
         ShowWindow(main, SW_SHOW);
     }
-    set_busy(false);
+    set_busy(&shared, false);
 }
 
-/// Auto capture: a capture every N seconds until switched off.
-/// Every hotkey but the one that switches them back on is off.
-static HOTKEYS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Windows made borderless: their style and place before.
 static BORDERLESS: std::sync::Mutex<Vec<(isize, isize, Rect)>> = std::sync::Mutex::new(Vec::new());
 
@@ -2740,19 +2436,19 @@ fn is_shell(w: HWND) -> bool {
 
 /// A window's program and title, for the file name. The desktop, the taskbar and Sharecrab (its viewer
 /// too) aren't named as programs.
-fn name_info(w: HWND) -> NameInfo {
+pub fn name_info(w: HWND) -> NameInfo {
     let wi = capture::window_info(w);
     let named = !is_shell(w) && !wi.process.to_lowercase().contains("sharecrab");
     NameInfo { process: if named { wi.process } else { String::new() }, title: wi.title, ..Default::default() }
 }
 
 /// Those of the program in front.
-unsafe fn program_in_front() -> NameInfo {
-    active_program().map(name_info).unwrap_or_default()
+pub fn program_in_front() -> NameInfo {
+    unsafe { active_program() }.map(name_info).unwrap_or_default()
 }
 
 /// Those of the window that was picked; for another area, of the program that was in front.
-unsafe fn picked_info(sel: Rect, front: NameInfo) -> NameInfo {
+pub fn picked_info(sel: Rect, front: NameInfo) -> NameInfo {
     capture::window_picked(sel, &[HOST_HWND.load(Ordering::SeqCst)]).map(|w| name_info(w)).unwrap_or(front)
 }
 
@@ -2841,50 +2537,6 @@ pub fn set_on_top(w: isize, on: bool) -> Result<(), String> {
         Ok(())
     } else {
         Err("That window doesn't allow it (it may run as administrator).".into())
-    }
-}
-
-unsafe fn toggle_auto_capture(shared: &Arc<Shared>) {
-    let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
-    if AUTO_ON.swap(false, Ordering::SeqCst) {
-        KillTimer(h, AUTO_TIMER);
-        shared.send(Event::AutoCapture(false));
-    } else {
-        let secs = shared.settings().auto_capture_secs.clamp(1, 86_400);
-        SetTimer(h, AUTO_TIMER, secs * 1000, None);
-        AUTO_ON.store(true, Ordering::SeqCst);
-        shared.send(Event::AutoCapture(true));
-    }
-}
-
-unsafe fn auto_capture_tick() {
-    let Some((shared, busy)) = HOST.with(|h| h.borrow().as_ref().map(|x| (x.shared.clone(), x.busy))) else {
-        return;
-    };
-    // (On a slow drive: not more than it can take.)
-    if busy || tasks::saving() {
-        return;
-    }
-    let s = shared.settings();
-    let r = match (s.auto_capture_last_region, s.last_region) {
-        (true, Some([x, y, w, h])) => Rect { x, y, w, h },
-        _ => capture::virtual_screen(),
-    };
-    // Straight to the after-capture steps: no editor or pin popping up every time.
-    let img = crate::gamecap::fullscreen_foreground()
-        .filter(|m| s.never_leave_fullscreen && *m == r)
-        .and_then(crate::gamecap::grab_monitor)
-        .or_else(|| capture::grab(r, s.show_cursor));
-    // Said once, not at each picture (the screen can be locked for hours).
-    static UNREAD_BEFORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let told = UNREAD_BEFORE.swap(img.is_none(), Ordering::SeqCst);
-    match img {
-        Some(img) => {
-            let info = NameInfo { at: Some(crate::naming::taken_now()), ..program_in_front() };
-            tasks::save_in_order(move || tasks::after_capture(&shared, img, info, false, tasks::AUTO))
-        }
-        None if told => {}
-        None => shared.send(Event::Failed("Auto capture couldn't read the screen.".into())),
     }
 }
 
@@ -3000,25 +2652,6 @@ fn say(icon: u32, title: &str, text: &str) {
         }
         unsafe { notify_as(icon, title, text) };
     }
-}
-
-/// Upload the file a copied link points to.
-fn upload_link(shared: &Arc<Shared>) {
-    let link = tasks::from_clipboard(|mut c| c.get_text().ok()).unwrap_or_default();
-    let link = link.trim();
-    if link.starts_with("http://") || link.starts_with("https://") {
-        tasks::upload_from_link(shared.clone(), link.to_string());
-    } else {
-        shared.send(Event::Failed("Copy a link (http:// or https://) first, then use this hotkey; Upload › Upload from a link also takes one typed in.".into()));
-    }
-}
-
-fn upload_clipboard(shared: &Arc<Shared>) {
-    let shared = shared.clone();
-    tasks::after_saves(move || match tasks::read_clipboard() {
-        Some(c) => tasks::upload_content_here(&shared, c),
-        None => shared.send(Event::Failed("The clipboard has no picture, file or text to upload.".into())),
-    });
 }
 
 // ---------------------------------------------------------------- region picker

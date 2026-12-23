@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 //! Sharecrab: a small, fast screen capture and sharing tool.
 
+#[cfg(windows)]
+mod actions;
 mod analyze;
 mod audio;
 mod applog;
