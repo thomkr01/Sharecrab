@@ -7,6 +7,8 @@ use image::RgbaImage;
 use sharecrab_linux::{around, screens, windows, Picture, Place, Screen};
 use sharecrab_picker::desk::{self, Area, Desk};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// The screens on that plane.
 pub struct Plane {
@@ -165,15 +167,23 @@ pub fn grab(r: Rect, with_cursor: bool) -> Option<RgbaImage> {
     plane.cut(pictures, r)
 }
 
-/// The window in front has this number; no other window can be told apart.
-const FRONT: isize = 1;
-
-pub fn foreground_window() -> isize {
-    FRONT
+/// A window to capture.
+#[derive(Clone, Copy)]
+pub enum Window {
+    Front,
+    /// It came to the front, and is here. (A dialog of it can be before it.)
+    Raised(Place),
 }
 
-pub fn window_rect(_: isize) -> Option<Rect> {
-    let place = around::front().inspect_err(|e| crate::applog::line(&format!("Error: the active window isn't told: {e:#}"))).ok().flatten()?.place;
+pub fn foreground_window() -> Window {
+    Window::Front
+}
+
+pub fn window_rect(w: Window) -> Option<Rect> {
+    let place = match w {
+        Window::Front => around::front().inspect_err(|e| crate::applog::line(&format!("Error: the active window isn't told: {e:#}"))).ok().flatten()?.place,
+        Window::Raised(place) => place,
+    };
     let plane = Plane::now()?;
     plane.rect_of_place(place).intersect(&plane.whole())
 }
@@ -191,8 +201,36 @@ impl PickedWindow {
     }
 }
 
+/// The windows of the last list, each with what the desktop knows it by.
+static LISTED: Mutex<Option<(Instant, Vec<(String, String)>)>> = Mutex::new(None);
+
+/// The windows of other programs, each with its number in this list. An open menu asks at each frame,
+/// so the desktop is asked again only after a while.
 pub fn window_list() -> Vec<(isize, String)> {
-    Vec::new()
+    if around::can() != sharecrab_linux::Can::Yes {
+        return Vec::new();
+    }
+    let mut listed = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if listed.as_ref().is_none_or(|l| l.0.elapsed() > Duration::from_secs(2)) {
+        let now = around::list().unwrap_or_else(|e| {
+            crate::applog::line(&format!("Error: the windows couldn't be listed: {e:#}"));
+            Vec::new()
+        });
+        *listed = Some((Instant::now(), now));
+    }
+    (0..).zip(listed.iter().flat_map(|l| &l.1)).map(|(n, w)| (n, w.1.clone())).collect()
+}
+
+/// What the desktop knows a window from the last list by.
+pub fn listed(number: isize) -> Option<String> {
+    let listed = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
+    Some(listed.as_ref()?.1.get(number as usize)?.0.clone())
+}
+
+/// Brings a window to the front. None: it doesn't come.
+pub fn raise(id: &str) -> Option<Window> {
+    let place = around::raise(id).inspect_err(|e| crate::applog::line(&format!("Error: a window doesn't come to the front: {e:#}")));
+    place.ok().map(Window::Raised)
 }
 
 #[cfg(test)]

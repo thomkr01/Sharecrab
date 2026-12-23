@@ -7,10 +7,10 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use async_io::{Async, Timer};
 use futures_lite::{FutureExt, future::block_on};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use zbus::{Connection, connection};
 
 use super::front;
@@ -57,6 +57,7 @@ struct Window {
     frameless: bool,
     everywhere: bool,
     old: bool,
+    seen: bool,
     owner: Option<Owner>,
 }
 
@@ -68,7 +69,29 @@ pub struct Look {
 }
 
 pub fn look() -> Result<Look> {
-    let (running, told) = block_on(Running::new(false))?;
+    let mut told: Told = ask(None)?;
+    told.windows.retain(|window| window.seen);
+    Ok(Look {
+        windows: told.windows.into_iter().map(seen).collect(),
+        screen: told.screen,
+    })
+}
+
+/// Also those that are minimised or on other workspaces.
+pub fn all() -> Result<Vec<Seen>> {
+    let told: Told = ask(None)?;
+    Ok(told.windows.into_iter().map(seen).collect())
+}
+
+pub fn raise(id: &str) -> Result<()> {
+    let found: bool = ask(Some(id))?;
+    ensure!(found, "that window is gone");
+    Ok(())
+}
+
+/// Runs the script for one answer. `raise`: it brings this window to the front.
+fn ask<T: DeserializeOwned>(raise: Option<&str>) -> Result<T> {
+    let (running, told) = block_on(Running::new(false, raise))?;
     let late = async {
         Timer::after(LONGEST_WAIT).await;
         None
@@ -76,16 +99,12 @@ pub fn look() -> Result<Look> {
     let said = block_on(async { told.recv().await.ok() }.or(late));
     let said = said.context("KWin did not answer")?;
     drop(running);
-    let told: Told = serde_json::from_str(&said)?;
-    Ok(Look {
-        windows: told.windows.into_iter().map(seen).collect(),
-        screen: told.screen,
-    })
+    Ok(serde_json::from_str(&said)?)
 }
 
 /// Tells each new place of the pointer, until `stopped` has something to say or `moved` fails.
 pub fn follow(stopped: &UnixStream, mut moved: impl FnMut((i32, i32)) -> Result<()>) -> Result<()> {
-    let (_running, told) = block_on(Running::new(true))?;
+    let (_running, told) = block_on(Running::new(true, None))?;
     let stopped = Async::new(stopped.try_clone()?)?;
     let over = async || {
         let _ = stopped.readable().await;
@@ -153,7 +172,10 @@ struct Running {
 }
 
 impl Running {
-    async fn new(follow: bool) -> Result<(Self, async_channel::Receiver<String>)> {
+    async fn new(
+        follow: bool,
+        raise: Option<&str>,
+    ) -> Result<(Self, async_channel::Receiver<String>)> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let (tell, told) = async_channel::bounded(1);
         let connection = connection::Builder::session()
@@ -167,7 +189,10 @@ impl Running {
         // KWin takes a script only as a file. It has read it once it runs.
         let folder = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
         let file = folder.join(format!("{name}.js"));
-        let script = format!("const NAME = \"{own}\";\nconst FOLLOW = {follow};\n{SCRIPT}");
+        let raise = serde_json::to_string(&raise)?;
+        let script = format!(
+            "const NAME = \"{own}\";\nconst FOLLOW = {follow};\nconst RAISE = {raise};\n{SCRIPT}"
+        );
         std::fs::write(&file, script)?;
         let running = Self {
             connection: connection.clone(),

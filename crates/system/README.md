@@ -42,7 +42,7 @@ Linux.
 | `notices` | `can()`, `show(title, text, picture, clicked)`, `offer(title, text, buttons, pressed)` |
 | `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |
 | `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `Presses`, `Keyboard::give_to(window)` |
-| `around` | `can()`, `can_point()`, `windows()`, `places()`, `front()`, `picture(pointer)` |
+| `around` | `can()`, `can_point()`, `windows()`, `places()`, `front()`, `picture(pointer)`, `list()`, `raise(id)` |
 | `ring` | `can()`, `Ring::new(draw, ended)` |
 | `backdrop` | `can()`, `front()` |
 | `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |

@@ -136,7 +136,6 @@ const LEFT_OUT: &[&str] = &[
     // Not made for Linux.
     "Play capture sound",
     "Never take me out of fullscreen games",
-    "Window",
     // The model that removes a background runs on the processor.
     "Use the graphics card",
     // The desktop chooses what opens a file.
@@ -154,7 +153,7 @@ pub fn shows(name: &str) -> bool {
         "Network monitor" => ping::can(),
         "Print" => opener::can_print(),
         "Capture windows see-through, with their shadow" => composited(),
-        "Window inspector" => sharecrab_linux::around::can() == sharecrab_linux::Can::Yes,
+        "Window" | "Window inspector" => sharecrab_linux::around::can() == sharecrab_linux::Can::Yes,
         "Pin to screen" => offers(Action::PinRegion),
         "Scrolling capture" => scrollui::scrolls(),
         "Actions toolbar" | "Buttons on the toolbar" => offers(Action::ActionsToolbar),

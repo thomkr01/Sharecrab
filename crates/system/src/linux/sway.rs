@@ -13,6 +13,7 @@ use super::front;
 use crate::{Place, Seen};
 
 const NAME: &[u8] = b"i3-ipc";
+const RUN: u32 = 0;
 const OUTPUTS: u32 = 3;
 const TREE: u32 = 4;
 /// Sway answers at once.
@@ -22,13 +23,14 @@ pub fn is_here() -> bool {
     std::env::var_os("SWAYSOCK").is_some_and(|socket| UnixStream::connect(socket).is_ok())
 }
 
-fn ask(what: u32) -> Result<Value> {
+fn ask(what: u32, with: &str) -> Result<Value> {
     let socket = std::env::var_os("SWAYSOCK").context("Sway has no socket")?;
     let mut sway = UnixStream::connect(socket)?;
     sway.set_read_timeout(Some(LONGEST_WAIT))?;
     let mut question = NAME.to_vec();
-    question.extend(0u32.to_ne_bytes());
+    question.extend(u32::try_from(with.len())?.to_ne_bytes());
     question.extend(what.to_ne_bytes());
+    question.extend(with.as_bytes());
     sway.write_all(&question)?;
     let mut head = [0; NAME.len() + 8];
     sway.read_exact(&mut head)?;
@@ -41,7 +43,7 @@ fn ask(what: u32) -> Result<Value> {
 
 /// The screen that the person works on.
 pub fn screen() -> Result<String> {
-    let outputs = ask(OUTPUTS)?;
+    let outputs = ask(OUTPUTS, "")?;
     let focused = list(&outputs).iter().find(|output| is(output, "focused"));
     let name = focused.and_then(|output| output["name"].as_str());
     Ok(name.context("Sway works on no screen")?.to_owned())
@@ -49,12 +51,32 @@ pub fn screen() -> Result<String> {
 
 /// The windows that are shown, the front one first.
 pub fn windows() -> Result<Vec<Seen>> {
-    Ok(seen(&ask(TREE)?))
+    Ok(seen(&ask(TREE, "")?))
+}
+
+/// Also those on other workspaces and behind other tabs.
+pub fn all() -> Result<Vec<Seen>> {
+    let mut found = Vec::new();
+    look_in(&ask(TREE, "")?, false, true, &mut found);
+    found.reverse();
+    found.sort_by_key(|(_, window)| !window.front);
+    Ok(found.into_iter().map(|(_, window)| window).collect())
+}
+
+pub fn raise(id: &str) -> Result<()> {
+    // The number goes into a command, so nothing else may.
+    let id: u64 = id.parse().context("no window has this number")?;
+    let done = ask(RUN, &format!("[con_id={id}] focus"))?;
+    ensure!(
+        list(&done).iter().all(|done| is(done, "success")),
+        "that window is gone"
+    );
+    Ok(())
 }
 
 fn seen(tree: &Value) -> Vec<Seen> {
     let mut found = Vec::new();
-    look_in(tree, false, &mut found);
+    look_in(tree, false, false, &mut found);
     // The tree has them from the back to the front.
     found.reverse();
     // A window that fills its screen lies over all others there.
@@ -62,17 +84,18 @@ fn seen(tree: &Value) -> Vec<Seen> {
     found.into_iter().map(|(_, window)| window).collect()
 }
 
-/// Goes through a part of the tree. `over`: it lies in a part that fills its screen.
-fn look_in(node: &Value, over: bool, found: &mut Vec<(bool, Seen)>) {
+/// Goes through a part of the tree. `over`: it lies in a part that fills its screen. `hidden`: windows
+/// that are not shown count too.
+fn look_in(node: &Value, over: bool, hidden: bool, found: &mut Vec<(bool, Seen)>) {
     let over = over || node["type"] != "workspace" && node["fullscreen_mode"].as_u64() > Some(0);
-    if node["pid"].is_u64() && is(node, "visible") {
+    if node["pid"].is_u64() && (hidden || is(node, "visible")) {
         found.push((over, window(node)));
     }
     // What floats lies over what doesn't.
     for part in ["nodes", "floating_nodes"] {
         list(&node[part])
             .iter()
-            .for_each(|node| look_in(node, over, found));
+            .for_each(|node| look_in(node, over, hidden, found));
     }
 }
 

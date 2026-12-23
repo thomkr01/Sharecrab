@@ -27,6 +27,8 @@ pub use crate::actions::{auto_capture_on, busy, do_action};
 
 enum Ask {
     Run(Action, bool),
+    /// Capture this window, by what the desktop knows it by.
+    Window(String),
     ShowMain,
     /// The tray icon, its tip or its menu has changed.
     Tray,
@@ -58,6 +60,13 @@ pub fn run(action: Action, from_ui: bool) {
         return;
     }
     ask(Ask::Run(action, from_ui));
+}
+
+/// Capture one particular window (picked from the list in the Capture menu).
+pub fn run_window(listed: isize) {
+    if let Some(id) = capture::listed(listed) {
+        ask(Ask::Window(id));
+    }
 }
 
 pub fn running() -> bool {
@@ -317,6 +326,7 @@ pub fn spawn(shared: Arc<Shared>) {
                     do_action(shared.clone(), action, from_ui);
                     renew(&shared, &icon);
                 }
+                Ok(Ask::Window(id)) => actions::capture_window(&shared, || capture::raise(&id)),
                 Ok(Ask::ShowMain) => actions::open_main(&shared),
                 Ok(Ask::Tray) => renew(&shared, &icon),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -809,9 +819,10 @@ fn pick_live(shared: &Arc<Shared>) -> Option<Rect> {
 }
 
 /// A picture of the window in front, as it is on the screen, or see-through with its shadow.
-pub fn window_picture(_: isize, r: Rect, s: &Settings, now: bool) -> Box<dyn FnOnce() -> Option<RgbaImage> + Send> {
+pub fn window_picture(_: capture::Window, r: Rect, s: &Settings, now: bool) -> Box<dyn FnOnce() -> Option<RgbaImage> + Send> {
     let cursor = s.show_cursor;
-    if s.window_transparent && super::composited() {
+    // (That one is made of the window in front, which can be a dialog of this one.)
+    if s.window_transparent && super::composited() && capture::window_rect(capture::Window::Front) == Some(r) {
         let both = backdrop::front().inspect_err(|e| crate::applog::line(&format!("Error: no see-through window: {e:#}"))).ok().flatten();
         let picture = both.and_then(|[white, black]| crate::imgtools::see_through(&white, &black)).or_else(|| screen_picture(r, cursor));
         return Box::new(move || picture);
@@ -825,7 +836,7 @@ pub fn program_in_front() -> NameInfo {
     NameInfo { process: if own { String::new() } else { front.program }, title: front.title, ..Default::default() }
 }
 
-pub fn name_info(_: isize) -> NameInfo {
+pub fn name_info(_: capture::Window) -> NameInfo {
     program_in_front()
 }
 
@@ -1005,7 +1016,6 @@ pub fn replay_megabytes(_: &Settings) -> usize {
 pub fn set_main_window(_: isize) {}
 /// The desktop tells of the hotkeys (`reload_hotkeys`).
 pub fn listen_keys() {}
-pub fn run_window(_: isize) {}
 
 #[cfg(test)]
 mod tests {

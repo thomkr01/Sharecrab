@@ -4,7 +4,7 @@
 pub use crate::replay::most_megabytes as replay_megabytes;
 pub use super::rulerbar::ruler_open;
 pub use super::screens::{highlighter_on, toggle_toolbar, toolbar_open, toolbar_place};
-use crate::actions::{self, do_action, fixed_region, finish, finish_with, now_or_later, open_main, set_busy, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
+use crate::actions::{self, do_action, fixed_region, finish, finish_with, now_or_later, open_main, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
 pub use crate::actions::{auto_capture_on, busy};
 use crate::capture::{self, Rect};
 use crate::naming::NameInfo;
@@ -2246,36 +2246,21 @@ pub fn window_picture(w: HWND, r: Rect, s: &crate::settings::Settings, now: bool
 
 /// Capture one window: bring it to the front, then take its picture.
 unsafe fn capture_window(target: HWND) {
-    let (Some(shared), main) = (shared(), main_window()) else {
+    let Some(shared) = shared().filter(|_| IsWindow(target) != 0) else {
         return;
     };
-    if actions::capturing() || IsWindow(target) == 0 {
-        return;
-    }
-    set_busy(&shared, true);
-    let hide = !main.is_null() && IsWindowVisible(main) != 0 && IsIconic(main) == 0;
-    if hide {
-        ShowWindow(main, SW_HIDE);
-    }
-    if IsIconic(target) != 0 {
-        // (Not waiting for a program that has stopped answering.)
-        ShowWindowAsync(target, SW_RESTORE);
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while IsIconic(target) != 0 && std::time::Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+    actions::capture_window(&shared, || {
+        if IsIconic(target) != 0 {
+            // (Not waiting for a program that has stopped answering.)
+            ShowWindowAsync(target, SW_RESTORE);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while IsIconic(target) != 0 && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
-    }
-    SetForegroundWindow(target);
-    std::thread::sleep(std::time::Duration::from_millis(350));
-    let s = shared.settings();
-    match capture::window_rect(target) {
-        Some(r) => finish_with(&shared, window_picture(target, r, &s, hide), name_info(target), true, "Window"),
-        None => shared.send(Event::Failed("That window can't be captured (it may be closed or off screen).".into())),
-    }
-    if hide {
-        ShowWindowAsync(main, SW_SHOW);
-    }
-    set_busy(&shared, false);
+        SetForegroundWindow(target);
+        Some(target)
+    });
 }
 
 /// Windows made borderless: their style and place before.

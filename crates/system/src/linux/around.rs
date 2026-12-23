@@ -1,9 +1,13 @@
 //! What is around the person: the windows of all programs with their places, and the pointer. X11
 //! tells both. On Wayland each desktop has a way of its own, and GNOME has none.
 
-use std::{os::unix::net::UnixStream, sync::OnceLock};
+use std::{
+    os::unix::net::UnixStream,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 use super::{Session, cast, cursor, front, kwin, screens, session, sway, windows, x11};
 use crate::{Can, Picture, Place, Seen};
@@ -100,6 +104,47 @@ fn screen() -> Result<Option<String>> {
     let mut screens = screens::list()?.into_iter();
     let there = screens.find(|screen| screen.place.holds(at));
     Ok(Some(there.context(NO_POINTER)?.name))
+}
+
+/// The windows of other programs, also those that are put away: what each is known by, and its title.
+pub fn list() -> Result<Vec<(String, String)>> {
+    let named = |windows: Vec<Seen>| {
+        let others = windows.into_iter();
+        let others = others.filter(|window| window.process != Some(std::process::id()));
+        others.map(|window| (window.id, window.title)).collect()
+    };
+    let all: Vec<_> = match way().context(NOBODY)? {
+        Way::X11 => {
+            let others = x11::others()?.into_iter();
+            others.map(|window| (window.id, window.title)).collect()
+        }
+        Way::Sway => named(sway::all()?),
+        Way::Kde => named(kwin::all()?),
+    };
+    Ok(all
+        .into_iter()
+        .filter(|(_, title)| !title.is_empty())
+        .collect())
+}
+
+/// Until a window that comes to the front is shown.
+const LONGEST_RAISE: Duration = Duration::from_secs(1);
+
+/// Brings a window from the list to the front, and tells where it is then.
+pub fn raise(id: &str) -> Result<Place> {
+    let id = match way().context(NOBODY)? {
+        Way::X11 => &x11::raise(id, LONGEST_RAISE)?,
+        Way::Sway => sway::raise(id).map(|()| id)?,
+        Way::Kde => kwin::raise(id).map(|()| id)?,
+    };
+    let end = Instant::now() + LONGEST_RAISE;
+    loop {
+        if let Some(window) = windows()?.into_iter().find(|window| window.id == id) {
+            return Ok(window.place);
+        }
+        ensure!(Instant::now() < end, "the window did not come to the front");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Tells each new place of the pointer on a Wayland desktop, in the desktop's units, until `stopped`

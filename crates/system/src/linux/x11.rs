@@ -7,6 +7,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -29,7 +30,8 @@ use x11rb::{
 
 use super::{film, front};
 use crate::{
-    Bound, Can, Change, Front, Heard, Key, Listening, OtherWindow, Picture, Place, Screen, Seen,
+    APP_ID, Bound, Can, Change, Front, Heard, Key, Listening, OtherWindow, Picture, Place, Screen,
+    Seen,
 };
 
 pub fn connect() -> Result<(RustConnection, Root)> {
@@ -484,6 +486,32 @@ impl Asking {
         Ok(process.filter(|_| machine == here.trim()))
     }
 
+    /// Whether it is this window, or a dialog of it.
+    fn is_part_of(&self, mut window: Option<Window>, whole: Window) -> Result<bool> {
+        // (Two windows can name each other.)
+        for _ in 0..8 {
+            match window {
+                Some(window) if window == whole => return Ok(true),
+                Some(part) => window = self.number(part, "WM_TRANSIENT_FOR")?,
+                None => break,
+            }
+        }
+        Ok(false)
+    }
+
+    /// Asks the window manager for something about this window.
+    fn wish(&self, id: &str, what: &str, with: [u32; 5]) -> Result<Window> {
+        let window = id.parse().context("no window has this number")?;
+        let shown = self.connection.get_window_attributes(window)?.reply();
+        shown.context("that window is gone")?;
+        let message = ClientMessageEvent::new(32, window, self.atom(what)?, with);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        self.connection
+            .send_event(false, self.root, mask, message)?
+            .check()?;
+        Ok(window)
+    }
+
     fn name(&self, window: Window) -> Result<Front> {
         let mut title = self.text(window, self.atom("_NET_WM_NAME")?)?;
         if title.is_empty() {
@@ -549,7 +577,10 @@ impl Asking {
                 return Ok(None);
             }
         }
-        if self.process(window)? == Some(std::process::id()) {
+        // Its process is told only for windows that also name their computer.
+        let names = self.text(window, AtomEnum::WM_CLASS.into())?;
+        let own = self.process(window)? == Some(std::process::id());
+        if own || names.split('\0').any(|name| name == APP_ID) {
             return Ok(None);
         }
         let states = self.numbers(window, "_NET_WM_STATE")?;
@@ -580,13 +611,17 @@ pub fn front() -> Result<Front> {
     }
 }
 
-/// The windows of other programs, in the window manager's order.
+/// The windows of other programs, the front one first.
 pub fn others() -> Result<Vec<OtherWindow>> {
     let asking = Asking::new()?;
     let front = asking.front()?;
-    let windows = asking.numbers(asking.root, "_NET_CLIENT_LIST")?;
+    let mut windows = asking.numbers(asking.root, "_NET_CLIENT_LIST_STACKING")?;
+    if windows.is_empty() {
+        // Not each window manager tells the order.
+        windows = asking.numbers(asking.root, "_NET_CLIENT_LIST")?;
+    }
     // A window can close at any moment, and then only it is missing.
-    let others = windows.into_iter().filter_map(|window| {
+    let others = windows.into_iter().rev().filter_map(|window| {
         let other = asking.other(window, front);
         other.ok().flatten()
     });
@@ -616,18 +651,22 @@ pub fn can_change(change: Change) -> Can {
 /// Asks the window manager to change a window.
 pub fn change(id: &str, change: Change, on: bool) -> Result<()> {
     let asking = Asking::new()?;
-    let window = id.parse().context("no window has this number")?;
-    let shown = asking.connection.get_window_attributes(window)?.reply();
-    shown.context("that window is gone")?;
     // The last number says that the person asks, not a program by itself.
     let what = [on.into(), asking.atom(state_of(change))?, 0, 2, 0];
-    let message = ClientMessageEvent::new(32, window, asking.atom("_NET_WM_STATE")?, what);
-    let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
-    asking
-        .connection
-        .send_event(false, asking.root, mask, message)?
-        .check()?;
-    Ok(())
+    asking.wish(id, "_NET_WM_STATE", what).map(|_| ())
+}
+
+/// The window manager also brings it back if it is minimised. A dialog of the window can come to the
+/// front instead of it, and some windows never do: so this waits only so long. Gives back its number
+/// as [`Asking::seen`] writes it.
+pub fn raise(id: &str, longest: Duration) -> Result<String> {
+    let asking = Asking::new()?;
+    let window = asking.wish(id, "_NET_ACTIVE_WINDOW", [2, x11rb::CURRENT_TIME, 0, 0, 0])?;
+    let end = Instant::now() + longest;
+    while Instant::now() < end && !asking.is_part_of(asking.front()?, window)? {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(shown_id(window))
 }
 
 #[cfg(test)]

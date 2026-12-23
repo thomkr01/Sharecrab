@@ -343,6 +343,25 @@ fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden: bool)
     set_busy(&shared, false);
 }
 
+/// Capture one window, which `raise` brings to the front first. None: it's gone.
+pub fn capture_window(shared: &Arc<Shared>, raise: impl FnOnce() -> Option<capture::Window>) {
+    if capturing() {
+        return;
+    }
+    set_busy(shared, true);
+    let hide = native::put_away();
+    let window = raise();
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    match window.and_then(|w| Some((w, capture::window_rect(w)?))) {
+        Some((w, r)) => finish_with(shared, native::window_picture(w, r, &shared.settings(), hide), native::name_info(w), true, "Window"),
+        None => shared.send(Event::Failed("That window can't be captured (it may be closed or off screen).".into())),
+    }
+    if hide {
+        native::bring_back(true);
+    }
+    set_busy(shared, false);
+}
+
 /// Makes a picture on another thread, begun at once; what this returns waits for it. `now`: it's made
 /// here, as Sharecrab's window comes back right after this and could be in it.
 pub fn now_or_later(now: bool, picture: impl FnOnce() -> Option<RgbaImage> + Send + 'static) -> Box<dyn FnOnce() -> Option<RgbaImage> + Send> {

@@ -10,6 +10,8 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+pub type Window = HWND;
+
 /// How the screen is copied (BitBlt): the screen's pixels plus layered windows (CAPTUREBLT).
 pub const RASTER: u32 = SRCCOPY | CAPTUREBLT;
 
