@@ -127,6 +127,7 @@ mod sharex_import;
 mod tasks;
 mod testimage;
 mod textindex;
+mod textread;
 mod thumbs;
 mod toolpage;
 mod ui;
@@ -192,6 +193,9 @@ fn main() -> Ended {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--capture-review")) {
         ui::capture_review::run();
         return Ok(());
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--read-text")) {
+        textread::serve();
     }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--release-check")) {

@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (352)
+## Libraries (362)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -223,6 +223,15 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [roxmltree](https://github.com/RazrFalcon/roxmltree) | 0.20.0 | MIT OR Apache-2.0 | Copyright (c) 2018 Yevhenii Reizner |
 | [roxmltree](https://github.com/RazrFalcon/roxmltree) | 0.21.3 | MIT OR Apache-2.0 | Copyright (c) 2018 Yevhenii Reizner |
 | [rqrr](https://github.com/WanzenBug/rqrr) | 0.11.0 | (MIT OR Apache-2.0) AND ISC | Copyright (c) 2019 Moritz Wanzenböck; Copyright (C) 2010-2012 Daniel Beer; Copyright 2019 Moritz Wanzenböck |
+| [rten](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
+| [rten-base](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
+| [rten-gemm](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
+| [rten-onnx](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
+| [rten-parallel](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
+| [rten-shape-inference](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
+| [rten-simd](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
+| [rten-tensor](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
+| [rten-vecmath](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
 | [rust_h264](https://github.com/roticv/rust_h264) | 0.6.1 | MIT OR Apache-2.0 | Copyright 2025 roticv; Copyright (c) 2025 roticv |
 | [rustc-demangle](https://github.com/rust-lang/rustc-demangle) | 0.1.28 | MIT OR Apache-2.0 | Copyright (c) 2014 Alex Crichton |
 | [rustc-hash](https://github.com/rust-lang/rustc-hash) | 2.1.3 | Apache-2.0 OR MIT | The authors of rustc-hash |
@@ -296,6 +305,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [toml_parser](https://github.com/toml-rs/toml) | 1.1.6+spec-1.1.0 | MIT OR Apache-2.0 | Copyright (c) Individual contributors |
 | [ttf-parser](https://github.com/harfbuzz/ttf-parser) | 0.25.1 | MIT OR Apache-2.0 | Copyright (c) 2018 Yevhenii Reizner |
 | [typed-path](https://github.com/chipsenkbeil/typed-path) | 0.13.0 | MIT OR Apache-2.0 | The authors of typed-path |
+| [typeid](https://github.com/dtolnay/typeid) | 1.0.3 | MIT OR Apache-2.0 | The authors of typeid |
 | [typenum](https://github.com/paholg/typenum) | 1.20.1 | MIT OR Apache-2.0 | Copyright 2014 Paho Lurie-Gregg; Copyright (c) 2014 Paho Lurie-Gregg |
 | [unicode-bidi](https://github.com/servo/unicode-bidi) | 0.3.18 | MIT OR Apache-2.0 | Copyright (c) 2015 The Rust Project Developers |
 | [unicode-bidi-mirroring](https://github.com/RazrFalcon/unicode-bidi-mirroring) | 0.4.0 | MIT OR Apache-2.0 | Copyright (c) 2020 Yevhenii Reizner |
@@ -362,6 +372,11 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [zune-core](https://github.com/etemesi254/zune-image) | 0.5.5 | MIT OR Apache-2.0 OR Zlib | Copyright (c) zune-image developers |
 | [zune-inflate](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-inflate) | 0.2.55 | MIT OR Apache-2.0 OR Zlib | Copyright (c) zune-image developers |
 | [zune-jpeg](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) | 0.5.17 | MIT OR Apache-2.0 OR Zlib | Copyright (c) zune-image developers |
+
+## Models
+
+The text reader uses two models and a letter list from [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR): PP-OCRv6 tiny (it finds the lines) and PP-OCRv6 small (it reads a line).
+Copyright (c) PaddlePaddle Authors, Apache-2.0. Changed: the weights are in a file of their own beside each model. Their values are the same.
 
 ## Licence texts
 
