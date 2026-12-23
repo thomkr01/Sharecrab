@@ -26,6 +26,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 dirs = "7"
 open = "5"
 sha2 = "0.11"
+sharecrab-swap = { path = "../swap" }
 flate2 = "1"
 libc = "0.2"
 memmap2 = "0.9"

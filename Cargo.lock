@@ -4641,6 +4641,7 @@ dependencies = [
  "pipewire",
  "rustix",
  "sha2",
+ "sharecrab-swap",
  "tar",
  "wayland-client",
  "wayland-protocols",

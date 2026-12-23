@@ -3,15 +3,14 @@
 
 use std::{
     fs, io,
-    io::{ErrorKind, Read},
+    io::ErrorKind,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
+use sharecrab_swap::Swap;
 
 use super::{autostart, desktop, folders, secrets};
 use crate::NoStore;
@@ -64,21 +63,11 @@ pub fn install(folder: &Path) -> Result<()> {
     let icon = read(ICON)?;
     let texts = TEXTS.map(|name| read(name).map(|text| (name, text)));
     let texts = texts.into_iter().collect::<Result<Vec<_>>>()?;
-    // A file of its own under another name, then one step: a running program
-    // keeps its old file.
-    let staged = places.program.with_extension("new");
-    fs::create_dir_all(places.program.parent().context("no folder")?)?;
-    fs::write(&staged, program)?;
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
-    // On the disk before it takes the old one's place, or a power cut could
-    // leave an empty program.
-    fs::File::open(&staged)?.sync_all()?;
-    // A program that lacks a library of this system must not replace one
-    // that runs.
-    if let Err(error) = starts(&staged) {
-        fs::remove_file(&staged)?;
-        return Err(error.context("the new program does not start here"));
-    }
+    // Written, on the disk and started once under another name: a program that
+    // lacks a library of this system must not replace one that runs.
+    let swap = Swap::new(&places.program);
+    swap.prepare(&program)
+        .context("the new program does not work here")?;
     desktop::write(&places.icon, &icon)?;
     for (name, text) in texts {
         desktop::write(&places.texts.join(name), &text)?;
@@ -109,37 +98,8 @@ pub fn install(folder: &Path) -> Result<()> {
         crate::APP_ID
     );
     desktop::write(&places.entry, entry.as_bytes())?;
-    fs::rename(&staged, &places.program)?;
-    Ok(())
-}
-
-/// Runs `program --version`, which has to end with success soon.
-fn starts(program: &Path) -> Result<()> {
-    let mut child = Command::new(program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let start = Instant::now();
-    loop {
-        match child.try_wait()? {
-            Some(status) if status.success() => return Ok(()),
-            Some(status) => {
-                let mut why = String::new();
-                if let Some(mut errors) = child.stderr.take() {
-                    errors.read_to_string(&mut why)?;
-                }
-                bail!("{status}: {}", why.trim());
-            }
-            None if start.elapsed() > Duration::from_secs(15) => {
-                child.kill()?;
-                child.wait()?;
-                bail!("it did not answer --version");
-            }
-            None => std::thread::sleep(Duration::from_millis(20)),
-        }
-    }
+    swap.put_in()?;
+    Ok(swap.finish()?)
 }
 
 /// Installs a downloaded package after its checksum was found right.
@@ -188,6 +148,8 @@ pub fn uninstall() -> Result<()> {
     remove_folder(&places.texts)?;
     remove_folder(&folders.cache)?;
     remove_folder(&folders.state)?;
+    // What a stopped installation left beside the program.
+    Swap::new(&places.program).finish()?;
     for file in [places.entry, places.icon, places.program] {
         ignore_missing(fs::remove_file(file))?;
     }

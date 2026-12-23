@@ -41,7 +41,8 @@ impl Swap {
     /// Writes the new program beside the old one, unless it is there already, and starts it there
     /// once. Nothing else changes, also after an error.
     pub fn prepare(&self, program: &[u8]) -> io::Result<()> {
-        let there = fs::read(&self.new).is_ok_and(|there| there == program);
+        // (On Unix its mode, and that it reached the disk, would not be known.)
+        let there = cfg!(windows) && fs::read(&self.new).is_ok_and(|there| there == program);
         let made = if there { Ok(()) } else { self.write(program) }.and_then(|()| starts(&self.new));
         if made.is_err() {
             let _ = insist(|| fs::remove_file(&self.new));

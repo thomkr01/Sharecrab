@@ -41,11 +41,11 @@ resvg = { version = "0.45.1", default-features = false, features = ["text", "sys
 # rusty_h264 0.19.0, changed: it decodes on several threads while the file is read, and some
 # damaged files don't end the program any more.
 rusty_h264-decoder = { git = "https://github.com/thomkr01/rusty_h264", rev = "1a31e1b4f6110cf7ff6300d5ab7679f8e86c1ae4", default-features = false, features = ["std", "asm"] }
-# A new program in the place of the old one, for updates.
-sharecrab-swap = { path = "crates/swap" }
 symphonia = {version="0.6.1",default-features=false,features=["aac","mkv","isomp4","mp3","pcm","alac","flac","vorbis"]}
 
 [target.'cfg(windows)'.dependencies]
+# A new program in the place of the old one, for updates.
+sharecrab-swap = { path = "crates/swap" }
 # WebM: the VP9 encoder and the file.
 rusty_webm = { git = "https://github.com/thomkr01/rusty_vp9", rev = "b35dc8b313a2c2d3791c5d28dfd0eefc22e1e431" }
 # Not through gpui_platform: that puts its own manifest into the program, beside ours (build.rs).
