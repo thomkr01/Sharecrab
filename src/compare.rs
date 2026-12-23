@@ -160,7 +160,7 @@ pub const UNVERIFIED: &[(&str, &str)] = &[
     ("GIF and video picture quality", "both GIFs use 256 colours and both videos are H.264; which looks better wasn't judged. They're kept in the comparison folder to look at side by side."),
     ("Sound in recordings", "desktop sound and the default microphone were recorded together for 1.5 s as two tracks and checked with ffmpeg; long recordings, Bluetooth headsets that switch over mid-recording and players that only play the first track weren't tried."),
     ("Live region picker and ruler bar", "their drawings are checked by tests off screen; they weren't clicked or dragged on the real screen by a test."),
-    ("Video converter on real videos", "tested on made-up videos with sound into all ten formats; phone videos, odd frame rates and very long files weren't tried."),
+    ("Video converter on real videos", "tested on made-up videos with sound into every format; phone videos, odd frame rates and very long files weren't tried."),
     ("Gallery speed", "the small pictures are kept on disk (checked lossless) and only visible rows are drawn; how much faster the page opens wasn't measured."),
 ];
 
@@ -611,7 +611,7 @@ pub fn run(start_sharex: bool, on_screen: bool, say: &dyn Fn(&str)) -> Report {
     // The same made-up frames for both: a still second, then scrolling text.
     let gif_area = Rect { x: 0, y: 0, w: 960, h: 540 };
     let frames = gif_frames(gif_area.w as u32, gif_area.h as u32);
-    let sx_gif = ff.as_deref().and_then(|f| ffmpeg_gif_test(f, gif_area, &frames, &settings, &dir.join("gif (ShareX's way, ffmpeg).gif")));
+    let sx_gif = ff.as_deref().and_then(|f| ffmpeg_gif_test(f, gif_area, &frames, &dir.join("gif (ShareX's way, ffmpeg).gif")));
     let sc_gif = gif_test(gif_area, &frames, &dir.join("gif (Sharecrab).gif"));
     if sx_gif.is_some() {
         r.media.push(("ShareX's GIF (recorded, then converted with ffmpeg)".into(), dir.join("gif (ShareX's way, ffmpeg).gif")));
@@ -1450,9 +1450,12 @@ fn gif_test(area: Rect, frames: &[Vec<u8>], out: &Path) -> Option<GifTest> {
     (bytes > 0).then_some(GifTest { bytes, cpu_seconds: cpu.as_secs_f64() })
 }
 
+/// ShareX's GIF filter with its defaults.
+pub const SHAREX_GIF: &str = "palettegen=stats_mode=full[palette],[0:v][palette]paletteuse=dither=sierra2_4a:bayer_scale=2:new=1";
+
 /// ShareX's GIF way with its defaults: record H.264 at the GIF frame rate (15), then convert
 /// with palettegen (stats full) and paletteuse (sierra2_4a, bayer 2, new palette per frame).
-fn ffmpeg_gif_test(ffmpeg: &Path, area: Rect, frames: &[Vec<u8>], s: &Settings, out: &Path) -> Option<GifTest> {
+fn ffmpeg_gif_test(ffmpeg: &Path, area: Rect, frames: &[Vec<u8>], out: &Path) -> Option<GifTest> {
     let raw = out.with_extension("frames.raw");
     std::fs::write(&raw, frames.concat()).ok()?;
     let tmp = out.with_extension("source.mp4");
@@ -1478,7 +1481,7 @@ fn ffmpeg_gif_test(ffmpeg: &Path, area: Rect, frames: &[Vec<u8>], s: &Settings, 
     let c1 = c1?;
     let mut conv = a(&["-y", "-hide_banner", "-benchmark", "-i"]);
     conv.push(tmp.to_string_lossy().to_string());
-    conv.extend(a(&["-lavfi", &crate::record::gif_filter_pub(&s.gif_stats_mode, &s.gif_dither, s.gif_bayer_scale)]));
+    conv.extend(a(&["-lavfi", SHAREX_GIF]));
     conv.push(out.to_string_lossy().to_string());
     let c2 = run(conv)?;
     let _ = std::fs::remove_file(&tmp);
@@ -1846,7 +1849,7 @@ pub const FEATURES: &[(&str, Has, &str)] = &[
     ("ImageConverter", Has::InApp, "Tools → Image and file tools"),
     ("ImageWatermark", Has::InApp, "Tools → Image and file tools"),
     ("ImageThumbnailer", Has::InApp, "Tools → Image and file tools"),
-    ("VideoConverter", Has::Hotkey, "MP4 (H.264, H.265), WMV, GIF, WebP and PNG built in; WebM, AV1 and Xvid with ffmpeg, as ShareX"),
+    ("VideoConverter", Has::Hotkey, "MP4 (H.264, H.265), WMV, GIF, WebP and PNG built in; AV1 on graphics cards that can, else like WebM with ffmpeg"),
     ("VideoTrimmer", Has::InApp, "Tools › Trim a video, without encoding again"),
     ("VideoThumbnailer", Has::InApp, "Tools › Pictures from across a video"),
     ("AnalyzeImage", Has::Hotkey, "any OpenAI-style service, also a local one; the person's own key"),

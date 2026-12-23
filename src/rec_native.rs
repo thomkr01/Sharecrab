@@ -13,7 +13,7 @@ use crate::webcam::Camera;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -116,6 +116,22 @@ pub struct Extras {
     pub window: Option<PickedWindow>,
     /// The video in H.265 instead of H.264.
     pub h265: bool,
+}
+
+/// Whether a recording of this size can be H.265: tried with real pictures, so that no recording
+/// is lost to an encoder that refuses them. (A size that worked isn't tried again.)
+#[cfg(windows)]
+pub fn h265_works(w: u32, h: u32) -> bool {
+    static WORKED: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+    let worked = || WORKED.lock().unwrap_or_else(|e| e.into_inner());
+    if worked().contains(&(w, h)) {
+        return true;
+    }
+    let works = mf::makes(Extras { h265: true, ..Default::default() }.setup(), w, h).is_some();
+    if works {
+        worked().push((w, h));
+    }
+    works
 }
 
 impl Extras {
@@ -3298,6 +3314,7 @@ mod tests {
             eprintln!("Windows makes no H.265 here");
             return;
         }
+        assert!(h265_works(640, 360) && !h265_works(16, 16));
         for (w, h) in [(2u32, 2u32), (16, 16), (64, 40), (130, 34), (160, 64), (200, 120), (322, 242), (854, 480), (1366, 768)] {
             let out = std::env::temp_dir().join(format!("sharecrab-h265-{}.mp4", crate::naming::random_u64()));
             let made = mf::Writer::set_up(&out, w, h, 30, 10_000, 0, Extras { h265: true, ..Default::default() }.setup()).and_then(|wr| {

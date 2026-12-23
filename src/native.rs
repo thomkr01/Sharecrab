@@ -894,7 +894,7 @@ const REPLAY_ITEM: usize = 2001;
 unsafe fn tray_menu(hwnd: HWND) {
     match_windows_menu_theme();
     let recording = HOST.with(|h| h.borrow().as_ref().map(|x| x.recording.is_some() || x.pending.is_some()).unwrap_or(false));
-    let paused = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.recording.as_ref().filter(|r| r.can_pause()).map(|r| r.paused())));
+    let paused = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.recording.as_ref().map(|r| r.paused())));
     let menu = CreatePopupMenu();
     // Each with its own keys, as they are set.
     let hotkeys = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.settings().hotkeys)).unwrap_or_default();
@@ -2403,7 +2403,7 @@ fn bar_state() -> Option<crate::recbar::State> {
             return Some(crate::recbar::State { secs: left.as_secs_f64().ceil() as u64, counting_down: true, ..Default::default() });
         }
         let r = host.recording.as_ref()?;
-        Some(crate::recbar::State { secs: r.elapsed().as_secs(), paused: r.paused(), can_pause: r.can_pause(), counting_down: false, limit: r.limit, mic: r.microphone() })
+        Some(crate::recbar::State { secs: r.elapsed().as_secs(), paused: r.paused(), counting_down: false, limit: r.limit, mic: r.microphone() })
     })
 }
 
@@ -2434,9 +2434,8 @@ unsafe fn recording_tick() {
 unsafe fn pause_recording(shared: &Arc<Shared>) {
     let now = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.recording.as_ref().map(|r| r.toggle_pause())));
     match now {
-        Some(Some(true)) => shared.send(Event::Status("Recording paused. The same hotkey or button goes on.".into())),
-        Some(Some(false)) => shared.send(Event::Status("Recording again.".into())),
-        Some(None) => shared.send(Event::Failed("This recording runs through ffmpeg, which can't pause.".into())),
+        Some(true) => shared.send(Event::Status("Recording paused. The same hotkey or button goes on.".into())),
+        Some(false) => shared.send(Event::Status("Recording again.".into())),
         None => {}
     }
     if let Some(s) = bar_state() {

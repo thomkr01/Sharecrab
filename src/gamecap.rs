@@ -316,32 +316,6 @@ pub fn grab_monitor(_target: Rect) -> Option<RgbaImage> {
     None
 }
 
-/// The output number ffmpeg's ddagrab uses for this monitor (outputs of the first adapter).
-#[cfg(windows)]
-pub fn ddagrab_output(target: Rect) -> Option<u32> {
-    use windows::Win32::Graphics::Dxgi::*;
-    unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let adapter = factory.EnumAdapters1(0).ok()?;
-        let mut oi = 0;
-        while let Ok(output) = adapter.EnumOutputs(oi) {
-            if let Ok(d) = output.GetDesc() {
-                let r = d.DesktopCoordinates;
-                if r.left == target.x && r.top == target.y && r.right - r.left == target.w && r.bottom - r.top == target.h {
-                    return Some(oi);
-                }
-            }
-            oi += 1;
-        }
-        None
-    }
-}
-
-#[cfg(not(windows))]
-pub fn ddagrab_output(_target: Rect) -> Option<u32> {
-    None
-}
-
 #[cfg(all(test, windows))]
 mod tests {
     /// Windows that are never shown: one with a title bar doesn't fill the screen, one as

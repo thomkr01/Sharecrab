@@ -5817,8 +5817,8 @@ mod pages {
                         .child(toggle(cx, "search-pictures", "\u{E721}", "Search text in pictures", &search, s.search_pictures, |s, v| s.search_pictures = v))
                 }
                 // Pictures of this part show the webcam's and the sound's options too.
-                _ if self.shot.is_some() && std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("recording") => recording_part(&Settings { webcam: true, record_desktop_audio: true, ..s.clone() }, cx),
-                _ => recording_part(s, cx),
+                _ if self.shot.is_some() && std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("recording") => recording_part(&Settings { webcam: true, record_desktop_audio: true, ..s.clone() }, &self.shared.wake, cx),
+                _ => recording_part(s, &self.shared.wake, cx),
             }
         }
     }
@@ -6042,14 +6042,18 @@ mod pages {
         row().child(text(label).flex_none().w(px(wide))).child(div().flex_1().min_w_0().child(inner))
     }
 
-    fn recording_part(s: &Settings, cx: &mut Context<App>) -> Div {
-        let recorder = row().child(pick(cx, "Built-in", s.recorder_native, |s| s.recorder_native = true)).child(pick(cx, "ffmpeg", !s.recorder_native, |s| s.recorder_native = false));
+    fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut Context<App>) -> Div {
         let found = crate::record::find_ffmpeg(&s.ffmpeg_path);
         let ff_sub = match &found {
-            Some(p) => format!("Using {}", p.display()),
-            None if s.recorder_native => "Not found; not needed for the built-in recorder, only for other video formats.".to_string(),
-            None => "Not found: install it (winget install ffmpeg) or choose ffmpeg.exe.".to_string(),
+            Some(p) => format!("Only for some kinds in the video converter. Using {}", p.display()),
+            None => "Only for some kinds in the video converter. Not found: install it (winget install ffmpeg) or choose ffmpeg.exe.".to_string(),
         };
+        let wake = wake.clone();
+        let mut codec_sub = "H.264 plays everywhere. H.265 looks better at the same size, but some browsers and apps can't play it.".to_string();
+        if crate::rec_native::mf::H265.ask(move || wake.wake()).is_some_and(|by| by.is_none_or(|name| name.contains("software"))) {
+            codec_sub += " Without a graphics card that makes H.265, as on this PC, H.264 gives the better picture.";
+        }
+        let codec = row().children([settings::H264, settings::H265].map(|c| pick(cx, c, s.video_codec == c, move |s| s.video_codec = c.into())));
         let browse = App::on(cx, |_, _, cx| {
             ask(cx, || rfd::FileDialog::new().add_filter("ffmpeg", &["exe"]).pick_file(), |app, f, cx| app.edit(cx, |s| s.ffmpeg_path = f.display().to_string()));
         });
@@ -6065,9 +6069,9 @@ mod pages {
         let hdr = crate::gpu::HdrMode::ALL;
         let hdr_mode = dropdown("hdr", hdr.iter().map(|m| m.label()), hdr.iter().position(|m| *m == s.hdr_mode), App::put(cx, move |s, i: usize| s.hdr_mode = hdr[i])).width(200.0);
         div()
-            .child(card("\u{E714}", "Recorder", "Built-in: Windows' own H.264 encoder (MP4 and GIF, no ffmpeg needed). ffmpeg: more video formats.", recorder))
+            .child(card("\u{E714}", "Video", &codec_sub, codec))
             .child(card("\u{E916}", "Frame rate", &rate_sub, rates))
-            .children(s.recorder_native.then(|| native_quality(s, cx)))
+            .child(video_quality(s, cx))
             .child(card("\u{E8B7}", "ffmpeg", &ff_sub, ffmpeg))
             .child(heading("While recording"))
             .child(toggle(cx, "record-cursor", "\u{E962}", "Show the mouse pointer", "In recordings.", s.record_cursor, |s, v| s.record_cursor = v))
@@ -6083,8 +6087,6 @@ mod pages {
             .child(card_below("\u{E714}", "Webcam in recordings", "In a corner of videos and GIFs.", webcam_options(s, cx)))
             .child(heading("Sound"))
             .child(sound_cards(s, cx))
-            .child(heading("Video (ffmpeg)"))
-            .child(video_cards(s, cx))
             .child(heading("GIF"))
             .child(gif_cards(s, cx))
     }
@@ -6106,8 +6108,8 @@ mod pages {
             .child(toggle(cx, "replay-mic", "\u{E720}", "With microphone", "Also keeps your voice. Listens while replay is on.", s.replay_mic, |s, v| s.replay_mic = v))
     }
 
-    /// The built-in recorder's quality: fitted to the recording, or a fixed bitrate.
-    fn native_quality(s: &Settings, cx: &mut Context<App>) -> Div {
+    /// The quality of recordings: fitted to the recording, or a fixed bitrate.
+    fn video_quality(s: &Settings, cx: &mut Context<App>) -> Div {
         let m = crate::capture::cursor_monitor();
         let sub = if s.auto_bitrate {
             format!("Fitted to the recording; this screen at {} frames: up to {} kbps. Uses the graphics card's encoder when there is one.", s.record_fps, settings::quality_bitrate_kbps(m.w, m.h, s.record_fps, s.video_quality))
@@ -6191,73 +6193,22 @@ mod pages {
             .child(card_switch("wav-files", "\u{E74E}", "Each sound as its own file too", "Saved as .wav beside the recording. GIFs have no sound.", s.audio_wav_files, wav))
     }
 
-    /// What ffmpeg records with.
-    fn video_cards(s: &Settings, cx: &mut Context<App>) -> Div {
-        let crf = crate::record::codec_uses_crf(&s.video_codec);
-        let codec_sub = if s.video_codec == "libvpx-vp9" {
-            "Saved as .webm."
-        } else if !crf {
-            "Graphics-card encoders need a matching card and driver."
-        } else {
-            "Used when ffmpeg records."
-        };
-        let codecs = crate::record::VIDEO_CODECS.iter().map(|(c, label)| named(c, label)).collect();
-        let codec = choose(cx, "codec", codecs, &s.video_codec, |s, v| s.video_codec = v).width(200.0).says(crate::record::codec_label(&s.video_codec));
-        let control = crf.then(|| {
-            let by = row().child(pick(cx, "Quality (CRF)", !s.record_use_bitrate, |s| s.record_use_bitrate = false)).child(pick(cx, "Bitrate", s.record_use_bitrate, |s| s.record_use_bitrate = true));
-            card("\u{E9D2}", "Size control", "By quality (CRF) or by bitrate.", by)
-        });
-        let amount = if crf && !s.record_use_bitrate {
-            card("\u{E790}", "Quality", "Lower is better and bigger.", side(num("record-crf", s.record_crf as f64, 0.0..=51.0, App::put(cx, |s, v: f64| s.record_crf = v as u32))))
-        } else {
-            let n = num("record-bitrate", s.record_bitrate_kbps as f64, 100.0..=100_000.0, App::put(cx, |s, v: f64| s.record_bitrate_kbps = v as u32)).speed(50.0).suffix(" kbps");
-            card("\u{E9D2}", "Bitrate", "How much data a second of video gets.", n.drag())
-        };
-        let speed = crf.then(|| {
-            let all = crate::record::presets().iter().map(|p| named(p, p)).collect();
-            card("\u{E945}", "Speed", "Faster saves time, slower makes smaller files.", choose(cx, "preset", all, &s.record_preset, |s, v| s.record_preset = v))
-        });
-        div().child(card("\u{E714}", "Encoder", codec_sub, codec)).children(control).child(amount).children(speed)
-    }
-
     fn gif_cards(s: &Settings, cx: &mut Context<App>) -> Div {
         let fps = num("gif-fps", s.gif_fps as f64, 1.0..=60.0, App::put(cx, |s, v: f64| s.gif_fps = v as u32)).suffix(" fps").drag();
-        let modes = crate::record::GIF_STATS_MODES.iter().map(|m| named(m, stats_label(m))).collect();
-        let dithers = crate::record::GIF_DITHERS.iter().map(|d| named(d, d)).collect();
-        let bayer = (s.gif_dither == "bayer").then(|| {
-            let n = num("gif-bayer", s.gif_bayer_scale as f64, 0.0..=5.0, App::put(cx, |s, v: f64| s.gif_bayer_scale = v as u32));
-            card("\u{E71E}", "Bayer scale", "The dithering pattern's size.", side(n))
-        });
         let reset = App::put(cx, |s, ()| {
             let d = Settings::default();
             s.video_codec = d.video_codec;
             s.record_fps = d.record_fps;
-            s.record_crf = d.record_crf;
-            s.record_preset = d.record_preset;
-            s.record_use_bitrate = d.record_use_bitrate;
-            s.record_bitrate_kbps = d.record_bitrate_kbps;
             s.auto_bitrate = d.auto_bitrate;
             s.video_quality = d.video_quality;
             s.native_bitrate_kbps = d.native_bitrate_kbps;
             s.gif_fps = d.gif_fps;
-            s.gif_stats_mode = d.gif_stats_mode;
             s.gif_dither = d.gif_dither;
-            s.gif_bayer_scale = d.gif_bayer_scale;
         });
         div()
             .child(card("\u{E916}", "Frame rate", "Pictures a second in GIFs.", fps))
-            .child(card("\u{E790}", "Colours from", "Where the GIF's 256 colours are picked from.", choose(cx, "gif-stats", modes, &s.gif_stats_mode, |s, v| s.gif_stats_mode = v).says(stats_label(&s.gif_stats_mode))))
-            .child(card("\u{E71E}", "Dithering", "How colours between the 256 are mixed.", choose(cx, "gif-dither", dithers, &s.gif_dither, |s, v| s.gif_dither = v)))
-            .children(bayer)
-            .child(card("\u{E72C}", "Reset recording options", "The encoder, frame rates, quality and GIF settings back to how they started.", btn("Reset").click(move |w, cx| reset((), w, cx))))
-    }
-
-    fn stats_label(m: &str) -> &'static str {
-        match m {
-            "diff" => "Changes between frames",
-            "single" => "Each frame separately",
-            _ => "The whole recording",
-        }
+            .child(toggle(cx, "gif-dither", "\u{E71E}", "Dithering", "Mixes the colours between a GIF's 256 with a fine pattern.", s.gif_dither != "none", |s, v| s.gif_dither = if v { Settings::default().gif_dither } else { "none".into() }))
+            .child(card("\u{E72C}", "Reset recording options", "The kind of video, frame rates, quality and GIF settings back to how they started.", btn("Reset").click(move |w, cx| reset((), w, cx))))
     }
 
     // ------------------------------------------------------------- hotkeys, uploads, About

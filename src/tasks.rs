@@ -678,13 +678,6 @@ fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
     path
 }
 
-/// This name for a new file, or the next one that is free, in a folder that is there.
-pub fn still_free(path: PathBuf) -> PathBuf {
-    let Some(dir) = path.parent() else { return path };
-    let _ = std::fs::create_dir_all(dir);
-    free_path(dir, &path.file_stem().unwrap_or_default().to_string_lossy(), &path.extension().unwrap_or_default().to_string_lossy())
-}
-
 /// Working files that were left behind (by a crash, for one), once they're a week old. Only those
 /// with Sharecrab's own names for them: captures can be in this place too.
 pub fn clean_working_files(temp: &Path) {

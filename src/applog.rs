@@ -144,7 +144,7 @@ pub fn report(s: &crate::settings::Settings) -> String {
     let _ = writeln!(o, "  Picture format: {:?}, JPEG quality {}, shrink PNGs {}, fast PNG {}", s.image_format, s.jpeg_quality, s.shrink_png, s.fast_png);
     let _ = writeln!(o, "  Capture: pointer {}, delay {} s, never leave fullscreen {}, see-through windows {}", s.show_cursor, s.capture_delay_secs, s.never_leave_fullscreen, s.window_transparent);
     let _ = writeln!(o, "  After capture: copy picture {}, save {}, upload {}, copy file {}, copy path {}, editor {}, pin {}, toast {}", s.copy_image, s.save_image, s.upload_image, s.copy_file, s.copy_file_path, s.open_editor, s.pin_to_screen, s.toast_preview);
-    let _ = writeln!(o, "  Recording: built-in {}, codec {}, {} fps, auto bitrate {}, exact copy {}, desktop sound {}, microphone {}, webcam {}", s.recorder_native, s.video_codec, s.record_fps, s.auto_bitrate, s.exact_copy, s.record_desktop_audio, !s.record_mic.is_empty(), s.webcam);
+    let _ = writeln!(o, "  Recording: {}, {} fps, auto bitrate {}, exact copy {}, desktop sound {}, microphone {}, webcam {}", s.video_codec, s.record_fps, s.auto_bitrate, s.exact_copy, s.record_desktop_audio, !s.record_mic.is_empty(), s.webcam);
     let _ = writeln!(o, "  Upload to: {:?}", s.service);
     let _ = writeln!(o, "  Updates: check {}, download {}, test versions {}", s.auto_check_update, s.auto_download_update, s.check_prerelease);
     let _ = writeln!(o, "  Screenshots folder: {}", if s.screenshots_folder.trim().is_empty() { "the default" } else { "chosen" });

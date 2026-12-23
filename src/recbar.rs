@@ -18,7 +18,6 @@ pub struct State {
     /// Seconds recorded, or until it starts.
     pub secs: u64,
     pub paused: bool,
-    pub can_pause: bool,
     pub counting_down: bool,
     /// Recording stops by itself after this many seconds (0 = not).
     pub limit: u64,
@@ -29,7 +28,7 @@ pub struct State {
 static BAR: AtomicIsize = AtomicIsize::new(0);
 
 thread_local! {
-    static STATE: Cell<State> = const { Cell::new(State { secs: 0, paused: false, can_pause: false, counting_down: false, limit: 0, mic: false }) };
+    static STATE: Cell<State> = const { Cell::new(State { secs: 0, paused: false, counting_down: false, limit: 0, mic: false }) };
     /// The bin was pressed once (when): pressing it again throws the recording away.
     static SURE: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
 }
@@ -213,7 +212,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let x = (lp & 0xFFFF) as i16 as f32 / scale(hwnd);
             let s = STATE.with(|s| s.get());
             match ((x - left(&s) as f32) / BUTTON as f32).floor() as i32 {
-                0 if s.can_pause && !s.counting_down => crate::native::run(Action::PauseRecording, false),
+                0 if !s.counting_down => crate::native::run(Action::PauseRecording, false),
                 1 => crate::native::run(Action::StopRecording, false),
                 2 => {
                     if sure() || s.counting_down {
@@ -296,7 +295,7 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
         DeleteObject(b as _);
     };
     // Pause or go on.
-    let c = if s.can_pause && !s.counting_down { white } else { rgb(0x60, 0x60, 0x60) };
+    let c = if !s.counting_down { white } else { rgb(0x60, 0x60, 0x60) };
     let (x, e) = (at(0), px(6.0));
     if s.paused {
         poly(&[POINT { x: x - px(5.0), y: mid - e }, POINT { x: x + px(7.0), y: mid }, POINT { x: x - px(5.0), y: mid + e }], c);

@@ -492,26 +492,13 @@ pub struct Settings {
     pub ffmpeg_path: String,
     pub record_fps: u32,
     pub gif_fps: u32,
-    /// GIF colour palette built from: full, diff or single (FFmpegPaletteGenStatsMode).
-    pub gif_stats_mode: String,
-    /// GIF dithering (FFmpegPaletteUseDither).
+    /// How colours between a GIF's 256 are mixed: "none", or any other word for mixed.
     pub gif_dither: String,
-    /// Bayer pattern scale 0-5, used only with bayer dithering.
-    pub gif_bayer_scale: u32,
-    pub record_crf: u32,
-    pub record_preset: String,
-    /// Video encoder (FFmpegVideoCodec): libx264, libx265, libvpx-vp9, h264_nvenc, hevc_nvenc,
-    /// h264_amf, hevc_amf, h264_qsv, hevc_qsv.
+    /// The kind of video: `H264` or `H265`.
+    #[serde(deserialize_with = "read_codec")]
     pub video_codec: String,
-    /// Use a fixed bitrate instead of CRF quality (x264_Use_Bitrate).
-    pub record_use_bitrate: bool,
-    /// kbps; 3000 in every FFmpegOptions bitrate default.
-    pub record_bitrate_kbps: u32,
     pub record_cursor: bool,
-    /// Record with Sharecrab's own recorder (Windows' H.264 encoder) instead of ffmpeg.
-    /// The original also records natively by default (ScreenRecordUseNative = true).
-    pub recorder_native: bool,
-    /// Built-in recorder bitrate (the original's ScreenRecordVideoBitrate: 10000 kbps).
+    /// Recording bitrate without `auto_bitrate` (the original's ScreenRecordVideoBitrate: 10000 kbps).
     pub native_bitrate_kbps: u32,
     /// Pick the bitrate from the recording's size and frame rate (see auto_bitrate_kbps).
     pub auto_bitrate: bool,
@@ -854,16 +841,9 @@ impl Default for Settings {
             ffmpeg_path: String::new(),
             record_fps: 30,
             gif_fps: 15,
-            gif_stats_mode: "full".into(),
             gif_dither: "sierra2_4a".into(),
-            gif_bayer_scale: 2,
-            record_crf: 28,
-            record_preset: "ultrafast".into(),
-            video_codec: "libx264".into(),
-            record_use_bitrate: false,
-            record_bitrate_kbps: 3000,
+            video_codec: H264.into(),
             record_cursor: true,
-            recorder_native: true,
             // Used when automatic is off.
             native_bitrate_kbps: 10_000,
             auto_bitrate: true,
@@ -1008,6 +988,20 @@ fn own_folder(documents: &[PathBuf], temp: &Path) -> PathBuf {
 /// `record_mic` value meaning Windows' default microphone.
 pub const DEFAULT_MIC: &str = "Windows default microphone";
 
+/// The kinds of video a recording can be (`Settings::video_codec`).
+pub const H264: &str = "H.264";
+pub const H265: &str = "H.265";
+
+/// The kind of video for a setting that names one of ffmpeg's encoders, as Sharecrab's settings did
+/// up to 0.4.7 and ShareX's do.
+pub fn codec_of(name: &str) -> &'static str {
+    if name == H265 || name.contains("265") || name.contains("hevc") { H265 } else { H264 }
+}
+
+fn read_codec<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    <String as serde::Deserialize>::deserialize(d).map(|name| codec_of(&name).into())
+}
+
 /// The bitrate that fits a recording. No single number is right for everything: it has to grow
 /// with the pixels per second. Measured here (off screen, H.264, 1080p and 1440p at 30 and 60
 /// fps): 0.14 bits per pixel keeps hard, game-like motion at about 34.5 dB (0.055 gave 30.5, 0.2
@@ -1053,7 +1047,7 @@ impl Settings {
         self.auto_install_update = k == 3;
     }
 
-    /// The built-in recorder's bitrate for a recording of this size.
+    /// The bitrate for a recording of this size.
     pub fn bitrate_for(&self, w: i32, h: i32, fps: u32) -> u32 {
         if self.auto_bitrate { quality_bitrate_kbps(w, h, fps, self.video_quality) } else { self.native_bitrate_kbps }
     }
@@ -1463,6 +1457,17 @@ mod tests {
         file["toolbar_actions"].as_array_mut().unwrap().insert(0, "FromLater".into());
         let back: Settings = serde_json::from_str(&file.to_string()).unwrap();
         assert_eq!((back.jpeg_quality, &back.hotkeys, &back.toolbar_actions), (61, &s.hotkeys, &s.toolbar_actions));
+    }
+
+    /// Settings and ShareX files that name an encoder of ffmpeg's: the nearest kind there is now.
+    #[test]
+    fn older_encoder_names_become_the_nearest_kind() {
+        for (old, new) in [("libx264", H264), ("h264_nvenc", H264), ("libvpx-vp9", H264), ("libvpx", H264), ("libxvid", H264), ("", H264), ("libx265", H265), ("hevc_nvenc", H265), ("hevc_amf", H265), ("hevc_qsv", H265), (H264, H264), (H265, H265)] {
+            assert_eq!(codec_of(old), new, "{old}");
+        }
+        // Settings with what is gone now still open, with everything else in them.
+        let s: Settings = serde_json::from_str(r#"{"video_codec":"libx265","recorder_native":false,"record_crf":20,"record_preset":"slow","gif_stats_mode":"diff","record_fps":60}"#).unwrap();
+        assert_eq!((s.video_codec.as_str(), s.record_fps), (H265, 60));
     }
 
     #[test]

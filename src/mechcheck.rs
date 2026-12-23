@@ -279,26 +279,15 @@ fn measure(name: &str, ctx: &mut Ctx) -> Option<(String, String)> {
         "hotkey gif recording" => (hotkey(&s, Action::RecordGif), "default hotkeys".into()),
         "recording fps" => (s.record_fps.to_string(), "default settings".into()),
         "gif fps" => (s.gif_fps.to_string(), "default settings".into()),
-        "video codec" => (arg_after(&crate::record::video_args(&s, false).0, "-c:v"), "the ffmpeg recorder's command line with the default settings".into()),
-        "x264 preset" => (arg_after(&crate::record::video_args(&s, false).0, "-preset"), "the ffmpeg recorder's command line with the default settings".into()),
-        "x264 crf" => (arg_after(&crate::record::video_args(&s, false).0, "-crf"), "the ffmpeg recorder's command line with the default settings".into()),
-        "built-in recorder (default)" => (s.recorder_native.to_string(), "default settings".into()),
+        "video codec" => (s.video_codec.clone(), "default settings".into()),
+        "built-in recorder (default)" => ("true".into(), "the only one there is".into()),
         "built-in recorder bitrate" => {
             let auto = s.bitrate_for(2560, 1440, 30);
             let mut off = s.clone();
             off.auto_bitrate = false;
             ("automatic".into(), format!("2560x1440 at 30 fps gets {auto} kbps; with automatic off, {} kbps", off.bitrate_for(2560, 1440, 30)))
         }
-        "gif palette stats mode" | "gif dither" | "gif bayer scale" => {
-            let f = crate::record::gif_filter_pub(&s.gif_stats_mode, &s.gif_dither, s.gif_bayer_scale);
-            let key = match name {
-                "gif palette stats mode" => "stats_mode=",
-                "gif dither" => "dither=",
-                _ => "bayer_scale=",
-            };
-            let v = f.split(key).nth(1).map(|r| r.split([':', '[', ',']).next().unwrap_or("").to_string()).unwrap_or_default();
-            (v, format!("the ffmpeg GIF filter with the default settings: {f}"))
-        }
+        "gif dither" => (s.gif_dither.clone(), "default settings".into()),
         "file exists action" => {
             let info = NameInfo::default();
             let first = ctx.fixed_name_path(&info);
@@ -342,10 +331,6 @@ fn measure(name: &str, ctx: &mut Ctx) -> Option<(String, String)> {
 
 fn hotkey(s: &Settings, a: Action) -> String {
     s.hotkeys.iter().find(|k| k.action == a).map(|k| k.text().replace(" + ", "+").replace("Print Screen", "PrintScreen")).unwrap_or_else(|| "none".into())
-}
-
-fn arg_after(args: &[String], flag: &str) -> String {
-    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "absent".into())
 }
 
 fn monitors() -> Vec<crate::capture::Rect> {

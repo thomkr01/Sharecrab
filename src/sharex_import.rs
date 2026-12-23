@@ -4,7 +4,7 @@
 //! ShareX backup file (.sxb, a zip of those files). Nothing in the ShareX folder is changed.
 
 use crate::history::{Item, Kind};
-use crate::settings::{Action, Hotkey, ImageFormat, Service, Settings};
+use crate::settings::{codec_of, Action, Hotkey, ImageFormat, Service, Settings};
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -629,33 +629,13 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         }
         let ff = s(&t, &["CaptureSettings", "FFmpegOptions"]).cloned().unwrap_or(Value::Null);
         if let Some(c) = text(&ff, &["VideoCodec"]) {
-            let c = c.replace("libvpx_vp9", "libvpx-vp9");
-            if crate::record::VIDEO_CODECS.iter().any(|(x, _)| *x == c) {
-                st.video_codec = c;
-            } else {
-                skipped.push(format!("video encoder {c} (kept H.264)"));
+            st.video_codec = codec_of(&c).into();
+            if !["264", "265", "hevc"].iter().any(|k| c.contains(k)) {
+                skipped.push(format!("video encoder {c} (recordings are H.264)"));
             }
-        }
-        if let Some(p) = text(&ff, &["x264_Preset"]) {
-            st.record_preset = p;
-        }
-        if let Some(v) = s(&ff, &["x264_CRF"]).and_then(|x| x.as_u64()) {
-            st.record_crf = v.min(51) as u32;
-        }
-        if let Some(b) = s(&ff, &["x264_Use_Bitrate"]).and_then(|x| x.as_bool()) {
-            st.record_use_bitrate = b;
-        }
-        if let Some(v) = s(&ff, &["x264_Bitrate"]).and_then(|x| x.as_u64()) {
-            st.record_bitrate_kbps = v as u32;
-        }
-        if let Some(v) = text(&ff, &["GIFStatsMode"]) {
-            st.gif_stats_mode = v;
         }
         if let Some(v) = text(&ff, &["GIFDither"]) {
             st.gif_dither = v;
-        }
-        if let Some(v) = s(&ff, &["GIFBayerScale"]).and_then(|x| x.as_u64()) {
-            st.gif_bayer_scale = v.min(5) as u32;
         }
         let overridden = s(&ff, &["OverrideCLIPath"]).and_then(|x| x.as_bool()).unwrap_or(false);
         if let Some(p) = text(&ff, &["CLIPath"]).filter(|p| overridden && Path::new(p).is_file()) {
@@ -1349,7 +1329,7 @@ mod tests {
             "DefaultTaskSettings":{"AfterCaptureJob":"CopyImageToClipboard, SaveImageToFile, UploadImageToHost",
             "AfterUploadJob":"CopyURLToClipboard, OpenURL","ImageDestination":"FileUploader","ImageFileDestination":"Uguu",
             "ImageSettings":{"ImageFormat":"JPEG","ImageJPEGQuality":80},
-            "CaptureSettings":{"ShowCursor":false,"FFmpegOptions":{"x264_CRF":23,"GIFDither":"bayer"}},
+            "CaptureSettings":{"ShowCursor":false,"FFmpegOptions":{"VideoCodec":"hevc_nvenc","GIFDither":"bayer"}},
             "UploadSettings":{"NameFormatPattern":"%y-%mo-%d_%ra{5}"}}}"#).unwrap();
         let hk: Value = serde_json::from_str(r#"{"Hotkeys":[
             {"HotkeyInfo":{"Hotkey":"D1, Control","Win":false},"TaskSettings":{"Job":"RectangleRegion"}},
@@ -1378,7 +1358,7 @@ mod tests {
         assert_eq!((st.custom_uploaders.len(), st.uploader.name.as_str()), (3, "chosen"));
         assert_eq!(st.image_format, ImageFormat::Jpeg);
         assert_eq!(st.jpeg_quality, 80);
-        assert_eq!(st.record_crf, 23);
+        assert_eq!(st.video_codec, crate::settings::H265);
         assert_eq!(st.gif_dither, "bayer");
         assert_eq!(st.name_pattern, "%y-%mo-%d_%ra{5}");
         assert_eq!(st.subfolder_pattern, "%y/%mo");
