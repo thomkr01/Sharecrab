@@ -267,11 +267,6 @@ pub fn print(file: &Path, _: &image::RgbaImage, failed: impl FnOnce(String)) {
     }
 }
 
-/// Windows' print window belongs to another program, so nothing of Sharecrab waits for it.
-pub fn printing() -> bool {
-    false
-}
-
 fn start_printing(file: &Path) -> bool {
     let (verb, f) = (wide("print"), wide(file));
     unsafe {
