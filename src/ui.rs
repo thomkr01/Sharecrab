@@ -42,17 +42,17 @@ struct SettingsPart {
 
 const SETTINGS: [SettingsPart; 14] = [
     // The former "... settings" pages first.
-    SettingsPart { icon: "\u{E713}", name: "General", words: "tray close start windows print screen notification corner picture toast", show: Part::General(0), also: None, gap: false },
+    SettingsPart { icon: "\u{E713}", name: "General", words: "tray close start windows notification corner picture toast", show: Part::General(0), also: None, gap: false },
     SettingsPart { icon: "\u{E765}", name: "Hotkeys", words: "keys shortcuts keyboard print screen", show: Part::Page(Page::Hotkeys), also: None, gap: false },
     SettingsPart { icon: "\u{E909}", name: "Destinations", words: "upload imgur catbox litterbox share link", show: Part::Page(Page::Destinations), also: None, gap: false },
     SettingsPart { icon: "\u{E753}", name: "Custom uploader", words: "sxcu custom upload server", show: Part::Page(Page::CustomUploader), also: None, gap: false },
     // Then the rest.
-    SettingsPart { icon: "\u{E790}", name: "Appearance", words: "theme dark light look colour custom file opacity transparent glass", show: Part::General(1), also: None, gap: true },
+    SettingsPart { icon: "\u{E790}", name: "Appearance", words: "theme dark light look colour custom file opacity transparent glass gallery", show: Part::General(1), also: None, gap: true },
     SettingsPart { icon: "\u{E722}", name: "Capture", words: "pointer cursor mouse delay fullscreen game window see-through shadow fixed region scrolling auto", show: Part::Task(0), also: None, gap: false },
     SettingsPart { icon: "\u{E70F}", name: "After capture", words: "beautify effect actions programs steps", show: Part::Task(1), also: None, gap: false },
-    SettingsPart { icon: "\u{E91B}", name: "Image", words: "png jpeg jpg webp quality format gallery smaller", show: Part::Task(2), also: None, gap: false },
+    SettingsPart { icon: "\u{E91B}", name: "Image", words: "png jpeg jpg webp quality format smaller", show: Part::Task(2), also: None, gap: false },
     SettingsPart { icon: "\u{E8B7}", name: "Files and folders", words: "screenshots folder subfolder save where file names name pattern random date structure", show: Part::General(2), also: Some((Part::Task(3), "File names")), gap: false },
-    SettingsPart { icon: "\u{E714}", name: "Screen recording", words: "video gif mp4 bitrate fps frame webcam sound volume microphone audio ffmpeg hdr exact copy replay", show: Part::Task(6), also: None, gap: false },
+    SettingsPart { icon: "\u{E714}", name: "Screen recording", words: "video gif mp4 bitrate fps frame webcam sound volume microphone audio ffmpeg converter hdr exact copy replay", show: Part::Task(6), also: None, gap: false },
     SettingsPart { icon: "\u{E8D2}", name: "Text reading", words: "ocr text language read copy search pictures ai analysis openai ollama openrouter analyse key model", show: Part::Task(5), also: Some((Part::Task(4), "AI analysis")), gap: false },
     SettingsPart { icon: "\u{E90F}", name: "Actions toolbar", words: "toolbar buttons bar", show: Part::General(4), also: None, gap: false },
     SettingsPart { icon: "\u{E81C}", name: "Log and backups", words: "log backup export import restore sharex bring transfer", show: Part::General(5), also: Some((Part::General(6), "ShareX")), gap: false },
@@ -5597,6 +5597,7 @@ mod pages {
                 .child(toggle(cx, "gradients", "\u{E790}", "Gradients", "Icons go along the logo's colours. Off: one colour, the theme's accent.", s.gradients, |s, v| s.gradients = v))
                 .child(toggle(cx, "colour-blind", "\u{E7B3}", "Colour-blind friendly", "The logo and icons step clearly from dark to light, so their colours are told apart without red and green.", s.colour_blind, |s, v| s.colour_blind = v))
                 .child(self.opacity_card(s, cx))
+                .child(toggle(cx, "sharp-gallery", "\u{E71E}", "Sharper pictures in the gallery", "Its small pictures kept as big as shown (up to 1920 pixels); the cache uses more disk space.", s.sharp_gallery, |s, v| s.sharp_gallery = v))
                 }
                 2 => {
                     let browse = App::on(cx, |_, _, cx| {
@@ -5685,12 +5686,6 @@ mod pages {
             });
             // Read every time: Task Manager's Startup apps switch changes the same setting.
             let starts = App::with(cx, |_, on, _, _| crate::autostart::set_enabled(on));
-            // Also read live: it's the same switch as in Windows Settings.
-            let print = App::with(cx, |_, free, _, _| {
-                crate::autostart::set_print_screen_free(free);
-                crate::native::reload_hotkeys();
-            });
-            let print_sub = format!("Instead of Windows' Snipping Tool: the same switch as {PRINT_SCREEN_SETTING} in Windows Settings.");
             div()
                 // The test build is only there while its window is, and changes nothing in Windows.
                 .when(!cfg!(debug_assertions), |d| {
@@ -5701,7 +5696,6 @@ mod pages {
                         .child(rule().my(px(8.0)))
                         .child(card_switch("autostart", "\u{E7E8}", "Start with Windows", "It's also in Task Manager › Startup apps, where it can be switched too.", crate::autostart::is_enabled(), starts))
                         .child(toggle(cx, "start-in-tray", "\u{E921}", "Start in the tray", "When it starts with Windows: quietly by the clock. Off: the window opens, in the middle of the screen.", s.start_in_tray, |s, v| s.start_in_tray = v))
-                        .child(card_switch("print-screen", "\u{E765}", "Print Screen opens Sharecrab", &print_sub, crate::autostart::print_screen_is_free(), print))
                 })
                 .child(toggle(
                     cx,
@@ -5749,7 +5743,7 @@ mod pages {
                 });
             });
             let import = App::on(cx, |_, _, cx| {
-                let question = || rfd::FileDialog::new().set_title("Open a Sharecrab or ShareX backup").add_filter("Backups", &["zip", "sxb"]).pick_file();
+                let question = || rfd::FileDialog::new().set_title("Open a Sharecrab backup").add_filter("Sharecrab backup", &["zip"]).pick_file();
                 ask(cx, question, |app, from, cx| match crate::backup::read(&from) {
                     Ok(Some(r)) => app.restore(r, cx),
                     Err(e) => app.toast(format!("Couldn't read the backup: {e}"), true),
@@ -5774,7 +5768,7 @@ mod pages {
                     "\u{E74E}",
                     "Back up or restore",
                     "Settings and history in one file (it can hold upload keys: don't share it).",
-                    wrap().child(btn("Export settings and history…").click(export)).child(btn("Import a backup…").click(import)).child(folder),
+                    wrap().child(btn("Export settings and history…").click(export)).child(btn("Open a Sharecrab backup…").click(import)).child(folder),
                 ))
         }
 
@@ -5820,7 +5814,6 @@ mod pages {
                         .child(card("\u{E91B}", "Picture format", "PNG and WebP are lossless: every pixel exactly as on the screen.", format))
                         .child(toggle(cx, "shrink-png", "\u{E74E}", "Make saved PNGs smaller in the background", "With oxipng, same pixels: about 19 % smaller here. Squeezed a few seconds later, checked pixel by pixel, then swapped in.", s.shrink_png, |s, v| s.shrink_png = v))
                         .child(toggle(cx, "fast-png", "\u{E945}", "Save PNGs faster", "Same picture, files about 10 % bigger (13 ms instead of 70 ms for a 1440p screenshot).", s.fast_png, |s, v| s.fast_png = v))
-                        .child(toggle(cx, "sharp-gallery", "\u{E71E}", "Sharper pictures in the gallery", "Its small pictures kept as big as shown (up to 1920 pixels); the cache uses more disk space.", s.sharp_gallery, |s, v| s.sharp_gallery = v))
                         .child(card("\u{E790}", "JPEG quality", "For JPEG pictures; higher keeps more detail.", side(quality)))
                         .child(card("\u{E8B7}", "Big screenshots as JPEG", &jpeg_sub, row().child(big).child(switch("auto-jpeg", s.auto_jpeg, App::put(cx, |s, v| s.auto_jpeg = v)))))
                         .children(s.auto_jpeg.then(|| toggle(cx, "auto-jpeg-quality", "\u{E9D2}", "Pick the JPEG quality that fits", "Tries 100 down to 70 to stay under the size.", s.auto_jpeg_quality, |s, v| s.auto_jpeg_quality = v)))
@@ -6149,7 +6142,6 @@ mod pages {
             .child(card("\u{E714}", "Video", &codec_sub, codec))
             .child(card("\u{E916}", "Frame rate", &rate_sub, rates))
             .child(video_quality(s, cx))
-            .child(card("\u{E8B7}", "ffmpeg", &ff_sub, ffmpeg))
             .child(heading("While recording"))
             .child(toggle(cx, "record-cursor", "\u{E962}", "Show the mouse pointer", "In recordings.", s.record_cursor, |s, v| s.record_cursor = v))
             .child(toggle(cx, "record-highlight", "\u{E7B3}", "Highlight the mouse pointer", "A yellow ring around it, orange while a button is held, so clicks can be followed.", s.record_highlight, |s, v| s.record_highlight = v))
@@ -6166,6 +6158,8 @@ mod pages {
             .child(sound_cards(s, cx))
             .child(heading("GIF"))
             .child(gif_cards(s, cx))
+            .child(heading("Video converter"))
+            .child(card("\u{E8B7}", "ffmpeg", &ff_sub, ffmpeg))
     }
 
     /// The last seconds of the main screen, kept to save them afterwards.
@@ -6308,12 +6302,22 @@ mod pages {
         all.iter().enumerate().map(|(i, hk)| (hk.key != 0).then(|| all[..i].iter().position(|o| o.key != 0 && o.combo() == hk.combo())).flatten()).collect()
     }
 
+    /// Print Screen for Sharecrab instead of Windows' Snipping Tool, read live: it's the same
+    /// switch as in Windows Settings.
+    fn print_screen_card(cx: &Context<App>) -> Div {
+        let set = App::with(cx, |_, free, _, _| {
+            crate::autostart::set_print_screen_free(free);
+            crate::native::reload_hotkeys();
+        });
+        let sub = format!("Instead of Windows' Snipping Tool: the same switch as {PRINT_SCREEN_SETTING} in Windows Settings.");
+        card_switch("print-screen", "\u{E765}", "Print Screen opens Sharecrab", &sub, crate::autostart::print_screen_is_free(), set)
+    }
+
     fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Context<App>) -> Div {
         let taken = (!problems.is_empty()).then(|| {
             col()
                 .mb(px(8.0))
                 .child(label(&format!("⚠ Taken by another program: {}", problems.join(", ")), pal().red))
-                .child(small("Tip: Windows may use Print Screen for its own Snipping Tool (Settings › Accessibility › Keyboard)."))
         });
         /// Changes one row (it's still there when the change comes).
         fn at<T: 'static>(cx: &Context<App>, i: usize, f: impl Fn(&mut Hotkey, T) + 'static) -> impl Fn(T, &mut Window, &mut Cx) + 'static {
@@ -6355,6 +6359,8 @@ mod pages {
             .children(taken)
             .child(div().flex().gap(px(8.0)).children(columns))
             .child(row().mt(px(6.0)).child(btn("➕ Add").click(add)).child(btn("Reset to defaults").click(reset)))
+            // The test build changes nothing in Windows.
+            .children((!cfg!(debug_assertions)).then(|| print_screen_card(cx).mt(px(12.0))))
             .children(crate::native::adminkeys::possible().then(|| {
                 toggle(
                     cx,
@@ -6579,7 +6585,7 @@ mod pages {
                 .child(kv_list("Extra form fields", &now.arguments, |s| &mut s.uploader.arguments, window, cx))
                 .child(rule())
                 .children(usable)
-                .child(self.test_button(s, cx))
+                .children((s.service == settings::Service::Custom).then(|| self.test_button(s, cx)))
         }
 
         /// About: the program and its version, updates, and GitHub.
@@ -6623,9 +6629,9 @@ mod pages {
                     s.check_prerelease,
                     |s, v| s.check_prerelease = v,
                 ))
+                .children(self.uninstall_card(cx))
                 .child(heading("GitHub"))
                 .children(links.map(|(id, i, title, sub, url)| link_card(id, i, title, sub, move |_, _| tasks::open_url(&url))))
-                .children(self.uninstall_card(cx))
                 .child(small(format!("Data folder: {}", settings::data_dir().display())).mt(px(14.0)))
         }
 
@@ -6639,7 +6645,7 @@ mod pages {
                 Ok(_) => {}
                 Err(e) => app.toast(format!("Couldn't open the uninstaller: {e}"), true),
             });
-            Some(div().child(heading("Uninstall")).child(card("\u{E74D}", "Uninstall Sharecrab", "Removes Sharecrab from this PC. Your pictures and recordings are kept.", btn("Uninstall").click(start))))
+            Some(div().child(card("\u{E74D}", "Uninstall Sharecrab", "Removes Sharecrab from this PC. Your pictures and recordings are kept.", btn("Uninstall").click(start))))
         }
 
         /// The wordmark on About. Its C is the logo as the loading animation stands still. A click on it (a hidden one: the
