@@ -1058,7 +1058,7 @@ mod tests {
             }
             let mut out = Vec::new();
             all(&self.dir, &mut out);
-            let mut out: Vec<_> = out.iter().map(|p| p.strip_prefix(&self.dir).unwrap().to_string_lossy().replace('\\', "/")).filter(|p| p != "data/history.jsonl").collect();
+            let mut out: Vec<_> = out.iter().map(|p| p.strip_prefix(&self.dir).unwrap().to_string_lossy().replace('\\', "/")).filter(|p| !matches!(p.as_str(), "data/history.jsonl" | "data/history.lock")).collect();
             out.sort();
             out
         }
