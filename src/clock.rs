@@ -1,9 +1,14 @@
 //! A recording's clock: picture and sound read the same one, and it stands still while the
-//! recording is paused, so both stay in step and the pause isn't in the file.
+//! recording is paused, so both stay in step and the pause isn't in the file. The time the PC sleeps
+//! is left out too: hours of silence and of one still picture otherwise, made at once when it wakes.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// Nobody asked for the time for so long: the PC slept. (The sound asks 100 times a second, and the
+/// recording bar's timer 5 times.)
+pub const SLEPT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct RecClock {
@@ -16,8 +21,23 @@ struct At {
     start: Option<Instant>,
     /// When the current pause began.
     since: Option<Instant>,
-    /// All finished pauses.
+    /// All finished pauses, and the PC's sleep.
     away: Duration,
+    /// When it was last asked for the time, or went on after a pause.
+    asked: Option<Instant>,
+}
+
+impl At {
+    fn elapsed(&mut self, now: Instant) -> Duration {
+        let Some(start) = self.start else { return Duration::ZERO };
+        if self.since.is_none() {
+            let quiet = self.asked.replace(now).map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+            if quiet > SLEPT {
+                self.away += quiet;
+            }
+        }
+        self.since.unwrap_or(now).saturating_duration_since(start).saturating_sub(self.away)
+    }
 }
 
 impl RecClock {
@@ -26,15 +46,22 @@ impl RecClock {
         let Ok(mut a) = self.at.lock() else { return };
         if a.start.is_none() {
             let now = Instant::now();
-            *a = At { start: Some(now), since: a.since.map(|_| now), away: Duration::ZERO };
+            *a = At { start: Some(now), since: a.since.map(|_| now), away: Duration::ZERO, asked: Some(now) };
         }
     }
 
-    /// Recorded time so far, pauses left out.
+    /// Recorded time so far, pauses and the PC's sleep left out.
     pub fn elapsed(&self) -> Duration {
-        let Ok(a) = self.at.lock() else { return Duration::ZERO };
-        let Some(start) = a.start else { return Duration::ZERO };
-        a.since.unwrap_or_else(Instant::now).saturating_duration_since(start).saturating_sub(a.away)
+        let Ok(mut a) = self.at.lock() else { return Duration::ZERO };
+        a.elapsed(Instant::now())
+    }
+
+    /// As after a sleep of the PC.
+    #[cfg(test)]
+    pub fn sleep(&self, time: Duration) {
+        let mut a = self.at.lock().unwrap();
+        let before = |t: Option<Instant>| t.map(|t| t - time);
+        (a.start, a.asked) = (before(a.start), before(a.asked));
     }
 
     /// The same in the video's units (100 ns).
@@ -50,10 +77,16 @@ impl RecClock {
     pub fn set_paused(&self, on: bool) {
         let Ok(mut a) = self.at.lock() else { return };
         match (on, a.since) {
-            (true, None) => a.since = Some(Instant::now()),
+            (true, None) => {
+                // (A sleep just before the pause is left out here, as nobody asks during one.)
+                let now = Instant::now();
+                a.elapsed(now);
+                a.since = Some(now);
+            }
             (false, Some(t)) => {
                 a.away += t.elapsed();
                 a.since = None;
+                a.asked = Some(Instant::now());
             }
             _ => {}
         }
@@ -76,6 +109,23 @@ mod tests {
         c.set_paused(false);
         std::thread::sleep(Duration::from_millis(60));
         assert!(c.elapsed() >= Duration::from_millis(55), "{:?}", c.elapsed());
+    }
+
+    #[test]
+    fn sleep_is_left_out() {
+        let second = Duration::from_secs(1);
+        let start = Instant::now();
+        let mut a = At { start: Some(start), asked: Some(start), ..Default::default() };
+        for n in 1..=4 {
+            assert_eq!(a.elapsed(start + 4 * n * second), 4 * n * second, "being busy for a moment isn't sleep");
+        }
+        // Eight hours, then it goes on where it was.
+        let woke = start + 16 * second + 8 * 3600 * second;
+        assert_eq!(a.elapsed(woke), 16 * second);
+        assert_eq!(a.elapsed(woke + second), 17 * second);
+        // A pause is as long as it is: the clock stands still, and nothing is taken off twice.
+        a.since = Some(woke + second);
+        assert_eq!(a.elapsed(woke + 60 * second), 17 * second);
     }
 
     #[test]

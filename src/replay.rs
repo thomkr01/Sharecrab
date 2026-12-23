@@ -20,7 +20,7 @@ use windows::Win32::Media::MediaFoundation::*;
 
 use crate::audio::{Chunk, Mixer, Source, RATE};
 use crate::capture::Rect;
-use crate::clock::RecClock;
+use crate::clock::{RecClock, SLEPT};
 use crate::mp4meta::{boxes, inside};
 use crate::rec_native::{mf, Direct, Extras, Pace, REFRESH_AT_LEAST};
 
@@ -773,8 +773,6 @@ fn keep_going(plan: &Plan, world: &dyn World, own: &Own) {
 /// Read, encode and keep, until it's switched off or has to start again (Ok: at once), as after
 /// another screen size.
 fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
-    /// So long without a turn: the PC slept.
-    const SLEPT: Duration = Duration::from_secs(5);
     const LOOK: Duration = Duration::from_millis(250);
     /// Unreadable for so long: maybe the screen's output is another one now.
     const AFRESH: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
@@ -805,6 +803,7 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
     while !own.stopped() {
         pace.wait();
         if turn.elapsed() > SLEPT {
+            // (What's kept is from before.)
             return Ok(());
         }
         turn = Instant::now();

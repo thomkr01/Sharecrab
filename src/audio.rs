@@ -893,6 +893,26 @@ mod tests {
         assert_eq!(to_stereo(&stereo, 1, 2, Sample::F32, false, &downmix(2, 0)), vec![0.3, -0.7]);
     }
 
+    /// The PC slept for a minute: no minute of silence comes, for a recording or for replay.
+    #[test]
+    fn no_silence_for_the_sleep() {
+        for mixed in [false, true] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let clock = Arc::new(RecClock::default());
+            clock.begin();
+            let mut t = Track { track: 0, clock: clock.clone(), written: 0, tx, wav: None, mixed };
+            std::thread::sleep(Duration::from_millis(50));
+            t.fill_silence(0);
+            clock.sleep(Duration::from_secs(60));
+            t.fill_silence(0);
+            std::thread::sleep(Duration::from_millis(50));
+            t.fill_silence(0);
+            assert!((4_800..48_000).contains(&t.written), "{} frames", t.written);
+            let sent: usize = rx.try_iter().map(|c| c.samples.len() / 2).sum();
+            assert_eq!(sent as u64, if mixed { 0 } else { t.written });
+        }
+    }
+
     /// Records a moment of desktop sound and the default microphone; both tracks come out as
     /// long as the recording, silence or not.
     /// Uses the real microphone, so only when asked for (cargo test -- --ignored).
