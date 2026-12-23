@@ -85,6 +85,7 @@ use install::associations;
 mod dragout;
 mod extras;
 mod gamecap;
+mod glass;
 mod gifrec;
 mod gpu;
 mod history;

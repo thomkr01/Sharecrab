@@ -566,6 +566,13 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             shared.send(Event::EditFile(std::ffi::OsString::from_wide(&path).into()));
             1
         }
+        // Windows' colours or its transparency changed: the main window looks again.
+        WM_SETTINGCHANGE => {
+            if let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) {
+                shared.wake.wake();
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_EXIT_APP if wp == RECORDS => recording() as LRESULT,
         WM_EXIT_APP => {
             let was = match wp {
