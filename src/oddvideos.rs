@@ -74,16 +74,29 @@ fn stored(file: &Path, more: &[u8]) -> Vec<Track> {
 
 /// An MKV file of these tracks, with 30 pictures a second. (Every packet is marked as a key picture.)
 fn mkv(file: &Path, tracks: &[Track]) {
+    let last = tracks.iter().flat_map(|t| &t.packets).map(|p| p.0).max().unwrap();
+    mkv_with(file, tracks, last as f64 + 33., false);
+}
+
+/// One that says it's `long` milliseconds. Only with an `index` can Windows jump in it.
+fn mkv_with(file: &Path, tracks: &[Track], long: f64, index: bool) {
     let mut all: Vec<(i64, usize, &[u8])> = tracks.iter().enumerate().flat_map(|(n, t)| t.packets.iter().map(move |p| (p.0, n, &p.1[..]))).collect();
     all.sort_by_key(|p| p.0);
-    let long = all.last().unwrap().0 as f64 + 33.;
     let head: Vec<u8> = tracks.iter().enumerate().flat_map(|(n, t)| el(0xAE, &[num(0xD7, n as u64 + 1), num(0x73C5, n as u64 + 1), num(0x9C, 0), num(0x23_E383, 33_333_333), t.head.clone()].concat())).collect();
     let mut body = [el(0x1549_A966, &[num(0x2A_D7B1, 1_000_000), real(0x4489, long), el(0x4D80, b"test"), el(0x5741, b"test")].concat()), el(0x1654_AE6B, &head)].concat();
+    let (mut clusters, mut starts) = (Vec::new(), Vec::new());
     for part in all.chunk_by(|a, b| a.0 / 1000 == b.0 / 1000) {
         let start = part[0].0;
         let blocks: Vec<u8> = part.iter().flat_map(|(t, n, data)| el(0xA3, &[&[0x81 + *n as u8][..], &((t - start) as i16).to_be_bytes(), &[0x80], data].concat())).collect();
-        body.extend(el(0x1F43_B675, &[num(0xE7, start as u64), blocks].concat()));
+        starts.push((start as u64, clusters.len() as u64));
+        clusters.extend(el(0x1F43_B675, &[num(0xE7, start as u64), blocks].concat()));
     }
+    if index {
+        // (It comes before what it names the places of. Its size is the same with any place.)
+        let cues = |first: u64| el(0x1C53_BB6B, &starts.iter().flat_map(|(t, at)| el(0xBB, &[num(0xB3, *t), el(0xB7, &[num(0xF7, 1), num(0xF1, first + at)].concat())].concat())).collect::<Vec<_>>());
+        body.extend(cues((body.len() + cues(0).len()) as u64));
+    }
+    body.extend(clusters);
     let first = [num(0x4286, 1), num(0x42F7, 1), num(0x42F2, 4), num(0x42F3, 8), el(0x4282, b"matroska"), num(0x4287, 4), num(0x4285, 2)].concat();
     std::fs::write(file, [el(0x1A45_DFA3, &first), el(0x1853_8067, &body)].concat()).unwrap();
 }
@@ -160,17 +173,24 @@ fn loud(file: &Path) -> Vec<(f64, f64)> {
     found
 }
 
+/// Three seconds of a grey picture with a tone on each of `sounds` tracks.
+fn with_a_tone(name: &str, sounds: usize) -> PathBuf {
+    let file = temp(name);
+    let wr = mf::Writer::new(&file, 320, 240, 30, 2000, sounds).unwrap();
+    for i in 0..90u64 {
+        wr.write(&vec![128u8; 320 * 240 * 4], i as i64 * 333_333, 333_333).unwrap();
+        let tone: Vec<i16> = (i * 1600..(i + 1) * 1600).flat_map(|k| [((k as f64 * 0.06).sin() * 12_000.) as i16; 2]).collect();
+        (0..sounds).for_each(|n| wr.write_audio(n, i * 1600, &tone).unwrap());
+    }
+    wr.finish().unwrap();
+    file
+}
+
 /// A second without sound in the middle: what comes after it stays with its pictures.
 #[test]
 fn sound_after_a_gap_keeps_its_time() {
     let _s = mf::Session::start().unwrap();
-    let file = temp("gap");
-    let wr = mf::Writer::new(&file, 320, 240, 30, 2000, 1).unwrap();
-    for i in 0..90u64 {
-        wr.write(&vec![128u8; 320 * 240 * 4], i as i64 * 333_333, 333_333).unwrap();
-        wr.write_audio(0, i * 1600, &(i * 1600..(i + 1) * 1600).flat_map(|k| [((k as f64 * 0.06).sin() * 12_000.) as i16; 2]).collect::<Vec<_>>()).unwrap();
-    }
-    wr.finish().unwrap();
+    let file = with_a_tone("gap", 1);
     let mut tracks = stored(&file, &[]);
     let sound = tracks.iter_mut().find(|t| t.packets.len() > 100).unwrap();
     sound.packets.retain(|p| !(1000..2000).contains(&p.0));
@@ -183,6 +203,45 @@ fn sound_after_a_gap_keeps_its_time() {
         assert!(heard.len() == 2 && near(heard[0].1, 1.) && near(heard[1].0, 2.) && near(heard[1].1, 3.), "{}: {heard:?}", f.display());
     }
     [&file, &gap].into_iter().chain(&files).for_each(|f| std::fs::remove_file(f).unwrap());
+}
+
+/// A damaged file gives some of its sound a time months away: nothing of what's made of it, and
+/// nothing that is played, is longer than the file.
+#[test]
+fn a_damaged_sound_time_adds_no_silence() {
+    let _s = mf::Session::start().unwrap();
+    // (Several tracks are mixed for a WebM file, one goes there as it is. After 10 s of silence the
+    // mixer gives its sound in pieces.)
+    for (sounds, long) in [(1, 3_000), (2, 30_000)] {
+        let file = with_a_tone("late", sounds);
+        let mut tracks = stored(&file, &[]);
+        let sound = tracks.iter_mut().rfind(|t| t.packets.len() > 100).unwrap();
+        sound.packets.iter_mut().rev().take(5).for_each(|p| p.0 += 10_000_000_000);
+        let late = file.with_extension("mkv");
+        mkv_with(&late, &tracks, long as f64, false);
+        let most = long as f64 / 1000. + 1.2;
+        let check = |f: &Path| {
+            let heard = loud(f);
+            assert!(heard[0].0 < 0.07 && (heard[0].1 - 3.).abs() < 0.12 && heard.last().unwrap().1 < most, "{sounds} {}: {heard:?}", f.display());
+        };
+        check(&late);
+        let made = [convert::Format::H264, convert::Format::Vp9].map(|f| made(&late, f, 0));
+        for f in &made {
+            check(f);
+            let long = mf::duration(f).unwrap() as f64 / 1e7;
+            assert!(long < most, "{sounds} {}: {long}", f.display());
+        }
+        let mut end = 0f64;
+        mf::play_for(&View::default(), &late, 0., |t, out| {
+            if let Output::Sound(s) = out {
+                end = end.max(t + s.samples.len() as f64 / f64::from(s.channels) / f64::from(s.rate));
+            }
+            true
+        })
+        .unwrap();
+        assert!((2.9..most).contains(&end), "{sounds}: {end}");
+        [&file, &late].into_iter().chain(&made).for_each(|f| std::fs::remove_file(f).unwrap());
+    }
 }
 
 /// What the next test ends in the middle.
@@ -243,7 +302,8 @@ fn joined(files: &[PathBuf]) -> PathBuf {
         std::fs::remove_file(file).unwrap();
     }
     let to = temp("joined").with_extension("mkv");
-    mkv(&to, &all);
+    let last = all[0].packets.last().unwrap().0;
+    mkv_with(&to, &all, last as f64 + 33., true);
     to
 }
 
@@ -468,6 +528,50 @@ fn hidden_edges_stay_hidden() {
     }
 }
 
+/// Jumps in a file whose pictures are decoded here: to where the file says that decoding can begin, though
+/// it can't, and back to pictures of another size.
+#[test]
+fn jumps_find_their_picture_with_hidden_edges() {
+    let _s = mf::Session::start().unwrap();
+    let hidden = Kind { before: 4, one_start: true, ..PLAIN };
+    // Two pictures at a time have their own grey.
+    let grey = |n: usize| [40 + 2 * (n as u8 & !1); 3];
+    let greys: Vec<[[u8; 3]; 1]> = (0..90).map(|n| [grey(n)]).collect();
+    let looks: Vec<Look> = greys.iter().map(|c| Look { colours: c, ..HD }).collect();
+    let near = |p: &(u32, u32, Vec<u8>), n: usize| {
+        let c = at(&(0., p.0, p.1, p.2.clone()), 998, 998);
+        assert!((0..3).all(|i| c[i].abs_diff(grey(n)[i]) < 2), "{n}: {c:?}");
+    };
+    let file = temp("jumps");
+    exact_pictures(&file, 320, 240, hidden, &looks);
+    let mut video = mf::Stills::open(&file, false, &Default::default()).unwrap();
+    for n in [81usize, 10, 0, 71, 88, 89] {
+        video.jump(n as i64 * 333_333).unwrap();
+        let (sample, time) = std::iter::repeat_with(|| video.read().unwrap().unwrap()).find(|s| s.1 + 10_000 >= n as i64 * 333_333).unwrap();
+        assert!(time - (n as i64 * 333_333) < 10_000, "{n}: {time}");
+        near(&video.picture(&sample).unwrap(), n);
+    }
+    drop(video);
+    std::fs::remove_file(&file).unwrap();
+    let parts = [((320, 240), 0), ((480, 368), 30)].map(|((w, h), from)| {
+        let file = temp("part");
+        exact_pictures(&file, w, h, hidden, &looks[from..from + 30]);
+        file
+    });
+    let file = joined(&parts);
+    let mut video = mf::Stills::open(&file, false, &Default::default()).unwrap();
+    for (n, size) in [(41i64, (472, 360)), (0, (312, 232)), (45, (472, 360)), (21, (312, 232))] {
+        video.jump(n * 333_333).unwrap();
+        // (The times of an MKV are whole milliseconds.)
+        let (sample, _) = std::iter::repeat_with(|| video.read().unwrap().unwrap()).find(|s| s.1 + 20_000 >= n * 333_333).unwrap();
+        let p = video.picture(&sample).unwrap();
+        assert_eq!((p.0, p.1), size, "{n}");
+        near(&p, n as usize);
+    }
+    drop(video);
+    std::fs::remove_file(file).unwrap();
+}
+
 /// A WebM file says its colour standard in two parts that can differ. The pictures are stored by one of them.
 #[test]
 fn webm_colours_go_by_the_right_mark() {
@@ -512,31 +616,36 @@ fn pictures_get_the_shape_that_is_meant() {
                 }
             }
         };
+        // A copy without encoding also says it itself.
+        let trimmed = |what: &str, from: &Path, turn: u8| {
+            let cut = file.with_extension("cut.mp4");
+            vidtools::trim(from, &cut, 0., 0.).unwrap();
+            check(&format!("{what} trimmed"), &cut, turn);
+            let marks = crate::marks::of(&cut);
+            assert!(marks.turn == turn && crate::marks::alike(marks.shape.unwrap_or((1, 1)), shape), "other players need it: {what} {marks:?}");
+            std::fs::remove_file(cut).unwrap();
+        };
         let look = [Look { colours: &THREE, ..HD }; 4];
         // Said by the MP4 and by the pictures, and by the pictures alone.
         for says in [true, false] {
             exact_pictures(&file, w, h, Kind { shape: (shape, says), ..PLAIN }, &look);
             check(&format!("mp4 {says}"), &file, 0);
-            let cut = file.with_extension("cut.mp4");
-            vidtools::trim(&file, &cut, 0., 0.).unwrap();
-            check(&format!("mp4 {says} trimmed"), &cut, 0);
-            assert!(crate::marks::alike(crate::marks::of(&cut).shape.unwrap_or((1, 1)), shape), "other players need it");
-            std::fs::remove_file(cut).unwrap();
+            trimmed(&format!("mp4 {says}"), &file, 0);
         }
         // Only by the MKV, and by the pictures in it.
         let stored = as_mkv(&file, &[]);
         check("mkv", &stored, 0);
+        trimmed("mkv", &stored, 0);
         std::fs::remove_file(stored).unwrap();
         exact_pictures(&file, w, h, PLAIN, &look);
         let said = as_mkv(&file, &[num(0x54B0, (w * shape.0).into()), num(0x54BA, (h * shape.1).into()), num(0x54B2, 3)].concat());
         check("mkv says it", &said, 0);
-        let cut = file.with_extension("cut.mp4");
-        vidtools::trim(&said, &cut, 0., 0.).unwrap();
-        check("mkv trimmed", &cut, 0);
-        [said, cut].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        trimmed("mkv says it", &said, 0);
+        std::fs::remove_file(said).unwrap();
         exact_pictures(&file, w, h, Kind { shape: (shape, true), ..PLAIN }, &look);
         mark(&file, 1);
         check("turned", &file, 1);
+        trimmed("turned", &file, 1);
         for f in [convert::Format::H264, convert::Format::Vp9] {
             let to = made(&file, f, 0);
             check(&format!("{f:?}"), &to, 1);

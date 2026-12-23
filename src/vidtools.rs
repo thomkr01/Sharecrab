@@ -1028,8 +1028,11 @@ pub(crate) mod playback {
             pub sound: bool,
             /// How wide and how high each pixel is, and whether the file itself says it, too.
             pub shape: ((u32, u32), bool),
+            /// Only the first picture is one where decoding can begin, though the file says it of all.
+            /// Every second one is only said to be the same as the one before.
+            pub one_start: bool,
         }
-        pub(crate) const PLAIN: Kind = Kind { bits: 8, fields: false, hidden: 0, before: 0, sound: false, shape: ((1, 1), true) };
+        pub(crate) const PLAIN: Kind = Kind { bits: 8, fields: false, hidden: 0, before: 0, sound: false, shape: ((1, 1), true), one_start: false };
 
         /// An H.264 file of a still picture with exactly these colours in it.
         fn exact_video(file: &Path, w: u32, h: u32, colours: &[[u8; 3]], matrix: u32, k: (f64, f64), full: bool) {
@@ -1111,16 +1114,24 @@ pub(crate) mod playback {
             let slice = |look: &Look, n: u32, part: u32| {
                 let Look { colours, full, .. } = *look;
                 let mut slice = new();
+                if kind.one_start && n % 2 == 1 {
+                    [0, 5, 0].iter().for_each(|&v| slice.ue(v));
+                    slice.put(n % 16, 4);
+                    slice.put(0, 3);
+                    [0, w / 16 * (h / 16)].iter().for_each(|&v| slice.ue(v));
+                    return slice.nal(0x61);
+                }
+                let first = part == 0 && (n == 0 || !kind.one_start);
                 [0, 7, 0].iter().for_each(|&v| slice.ue(v));
-                slice.put(0, 4);
+                slice.put(if kind.one_start { n % 16 } else { 0 }, 4);
                 if kind.fields {
                     slice.put(0b10 | part, 2);
                 }
                 // (Only the first part needs no earlier one.)
-                if part == 0 {
+                if first {
                     slice.ue(n % 2);
                 }
-                slice.put(0, 2 - part);
+                slice.put(0, 1 + first as u32);
                 slice.ue(0);
                 let (kr, kb) = look.k;
                 let yuv: Vec<[u32; 3]> = colours
@@ -1155,7 +1166,7 @@ pub(crate) mod playback {
                         slice.1 += n as u32 * 8;
                     }
                 }
-                slice.nal(if part == 0 { 0x65 } else { 0x61 })
+                slice.nal(if first { 0x65 } else { 0x61 })
             };
             let pictures: Vec<Vec<u8>> = looks
                 .iter()
