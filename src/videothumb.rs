@@ -46,12 +46,14 @@ impl Facts {
 }
 
 /// Where to look, in seconds, while the picture before is black.
+#[cfg(any(windows, test))]
 const LOOKS: [f64; 3] = [0.0, 1.0, 3.0];
 /// Video times are counted in 100 ns.
 #[cfg(windows)]
 const S: f64 = 10_000_000.0;
 
 /// Hardly anything in it: a fade in, or a screen not drawn yet.
+#[cfg(any(windows, test))]
 fn black(img: &RgbaImage) -> bool {
     img.pixels().step_by(97).all(|p| p[0].max(p[1]).max(p[2]) < 24)
 }

@@ -116,6 +116,7 @@ impl App {
     /// SHARECRAB_PREVIEW_INPUT first, one step per `;`: `click 100,200`, `rclick x,y`,
     /// `dclick x,y`, `move x,y`, `drag x,y,x,y`, `wheel x,y,lines`, `back x,y`, `key ctrl-z`,
     /// `type some text`, `wait 300` (two clicks on one spot: wait 600 between them). Nothing touches the real pointer or keyboard.
+    #[cfg(windows)]
     pub(super) fn take_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.shot.clone() else { return };
         let hwnd = self.hwnd;

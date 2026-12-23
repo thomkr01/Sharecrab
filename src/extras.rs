@@ -17,6 +17,7 @@ pub fn play_capture_sound() {
     }
 }
 
+#[cfg(any(windows, test))]
 fn shutter_wav() -> Vec<u8> {
     let rate = 44_100u32;
     let n = (rate as f32 * 0.12) as usize;

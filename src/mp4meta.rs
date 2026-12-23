@@ -8,9 +8,11 @@
 use std::path::Path;
 
 /// Containers whose children are looked into.
+#[cfg(any(windows, test))]
 const CONTAINERS: [&[u8; 4]; 5] = [b"moov", b"trak", b"mdia", b"minf", b"stbl"];
 
 /// Clean the boxes in `d[start..end]`; returns how many were changed.
+#[cfg(any(windows, test))]
 fn clean(d: &mut [u8], start: usize, end: usize, depth: u32) -> usize {
     let mut changed = 0;
     let mut i = start;
@@ -139,20 +141,24 @@ fn track_turn(trak: &[u8]) -> Option<u8> {
 
 /// How far into each track the file starts to play (100 ns): the pictures, the sound. Windows'
 /// reader doesn't look at this. A file with B pictures usually starts some pictures in.
+#[cfg(any(windows, test))]
 pub fn starts_at(path: &Path) -> (i64, i64) {
     moov(path).map_or((0, 0), |d| (track_start(&d, b"vide"), track_start(&d, b"soun")))
 }
 
 /// The same for every sound track, in the file's order.
+#[cfg(windows)]
 pub fn sound_starts(path: &Path) -> Vec<i64> {
     moov(path).map_or(Vec::new(), |d| tracks(&d, b"soun").map(start_of).collect())
 }
 
 /// The start of the first track of a kind, as the movie box says it.
+#[cfg(any(windows, test))]
 fn track_start(moov: &[u8], kind: &[u8; 4]) -> i64 {
     track(moov, kind).map_or(0, start_of)
 }
 
+#[cfg(any(windows, test))]
 fn start_of(trak: &[u8]) -> i64 {
     let of = || -> Option<i64> {
         let mdhd = inside(inside(trak, b"mdia")?, b"mdhd")?;
@@ -171,12 +177,14 @@ fn start_of(trak: &[u8]) -> i64 {
 }
 
 /// Clean an MP4 held in memory. Returns how many details were cleared.
+#[cfg(any(windows, test))]
 pub fn clean_bytes(d: &mut [u8]) -> usize {
     let n = d.len();
     clean(d, 0, n, 0)
 }
 
 /// Clean an MP4 file in place (its `moov` box only is read and rewritten).
+#[cfg(any(windows, test))]
 pub fn clean_file(path: &Path) -> Result<usize, String> {
     use std::io::{Read, Seek, SeekFrom, Write};
     let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| e.to_string())?;

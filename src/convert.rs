@@ -263,7 +263,7 @@ fn with_ffmpeg(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
     Err(format!("ffmpeg couldn't make it: {why}"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

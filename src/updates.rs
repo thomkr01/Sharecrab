@@ -506,6 +506,7 @@ pub fn opened() {
 }
 
 /// Check now instead of at the next hour: the window was opened.
+#[cfg(windows)]
 pub fn check_now() {
     if let Some(t) = CHECKER.get() {
         t.unpark();
@@ -578,6 +579,7 @@ pub fn shown_version() -> String {
 }
 
 /// The release a setup file is, from its name ("Sharecrab-Setup-0.1-beta3.exe" → "0.1-beta3").
+#[cfg(any(windows, test))]
 pub fn release_of_setup(p: &Path) -> Option<String> {
     version_of(&p.file_name()?.to_string_lossy())
 }
@@ -935,6 +937,7 @@ mod tests {
     }
 
     /// Only the newest downloaded update is kept, and only once it's there and right.
+    #[cfg(windows)]
     #[test]
     fn an_older_download_goes_when_the_newer_one_is_ready() {
         use std::os::windows::fs::OpenOptionsExt;

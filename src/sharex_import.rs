@@ -1015,6 +1015,7 @@ pub fn map_job_pub(job: &str) -> Option<Action> {
 
 /// The person's ShareX hotkeys: how many Sharecrab can do, how many there are, and the
 /// ShareX actions it can't do.
+#[cfg(windows)]
 pub fn hotkey_coverage(found: &Found) -> (usize, usize, Vec<String>) {
     let Some(hk) = &found.hotkeys else {
         return (0, 0, Vec::new());

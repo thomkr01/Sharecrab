@@ -21,6 +21,7 @@ pub enum Event {
     /// The update Sharecrab's window was closed for didn't go through: the window comes back and says why.
     UpdateFailed(String),
     Status(String),
+    #[cfg(windows)]
     Recording(bool),
     ShowWindow,
     /// `ask`: about pictures at stake in the editor. Else they're saved.
@@ -72,6 +73,7 @@ pub enum Event {
     /// QR codes read from the screen.
     QrFound(Vec<String>),
     /// A colour picked from the screen (#RRGGBB), and whether it was copied.
+    #[cfg(windows)]
     ColorPicked(String, bool),
     /// A capture or recording that its folder couldn't take.
     NotSaved(Box<NotSaved>),
@@ -144,6 +146,7 @@ impl Shared {
             Event::NotSaved(n) => crate::applog::line(&format!("Error: {}", n.says)),
             Event::Captured(it) => crate::applog::line(&format!("{} saved: {}", it.source, it.path)),
             Event::Uploaded { url, .. } => crate::applog::line(&format!("Upload completed: {url}")),
+            #[cfg(windows)]
             Event::Recording(on) => crate::applog::line(if *on { "Screen recording started." } else { "Screen recording stopped." }),
             _ => {}
         }
@@ -602,6 +605,7 @@ impl Steps {
 }
 
 /// The quick task menu's choices: words and steps. Adapted from ShareX (its default quick tasks), changed for Rust.
+#[cfg(any(windows, test))]
 pub fn quick_tasks() -> Vec<(&'static str, Steps)> {
     let st = |f: &dyn Fn(&mut Steps)| {
         let mut s = Steps::default();
@@ -783,6 +787,7 @@ pub enum Held {
     Capture(Box<(RgbaImage, crate::editor::Pending)>, u64),
     /// What there is of a recording: its files, their places in the history (when they can be played)
     /// and what comes after it (copy, upload).
+    #[cfg(windows)]
     Recording { files: Vec<(PathBuf, Option<u64>)>, rest: Box<dyn FnOnce() + Send> },
 }
 
@@ -806,6 +811,7 @@ pub fn room(folder: &Path) -> Option<u64> {
 }
 
 /// There's (almost) no room left on this folder's drive.
+#[cfg(any(windows, test))]
 pub fn nearly_full(folder: &Path) -> bool {
     room(folder).is_some_and(|free| free < LEAST_ROOM)
 }
@@ -1015,6 +1021,7 @@ mod win_clipboard {
 
 /// Text and files on the clipboard together: a text box pastes the text, a folder, chat or
 /// mail pastes the files (pictures, videos, the report).
+#[cfg(windows)]
 pub fn copy_text_and_files(text: &str, files: &[std::path::PathBuf]) -> Result<(), String> {
     let mut t: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
     t.shrink_to_fit();
@@ -1494,6 +1501,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         // What the system says for a full drive, and a drive letter that nothing has.
         assert!(Trouble { path: one, error: std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 }) }.full());
+        #[cfg(windows)]
         if let Some(root) = ('D'..='Z').rev().map(|c| format!("{c}:\\")).find(|r| !Path::new(r).exists()) {
             let e = keep(Path::new(&root).join("Shots").join("a.png"), b"one", &[], false).unwrap_err();
             assert!(!e.full() && e.says(&s).ends_with("isn't connected."), "{}", e.says(&s));

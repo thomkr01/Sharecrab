@@ -152,6 +152,7 @@ pub fn delay_over() {
     }
 }
 
+#[cfg(windows)]
 pub fn call_off_delay() {
     native::stop_timer(Timer::Delay);
     let waited = waiting().take();
@@ -293,6 +294,7 @@ pub fn busy() -> bool {
 }
 
 /// A capture waits out its delay, and nothing else is being captured.
+#[cfg(windows)]
 pub fn delay_runs() -> bool {
     DELAYED.load(Ordering::SeqCst) && !capturing()
 }

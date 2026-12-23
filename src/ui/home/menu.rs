@@ -177,6 +177,7 @@ impl App {
     pub(super) fn debug_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
         let mut out = Vec::new();
         // Only in the test build (DevSharecrab): not part of what's published.
+        #[cfg(windows)]
         if cfg!(debug_assertions) {
             out.push(line(cx, "Compare with ShareX…", |app, _| app.go(Page::Compare)));
         }

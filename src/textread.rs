@@ -192,6 +192,7 @@ pub fn good_moment(item: &Item) -> bool {
 }
 
 /// For the check of a finished program: does it read its test picture?
+#[cfg(windows)]
 pub fn check() -> bool {
     Reader::new().and_then(|r| r.read(Path::new("assets/textreader/test.png"))).is_ok_and(|t| t.contains("Invoice 2026-1187"))
 }

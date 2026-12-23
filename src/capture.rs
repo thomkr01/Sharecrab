@@ -22,6 +22,7 @@ impl Rect {
     }
 }
 
+#[cfg(windows)]
 #[derive(Clone, Debug, Default)]
 pub struct WindowInfo {
     pub process: String,

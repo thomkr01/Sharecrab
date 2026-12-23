@@ -193,15 +193,19 @@ pub struct App {
     saved_region: Option<[i32; 4]>,
     upload_test: Option<String>,
     /// The ShareX comparison: running or finished.
+    #[cfg(windows)]
     compare: Option<Arc<std::sync::Mutex<CompareRun>>>,
+    #[cfg(windows)]
     compare_start_sharex: bool,
     /// Let the comparison show the test picture on screen for the programs' own screenshots.
+    #[cfg(windows)]
     compare_on_screen: bool,
     pub stats_page: crate::stats::StatsPage,
     pub tool_page: crate::toolpage::ToolPage,
 }
 
 #[derive(Default)]
+#[cfg(windows)]
 struct CompareRun {
     running: bool,
     progress: String,
@@ -292,6 +296,7 @@ fn main_window((w, h): (f32, f32), cx: &mut Cx) -> WindowOptions {
 }
 
 /// The one window stays, hidden or shown.
+#[cfg(windows)]
 fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>, opens: Opens) {
     let unseen = matches!(opens, Opens::Hidden);
     let aside = shot.is_some() && !unseen;
@@ -632,6 +637,7 @@ mod places;
 mod setup;
 mod lifecycle;
 mod events;
+#[cfg(windows)]
 mod preview_input;
 mod cards;
 mod own_windows;
@@ -643,6 +649,7 @@ mod waiting;
 
 use settings_list::*;
 use places::*;
+#[cfg(windows)]
 use preview_input::*;
 pub(crate) use cards::*;
 pub use own_windows::*;

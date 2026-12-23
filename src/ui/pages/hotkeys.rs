@@ -22,6 +22,7 @@ pub(super) fn repeats(all: &[Hotkey]) -> Vec<Option<usize>> {
 
 /// Print Screen for Sharecrab instead of Windows' Snipping Tool, read live: it's the same
 /// switch as in Windows Settings.
+#[cfg(windows)]
 pub(super) fn print_screen_card(cx: &Context<App>) -> Div {
     let set = App::with(cx, |_, free, _, _| {
         crate::autostart::set_print_screen_free(free);
@@ -79,6 +80,7 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
         .child(div().flex().gap(px(SPACE_S)).children(columns))
         .child(row().mt(px(SPACE_S)).child(btn("➕ Add").click(add)).child(btn("Reset to defaults").click(reset)));
     // The test build changes nothing in Windows.
+    #[cfg(windows)]
     let print_screen = (!cfg!(debug_assertions)).then(|| print_screen_card(cx));
     div()
         .child(panel("\u{E765}", "Your hotkeys", "What each key combination does.", rows))

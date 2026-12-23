@@ -918,6 +918,7 @@ use tests::{cut, step};
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    #[cfg(windows)]
     use std::os::windows::fs::OpenOptionsExt;
 
     thread_local! {
@@ -1189,6 +1190,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn files_in_use_stay() {
         for copy in [false, true] {
@@ -1304,6 +1306,7 @@ mod tests {
     }
 
     /// What `repair` finds when somebody changed the files meanwhile.
+    #[cfg(windows)]
     #[test]
     fn repair_never_guesses() {
         let under_way = |w: &World, part: bool| {
@@ -1405,6 +1408,7 @@ mod tests {
     }
 
     /// The drive is pulled out during a copy.
+    #[cfg(windows)]
     #[test]
     fn the_new_drive_goes() {
         let mut w = World::new(true);
@@ -1503,6 +1507,7 @@ mod tests {
         // A month folder that is a link stays, also when what it shows is empty.
         let (real, link) = (w.dir.join("real"), w.from.join("link"));
         std::fs::create_dir_all(&real).unwrap();
+        #[cfg(windows)]
         assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&real).output().unwrap().status.success());
         w.picture("link/c.png", b"c");
         let mut m = w.mover();
@@ -1516,13 +1521,17 @@ mod tests {
     #[test]
     fn folders_in_each_other() {
         let way = |f: &str, d: &str| way(Path::new(f), Path::new(d)).map(|p| p.to_string_lossy().into_owned());
+        #[cfg(windows)]
         assert_eq!(way(r"C:\Pics\Dec\a.png", "c:/pics/").as_deref(), Some(r"Dec\a.png"));
+        #[cfg(windows)]
         assert_eq!(way(r"D:\a.png", r"D:\").as_deref(), Some("a.png"));
+        #[cfg(windows)]
         assert_eq!([way(r"C:\Pics2\a.png", r"C:\Pics"), way(r"C:\Pics", r"C:\Pics"), way(r"C:\Pics\..\a.png", r"C:\Pics")], [None, None, None]);
         assert!(same_place(Path::new("C:/Pics"), Path::new(if cfg!(windows) { "c:\\pics\\" } else { "C:/Pics/" })));
         // Through a link: the same place, or files that have arrived.
         let mut w = World::new(true);
         w.to = w.dir.join("Link");
+        #[cfg(windows)]
         assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&w.to).arg(&w.from).output().unwrap().status.success());
         w.picture("a.png", b"a");
         assert!(same_place(&w.from, &w.to));

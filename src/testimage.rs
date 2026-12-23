@@ -5,6 +5,7 @@
 //! anti-aliased text (like any app's UI) and a photo-like area. It's made the same way every
 //! time, so results from different runs can be compared.
 
+#[cfg(windows)]
 use crate::capture::Rect;
 use image::{Rgba, RgbaImage};
 
@@ -122,6 +123,7 @@ pub fn make_sized(w: u32, h: u32) -> RgbaImage {
 }
 
 /// Moving pictures for encoder tests: text scrolling, or a game-like pan over detailed colour.
+#[cfg(windows)]
 pub fn moving(game: bool, w: u32, h: u32, n: u32) -> Vec<RgbaImage> {
     let (sw, sh) = (w + 4 * n, h + 5 * n);
     let src = if game {
@@ -147,10 +149,12 @@ pub fn moving(game: bool, w: u32, h: u32, n: u32) -> Vec<RgbaImage> {
 }
 
 /// A row of the picture by its "design" position (0–720).
+#[cfg(any(windows, test))]
 fn row(h: u32, design_y: f32) -> u32 {
     ((design_y * h as f32 / 720.0) as u32).min(h - 1)
 }
 /// How close a captured picture is to the original.
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug)]
 pub struct Closeness {
     /// Share of pixels exactly right (0..1).
@@ -161,6 +165,7 @@ pub struct Closeness {
     pub max_error: u8,
 }
 
+#[cfg(any(windows, test))]
 pub fn closeness(original: &RgbaImage, got: &RgbaImage) -> Option<Closeness> {
     if original.dimensions() != got.dimensions() {
         return None;
@@ -187,6 +192,7 @@ pub fn closeness(original: &RgbaImage, got: &RgbaImage) -> Option<Closeness> {
 }
 
 /// Colour grading: whether a capture kept the picture's colours, tones and gradients.
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug)]
 pub struct ColourCheck {
     /// Average colour difference over the whole picture (CIE ΔE 1976): under 1 can't be seen,
@@ -208,6 +214,7 @@ pub struct ColourCheck {
 
 /// Like `colour_check` but for any part of the picture (a video may be a few pixels smaller):
 /// only the colour difference is meaningful then, so the rest is filled from it where possible.
+#[cfg(windows)]
 pub fn colour_check_any(original: &RgbaImage, got: &RgbaImage) -> Option<ColourCheck> {
     if original.dimensions() == got.dimensions() {
         if let Some(c) = colour_check(original, got) {
@@ -218,6 +225,7 @@ pub fn colour_check_any(original: &RgbaImage, got: &RgbaImage) -> Option<ColourC
 }
 
 /// sRGB (0–255) to CIE Lab (D65).
+#[cfg(any(windows, test))]
 fn lab(p: &Rgba<u8>) -> [f64; 3] {
     let lin = |c: u8| {
         let c = c as f64 / 255.0;
@@ -232,6 +240,7 @@ fn lab(p: &Rgba<u8>) -> [f64; 3] {
     [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
 }
 
+#[cfg(any(windows, test))]
 pub fn colour_check(original: &RgbaImage, got: &RgbaImage) -> Option<ColourCheck> {
     if original.dimensions() != got.dimensions() {
         return None;
@@ -304,6 +313,7 @@ pub fn colour_check(original: &RgbaImage, got: &RgbaImage) -> Option<ColourCheck
 
 /// Whether a picture file says which colours it means (a colour profile), so colour-managed
 /// apps show it right. Without one, apps assume sRGB, which is what screens show anyway.
+#[cfg(any(windows, test))]
 pub fn colour_tag(bytes: &[u8]) -> String {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         let mut tags = Vec::new();
@@ -340,6 +350,7 @@ pub fn difference_picture(original: &RgbaImage, got: &RgbaImage) -> RgbaImage {
 
 /// The test picture on screen at its exact size, in a borderless window that stays on top and
 /// never takes focus. Closed when dropped.
+#[cfg(windows)]
 pub struct Shown {
     hwnd: isize,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -353,9 +364,11 @@ pub struct Shown {
 pub const BACKGROUND: [u8; 3] = [24, 24, 28];
 
 /// The person closed the test picture (or it timed out) before the test was done.
+#[cfg(windows)]
 pub static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The test picture never stays on screen longer than this.
+#[cfg(windows)]
 pub const MAX_ON_SCREEN_MS: u32 = 15_000;
 
 #[cfg(windows)]
@@ -391,6 +404,7 @@ pub fn show(img: &RgbaImage) -> Option<Shown> {
 }
 
 /// The test window (to capture just it).
+#[cfg(windows)]
 impl Shown {
     pub fn window(&self) -> isize {
         self.hwnd
@@ -398,6 +412,7 @@ impl Shown {
 }
 
 /// The monitor the test would fill (the one under the pointer).
+#[cfg(windows)]
 pub fn screen_size() -> (u32, u32) {
     let m = crate::capture::cursor_monitor();
     (m.w.max(1) as u32, m.h.max(1) as u32)
@@ -513,6 +528,7 @@ unsafe extern "system" fn proc_(hwnd: windows_sys::Win32::Foundation::HWND, msg:
     }
 }
 
+#[cfg(windows)]
 impl Drop for Shown {
     fn drop(&mut self) {
         #[cfg(windows)]
@@ -583,6 +599,7 @@ mod tests {
 
     /// Shown on screen and captured by Sharecrab, every pixel comes back exactly. It fills the
     /// screen for about a second, so it only runs when asked for (cargo test -- --ignored).
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn shown_and_captured_exactly() {

@@ -138,6 +138,7 @@ impl Index {
     }
 
     /// For uninstall: every file goes.
+    #[cfg(any(windows, test))]
     pub fn remove(&self) -> Result<()> {
         self.switch(false)?;
         gone(std::fs::remove_file(self.beside("lock")))?;

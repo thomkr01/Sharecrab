@@ -83,6 +83,7 @@ mod tests {
 
     /// Two tracks, the second loud only in its second second: read in the file's order, which a
     /// copy made without encoding, and one encoded again, both keep.
+    #[cfg(windows)]
     #[test]
     fn both_tracks_are_read() {
         let _s = mf::Session::start().unwrap();

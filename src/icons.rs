@@ -386,10 +386,12 @@ fn choose_theme(id: &str, custom: &str) -> usize {
 }
 
 /// The colours of the small windows and frames over the screen, which are always dark.
+#[cfg(windows)]
 pub fn screen_palette() -> Palette {
     with_theme(theme(), |t| t.shown(true))
 }
 
+#[cfg(windows)]
 pub fn screen_accent() -> Color32 {
     screen_palette().accent
 }
@@ -635,6 +637,7 @@ pub const LINE_SIZE: f32 = 13.0;
 pub const NOTE_SIZE: f32 = 12.0;
 
 /// The empty space a line of text has above and below its letters (the lines are 1.618 of the text size).
+#[cfg(windows)]
 fn text_lead(size: f32) -> f32 {
     size * (1.618 - 1.0) / 2.0
 }
@@ -647,12 +650,14 @@ pub fn title_gap(height: f32) -> f32 {
 /// The space the buttons get over the last line: the same as between the wordmark's letters and the title's
 /// letters (the wordmark picture has room under its letters, the title some empty space above its own, the
 /// last line some below its own).
+#[cfg(windows)]
 pub fn gap_above_buttons(width: f32, height: f32) -> f32 {
     wordmark_room(width) + title_gap(height) + text_lead(TITLE_SIZE) - text_lead(NOTE_SIZE)
 }
 
 /// The empty space the wordmark's picture has under its letters (the `room` of `wordmark_view`), in a card
 /// `width` wide: the letters end this far above the picture's edge.
+#[cfg(windows)]
 pub fn wordmark_room(width: f32) -> f32 {
     // The picture is the letters' height plus the room above and below them.
     wordmark_height(width) * WORDMARK_ROOM / (1.0 + 2.0 * WORDMARK_ROOM)
@@ -798,6 +803,7 @@ fn banner_back(theme: usize, w: u32, h: u32) -> image::RgbaImage {
 const BANNER: &str = include_str!("../docs/images/banner.svg");
 
 /// How tall the banner's wordmark is in a card `width` wide.
+#[cfg(windows)]
 pub fn wordmark_height(width: f32) -> f32 {
     let view = wordmark_view().0;
     width * 0.78 * view[3] / view[2]

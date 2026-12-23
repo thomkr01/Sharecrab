@@ -56,6 +56,7 @@ pub struct GifRecorder {
     first: bool,
     frames: Vec<Meta>,
     /// Bytes in the temporary file so far.
+    #[cfg(windows)]
     stored: Arc<AtomicU64>,
     /// Count colours (needed for a GIF, not for the exact copy).
     colours: bool,
@@ -179,6 +180,7 @@ impl GifRecorder {
             round: 0.0,
             first: true,
             frames: Vec::new(),
+            #[cfg(windows)]
             stored,
             colours,
             path,
@@ -300,6 +302,7 @@ impl GifRecorder {
     }
 
     /// Bytes stored so far.
+    #[cfg(windows)]
     pub fn stored(&self) -> u64 {
         self.stored.load(Ordering::Relaxed)
     }

@@ -195,7 +195,7 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
     Ok(format!("{kept} of {all} pictures kept, {:.2} s.", last as f64 / S))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
@@ -500,6 +500,7 @@ pub(crate) mod playback {
         }
 
         /// Whether the time for a picture has gone.
+        #[cfg(windows)]
         pub fn is_late(&self, t: f64) -> bool {
             t + 0.05 < f64::from_bits(self.clock.load(std::sync::atomic::Ordering::Relaxed))
         }
@@ -696,6 +697,7 @@ pub(crate) mod playback {
 
     /// Play with the decoder here, or with Windows' own for what it can't read and for large
     /// video. Stops when the receiver is dropped or replaced.
+    #[cfg(windows)]
     pub fn play(path: &Path, start: f64, emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
         play_for(&View::default(), path, start, emit)
     }
@@ -894,7 +896,7 @@ pub(crate) mod playback {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     mod tests {
         use super::*;
 

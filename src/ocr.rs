@@ -26,6 +26,7 @@ pub fn service_url(template: &str, text: &str) -> String {
 }
 
 /// Enlarge the picture before reading (small text reads much better), within Windows' size limit.
+#[cfg(any(windows, test))]
 pub(crate) fn prepare(img: &RgbaImage, scale: f32, max_side: u32) -> RgbaImage {
     let (w, h) = (img.width() as f32, img.height() as f32);
     let mut s = scale.clamp(1.0, 4.0);

@@ -95,6 +95,7 @@ impl App {
                     self.look_for_files(cx);
                     self.tidy_thumbs(cx);
                 }
+                #[cfg(windows)]
                 Event::Recording(r) => {
                     // (One that's saved now doesn't end the next one.)
                     self.recording = r || crate::native::recording();
@@ -212,6 +213,7 @@ impl App {
                         }
                     }
                 }
+                #[cfg(windows)]
                 Event::ColorPicked(hex, copied) => {
                     self.toast(if copied { format!("Colour {hex} copied") } else { format!("Colour {hex}: couldn't copy it to the clipboard.") }, !copied);
                     crate::native::message(if copied { "Colour copied" } else { "Colour picked" }, &hex);

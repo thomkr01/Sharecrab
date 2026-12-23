@@ -4,6 +4,7 @@ use super::*;
 
 impl App {
     /// The main window is made: put it in its place and start.
+    #[cfg(windows)]
     pub(super) fn placed(&mut self, (w, h): (f32, f32), aside: bool, opens: Opens, window: &mut Window, cx: &mut Context<App>) {
         let hwnd = self.hwnd;
         if matches!(opens, Opens::Hidden) {
@@ -172,8 +173,11 @@ impl App {
             shot,
             hwnd,
             upload_test: None,
+            #[cfg(windows)]
             compare: None,
+            #[cfg(windows)]
             compare_start_sharex: false,
+            #[cfg(windows)]
             compare_on_screen: false,
             stats_page: Default::default(),
             tool_page: Default::default(),
@@ -228,6 +232,7 @@ impl App {
                 app.stats_page.filter.pick(crate::stats_filter::Pick::Program("firefox".into()));
                 app.stats_page.filter.pick(crate::stats_filter::Pick::Days(crate::stats::days(2026, 11, 12), crate::stats::days(2026, 11, 24)));
             }
+            #[cfg(windows)]
             Ok("compare") => app.page = Page::Compare,
             Ok("about") => app.page = Page::About,
             Ok("update-installed") => app.installed_note = Some(crate::updates::shown_version()),
@@ -289,6 +294,7 @@ impl App {
                     s.service = settings::Service::GoogleDrive;
                 }
             }
+            #[cfg(windows)]
             Ok("compare-sample") => {
                 // How the results look, with numbers from an earlier run on this PC.
                 app.page = Page::Compare;

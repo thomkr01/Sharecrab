@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 /// `name (what).ext` beside `src`, numbered when it's taken.
 /// Make the corners outside a rounded window see-through (Windows 11 draws windows with round
 /// corners; the pixels there are whatever was behind the window). Edges are smoothed.
+#[cfg(any(windows, test))]
 pub fn round_corners(img: &mut image::RgbaImage, radius: f32) {
     let (w, h) = (img.width() as i64, img.height() as i64);
     let r = radius.max(0.0);
@@ -2640,6 +2641,7 @@ pub(crate) mod viewer {
 
     /// Where a window that fills `screen` goes back to: its place from `before`, or if that was
     /// on another screen, just as big in the middle of this one.
+    #[cfg(any(windows, test))]
     pub fn back_from_full(screen: Place, before: Place) -> Place {
         let [l, t, r, b] = before;
         let [sl, st, sr, sb] = screen;
@@ -2808,6 +2810,7 @@ pub(crate) mod viewer {
     }
 
     /// Nothing of a video keeps the graphics card in use after its window was hidden.
+    #[cfg(windows)]
     #[test]
     fn a_hidden_video_lets_go_of_the_graphics_card() {
         use windows::core::Interface;

@@ -115,7 +115,7 @@ fn small(p: crate::frames::Picture, height: u32) -> Option<Arc<RenderImage>> {
     Some(crate::icons::frames_to_show(vec![image::Frame::new(pixels)]))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

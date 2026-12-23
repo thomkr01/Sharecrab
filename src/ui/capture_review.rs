@@ -190,6 +190,7 @@ pub fn run() {
 }
 
 // Run in the packaged executable, including its Windows GUI subsystem.
+#[cfg(windows)]
 pub fn check_input() -> i32 {
     let Some(mut view) = read(io::stdin().lock()) else {
         return 2;
@@ -210,6 +211,7 @@ pub fn check_input() -> i32 {
     }
 }
 
+#[cfg(windows)]
 fn check_pipe(original: &RgbaImage, steps: &Steps) -> io::Result<bool> {
     let mut child = Command::new(std::env::current_exe()?)
         .arg("--check-review-input")
@@ -221,6 +223,7 @@ fn check_pipe(original: &RgbaImage, steps: &Steps) -> io::Result<bool> {
     Ok(status.code() == Some(42))
 }
 
+#[cfg(windows)]
 pub fn self_check() -> bool {
     let mut steps = Steps::default();
     for i in 0..20 {

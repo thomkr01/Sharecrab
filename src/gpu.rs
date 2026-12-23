@@ -45,6 +45,7 @@ pub struct Tone {
 }
 
 impl Tone {
+    #[cfg(windows)]
     pub fn new(mode: HdrMode, game: bool, white_nits: f32, peak_nits: f32) -> Tone {
         let white = white_nits.clamp(80.0, 1000.0);
         let bright = mode == HdrMode::Bright || (mode == HdrMode::Auto && game);
@@ -79,6 +80,7 @@ impl Tone {
     }
 }
 
+#[cfg(windows)]
 const SHADERS: &str = r#"
 Texture2D<float4> t : register(t0);
 cbuffer P : register(b0) { float a0; float a1; float a2; float a3; };
@@ -160,6 +162,7 @@ impl Yuv {
     }
 
     /// The same for a shader: red, green and blue are the rows times (y, u, v, 1), all from 0 to 1.
+    #[cfg(windows)]
     pub fn matrix(&self) -> [[f32; 4]; 3] {
         let f = |v: i32| v as f32 / 16384.0;
         let (low, mid) = (self.low as f32 / 255.0, 128.0 / 255.0);
@@ -232,6 +235,7 @@ pub fn turned(px: Vec<u8>, w: usize, turn: u8) -> Vec<u8> {
 
 /// The same conversion by the processor (top-down B,G,R,X in, NV12 out), for PCs where the
 /// graphics card can't.
+#[cfg(windows)]
 pub fn to_nv12(px: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut out = vec![0u8; w * h + w * (h / 2)];
     let (ys, uvs) = out.split_at_mut(w * h);

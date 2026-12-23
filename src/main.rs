@@ -3,6 +3,7 @@
 
 mod actions;
 mod analyze;
+#[cfg(windows)]
 mod audio;
 mod applog;
 mod backup;
@@ -97,10 +98,13 @@ mod naming;
 mod netmon;
 mod nav;
 mod ocr;
+#[cfg(windows)]
 mod rec_native;
 #[cfg(windows)]
 mod replay;
+#[cfg(windows)]
 mod record;
+#[cfg(windows)]
 mod scroll;
 mod setsearch;
 mod settings;
@@ -132,6 +136,7 @@ mod videothumb;
 mod videoedit;
 mod vidtools;
 mod waves;
+#[cfg(windows)]
 mod webcam;
 
 use std::path::PathBuf;
@@ -220,6 +225,7 @@ fn main() -> Ended {
     let args: Vec<String> = std::env::args().collect();
     // `--compare <report.md> [--start-sharex]`: run the ShareX comparison and write the report.
     // The test build only (not part of what's published).
+    #[cfg(windows)]
     if let Some(i) = args.iter().position(|a| cfg!(debug_assertions) && a == "--compare") {
         let out = args.get(i + 1).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(|| settings::data_dir().join("ShareX comparison.md"));
         let report = compare::run(args.iter().any(|a| a == "--start-sharex"), args.iter().any(|a| a == "--on-screen"), &|_| {});
@@ -335,6 +341,7 @@ fn main() -> Ended {
         // opens screen capture" so Print Screen reaches Sharecrab. Later changes are the person's
         // (Settings, or the same switch in Windows Settings).
         let claim = cfg!(windows) && !settings.print_screen_claimed;
+        #[cfg(windows)]
         if claim {
             autostart::set_print_screen_free(true);
         }

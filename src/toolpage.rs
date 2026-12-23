@@ -263,6 +263,7 @@ pub struct ToolPage {
     to: f64,
     fps: f64,
     /// Window inspector: the window in front a few seconds after Run (else every window).
+    #[cfg(windows)]
     later: bool,
     /// Background remover: the model and the graphics card.
     model: (String, bool),
@@ -273,8 +274,11 @@ pub struct ToolPage {
     colour: Color32,
     link: String,
     /// Borderless windows: the windows (handle, title, program), when listed, and a problem.
+    #[cfg(windows)]
     wins: Vec<(isize, String, String)>,
+    #[cfg(windows)]
     wins_at: Option<std::time::Instant>,
+    #[cfg(windows)]
     wins_note: Option<String>,
     /// Video converter: format and quality (indexes), width, sound, and ffmpeg when needed.
     vformat: usize,
@@ -311,14 +315,18 @@ impl Default for ToolPage {
             from: 0.0,
             to: 0.0,
             fps: 15.0,
+            #[cfg(windows)]
             later: true,
             model: (String::new(), true),
             hosts: String::new(),
             net: Default::default(),
             colour: pal().accent,
             link: String::new(),
+            #[cfg(windows)]
             wins: Vec::new(),
+            #[cfg(windows)]
             wins_at: None,
+            #[cfg(windows)]
             wins_note: None,
             vformat: 0,
             vquality: 2,
@@ -720,6 +728,7 @@ impl ToolPage {
             Tool::Hash => line.child(field("expected", self.expected.clone(), put(cx, |t, v| t.expected = v)).width(280.0)),
             Tool::VideoTrim | Tool::GifTrim => span(line, from, to, cx),
             Tool::VideoGif => span(line, from, to, cx).child(text("Frames a second")).child(fps(50.0)).child(text("Width (0 = as it is)")).child(whole("width", self.w, 0.0..=4000.0, |t| &mut t.w)),
+            #[cfg(windows)]
             Tool::Window => line
                 .child(btn("The window in front 3 seconds after Run").choice(self.later).click(act(cx, |t| t.later = true)))
                 .child(btn("Every window on screen").choice(!self.later).click(act(cx, |t| t.later = false))),
@@ -783,6 +792,7 @@ impl ToolPage {
             from: self.from,
             to: self.to,
             fps: self.fps,
+            #[cfg(windows)]
             later: self.later,
             model: self.model.clone(),
             vformat: self.vformat,
@@ -1016,6 +1026,7 @@ struct Job {
     from: f64,
     to: f64,
     fps: f64,
+    #[cfg(windows)]
     later: bool,
     model: (String, bool),
     vformat: usize,

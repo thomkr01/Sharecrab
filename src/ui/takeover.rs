@@ -1,5 +1,6 @@
 //! Taking hotkeys back from Windows and other programs.
 
+#[cfg(windows)]
 use super::*;
 
 // ------------------------------------------------------------- taking hotkeys back

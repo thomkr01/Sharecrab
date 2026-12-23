@@ -14,6 +14,7 @@ mod recording;
 mod hotkeys;
 mod destinations;
 mod about;
+#[cfg(windows)]
 mod compare_page;
 
 pub(in crate::ui) use themes::*;

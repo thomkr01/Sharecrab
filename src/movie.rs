@@ -15,6 +15,7 @@ pub enum Codec {
 }
 
 /// H.264 ends at 4096 pixels a side; bigger recordings are H.265.
+#[cfg(windows)]
 pub fn too_big_for_h264(w: u32, h: u32) -> bool {
     w.max(h) > 4096 || w as u64 * h as u64 > 9_437_184
 }

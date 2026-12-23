@@ -66,6 +66,7 @@ mod tests {
     fn folders_without_the_repeated_one() {
         let path = |p: &str| if cfg!(windows) { p.replace('/', r"\") } else { p.trim_start_matches("C:").to_string() };
         assert_eq!(folder_words(&path("C:/Pics/Sharecrab/Screenshots/2026-11/a.png")), "Sharecrab › 2026-11");
+        #[cfg(windows)]
         assert_eq!(folder_words(r"C:\Sharecrab\Screenshots\a.png"), " › Sharecrab");
         assert_eq!(folder_words("a.png"), "folder");
     }

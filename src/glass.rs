@@ -7,12 +7,17 @@
 //! - `draw`: the glass drawn from that.
 //! - `live`: keeps a window's glass up to date.
 
+#[cfg(windows)]
 mod draw;
+#[cfg(windows)]
 mod film;
+#[cfg(windows)]
 mod live;
 mod looks;
 
+#[cfg(windows)]
 pub use draw::Sample;
+#[cfg(windows)]
 pub use live::Live;
 pub use looks::{dark, dress, in_use, Glass, MENU_GAP, OWN, READY, ROUNDEST, WIDEST};
 
@@ -61,6 +66,7 @@ pub struct Pane {
 }
 
 impl Pane {
+    #[cfg(windows)]
     fn within(mut self, w: f32, h: f32) -> Pane {
         for (at, whole) in self.area[2..].iter_mut().zip([w, h]) {
             if *at <= 0.0 {
@@ -88,6 +94,7 @@ impl Pane {
 }
 
 /// Why there can be no glass now, when that is so.
+#[cfg(windows)]
 pub fn missing() -> Option<&'static str> {
     use windows_sys::Win32::UI::{Accessibility::HIGHCONTRASTW, WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST}};
     // Windows leaves a window out of the pictures of its screen from version 24H2.

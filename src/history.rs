@@ -185,6 +185,7 @@ fn put_when_free(p: &Path, mut write: impl FnMut() -> std::io::Result<()>) -> st
     // Linux puts it there while others write in the old one: it waits for them.
     // (A file in use and one that can't be written fail alike: opening it tells them apart. It's
     // closed again before the next try, or that would fail on it.)
+    #[cfg(windows)]
     when_free(|| write().or_else(|_| files::open_alone(p).map(drop).and_then(|()| write())))
 }
 
@@ -394,6 +395,7 @@ mod tests {
         });
         assert_eq!(ids(), [7]);
         // The other one is done just after the first try.
+        #[cfg(windows)]
         {
             let mut tries = 0;
             put_when_free(&p, || {

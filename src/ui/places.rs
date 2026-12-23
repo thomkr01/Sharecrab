@@ -28,6 +28,7 @@ pub(super) enum Page {
     Stats,
     About,
     Editor,
+    #[cfg(windows)]
     Compare,
     Tools,
 }
@@ -45,6 +46,7 @@ impl Page {
             Page::Stats => "Stats",
             Page::About => "About",
             Page::Editor => "Image editor",
+            #[cfg(windows)]
             Page::Compare => "Compare with ShareX",
             Page::Tools => "Image and file tools",
         }
@@ -62,6 +64,7 @@ impl Page {
             Page::Stats => "\u{E9D2}",
             Page::About => "\u{E946}",
             Page::Editor => "\u{E70F}",
+            #[cfg(windows)]
             Page::Compare => "\u{E9D9}",
             Page::Tools => "\u{EC7A}",
         }
@@ -244,6 +247,7 @@ impl App {
                 out
             }
             // The comparison is in the test build only.
+            #[cfg(windows)]
             Page::Compare if cfg!(debug_assertions) => self.compare_page(window, cx),
             Page::Tools => {
                 let mut tools = std::mem::take(&mut self.tool_page);
