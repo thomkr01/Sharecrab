@@ -18,7 +18,7 @@ use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::*;
 
-use crate::audio::{Chunk, Mixer, RATE};
+use crate::audio::{Chunk, Mixer, Source, RATE};
 use crate::capture::Rect;
 use crate::clock::RecClock;
 use crate::mp4meta::{boxes, inside};
@@ -538,6 +538,8 @@ pub struct Plan {
     pub hdr: crate::gpu::HdrMode,
     /// How loud the PC's sound is (1.0 = as it is).
     pub volume: f32,
+    /// A microphone and how loud it is, None for none. "" is Windows' default one.
+    pub mic: Option<(String, f32)>,
     /// The bitrate (kbit/s) for a width, a height and a picture rate.
     pub kbps: Box<dyn Fn(i32, i32, u32) -> u32 + Send>,
 }
@@ -571,7 +573,11 @@ trait Eyes {
     fn look_around(&mut self) {}
 }
 
-struct Pc;
+#[derive(Default)]
+struct Pc {
+    /// The person knows that the microphone is missing.
+    told: Arc<AtomicBool>,
+}
 
 struct Screen {
     direct: Direct,
@@ -609,7 +615,9 @@ impl World for Pc {
     }
 
     fn listen(&self, plan: &Plan, clock: Arc<RecClock>, tx: Sender<Chunk>) -> Box<dyn std::any::Any> {
-        Box::new(crate::audio::listen(vec![(crate::audio::Source::Desktop, plan.volume)], clock, tx))
+        let mic = plan.mic.clone().map(|(name, volume)| (Source::Microphone(name), volume));
+        let sources = std::iter::once((Source::Desktop, plan.volume)).chain(mic).collect();
+        Box::new(crate::audio::listen(sources, clock, tx, self.told.clone()))
     }
 }
 
@@ -681,7 +689,7 @@ pub struct Replay {
 
 impl Replay {
     pub fn start(plan: Plan) -> Result<Replay, String> {
-        Self::on(plan, Pc)
+        Self::on(plan, Pc::default())
     }
 
     fn on(plan: Plan, world: impl World) -> Result<Replay, String> {
@@ -766,7 +774,7 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
     let writer = mf::Writer::with_device(mf::Target::Parts(&file), size.0, size.1, fps, kbps, eyes.device().clone(), mf::manager_for(eyes.device())?, 0)?;
     let clock = Arc::new(RecClock::default());
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut mixer = Mixer::new(1);
+    let mut mixer = Mixer::new(1 + usize::from(plan.mic.is_some()));
     let mut ears: Option<Box<dyn std::any::Any>> = None;
     let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / u64::from(fps)));
     let mut pending: Option<(IMFSample, i64)> = None;
@@ -1239,6 +1247,8 @@ mod tests {
         /// The screen can't be read.
         dark: AtomicBool,
         broken: AtomicBool,
+        /// The microphone is gone.
+        unplugged: AtomicBool,
         opened: AtomicUsize,
         listening: Arc<AtomicUsize>,
         clock: Mutex<Option<Arc<RecClock>>>,
@@ -1252,6 +1262,7 @@ mod tests {
                 locked: false.into(),
                 dark: false.into(),
                 broken: false.into(),
+                unplugged: false.into(),
                 opened: 0.into(),
                 listening: Default::default(),
                 clock: Mutex::new(None),
@@ -1294,10 +1305,10 @@ mod tests {
             let picture = painter.picture_texture(size.0, size.1).unwrap();
             Ok(Box::new(FakeEyes { knobs: self.0.clone(), device, painter, picture, size }))
         }
-        fn listen(&self, _plan: &Plan, clock: Arc<RecClock>, tx: Sender<Chunk>) -> Box<dyn std::any::Any> {
+        fn listen(&self, plan: &Plan, clock: Arc<RecClock>, tx: Sender<Chunk>) -> Box<dyn std::any::Any> {
             *open(&self.0.clock) = Some(clock.clone());
             let stop = Arc::new(AtomicBool::new(false));
-            let (stop2, listening) = (stop.clone(), self.0.listening.clone());
+            let (stop2, listening, mic, knobs) = (stop.clone(), self.0.listening.clone(), plan.mic.is_some(), self.0.clone());
             listening.fetch_add(1, Ordering::SeqCst);
             let job = move || {
                 let mut at = units(clock.ticks(), RATE);
@@ -1307,6 +1318,11 @@ mod tests {
                     if now > at && !clock.paused() {
                         let samples = (at..now).flat_map(|i| [if i % 48_000 < 4800 { (i as f32 * 0.1).sin() * 10_000.0 } else { 0.0 } as i16; 2]).collect();
                         let _ = tx.send(Chunk { track: 0, start: at, samples });
+                        // The microphone hears a quiet hum all the time.
+                        if mic && !knobs.unplugged.load(Ordering::SeqCst) {
+                            let samples = (at..now).flat_map(|i| [((i as f32 * 0.05).sin() * 2000.0) as i16; 2]).collect();
+                            let _ = tx.send(Chunk { track: 1, start: at, samples });
+                        }
                         at = now;
                     }
                 }
@@ -1339,7 +1355,7 @@ mod tests {
     }
 
     fn plan(seconds: u32) -> Plan {
-        Plan { seconds, fps: 60, cursor: true, highlight: false, hdr: Default::default(), volume: 1.0, kbps: Box::new(|_, _, _| 4000) }
+        Plan { seconds, fps: 60, cursor: true, highlight: false, hdr: Default::default(), volume: 1.0, mic: None, kbps: Box::new(|_, _, _| 4000) }
     }
 
     fn until(what: &str, mut is: impl FnMut() -> bool) {
@@ -1434,6 +1450,41 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The PC's sound and the microphone are one track, also after the microphone is gone.
+    #[test]
+    fn the_microphone_is_mixed_in() {
+        let pc = Fake::default();
+        let r = Replay::on(Plan { mic: Some((String::new(), 1.0)), ..plan(15) }, pc.clone()).unwrap();
+        until("the start", || r.state() == State::On);
+        std::thread::sleep(Duration::from_secs(3));
+        pc.0.unplugged.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_secs(3));
+        let _turn = open(&TURN);
+        let dir = folder();
+        let clip = r.saver().save_or(&dir.join("a.mp4"), &[]).unwrap().path;
+        let s = watch(&clip);
+        println!("{s:.3?}");
+        assert!(s.flashes.len() >= 5 && s.apart < 0.04, "{s:?}");
+        // How loud it is between the tones (0.3 s to 0.8 s of each second).
+        let _session = mf::Session::start().unwrap();
+        let mut hum = [0i32; 6];
+        mf::play(&clip, 0.0, |t, o| {
+            if let crate::playback::Output::Sound(a) = o {
+                for (i, v) in a.samples.chunks(2).enumerate() {
+                    let at = t + i as f64 / f64::from(RATE);
+                    if let Some(h) = hum.get_mut(at as usize).filter(|_| (0.3..0.8).contains(&at.fract())) {
+                        *h = (*h).max(i32::from(v[0]).abs());
+                    }
+                }
+            }
+            true
+        })
+        .unwrap();
+        println!("{hum:?}");
+        assert!(hum[..2].iter().all(|h| (1800..2300).contains(h)) && hum[4..].iter().all(|h| *h < 100), "{hum:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn starts_again_by_itself() {
         let pc = Fake::default();
@@ -1478,9 +1529,9 @@ mod tests {
             m.PrivateUsage as f64 / f64::from(1 << 20)
         };
         let seconds = std::env::var("REPLAY_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
-        println!("main screen {:?}, locked {}, {:.0} MB before", Pc.screen(), Pc.locked(), memory());
+        println!("main screen {:?}, locked {}, {:.0} MB before", Pc::default().screen(), Pc::default().locked(), memory());
         let mut plan = plan(30);
-        plan.kbps = Box::new(|w, h, fps| crate::settings::quality_bitrate_kbps(w, h, fps, 1));
+        plan.kbps = Box::new(|w, h, fps| crate::settings::quality_bitrate_kbps(w, h, fps, 0));
         let r = Replay::start(plan).unwrap();
         for i in 0..seconds {
             std::thread::sleep(Duration::from_secs(1));

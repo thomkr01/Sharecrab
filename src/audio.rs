@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -196,20 +196,29 @@ fn capture(source: Source, track: usize, clock: Arc<RecClock>, volume: f32, stop
 
 /// Sound for replay, which runs for days: each source (with its volume) becomes a track for a
 /// `Mixer`. A source that stops is opened again, and so is Windows' default device when it's
-/// another one now.
+/// another one now. A microphone chosen by name is never replaced by another one. `told`: the
+/// person knows that the microphone is missing (kept by the caller, so it's said once).
 #[cfg(windows)]
-pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chunk>) -> AudioRec {
+pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chunk>, told: Arc<AtomicBool>) -> AudioRec {
     let stop = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
     for (track, (source, volume)) in sources.into_iter().enumerate() {
-        let (stop, tx, clock) = (stop.clone(), tx.clone(), clock.clone());
+        let (stop, tx, clock, told) = (stop.clone(), tx.clone(), clock.clone(), told.clone());
         let job = move || {
             let mut t = Track { track, clock, written: 0, tx, wav: None, mixed: true };
             while !stop.load(Ordering::SeqCst) {
                 let from = Instant::now();
-                let lost = unsafe { capture_device(&source, &mut t, volume, &stop) }.is_err();
+                let ended = unsafe { capture_device(&source, &mut t, volume, &stop) };
+                let worked = from.elapsed() > LOOK_AGAIN;
+                if let Source::Microphone(_) = source {
+                    match &ended {
+                        Err(_) if worked => told.store(false, Ordering::SeqCst),
+                        Err(why) if !told.swap(true, Ordering::SeqCst) => crate::tasks::failed(without_microphone(why)),
+                        _ => {}
+                    }
+                }
                 // Lost just now: at once. Not there: every few seconds.
-                let wait = if !lost || from.elapsed() > LOOK_AGAIN { Duration::from_millis(100) } else { LOOK_AGAIN };
+                let wait = if ended.is_ok() || worked { Duration::from_millis(100) } else { LOOK_AGAIN };
                 let until = Instant::now() + wait;
                 while !stop.load(Ordering::SeqCst) && Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(20));
@@ -221,6 +230,36 @@ pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chun
         }
     }
     AudioRec { stop, threads }
+}
+
+fn without_microphone(why: &str) -> String {
+    // (E_ACCESSDENIED: Windows' privacy settings.)
+    let blocked = if why.contains("0x80070005") { " Windows' privacy settings don't let Sharecrab use it." } else { "" };
+    format!("Replay goes on without the microphone.{blocked}")
+}
+
+/// The microphones open right now, for a recording or replay.
+static MICROPHONES: AtomicUsize = AtomicUsize::new(0);
+
+/// A microphone is really open now: Sharecrab hears it.
+pub fn microphone_open() -> bool {
+    MICROPHONES.load(Ordering::SeqCst) > 0
+}
+
+/// Counts an open microphone as long as it's there.
+struct Hearing;
+
+impl Hearing {
+    fn new() -> Hearing {
+        MICROPHONES.fetch_add(1, Ordering::SeqCst);
+        Hearing
+    }
+}
+
+impl Drop for Hearing {
+    fn drop(&mut self) {
+        MICROPHONES.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// How often replay looks for a missing device, or another default one.
@@ -355,6 +394,8 @@ unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &Ato
     use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     let dev = device(source, t.mixed)?;
+    // (Before the client, so it ends after it.)
+    let _hearing;
     let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
     let fmt = client.GetMixFormat().map_err(|e| e.to_string())?;
     let wf = std::ptr::read_unaligned(fmt);
@@ -386,6 +427,7 @@ unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &Ato
     init.map_err(|e| e.to_string())?;
     let cap: IAudioCaptureClient = client.GetService().map_err(|e| e.to_string())?;
     client.Start().map_err(|e| e.to_string())?;
+    _hearing = matches!(source, Source::Microphone(_)).then(Hearing::new);
     let mut rs = Resampler::new(rate);
     let mut limit = Limiter::new();
     let block = channels * bits as usize / 8;
@@ -761,6 +803,28 @@ mod tests {
             assert!(db > 90.0, "{rate} Hz: only {db:.0} dB");
             assert!(((s * s + c * c).sqrt() - 0.8).abs() < 0.002);
         }
+    }
+
+    /// A microphone chosen by name that isn't there: replay takes no other one, says so once and
+    /// goes on looking.
+    #[cfg(windows)]
+    #[test]
+    fn replay_takes_no_other_microphone() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let told = Arc::new(AtomicBool::new(false));
+        let clock = Arc::new(RecClock::default());
+        clock.begin();
+        let ears = listen(vec![(Source::Microphone("No such microphone".into()), 1.0)], clock, tx, told.clone());
+        let until = Instant::now() + Duration::from_secs(10);
+        while !told.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(told.load(Ordering::SeqCst));
+        assert!(!microphone_open());
+        drop(ears);
+        assert_eq!(rx.try_iter().count(), 0);
+        assert_eq!(without_microphone("it isn't connected"), "Replay goes on without the microphone.");
+        assert!(without_microphone("Access is denied. (0x80070005)").contains("privacy"));
     }
 
     #[test]
