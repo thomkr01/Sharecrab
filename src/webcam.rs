@@ -271,10 +271,20 @@ impl Camera {
                         q.fetch_add(1, Ordering::SeqCst);
                     },
                 );
-                if let Err(e) = r {
-                    if !told {
+                match r {
+                    Err(e) if !told => {
                         let _ = ready_tx.send(Err(e));
                     }
+                    // It was unplugged, for example. Its last picture would stand still until the end.
+                    _ if !s.load(Ordering::SeqCst) => {
+                        if let Ok(mut l) = l.lock() {
+                            *l = None;
+                        }
+                        q.fetch_add(1, Ordering::SeqCst);
+                        let why = r.err().map(|e| format!(" ({e})")).unwrap_or_default();
+                        crate::tasks::failed(format!("The webcam stopped{why}. The recording goes on without it."));
+                    }
+                    _ => {}
                 }
             })
             .map_err(|e| e.to_string())?;

@@ -3549,11 +3549,11 @@ impl Direct {
                 if let (Some(pic), Some(p)) = (cam.latest(), d.painter()) {
                     if self.cam_now != self.cam_seq {
                         p.set_overlay(&pic.px, pic.w, pic.h);
-                        self.cam_seq = self.cam_now;
                     }
                     let (x, y) = crate::webcam::place(&cam.plan, (pic.w, pic.h), (w, h));
                     p.overlay(whole, x, y);
                 }
+                self.cam_seq = self.cam_now;
             }
             if let (Some((at, held)), Some(p)) = (self.ring_now, d.painter()) {
                 if self.ring_held != Some(held) {
