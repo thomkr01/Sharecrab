@@ -3739,17 +3739,17 @@ impl App {
     }
 }
 
+#[cfg(windows)]
+mod aftercapture;
+
 /// The GPUI window runs its own event loop. Only a bounded preview goes over
 /// the anonymous pipe. The host retains the original and executes the steps.
 #[cfg(windows)]
 pub(crate) mod capture_review {
-    use super::hwnd_of;
-    use crate::icons::{lit, pal, set_theme, Fitted, Room};
+    use super::{aftercapture, hwnd_of, sheet};
+    use crate::icons::{pal, set_gradients, set_theme, Fitted, Room};
     use crate::tasks::Steps;
-    use gpui::{
-        div, img, prelude::*, px, rgb, size, App, Context, ObjectFit,
-        StyledImage, Window, WindowOptions,
-    };
+    use gpui::{div, img, prelude::*, px, size, App, Context, ObjectFit, StyledImage, Window, WindowOptions};
     use image::{Frame, RgbaImage};
     use std::io::{self, Read, Write};
     use std::process::{Command, Stdio};
@@ -3858,7 +3858,6 @@ pub(crate) mod capture_review {
     }
     impl Render for Review {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let p = pal();
             if !self.image.fits(&self.room) {
                 let new = Fitted::new(self.image.full.clone(), &self.room);
                 let _ = window.drop_image(std::mem::replace(&mut self.image, new).drawn().clone());
@@ -3867,135 +3866,27 @@ pub(crate) mod capture_review {
             let measure = self.room.measure(move |_, cx| {
                 let _ = view.update(cx, |_, cx| cx.notify());
             });
-            let mut groups = div().id("steps").flex_1().min_h_0().overflow_y_scroll();
-            let mut items = self.steps.clone();
-            let enabled = items.rows().iter().filter(|(_, on)| **on).count();
-            let labels = items.rows();
-            for (title, indices) in [
-                ("Picture", &[0usize, 1, 2, 4, 5][..]),
-                ("Files", &[6, 7, 8, 9, 13][..]),
-                ("Clipboard", &[3, 10, 11, 12][..]),
-                ("Analysis", &[14, 15, 16][..]),
-                ("Sharing", &[17, 18, 19][..]),
-            ] {
-                let mut grid = div().flex().flex_wrap().w_full().mb_2();
-                for &i in indices {
-                    let (name, on) = (&labels[i].0, *labels[i].1);
-                    let tick = div()
-                        .flex_none()
-                        .size(px(16.))
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(if on { p.accent } else { p.weak })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(on, |d| {
-                            d.child(div().rounded_sm().size(px(10.)).bg(p.accent))
-                        });
-                    let cell = div()
-                        .id(("step", i))
-                        .cursor_pointer()
-                        .rounded_md()
-                        .px_2()
-                        .py_1()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .bg(if on { p.select } else { p.tile })
-                        .hover(move |d| d.bg(if on { lit(p.select, p.text) } else { p.tile_hover }))
-                        .child(tick)
-                        .child(*name)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            *view.steps.rows()[i].1 ^= true;
-                            cx.notify();
-                        }));
-                    grid = grid.child(div().w(gpui::relative(0.5)).p(px(2.)).child(cell));
-                }
-                groups = groups
-                    .child(div().text_color(p.weak).mb_1().child(title))
-                    .child(grid);
-            }
-            let image = div()
-                .flex()
-                .flex_col()
-                .w(gpui::relative(0.37))
-                .h_full()
-                .gap_2()
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .bg(p.field)
-                        .rounded_lg()
-                        .overflow_hidden()
-                        .child(measure)
-                        .child(
-                            img(self.image.drawn().clone())
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_color(p.weak)
-                        .child(format!("{} × {} pixels", self.w, self.h)),
-                );
-            let mut footer = div().flex().items_center().gap_2().child(
-                div()
-                    .flex_1()
-                    .text_color(p.weak)
-                    .child(format!("{enabled} selected for this capture")),
-            );
-            if self.steps.upload && self.steps.delete_after {
-                footer = footer.child(
-                    div()
-                        .text_color(rgb(if p.dark { 0xffb792 } else { 0xa33c00 }))
-                        .child("Deletes local file after upload"),
-                );
-            }
-            for (label, confirm) in [("Cancel", false), ("Continue", true)] {
-                footer = footer.child(
-                    div()
-                        .id(label)
-                        .cursor_pointer()
-                        .rounded_md()
-                        .px_4()
-                        .py_2()
-                        .bg(if confirm { p.accent } else { p.button })
-                        .when(confirm, |d| d.text_color(p.on_accent()))
-                        .hover(move |d| d.bg(if confirm { lit(p.accent, p.on_accent()) } else { p.button_hover }))
-                        .child(label)
-                        .on_click(cx.listener(move |view, _, window, _| {
-                            if confirm {
-                                std::process::exit(encode(&view.steps));
-                            }
-                            window.remove_window();
-                        })),
-                );
-            }
-            div()
+            let picture = div()
                 .size_full()
-                .flex()
-                .flex_col()
-                .p_5()
-                .gap_3()
-                .font_family("Segoe UI")
-                .text_size(px(14.))
-                .bg(p.bg)
-                .text_color(p.text)
-                .child(div().text_size(px(23.)).child("After capture"))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .gap_4()
-                        .child(image)
-                        .child(groups),
-                )
-                .child(footer)
+                .child(measure)
+                .child(img(self.image.drawn().clone()).size_full().object_fit(ObjectFit::Contain));
+            let tick = cx.listener(|view, i: &usize, _, cx| {
+                *view.steps.rows()[*i].1 ^= true;
+                cx.notify();
+            });
+            let answer = cx.listener(|view, go: &bool, window, _| {
+                if *go {
+                    std::process::exit(encode(&view.steps));
+                }
+                window.remove_window();
+            });
+            sheet().p(px(16.)).child(aftercapture::view(
+                picture.into_any_element(),
+                (self.w, self.h),
+                &self.steps,
+                move |i, w, cx| tick(&i, w, cx),
+                move |go, w, cx| answer(&go, w, cx),
+            ))
         }
     }
 
@@ -4005,6 +3896,7 @@ pub(crate) mod capture_review {
         };
         crate::icons::run(move |cx: &mut App| {
             set_theme(review.dark);
+            set_gradients(crate::settings::Settings::load().gradients);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -7649,30 +7541,32 @@ mod dialogs {
             }
         }
 
-        /// When the review window couldn't open, and for pictures of the app: the capture and its
-        /// steps, changed before they run.
+        /// When the review window couldn't open, and for pictures of the app: the same question,
+        /// over the main window.
         fn after_capture_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-            let v = self.after_view.front_mut()?;
-            let mut body = col().child(picture(Source::Image(&v.img), (600.0, 260.0), window, cx)).child(small(format!("{} × {} pixels · tick what happens to it", v.img.width(), v.img.height())));
-            if let Some(steps) = v.pending.steps.as_mut() {
-                let mut columns = [(); 3].map(|_| col().gap(px(4.0)));
-                for (i, (name, on)) in steps.rows().into_iter().enumerate() {
-                    let set = App::with(cx, move |app, on, _, _| {
-                        if let Some(s) = app.after_view.front_mut().and_then(|v| v.pending.steps.as_mut()) {
-                            *s.rows()[i].1 = on;
-                        }
-                    });
-                    columns[i % 3].extend([check(("step", i), *on, name, set).into_any_element()]);
+            let v = self.after_view.front()?;
+            // The box's size, and the picture's room in its left card: both follow a small window.
+            let room = window.viewport_size();
+            let wide = (f32::from(room.width) * 0.96 - 36.0).min(940.0);
+            let tall = (f32::from(room.height) * 0.96 - 38.0).min(620.0);
+            let fit = (wide * 0.37 - 32.0, tall - 180.0);
+            let shown = div().size_full().flex().items_center().justify_center().child(picture(Source::Image(&v.img), fit, window, cx));
+            let tick = App::with(cx, |app, i: usize, _, _| {
+                if let Some(v) = app.after_view.front_mut() {
+                    let steps = v.pending.steps.get_or_insert_default();
+                    *steps.rows()[i].1 ^= true;
                 }
-                body = body.child(div().flex().gap(px(14.0)).children(columns));
-            }
-            let go = App::on(cx, |app, _, cx| {
-                if let Some(v) = app.after_view.pop_front() {
+            });
+            let answer = App::with(cx, |app, go: bool, _, cx| {
+                if !go {
+                    app.drop_capture();
+                } else if let Some(v) = app.after_view.pop_front() {
                     app.apply_capture(v, cx);
                 }
             });
-            let body = body.child(row().mt(px(8.0)).child(btn("Continue").main().size(110.0, 28.0).click(go)).child(btn("Cancel").size(90.0, 28.0).click(App::on(cx, |app, _, _| app.drop_capture()))));
-            Some(dialog("after-capture", "After capture", 600.0, App::on(cx, |app, _, _| app.drop_capture()), body).into_any_element())
+            let steps = v.pending.steps.clone().unwrap_or_default();
+            let question = aftercapture::view(shown.into_any_element(), v.img.dimensions(), &steps, tick, answer);
+            Some(over("after-capture", 940.0, |_, _| {}, div().h(px(tall)).child(question)).into_any_element())
         }
 
         fn drop_capture(&mut self) {
