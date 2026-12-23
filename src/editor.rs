@@ -3692,8 +3692,9 @@ mod tests {
         for (got, want) in [(ink.min.x, b.min.x), (ink.min.y, b.min.y), (ink.max.x, b.max.x), (ink.max.y, b.max.y)] {
             assert!((got - want).abs() <= 1.0, "drawn {ink:?}, box {b:?}");
         }
-        // Arial at 40: capitals about 29 px tall.
-        assert!((b.height() - 29.0).abs() < 1.5, "{b:?}");
+        // At 40, capitals and an l are about 29 px tall in Arial, and up to 31 in the fonts of Linux.
+        let tall = if cfg!(windows) { 27.5..30.5 } else { 27.5..32.0 };
+        assert!(tall.contains(&b.height()), "{b:?}");
     }
 
     /// Turning with the grip: near a quarter turn it settles on it (Alt: freely); a turned box is
