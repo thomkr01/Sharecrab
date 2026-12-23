@@ -1895,7 +1895,7 @@ pub(crate) mod viewer {
 
         /// The window's close button, or another program closes it. Whether it really goes.
         fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-            let Some(edit) = self.edit.as_ref().filter(|e| !self.leaving && (e.saving.is_some() || e.list.changed())) else { return true };
+            let Some(edit) = self.edit.as_ref().filter(|_| self.at_stake().is_some()) else { return true };
             // One that's being saved is finished without its window, which comes back when that fails.
             if edit.saving.is_some() {
                 if let Media::Video(video) = &mut self.media {
@@ -2084,6 +2084,8 @@ pub(crate) mod viewer {
                             }
                         }
                     }
+                    // (A minimised window isn't drawn.)
+                    view.hold_sign_out(window);
                     cx.notify();
                 });
             })
@@ -2259,6 +2261,20 @@ pub(crate) mod viewer {
             (self.closes || self.quits) && self.edit.as_ref().is_some_and(|e| e.saving.is_none())
         }
 
+        /// Why the window can't just go, for Windows to show when it signs out or shuts down.
+        fn at_stake(&self) -> Option<&'static str> {
+            let edit = self.edit.as_ref().filter(|_| !self.leaving)?;
+            if edit.saving.is_some() {
+                return Some("Your edited video is being saved.");
+            }
+            edit.list.changed().then_some("Your edited video isn't saved yet.")
+        }
+
+        /// Windows waits for what is at stake. One that's being saved needs no answer.
+        fn hold_sign_out(&self, window: &Window) {
+            crate::sys::window::hold_sign_out(crate::ui::hwnd_of(window), self.at_stake(), !self.edit.as_ref().is_some_and(|e| e.saving.is_some()));
+        }
+
         /// Leave the editor without saving: the video plays as it is in the file.
         fn drop_edit(&mut self) {
             if let Media::Video(video) = &mut self.media {
@@ -2345,6 +2361,7 @@ pub(crate) mod viewer {
                 window.focus(&self.focus, cx);
             }
             crate::icons::begin_view(window);
+            self.hold_sign_out(window);
             for old in self.retired.drain(..) {
                 let _ = window.drop_image(old);
             }
@@ -2664,6 +2681,12 @@ pub(crate) mod viewer {
         let path = std::path::absolute(&path).unwrap_or(path);
         crate::updates::only_setup(OPEN);
         crate::icons::run(move |cx: &mut App| {
+            // Windows signs out while a video is still being saved.
+            cx.on_app_quit(|_| {
+                crate::tasks::finish_work();
+                async {}
+            })
+            .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     crate::tasks::finish_work();

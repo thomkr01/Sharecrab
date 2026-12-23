@@ -146,6 +146,8 @@ pub struct App {
     installed_note: Option<String>,
     /// On the way out (`quit`).
     quitting: bool,
+    /// All is saved and finished.
+    ended: bool,
     /// "Move your old pictures too?": from, to, and what was found.
     move_asked: Option<(Vec<PathBuf>, PathBuf, movefiles::Found)>,
     /// Earlier screenshots folders whose pictures weren't asked about yet.

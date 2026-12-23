@@ -1425,9 +1425,10 @@ pub fn put_away() -> bool {
     }
 }
 
-/// Our own window comes back; not `in_front`: where it is, and what is in use stays so.
+/// Our own window comes back; not `in_front`: where it is, and what is in use stays so. (Not waited
+/// for: at a sign-out that window waits for this thread.)
 pub fn bring_back(in_front: bool) {
-    unsafe { ShowWindow(main_window(), if in_front { SW_SHOW } else { SW_SHOWNA }) };
+    unsafe { ShowWindowAsync(main_window(), if in_front { SW_SHOW } else { SW_SHOWNA }) };
 }
 
 /// Another program came to the front while an area was picked (since this was last asked).
@@ -2419,7 +2420,7 @@ unsafe fn capture_window(target: HWND) {
         None => shared.send(Event::Failed("That window can't be captured (it may be closed or off screen).".into())),
     }
     if hide {
-        ShowWindow(main, SW_SHOW);
+        ShowWindowAsync(main, SW_SHOW);
     }
     set_busy(&shared, false);
 }

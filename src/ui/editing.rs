@@ -19,6 +19,7 @@ impl Render for EditorWindow {
         }
         let app = self.app.clone();
         let (page, question) = app.update(cx, |app, cx| (app.editor_page(window, cx), app.leaving_view(cx)));
+        window::hold_sign_out(hwnd_of(window), app.read(cx).at_stake(cx), true);
         let page = sheet()
             .id("editor-window")
             .relative()
@@ -248,6 +249,12 @@ impl App {
         });
     }
 
+    /// Why the editor's window can't just go, for Windows to show when it signs out or shuts down.
+    fn at_stake(&self, cx: &Cx) -> Option<&'static str> {
+        let open = self.editor.as_ref().map(|e| e.read(cx));
+        open.into_iter().chain(&self.next_editors).any(|e| e.at_stake()).then_some("Your picture in the editor isn't saved yet.")
+    }
+
     /// The editor window's close button: closing it with changes that aren't saved asks first.
     pub(super) fn editor_closing(&mut self, cx: &mut Context<Self>) -> bool {
         cx.notify();
@@ -255,6 +262,8 @@ impl App {
             if self.leaving.is_none() {
                 self.ask_leave(Leave::Close);
             }
+            // (Windows can ask too, when it signs out.)
+            self.show_editor(cx);
             return false;
         }
         if self.next_editor(cx) {

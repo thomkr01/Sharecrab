@@ -154,6 +154,7 @@ impl App {
             next_editors: Default::default(),
             installed_note: None,
             quitting: false,
+            ended: false,
             forced: false,
             waiting: None,
             looking_for_room: false,
@@ -412,6 +413,11 @@ impl App {
 
     /// Once the window is there: events come in as they're sent, and what waited from the start.
     pub(super) fn begin(&mut self, cx: &mut Context<Self>) {
+        cx.on_app_quit(|app, cx| {
+            app.cut_off(cx);
+            async {}
+        })
+        .detach();
         let wake = self.shared.wake.clone();
         cx.spawn(async move |this, cx| loop {
             wake.wait().await;

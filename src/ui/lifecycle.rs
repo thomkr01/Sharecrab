@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Wait for all work: a capture is saved, a recording finished.
+fn finish() {
+    crate::native::shutdown();
+    tasks::finish_work();
+}
+
 impl App {
     // ------------------------------------------------------------- closing, the tray
 
@@ -26,10 +32,7 @@ impl App {
         }
         hide(self.hwnd);
         self.close_pins(cx);
-        // (It goes on at the next start.)
-        if let Some(m) = &self.moving {
-            m.control.quit.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        self.leave_move();
         if self.shot.is_some() {
             return cx.quit();
         }
@@ -40,46 +43,80 @@ impl App {
         self.end(cx);
     }
 
+    /// The files that are being moved: that goes on at the next start.
+    fn leave_move(&self) {
+        if let Some(m) = &self.moving {
+            m.control.quit.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// End when all work is done. A capture that no folder takes keeps the window open: `end` again
     /// when that's answered.
     pub(super) fn end(&mut self, cx: &mut Context<Self>) {
-        let done = cx.background_executor().spawn(async {
-            crate::native::shutdown();
-            tasks::finish_work();
-        });
+        let done = cx.background_executor().spawn(async { finish() });
         cx.spawn(async move |this, cx| {
             done.await;
-            let _ = this.update(cx, |app, cx| {
-                // What it brought goes into the history.
-                app.handle_events(cx);
-                if app.holds() {
-                    // (Also when it can wait: Windows may end Sharecrab meanwhile.)
-                    let says = app.waiting.as_ref().map(|w| format!("{} {LOST}", w.says)).unwrap_or_default();
-                    app.say_at_next_start(says, cx);
-                    if !app.forced {
-                        return app.show_waiting(cx);
-                    }
+            let _ = this.update(cx, |app, cx| match app.settled(cx) {
+                Some(true) => {
+                    app.ended = true;
+                    cx.quit();
                 }
-                // A recording that had no room for more is kept, and what comes after it is done first.
-                if let Some(w) = app.waiting.take().filter(|w| !w.files.is_empty()) {
-                    if w.captures.is_empty() {
-                        app.say_at_next_start(w.says, cx);
-                    }
-                    w.files.into_iter().for_each(|f| (f.rest)());
-                    return app.end(cx);
-                }
-                // Questions nobody can answer any more: the files stay, and the next start says so.
-                let left: Vec<String> = app.before_view.drain(..).map(|v| v.item.file_name()).collect();
-                if !left.is_empty() {
-                    let what = if let [one] = &left[..] { format!("{one} was") } else { format!("{} files were", left.len()) };
-                    // (The log gets no file names.)
-                    crate::applog::line(&format!("Error: closed with {} unanswered upload question{}", left.len(), s_of(left.len())));
-                    app.edit(cx, |s| s.at_next_start.push(format!("{what} not uploaded: Sharecrab closed before you answered. Every file is kept.")));
-                }
-                cx.quit();
+                Some(false) => app.end(cx),
+                None => app.show_waiting(cx),
             });
         })
         .detach();
+    }
+
+    /// Windows ends the window system without `quit`, when it signs out or shuts down: everything is
+    /// saved and finished before this returns, as the program is gone right after.
+    pub(super) fn cut_off(&mut self, cx: &mut Context<Self>) {
+        if self.ended || self.shot.is_some() {
+            return;
+        }
+        (self.quitting, self.forced, self.ended) = (true, true, true);
+        self.leave_move();
+        self.handle_events(cx);
+        self.save_all(cx);
+        self.shared.settings().save();
+        loop {
+            finish();
+            if self.settled(cx) != Some(false) {
+                return;
+            }
+        }
+    }
+
+    /// All work is done: is that the end? Some(false): there is more work now. None: a capture that no
+    /// folder takes needs an answer.
+    fn settled(&mut self, cx: &mut Context<Self>) -> Option<bool> {
+        // What it brought goes into the history.
+        self.handle_events(cx);
+        if self.holds() {
+            // (Also when it can wait: Windows may end Sharecrab meanwhile.)
+            let says = self.waiting.as_ref().map(|w| format!("{} {LOST}", w.says)).unwrap_or_default();
+            self.say_at_next_start(says, cx);
+            if !self.forced {
+                return None;
+            }
+        }
+        // A recording that had no room for more is kept, and what comes after it is done first.
+        if let Some(w) = self.waiting.take().filter(|w| !w.files.is_empty()) {
+            if w.captures.is_empty() {
+                self.say_at_next_start(w.says, cx);
+            }
+            w.files.into_iter().for_each(|f| (f.rest)());
+            return Some(false);
+        }
+        // Questions nobody can answer any more: the files stay, and the next start says so.
+        let left: Vec<String> = self.before_view.drain(..).map(|v| v.item.file_name()).collect();
+        if !left.is_empty() {
+            let what = if let [one] = &left[..] { format!("{one} was") } else { format!("{} files were", left.len()) };
+            // (The log gets no file names.)
+            crate::applog::line(&format!("Error: closed with {} unanswered upload question{}", left.len(), s_of(left.len())));
+            self.edit(cx, |s| s.at_next_start.push(format!("{what} not uploaded: Sharecrab closed before you answered. Every file is kept.")));
+        }
+        Some(true)
     }
 
     /// Close the window to the tray. The first time ever, a notification says Sharecrab still runs there.

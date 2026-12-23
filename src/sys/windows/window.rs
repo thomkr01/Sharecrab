@@ -233,6 +233,45 @@ pub fn own_cursor(c: Option<gpui::CursorStyle>) {
     unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), name)) };
 }
 
+/// As long as there is a `why`, Windows doesn't sign out or shut down over this window: it shows
+/// `why`, and with `asks` the window asks as when it's closed. (Forced to, or without power, Windows
+/// does it anyway.)
+pub fn hold_sign_out(hwnd: isize, why: Option<&str>, asks: bool) {
+    use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    if held_for(hwnd).as_deref() == why {
+        return;
+    }
+    unsafe {
+        ShutdownBlockReasonDestroy(hwnd as _);
+        if let Some(why) = why {
+            let why: Vec<u16> = why.encode_utf16().chain([0]).collect();
+            SetWindowSubclass(hwnd as _, Some(asks_at_sign_out), 1, asks as usize);
+            ShutdownBlockReasonCreate(hwnd as _, why.as_ptr());
+        }
+    }
+}
+
+/// Why Windows shouldn't sign out now, as this window says it.
+fn held_for(hwnd: isize) -> Option<String> {
+    let mut why = [0u16; 256];
+    let mut len = why.len() as u32;
+    let held = unsafe { windows_sys::Win32::System::Shutdown::ShutdownBlockReasonQuery(hwnd as _, why.as_mut_ptr(), &mut len) } != 0;
+    held.then(|| String::from_utf16_lossy(why.split(|c| *c == 0).next().unwrap_or_default()))
+}
+
+unsafe extern "system" fn asks_at_sign_out(w: windows_sys::Win32::Foundation::HWND, msg: u32, wp: usize, lp: isize, _: usize, asks: usize) -> isize {
+    use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, ENDSESSION_CRITICAL, WM_CLOSE, WM_QUERYENDSESSION};
+    if msg == WM_QUERYENDSESSION && lp as u32 & ENDSESSION_CRITICAL == 0 && held_for(w as isize).is_some() {
+        if asks != 0 {
+            PostMessageW(w, WM_CLOSE, 0, 0);
+        }
+        return 0;
+    }
+    DefSubclassProc(w, msg, wp, lp)
+}
+
 /// These options with what the desktop wants to know.
 pub fn for_desktop(options: gpui::WindowOptions) -> gpui::WindowOptions {
     options

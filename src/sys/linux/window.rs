@@ -196,6 +196,8 @@ pub fn on_closing(window: &mut Window, cx: &mut App, asked: impl Fn(&mut Window,
     window.on_window_should_close(cx, move |window, cx| asked(window, cx));
 }
 
+pub fn hold_sign_out(_: isize, _: Option<&str>, _: bool) {}
+
 /// What a window shows, under a title bar of Sharecrab's own where the desktop gives it none (GNOME).
 pub fn framed(title: &str, content: impl IntoElement, window: &Window) -> AnyElement {
     let Decorations::Client { tiling } = window.window_decorations() else { return content.into_any_element() };
