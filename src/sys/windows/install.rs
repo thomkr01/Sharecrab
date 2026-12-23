@@ -460,7 +460,8 @@ fn save_shortcuts(p: &Places) -> Result<(), String> {
             let prior = p.dir.join(name);
             if crate::autostart::reg::get_dword(OWN_KEY, name) == Some(1) { continue; }
             let mut input = std::fs::File::open(path).map_err(|e| e.to_string())?;
-            let mut backup = std::fs::File::create_new(&prior).map_err(|e| format!("Could not back up {}: {e}", path.display()))?;
+            // (One that isn't noted in the registry is no use to anybody.)
+            let mut backup = std::fs::File::create(&prior).map_err(|e| format!("Could not back up {}: {e}", path.display()))?;
             if std::io::copy(&mut input, &mut backup).is_err() || !crate::autostart::reg::set_dword(OWN_KEY, name, 1) {
                 drop(backup);
                 let _ = std::fs::remove_file(&prior);
@@ -471,19 +472,23 @@ fn save_shortcuts(p: &Places) -> Result<(), String> {
     Ok(())
 }
 
+/// The shortcut that was in the place of Sharecrab's before it was installed. (An earlier setup also
+/// kept Sharecrab's own, when it repaired a copy without its program.)
+fn shortcut_before(p: &Places, name: &str) -> Option<PathBuf> {
+    let prior = p.dir.join(name);
+    (crate::autostart::reg::get_dword(OWN_KEY, name) == Some(1) && prior.is_file() && !is_ours(p, &prior)).then_some(prior)
+}
+
 fn restore_shortcuts(p: &Places) -> Result<(), String> {
-    use crate::autostart::reg;
     for (path, name) in [(&p.start_menu, "StartMenuBefore"), (&p.desktop, "DesktopBefore")] {
-        if reg::get_dword(OWN_KEY, name) == Some(1) {
-            std::fs::copy(p.dir.join(name), path).map_err(|e| format!("Could not restore {}: {e}", path.display()))?;
+        if let Some(prior) = shortcut_before(p, name) {
+            std::fs::copy(prior, path).map_err(|e| format!("Could not restore {}: {e}", path.display()))?;
         } else if path.is_file() {
             std::fs::remove_file(path).map_err(|e| format!("Could not remove {}: {e}", path.display()))?;
         }
     }
     for name in ["StartMenuBefore", "DesktopBefore"] {
-        if reg::get_dword(OWN_KEY, name) == Some(1) {
-            let _ = std::fs::remove_file(p.dir.join(name));
-        }
+        let _ = std::fs::remove_file(p.dir.join(name));
     }
     Ok(())
 }
@@ -545,8 +550,8 @@ fn list(p: &Places, desktop: bool) -> Result<(), String> {
     shortcut(&p.start_menu, &exe, "Screenshots, recordings and uploads")?;
     if desktop {
         shortcut(&p.desktop, &exe, "Screenshots, recordings and uploads")?;
-    } else if reg::get_dword(OWN_KEY, "DesktopBefore") == Some(1) {
-        std::fs::copy(p.dir.join("DesktopBefore"), &p.desktop).map_err(|e| e.to_string())?;
+    } else if let Some(prior) = shortcut_before(p, "DesktopBefore") {
+        std::fs::copy(prior, &p.desktop).map_err(|e| e.to_string())?;
     } else {
         let _ = std::fs::remove_file(&p.desktop);
     }
