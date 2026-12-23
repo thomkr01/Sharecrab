@@ -126,7 +126,7 @@ still appears on completion.
 Replay keeps the last 15 seconds, 30 seconds or 1 minute of your main screen, with the sound that the
 PC plays. It is off until you turn it on in **Settings › Screen recording › Replay**. Press
 Ctrl+Shift+F10 to save the last seconds as an MP4. The voice from your microphone is included only when
-**With microphone** is on too.
+**Also in replay** (on the Microphone card) is ticked.
 
 While replay keeps the screen, the icon in the notification area shows a red dot. Replay stops for a screen
 recording and starts again after it. Sharecrab keeps the video in memory and writes no file until you

@@ -439,7 +439,7 @@ pub struct Settings {
     pub replay: bool,
     /// How many: 15, 30 or 60.
     pub replay_seconds: u32,
-    /// Replay hears the microphone too. (One chosen for recordings doesn't switch this on.)
+    /// Replay hears the microphone too. (Choosing a microphone doesn't switch this on.)
     pub replay_mic: bool,
     /// Replay's hotkey was added, the first time it was switched on.
     pub replay_hotkey_added: bool,
@@ -1057,6 +1057,15 @@ impl Settings {
     pub fn bitrate_for(&self, w: i32, h: i32, fps: u32) -> u32 {
         if self.auto_bitrate { quality_bitrate_kbps(w, h, fps, self.video_quality) } else { self.native_bitrate_kbps }
     }
+    /// The microphone, chosen in Settings. Replay's tick never comes back with it: going to or
+    /// from "None" takes the tick away, so replay only listens when the person says so.
+    pub fn set_record_mic(&mut self, name: String) {
+        if self.record_mic.trim().is_empty() || name.is_empty() {
+            self.replay_mic = false;
+        }
+        self.record_mic = name;
+    }
+
     /// The sound a recording should take, from these settings.
     pub fn audio_plan(&self) -> crate::audio::AudioPlan {
         let mic = match self.record_mic.trim() {

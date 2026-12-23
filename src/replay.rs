@@ -564,8 +564,8 @@ impl Plan {
             highlight: s.record_highlight,
             hdr: s.hdr_mode,
             volume: sound.desktop_volume,
-            // (None chosen for recordings: Windows' default one.)
-            mic: s.replay_mic.then(|| (sound.mic.unwrap_or_default(), sound.mic_volume)),
+            // ("None" in the picker: no microphone, whatever the tick says.)
+            mic: sound.mic.filter(|_| s.replay_mic).map(|name| (name, sound.mic_volume)),
         })
     }
 }
@@ -1077,7 +1077,7 @@ mod tests {
         s
     }
 
-    /// The two microphone switches know nothing of each other, and the length has a limit.
+    /// Replay hears the chosen microphone only with its tick, and choosing one never adds the tick.
     #[test]
     fn a_plan_follows_the_settings() {
         let mut s = Settings { record_mic: "Mine".into(), mic_volume: 50, record_fps: 60, video_quality: 2, ..Default::default() };
@@ -1087,11 +1087,17 @@ mod tests {
         assert_eq!((plan.seconds, plan.fps, plan.mic), (30, 60, None));
         s.replay_mic = true;
         assert_eq!(Plan::of(&s).unwrap().mic, Some(("Mine".into(), 0.5)));
+        // "None": no microphone, also with the tick still saved.
         s.record_mic.clear();
+        assert_eq!(Plan::of(&s).unwrap().mic, None);
+        s.set_record_mic(crate::settings::DEFAULT_MIC.into());
+        assert_eq!((s.replay_mic, Plan::of(&s).unwrap().mic), (false, None));
+        s.replay_mic = true;
         assert_eq!(Plan::of(&s).unwrap().mic, Some((String::new(), 0.5)));
-        assert!(s.audio_plan().mic.is_none(), "recordings stay without one");
-        s.record_mic = crate::settings::DEFAULT_MIC.into();
-        assert_eq!(Plan::of(&s).unwrap().mic, Some((String::new(), 0.5)));
+        s.set_record_mic("Mine".into());
+        assert!(s.replay_mic, "another microphone keeps the tick");
+        s.set_record_mic(String::new());
+        assert!(!s.replay_mic);
         s.replay_seconds = 36_000;
         assert_eq!(Plan::of(&s).unwrap().seconds, 60);
     }
