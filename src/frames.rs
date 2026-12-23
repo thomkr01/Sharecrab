@@ -6,6 +6,9 @@ use crate::rec_native::mf;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
+/// How long a decoder that nobody asks for pictures stays open while a video is edited. A large video's
+/// takes hundreds of megabytes, and opening it again a fifth of a second.
+pub const STAYS: std::time::Duration = std::time::Duration::from_secs(2);
 /// Read on rather than jump when the wanted picture is this near (100 ns): a jump starts at a key
 /// picture, which lies some way back.
 const NEAR: i64 = 20_000_000;
@@ -24,9 +27,10 @@ pub struct Picture {
 }
 
 pub struct Frames {
-    video: mf::Stills,
-    /// The picture read last, with its time.
+    /// The picture read last, with its time. (Before the decoder, which gives its memory back once
+    /// nothing uses it.)
     last: Option<(i64, mf::Still)>,
+    video: mf::Stills,
     /// The time of the one before it, or where the reading started.
     before: i64,
 }

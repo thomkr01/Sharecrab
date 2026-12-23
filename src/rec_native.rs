@@ -985,13 +985,22 @@ pub(crate) mod mf {
         if let Some(mut frames) = view.card.as_ref().and_then(CardFrames::new) {
             let done = manager_for(&frames.device).and_then(|gpu| play_with(view, path, start, Some(&gpu), Some(&mut frames), &mut emit));
             if done.is_ok() || shown.get() {
+                let device = frames.device.clone();
+                drop(frames);
+                if view.rests() {
+                    drop(Trim(device));
+                }
                 return done;
             }
             crate::applog::line(&format!("Video not kept on the graphics card: {}", done.unwrap_err()));
         }
-        if let Some((_device, gpu)) = gpu_manager() {
+        if let Some((device, gpu)) = gpu_manager() {
             let done = play_with(view, path, start, Some(&gpu), None, &mut emit);
             if done.is_ok() || shown.get() {
+                drop(gpu);
+                if view.rests() {
+                    drop(Trim(device));
+                }
                 return done;
             }
         }
@@ -2230,7 +2239,7 @@ pub(crate) mod mf {
         late: i64,
         /// How long the file is: Windows refuses to jump past that.
         length: i64,
-        _device: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>,
+        _trim: Option<Trim>,
         // (Last, so that it ends after what it serves.)
         _session: Session,
     }
@@ -2248,7 +2257,7 @@ pub(crate) mod mf {
                     Ok(s)
                 });
                 if let Ok(mut stills) = tried {
-                    stills._device = Some(device);
+                    stills._trim = Some(Trim(device));
                     return Ok(stills);
                 }
             }
@@ -2279,7 +2288,7 @@ pub(crate) mod mf {
                 }
                 let (late, _) = crate::mp4meta::starts_at(path);
                 let length = reader_length(&reader).unwrap_or(i64::MAX);
-                Ok(Stills { reader, pictures, late, length, _device: None, _session: session })
+                Ok(Stills { reader, pictures, late, length, _trim: None, _session: session })
             }
         }
 

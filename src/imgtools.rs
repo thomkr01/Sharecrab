@@ -1111,7 +1111,7 @@ pub(crate) mod viewer {
     use crate::playback::{Audio, Output, View};
     use crate::sys::card::{is_gone, Card, Surface};
     use crate::sys::viewplace::{place_now, say_it_closes, take_place};
-    use crate::frames::Follower;
+    use crate::frames::{Follower, STAYS};
     use crate::speaker::Speaker;
     use crate::cutlist::Levels;
     use crate::timeline::{self, Scrub, SIDE, SMALL_TEXT};
@@ -1288,6 +1288,8 @@ pub(crate) mod viewer {
         paused: bool,
         /// Paused after a jump: its first picture is still to come.
         waiting: bool,
+        /// Its decoder is gone: playing on opens another.
+        closed: bool,
         muted: bool,
         ended: bool,
         /// How many pictures were shown since it was opened here.
@@ -1344,6 +1346,7 @@ pub(crate) mod viewer {
                 offset,
                 paused: false,
                 waiting: false,
+                closed: false,
                 follow: None,
                 muted: false,
                 ended: false,
@@ -1376,8 +1379,10 @@ pub(crate) mod viewer {
         fn drag(&mut self) {
             if self.follow.is_none() && !is_gif(&self.path) {
                 self.follow = Some(Follower::start(self.path.clone(), &self.view.room));
-                // (The player's own picture of an earlier place mustn't come after these.)
+                // (The player's own picture of an earlier place mustn't come after these, and letting
+                // go opens it anew.)
                 self.waiting = false;
+                self.close();
             }
         }
         /// Show where the held time line is.
@@ -1440,7 +1445,12 @@ pub(crate) mod viewer {
         }
         /// Its window is hidden: nothing here keeps the graphics card in use any more.
         fn rest(&mut self) {
-            (self.rx, self.pending, self.view.card, self.resting) = (sync_channel(0).1, None, None, true);
+            self.close();
+            (self.view.card, self.resting) = (None, true);
+        }
+        /// Let go of the decoder: a large video's takes hundreds of megabytes. What's shown stays.
+        fn close(&mut self) {
+            (self.rx, self.pending, self.closed) = (sync_channel(0).1, None, true);
         }
         /// One of the player's buttons.
         fn control(&mut self, action: &str) {
@@ -1456,6 +1466,9 @@ pub(crate) mod viewer {
         fn play_pause(&mut self) {
             if self.ended {
                 return self.seek(0., true);
+            }
+            if self.paused && self.closed {
+                return self.seek(self.time(), true);
             }
             self.paused = !self.paused;
             // After a jump the clock starts with the first picture.
@@ -1584,7 +1597,8 @@ pub(crate) mod viewer {
                         self.picture(frame, pts, window);
                         self.waiting = false;
                         if self.ended {
-                            self.rx = sync_channel(0).1;
+                            self.view.rest();
+                            self.close();
                         } else {
                             self.status.clear();
                         }
@@ -1709,6 +1723,8 @@ pub(crate) mod viewer {
         /// window stays.
         quits: bool,
         media: Media,
+        /// Lets go of the decoder when the video being edited has stood still for a while.
+        rests: Option<gpui::Task<()>>,
         /// A picture is being read. One at a time: stepping fast doesn't pile up work.
         loading: bool,
         /// "Delete this file?" is being asked.
@@ -1735,7 +1751,7 @@ pub(crate) mod viewer {
             // (Until the window is laid out.)
             let (all, k) = (window.viewport_size(), window.scale_factor());
             let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::H264 };
+            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::H264 };
             viewer.load(window, cx);
             viewer
         }
@@ -2018,6 +2034,25 @@ pub(crate) mod viewer {
             } else {
                 video.play_pause();
                 edit.head = edit.list.kept().last().map_or(0., |p| (p.to - edit.step).max(p.from));
+            }
+        }
+
+        /// Playing on from where an edited video stands opens a decoder there anyway, so the one it has
+        /// stays only as long as somebody is likely to jump about.
+        fn edit_rests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            let still = |view: &Self| matches!(&view.media, Media::Video(v) if view.edit.is_some() && view.scrub.is_none() && (v.paused || v.ended) && !v.waiting && !v.closed);
+            if !still(self) {
+                self.rests = None;
+            } else if self.rests.is_none() {
+                self.rests = Some(cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(STAYS).await;
+                    let _ = this.update(cx, |view, _| {
+                        if let (true, Media::Video(video)) = (still(view), &mut view.media) {
+                            video.view.rest();
+                            video.close();
+                        }
+                    });
+                }));
             }
         }
 
@@ -2366,6 +2401,7 @@ pub(crate) mod viewer {
                 let _ = window.drop_image(old);
             }
             self.edit_tick(window);
+            self.edit_rests(window, cx);
             if let (Some(scrub), Media::Video(video)) = (&mut self.scrub, &mut self.media) {
                 video.follow(scrub, window);
             }
@@ -2747,6 +2783,17 @@ pub(crate) mod viewer {
             v.release(scrub);
             assert_eq!((v.offset, v.paused, v.ended), (2., paused, false));
         }
+    }
+
+    /// Edited and left alone, a video lets go of its decoder: it still shows its place, and plays on from it.
+    #[test]
+    fn a_rested_video_plays_on() {
+        let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default(), None);
+        (v.paused, v.pictures) = (true, 1);
+        v.close();
+        assert_eq!((v.time(), v.paused, v.closed), (5., true, true));
+        v.play_pause();
+        assert_eq!((v.time(), v.paused, v.closed), (5., false, false));
     }
 
     /// Video pictures get a copy of the size shown, until ten in a row are late; then none of that

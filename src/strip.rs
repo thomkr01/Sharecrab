@@ -1,7 +1,7 @@
 //! Small pictures along a video: made in the background for the times asked for, and only those are
 //! kept. It knows nothing about what draws them.
 
-use crate::frames::Frames;
+use crate::frames::{Frames, STAYS};
 use crate::icons::Room;
 use gpui::RenderImage;
 use std::collections::HashMap;
@@ -28,10 +28,20 @@ impl Strip {
         let (ask, asked) = mpsc::channel::<Vec<i64>>();
         let (give, made) = mpsc::channel();
         std::thread::spawn(move || {
-            let Ok(mut frames) = Frames::open(&path, &Room::of(height as f32 * 8., height as f32)) else { return };
+            let mut open: Option<Frames> = None;
             let mut list: Vec<i64> = Vec::new();
             loop {
-                let next = if list.is_empty() { asked.recv().ok() } else { asked.try_recv().ok() };
+                let next = match &open {
+                    _ if !list.is_empty() => asked.try_recv().ok(),
+                    None => asked.recv().ok(),
+                    Some(_) => match asked.recv_timeout(STAYS) {
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            open = None;
+                            continue;
+                        }
+                        next => next.ok(),
+                    },
+                };
                 if let Some(newer) = next {
                     // (The newest list is the one that counts. The last one is made first, as it's popped.)
                     list = asked.try_iter().last().unwrap_or(newer);
@@ -40,6 +50,10 @@ impl Strip {
                     break;
                 }
                 let Some(t) = list.pop() else { continue };
+                if open.is_none() {
+                    open = Frames::open(&path, &Room::of(height as f32 * 8., height as f32)).ok();
+                }
+                let Some(frames) = &mut open else { return };
                 let picture = frames.at(t as f64 / 1000.).ok().and_then(|p| small(p, height));
                 if give.send((t, picture)).is_err() {
                     break;
@@ -146,7 +160,12 @@ mod tests {
         assert_eq!(strip.want(&[1., 1.5]).len(), 2);
         wait(&mut strip);
         assert!(strip.get(0.).is_none() && strip.get(1.).is_some() && strip.get(1.5).is_some());
-        assert_eq!(strip.all().len(), 2);
+        // The decoder closes when nothing is asked of it for a while, and is there again when it is.
+        std::thread::sleep(STAYS + std::time::Duration::from_millis(300));
+        assert!(strip.want(&[0., 1., 1.5, 2.5]).is_empty());
+        wait(&mut strip);
+        assert!(strip.get(0.).is_some() && strip.get(2.5).is_some());
+        assert_eq!(strip.all().len(), 4);
         let _ = std::fs::remove_file(file);
     }
 }

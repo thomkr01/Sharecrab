@@ -488,11 +488,27 @@ pub(crate) mod playback {
         pub levels: Option<crate::cutlist::Levels>,
         /// The time of the video now, in seconds (`f64` bits).
         clock: std::sync::Arc<std::sync::atomic::AtomicU64>,
+        /// No other pictures are wanted soon.
+        rests: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl View {
         pub fn new(card: Option<Card>, room: crate::icons::Room) -> View {
-            View { card, room, levels: None, clock: Default::default() }
+            View { card, room, ..Default::default() }
+        }
+
+        /// The driver's spare memory goes too, once the decoder has ended. (Between two jumps it stays:
+        /// the next decoder is ready sooner with it.)
+        pub fn rest(&self) {
+            self.rests.store(true, std::sync::atomic::Ordering::Relaxed);
+            // (At the end of the video it ended by itself.)
+            #[cfg(windows)]
+            drop(self.card.clone().map(crate::rec_native::mf::Trim));
+        }
+
+        #[cfg(windows)]
+        pub fn rests(&self) -> bool {
+            self.rests.load(std::sync::atomic::Ordering::Relaxed)
         }
 
         pub fn is_at(&self, now: f64) {
