@@ -254,7 +254,13 @@ impl App {
         );
         // What takes the pointer, over the picture.
         let face = face.child(div().absolute().inset_0().child(touch)).children(link);
-        let face = if missing { face } else { crate::dragout::source(face, Path::new(&it.path)) };
+        let face = if missing {
+            face
+        } else {
+            let wide = crate::dragout::SIDE * window.scale_factor();
+            let picture = self.thumbs.shown(&it.path).map(|pic| pic.at(wide));
+            crate::dragout::source(face, Path::new(&it.path), picture)
+        };
         self.with_menu(("item", id), face, tip, it, cx)
     }
 

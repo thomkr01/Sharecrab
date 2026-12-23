@@ -7,16 +7,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+use image::RgbaImage;
 use x11rb::{
     CURRENT_TIME,
     connection::Connection,
     protocol::{
         Event,
+        shape::{ConnectionExt as _, SK, SO},
         xproto::{
-            Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask,
-            KeyButMask, PropMode, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
-            SelectionRequestEvent, Window, WindowClass,
+            Atom, AtomEnum, ClientMessageEvent, ClipOrdering, ConfigureWindowAux,
+            ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, KeyButMask,
+            PropMode, SELECTION_NOTIFY_EVENT, Screen as Root, SelectionNotifyEvent,
+            SelectionRequestEvent, StackMode, Window, WindowClass,
         },
     },
     rust_connection::RustConnection,
@@ -42,7 +45,7 @@ x11rb::atom_manager! {
     Atoms: AtomsCookie {
         XdndAware, XdndSelection, XdndEnter, XdndPosition, XdndStatus,
         XdndLeave, XdndDrop, XdndFinished, XdndActionCopy,
-        TARGETS, _NET_WM_PID,
+        TARGETS, _NET_WM_PID, _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_DND,
         FILES: b"text/uri-list",
     }
 }
@@ -56,13 +59,15 @@ pub fn can() -> Can {
 }
 
 /// Offers `files` to the windows under the pointer, for copying, until the left button is let go or
-/// Esc is pressed. Our own windows get no offer. Whether a program took the files.
-pub fn offer(files: &[PathBuf]) -> Result<bool> {
+/// Esc is pressed. Our own windows get no offer. Outside them, `picture` follows the pointer, this far
+/// from it. Whether a program took the files.
+pub fn offer(files: &[PathBuf], picture: Option<(RgbaImage, i16)>) -> Result<bool> {
     if can() != Can::Yes {
         bail!("GPUI starts the drag on this desktop");
     }
     let (connection, screen) = x11rb::connect(None)?;
-    let root = connection.setup().roots[screen].root;
+    let screen = connection.setup().roots[screen].clone();
+    let root = screen.root;
     let escape = code_of(&connection, "Escape")?;
     let source = connection.generate_id()?;
     let (kind, aux) = (WindowClass::INPUT_ONLY, CreateWindowAux::new());
@@ -70,14 +75,88 @@ pub fn offer(files: &[PathBuf]) -> Result<bool> {
     let atoms = Atoms::new(&connection)?.reply()?;
     connection.set_selection_owner(source, atoms.XdndSelection, CURRENT_TIME)?;
     let names = files.iter().map(|file| address_of(file) + "\r\n").collect();
+    // (A drag works without its picture.)
+    let picture = picture.and_then(|(picture, away)| {
+        let window = window_with(&connection, &screen, &atoms, &picture).ok()?;
+        Some(Beside { window, away })
+    });
     let drag = Drag {
         connection,
         root,
         source,
         atoms,
         names,
+        picture,
     };
     drag.run(escape)
+}
+
+/// A window with this picture, not shown yet. The pointer goes through it.
+fn window_with(
+    connection: &RustConnection,
+    screen: &Root,
+    atoms: &Atoms,
+    picture: &RgbaImage,
+) -> Result<Window> {
+    let mut visuals = screen
+        .allowed_depths
+        .iter()
+        .flat_map(|depth| &depth.visuals);
+    let own = visuals.find(|visual| visual.visual_id == screen.root_visual);
+    let usual = own.is_some_and(|visual| visual.red_mask == 0xff_0000);
+    ensure!(usual && screen.root_depth == 24, "unusual colours");
+    let (width, height) = (picture.width() as u16, picture.height() as u16);
+    // White under what is clear: not every X11 desktop has windows that can be seen through.
+    let over_white = |colour: u8, alpha: u8| {
+        ((u32::from(colour) * u32::from(alpha) + 255 * (255 - u32::from(alpha))) / 255) as u8
+    };
+    let pixels = picture.pixels().flat_map(|pixel| {
+        let [r, g, b, a] = pixel.0;
+        [over_white(b, a), over_white(g, a), over_white(r, a), 0]
+    });
+    let pixels: Vec<u8> = pixels.collect();
+
+    let (store, brush, window) = (
+        connection.generate_id()?,
+        connection.generate_id()?,
+        connection.generate_id()?,
+    );
+    connection.create_pixmap(24, store, screen.root, width, height)?;
+    connection.create_gc(brush, store, &CreateGCAux::new())?;
+    let format = ImageFormat::Z_PIXMAP;
+    connection.put_image(format, store, brush, width, height, 0, 0, 0, 24, &pixels)?;
+    let look = CreateWindowAux::new()
+        .override_redirect(1)
+        .background_pixmap(store);
+    let class = WindowClass::INPUT_OUTPUT;
+    connection.create_window(
+        24,
+        window,
+        screen.root,
+        0,
+        0,
+        width,
+        height,
+        0,
+        class,
+        0,
+        &look,
+    )?;
+    connection.free_gc(brush)?;
+    connection.free_pixmap(store)?;
+    let (what, kind) = (atoms._NET_WM_WINDOW_TYPE, atoms._NET_WM_WINDOW_TYPE_DND);
+    connection.change_property32(PropMode::REPLACE, window, what, AtomEnum::ATOM, &[kind])?;
+    let order = ClipOrdering::UNSORTED;
+    connection
+        .shape_rectangles(SO::SET, SK::INPUT, order, window, 0, 0, &[])?
+        .check()?;
+    Ok(window)
+}
+
+/// The window with the picture, and how far it is from the pointer.
+struct Beside {
+    window: Window,
+    away: i16,
 }
 
 struct Drag {
@@ -86,6 +165,15 @@ struct Drag {
     source: Window,
     atoms: Atoms,
     names: String,
+    picture: Option<Beside>,
+}
+
+/// What is under the pointer.
+enum Under {
+    /// GPUI draws the picture there.
+    Ours,
+    Takes(Window, u32),
+    Nothing,
 }
 
 /// The window that has the offer now.
@@ -125,7 +213,16 @@ impl Drag {
 
     /// The pointer is here now: the window under it is told, once it has answered the time before.
     fn follow(&self, target: &mut Option<Target>, at: (i16, i16)) -> Result<()> {
-        let under = self.under(at)?;
+        let under = match self.under(at)? {
+            Under::Takes(window, version) => Some((window, version)),
+            Under::Ours => {
+                self.leave(target.as_ref())?;
+                *target = None;
+                return self.show(None);
+            }
+            Under::Nothing => None,
+        };
+        self.show(Some(at))?;
         if under.map(|(window, _)| window) != target.as_ref().map(|target| target.window) {
             self.leave(target.as_ref())?;
             *target = under
@@ -140,11 +237,30 @@ impl Drag {
         Ok(())
     }
 
+    /// The picture beside this place, or nowhere.
+    fn show(&self, at: Option<(i16, i16)>) -> Result<()> {
+        let Some(Beside { window, away }) = self.picture else {
+            return Ok(());
+        };
+        if let Some((x, y)) = at {
+            let place = ConfigureWindowAux::new()
+                .x(i32::from(x + away))
+                .y(i32::from(y + away))
+                .stack_mode(StackMode::ABOVE);
+            self.connection.configure_window(window, &place)?;
+            self.connection.map_window(window)?;
+        } else {
+            self.connection.unmap_window(window)?;
+        }
+        Ok(self.connection.flush()?)
+    }
+
     /// The button is up here. A program that has not answered yet gets a moment to do so, before
     /// it is told the last place and after that.
     fn drop_on(&self, mut target: Option<Target>, at: (i16, i16)) -> Result<bool> {
         self.answered(&mut target)?;
         self.follow(&mut target, at)?;
+        self.show(None)?;
         self.answered(&mut target)?;
         // Some programs say no until they have looked at the files, and yes when asked again.
         let since = Instant::now();
@@ -220,7 +336,7 @@ impl Drag {
     }
 
     /// The window at this place that takes drags, and its version of the protocol.
-    fn under(&self, (x, y): (i16, i16)) -> Result<Option<(Window, u32)>> {
+    fn under(&self, (x, y): (i16, i16)) -> Result<Under> {
         let mut window = self.root;
         loop {
             // A window can close at any moment.
@@ -229,11 +345,15 @@ impl Drag {
                 .translate_coordinates(self.root, window, x, y)?;
             window = match inside.reply() {
                 Ok(inside) if inside.child != x11rb::NONE => inside.child,
-                _ => return Ok(None),
+                _ => return Ok(Under::Nothing),
             };
             if let Some(version) = self.number(window, self.atoms.XdndAware)? {
-                let ours = self.number(window, self.atoms._NET_WM_PID)? == Some(std::process::id());
-                return Ok((!ours).then_some((window, version.min(VERSION))));
+                let owner = self.number(window, self.atoms._NET_WM_PID)?;
+                return Ok(if owner == Some(std::process::id()) {
+                    Under::Ours
+                } else {
+                    Under::Takes(window, version.min(VERSION))
+                });
             }
         }
     }

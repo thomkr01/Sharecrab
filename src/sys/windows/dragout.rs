@@ -47,9 +47,12 @@ pub enum Outcome {
 /// and are ignored.
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 
-/// Windows' own drag starts when the pointer has moved with the button down (`files`), so nothing is
-/// set up on what is dragged.
-pub fn source(face: gpui::Stateful<gpui::Div>, _: &std::path::Path) -> gpui::Stateful<gpui::Div> {
+/// The longest side of the picture under the pointer.
+pub const SIDE: f32 = 96.0;
+
+/// Windows' own drag starts when the pointer has moved with the button down (`files`) and makes its
+/// own picture, so nothing is set up on what is dragged.
+pub fn source(face: gpui::Stateful<gpui::Div>, _: &std::path::Path, _: Option<std::sync::Arc<gpui::RenderImage>>) -> gpui::Stateful<gpui::Div> {
     face
 }
 

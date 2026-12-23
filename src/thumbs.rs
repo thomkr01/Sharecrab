@@ -260,6 +260,14 @@ impl Thumbs {
         self.map.get(&(other, path.to_string()))
     }
 
+    /// The small picture of a file that is shown already.
+    pub fn shown(&self, path: &str) -> Option<&Pic> {
+        SIZES.iter().find_map(|side| match self.map.get(&(*side, path.to_string()))? {
+            Thumb::Ready(pic) => Some(pic),
+            Thumb::Failed(_) => None,
+        })
+    }
+
     /// Let go of all of them. They're read again from the disk when they're shown.
     pub fn clear(&mut self, cx: &mut gpui::App) {
         for (_, t) in self.map.drain() {
