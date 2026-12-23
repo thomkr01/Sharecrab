@@ -65,6 +65,10 @@ impl Server {
         socket.set_read_timeout(Some(LONGEST_WAIT))?;
         socket.set_write_timeout(Some(LONGEST_WAIT))?;
         let cookie = pulseaudio::cookie_path_from_env().and_then(|path| std::fs::read(path).ok());
+        // The server refuses another length. Where no program has made the file, it knows the person
+        // by the socket, and takes any key.
+        let mut cookie = cookie.unwrap_or_default();
+        cookie.resize(256, 0);
         let mut server = Self {
             socket: BufReader::with_capacity(1 << 16, socket),
             version: protocol::MAX_VERSION,
@@ -76,7 +80,7 @@ impl Server {
             version: protocol::MAX_VERSION,
             supports_shm: false,
             supports_memfd: false,
-            cookie: cookie.unwrap_or_default(),
+            cookie,
         };
         let theirs: AuthReply = server.ask(Command::Auth(who))?;
         server.version = protocol::MAX_VERSION.min(theirs.version);
