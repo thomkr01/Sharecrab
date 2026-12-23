@@ -2380,7 +2380,7 @@ pub(crate) mod viewer {
                             middle.push(play);
                         }
                     } else {
-                        let whole = |t: f64| format!("{}:{:02}", t as u64 / 60, t as u64 % 60);
+                        let whole = |t: f64| crate::videothumb::clock(t as u64);
                         let length = video.length.get().copied();
                         let now = held.unwrap_or_else(|| match length {
                             Some(length) if video.ended => length,

@@ -11,6 +11,15 @@ pub fn is_video(path: &Path) -> bool {
     path.extension().is_some_and(|e| EXTENSIONS.iter().any(|v| e.eq_ignore_ascii_case(v)))
 }
 
+/// "1:24", or "1:02:03" from an hour on: how every time in a video is written.
+pub fn clock(s: u64) -> String {
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Facts {
     /// 0 when the file doesn't say.
@@ -20,14 +29,8 @@ pub struct Facts {
 }
 
 impl Facts {
-    /// "1:24", or "1:02:03" from an hour on.
     pub fn length(&self) -> String {
-        let s = self.seconds.round().max(0.0) as u64;
-        if s >= 3600 {
-            format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-        } else {
-            format!("{}:{:02}", s / 60, s % 60)
-        }
+        clock(self.seconds.round().max(0.0) as u64)
     }
 
     /// One line to keep beside the small picture, and back.

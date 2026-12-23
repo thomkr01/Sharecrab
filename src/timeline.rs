@@ -184,7 +184,7 @@ fn step(seconds_per_point: f64) -> (f64, u32) {
 pub fn clock(t: f64) -> String {
     let tenths = (t.max(0.) * 10.).round() as u64;
     let (s, part) = (tenths / 10, tenths % 10);
-    let whole = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
+    let whole = crate::videothumb::clock(s);
     if part == 0 {
         whole
     } else {
