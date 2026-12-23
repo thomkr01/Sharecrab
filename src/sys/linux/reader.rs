@@ -580,8 +580,6 @@ struct Sound {
     says: AudioCodecParameters,
     voice: Voice,
     converter: Option<((u32, usize, u32), Converter)>,
-    /// What the decoder makes before the sound begins (100 ns).
-    lead: i64,
     follows: Follows,
 }
 
@@ -597,24 +595,24 @@ fn opus_order(channels: usize) -> &'static [usize] {
 }
 
 impl Sound {
-    /// None: it can't be decoded here. `led`: the file's times say already where the sound begins.
-    fn new(says: &AudioCodecParameters, led: bool) -> Option<Sound> {
+    /// None: it can't be decoded here.
+    fn new(says: &AudioCodecParameters) -> Option<Sound> {
         let head = says.extra_data.as_deref().unwrap_or_default();
-        let (voice, lead) = if says.codec == CODEC_ID_OPUS {
+        let voice = if says.codec == CODEC_ID_OPUS {
             let channels = usize::from(*head.get(9).unwrap_or(&2)).max(1);
-            let lead = head.get(10..12).filter(|_| !led).map_or(0, |d| i64::from(u16::from_le_bytes([d[0], d[1]])));
             let decoder = OpusMSDecoder::new(RATE as i32, channels, *head.get(18).unwrap_or(&0)).ok()?;
-            (Voice::Opus { decoder: Box::new(decoder), channels }, lead * SECOND / i64::from(RATE))
+            // (What the encoder puts before the sound has times before the beginning, in every kind of file.)
+            Voice::Opus { decoder: Box::new(decoder), channels }
         } else if says.codec == CODEC_ID_AAC {
             // Only plain AAC, whose patents have ended. Of the newer kinds that add high tones to it, those
             // tones are missing; others aren't read.
             let plain = rusty_aac::config::parse(head).ok().filter(|c| c.object_type <= 4)?;
             let plain = StreamConfig { sbr: false, sbr_explicitly_absent: true, ps: false, ext_sample_rate: plain.sample_rate, ext_rate_signalled: false, ..plain };
-            (Voice::Aac(Box::new(AacDecoder::with_stream_config(plain))), 0)
+            Voice::Aac(Box::new(AacDecoder::with_stream_config(plain)))
         } else {
-            (Voice::Other(symphonia::default::get_codecs().make_audio_decoder(says, &Default::default()).ok()?), 0)
+            Voice::Other(symphonia::default::get_codecs().make_audio_decoder(says, &Default::default()).ok()?)
         };
-        Some(Sound { says: says.clone(), voice, converter: None, lead, follows: Follows::default() })
+        Some(Sound { says: says.clone(), voice, converter: None, follows: Follows::default() })
     }
 
     /// The samples of a packet, and where they go. Sound before `from` isn't wanted, and
@@ -652,7 +650,7 @@ impl Sound {
             self.converter = Some((kind, Converter::new(kind.0, kind.1, kind.2)));
         }
         let samples = self.converter.as_mut()?.1.run(&floats);
-        let place = i128::from(p.time - self.lead) * i128::from(RATE) / i128::from(SECOND);
+        let place = i128::from(p.time) * i128::from(RATE) / i128::from(SECOND);
         let start = self.follows.start(place as i64, samples.len() / 2, end);
         // What's before the beginning isn't heard.
         let skip = (from as i64).saturating_sub(start).clamp(0, samples.len() as i64 / 2);
@@ -719,13 +717,12 @@ impl Reader {
         // The sound tracks that can be decoded get their numbers in the file's order.
         let mut source = source;
         let mut voices = Vec::new();
-        let led = matches!(source, Source::Mp4 { .. });
         let mut number = |id: u32, number: &mut usize| {
             if *number == 0 {
                 return true;
             }
             let says = names.iter().find(|n| n.0 == id && sounds).and_then(|n| n.1.as_ref());
-            let Some(voice) = says.and_then(|says| Sound::new(says, led)) else { return false };
+            let Some(voice) = says.and_then(|says| Sound::new(says)) else { return false };
             voices.push(voice);
             *number = voices.len();
             true
@@ -754,8 +751,8 @@ impl Reader {
             p.again()?;
         }
         for sound in &mut self.sounds {
-            if let Some(fresh) = Sound::new(&sound.says, true) {
-                *sound = Sound { lead: sound.lead, ..fresh };
+            if let Some(fresh) = Sound::new(&sound.says) {
+                *sound = fresh;
             }
         }
         self.ready.clear();
