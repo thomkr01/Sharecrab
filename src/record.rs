@@ -279,7 +279,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
         });
         // Lossless pictures of a game would be gigabytes a minute.
         let exact = (s.exact_copy && !game).then(|| target.with_extension("webp")).filter(|p| !p.exists());
-        let extras = crate::rec_native::Extras { camera, hdr: s.hdr_mode, gif_dither: s.gif_dither != "none", exact: exact.clone(), highlight: s.record_highlight, window };
+        let extras = crate::rec_native::Extras { camera, hdr: s.hdr_mode, gif_dither: s.gif_dither != "none", exact: exact.clone(), highlight: s.record_highlight, window, h265: false };
         match crate::rec_native::start_with(region, fps, s.record_cursor, game, temp.clone(), s.bitrate_for(w, h, fps), gif, plan, extras) {
             Ok(n) => {
                 if needs_ffmpeg {

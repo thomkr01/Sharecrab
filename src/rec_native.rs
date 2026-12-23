@@ -1,8 +1,8 @@
 //! Our own screen recorder, without ffmpeg. Frames come from the screen (a reused GDI buffer, or
 //! the graphics driver for fullscreen games) on one thread and go through a small queue to an
 //! encoder thread, so a slow encoder drops a frame instead of stalling the capture:
-//! - MP4: Windows' own H.264 encoder (Media Foundation sink writer, on the graphics card when
-//!   it has one).
+//! - MP4: Windows' own H.264 or H.265 encoder (Media Foundation sink writer, on the graphics
+//!   card when it has one).
 //! - GIF: straight from the recorded pictures (no video in between), see gifrec.rs.
 
 use crate::capture::{PickedWindow, Rect};
@@ -114,11 +114,20 @@ pub struct Extras {
     pub highlight: bool,
     /// Only this window, not what's behind it or in front of it.
     pub window: Option<PickedWindow>,
+    /// The video in H.265 instead of H.264.
+    pub h265: bool,
+}
+
+impl Extras {
+    #[cfg(windows)]
+    fn setup(&self) -> mf::Setup {
+        mf::Setup { codec: if self.h265 { mf::Codec::Hevc } else { mf::Codec::H264 }, ..mf::OURS }
+    }
 }
 
 impl Default for Extras {
     fn default() -> Self {
-        Extras { camera: None, hdr: HdrMode::default(), gif_dither: true, exact: None, highlight: false, window: None }
+        Extras { camera: None, hdr: HdrMode::default(), gif_dither: true, exact: None, highlight: false, window: None, h265: false }
     }
 }
 
@@ -343,14 +352,14 @@ pub fn start_with(
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<String, String>>();
 
     let round = extras.window.and_then(|w| crate::capture::corner_radius(w.hwnd as _)).unwrap_or(0.0);
-    let (clock2, discard2, dither, exact_out, exact2) = (clock.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone());
+    let (clock2, discard2, dither, exact_out, exact2, setup) = (clock.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone(), extras.setup());
     let encoder = std::thread::Builder::new()
         .name("recorder-encoder".into())
         .spawn(move || {
             if gif {
                 encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, round, discard2, exact_out, exact2)
             } else {
-                encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, frame_rx, free_tx, ready_tx, audio, clock2, exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2)))
+                encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, setup, frame_rx, free_tx, ready_tx, audio, clock2, exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2)))
             }
         })
         .map_err(|e| e.to_string())?;
@@ -1255,8 +1264,9 @@ pub(crate) mod mf {
             }
         }
 
+        /// Frames come from memory, or as graphics-card textures of `gpu`'s device.
         #[allow(clippy::too_many_arguments)]
-        fn with(
+        pub fn with(
             to: Target,
             w: u32,
             h: u32,
@@ -2648,7 +2658,7 @@ fn record_direct(
         Err(e) => return fail(e),
     };
     let (w, h) = d.size;
-    let writer = match mf::manager_for(d.device()).and_then(|m| mf::Writer::with_device(mf::Target::File(out), w, h, fps, bitrate_kbps, d.device().clone(), m, audio.sources().len())) {
+    let writer = match mf::manager_for(d.device()).and_then(|m| mf::Writer::with(mf::Target::File(out), w, h, fps, bitrate_kbps, Some((d.device().clone(), m)), audio.sources().len(), extras.setup())) {
         Ok(wr) => wr,
         Err(e) => return fail(e),
     };
@@ -3058,6 +3068,7 @@ fn encode_mp4(
     h: u32,
     fps: u32,
     bitrate_kbps: u32,
+    setup: mf::Setup,
     frames: Receiver<Frame>,
     free: std::sync::mpsc::Sender<Vec<u8>>,
     ready: std::sync::mpsc::Sender<Result<String, String>>,
@@ -3072,7 +3083,7 @@ fn encode_mp4(
             return Err(e);
         }
     };
-    let writer = match mf::Writer::new(out, w, h, fps, bitrate_kbps, audio.sources().len()) {
+    let writer = match mf::Writer::set_up(out, w, h, fps, bitrate_kbps, audio.sources().len(), setup) {
         Ok(wr) => wr,
         Err(e) => {
             let _ = ready.send(Err(e.clone()));
@@ -3278,6 +3289,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// H.265 of every size a recording can have, down to a very small area: it's made and opens again.
+    #[test]
+    fn h265_of_every_size() {
+        let _turn = one_at_a_time();
+        let _s = mf::Session::start().unwrap();
+        if mf::H265.name().is_none() {
+            eprintln!("Windows makes no H.265 here");
+            return;
+        }
+        for (w, h) in [(2u32, 2u32), (16, 16), (64, 40), (130, 34), (160, 64), (200, 120), (322, 242), (854, 480), (1366, 768)] {
+            let out = std::env::temp_dir().join(format!("sharecrab-h265-{}.mp4", crate::naming::random_u64()));
+            let made = mf::Writer::set_up(&out, w, h, 30, 10_000, 0, Extras { h265: true, ..Default::default() }.setup()).and_then(|wr| {
+                let name = wr.encoder_name();
+                let px = [60u8, 120, 200, 255].repeat((w * h) as usize);
+                (0..5i64).try_for_each(|i| wr.write(&px, i * 333_333, 333_333))?;
+                wr.finish().map(|_| name)
+            });
+            let shown = made.is_ok().then(|| last_frame(&out)).flatten().map(|f| (f.dimensions(), *f.get_pixel(w / 2, h / 2)));
+            let _ = std::fs::remove_file(&out);
+            eprintln!("{w}x{h}: {made:?} {shown:?}");
+            // (Without H.265 for a size, the recording is H.264 and says so.)
+            if let Ok(name) = made {
+                let (size, p) = shown.unwrap_or_else(|| panic!("{w}x{h} by {name} doesn't open"));
+                assert_eq!(size, (w, h));
+                // (Windows shows the small ones of its software encoder in slightly other colours.)
+                assert!((0..3).all(|k| (p[k] as i32 - [200, 120, 60][k]).abs() <= 20), "{w}x{h}: {p:?}");
+            }
+        }
+    }
+
     /// When a picture can't be written, the video up to there is still a whole file.
     #[test]
     fn a_broken_off_recording_is_kept() {
@@ -3291,7 +3332,7 @@ mod tests {
             let px = vec![(i * 12) as u8; if i == 15 { 8 } else { (w * h * 4) as usize }];
             frame_tx.send(Frame { px, time: i * 666_667 }).unwrap();
         }
-        let done = encode_mp4(&out, w, h, 15, 2000, frame_rx, free_tx, ready_tx, crate::audio::AudioPlan::default(), Default::default(), None);
+        let done = encode_mp4(&out, w, h, 15, 2000, mf::OURS, frame_rx, free_tx, ready_tx, crate::audio::AudioPlan::default(), Default::default(), None);
         assert!(frame_tx.send(Frame { px: Vec::new(), time: 0 }).is_err(), "it goes on with nothing to write to");
         assert_eq!(done, Ok((16, Some("frame too small".into()))));
         let mut n = 0;
@@ -3306,12 +3347,18 @@ mod tests {
     /// The direct path's video shows what's on screen (H.264 is lossy, so close, not identical).
     #[test]
     fn direct_recording_shows_the_screen() {
+        for h265 in [false, true] {
+            direct_recording(h265);
+        }
+    }
+
+    fn direct_recording(h265: bool) {
         let _turn = one_at_a_time();
         let m = crate::capture::cursor_monitor();
         // 200 × 120: not a multiple of 16, as most picked areas aren't.
         let area = Rect { x: m.x + 16, y: m.y + 16, w: 200, h: 120 };
         let out = std::env::temp_dir().join(format!("sharecrab-direct-{}.mp4", crate::naming::random_u64()));
-        let Ok(rec) = start_direct(area, 30, false, false, out.clone(), 20_000, crate::audio::AudioPlan::default(), Extras::default()) else {
+        let Ok(rec) = start_direct(area, 30, false, false, out.clone(), 20_000, crate::audio::AudioPlan::default(), Extras { h265, ..Default::default() }) else {
             eprintln!("direct path not available here");
             return;
         };
@@ -3320,6 +3367,8 @@ mod tests {
         let screen = crate::capture::grab(area, false).unwrap();
         let done = rec.finish().unwrap();
         eprintln!("{} encoded, {} unchanged, {} dropped", done.frames, done.unchanged, done.dropped);
+        let kind = if h265 { b"hvc1" } else { b"avc1" };
+        assert!(std::fs::read(&out).unwrap().windows(4).any(|b| b == kind), "another kind of video");
         let mut last = None;
         {
             let _s = mf::Session::start().unwrap();
@@ -3809,15 +3858,18 @@ mod tests {
         let colours = [[30u8, 200, 20], [200, 30, 40], [20, 40, 220], [240, 220, 30], [128, 128, 128], [255, 255, 255], [0, 0, 0], [255, 0, 255]];
         let mut worst = 0;
         for (w, h) in [(640u32, 360u32), (852, 486), (1280, 720), (1920, 1080), (2560, 1440)] {
-            for texture in [false, true] {
+            for (texture, h265) in [(false, false), (false, true), (true, false), (true, true)] {
+                let setup = Extras { h265, ..Default::default() }.setup();
                 let px: Vec<u8> = (0..w * h).flat_map(|i| { let c = colours[((i % w) * 8 / w) as usize]; [c[2], c[1], c[0], 255] }).collect();
                 let out = std::env::temp_dir().join(format!("sharecrab-col-{}.mp4", crate::naming::random_u64()));
                 let _s = mf::Session::start().unwrap();
+                let name;
                 if texture {
                     let m = crate::capture::cursor_monitor();
                     let Some(mut d) = Duplicator::new(Rect { x: m.x, y: m.y, w: w as i32, h: h as i32 }, true) else { continue };
                     let mgr = mf::manager_for(&d.device).unwrap();
-                    let wr = mf::Writer::with_device(mf::Target::File(&out), w, h, 30, 20_000, d.device.clone(), mgr, 0).unwrap();
+                    let wr = mf::Writer::with(mf::Target::File(&out), w, h, 30, 20_000, Some((d.device.clone(), mgr)), 0, setup).unwrap();
+                    name = wr.encoder_name();
                     let p = d.painter().unwrap();
                     let (pic, t) = (p.picture_texture(w, h).unwrap(), p.video_texture(w, h).unwrap());
                     p.upload(&pic, &px, w);
@@ -3827,7 +3879,8 @@ mod tests {
                     }
                     wr.finish().unwrap();
                 } else {
-                    let wr = mf::Writer::new(&out, w, h, 30, 20_000, 0).unwrap();
+                    let wr = mf::Writer::set_up(&out, w, h, 30, 20_000, 0, setup).unwrap();
+                    name = wr.encoder_name();
                     for i in 0..5i64 {
                         wr.write(&px, i * 333_333, 333_333).unwrap();
                     }
@@ -3835,11 +3888,16 @@ mod tests {
                 }
                 let f = last_frame(&out).unwrap();
                 let _ = std::fs::remove_file(&out);
+                // Windows' software H.265 encoder names the colours in the MP4 only, not in the video
+                // itself, and Windows' decoder looks only there: it guesses for small pictures.
+                if h265 && h <= 576 && name.contains("software") {
+                    continue;
+                }
                 for (i, c) in colours.iter().enumerate() {
                     let p = f.get_pixel(w * i as u32 / 8 + w / 16, h / 2);
                     let e = (0..3).map(|k| (p[k] as i32 - c[k] as i32).abs()).max().unwrap();
                     worst = worst.max(e);
-                    eprintln!("{w}x{h} texture {texture}: {c:?} became {:?} ({e})", &p.0[..3]);
+                    eprintln!("{w}x{h} texture {texture} H.265 {h265}: {c:?} became {:?} ({e})", &p.0[..3]);
                 }
             }
         }
