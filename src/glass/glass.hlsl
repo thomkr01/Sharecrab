@@ -6,7 +6,7 @@ struct Pane {
     float4 shape;   // corner radius, width of the bent edge, how far the edge bends, strength of the rim
     float4 tint;    // colour (sRGB), how much of it
     float4 tone;    // brightness, saturation, how sharp the middle is (0 to 1), shadow around it
-    float4 more;    // how even the brightness is (0 to 1), strength of the grain
+    float4 more;    // how even the brightness is (0 to 1), strength of the grain, how far the rim's light reaches
 };
 
 cbuffer Look : register(b0) {
@@ -96,7 +96,8 @@ float4 glass(float4 at : SV_Position) : SV_Target {
         // Light from the upper left on the rim, and a weaker one where it leaves the glass again.
         float face = dot(n, float2(-0.7071, -0.7071));
         float lit = 0.25 + 0.75 * (face > 0 ? face * face : 0.55 * face * face);
-        float rim = exp(-pow((d + 1.1) / 0.9, 2)) + 0.16 * t * t;
+        float near = saturate(1 + d / max(g.more.z, 1));
+        float rim = exp(-pow((d + 1.1) / 0.9, 2)) + 0.16 * near * near;
         c = lerp(c, 1, saturate(rim * lit * g.shape.w));
         c += (frac(sin(dot(floor(at.xy), float2(12.9898, 78.233))) * 43758.5453) - 0.5) * g.more.y;
         all = lerp(all, c, cover);

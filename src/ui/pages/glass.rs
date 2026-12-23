@@ -1,7 +1,7 @@
 //! The glass on the Appearance page: on or off, which one, how solid, and one's own.
 
 use super::*;
-use crate::glass::{self, Glass, Look, Sample, State, OWN, READY, ROUNDEST};
+use crate::glass::{self, Glass, Look, Sample, State, OWN, READY, ROUNDEST, WIDEST};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -58,7 +58,7 @@ impl GlassSamples {
         let k = w / 520.0;
         dress.look.blur = (dress.look.blur + k.log2()).max(0.0);
         for p in &mut dress.look.panes {
-            (p.corners, p.edge, p.bend) = (p.corners * k * 1.6, (p.edge * k * 1.6).max(1.0), p.bend * k * 1.6);
+            (p.corners, p.edge, p.glow, p.bend) = (p.corners * k * 1.6, (p.edge * k * 1.6).max(1.0), p.glow * k * 1.6, p.bend * k * 1.6);
             for at in &mut p.area[..] {
                 if at.abs() == glass::MENU_GAP * scale {
                     *at *= 0.6;
@@ -176,7 +176,7 @@ impl App {
             .map(|(id, name, g)| {
                 let set = App::put(cx, move |s, ()| (s.glass_kind, s.glass_solid) = (id.to_string(), None));
                 let picture = self.glass_samples.show(id, g, &own, SMALL_SIZE, window);
-                reach(tall(format!("glass-{id}"), chosen == *id).child(picture).child(small(*name))).on_click(move |_, w, cx| set((), w, cx))
+                reach(tall(format!("glass-{id}"), chosen == *id).child(picture).child(col().child(small(*name)).children((*id == "hyperglass").then(|| small("After RustyFiles"))))).on_click(move |_, w, cx| set((), w, cx))
             })
             .collect();
         let open = own_file(s);
@@ -262,8 +262,10 @@ impl App {
             .child(row().justify_between().child(text("Tint colour")).child(colour))
             .child(slider("glass-strength", "Tint strength", g.strength, 100, " %", |g, v| g.strength = v))
             .child(slider("glass-bend", "Edge bend", g.bend, 100, " %", |g, v| g.bend = v))
+            .child(slider("glass-edge", "Edge width", g.edge, WIDEST, " px", |g, v| g.edge = v))
             .child(slider("glass-rim", "Rim brightness", g.rim, 100, " %", |g, v| g.rim = v))
             .child(slider("glass-corners", "Corner roundness", g.corners, ROUNDEST, " px", |g, v| g.corners = v))
+            .child(slider("glass-saturation", "Colour strength", g.saturation, 100, " %", |g, v| g.saturation = v))
             .child(slider("glass-even", "Even brightness", g.even, 100, " %", |g, v| g.even = v))
             .child(slider("glass-grain", "Grain", g.grain, 100, " %", |g, v| g.grain = v));
         let picture = self.glass_samples.show("own", g, &palette(glass::dark(s), theme()), LARGE_SIZE, window);

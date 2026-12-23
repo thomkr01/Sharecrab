@@ -19,17 +19,23 @@ pub struct Glass {
     /// How far everything behind gets the same brightness, so that only its colours are left.
     pub even: u32,
     pub grain: u32,
+    /// How strong the colours behind are (50: a bit stronger than they are).
+    pub saturation: u32,
+    /// How wide the bent edge is, in pixels.
+    pub edge: u32,
 }
 
-const STANDARD: Glass = Glass { blur: 60, opacity: 42, tint: None, strength: 0, bend: 80, rim: 50, corners: 16, even: 0, grain: 0 };
+const STANDARD: Glass = Glass { blur: 60, opacity: 42, tint: None, strength: 0, bend: 80, rim: 50, corners: 16, even: 0, grain: 0, saturation: 50, edge: 26 };
 
 /// The ready-made ones: id, name, and what they are like.
-pub const READY: [(&str, &str, Glass); 5] = [
+pub const READY: [(&str, &str, Glass); 6] = [
     ("standard", "Standard", STANDARD),
     ("clear", "Clear", Glass { blur: 28, opacity: 16, rim: 60, ..STANDARD }),
     ("tinted", "Tinted", Glass { opacity: 62, strength: 30, ..STANDARD }),
     ("frosted", "Frosted", Glass { blur: 95, opacity: 52, bend: 25, rim: 25, ..STANDARD }),
     ("acrylic", "Acrylic", Glass { blur: 80, opacity: 15, bend: 0, rim: 0, corners: 8, even: 90, grain: 20, ..STANDARD }),
+    // The values of HyperGlass in RustyFiles, in the numbers of this glass (CREDITS.md).
+    ("hyperglass", "HyperGlass style", Glass { blur: 49, opacity: 10, bend: 77, rim: 12, corners: 8, saturation: 75, edge: 44, ..STANDARD }),
 ];
 
 /// The id of a glass of one's own (settings: own_glass).
@@ -37,6 +43,8 @@ pub const OWN: &str = "own";
 
 /// The largest corner radius.
 pub const ROUNDEST: u32 = 30;
+/// The widest bent edge.
+pub const WIDEST: u32 = 60;
 
 impl Glass {
     /// The glass in a file (docs/themes.md). What is missing or can't be read is as in Standard.
@@ -53,11 +61,13 @@ impl Glass {
             corners: n("corners", STANDARD.corners).min(ROUNDEST),
             even: n("even", STANDARD.even),
             grain: n("grain", STANDARD.grain),
+            saturation: n("saturation", STANDARD.saturation),
+            edge: n("edge", STANDARD.edge).min(WIDEST),
         })
     }
 
     pub fn to_file(self, name: &str) -> Value {
-        let mut f = json!({ "name": name, "glass": { "blur": self.blur, "opacity": self.opacity, "tint_strength": self.strength, "bend": self.bend, "rim": self.rim, "corners": self.corners, "even": self.even, "grain": self.grain } });
+        let mut f = json!({ "name": name, "glass": { "blur": self.blur, "opacity": self.opacity, "tint_strength": self.strength, "bend": self.bend, "rim": self.rim, "corners": self.corners, "even": self.even, "grain": self.grain, "saturation": self.saturation, "edge": self.edge } });
         if let Some(c) = self.tint {
             f["glass"]["tint"] = crate::colorpick::hex(c).into();
         }
@@ -104,8 +114,9 @@ struct Ground {
 const STRONGEST: [[f32; 3]; 8] = [[0.0; 3], [1.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0]];
 
 impl Ground {
+    /// `colour`: how strong the colours behind get for each step of the glass's saturation.
     /// `share`: from as much as shows through while text can still be read (0) to solid (1).
-    fn new(p: &Palette, base: Color32, saturation: f32, g: &Glass, share: f32) -> Ground {
+    fn new(p: &Palette, base: Color32, colour: f32, g: &Glass, share: f32) -> Ground {
         let end = if p.dark { Color32::WHITE } else { Color32::BLACK };
         let wanted = base.lerp_to_gamma(g.tint.unwrap_or(p.accent), g.strength as f32 / 100.0 * 0.8);
         // As much of the tint as text allows.
@@ -113,7 +124,7 @@ impl Ground {
         let glass = Pane {
             tint: [tint.r(), tint.g(), tint.b()].map(|v| v as f32 / 255.0),
             brightness: if p.dark { DIM } else { 1.0 },
-            saturation,
+            saturation: colour * g.saturation as f32,
             even: g.even as f32 / 100.0,
             grain: g.grain as f32 * 0.0007,
             edge: 1.0,
@@ -150,7 +161,7 @@ pub fn dress(g: &Glass, p: &Palette, menu_width: f32, scale: f32) -> Dress {
     let share = g.opacity as f32 / 100.0;
     // The menu lets more through, and both are solid at 100 %.
     let deep = share.powf(2.4);
-    let (mut page, mut menu) = (Ground::new(p, p.panel, 1.5, g, share), Ground::new(p, p.bg, 1.9, g, deep));
+    let (mut page, mut menu) = (Ground::new(p, p.panel, 0.03, g, share), Ground::new(p, p.bg, 0.038, g, deep));
     let look = Look {
         blur: (g.blur as f32 / 20.0 + scale.log2()).clamp(0.0, 5.0),
         panes: vec![
@@ -158,7 +169,9 @@ pub fn dress(g: &Glass, p: &Palette, menu_width: f32, scale: f32) -> Dress {
             Pane {
                 area: [MENU_GAP * scale, MENU_GAP * scale, menu_width * scale, -MENU_GAP * scale],
                 corners: g.corners as f32 * scale,
-                edge: 26.0 * scale,
+                edge: g.edge as f32 * scale,
+                // Not up to the text, however wide the edge is.
+                glow: g.edge.min(STANDARD.edge) as f32 * scale,
                 bend: g.bend as f32 * scale,
                 rim: g.rim as f32 / if p.dark { 50.0 } else { 42.0 },
                 sharp: if g.even == 0 { 0.1 } else { 0.0 },
@@ -235,7 +248,7 @@ mod tests {
         let extreme = |opacity, tint| Glass { opacity, tint: Some(tint), strength: 100, ..STANDARD };
         let yellow = Color32::from_rgb(255, 240, 0);
         let navy = Color32::from_rgb(0, 0, 90);
-        let glasses: Vec<Glass> = READY.iter().map(|r| r.2).chain([0, 20, 70, 100].into_iter().flat_map(|o| [extreme(o, yellow), extreme(o, navy), Glass { opacity: o, ..STANDARD }, Glass { even: 60, ..extreme(o, yellow) }, Glass { even: 100, grain: 100, ..extreme(o, navy) }, Glass { opacity: o, ..READY[4].2 }])).collect();
+        let glasses: Vec<Glass> = READY.iter().map(|r| r.2).chain([0, 20, 70, 100].into_iter().flat_map(|o| [extreme(o, yellow), extreme(o, navy), Glass { opacity: o, ..STANDARD }, Glass { even: 60, ..extreme(o, yellow) }, Glass { even: 100, grain: 100, ..extreme(o, navy) }, Glass { opacity: o, ..READY[4].2 }, Glass { opacity: o, saturation: 100, edge: WIDEST, ..READY[5].2 }])).collect();
         for (i, t) in themes().iter().enumerate() {
             for dark in [true, false] {
                 let own = palette(dark, i);
@@ -257,6 +270,7 @@ mod tests {
                             }
                         }
                     }
+                    assert!(d.look.panes[1].glow <= 26.0);
                     for e in ends(&d.look.panes[1]) {
                         for under in [e, over(e, p.hover)] {
                             ok("menu text", p.text, under, 4.5);

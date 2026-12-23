@@ -6668,7 +6668,7 @@ mod pages {
                 ("report", "\u{EBE8}", "Report a problem or ask for something", "Tell what happened or what you'd like; it's read and answered there.", format!("{repo}/issues")),
                 ("releases", "\u{E8F1}", "Releases and what's new", "Every version with its download and notes.", format!("{repo}/releases")),
                 ("licence", "\u{E7C3}", "Licence: GPL-3.0", "The GNU General Public License. The full text is on GitHub.", format!("{repo}/blob/main/LICENSE")),
-                ("credits", "\u{E8FD}", "Third-party licences", "The open-source libraries in Sharecrab and their licences.", format!("{repo}/blob/main/CREDITS.md")),
+                ("credits", "\u{E8FD}", "Third-party licences", "The open-source libraries in Sharecrab and their licences. The HyperGlass style is after RustyFiles, Copyright (c) 2026 \u{D6}zer G\u{FC}zel (gelenmedya), MIT.", format!("{repo}/blob/main/CREDITS.md")),
             ];
             div()
                 .child(div().mt(px(8.0)).mb(px(14.0)).child(self.about_mark(window, cx)))

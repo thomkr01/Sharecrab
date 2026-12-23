@@ -387,6 +387,11 @@ The VP9 encoder also holds code from libvpx (BSD-3-Clause) and from libaom, dav1
 The text reader uses two models and a letter list from [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR): PP-OCRv6 tiny (it finds the lines) and PP-OCRv6 small (it reads a line).
 Copyright (c) PaddlePaddle Authors, Apache-2.0. Changed: the weights are in a file of their own beside each model. Their values are the same.
 
+## Glass
+
+The look of the glass "HyperGlass style" is after HyperGlass in [RustyFiles](https://github.com/gelenmedya/rustyfiles), Copyright (c) 2026 Özer Güzel (gelenmedya), [MIT](#mit).
+HyperGlass is after [amazing-glass](https://github.com/tomacco/amazing-glass), Copyright (c) 2026 Ivan Tomac, MIT. Changed: the values are in the numbers of Sharecrab's own glass.
+
 ## Licence texts
 
 The source code of each library is at its link above, and on [crates.io](https://crates.io).

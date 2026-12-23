@@ -14,7 +14,7 @@ mod looks;
 
 pub use draw::Sample;
 pub use live::{Live, State};
-pub use looks::{dark, dress, in_use, Glass, MENU_GAP, OWN, READY, ROUNDEST};
+pub use looks::{dark, dress, in_use, Glass, MENU_GAP, OWN, READY, ROUNDEST, WIDEST};
 
 /// What to draw: how often the blur doubles, and the panes, from the lowest up.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -46,7 +46,9 @@ pub struct Pane {
     /// How far everything behind gets the brightness of the tint (0 to 1), and how strong the grain is.
     pub even: f32,
     pub grain: f32,
-    pub _room: [f32; 2],
+    /// How far the light of the rim reaches into the pane.
+    pub glow: f32,
+    pub _room: f32,
 }
 
 impl Pane {
