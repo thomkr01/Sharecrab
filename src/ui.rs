@@ -5,6 +5,7 @@ use crate::textindex::{Index, Search};
 pub use crate::icons::Palette;
 use crate::icons::{geo::*, *};
 use crate::movefiles::{self, Repaired};
+use crate::setsearch::{self, Hit};
 use crate::settings::{self, Action, Settings};
 use crate::tasks::{self, Event, Shared};
 use crate::thumbs::Thumbs;
@@ -57,6 +58,11 @@ const SETTINGS: [SettingsPart; 14] = [
     SettingsPart { icon: "\u{E81C}", name: "Log and backups", words: "log backup export import restore sharex bring transfer", show: Part::General(5), also: Some((Part::General(6), "ShareX")), gap: false },
     SettingsPart { icon: "\u{E946}", name: "About", words: "version updates update github test versions download install notify notification licence star report releases what's new", show: Part::Page(Page::About), also: None, gap: false },
 ];
+
+/// The name over what Settings shows.
+fn settings_title(name: &'static str) -> Div {
+    text(name).text_size(px(22.0)).line_height(px(28.0)).mb(px(10.0))
+}
 
 /// This page is shown inside Settings.
 fn in_settings(p: Page) -> bool {
@@ -259,6 +265,8 @@ pub struct App {
     /// The custom theme being made, shown only in its preview until it is saved.
     theme_draft: Option<pages::ThemeDraft>,
     settings_search: String,
+    /// What the settings say of themselves, while they're searched.
+    settings_found: Vec<setsearch::Entry>,
     before_view: std::collections::VecDeque<BeforeView>,
     /// What's being asked about deleting.
     deleting: Option<(Gone, Item)>,
@@ -571,6 +579,7 @@ impl App {
             settings_part: 0,
             theme_draft: pages::ThemeDraft::of_settings(&s),
             settings_search: String::new(),
+            settings_found: Vec::new(),
             before_view: Default::default(),
             deleting: None,
             deleting_online: Vec::new(),
@@ -1614,6 +1623,8 @@ impl App {
         if !matches!(page, Page::Destinations | Page::CustomUploader) {
             self.upload_test = None;
         }
+        // Another page is asked for: not what was being searched for.
+        self.settings_search.clear();
         let now = self.place();
         self.nav.leave(now);
         self.page = page;
@@ -1625,6 +1636,7 @@ impl App {
     }
 
     fn show_place(&mut self, (page, filter): (Page, crate::stats_filter::Filter)) {
+        self.settings_search.clear();
         self.page = page;
         self.stats_page.filter = filter;
     }
@@ -1717,29 +1729,91 @@ impl App {
         }
     }
 
+    /// The settings matching what's typed, from every page; one opens its page at it.
+    fn settings_results(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.settings_found.is_empty() {
+            self.settings_found = setsearch::collect(SETTINGS.len(), |i| {
+                let part = &SETTINGS[i];
+                self.settings_part(part.show, s, window, cx);
+                if let Some((more, heading)) = part.also {
+                    setsearch::heading(heading);
+                    self.settings_part(more, s, window, cx);
+                }
+            });
+        }
+        let pages = SETTINGS.map(|c| (c.name, c.words));
+        let hits = setsearch::find(&self.settings_search, &pages, &self.settings_found);
+        let mut body = col().child(settings_title("Search results"));
+        if hits.is_empty() {
+            body = body.child(weak("Nothing found."));
+        }
+        for (n, hit) in hits.into_iter().enumerate() {
+            let (page, found, place) = match hit {
+                Hit::Setting(k) => {
+                    let e = &self.settings_found[k];
+                    let name = SETTINGS[e.page].name;
+                    let place = if e.section.is_empty() { name.to_string() } else { format!("{name} \u{203A} {}", e.section) };
+                    (e.page, Some(e.clone()), place)
+                }
+                Hit::Page(i) => (i, None, "Page".to_string()),
+            };
+            let (title, sub) = found.as_ref().map_or_else(|| (SETTINGS[page].name.to_string(), String::new()), |e| (e.title.clone(), e.sub.clone()));
+            let open = App::on(cx, move |app, _, cx| app.open_found(page, found.clone(), cx));
+            let boxed = setsearch::result_row(card_box(), &title, &sub, &place);
+            let accent = pal().accent;
+            body = body.child(reach(boxed.id(("found", n))).cursor_pointer().hover(move |d| d.border_color(accent.gamma_multiply(0.6))).on_click(move |_, w, cx| open(w, cx)));
+        }
+        body
+    }
+
+    /// Opens a result's page, at its setting and with it marked for a moment.
+    fn open_found(&mut self, page: usize, setting: Option<setsearch::Entry>, cx: &mut Context<Self>) {
+        self.settings_search.clear();
+        self.open_settings(page);
+        let Some(setting) = setting else { return };
+        let mark = setsearch::mark(&setting, self.seen.down[page].clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1600)).await;
+            let _ = this.update(cx, |_, cx| {
+                setsearch::unmark(mark);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Settings: "Settings", a search box and the list of parts on the
-    /// left, the chosen part beside it.
+    /// left, the chosen part beside it; while the box has text, what it finds.
     fn settings_view(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let cur = self.settings_index();
-        let q = self.settings_search.trim().to_lowercase();
+        let searching = !self.settings_search.trim().is_empty();
         let mut list = col().gap(px(2.0));
         for (i, c) in SETTINGS.iter().enumerate() {
-            if !q.is_empty() && !c.name.to_lowercase().contains(&q) && !c.words.contains(q.as_str()) {
-                continue;
-            }
-            if c.gap && q.is_empty() {
+            if c.gap {
                 list = list.child(separator());
             }
-            let go = App::on(cx, move |app, _, _| app.open_settings(i));
-            list = list.child(page_row(c.name, i as f32 / (SETTINGS.len() - 1) as f32, c.icon, c.name, i == cur).on_click(move |_, w, cx| go(w, cx)));
+            let go = App::on(cx, move |app, _, _| {
+                app.settings_search.clear();
+                app.open_settings(i);
+            });
+            list = list.child(page_row(c.name, i as f32 / (SETTINGS.len() - 1) as f32, c.icon, c.name, i == cur && !searching).on_click(move |_, w, cx| go(w, cx)));
         }
-        let part = &SETTINGS[cur];
-        let title = text(part.name).text_size(px(22.0)).line_height(px(28.0)).mb(px(10.0));
-        let mut body = col().gap(px(0.0)).max_w(px(760.0)).pt(px(4.0)).pb(px(16.0)).child(title).child(self.settings_part(part.show, s, window, cx));
-        if let Some((more, heading)) = part.also {
-            body = body.child(strong(heading).text_size(px(16.0)).mt(px(12.0)).mb(px(6.0))).child(self.settings_part(more, s, window, cx));
-        }
+        let body = if searching {
+            self.settings_results(s, window, cx)
+        } else {
+            self.settings_found.clear();
+            let part = &SETTINGS[cur];
+            setsearch::top();
+            let mut body = col().child(settings_title(part.name)).child(self.settings_part(part.show, s, window, cx));
+            if let Some((more, heading)) = part.also {
+                body = body.child(strong(heading).text_size(px(16.0)).mt(px(12.0)).mb(px(6.0))).child(self.settings_part(more, s, window, cx));
+            }
+            body
+        };
+        let body = body.gap(px(0.0)).max_w(px(760.0)).pt(px(4.0)).pb(px(16.0));
+        // Results start at the top; each part keeps its own place.
+        let right = if searching { scroll("settings-results", body) } else { scroll(format!("settings-{cur}"), body).handle(&self.seen.down[cur]) };
         let search = search_field("settings-search", &self.settings_search, "Search settings", None, App::with(cx, |app, t, _, _| app.settings_search = t));
         div()
             .flex()
@@ -1759,7 +1833,7 @@ impl App {
                     .child(search)
                     .child(scroll("settings-list", list)),
             )
-            .child(div().flex_1().min_w_0().h_full().pl(px(16.0)).child(div().relative().size_full().child(scroll(format!("settings-{cur}"), body)).child(scrollbar("settings-sideways", &self.seen.sideways).sideways())))
+            .child(div().flex_1().min_w_0().h_full().pl(px(16.0)).child(div().relative().size_full().child(right).child(scrollbar("settings-sideways", &self.seen.sideways).sideways())))
             .into_any_element()
     }
 
@@ -2070,7 +2144,7 @@ fn page_row(id: impl Into<ElementId>, at: f32, i: &str, label: &str, current: bo
 /// own settings cards use), so its lines fall on whole pixels.
 const CARD_ICON: f32 = 20.0;
 
-fn card_box() -> Div {
+pub(crate) fn card_box() -> Div {
     let p = pal();
     div().relative().flex_none().w_full().mb(px(6.0)).px(px(16.0)).py(px(12.0)).rounded(px(6.0)).bg(p.tile).border_1().border_color(p.sep)
 }
@@ -2086,7 +2160,7 @@ fn head(first: impl IntoElement, title: &str, sub: &str) -> Div {
 
 /// A card: an icon, a title with a line under it, and something on the right.
 fn card(i: &str, title: &str, sub: &str, right: impl IntoElement) -> Div {
-    card_box().child(row().gap(px(16.0)).child(card_head(i, title, sub)).child(row().flex_none().child(right)))
+    setsearch::setting(title, sub, card_box().child(row().gap(px(16.0)).child(card_head(i, title, sub)).child(row().flex_none().child(right))))
 }
 
 /// One setting as a card with an On/Off switch on the right.
@@ -2096,7 +2170,7 @@ fn card_switch(id: &'static str, i: &str, title: &str, sub: &str, on: bool, set:
 
 /// A card whose controls sit under its title (a row of buttons, a list of choices).
 fn card_below(i: &str, title: &str, sub: &str, body: impl IntoElement) -> Div {
-    card_box().child(card_head(i, title, sub)).child(div().mt(px(8.0)).pl(px(40.0)).child(body))
+    setsearch::setting(title, sub, card_box().child(card_head(i, title, sub)).child(div().mt(px(8.0)).pl(px(40.0)).child(body)))
 }
 
 /// A card that opens something when clicked (the arrow on the right says so).
@@ -3993,6 +4067,8 @@ mod home {
         history: gpui::UniformListScrollHandle,
         /// How far Settings went sideways.
         pub(super) sideways: gpui::ScrollHandle,
+        /// How far down each part of Settings is.
+        pub(super) down: [gpui::ScrollHandle; super::SETTINGS.len()],
         pressed: Option<Pos2>,
         /// The capture whose right-click menu is open: it says nothing beside it.
         menu: Option<u64>,
@@ -5472,6 +5548,7 @@ mod pages {
 
     /// A heading over a group of cards.
     fn heading(title: &str) -> Div {
+        setsearch::heading(title);
         strong(title.to_string()).text_size(px(16.0)).mt(px(12.0)).mb(px(6.0))
     }
 
@@ -6039,7 +6116,7 @@ mod pages {
 
     /// A label with its control beside it, the controls under each other.
     fn line(label: &'static str, wide: f32, inner: impl IntoElement) -> Div {
-        row().child(text(label).flex_none().w(px(wide))).child(div().flex_1().min_w_0().child(inner))
+        setsearch::setting(label, "", row().relative().child(text(label).flex_none().w(px(wide))).child(div().flex_1().min_w_0().child(inner)))
     }
 
     fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut Context<App>) -> Div {
@@ -6257,7 +6334,7 @@ mod pages {
             let remove = btn("✖").id(("hotkey-remove", i)).tip("Remove").click(App::on(cx, move |app, _, cx| app.edit(cx, |s| if i < s.hotkeys.len() { s.hotkeys.remove(i); })));
             let clash = same.map(|first| format!("⚠ Same keys as \"{}\"", s.hotkeys[first].action.label())).unwrap_or_default();
             let cells = [
-                action.into_any_element(),
+                setsearch::setting(hk.action.label(), "", div().relative().child(action)).into_any_element(),
                 check(("ctrl", i), hk.ctrl, "Ctrl", at(cx, i, |h, v| h.ctrl = v)).into_any_element(),
                 check(("alt", i), hk.alt, "Alt", at(cx, i, |h, v| h.alt = v)).into_any_element(),
                 check(("shift", i), hk.shift, "Shift", at(cx, i, |h, v| h.shift = v)).into_any_element(),
@@ -6345,7 +6422,7 @@ mod pages {
         }
 
         fn destinations(&mut self, s: &Settings, cx: &mut Context<Self>) -> Div {
-            let services = settings::Service::ALL.iter().enumerate().map(|(i, &svc)| radio(("service", i), s.service == svc, svc.label(), App::on(cx, move |app, _, cx| app.edit(cx, |s| s.service = svc))));
+            let services = settings::Service::ALL.iter().enumerate().map(|(i, &svc)| setsearch::setting(svc.label(), "", div().relative().child(radio(("service", i), s.service == svc, svc.label(), App::on(cx, move |app, _, cx| app.edit(cx, |s| s.service = svc))))));
             let more = match s.service {
                 settings::Service::Imgur => col()
                     .child(row().child("Client ID").child(field("imgur-id", s.imgur_client_id.clone(), App::put(cx, |s, v| s.imgur_client_id = v)).hint("paste your Imgur Client ID").width(270.0)))
@@ -6364,7 +6441,7 @@ mod pages {
             };
             col()
                 .child(weak("Where captures and files go when they're uploaded."))
-                .child(check("upload-all", s.upload_image, "Upload every capture after it's taken", App::put(cx, |s, v| s.upload_image = v)))
+                .child(setsearch::setting("Upload every capture after it's taken", "", div().relative().child(check("upload-all", s.upload_image, "Upload every capture after it's taken", App::put(cx, |s, v| s.upload_image = v)))))
                 .child(gap(0.0))
                 .children(services)
                 .child(rule())

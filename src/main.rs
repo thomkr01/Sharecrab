@@ -123,6 +123,7 @@ mod scroll;
 mod scrollui;
 #[cfg(windows)]
 mod screens;
+mod setsearch;
 mod settings;
 mod sqlite_read;
 mod squeeze;
