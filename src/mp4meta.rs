@@ -125,24 +125,45 @@ fn track<'a>(moov: &'a [u8], kind: &'a [u8; 4]) -> Option<&'a [u8]> {
 pub fn marks(path: &Path) -> Option<crate::marks::Marks> {
     let d = moov(path)?;
     let track = track(&d, b"vide");
-    Some(crate::marks::Marks { turn: track.and_then(track_turn).unwrap_or(0), shape: track.and_then(track_shape), ..Default::default() })
+    Some(crate::marks::Marks { turn: track.and_then(track_turn).unwrap_or(0), shape: track.and_then(track_shape), matrix: track.and_then(|t| vp9_matrix(path, t)) })
 }
 
-/// What says how the first pictures are stored.
-fn first_kind(trak: &[u8]) -> Option<&[u8]> {
-    let table = [b"minf", b"stbl", b"stsd"].iter().try_fold(inside(trak, b"mdia")?, |d, kind| inside(d, kind))?;
-    Some(boxes(table.get(8..)?).next()?.1)
+/// The colour standard of VP9, which Windows doesn't pass on: as the track says it, or its first picture.
+fn vp9_matrix(path: &Path, trak: &[u8]) -> Option<u8> {
+    use std::io::{Read, Seek, SeekFrom};
+    let said = *inside(first_kind(trak, Some(b"vp09"))?.get(78..)?, b"vpcC")?.get(9)?;
+    if said != 2 {
+        return Some(said);
+    }
+    let table = samples(trak)?;
+    let place = |d: &[u8]| d.iter().fold(0, |n, b| n << 8 | u64::from(*b));
+    let at = inside(table, b"stco").and_then(|d| d.get(8..12)).or_else(|| inside(table, b"co64")?.get(8..16)).map(place)?;
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(at)).ok()?;
+    let mut picture = Vec::new();
+    f.take(16).read_to_end(&mut picture).ok()?;
+    crate::marks::vp9_matrix(&picture)
+}
+
+/// The tables of a track's samples.
+fn samples(trak: &[u8]) -> Option<&[u8]> {
+    [b"mdia", b"minf", b"stbl"].iter().try_fold(trak, |d, kind| inside(d, kind))
+}
+
+/// What says how the first pictures are stored, when it's of this `kind`.
+fn first_kind<'a>(trak: &'a [u8], kind: Option<&[u8; 4]>) -> Option<&'a [u8]> {
+    boxes(inside(samples(trak)?, b"stsd")?.get(8..)?).next().filter(|b| kind.is_none_or(|k| b.0 == k)).map(|b| b.1)
 }
 
 fn stored_size(trak: &[u8]) -> Option<(u32, u32)> {
-    let d = first_kind(trak)?.get(24..28)?;
+    let d = first_kind(trak, None)?.get(24..28)?;
     Some((u16::from_be_bytes([d[0], d[1]]).into(), u16::from_be_bytes([d[2], d[3]]).into()))
 }
 
 /// How wide and how high each pixel is, when the file says it: by itself, or by the size of the track.
 fn track_shape(trak: &[u8]) -> Option<(u32, u32)> {
     let side = |d: &[u8], at: usize| Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?));
-    if let Some(d) = first_kind(trak)?.get(78..).and_then(|d| inside(d, b"pasp")) {
+    if let Some(d) = first_kind(trak, None)?.get(78..).and_then(|d| inside(d, b"pasp")) {
         return crate::marks::shape(side(d, 0)?, side(d, 4)?);
     }
     let tkhd = inside(trak, b"tkhd")?;
@@ -343,7 +364,31 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
     }
 
-    /// Times zeroed, the writer's version and tag list turned into padding, sizes unchanged.
+    /// VP9 in an MP4: the track says the colour standard, or leaves it to the first picture.
+    #[test]
+    fn the_colours_of_vp9_are_read() {
+        let file = std::env::temp_dir().join(format!("sharecrab-vpcc-{}.mp4", crate::naming::random_u64()));
+        let of = |kind: &[u8; 4], said: u8, place: Vec<u8>, picture: u8| {
+            let kind = boxed(kind, &[&[0; 78][..], &boxed(b"vpcC", &[1, 0, 0, 0, 0, 10, 0x82, 2, 2, said, 0, 0])].concat());
+            let table = boxed(b"stbl", &[boxed(b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1][..], &kind].concat()), place].concat());
+            let hdlr = boxed(b"hdlr", &[&[0; 8], &b"vide"[..], &[0; 13]].concat());
+            let trak = boxed(b"trak", &boxed(b"mdia", &[hdlr, boxed(b"minf", &table)].concat()));
+            // (The picture is 20 bytes into the file.)
+            std::fs::write(&file, [boxed(b"ftyp", b"isom"), boxed(b"mdat", &[0x82, 0x49, 0x83, 0x42, picture << 5, 0, 0]), boxed(b"moov", &trak)].concat()).unwrap();
+            marks(&file).unwrap().matrix
+        };
+        let near = || boxed(b"stco", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 20]);
+        let far = boxed(b"co64", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 20]);
+        assert_eq!(of(b"vp09", 6, near(), 2), Some(6));
+        assert_eq!(of(b"vp09", 2, near(), 2), Some(1));
+        assert_eq!(of(b"vp09", 2, far, 5), Some(9));
+        assert_eq!(of(b"vp09", 2, near(), 0), None);
+        assert_eq!(of(b"vp09", 2, Vec::new(), 2), None);
+        assert_eq!(of(b"avc1", 6, near(), 2), None);
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    /// Marks that say how pictures become upright.
     #[test]
     fn turns_are_read() {
         let one = 1 << 16;
@@ -361,6 +406,7 @@ mod tests {
         }
     }
 
+    /// Times zeroed, the writer's version and tag list turned into padding, sizes unchanged.
     #[test]
     fn clears_times_and_writer() {
         let mut mvhd = vec![0u8; 100];

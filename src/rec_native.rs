@@ -2025,7 +2025,7 @@ pub(crate) mod mf {
         }
         // Windows doesn't say it for VP9, only the colours that mostly go with it.
         if stored.GetGUID(&MF_MT_SUBTYPE) == Ok(MFVideoFormat_VP90) {
-            return said.or(says_hd(&stored).then_some(1));
+            return said.or(colours_say(&stored));
         }
         // Nor for H.264.
         h264_header(&stored).map(|i| i.matrix).filter(|m| *m != 2).or(said)
@@ -2043,8 +2043,11 @@ pub(crate) mod mf {
         crate::marks::shape((said >> 32) as u32, said as u32).unwrap_or((1, 1))
     }
 
-    unsafe fn says_hd(stored: &IMFMediaType) -> bool {
-        stored.GetUINT32(&MF_MT_VIDEO_PRIMARIES) == Ok(MFVideoPrimaries_BT709.0 as u32)
+    /// The colour standard that mostly goes with the colours Windows says a video has.
+    unsafe fn colours_say(stored: &IMFMediaType) -> Option<u8> {
+        let said = MFVideoPrimaries(stored.GetUINT32(&MF_MT_VIDEO_PRIMARIES).ok()? as i32);
+        let old = [MFVideoPrimaries_BT470_2_SysBG, MFVideoPrimaries_SMPTE170M].contains(&said);
+        if said == MFVideoPrimaries_BT709 { Some(1) } else { old.then_some(6) }
     }
 
     unsafe fn h264_header(stored: &IMFMediaType) -> Option<rusty_h264_decoder::StreamInfo> {
@@ -2152,14 +2155,21 @@ pub(crate) mod mf {
                 return Pictures::given(reader, stream, way);
             }
             // The graphics card's converter only goes by what Windows says: of the colours of VP9 (see
-            // `stored_matrix`), and of the shape of pixels.
-            if vp9 && marks.matrix.is_some_and(|m| (m == 1) != says_hd(&stored)) || !crate::marks::alike(windows_shape(&stored), shape) {
+            // `stored_matrix`; to it, those that aren't said at all are BT.709), and of the shape of pixels.
+            let size = stored.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let takes = colours_say(&stored).or_else(|| stored.GetUINT32(&MF_MT_VIDEO_PRIMARIES).is_err().then_some(1));
+            let right = !vp9 || match stored_matrix(reader, stream, marks.matrix) {
+                Some(1) => takes == Some(1),
+                Some(5 | 6) => takes == Some(6),
+                None => takes == Some(if size as u32 > 576 { 1 } else { 6 }),
+                Some(_) => takes != Some(1),
+            };
+            if !right || !crate::marks::alike(windows_shape(&stored), shape) {
                 return Err(MF_E_INVALIDMEDIATYPE.into());
             }
             set(&MFVideoFormat_RGB32)?;
             // It offers the size of a turned picture, or one with the rows that aren't shown, and leaves
             // those out: there would be bars. So it's asked for the size that is shown.
-            let size = stored.GetUINT64(&MF_MT_FRAME_SIZE)?;
             let (_, _, w, h) = shown_area(reader, stream, &reader.GetCurrentMediaType(stream)?, (size >> 32) as u32, size as u32);
             Pictures { whole: crate::marks::squared((w, h), shape), ..Pictures::given(reader, stream, way)? }.fitted(reader, stream, None)
         }

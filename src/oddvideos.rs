@@ -573,29 +573,45 @@ fn jumps_find_their_picture_with_hidden_edges() {
     std::fs::remove_file(file).unwrap();
 }
 
-/// A WebM file says its colour standard in two parts that can differ. The pictures are stored by one of them.
+/// A WebM file says its colour standard in up to three places that can differ: the formula, the colours, and
+/// in the pictures. They are stored by the formula.
 #[test]
 fn webm_colours_go_by_the_right_mark() {
     let _s = mf::Session::start().unwrap();
     let file = temp("colours");
-    exact_pictures(&file, 640, 368, PLAIN, &[HD; 4]);
-    // (Stored as BT.709.)
-    let webm = made(&file, convert::Format::Vp9, 0);
-    let colour = |primaries, matrix| {
-        let marked = as_mkv(&webm, &el(0x55B0, &[num(0x55B1, matrix), num(0x55B9, 1), num(0x55BA, primaries), num(0x55BB, primaries)].concat()));
-        let all: Vec<_> = seen(&marked).iter().map(|(way, p)| (*way, at(&p[0], 500, 500))).collect();
-        std::fs::remove_file(marked).unwrap();
-        all
-    };
-    let near = |c: [u8; 3], to: [u8; 3]| (0..3).all(|i| c[i].abs_diff(to[i]) < 5);
-    for (primaries, matrix) in [(1, 1), (6, 1), (2, 1), (1, 6), (6, 6), (2, 6)] {
-        // (BT.601 makes this of the same values.)
-        let to = if matrix == 1 { RED[0] } else { [190, 68, 61] };
-        for (way, c) in colour(primaries, matrix) {
-            assert!(near(c, to), "{primaries} {matrix} {way}: {c:?}");
+    for (w, h) in [(640, 368), (1280, 736)] {
+        exact_pictures(&file, w, h, PLAIN, &[HD; 4]);
+        // (Stored as BT.709.)
+        let webm = made(&file, convert::Format::Vp9, 0);
+        // What the pictures say (0: nothing, 1: BT.601, 2: BT.709), the colours and the formula (0: not there).
+        for (inside, colours, formula) in [(2, 1, 1), (2, 6, 1), (2, 2, 1), (2, 1, 6), (2, 6, 6), (2, 2, 6), (2, 0, 0), (2, 6, 0), (2, 6, 2), (1, 0, 0), (1, 1, 0), (0, 0, 0), (0, 1, 0), (0, 6, 0)] {
+            let mut said = vec![num(0x55B9, 1)];
+            said.extend((formula > 0).then(|| num(0x55B1, formula)));
+            said.extend([0x55BA, 0x55BB].into_iter().filter(|_| colours > 0).map(|id| num(id, colours)));
+            let mut tracks = stored(&webm, &if said.len() > 1 { el(0x55B0, &said.concat()) } else { Vec::new() });
+            let says = &mut tracks[0].packets[0].1[4];
+            assert_eq!(*says >> 5, 2);
+            *says = *says & 0x1F | inside << 5;
+            let marked = file.with_extension("mkv");
+            mkv(&marked, &tracks);
+            let hd = match (inside, colours, formula) {
+                (.., 1) => true,
+                (.., 6) => false,
+                (0, 0, _) => h > 576,
+                (0, ..) => colours == 1,
+                _ => inside == 2,
+            };
+            // (BT.601 makes this of the same values.)
+            let to = if hd { RED[0] } else { [190, 68, 61] };
+            for (way, pictures) in seen(&marked) {
+                let c = at(&pictures[0], 500, 500);
+                assert!((0..3).all(|i| c[i].abs_diff(to[i]) < 5), "{h} rows, {inside} {colours} {formula} {way}: {c:?}");
+            }
+            std::fs::remove_file(marked).unwrap();
         }
+        std::fs::remove_file(webm).unwrap();
     }
-    [file, webm].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    std::fs::remove_file(file).unwrap();
 }
 
 /// Pixels that aren't square: the picture has the shape that is meant, however the file says it, and

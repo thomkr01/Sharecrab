@@ -21,6 +21,11 @@ pub fn of(path: &Path) -> Marks {
 
 const SEGMENT: u32 = 0x1853_8067;
 const TRACKS: u32 = 0x1654_AE6B;
+const CLUSTER: u32 = 0x1F43_B675;
+/// A block with more about it, and a block in one.
+const GROUP: u32 = 0xA0;
+const BLOCK: u32 = 0xA1;
+const SIMPLE_BLOCK: u32 = 0xA3;
 
 /// The number at the start of `d` and its length. The first byte's zeros say how long it is; they
 /// stay in it for an id (`whole`). None for a size that isn't known, too.
@@ -71,29 +76,31 @@ fn float(d: &[u8], id: u32) -> Option<f64> {
     })
 }
 
-/// The file's list of tracks.
-fn tracks(path: &Path) -> Option<Vec<u8>> {
+/// The first element of an MKV file that is `wanted` (by its id and the start of what's in it), at most
+/// `most` of it. Only what's in a segment or one of `into` is looked at.
+fn first(path: &Path, into: &[u32], wanted: impl Fn(u32, &[u8]) -> bool, most: u64) -> Option<Vec<u8>> {
     let mut f = std::fs::File::open(path).ok()?;
     let mut at = 0u64;
     // (They come early. A damaged file could have any number of parts before them.)
     for _ in 0..10_000 {
         f.seek(SeekFrom::Start(at)).ok()?;
-        let mut first = Vec::new();
-        f.by_ref().take(12).read_to_end(&mut first).ok()?;
-        if at == 0 && !first.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        let mut start = Vec::new();
+        f.by_ref().take(20).read_to_end(&mut start).ok()?;
+        if at == 0 && !start.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
             return None;
         }
-        // (The size of the segment often isn't known. What's in it is looked into in any case.)
-        if first.starts_with(&SEGMENT.to_be_bytes()) {
-            at += 4 + u64::from(first.get(4)?.leading_zeros()) + 1;
+        // (The size of the segment and of what's in it often isn't known.)
+        let (id, long) = number(&start, true)?;
+        if into.iter().chain([&SEGMENT]).any(|i| id == u64::from(*i)) {
+            at += long as u64 + u64::from(start.get(long)?.leading_zeros()) + 1;
             continue;
         }
-        let (id, size, long) = head(&first)?;
+        let (id, size, long) = head(&start)?;
         at += long as u64;
-        if id == TRACKS {
+        if wanted(id, &start[long..]) {
             let mut d = Vec::new();
             f.seek(SeekFrom::Start(at)).ok()?;
-            f.take(size.min(64 << 20)).read_to_end(&mut d).ok()?;
+            f.take(size.min(most)).read_to_end(&mut d).ok()?;
             return Some(d);
         }
         at = at.checked_add(size)?;
@@ -125,16 +132,38 @@ pub fn squared((w, h): (u32, u32), (x, y): (u32, u32)) -> (u32, u32) {
     }
 }
 
-/// The shape of pixels that the first unit of an H.264 file says.
-pub fn h264_shape(unit: &[u8]) -> Option<(u32, u32)> {
-    let d = unescaped(unit.get(1..)?);
+/// Gives the next bits of `d` as a number.
+fn bits(d: &[u8]) -> impl Fn(usize) -> Option<u32> + '_ {
     let at = std::cell::Cell::new(0usize);
-    let bits = |n: usize| {
-        (0..n).try_fold(0u32, |v, _| {
+    move |n| {
+        (0..n).try_fold(0, |v, _| {
             let i = at.replace(at.get() + 1);
             Some(v << 1 | u32::from(d.get(i / 8)? >> (7 - i % 8) & 1))
         })
-    };
+    }
+}
+
+/// The colour standard that the first picture of VP9 says, as H.264 numbers them.
+pub fn vp9_matrix(picture: &[u8]) -> Option<u8> {
+    let bits = bits(picture);
+    let (mark, low, high) = (bits(2)?, bits(1)?, bits(1)?);
+    if low + high == 2 {
+        bits(1)?;
+    }
+    // A picture of its own that needs no earlier one, and how those begin.
+    if mark != 2 || bits(2)? != 0 || bits(2 + 24)? & 0xFF_FFFF != 0x49_8342 {
+        return None;
+    }
+    if high == 1 {
+        bits(1)?;
+    }
+    [None, Some(6), Some(1), Some(6), Some(7), Some(9), None, Some(0)][bits(3)? as usize]
+}
+
+/// The shape of pixels that the first unit of an H.264 file says.
+pub fn h264_shape(unit: &[u8]) -> Option<(u32, u32)> {
+    let d = unescaped(unit.get(1..)?);
+    let bits = bits(&d);
     // Numbers of any length: as many bits as zeros come before the first one.
     let number = || {
         let mut zeros = 0;
@@ -218,10 +247,17 @@ pub fn unescaped(unit: &[u8]) -> Vec<u8> {
 
 /// Those of an MKV or WebM file. None: it's no such file.
 fn mkv(path: &Path) -> Option<Marks> {
-    let tracks = tracks(path)?;
+    let tracks = first(path, &[], |id, _| id == TRACKS, 64 << 20)?;
     let track = elements(&tracks).filter(|e| e.0 == 0xAE).map(|e| e.1).find(|t| uint(t, 0x83) == Some(1))?;
     let video = inside(track, 0xE0)?;
     let matrix = inside(video, 0x55B0).and_then(|c| uint(c, 0x55B1)).and_then(|m| u8::try_from(m).ok()).filter(|m| *m != 2);
+    let matrix = matrix.or_else(|| {
+        let nth = uint(track, 0xD7).filter(|_| inside(track, 0x86) == Some(b"V_VP9"))?;
+        let of_it = |id, start: &[u8]| [BLOCK, SIMPLE_BLOCK].contains(&id) && number(start, false).is_some_and(|n| n.0 == nth);
+        let block = first(path, &[CLUSTER, GROUP], of_it, 64)?;
+        // (Its track, its time and what kind of block it is.)
+        vp9_matrix(block.get(number(&block, false)?.1 + 3..)?)
+    });
     // A flat picture (0) can be mirrored and then turned; anything else is a view all around.
     let turn = inside(video, 0x7670).filter(|p| uint(p, 0x7671).unwrap_or(0) == 0).map_or(0, |p| {
         let [yaw, pitch, roll] = [0x7673, 0x7674, 0x7675].map(|id| float(p, id).unwrap_or(0.));
