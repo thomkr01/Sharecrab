@@ -11,6 +11,8 @@ pub struct Reader {
     reader: IMFSourceReader,
     path: PathBuf,
     own: Option<Own>,
+    /// Something was read from it.
+    begun: bool,
 }
 
 /// The stream that is decoded here.
@@ -84,7 +86,7 @@ impl Reader {
     /// Opens the video at `path`.
     pub unsafe fn open(path: &Path, attrs: &IMFAttributes) -> Result<Reader> {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), attrs)?;
-        Ok(Reader { reader, path: path.into(), own: None })
+        Ok(Reader { reader, path: path.into(), own: None, begun: false })
     }
 
     /// Without the graphics card, Windows' decoder leaves columns on the right and rows at the bottom
@@ -139,8 +141,13 @@ impl Reader {
         self.own.as_ref().map(|o| o.size)
     }
 
+    /// To the key picture at or before `time`. (Windows can't go anywhere in an MKV without an index, such
+    /// as a recording from a browser or one that was cut off. A new reader then stays at the beginning, so
+    /// what's before `time` is read, too.)
     pub unsafe fn jump(&mut self, time: i64) -> Result<()> {
-        self.start(time)?;
+        if let Err(why) = self.start(time) {
+            return if !self.begun && crate::rec_native::mf::cannot_jump(&self.reader, time) { Ok(()) } else { Err(why) };
+        }
         let Some(old) = self.own.take() else { return Ok(()) };
         // Windows goes to any key picture, but decoding begins only at one that nothing after it looks
         // back over. So it's looked for further back, at last from the beginning.
@@ -167,6 +174,7 @@ impl Reader {
 
     /// The next sample of `stream` (it can be any): its stream, flags and time.
     pub unsafe fn read(&mut self, stream: u32) -> Result<(u32, u32, i64, Option<IMFSample>)> {
+        self.begun = true;
         loop {
             if let Some((time, flags, sample)) = self.own.as_mut().and_then(|o| o.ready.pop_front()) {
                 return Ok((self.own.as_ref().map_or(0, |o| o.stream), flags, time, Some(sample)));

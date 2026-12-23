@@ -102,6 +102,99 @@ fn sound_after_a_gap_keeps_its_time() {
     [&file, &gap].into_iter().chain(&files).for_each(|f| std::fs::remove_file(f).unwrap());
 }
 
+/// An MKV without an index, as browsers record, which may not say its length either: Windows can't jump in
+/// it, but a part of it can be converted and trimmed, and any picture of it can be shown.
+#[test]
+fn a_part_of_a_file_without_an_index_is_found() {
+    const SECONDS: [[[u8; 3]; 1]; 3] = [[[200, 80, 60]], [[60, 160, 80]], [[60, 80, 200]]];
+    let _s = mf::Session::start().unwrap();
+    let (file, tone) = (temp("part"), with_a_tone("tone", 1));
+    let looks: Vec<Look> = (0..90).map(|n| Look { colours: &SECONDS[n / 30], ..HD }).collect();
+    for before in [0, 4] {
+        exact_pictures(&file, 320, 240, Kind { before, ..PLAIN }, &looks);
+        let mut tracks = stored(&file, &[]);
+        tracks[0].keys = 15;
+        let mut sound = stored(&tone, &[]).into_iter().find(|t| t.packets.len() > 100).unwrap();
+        sound.packets.retain(|p| p.0 >= 1250);
+        tracks.push(sound);
+        for long in [3000., 0.] {
+            let mkv = file.with_extension("mkv");
+            mkv_with(&mkv, &tracks, long, false);
+            let near = |p: &[u8], n: usize| (0..3).all(|i| p[i].abs_diff(SECONDS[n][0][i]) < 25);
+            // From 1.2 s: a conversion begins with that picture, a trim with the key picture at 1 s.
+            let mut parts: Vec<(PathBuf, f64)> = [convert::Format::H264, convert::Format::Vp9].into_iter().map(|f| {
+                let to = file.with_extension(format!("part.{}", f.ext()));
+                convert::convert(&mkv, &to, &convert::Options { format: f, quality: 3, width: 0, start: 1.2, end: 2.5, fps: 10., sound: true, ffmpeg: None }).unwrap();
+                (to, 1.2)
+            }).collect();
+            let to = file.with_extension("trim.mp4");
+            vidtools::trim(&mkv, &to, 1.2, 2.5).unwrap();
+            parts.push((to, 1.));
+            for (f, start) in &parts {
+                let what = format!("{before} {long} {}", f.display());
+                let pictures = &seen(f)[3].1;
+                assert!(pictures.len().abs_diff(((2.5 - start) * 30.) as usize) < 3, "{what}: {}", pictures.len());
+                for p in pictures {
+                    let n = p.0 + start;
+                    assert!((n - 2.).abs() < 0.05 || near(&at(p, 500, 500), n as usize), "{what}: {n} {:?}", at(p, 500, 500));
+                }
+                let heard = loud(f);
+                assert!(heard.len() == 1 && (heard[0].0 + start - 1.25).abs() < 0.07, "{what}: {heard:?}");
+                std::fs::remove_file(f).unwrap();
+            }
+            // Nothing is made of a part after its end when the length is known.
+            let to = file.with_extension("after.mp4");
+            if long > 0. {
+                vidtools::trim(&mkv, &to, 60., 0.).unwrap_err();
+                std::fs::remove_file(&to).unwrap();
+            }
+            for card in [false, true] {
+                let mut frames = if card { crate::frames::Frames::open(&mkv, &Room::default()) } else { crate::frames::Frames::plain(&mkv) }.unwrap();
+                for at in [0.1, 2.5, 0.5, 2.9, 1.5] {
+                    let p = frames.at(at).unwrap();
+                    let c = [p.bgra[2], p.bgra[1], p.bgra[0]];
+                    assert!((p.time - at).abs() < 0.04 && near(&c, at as usize), "{before} {long} {card} {at}: {} {c:?}", p.time);
+                }
+            }
+            // Cut off in its last second, it ends before that, unless its parts don't say how long they are: Windows
+            // leaves out one that isn't whole.
+            let whole = std::fs::read(&mkv).unwrap();
+            std::fs::write(&mkv, &whole[..whole.len() * 9 / 10]).unwrap();
+            let to = file.with_extension("cut.mp4");
+            let more = if long > 0. { 0 } else { 21 };
+            let o = convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 1.2, end: 0., fps: 10., sound: true, ffmpeg: None };
+            convert::convert(&mkv, &to, &o).unwrap();
+            assert!(seen(&to)[3].1.len().abs_diff(24 + more) < 3, "{before} {long}: {}", seen(&to)[3].1.len());
+            vidtools::trim(&mkv, &to, 1.2, 0.).unwrap();
+            assert!(seen(&to)[3].1.len().abs_diff(30 + more) < 3, "{before} {long}: {}", seen(&to)[3].1.len());
+            std::fs::remove_file(to).unwrap();
+            std::fs::remove_file(mkv).unwrap();
+        }
+    }
+    // The same of VP9.
+    exact_pictures(&file, 320, 240, PLAIN, &looks);
+    let webm = made(&file, convert::Format::Vp9, 0);
+    mkv_with(&webm, &stored(&webm, &[]), 0., false);
+    let to = file.with_extension("part.mp4");
+    convert::convert(&webm, &to, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 1.2, end: 2.5, fps: 10., sound: true, ffmpeg: None }).unwrap();
+    let pictures = &seen(&to)[3].1;
+    assert!(pictures.len().abs_diff(39) < 3, "{}", pictures.len());
+    assert!((0..3).all(|i| at(&pictures[0], 500, 500)[i].abs_diff(SECONDS[1][0][i]) < 25));
+    [webm, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    [file, tone].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+}
+
+/// A start after the end of an ordinary file is an error, not its last picture.
+#[test]
+fn a_start_after_the_end_is_said() {
+    let _s = mf::Session::start().unwrap();
+    let (file, to) = (temp("short"), temp("after"));
+    exact_pictures(&file, 320, 240, PLAIN, &[HD; 30]);
+    vidtools::trim(&file, &to, 60., 0.).unwrap_err();
+    convert::convert(&file, &to, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 60., end: 0., fps: 10., sound: true, ffmpeg: None }).unwrap_err();
+    [file, to].iter().for_each(|f| drop(std::fs::remove_file(f)));
+}
+
 /// A damaged file gives some of its sound a time months away: nothing of what's made of it, and
 /// nothing that is played, is longer than the file.
 #[test]

@@ -1002,9 +1002,20 @@ pub(crate) mod mf {
         match reader.read(MF_SOURCE_READER_ANY_STREAM.0 as u32) {
             Ok((_, flags, ..)) if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 => Err("Windows couldn't read the video further.".into()),
             Ok(read) => Ok(Some(read)),
-            Err(_) if seen > 0 && reader_length(reader).is_some_and(|all| seen + 5_000_000 >= all) => Ok(None),
+            Err(_) if ends_at(reader, seen) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// Whether an error after `seen` is taken as the end of the file.
+    unsafe fn ends_at(reader: &IMFSourceReader, seen: i64) -> bool {
+        seen > 0 && reader_length(reader).is_none_or(|all| all <= 0 || seen + 5_000_000 >= all)
+    }
+
+    /// Whether Windows refuses to go to `time` because the file has no index: it can't even go to the
+    /// beginning then. (It also refuses a time after the end.)
+    pub(crate) unsafe fn cannot_jump(reader: &IMFSourceReader, time: i64) -> bool {
+        reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(0)).is_err() && reader_length(reader).is_none_or(|all| all <= 0 || time < all)
     }
 
     /// Read a sound stream as floats (or 16-bit, when false) at whatever rate it has; the converter
@@ -1969,27 +1980,38 @@ pub(crate) mod mf {
             }
             let (late, _) = crate::mp4meta::starts_at(from);
             let sound_late: Vec<(u32, i64)> = streams.iter().filter(|s| !s.2).enumerate().map(|(n, s)| (s.0, starts.get(n).copied().unwrap_or(0))).collect();
+            // (A file without an index is read from its beginning, so where to start is looked up before.)
+            let mut base = own.map(|o| o.0);
             if start > 0 {
-                reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start + late)).map_err(e)?;
+                if let Err(why) = reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start + late)) {
+                    if !cannot_jump(&reader, start + late) {
+                        return Err(e(why));
+                    }
+                    base = Some(key_before(from, picture, start + late).map_err(e)? - late);
+                }
             }
             let mut sound = match own {
                 Some((_, s)) if !s.is_empty() => Some((add_sound(&writer, Codec::H264)?, 0u64, s.chunks(9600))),
                 _ => None,
             };
             writer.BeginWriting().map_err(e)?;
-            let mut base = own.map(|o| o.0);
             let mut last = 0i64;
             let mut open = streams.len();
             // How far every time moves along, so that no picture is decoded before 0.
             let mut shift: Option<i64> = None;
             // Sound that's read before the first picture is, though it plays with it or after.
             let mut early: Vec<(u32, i64, IMFSample)> = Vec::new();
+            let mut seen = 0;
             while open > 0 {
                 let (mut idx, mut flags, mut time) = (0u32, 0u32, 0i64);
                 let mut sample: Option<IMFSample> = None;
-                reader
-                    .ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample))
-                    .map_err(e)?;
+                if let Err(why) = reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample)) {
+                    if ends_at(&reader, seen) {
+                        break;
+                    }
+                    return Err(e(why));
+                }
+                seen = seen.max(time);
                 let Some(&(_, out, video)) = streams.iter().find(|s| s.0 == idx) else { continue };
                 let time = time - if video { late } else { sound_late.iter().find(|s| s.0 == idx).map_or(0, |s| s.1) };
                 // Where pictures are stored out of order, each is decoded some time before it's shown.
@@ -2011,7 +2033,10 @@ pub(crate) mod mf {
                 // Everything starts with the first picture (or where the given sound does).
                 if shift.is_none() {
                     if !video {
-                        early.push((out, time, s));
+                        // (Pictures are decoded less than a second before they're shown.)
+                        if base.is_none_or(|b| time + 10_000_000 > b) {
+                            early.push((out, time, s));
+                        }
                         continue;
                     }
                     let b = *base.get_or_insert(time);
@@ -2057,6 +2082,30 @@ pub(crate) mod mf {
                 crate::mp4meta::set_marks(to, marks.turn, shape)?;
             }
             Ok(last)
+        }
+    }
+
+    /// The time of the last key picture of `stream` at or before `time`, found by reading up to there.
+    unsafe fn key_before(path: &std::path::Path, stream: u32, time: i64) -> windows::core::Result<i64> {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        reader.SetStreamSelection(stream, true)?;
+        let (mut key, mut seen) = (0, 0);
+        loop {
+            let (mut flags, mut at, mut sample) = (0, 0, None);
+            match reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)) {
+                Err(_) if ends_at(&reader, seen) => return Ok(key),
+                read => read?,
+            }
+            seen = seen.max(at);
+            let clean = sample.as_ref().is_some_and(|s| s.GetUINT32(&MFSampleExtension_CleanPoint) == Ok(1));
+            // (Those shown before a key picture can be stored after it, so a later one doesn't end it.)
+            if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0) as u32 != 0 || (clean && at > time) {
+                return Ok(key);
+            }
+            if clean {
+                key = at;
+            }
         }
     }
 
@@ -2380,6 +2429,8 @@ pub(crate) mod mf {
         late: i64,
         /// How long the file is: Windows refuses to jump past that.
         length: i64,
+        /// How far it was read.
+        seen: i64,
         _trim: Option<Trim>,
         // (Last, so that it ends after what it serves.)
         _session: Session,
@@ -2394,7 +2445,10 @@ pub(crate) mod mf {
                 let tried = Stills::with(path, Some(&gpu), room, Session::start()?).and_then(|mut s| {
                     let Some((sample, _)) = s.read()? else { return Err("no picture in it".into()) };
                     s.picture(&sample)?;
-                    s.jump(0)?;
+                    // (A file without an index can't go back.)
+                    if s.jump(0).is_err() {
+                        s = Stills::with(path, Some(&gpu), room, Session::start()?)?;
+                    }
                     Ok(s)
                 });
                 if let Ok(mut stills) = tried {
@@ -2428,7 +2482,7 @@ pub(crate) mod mf {
                 }
                 let (late, _) = crate::mp4meta::starts_at(path);
                 let length = reader_length(&reader).unwrap_or(i64::MAX);
-                Ok(Stills { reader, stream, pictures, late, length, _trim: None, _session: session })
+                Ok(Stills { reader, stream, pictures, late, length, seen: 0, _trim: None, _session: session })
             }
         }
 
@@ -2442,7 +2496,11 @@ pub(crate) mod mf {
             let e = |e: windows::core::Error| e.to_string();
             unsafe {
                 loop {
-                    let (_, flags, time, sample) = self.reader.read(self.stream).map_err(e)?;
+                    let (_, flags, time, sample) = match self.reader.read(self.stream) {
+                        Err(_) if ends_at(&self.reader, self.seen) => return Ok(None),
+                        read => read.map_err(e)?,
+                    };
+                    self.seen = self.seen.max(time);
                     if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                         return Ok(None);
                     }

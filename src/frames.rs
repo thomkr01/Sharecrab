@@ -33,6 +33,8 @@ pub struct Frames {
     video: mf::Stills,
     /// The time of the one before it, or where the reading started.
     before: i64,
+    /// How it was opened: the file, whether with the graphics card, and for which size.
+    opened: (PathBuf, bool, Room),
 }
 
 #[derive(Debug, PartialEq)]
@@ -66,18 +68,31 @@ impl Frames {
     }
 
     fn on(path: &std::path::Path, card: bool, room: &Room) -> Result<Frames, String> {
-        Ok(Frames { video: mf::Stills::open(path, card, room)?, last: None, before: i64::MIN })
+        Ok(Frames { video: mf::Stills::open(path, card, room)?, last: None, before: i64::MIN, opened: (path.into(), card, room.clone()) })
     }
 
     /// The picture at `at` seconds: the first that starts there or later, as a player that jumps
     /// there shows it, and the video's last one after that.
     pub fn at(&mut self, at: f64) -> Result<Picture, String> {
+        self.at_while(at, || true)
+    }
+
+    /// The same as long as `wanted`: a file without an index can take long.
+    pub fn at_while(&mut self, at: f64, mut wanted: impl FnMut() -> bool) -> Result<Picture, String> {
         let want = (at.max(0.0) * 1e7) as i64;
         match way(self.before, self.last.as_ref().map(|l| l.0), want) {
             Way::Keep => {}
             how => {
-                if how == Way::Jump {
+                let mut jumped = how == Way::Jump && self.video.jump(want).is_ok();
+                // (A file without an index can only be read on, or again from its beginning.)
+                if how == Way::Jump && !jumped && self.last.as_ref().is_none_or(|l| l.0 >= want - SAME) {
+                    self.last = None;
+                    let (path, card, room) = &self.opened;
+                    self.video = mf::Stills::open(path, *card, room)?;
                     self.video.jump(want)?;
+                    jumped = true;
+                }
+                if jumped {
                     self.last = None;
                     // (At the start there's nothing earlier to have missed.)
                     self.before = if want <= SAME { i64::MIN } else { want - SAME - 1 };
@@ -89,12 +104,31 @@ impl Frames {
                     if time >= want - SAME {
                         break;
                     }
+                    if !wanted() {
+                        return Err("no longer wanted".into());
+                    }
                 }
             }
         }
         let (time, sample) = self.last.as_ref().ok_or("Past the end of the video")?;
         let (width, height, bgra) = self.video.picture(sample)?;
         Ok(Picture { width, height, bgra, time: *time as f64 / 1e7, whole: self.video.whole_size() })
+    }
+}
+
+/// For `at_while`: until something newer is `asked` for, which is then `next`, or nobody asks any more. What
+/// takes less than half a second is made in any case, so that some are shown while the times keep changing.
+pub fn still<'a, T>(asked: &'a mpsc::Receiver<T>, next: &'a mut Option<T>) -> impl FnMut() -> bool + 'a {
+    let since = std::time::Instant::now();
+    move || {
+        since.elapsed().as_millis() < 500
+            || match asked.try_recv() {
+                Ok(newer) => {
+                    *next = Some(newer);
+                    false
+                }
+                Err(why) => why == mpsc::TryRecvError::Empty,
+            }
     }
 }
 
@@ -116,11 +150,13 @@ impl Follower {
         let (w, h) = room.get();
         std::thread::spawn(move || {
             let Ok(mut frames) = Frames::open(&path, &Room::of(w as f32, h as f32)) else { return };
-            while let Ok(mut at) = asked.recv() {
+            let mut next = None;
+            while let Some(mut at) = next.take().or_else(|| asked.recv().ok()) {
                 while let Ok(newer) = asked.try_recv() {
                     at = newer;
                 }
-                if give.send((at, frames.at(at).ok())).is_err() {
+                let made = frames.at_while(at, still(&asked, &mut next)).ok();
+                if next.is_none() && give.send((at, made)).is_err() {
                     break;
                 }
             }

@@ -1,7 +1,7 @@
 //! Small pictures along a video: made in the background for the times asked for, and only those are
 //! kept. It knows nothing about what draws them.
 
-use crate::frames::{Frames, STAYS};
+use crate::frames::{still, Frames, STAYS};
 use crate::icons::Room;
 use gpui::RenderImage;
 use std::collections::HashMap;
@@ -30,8 +30,10 @@ impl Strip {
         std::thread::spawn(move || {
             let mut open: Option<Frames> = None;
             let mut list: Vec<i64> = Vec::new();
+            let mut newest = None;
             loop {
                 let next = match &open {
+                    _ if newest.is_some() => newest.take(),
                     _ if !list.is_empty() => asked.try_recv().ok(),
                     None => asked.recv().ok(),
                     Some(_) => match asked.recv_timeout(STAYS) {
@@ -54,8 +56,8 @@ impl Strip {
                     open = Frames::open(&path, &Room::of(height as f32 * 8., height as f32)).ok();
                 }
                 let Some(frames) = &mut open else { return };
-                let picture = frames.at(t as f64 / 1000.).ok().and_then(|p| small(p, height));
-                if give.send((t, picture)).is_err() {
+                let picture = frames.at_while(t as f64 / 1000., still(&asked, &mut newest)).ok().and_then(|p| small(p, height));
+                if newest.is_none() && give.send((t, picture)).is_err() {
                     break;
                 }
             }

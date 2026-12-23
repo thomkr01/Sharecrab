@@ -314,6 +314,8 @@ pub struct Track {
     /// H.264's description of the pictures, as it's put before a picture.
     pub first: Vec<u8>,
     pub packets: Vec<(i64, Vec<u8>)>,
+    /// Every so many packets are marked as key pictures.
+    pub keys: usize,
 }
 
 /// The tracks of a file as they're stored there, each video track with `more` in its description of the picture.
@@ -347,7 +349,7 @@ pub fn stored(file: &Path, more: &[u8]) -> Vec<Track> {
             }
             _ => panic!("another kind of track"),
         };
-        out.push((t.id, t.time_base.unwrap(), Track { head, first: inline, packets: Vec::new() }));
+        out.push((t.id, t.time_base.unwrap(), Track { head, first: inline, packets: Vec::new(), keys: 1 }));
     }
     while let Ok(Some(p)) = reader.next_packet() {
         let (_, clock, track) = out.iter_mut().find(|t| t.0 == p.track_id).unwrap();
@@ -356,24 +358,28 @@ pub fn stored(file: &Path, more: &[u8]) -> Vec<Track> {
     out.into_iter().map(|t| t.2).collect()
 }
 
-/// An MKV file of these tracks, with 30 pictures a second. (Every packet is marked as a key picture.)
+/// An MKV file of these tracks, with 30 pictures a second.
 pub fn mkv(file: &Path, tracks: &[Track]) {
     let last = tracks.iter().flat_map(|t| &t.packets).map(|p| p.0).max().unwrap();
     mkv_with(file, tracks, last as f64 + 33., false);
 }
 
-/// One that says it's `long` milliseconds. Only with an `index` can Windows jump in it.
+/// One that says it's `long` milliseconds (0: it doesn't say, nor how long its parts are, as in a browser's). Only with an `index` can Windows jump in it.
 pub fn mkv_with(file: &Path, tracks: &[Track], long: f64, index: bool) {
-    let mut all: Vec<(i64, usize, &[u8])> = tracks.iter().enumerate().flat_map(|(n, t)| t.packets.iter().map(move |p| (p.0, n, &p.1[..]))).collect();
+    let mut all: Vec<(i64, usize, u8, &[u8])> = tracks.iter().enumerate().flat_map(|(n, t)| t.packets.iter().enumerate().map(move |(i, p)| (p.0, n, if i % t.keys == 0 { 0x80 } else { 0 }, &p.1[..]))).collect();
     all.sort_by_key(|p| p.0);
     let head: Vec<u8> = tracks.iter().enumerate().flat_map(|(n, t)| el(0xAE, &[num(0xD7, n as u64 + 1), num(0x73C5, n as u64 + 1), num(0x9C, 0), num(0x23_E383, 33_333_333), t.head.clone()].concat())).collect();
-    let mut body = [el(0x1549_A966, &[num(0x2A_D7B1, 1_000_000), real(0x4489, long), el(0x4D80, b"test"), el(0x5741, b"test")].concat()), el(0x1654_AE6B, &head)].concat();
+    let mut body = [el(0x1549_A966, &[num(0x2A_D7B1, 1_000_000), if long > 0. { real(0x4489, long) } else { Vec::new() }, el(0x4D80, b"test"), el(0x5741, b"test")].concat()), el(0x1654_AE6B, &head)].concat();
     let (mut clusters, mut starts) = (Vec::new(), Vec::new());
     for part in all.chunk_by(|a, b| a.0 / 1000 == b.0 / 1000) {
         let start = part[0].0;
-        let blocks: Vec<u8> = part.iter().flat_map(|(t, n, data)| el(0xA3, &[&[0x81 + *n as u8][..], &((t - start) as i16).to_be_bytes(), &[0x80], data].concat())).collect();
+        let blocks: Vec<u8> = part.iter().flat_map(|(t, n, key, data)| el(0xA3, &[&[0x81 + *n as u8][..], &((t - start) as i16).to_be_bytes(), &[*key], data].concat())).collect();
         starts.push((start as u64, clusters.len() as u64));
-        clusters.extend(el(0x1F43_B675, &[num(0xE7, start as u64), blocks].concat()));
+        let mut cluster = el(0x1F43_B675, &[num(0xE7, start as u64), blocks].concat());
+        if long == 0. {
+            cluster[5..12].fill(0xFF);
+        }
+        clusters.extend(cluster);
     }
     if index {
         // (It comes before what it names the places of. Its size is the same with any place.)
