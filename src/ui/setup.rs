@@ -1,0 +1,489 @@
+//! The window as it starts, and what it reads in the background.
+
+use super::*;
+
+impl App {
+    /// The main window is made: put it in its place and start.
+    pub(super) fn placed(&mut self, (w, h): (f32, f32), aside: bool, opens: Opens, window: &mut Window, cx: &mut Context<App>) {
+        let hwnd = self.hwnd;
+        if matches!(opens, Opens::Hidden) {
+            crate::native::center_next_show();
+            // (What it shows is drawn once it's opened.)
+            cx.notify();
+        }
+        outside(cx, move || {
+            unsafe { crate::native::center_window_sized(hwnd as _, (w, h)) };
+            match opens {
+                Opens::Hidden => {}
+                _ if aside => show_aside(hwnd),
+                Opens::Centered => raise_window(hwnd),
+                Opens::At(p) => {
+                    crate::native::put_back(hwnd, &p);
+                    raise_window(hwnd);
+                }
+            }
+        });
+        self.begin(window, cx);
+    }
+
+    pub(super) fn new(window: &mut Window, cx: &mut Context<App>, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>) -> App {
+        let hwnd = hwnd_of(window);
+        let s = shared.settings();
+        style_title_bar(hwnd, s.dark_theme);
+        if shot.is_none() {
+            // The tray helper is already running (started before the window).
+            crate::native::set_main_window(hwnd);
+            // Hotkeys in games: listen for key presses now that the window system is running.
+            crate::native::listen_keys();
+        }
+        let mut items = history::load();
+        crate::trace("history loaded");
+        let mut imported = 0;
+        if items.is_empty() && !history::path().exists() {
+            items = history::import_previous();
+            imported = items.len();
+            if shot.is_none() {
+                let mut oldest_first = items.clone();
+                oldest_first.reverse();
+                if let Some(dir) = history::path().parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                history::rewrite(&oldest_first);
+            }
+        }
+        items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+        let mut move_says = None;
+        if shot.is_none() && movefiles::unfinished(&settings::data_dir()) {
+            move_says = match crate::native::alone() {
+                Err(other) => Some(format!("Your pictures aren't all moved. Close {other} and start Sharecrab again.")),
+                Ok(_alone) => match movefiles::repair(&mut items, &settings::data_dir(), &s.screenshots_root()) {
+                    Repaired::Nothing => None,
+                    Repaired::Waits(why) => (!movefiles::was_told(&settings::data_dir())).then_some(why),
+                    Repaired::Ready { from, to, says } => {
+                        shared.send(Event::MoveOn(from, to));
+                        says
+                    }
+                },
+            };
+        }
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| this.update(cx, |app, cx| app.closing(cx)).unwrap_or(true));
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        // What had the keyboard is gone: the window has it, so its keys keep working.
+        cx.on_focus_lost(window, |_, window, cx| {
+            cx.defer_in(window, |app, window, cx| {
+                window.focus(&app.focus, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        // Windows went dark or light, and GPUI with it: the glass keeps the theme's own look.
+        cx.observe_window_appearance(window, |app, window, _| style_title_bar(hwnd_of(window), app.window_dark())).detach();
+        // Back from another program, which may have moved or deleted files.
+        cx.observe_window_activation(window, |app, window, cx| {
+            if window.is_window_active() {
+                app.look_for_files(cx);
+                app.tidy_thumbs(cx);
+            }
+        })
+        .detach();
+        let mut app = App {
+            gone: Default::default(),
+            looked: (0, None),
+            thumbs: Thumbs::new(shared.wake.clone()),
+            saved_region: s.last_region,
+            shared,
+            rx,
+            items: Items(items, 0),
+            index: Index::new(),
+            search: Search::default(),
+            reader: None,
+            read: (0, 0),
+            focus,
+            page: Page::Home,
+            nav: Default::default(),
+            toasts: Vec::new(),
+            failure: None,
+            failure_told: None,
+            ticking: false,
+            unseen: false,
+            glass: None,
+            on_glass: false,
+            no_glass: crate::glass::missing(),
+            glass_samples: Default::default(),
+            recording: false,
+            hotkey_problems: Vec::new(),
+            takeover: None,
+            ocr: None,
+            clip: None,
+            after_view: Default::default(),
+            reviews: Vec::new(),
+            after_upload: None,
+            update: None,
+            viewer_checked: false,
+            viewer_restore: None,
+            update_hidden: false,
+            update_note: None,
+            update_ready: crate::updates::pending(),
+            closing_videos: false,
+            move_asked: None,
+            move_from: Vec::new(),
+            moving: None,
+            update_checking: false,
+            update_downloading: false,
+            about_spin: None,
+            update_window: None,
+            leaving: None,
+            next_editors: Default::default(),
+            installed_note: None,
+            quitting: false,
+            forced: false,
+            waiting: None,
+            looking_for_room: false,
+            full_told: None,
+            update_started: false,
+            settings_part: 0,
+            theme_draft: pages::ThemeDraft::of_settings(&s),
+            settings_search: String::new(),
+            settings_found: Vec::new(),
+            before_view: Default::default(),
+            deleting: None,
+            deleting_online: Vec::new(),
+            editor: None,
+            editor_window: None,
+            opening: 0,
+            pins: Vec::new(),
+            qr: None,
+            text_upload: None,
+            link_upload: None,
+            auto_capture: false,
+            import: None,
+            import_report: None,
+            selected: None,
+            seen: Default::default(),
+            filter: String::new(),
+            shot,
+            hwnd,
+            upload_test: None,
+            compare: None,
+            compare_start_sharex: false,
+            compare_on_screen: false,
+            stats_page: Default::default(),
+            tool_page: Default::default(),
+        };
+        if let Some(says) = move_says {
+            app.fail(says);
+        }
+        // First start next to ShareX: offer to bring its setup over.
+        let preview_import = std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("import");
+        if (app.shot.is_none() && !app.shared.settings().sharex_import_asked) || preview_import {
+            if let Some(dir) = crate::sharex_import::find_local() {
+                app.offer_import(crate::sharex_import::read_folder(&dir), true);
+            }
+        }
+        // Preview of a settings window, for checking how it looks.
+        match std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() {
+            Ok("history") => app.page = Page::History,
+            Ok("settings") => app.page = Page::AppSettings,
+            Ok("tasks") => app.page = Page::TaskSettings,
+            Ok("recording") => {
+                app.page = Page::AppSettings;
+                app.settings_part = SETTINGS.iter().position(|c| c.show == Part::Task(6)).unwrap_or(0);
+            }
+            // The Look page, dark or light and with the gradients on or off ("light-flat"), and with a new
+            // custom theme being made ("dark-draft"), or one in use that has only a light look
+            // ("dark-one"); not saved.
+            Ok("look") => {
+                app.page = Page::AppSettings;
+                app.settings_part = SETTINGS.iter().position(|c| c.show == Part::General(1)).unwrap_or(0);
+                let look = std::env::var("SHARECRAB_PREVIEW_LOOK").unwrap_or_default();
+                app.edit(cx, |s| {
+                    s.dark_theme = !look.starts_with("light");
+                    s.gradients = !look.ends_with("flat");
+                });
+                if look.ends_with("draft") {
+                    app.theme_draft = pages::ThemeDraft::new(with_theme(find_theme("neon"), |t| t.to_file("My theme")));
+                }
+                if look.ends_with("one") {
+                    let mut file = with_theme(find_theme("coral"), |t| t.to_file("Beach"));
+                    file["only"] = "light".into();
+                    app.theme_draft = pages::ThemeDraft::new(file.clone());
+                    app.edit(cx, |s| (s.colour_theme, s.custom_theme) = (CUSTOM.into(), Theme::as_saved(&file).to_string()));
+                }
+            }
+            Ok("hotkeys") => app.page = Page::Hotkeys,
+            Ok("stats") | Ok("stats-menus") => app.page = Page::Stats,
+            // With two filters in use, to check how that looks.
+            Ok("stats-filtered") | Ok("stats-back") | Ok("stats-back2") => {
+                app.go(Page::Stats);
+                let before = app.place();
+                app.nav.leave(before);
+                app.stats_page.filter.pick(crate::stats_filter::Pick::Program("firefox".into()));
+                app.stats_page.filter.pick(crate::stats_filter::Pick::Days(crate::stats::days(2026, 11, 12), crate::stats::days(2026, 11, 24)));
+            }
+            Ok("compare") => app.page = Page::Compare,
+            Ok("about") => app.page = Page::About,
+            Ok("update-installed") => app.installed_note = Some(crate::updates::shown_version()),
+            Ok("update-popup") => {
+                app.update = Some(sample_update());
+                app.update_hidden = false;
+            }
+            Ok("update-alone") => {
+                app.update = Some(sample_update());
+                // The tray check shows it once the window is hidden.
+                app.update_hidden = true;
+            }
+            Ok("update-downloading") => {
+                app.update = Some(sample_update());
+                app.update_downloading = true;
+                crate::updates::preview_progress(0.42);
+                app.open_update_window(cx);
+            }
+            Ok("about-downloading") => {
+                app.page = Page::About;
+                crate::updates::preview_progress(0.7);
+            }
+            Ok("after-upload") => {
+                let it = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).cloned();
+                if let Some(item) = it {
+                    app.after_upload = Some(AfterUploadView { item, url: "https://files.catbox.moe/example.png".into() });
+                }
+            }
+            Ok("after-capture") => app.after_view.push_back(AfterView { img: crate::testimage::make(), pending: crate::editor::Pending { info: Default::default(), window: false, source: "Region".into(), steps: Some(tasks::Steps::from(&settings::Settings::default())) } }),
+            Ok("not-saved") => {
+                let folder = PathBuf::from(r"D:\Screenshots");
+                let img = crate::testimage::make();
+                app.waiting = Some(Waiting { full: true, says: tasks::is_full(&folder), folder, captures: vec![(img.clone(), as_it_is("Region")), (img, as_it_is("Region"))], size: 0, files: Vec::new(), open: true, shown: true, then: None });
+            }
+            Ok("clip-preview") => app.clip = Some(ClipView::new(tasks::ClipContent::Picture(crate::testimage::make()))),
+            Ok("clip-text") => app.clip = Some(ClipView::new(tasks::ClipContent::Text("Hello from the clipboard.\nA second line, uploaded as a text file.".into()))),
+            Ok("tools") => app.page = Page::Tools,
+            Ok(p) if p.starts_with("tools-") => {
+                app.page = Page::Tools;
+                if let Some(t) = p[6..].parse::<usize>().ok().and_then(|i| crate::toolpage::Tool::ALL.get(i)) {
+                    app.tool_page.tool = *t;
+                }
+                // With files chosen ("a;b"), the gallery up to pick from, or the button pressed.
+                if let Ok(f) = std::env::var("SHARECRAB_PREVIEW_FILES") {
+                    app.tool_page.set_files(f.split(';').map(PathBuf::from).collect());
+                }
+                match std::env::var("SHARECRAB_PREVIEW_LOOK").as_deref() {
+                    Ok("pick") => app.tool_page.pick(),
+                    Ok("run") => app.tool_page.run(app.shared.wake.clone()),
+                    _ => {}
+                }
+            }
+            Ok("destinations") => app.page = Page::Destinations,
+            Ok("uploader") => app.page = Page::CustomUploader,
+            Ok("general") => app.page = Page::AppSettings,
+            Ok("dest-cloud") => {
+                app.page = Page::Destinations;
+                if let Ok(mut s) = app.shared.settings.lock() {
+                    s.service = settings::Service::GoogleDrive;
+                }
+            }
+            Ok("compare-sample") => {
+                // How the results look, with numbers from an earlier run on this PC.
+                app.page = Page::Compare;
+                app.compare = Some(Arc::new(std::sync::Mutex::new(CompareRun { running: false, progress: String::new(), report: Some(crate::compare::Report::sample()) })));
+            }
+            Ok("editor") => {
+                if let Some(p) = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).map(|i| PathBuf::from(&i.path)) {
+                    app.open_editor_file(&p, cx);
+                }
+            }
+            // The editor with turned, selected drawings (and the colour panel open: "editor-colors").
+            Ok(w @ ("editor-select" | "editor-colors")) => {
+                if let Some(p) = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).map(|i| PathBuf::from(&i.path)) {
+                    app.open_editor_file(&p, cx);
+                    if let Some(ed) = &app.editor {
+                        ed.update(cx, |ed, _| ed.preview_drawing());
+                    }
+                    if w == "editor-colors" {
+                        crate::colorpick::PREVIEW_OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            // Leaving the editor with edits not saved: the question.
+            Ok("editor-leave") => {
+                if let Some(p) = app.items.iter().find(|i| i.kind == Kind::Image && i.exists()).map(|i| PathBuf::from(&i.path)) {
+                    app.open_editor_file(&p, cx);
+                    if let Some(ed) = &app.editor {
+                        ed.update(cx, |ed, _| ed.changed = true);
+                    }
+                    app.ask_leave(Leave::Close);
+                }
+            }
+            _ => {}
+        }
+        // Preview of the hotkey prompt, for checking how it looks.
+        if std::env::var_os("SHARECRAB_PREVIEW_HOTKEY_PROMPT").is_some() {
+            app.hotkey_problems = vec!["Print Screen (Capture entire screen)".into(), "Ctrl + Print Screen (Capture region)".into()];
+            // "tried" shows the prompt as it looks after a take-over that didn't free every key.
+            let tried = std::env::var("SHARECRAB_PREVIEW_HOTKEY_PROMPT").is_ok_and(|v| v == "tried");
+            app.takeover = Some(Takeover { snipping: true, sharex: true, tried });
+        }
+        if imported > 0 && app.shot.is_none() {
+            app.toast(format!("Added {imported} earlier captures to your history (files stay where they are)."), false);
+        }
+        if app.shot.is_none() {
+            app.read_pictures();
+        }
+        crate::trace("app ready");
+        app
+    }
+
+    /// Start reading the text in pictures, on a thread of its own for as long as Sharecrab runs.
+    pub(super) fn read_pictures(&mut self) {
+        let (wake, woken) = std::sync::mpsc::channel();
+        let (index, shared) = (self.index.clone(), self.shared.clone());
+        let work = move || {
+            // Another copy of Sharecrab that was open wrote its own settings over the no.
+            if index.was_switched_off() {
+                if let Ok(mut s) = shared.settings.lock() {
+                    s.search_pictures = false;
+                }
+            }
+            loop {
+                let on = shared.settings().search_pictures;
+                if let Err(e) = index.switch(on) {
+                    shared.send(Event::Failed(text_trouble(on, &e)));
+                }
+                // (Unless the switch was used meanwhile.)
+                if shared.settings().search_pictures == on {
+                    break;
+                }
+            }
+            let _ = index.check();
+            let last = std::cell::Cell::new((0, 0));
+            crate::textread::work(&index, &woken, crate::textread::good_moment, |n, all| {
+                if last.replace((n, all)) != (n, all) {
+                    shared.send(Event::PicturesRead(n, all));
+                }
+            });
+        };
+        self.reader = std::thread::Builder::new().name("text search".into()).spawn(work).ok().map(|_| wake);
+    }
+
+    /// There may be a picture to read.
+    pub(super) fn wake_reader(&self) {
+        if let Some(r) = &self.reader {
+            let _ = r.send(());
+        }
+    }
+
+    /// A new capture's window, for the search.
+    pub(super) fn keep_window(&mut self, item: &Item) {
+        if !item.window.is_empty() {
+            // (Without it, it's found by its name and its text.)
+            let _ = self.index.window(item);
+            self.search.stale();
+        }
+    }
+
+    /// Do something that changes a picture or takes it from the history: its text goes first.
+    pub(super) fn change_picture<T>(&mut self, path: &Path, what: impl FnOnce() -> T) -> T {
+        let name = tasks::one_name(path);
+        let ids: Vec<u64> = self.items.iter().filter(|i| tasks::one_name(Path::new(&i.path)) == name).map(|i| i.id).collect();
+        self.search.forget(&ids);
+        self.index.change(&[path], what)
+    }
+
+    /// Once the window is there: events come in as they're sent, and what waited from the start.
+    pub(super) fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wake = self.shared.wake.clone();
+        cx.spawn(async move |this, cx| loop {
+            wake.wait().await;
+            if this.update(cx, |app, cx| app.woken(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+        // A silent update waits for a quiet moment: looked at again every minute.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(60)).await;
+            let looked = this.update(cx, |app, cx| {
+                app.tell_failure();
+                app.show_waiting(cx);
+                app.silent_update(cx);
+            });
+            if looked.is_err() {
+                break;
+            }
+        })
+        .detach();
+        // A fresh start with a downloaded update waiting: the update window says so.
+        if self.update_ready.is_some() && !self.updates_itself() {
+            self.show_update_window(cx);
+        }
+        if self.shot.is_some() {
+            self.take_picture(window, cx);
+        }
+        self.shared.wake.wake();
+    }
+
+    pub(super) fn woken(&mut self, cx: &mut Context<Self>) {
+        self.no_glass = crate::glass::missing();
+        if self.on_glass != self.glass.as_ref().is_some_and(|g| g.state() == crate::glass::State::Shown) {
+            cx.notify();
+        }
+        let shown = self.shot.is_some() || visible(self.hwnd);
+        if !shown {
+            self.glass_samples.tidy(false, cx);
+        }
+        self.thumbs.poll(shown, cx);
+        self.handle_events(cx);
+        if self.looked != (self.items.len(), self.items.first().map(|i| i.id)) {
+            self.look_for_files(cx);
+        }
+        self.silent_update(cx);
+        // The helper thread can change the last region; kept lazily.
+        let s = self.shared.settings();
+        if self.shot.is_none() && s.last_region != self.saved_region {
+            self.saved_region = s.last_region;
+            s.save();
+        }
+        cx.notify();
+    }
+
+    /// Small pictures on the disk go when their picture is changed or gone, or no longer in the history.
+    pub(super) fn tidy_thumbs(&self, cx: &mut Context<Self>) {
+        if self.shot.is_none() {
+            let paths: Vec<String> = self.items.iter().map(|i| i.path.clone()).collect();
+            cx.background_spawn(async move { crate::thumbs::keep_only(&paths) }).detach();
+        }
+    }
+
+    /// Which files are gone. Asked in the background: a question to the disk for each picture in
+    /// each frame makes scrolling slow.
+    pub(super) fn look_for_files(&mut self, cx: &mut Context<Self>) {
+        self.looked = (self.items.len(), self.items.first().map(|i| i.id));
+        let paths: Vec<String> = self.items.iter().map(|i| i.path.clone()).collect();
+        let job = cx.background_spawn(async move { paths.into_iter().filter(|p| !Path::new(p).exists()).collect() });
+        let index = self.reader.is_some().then(|| self.index.clone());
+        cx.spawn(async move |this, cx| {
+            let gone = job.await;
+            let _ = this.update(cx, |app: &mut App, cx| {
+                if app.gone != gone {
+                    // Those that are back get their small pictures now.
+                    for back in app.gone.difference(&gone) {
+                        app.thumbs.forget(back, cx);
+                    }
+                    app.gone = gone;
+                    cx.notify();
+                }
+            });
+            // The text of what was changed or deleted goes, and what's new is read.
+            if let Some(index) = index {
+                let _ = cx.background_spawn(async move { index.check() }).await;
+                let _ = this.update(cx, |app: &mut App, cx| {
+                    app.search.stale();
+                    app.wake_reader();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}

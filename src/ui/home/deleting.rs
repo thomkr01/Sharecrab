@@ -1,0 +1,112 @@
+//! Deleting a capture, here and online.
+
+use super::*;
+
+impl App {
+    pub(in crate::ui) fn delete_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let answer = App::with(cx, |app, yes: bool, _, cx| app.delete_asked(yes, cx));
+        let (gone, it) = self.deleting.as_ref()?;
+        let name = it.file_name();
+        let count = |f: fn(&str) -> bool| it.uploads.iter().filter(|(_, k)| f(k)).count();
+        let pages = count(|k| crate::upload::delete_page(k).is_some());
+        let kept = count(str::is_empty);
+        let direct = it.uploads.len() - pages - kept;
+        let (what, yes) = match gone {
+            Gone::File if it.deletable() => (format!("{name} goes to the Recycle Bin. Its online copy stays, and so does its line in the history, to delete that copy later."), "Delete"),
+            Gone::File if !it.url.is_empty() => (format!("{name} goes to the Recycle Bin. Its online copy stays online."), "Delete"),
+            Gone::File => (format!("{name} goes to the Recycle Bin."), "Delete"),
+            Gone::Entry => (format!("If {name} is still online, it stays there, and Sharecrab can't delete it any more."), "Remove"),
+            Gone::Online => {
+                let mut what = match direct {
+                    0 => String::new(),
+                    1 => format!("An online copy of {name} is deleted. Its link stops working. "),
+                    n => format!("{n} online copies of {name} are deleted. Their links stop working. "),
+                };
+                if pages > 0 {
+                    what += &format!("The page that deletes {} of {name} opens in your browser. ", if direct > 0 { "another online copy" } else { "the online copy" });
+                }
+                if kept > 0 {
+                    what += "Another online copy can't be deleted and stays online.";
+                }
+                (what.trim_end().to_string(), if direct > 0 { "Delete" } else { "Open page" })
+            }
+        };
+        Some(ask_delete(what, yes, answer).into_any_element())
+    }
+
+    /// The question's answer.
+    pub(in crate::ui) fn delete_asked(&mut self, yes: bool, cx: &mut Context<Self>) {
+        let Some((gone, it)) = self.deleting.take().filter(|_| yes) else { return };
+        let (owner, id) = (self.hwnd, it.id);
+        let used = tasks::InUse::start(Path::new(&it.path));
+        if matches!(gone, Gone::File) {
+            self.search.forget(&self.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&it.path)).map(|i| i.id).collect::<Vec<_>>());
+        }
+        match gone {
+            Gone::Entry => self.remove_item(id, cx),
+            Gone::Online => self.delete_online(it, cx),
+            // The file leaves the list once it's gone, unless its line holds what deletes its upload.
+            Gone::File => in_background(cx, move || crate::viewer::recycle(Path::new(&it.path), owner).then_some(()), move |app, (), cx| {
+                drop(used);
+                if app.items.iter().any(|i| i.id == id && !i.deletable()) {
+                    app.remove_item(id, cx);
+                }
+                app.look_for_files(cx);
+                app.tidy_thumbs(cx);
+            }),
+        }
+    }
+
+    /// Delete a file's uploads. A link goes only when its host said the upload is gone.
+    pub(super) fn delete_online(&mut self, it: Item, cx: &mut Context<Self>) {
+        let total = it.uploads.len();
+        let (pages, keys): (Vec<String>, Vec<String>) = it.uploads.into_iter().map(|(_, k)| k).filter(|k| !k.is_empty()).partition(|k| crate::upload::delete_page(k).is_some());
+        if !pages.is_empty() {
+            pages.iter().filter_map(|k| crate::upload::delete_page(k)).for_each(tasks::open_url);
+            self.toast("Delete it on the page in your browser. Its link stays here: Sharecrab can't see whether it's deleted.", false);
+        }
+        if keys.is_empty() {
+            return;
+        }
+        self.toast("Deleting the online copy\u{2026}", false);
+        let (s, id) = (self.shared.settings(), it.id);
+        self.deleting_online.push(id);
+        let work = move || Some(keys.into_iter().map(|k| (crate::upload::remove(&s, &k), k)).collect::<Vec<_>>());
+        in_background(cx, work, move |app, done, _| {
+            app.deleting_online.retain(|i| *i != id);
+            let mut gone = 0;
+            for (r, key) in done {
+                match r {
+                    Ok(()) => {
+                        gone += 1;
+                        if let Some(it) = app.items.iter_mut().find(|i| i.id == id) {
+                            it.upload_gone(&key);
+                            history::append(it);
+                        }
+                    }
+                    Err(e) => app.shared.send(Event::Failed(format!("Couldn't delete the online copy: {e}"))),
+                }
+            }
+            if gone > 0 {
+                app.toast(if total == 1 { "Online copy deleted.".to_string() } else { format!("{gone} of {total} online copies deleted.") }, false);
+            }
+            // The after-upload window closes when its own link is gone.
+            let left = |url: &str| app.items.iter().any(|i| i.id == id && (i.url == url || i.uploads.iter().any(|(l, _)| l == url)));
+            if app.after_upload.as_ref().is_some_and(|v| v.item.id == id && !left(&v.url)) {
+                app.after_upload = None;
+            }
+        });
+    }
+
+    pub(in crate::ui) fn remove_item(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(pos) = self.items.iter().position(|i| i.id == id) {
+            let it = self.items.remove(pos);
+            self.thumbs.forget(&it.path, cx);
+            let mut all = self.items.clone();
+            all.reverse();
+            self.search.forget(&[id]);
+            self.change_picture(Path::new(&it.path), || history::rewrite(&all));
+            self.tidy_thumbs(cx);
+        }
+    }
+}

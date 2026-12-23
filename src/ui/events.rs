@@ -1,0 +1,439 @@
+//! What the rest of Sharecrab tells the window.
+
+use super::*;
+
+impl App {
+    pub(super) fn handle_events(&mut self, cx: &mut Context<Self>) {
+        while let Ok(e) = self.rx.try_recv() {
+            match e {
+                Event::Captured(item) => {
+                    let s = self.shared.settings();
+                    // A picture: its toast in the corner (instead of the notification).
+                    let toasted = s.toast_preview && item.kind == Kind::Image;
+                    if toasted {
+                        let (path, shared) = (PathBuf::from(&item.path), self.shared.clone());
+                        std::thread::spawn(move || {
+                            if let Ok(img) = crate::imgtools::open(&path) {
+                                crate::toast::show(img, Box::new(move || shared.send(tasks::Event::EditFile(path.clone()))));
+                            }
+                        });
+                    }
+                    // A replay is saved in the middle of a game: nothing comes up over it.
+                    let in_a_game = item.source == crate::record::REPLAY && crate::gamecap::fullscreen_foreground().is_some();
+                    if s.show_notification && item.kind != Kind::File && !toasted && !in_a_game {
+                        let title = match item.kind {
+                            Kind::Image => "Screenshot saved",
+                            Kind::Video => "Recording saved",
+                            Kind::Gif => "GIF saved",
+                            Kind::File => "File added",
+                        };
+                        crate::native::announce(title, &item.path);
+                    }
+                    // The folder has room again.
+                    if self.full_told.as_ref().is_some_and(|f| Path::new(&item.path).starts_with(f)) {
+                        self.full_told = None;
+                    }
+                    history::append(&item);
+                    self.keep_window(&item);
+                    // Saved over one that was there.
+                    let same: Vec<String> = self.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&item.path)).map(|i| i.path.clone()).collect();
+                    if !same.is_empty() {
+                        same.iter().for_each(|p| self.thumbs.forget(p, cx));
+                        self.search.let_go();
+                        self.tidy_thumbs(cx);
+                    }
+                    self.items.insert(0, item);
+                }
+                Event::Uploaded { item, url, key, copied } => {
+                    // Removed from the history meanwhile: back again, as its line holds what deletes it.
+                    if key.is_some() && !self.items.iter().any(|i| i.id == item.id) {
+                        self.items.insert(0, (*item).clone());
+                    }
+                    if let Some(it) = self.items.iter_mut().find(|i| i.id == item.id) {
+                        it.uploaded(url.clone(), key);
+                        history::append(it);
+                    }
+                    let (said, error) = uploaded_text(&url, copied);
+                    if error { self.fail(said) } else { self.toast(said, false) }
+                }
+                Event::Failed(m) => self.fail(m),
+                Event::Move(job) => {
+                    let mut held = Holding { app: self, old: Vec::new() };
+                    job(&mut held);
+                    for old in held.old {
+                        self.thumbs.forget(&old, cx);
+                    }
+                }
+                Event::MoveEnded(r) => self.move_ended(r, cx),
+                Event::MoveOn(from, to) => {
+                    if movefiles::same_place(&to, &self.shared.settings().screenshots_root()) {
+                        self.start_move(from, to);
+                    } else {
+                        // Another folder was chosen before that one ended.
+                        movefiles::forget(&settings::data_dir());
+                        self.move_from.extend(from.into_iter().chain([to]));
+                        self.ask_to_move(cx);
+                    }
+                }
+                Event::UpdateFailed(m) => {
+                    // The update card goes, and Sharecrab's window tells why.
+                    self.update_downloading = false;
+                    if let Ok(mut v) = dialogs::UPDATE_INSTALLING.lock() {
+                        *v = None;
+                    }
+                    self.update_hidden = true;
+                    self.bring_to_front(cx);
+                    self.toast(m, true)
+                }
+                Event::Status(m) => self.toast(m, false),
+                Event::PicturesRead(n, all) => {
+                    self.read = (n, all);
+                    self.search.stale();
+                }
+                Event::FileGone => {
+                    self.search.let_go();
+                    self.look_for_files(cx);
+                    self.tidy_thumbs(cx);
+                }
+                Event::Recording(r) => {
+                    // (One that's saved now doesn't end the next one.)
+                    self.recording = r || crate::native::recording();
+                    if r {
+                        self.toast("Recording… press the same hotkey again (or Stop) to finish.", false);
+                    }
+                }
+                // The helper has shown it; it's drawn again after this.
+                Event::ShowWindow => {}
+                Event::AskUpdate => {
+                    if self.offered().is_some() && self.page != Page::About && !self.update_downloading && !self.update_started {
+                        self.show_update_window(cx);
+                    }
+                }
+                Event::CaptureOver => {
+                    self.tell_failure();
+                    self.show_waiting(cx);
+                }
+                Event::NotSaved(n) => self.not_saved(*n, cx),
+                Event::Exit { ask: true } => self.leave_all(Leave::Quit, cx),
+                #[cfg(windows)]
+                Event::LookAgain => {
+                    let asks = |l: &Option<Leave>| matches!(l, Some(Leave::Quit));
+                    let on = self.quitting || self.opening > 0 || asks(&self.leaving) || self.waiting.as_ref().is_some_and(|w| asks(&w.then)) || tasks::working();
+                    crate::native::ON_THE_WAY_OUT.store(on, std::sync::atomic::Ordering::SeqCst);
+                    let waits = self.holds() || self.import.as_ref().is_some_and(|i| i.running);
+                    crate::native::SOMETHING_WAITS.store(waits, std::sync::atomic::Ordering::SeqCst);
+                }
+                // (A picture that's still being opened counts too.)
+                Event::Exit { ask: false } if self.opening > 0 => {
+                    let shared = self.shared.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(100));
+                        shared.send(Event::Exit { ask: false });
+                    });
+                }
+                Event::Exit { ask: false } => {
+                    self.forced = true;
+                    self.save_all(cx);
+                    self.quit(cx);
+                }
+                Event::Analysis(r) => match r {
+                    Ok(text) => {
+                        self.ocr = Some(OcrView { title: "What the picture shows", text, copied: false, link: 0 });
+                        self.bring_to_front(cx);
+                    }
+                    Err(e) => self.fail(format!("Couldn't analyse the picture: {e}")),
+                },
+                Event::OcrText(r) => {
+                    match r {
+                        Ok((text, _)) if text.trim().is_empty() => self.fail("No text was found in that area.".into()),
+                        Ok((text, mut copied)) => {
+                            let s = self.shared.settings();
+                            let in_game = s.never_leave_fullscreen && crate::gamecap::fullscreen_foreground().is_some();
+                            if in_game {
+                                // Popping up now would throw the game out of fullscreen: copy the
+                                // text and leave it waiting in the window for later.
+                                copied = copied || tasks::copy_text(&text);
+                                crate::native::message(
+                                    if copied { "Text copied" } else { "Text found" },
+                                    &format!("{} — open Sharecrab to see it all.", text.chars().take(80).collect::<String>()),
+                                );
+                                self.ocr = Some(OcrView { title: "Text from your screenshot", text, copied, link: 0 });
+                            } else {
+                                self.ocr = Some(OcrView { title: "Text from your screenshot", text, copied, link: 0 });
+                                self.bring_to_front(cx);
+                            }
+                        }
+                        Err(e) => self.fail(format!("Couldn't read the text: {e}")),
+                    }
+                }
+                Event::ShareXImported(out) => {
+                    let mut out = *out;
+                    let before = self.shared.settings().screenshots_root();
+                    if let Ok(mut g) = self.shared.settings.lock() {
+                        out.onto(&g, &self.items);
+                        *g = out.settings.clone();
+                    }
+                    out.settings.save();
+                    self.themed(&out.settings, cx);
+                    *self.items = out.items;
+                    let mut oldest_first = self.items.clone();
+                    oldest_first.reverse();
+                    history::rewrite(&oldest_first);
+                    crate::native::reload_hotkeys();
+                    self.import = None;
+                    self.import_report = Some((out.done, out.skipped));
+                    self.folder_changed(before, cx);
+                }
+                // No window comes any more: the capture is saved as it is.
+                Event::EditCapture(b) | Event::AfterCaptureWindow(b) if self.quitting => {
+                    let (img, pending) = *b;
+                    self.save_at_exit(img, pending, cx);
+                }
+                Event::EditCapture(b) => {
+                    let (img, pending) = *b;
+                    self.open_editor(crate::editor::Editor::new(img, None, Some(pending)), cx);
+                }
+                Event::Pin(img) => self.add_pin(*img, cx),
+                Event::ShowQr(text) => {
+                    self.show_qr(QrView::new(text, false), cx);
+                    if crate::gamecap::fullscreen_foreground().is_none() {
+                        self.bring_to_front(cx);
+                    }
+                }
+                Event::QrFound(codes) => {
+                    if codes.is_empty() {
+                        self.fail("No QR code was found in that area.".into());
+                    } else {
+                        let text = codes.join("\n");
+                        let copied = tasks::copy_text(&text);
+                        self.ocr = Some(OcrView { title: "QR code", text, copied, link: 0 });
+                        if crate::gamecap::fullscreen_foreground().is_none() {
+                            self.bring_to_front(cx);
+                        }
+                    }
+                }
+                Event::ColorPicked(hex, copied) => {
+                    self.toast(if copied { format!("Colour {hex} copied") } else { format!("Colour {hex}: couldn't copy it to the clipboard.") }, !copied);
+                    crate::native::message(if copied { "Colour copied" } else { "Colour picked" }, &hex);
+                }
+                Event::ClosePins => self.close_pins(cx),
+                Event::AfterCaptureWindow(b) => {
+                    let (img, pending) = *b;
+                    if self.shot.is_none() {
+                        let img = Arc::new(img);
+                        self.reviews.push((img.clone(), pending.clone()));
+                        let shared = self.shared.clone();
+                        let dark = shared.settings().dark_theme;
+                        std::thread::spawn(move || {
+                            let steps = pending.steps.clone().unwrap_or_default();
+                            let choice = capture_review::ask(&img, &steps, dark);
+                            shared.send(Event::CaptureReviewed(Box::new((img, pending, choice))));
+                        });
+                        continue;
+                    }
+                    self.after_view.push_back(AfterView { img, pending });
+                    self.bring_to_front(cx);
+                }
+                // (Saved already when Sharecrab was told to end.)
+                Event::CaptureReviewed(_) if self.quitting => {}
+                Event::CaptureReviewed(b) => {
+                    let (img, mut pending, choice) = *b;
+                    self.reviews.retain(|(r, _)| !Arc::ptr_eq(r, &img));
+                    let img = Arc::unwrap_or_clone(img);
+                    match choice {
+                        Ok(Some(steps)) => {
+                            pending.steps = Some(steps);
+                            self.apply_capture(AfterView { img, pending }, cx);
+                        }
+                        Ok(None) => self.toast("Capture dropped.", false),
+                        Err(e) => {
+                            self.toast(format!("Could not open GPUI preview. {e}"), true);
+                            self.after_view.push_back(AfterView { img, pending });
+                            self.bring_to_front(cx);
+                        }
+                    }
+                }
+                Event::UpdateReady(r) => {
+                    self.update_checking = false;
+                    let v = r.version.clone();
+                    // (Already asked while it was still downloading.)
+                    let told = self.update.as_ref().is_some_and(|u| u.version == v);
+                    // Its notes, for the update question.
+                    self.update = Some(*r);
+                    let new = !told && self.update_ready.as_deref() != Some(v.as_str());
+                    // Updating by itself: no window or notice; it installs quietly (see silent_update).
+                    if self.updates_itself() {
+                        self.update_ready = Some(v);
+                        continue;
+                    }
+                    if new {
+                        crate::native::update_notice(&v, true, self.shared.settings().notify_update);
+                    }
+                    self.update_ready = Some(v);
+                    if new && self.page != Page::About {
+                        self.show_update_window(cx);
+                    }
+                }
+                Event::EditFile(p) => self.open_editor_file(&p, cx),
+                Event::View(p) => {
+                    self.opening += 1;
+                    let this = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let title = crate::viewer::title(&p);
+                        own_window(cx, &title, crate::viewer::SIZE, Some(crate::viewer::LEAST), Comes::InFront, move |window, cx| cx.new(|cx| crate::viewer::Viewer::new(p, true, window, cx)));
+                        let _ = this.update(cx, |app, _| app.opening -= 1);
+                    });
+                }
+                Event::OpenAbout => {
+                    // The About page's update card says the rest (no extra window on top).
+                    self.update_hidden = true;
+                    self.go(Page::About);
+                    self.bring_to_front(cx);
+                }
+                Event::UpdateStatus(note) => {
+                    self.update_checking = false;
+                    self.update_note = Some(note);
+                }
+                Event::UpdateAvailable(r) => {
+                    // The hourly check finding the version already told about: nothing new to say
+                    // (asked by hand, it's said again).
+                    let asked = std::mem::replace(&mut self.update_checking, false);
+                    let known = self.update.as_ref().is_some_and(|u| u.version == r.version);
+                    self.update_note = Some(format!("Version {} is available.", r.version));
+                    if known && !asked {
+                        self.update = Some(*r);
+                        continue;
+                    }
+                    // The downloaded version is an older one: not that one any more.
+                    if r.setup.is_some() && self.update_ready.as_deref().is_some_and(|v| v != r.version) {
+                        self.update_ready = None;
+                    }
+                    // (Updating by itself, the question in the open window is enough.)
+                    if self.page != Page::About && !(self.updates_itself() && visible(self.hwnd)) {
+                        crate::native::update_notice(&r.version, false, self.shared.settings().notify_update && !self.updates_itself());
+                    }
+                    self.update = Some(*r);
+                    // Asked from the About page, its button says "Download and install"; otherwise a window tells.
+                    if self.page == Page::About {
+                        self.update_hidden = true;
+                    } else {
+                        self.show_update_window(cx);
+                    }
+                }
+                Event::AfterUpload(b) => {
+                    let (item, url) = *b;
+                    self.after_upload = Some(AfterUploadView { item, url });
+                    if crate::gamecap::fullscreen_foreground().is_none() {
+                        self.bring_to_front(cx);
+                    }
+                }
+                Event::BeforeUpload(b) => {
+                    let (item, delete) = *b;
+                    self.before_view.push_back(BeforeView { item, delete });
+                    if crate::gamecap::fullscreen_foreground().is_none() {
+                        self.bring_to_front(cx);
+                    }
+                }
+                Event::ClipboardPreview(show) => match tasks::read_clipboard() {
+                    Some(c) => {
+                        self.clip = Some(ClipView::new(c));
+                        if show {
+                            self.bring_to_front(cx);
+                        }
+                    }
+                    None => self.toast("The clipboard has no picture, file or text to upload.", true),
+                },
+                Event::OpenPage(a) => match a {
+                    settings::Action::OpenHistory => self.go(Page::History),
+                    settings::Action::OpenImageHistory => self.go(Page::Home),
+                    settings::Action::OpenEditor if self.editor.is_some() => self.show_editor(cx),
+                    settings::Action::OpenEditor => home::pick_picture(cx, App::open_editor_file),
+                    settings::Action::BorderlessPicker => {
+                        self.tool_page.tool = crate::toolpage::Tool::Borderless;
+                        self.go(Page::Tools);
+                    }
+                    settings::Action::VideoConverter => {
+                        self.tool_page.tool = crate::toolpage::Tool::VideoConvert;
+                        self.go(Page::Tools);
+                    }
+                    _ => self.go(Page::Tools),
+                },
+                Event::Shrunk { id, bytes } => {
+                    // (Not when it was edited since.)
+                    let is = |i: &Item| i.id == id && std::fs::metadata(&i.path).is_ok_and(|m| m.len() == bytes);
+                    if let Some(it) = self.items.iter_mut().find(|i| is(i)) {
+                        it.bytes = bytes;
+                        history::append(it);
+                    }
+                    self.tidy_thumbs(cx);
+                }
+                Event::AutoCapture(on) => {
+                    self.auto_capture = on;
+                    let secs = self.shared.settings().auto_capture_secs;
+                    self.toast(if on { format!("Auto capture on: every {secs} s. Same hotkey or menu to stop.") } else { "Auto capture off.".to_string() }, false);
+                }
+                Event::HotkeyProblems(p) => {
+                    if p.is_empty() {
+                        if self.takeover.is_some() {
+                            self.toast("All hotkeys are Sharecrab's now.", false);
+                        }
+                        self.takeover = None;
+                    } else {
+                        // Ask (in a centered window) whether to take the keys back.
+                        let tried = self.takeover.as_ref().map(|t| t.tried).unwrap_or(false);
+                        self.takeover = Some(Takeover::detect(&p, tried));
+                        if self.hwnd != 0 {
+                            crate::native::message(
+                                "Some hotkeys are taken",
+                                "Open Sharecrab to take them over or pick other keys.",
+                            );
+                        }
+                    }
+                    self.hotkey_problems = p;
+                }
+            }
+        }
+    }
+
+    pub(super) fn upload_path(&mut self, p: &Path) {
+        if p.is_dir() {
+            return self.upload_folder(p.to_path_buf());
+        }
+        if !p.is_file() {
+            return;
+        }
+        let kind = match p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+            Some("png" | "jpg" | "jpeg" | "webp" | "bmp") => Kind::Image,
+            Some("gif") => Kind::Gif,
+            Some("mp4" | "webm" | "mkv") => Kind::Video,
+            _ => Kind::File,
+        };
+        let item = Item {
+            id: history::new_id(),
+            kind,
+            path: p.to_string_lossy().into_owned(),
+            time: crate::naming::now().text(),
+            unix: crate::naming::unix_time(),
+            url: String::new(),
+            uploads: Vec::new(),
+            source: "Upload".into(),
+            width: 0,
+            height: 0,
+            bytes: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+            window: String::new(),
+        };
+        history::append(&item);
+        self.items.insert(0, item.clone());
+        tasks::start_upload(self.shared.clone(), item);
+    }
+
+    // ------------------------------------------------------------- right side
+
+    /// Open a page in the main area (the menu item's own place).
+    /// The tools page with this video chosen for the converter.
+    pub(super) fn convert_video(&mut self, video: PathBuf) {
+        self.tool_page.set_tool(crate::toolpage::Tool::VideoConvert);
+        self.tool_page.set_files(vec![video]);
+        self.go(Page::Tools);
+    }
+}
