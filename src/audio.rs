@@ -211,10 +211,12 @@ pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chun
                 let ended = unsafe { capture_device(&source, &mut t, volume, &stop) };
                 let worked = from.elapsed() > LOOK_AGAIN;
                 if let Source::Microphone(_) = source {
-                    match &ended {
-                        Err(_) if worked => told.store(false, Ordering::SeqCst),
-                        Err(why) if !told.swap(true, Ordering::SeqCst) => crate::tasks::failed(without_microphone(why)),
-                        _ => {}
+                    if worked {
+                        told.store(false, Ordering::SeqCst);
+                    }
+                    // (One that worked is tried again first.)
+                    if let Some(why) = ended.as_ref().err().filter(|_| !worked && !told.swap(true, Ordering::SeqCst)) {
+                        crate::tasks::failed(without_microphone(why));
                     }
                 }
                 // Lost just now: at once. Not there: every few seconds.
@@ -242,6 +244,7 @@ fn without_microphone(why: &str) -> String {
 static MICROPHONES: AtomicUsize = AtomicUsize::new(0);
 
 /// A microphone is really open now: Sharecrab hears it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn microphone_open() -> bool {
     MICROPHONES.load(Ordering::SeqCst) > 0
 }

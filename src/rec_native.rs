@@ -2554,8 +2554,8 @@ impl Direct {
 
     /// While no pictures are taken: only give screenshots theirs.
     fn answer(&mut self) {
-        if self.d.asked() {
-            self.d.poll(self.cursor);
+        if self.d.asked() && self.d.poll(self.cursor).is_none() {
+            self.d.reopen();
         }
     }
 
