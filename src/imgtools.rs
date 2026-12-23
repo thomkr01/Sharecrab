@@ -489,22 +489,47 @@ pub fn compare(a: &RgbaImage, b: &RgbaImage) -> Result<(f64, RgbaImage), String>
     Ok((same as f64 / (a.width() as f64 * a.height() as f64), crate::testimage::difference_picture(a, b)))
 }
 
-/// The picture again without anything but its pixels (no camera data, places, comments).
+/// The endings of the pictures `strip` takes.
+pub const STRIPPED: &[&str] = &[
+    "png", "jpg", "jpeg", "webp",
+    #[cfg(windows)] "heic",
+    #[cfg(windows)] "heif",
+];
+
+/// Camera data that only says which way up a picture is, when the file says so.
+fn only_turn(path: &Path) -> Option<[u8; 26]> {
+    let mut decoder = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let turn = decoder.orientation().ok()?.to_exif();
+    let mut data = *b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\0\0\0\0\0\0\0";
+    data[19] = turn;
+    (turn != 1).then_some(data)
+}
+
+/// The picture again without anything but its pixels and which way up it is (no camera data, places,
+/// comments). An iPhone photo becomes a JPEG.
 pub fn strip(path: &Path) -> Result<PathBuf, String> {
-    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    let out = beside(path, "no metadata", &ext);
+    if is_photo(path) {
+        let out = beside(path, "no metadata", "jpg");
+        save(&open(path)?, &out, 100)?;
+        return Ok(out);
+    }
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
-    let clean = match ext.as_str() {
-        "jpg" | "jpeg" => strip_jpeg(&data).ok_or("not a JPEG file")?,
-        "png" => strip_png(&data).ok_or("not a PNG file")?,
-        _ => return Err("only PNG and JPEG files".into()),
+    let turn = only_turn(path);
+    // (What it is, not what its name says.)
+    let (clean, ext) = match image::guess_format(&data) {
+        Ok(image::ImageFormat::Jpeg) => (strip_jpeg(&data, turn), "jpg"),
+        Ok(image::ImageFormat::Png) => (strip_png(&data, turn), "png"),
+        Ok(image::ImageFormat::WebP) => (strip_webp(&data, turn), "webp"),
+        _ => return Err(format!("only {} files", STRIPPED.join(", "))),
     };
-    std::fs::write(&out, clean).map_err(|e| e.to_string())?;
+    let out = beside(path, "no metadata", ext);
+    std::fs::write(&out, clean.ok_or("the picture is damaged")?).map_err(|e| e.to_string())?;
     Ok(out)
 }
 
-/// Segments that only describe the picture are left out; the picture data is copied as it is.
-fn strip_jpeg(d: &[u8]) -> Option<Vec<u8>> {
+/// Only what makes the picture is kept, copied as it is. What comes after its end goes too: phones
+/// put a short video or more pictures there, with a place of their own.
+fn strip_jpeg(d: &[u8], mut turn: Option<[u8; 26]>) -> Option<Vec<u8>> {
     if !d.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
@@ -512,27 +537,53 @@ fn strip_jpeg(d: &[u8]) -> Option<Vec<u8>> {
     let mut i = 2;
     while i + 4 <= d.len() && d[i] == 0xFF {
         let m = d[i + 1];
-        let len = u16::from_be_bytes([d[i + 2], d[i + 3]]) as usize;
-        let end = i + 2 + len;
-        if end > d.len() {
-            return None;
+        // (Any number of these may stand before a marker.)
+        if m == 0xFF {
+            i += 1;
+            continue;
         }
-        // APP1 and APP3-13, APP15 and comments go. JFIF (APP0), the colour profile (APP2) and
-        // Adobe's colour marker (APP14) change how the picture looks, so they stay.
-        let drop = m == 0xFE || m == 0xE1 || (0xE3..=0xED).contains(&m) || m == 0xEF;
-        if !drop {
+        let end = i + 2 + u16::from_be_bytes([d[i + 2], d[i + 3]]) as usize;
+        let body = d.get(i + 4..end)?;
+        // JFIF (APP0), the colour profile (APP2) and Adobe's colour marker (APP14) change how the
+        // picture looks. The other APPs and comments go.
+        let keep = match m {
+            0xE0 => body.starts_with(b"JFIF\0"),
+            0xE2 => body.starts_with(b"ICC_PROFILE\0"),
+            0xEE => true,
+            0xE1..=0xEF | 0xFE => false,
+            _ => true,
+        };
+        if keep {
+            // (JFIF comes first.)
+            if let Some(t) = turn.take_if(|_| m != 0xE0) {
+                out.extend_from_slice(&[0xFF, 0xE1, 0, 2 + 6 + 26]);
+                out.extend_from_slice(b"Exif\0\0");
+                out.extend_from_slice(&t);
+            }
             out.extend_from_slice(&d[i..end]);
         }
         i = end;
         if m == 0xDA {
-            out.extend_from_slice(&d[i..]);
-            return Some(out);
+            // The picture's data goes on until a marker other than those that are part of it.
+            let next = d[i..].windows(2).position(|w| w[0] == 0xFF && !matches!(w[1], 0 | 0xD0..=0xD7 | 0xFF));
+            let Some(next) = next.map(|n| i + n) else {
+                // (The file was cut off.)
+                out.extend_from_slice(&d[i..]);
+                return Some(out);
+            };
+            out.extend_from_slice(&d[i..next]);
+            i = next;
+            if d[i + 1] == 0xD9 {
+                out.extend_from_slice(&[0xFF, 0xD9]);
+                return Some(out);
+            }
         }
     }
     None
 }
 
-fn strip_png(d: &[u8]) -> Option<Vec<u8>> {
+/// Only the parts that make the picture are kept.
+fn strip_png(d: &[u8], mut turn: Option<[u8; 26]>) -> Option<Vec<u8>> {
     if !d.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
     }
@@ -544,8 +595,18 @@ fn strip_png(d: &[u8]) -> Option<Vec<u8>> {
         if end > d.len() {
             return None;
         }
-        if !matches!(&d[i + 4..i + 8], b"tEXt" | b"zTXt" | b"iTXt" | b"eXIf" | b"tIME") {
+        const KEPT: [&[u8; 4]; 18] = [
+            b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"cICP", b"mDCV", b"cLLI", b"sBIT", b"bKGD", b"pHYs", b"acTL", b"fcTL", b"fdAT",
+        ];
+        if KEPT.iter().any(|k| d[i + 4..i + 8] == **k) {
             out.extend_from_slice(&d[i..end]);
+        }
+        // (Right after the first one, the header.)
+        if let Some(t) = turn.take() {
+            let named = [&b"eXIf"[..], &t].concat();
+            out.extend_from_slice(&26u32.to_be_bytes());
+            out.extend_from_slice(&named);
+            out.extend_from_slice(&(!crc32(!0, &named)).to_be_bytes());
         }
         if &d[i + 4..i + 8] == b"IEND" {
             return Some(out);
@@ -553,6 +614,47 @@ fn strip_png(d: &[u8]) -> Option<Vec<u8>> {
         i = end;
     }
     None
+}
+
+/// Only the parts that make the picture are kept.
+fn strip_webp(d: &[u8], turn: Option<[u8; 26]>) -> Option<Vec<u8>> {
+    if d.get(..4) != Some(b"RIFF") || d.get(8..12) != Some(b"WEBP") {
+        return None;
+    }
+    const CAMERA: u8 = 0x08;
+    const XMP: u8 = 0x04;
+    let mut out = d[..12].to_vec();
+    let mut i = 12;
+    while i + 8 <= d.len() {
+        let len = u32::from_le_bytes(d[i + 4..i + 8].try_into().ok()?) as usize;
+        let end = (i + 8).checked_add(len)?;
+        let part = d.get(i..end)?;
+        if [b"VP8X", b"VP8 ", b"VP8L", b"ALPH", b"ANIM", b"ANMF", b"ICCP"].iter().any(|k| part[..4] == **k) {
+            let at = out.len();
+            out.extend_from_slice(part);
+            out.resize(out.len() + len % 2, 0);
+            if &part[..4] == b"VP8X" && len > 0 {
+                out[at + 8] = out[at + 8] & !(CAMERA | XMP) | if turn.is_some() { CAMERA } else { 0 };
+            }
+        }
+        i = end + len % 2;
+    }
+    if let Some(t) = turn {
+        out.extend_from_slice(b"EXIF\x1a\0\0\0");
+        out.extend_from_slice(&t);
+    }
+    let size = (out.len() - 8) as u32;
+    out[4..8].copy_from_slice(&size.to_le_bytes());
+    Some(out)
+}
+
+/// A picture's size the way it's shown, without unpacking it. (Not an iPhone photo's.)
+pub fn size(path: &Path) -> Option<(u32, u32)> {
+    use image::metadata::Orientation::{Rotate270, Rotate270FlipH, Rotate90, Rotate90FlipH};
+    let mut decoder = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
+    let on_its_side = matches!(decoder.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH));
+    Some(if on_its_side { (h, w) } else { (w, h) })
 }
 
 /// What a file says about itself: size, dates, picture size, PNG texts, camera data.
@@ -564,7 +666,8 @@ pub fn metadata(path: &Path) -> Vec<(String, String)> {
             v.push(("Changed".into(), crate::history::local_time_text(t)));
         }
     }
-    if let Ok((w, h)) = image::image_dimensions(path) {
+    let size = if is_photo(path) { open(path).ok().map(|p| p.dimensions()) } else { size(path) };
+    if let Some((w, h)) = size {
         v.push(("Picture".into(), format!("{w} × {h}")));
     }
     let Ok(data) = std::fs::read(path) else { return v };
@@ -581,12 +684,19 @@ pub fn metadata(path: &Path) -> Vec<(String, String)> {
             i += 12 + len;
         }
     }
-    if let Ok(x) = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(&data)) {
+    // (Some programs write it with small faults. What can be read is shown.)
+    let read = exif::Reader::new().continue_on_error(true).read_from_container(&mut std::io::Cursor::new(&data));
+    if let Ok(x) = read.or_else(|e| e.distill_partial_result(|_| {})) {
         for f in x.fields().take(80) {
             v.push((f.tag.to_string(), f.display_value().with_unit(&x).to_string().chars().take(200).collect()));
         }
     }
     v
+}
+
+/// CRC-32 so far (it starts with all ones, and is turned over at the end).
+fn crc32(so_far: u32, data: &[u8]) -> u32 {
+    data.iter().fold(so_far, |crc, b| (0..8).fold(crc ^ *b as u32, |crc, _| if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 }))
 }
 
 /// SHA-256, SHA-1, MD5 and CRC-32 of a file, read in pieces.
@@ -605,12 +715,7 @@ pub fn hashes(path: &Path) -> Result<Vec<(&'static str, String)>, String> {
         s256.update(&buf[..n]);
         s1.update(&buf[..n]);
         m5.update(&buf[..n]);
-        for b in &buf[..n] {
-            crc ^= *b as u32;
-            for _ in 0..8 {
-                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
-            }
-        }
+        crc = crc32(crc, &buf[..n]);
     }
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
     Ok(vec![("SHA-256", hex(&s256.finalize())), ("SHA-1", hex(&s1.finalize())), ("MD5", hex(&m5.finalize())), ("CRC-32", format!("{:08x}", crc ^ 0xFFFF_FFFF))])
@@ -749,6 +854,42 @@ mod tests {
         let c = std::fs::read(&clean).unwrap();
         assert!(!c.windows(6).any(|w| w == b"secret"));
         assert_eq!(image::open(&clean).unwrap().to_rgba8(), image::open(&j).unwrap().to_rgba8());
+        // A photo that lies on its side in the file still stands upright, but says nothing else.
+        const SIDE: &[u8] = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0a place";
+        for ext in ["png", "webp"] {
+            use image::ImageEncoder;
+            let file = dir.join(format!("side.{ext}"));
+            let out = std::fs::File::create(&file).unwrap();
+            let px = pic(40, 30);
+            let kind = image::ExtendedColorType::Rgba8;
+            if ext == "png" {
+                let mut e = image::codecs::png::PngEncoder::new(out);
+                e.set_exif_metadata(SIDE.to_vec()).unwrap();
+                e.write_image(&px, 40, 30, kind).unwrap();
+            } else {
+                let mut e = image::codecs::webp::WebPEncoder::new_lossless(out);
+                e.set_exif_metadata(SIDE.to_vec()).unwrap();
+                e.write_image(&px, 40, 30, kind).unwrap();
+            }
+            let upright = open(&file).unwrap();
+            assert_eq!((upright.dimensions(), size(&file)), ((30, 40), Some((30, 40))), "{ext}");
+            let to = strip(&file).unwrap();
+            assert!(!std::fs::read(&to).unwrap().windows(7).any(|w| w == b"a place"), "{ext}");
+            assert_eq!(open(&to).unwrap(), upright, "{ext}");
+        }
+        let side = dir.join("side.jpg");
+        let mut d = std::fs::read(&clean).unwrap();
+        let app1 = [&[0xFF, 0xE1, 0, 41][..], b"Exif\0\0", b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0", b"a place"].concat();
+        d.splice(2..2, app1[..].iter().copied());
+        // (A phone's list of more pictures, and one of them after the end.)
+        d.splice(2..2, *b"\xFF\xE2\0\x0DMPF\0a place");
+        d.extend_from_slice(b"a place");
+        std::fs::write(&side, &d).unwrap();
+        let upright = open(&side).unwrap();
+        assert_eq!((upright.dimensions(), size(&side)), ((30, 40), Some((30, 40))));
+        let to = strip(&side).unwrap();
+        assert!(!std::fs::read(&to).unwrap().windows(7).any(|w| w == b"a place"));
+        assert_eq!(open(&to).unwrap(), upright);
         // Nothing is overwritten: the next result gets a number.
         assert_ne!(strip(&j).unwrap(), clean);
         for ext in ["png", "webp", "bmp", "ico", "gif"] {
@@ -812,10 +953,23 @@ mod colour_tests {
         };
         for name in ["a.png", "a.webp", "a.jpg"] {
             near(&write(name, Some(&p3), &rgb, ExtendedColorType::Rgb8), [216, 69, 50], name);
+            // Without its personal details it still has them.
+            let clean = strip(&dir.join(name)).unwrap();
+            assert!(std::fs::read(&clean).unwrap().windows(4).any(|w| w == b"ICC_" || w == b"ICCP" || w == b"iCCP"), "{name}");
+            near(&open(&clean).unwrap(), [216, 69, 50], name);
             near(&write(name, None, &rgb, ExtendedColorType::Rgb8), [200, 80, 60], name);
             near(&write(name, Some(&vec![7; 300]), &rgb, ExtendedColorType::Rgb8), [200, 80, 60], "a broken profile");
         }
         near(&write("deep.png", Some(&p3), &deep, ExtendedColorType::Rgb16), [216, 69, 50], "16 bits");
+        // A PNG can also tell its colours without a profile.
+        let mut png = std::fs::read(dir.join("a.png")).unwrap();
+        let told: Vec<u8> = [&b"gAMA\0\0\xB1\x8F"[..], b"cHRM\0\0\x7A\x26\0\0\x80\x84\0\0\xFA\0\0\0\x80\xE8\0\0\x75\x30\0\0\xEA\x60\0\0\x3A\x98\0\0\x17\x70", b"sRGB\0", b"cICP\x0C\x0D\0\x01"]
+            .iter()
+            .flat_map(|c| [&(c.len() as u32 - 4).to_be_bytes()[..], c, &(!crc32(!0, c)).to_be_bytes()].concat())
+            .collect();
+        png.splice(33..33, told.iter().copied());
+        std::fs::write(dir.join("told.png"), &png).unwrap();
+        assert_eq!(std::fs::read(strip(&dir.join("told.png")).unwrap()).unwrap(), png);
         // Grey ones have profiles too: linear light, here.
         let grey = ColorProfile::new_gray_with_gamma(1.0).encode().unwrap();
         near(&write("grey.png", Some(&grey), &vec![46; (w * h) as usize], ExtendedColorType::L8), [118; 3], "grey");

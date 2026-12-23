@@ -136,6 +136,25 @@ mod tests {
         }
     }
 
+    /// Made a JPEG, a photo stands upright and says nothing about where and with what it was taken.
+    #[test]
+    fn personal_details_are_removed() {
+        let photo = file("place.heic", TURNED);
+        let made = crate::imgtools::strip(&photo);
+        let says = crate::imgtools::metadata(&photo);
+        let _ = std::fs::remove_file(&photo);
+        let made = match made {
+            Err(why) if needs_a_part(&why) => return println!("not tested: the parts of Windows are missing"),
+            made => made.unwrap(),
+        };
+        let clean = std::fs::read(&made).unwrap();
+        let upright = crate::imgtools::open(&made).unwrap();
+        let _ = std::fs::remove_file(&made);
+        assert!(made.extension().unwrap() == "jpg" && !clean.windows(4).any(|w| w == b"Exif"));
+        assert_eq!(upright.dimensions(), (96, 64));
+        assert!(says.iter().any(|m| m.1 == "96 × 64"));
+    }
+
     #[test]
     fn photos_are_known_by_their_start() {
         assert!(is_photo(TURNED) && is_photo(b"\0\0\0\x18ftypmif1\0\0\0\0mif1heic"));

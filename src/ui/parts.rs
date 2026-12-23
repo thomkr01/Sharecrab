@@ -46,7 +46,7 @@ pub(crate) fn length_badge(length: String) -> Div {
 
 /// A small picture, with its length on it when it's a video's.
 pub(super) fn with_length(pic: impl IntoElement, facts: Option<crate::videothumb::Facts>) -> Div {
-    div().relative().flex_none().child(pic).children(facts.map(|f| length_badge(f.length())))
+    div().relative().flex_none().child(pic).children(facts.filter(|f| f.seconds > 0.0).map(|f| length_badge(f.length())))
 }
 
 /// The small picture of a file in a box of this size; `glyph` stands in when there's none.

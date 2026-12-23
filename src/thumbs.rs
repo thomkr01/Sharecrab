@@ -1,7 +1,8 @@
 //! Small pictures for the grid, made on a background thread so the window never stalls.
 //! Each one is kept on disk once made (lossless WebP in the data folder's Thumbnails), so
 //! opening the history again reads a small file instead of decoding every full screenshot.
-//! A video's is its first picture, with its length and size kept beside it.
+//! A video's is its first picture, with its length and size kept beside it. (An iPhone photo's
+//! size is kept too: only Windows can tell it, and it's asked in another process.)
 
 use crate::icons::{Pic, Wake};
 use crate::videothumb::{self, Facts};
@@ -21,7 +22,7 @@ pub struct Thumbs {
     order: VecDeque<(u32, String)>,
     pixels: usize,
     pending: HashSet<(u32, String)>,
-    /// Of the videos whose picture was made or read.
+    /// Of the videos and iPhone photos whose picture was made or read.
     facts: HashMap<String, Facts>,
     tx: Sender<(u32, String)>,
     /// Videos have a thread of their own: they're slow to read, and one at a time takes little memory.
@@ -45,9 +46,10 @@ const MAX_ON_DISK: usize = 3000;
 fn make(path: &str, side: u32) -> Result<image::RgbaImage, String> {
     let cached = cache_file(path, side);
     let video = videothumb::is_video(path.as_ref());
+    let photo = !video && crate::imgtools::is_photo(path.as_ref());
     if let Some(c) = &cached {
-        // (A video's counts only with its facts.)
-        if let Some(i) = (!video || kept_facts(c).is_some()).then(|| image::open(c).ok()).flatten() {
+        // (A video's or an iPhone photo's counts only with its facts.)
+        if let Some(i) = (!(video || photo) || kept_facts(c).is_some()).then(|| image::open(c).ok()).flatten() {
             return Ok(i.to_rgba8());
         }
     }
@@ -55,7 +57,9 @@ fn make(path: &str, side: u32) -> Result<image::RgbaImage, String> {
         let (picture, facts) = videothumb::read(path.as_ref()).ok_or("This video can't be read")?;
         (image::DynamicImage::from(picture), Some(facts))
     } else {
-        (image::DynamicImage::from(crate::imgtools::open(std::path::Path::new(path))?), None)
+        let picture = crate::imgtools::open(std::path::Path::new(path))?;
+        let facts = photo.then(|| Facts { seconds: 0.0, width: picture.width(), height: picture.height() });
+        (image::DynamicImage::from(picture), facts)
     };
     // Never bigger than the picture itself; shrunk with a good filter.
     let t = if full.width() <= side && full.height() <= side { full } else { full.resize(side, side, image::imageops::FilterType::Lanczos3) }.into_rgba8();
@@ -206,7 +210,7 @@ impl Thumbs {
         Thumbs { map: HashMap::new(), sharp: false, order: VecDeque::new(), pixels: 0, pending: HashSet::new(), facts: HashMap::new(), tx, videos, rx }
     }
 
-    /// A video's length and size, once its small picture is there.
+    /// A video's length and size, or an iPhone photo's size, once its small picture is there.
     pub fn facts(&self, path: &str) -> Option<Facts> {
         self.facts.get(path).copied()
     }
