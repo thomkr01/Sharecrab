@@ -32,6 +32,8 @@ static ASKS: LazyLock<(Mutex<Sender<Ask>>, Mutex<Option<Receiver<Ask>>>)> = Lazy
     (Mutex::new(tell), Mutex::new(Some(told)))
 });
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Sharecrab ends: what is still going on is called off.
+static LEAVING: AtomicBool = AtomicBool::new(false);
 static IN_TRAY: AtomicBool = AtomicBool::new(false);
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 
@@ -67,8 +69,14 @@ pub fn still_runs() -> (&'static str, &'static str) {
 }
 
 pub fn shutdown() {
+    LEAVING.store(true, Ordering::SeqCst);
     ask(Ask::Quit);
-    while running() {
+    let since = Instant::now();
+    // (A picture itself takes far less. What is open longer is a question, and it goes with the program.)
+    let asks = || capture::ASKING.load(Ordering::SeqCst) && since.elapsed() > Duration::from_secs(3);
+    while running() && !asks() {
+        // The helper thread waits for an area that is still being picked.
+        sharecrab_picker::call_off();
         std::thread::sleep(Duration::from_millis(10));
     }
     // The desktop gives the hotkeys back.
@@ -535,7 +543,7 @@ pub fn show_main() {
 pub fn put_away() -> bool {
     if ASK_FIRST.swap(false, Ordering::SeqCst) {
         // For the question only: Sharecrab's window is in this picture.
-        let _ = sharecrab_linux::screens::picture();
+        let _ = capture::ask();
     }
     while window::opening() {
         std::thread::sleep(Duration::from_millis(5));
@@ -551,7 +559,9 @@ pub fn put_away() -> bool {
 }
 
 pub fn bring_back(_in_front: bool) {
-    window::raise_window(MAIN);
+    if !LEAVING.load(Ordering::SeqCst) {
+        window::raise_window(MAIN);
+    }
 }
 
 /// Sharecrab's window is open (not in the tray), or is within 5 seconds: it was just started.

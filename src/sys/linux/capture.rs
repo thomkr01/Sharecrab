@@ -6,6 +6,7 @@ pub use crate::capture::Rect;
 use image::RgbaImage;
 use sharecrab_linux::{screens, windows, Picture, Place, Screen};
 use sharecrab_picker::desk::{self, Area, Desk};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The screens on that plane.
 pub struct Plane {
@@ -101,9 +102,19 @@ fn around(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
     })
 }
 
+/// The desktop was asked for its pictures. Its question to the person can stay open for ever.
+pub static ASKING: AtomicBool = AtomicBool::new(false);
+
+pub fn ask() -> Result<Vec<Picture>, sharecrab_linux::Error> {
+    ASKING.store(true, Ordering::SeqCst);
+    let told = screens::picture();
+    ASKING.store(false, Ordering::SeqCst);
+    told
+}
+
 /// All screens as they are now. Never on the thread that draws: the desktop can ask the person first.
 pub fn pictures() -> Option<Vec<Picture>> {
-    match screens::picture() {
+    match ask() {
         Ok(p) if !p.is_empty() => Some(p),
         Ok(_) => None,
         Err(e) => {

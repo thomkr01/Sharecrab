@@ -9,7 +9,10 @@ pub mod scene;
 mod draw;
 mod open;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use anyhow::Result;
 use gpui::{AppContext as _, AsyncApp, ImageFrame, RenderImage};
@@ -69,6 +72,17 @@ pub async fn pick_colour(
     }))
 }
 
+/// Ends the picker that is open, as the person's Esc does.
+static CALL_OFF: Mutex<Option<async_channel::Sender<End>>> = Mutex::new(None);
+
+/// Calls off the pick that is going on, if there is one. From any thread.
+pub fn call_off() {
+    let open = CALL_OFF.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(ended) = open.as_ref() {
+        let _ = ended.try_send(End::Cancelled);
+    }
+}
+
 async fn choose(
     mut pictures: Vec<Picture>,
     picking: impl FnOnce(Vec<Screen>) -> Picking,
@@ -97,6 +111,7 @@ async fn choose(
         })
         .await?;
     let (ended, end) = async_channel::bounded(1);
+    *CALL_OFF.lock().unwrap_or_else(PoisonError::into_inner) = Some(ended.clone());
     let shared = cx.new(|_| Shared {
         picking: picking(screens),
         frames: frames.clone(),
