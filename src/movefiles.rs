@@ -926,6 +926,19 @@ mod tests {
         static BAD: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
     }
 
+    fn link_folder(link: &Path, real: &Path) {
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(real, link).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = std::process::Command::new("cmd");
+            // (No console window comes up.)
+            cmd.creation_flags(0x0800_0000).args(["/c", "mklink", "/J"]).arg(link).arg(real);
+            assert!(cmd.output().unwrap().status.success());
+        }
+    }
+
     /// The step fails as on a damaged drive, while `BAD` names it.
     pub fn step<T>(name: &str, done: io::Result<T>) -> io::Result<T> {
         if BAD.get() == name { Err(io::Error::from_raw_os_error(if cfg!(windows) { 23 } else { 5 })) } else { done }
@@ -1507,10 +1520,7 @@ mod tests {
         // A month folder that is a link stays, also when what it shows is empty.
         let (real, link) = (w.dir.join("real"), w.from.join("link"));
         std::fs::create_dir_all(&real).unwrap();
-        #[cfg(not(windows))]
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        #[cfg(windows)]
-        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&real).output().unwrap().status.success());
+        link_folder(&link, &real);
         w.picture("link/c.png", b"c");
         let mut m = w.mover();
         m.from.push(first);
@@ -1535,10 +1545,7 @@ mod tests {
         // Through a link: the same place, or files that have arrived.
         let mut w = World::new(true);
         w.to = w.dir.join("Link");
-        #[cfg(not(windows))]
-        std::os::unix::fs::symlink(&w.from, &w.to).unwrap();
-        #[cfg(windows)]
-        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&w.to).arg(&w.from).output().unwrap().status.success());
+        link_folder(&w.to, &w.from);
         w.picture("a.png", b"a");
         assert!(same_place(&w.from, &w.to));
         assert_eq!(counts(&w.mover().run()), (0, 0, 0));
