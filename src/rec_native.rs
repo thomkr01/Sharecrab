@@ -2043,6 +2043,20 @@ pub(crate) mod mf {
         }
     }
 
+    /// The shape of pixels, as Windows takes it, with which `size` pixels are as wide to their height as `all`.
+    fn filling(all: (u64, u64), size: (u32, u32)) -> u64 {
+        let (mut x, mut y) = (all.0 * u64::from(size.1), all.1 * u64::from(size.0));
+        let (mut a, mut b) = (x, y);
+        while b > 0 {
+            (a, b) = (b, a % b);
+        }
+        (x, y) = (x / a.max(1), y / a.max(1));
+        while x.max(y) > u64::from(u32::MAX) {
+            (x, y) = (x / 2, y / 2);
+        }
+        x << 32 | y
+    }
+
     /// How a reader gives its pictures.
     struct Pictures {
         w: u32,
@@ -2137,6 +2151,9 @@ pub(crate) mod mf {
             kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
             kind.SetUINT64(&MF_MT_FRAME_SIZE, u64::from(w) << 32 | u64::from(h))?;
+            // (Rounded sides are not quite the picture's shape. Windows would keep that, with a black
+            // row or column: with pixels of this shape there's no room for one.)
+            kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, filling((cw.into(), ch.into()), (w, h)))?;
             reader.SetCurrentMediaType(stream, None, &kind)?;
             every_picture(reader, stream);
             let now = Pictures::given(reader, stream, None, self.turn)?;

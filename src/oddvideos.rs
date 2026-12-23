@@ -282,3 +282,28 @@ fn a_video_can_change_its_size() {
         std::fs::remove_file(file).unwrap();
     }
 }
+
+/// The graphics card makes a picture as large as it's shown: the outermost rows and columns are of
+/// the picture, too.
+#[test]
+fn smaller_pictures_have_no_black_edge() {
+    let _s = mf::Session::start().unwrap();
+    let file = temp("edges");
+    for (w, h, turn) in [(720, 1280, 0), (1280, 720, 0), (1280, 720, 1)] {
+        exact_pictures(&file, w, h, PLAIN, &[HD; 4]);
+        mark(&file, turn);
+        for side in (300..700).step_by(7) {
+            mf::play_for(&View::new(None, Room::of(side as f32, side as f32)), &file, 0., |_, out| {
+                let Output::Picture { width, height, bgra, .. } = out else { return true };
+                let p = (0., width, height, bgra);
+                for (x, y) in [(500, 0), (500, 999), (0, 500), (999, 500)] {
+                    let c = at(&p, x, y);
+                    assert!((0..3).all(|i| c[i].abs_diff(RED[0][i]) < 13), "{width} x {height} turned {turn}: {c:?} at {x}, {y}");
+                }
+                false
+            })
+            .unwrap();
+        }
+    }
+    std::fs::remove_file(file).unwrap();
+}
