@@ -479,6 +479,14 @@ pub(crate) mod mf {
         Wmv,
     }
 
+    /// Where a video is written.
+    #[derive(Clone, Copy)]
+    pub enum Target<'a> {
+        File(&'a std::path::Path),
+        /// An MP4 in parts (see replay.rs).
+        Parts(&'a IMFByteStream),
+    }
+
     /// How the encoder is set up.
     #[derive(Clone, Copy, Debug)]
     pub struct Setup {
@@ -613,7 +621,7 @@ pub(crate) mod mf {
             let kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
             let setup = Setup { codec, tuned: true, ..OURS };
             let tracks = usize::from(audio.is_some());
-            let writer = if codec == Codec::Wmv { Writer::with(to, ow, oh, fps, kbps, None, tracks, setup)? } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup)? };
+            let writer = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup)? } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup)? };
             let (late, sound_late) = crate::mp4meta::starts_at(from);
             if start > 0 {
                 reader.SetCurrentPosition(&GUID::zeroed(), &position(start + late)).map_err(e)?;
@@ -872,7 +880,7 @@ pub(crate) mod mf {
 
     /// A graphics-card device for the video pipeline, so Windows converts the frames' colours
     /// (RGB to the encoder's NV12) on the graphics card instead of the processor.
-    fn gpu_manager() -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, IMFDXGIDeviceManager)> {
+    pub fn gpu_manager() -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, IMFDXGIDeviceManager)> {
         use windows::core::Interface;
         use windows::Win32::Foundation::HMODULE;
         use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
@@ -919,6 +927,48 @@ pub(crate) mod mf {
         }
     }
 
+    unsafe fn buffer(from: *const u8, len: usize) -> windows::core::Result<IMFMediaBuffer> {
+        let buf = MFCreateMemoryBuffer(len as u32)?;
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        buf.Lock(&mut ptr, None, None)?;
+        std::ptr::copy_nonoverlapping(from, ptr, len);
+        buf.Unlock()?;
+        buf.SetCurrentLength(len as u32)?;
+        Ok(buf)
+    }
+
+    /// Interleaved 48 kHz stereo 16-bit samples starting at frame `start`.
+    unsafe fn sound_sample(start: u64, samples: &[i16]) -> windows::core::Result<IMFSample> {
+        let rate = crate::audio::RATE as u64;
+        let s = MFCreateSample()?;
+        s.AddBuffer(&buffer(samples.as_ptr() as *const u8, samples.len() * 2)?)?;
+        s.SetSampleTime((start * 10_000_000 / rate) as i64)?;
+        s.SetSampleDuration((samples.len() as u64 / 2 * 10_000_000 / rate) as i64)?;
+        Ok(s)
+    }
+
+    /// A sound track: AAC at 192 kbps (or the best WMA) from 48 kHz stereo 16-bit.
+    unsafe fn add_sound(writer: &IMFSinkWriter, codec: Codec) -> Result<u32, String> {
+        let rate = crate::audio::RATE;
+        let a = |sub: &GUID, avg: u32| -> windows::core::Result<IMFMediaType> {
+            let t = MFCreateMediaType()?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+            t.SetGUID(&MF_MT_SUBTYPE, sub)?;
+            t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
+            t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+            t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+            t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, avg)?;
+            Ok(t)
+        };
+        let out = if codec == Codec::Wmv { wma_type(rate)? } else { a(&MFAudioFormat_AAC, 24_000).map_err(|e| e.to_string())? };
+        let idx = writer.AddStream(&out).map_err(|e| format!("The sound encoder isn't available: {e}"))?;
+        let input = a(&MFAudioFormat_PCM, rate * 4).map_err(|e| e.to_string())?;
+        input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4).map_err(|e| e.to_string())?;
+        input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1).map_err(|e| e.to_string())?;
+        writer.SetInputMediaType(idx, &input, None).map_err(|e| format!("The sound encoder doesn't accept the sound: {e}"))?;
+        Ok(idx)
+    }
+
     impl Writer {
         /// `audio`: how many sound tracks the file gets.
         pub fn new(path: &std::path::Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize) -> Result<Writer, String> {
@@ -929,16 +979,17 @@ pub(crate) mod mf {
         pub fn set_up(path: &std::path::Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize, setup: Setup) -> Result<Writer, String> {
             // With the graphics card doing the colour conversion when possible; without it otherwise.
             if let Some(gpu) = gpu_manager() {
-                if let Ok(wr) = Self::with(path, w, h, fps, bitrate_kbps, Some(gpu), audio, setup) {
+                if let Ok(wr) = Self::with(Target::File(path), w, h, fps, bitrate_kbps, Some(gpu), audio, setup) {
                     return Ok(wr);
                 }
             }
-            Self::with(path, w, h, fps, bitrate_kbps, None, audio, setup)
+            Self::with(Target::File(path), w, h, fps, bitrate_kbps, None, audio, setup)
         }
 
         /// Frames will come as graphics-card textures of `device`.
+        #[allow(clippy::too_many_arguments)]
         pub fn with_device(
-            path: &std::path::Path,
+            to: Target,
             w: u32,
             h: u32,
             fps: u32,
@@ -947,7 +998,7 @@ pub(crate) mod mf {
             mgr: IMFDXGIDeviceManager,
             audio: usize,
         ) -> Result<Writer, String> {
-            Self::with(path, w, h, fps, bitrate_kbps, Some((device, mgr)), audio, OURS)
+            Self::with(to, w, h, fps, bitrate_kbps, Some((device, mgr)), audio, OURS)
         }
 
         /// A piece of sound track `track`: interleaved 48 kHz stereo 16-bit samples starting at
@@ -957,22 +1008,7 @@ pub(crate) mod mf {
             if samples.is_empty() {
                 return Ok(());
             }
-            let rate = crate::audio::RATE as u64;
-            let frames = samples.len() as u64 / 2;
-            unsafe {
-                let len = (samples.len() * 2) as u32;
-                let buf = MFCreateMemoryBuffer(len).map_err(|e| e.to_string())?;
-                let mut ptr: *mut u8 = std::ptr::null_mut();
-                buf.Lock(&mut ptr, None, None).map_err(|e| e.to_string())?;
-                std::ptr::copy_nonoverlapping(samples.as_ptr() as *const u8, ptr, len as usize);
-                buf.Unlock().map_err(|e| e.to_string())?;
-                buf.SetCurrentLength(len).map_err(|e| e.to_string())?;
-                let s = MFCreateSample().map_err(|e| e.to_string())?;
-                s.AddBuffer(&buf).map_err(|e| e.to_string())?;
-                s.SetSampleTime((start * 10_000_000 / rate) as i64).map_err(|e| e.to_string())?;
-                s.SetSampleDuration((frames * 10_000_000 / rate) as i64).map_err(|e| e.to_string())?;
-                self.writer.WriteSample(stream, &s).map_err(|e| e.to_string())
-            }
+            unsafe { sound_sample(start, samples).and_then(|s| self.writer.WriteSample(stream, &s)).map_err(|e| e.to_string()) }
         }
 
         pub fn write_sample(&self, sample: &IMFSample, duration: i64) -> Result<(), String> {
@@ -984,7 +1020,7 @@ pub(crate) mod mf {
 
         #[allow(clippy::too_many_arguments)]
         fn with(
-            path: &std::path::Path,
+            to: Target,
             w: u32,
             h: u32,
             fps: u32,
@@ -995,7 +1031,7 @@ pub(crate) mod mf {
         ) -> Result<Writer, String> {
             unsafe {
                 let mut attrs: Option<IMFAttributes> = None;
-                MFCreateAttributes(&mut attrs, 4).map_err(|e| e.to_string())?;
+                MFCreateAttributes(&mut attrs, 5).map_err(|e| e.to_string())?;
                 let attrs = attrs.ok_or("no attributes")?;
                 // Use the graphics card's encoder when there is one. They refuse very small pictures
                 // (NVIDIA's below 145 x 49), some only once the first one comes.
@@ -1006,8 +1042,14 @@ pub(crate) mod mf {
                 if let Some((_, mgr)) = &gpu {
                     attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, mgr).map_err(|e| e.to_string())?;
                 }
-                let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs)
-                    .map_err(|e| format!("Couldn't create the video file: {e}"))?;
+                let writer = match to {
+                    Target::File(path) => MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs),
+                    Target::Parts(stream) => {
+                        attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4).map_err(|e| e.to_string())?;
+                        MFCreateSinkWriterFromURL(None, stream, &attrs)
+                    }
+                }
+                .map_err(|e| format!("Couldn't create the video file: {e}"))?;
                 // H.264 ends at 4096 pixels a side; bigger recordings are H.265.
                 let big = w.max(h) > 4096 || w as u64 * h as u64 > 9_437_184;
                 let (kind, name, profile) = match setup.codec {
@@ -1032,27 +1074,9 @@ pub(crate) mod mf {
                 writer
                     .SetInputMediaType(stream, &input, params.as_ref())
                     .map_err(|e| format!("The encoder doesn't accept this size ({w}x{h}): {e}"))?;
-                // Sound tracks: AAC at 192 kbps from 48 kHz stereo 16-bit.
                 let mut audio = Vec::new();
                 for _ in 0..audio_tracks {
-                    let rate = crate::audio::RATE;
-                    let a = |sub: &GUID, avg: u32| -> windows::core::Result<IMFMediaType> {
-                        let t = MFCreateMediaType()?;
-                        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                        t.SetGUID(&MF_MT_SUBTYPE, sub)?;
-                        t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, rate)?;
-                        t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-                        t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                        t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, avg)?;
-                        Ok(t)
-                    };
-                    let out = if setup.codec == Codec::Wmv { wma_type(rate)? } else { a(&MFAudioFormat_AAC, 24_000).map_err(|e| e.to_string())? };
-                    let idx = writer.AddStream(&out).map_err(|e| format!("The sound encoder isn't available: {e}"))?;
-                    let input = a(&MFAudioFormat_PCM, rate * 4).map_err(|e| e.to_string())?;
-                    input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4).map_err(|e| e.to_string())?;
-                    input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1).map_err(|e| e.to_string())?;
-                    writer.SetInputMediaType(idx, &input, None).map_err(|e| format!("The sound encoder doesn't accept the sound: {e}"))?;
-                    audio.push(idx);
+                    audio.push(add_sound(&writer, setup.codec)?);
                 }
                 writer.BeginWriting().map_err(|e| e.to_string())?;
                 let feeder = gpu.as_ref().and_then(|(d, _)| Feeder::new(d, w, h)).map(std::cell::RefCell::new);
@@ -1086,6 +1110,18 @@ pub(crate) mod mf {
                 sample.SetSampleTime(time).map_err(|e| e.to_string())?;
                 sample.SetSampleDuration(duration).map_err(|e| e.to_string())?;
                 self.writer.WriteSample(self.stream, &sample).map_err(|e| e.to_string())
+            }
+        }
+
+        /// The next picture becomes a key picture: a video can begin there. False: the encoder can't.
+        pub fn key_picture(&self) -> bool {
+            use windows::core::Interface;
+            unsafe {
+                let mut api = std::ptr::null_mut();
+                if self.writer.GetServiceForStream(self.stream, &GUID::zeroed(), &ICodecAPI::IID, &mut api).is_err() || api.is_null() {
+                    return false;
+                }
+                ICodecAPI::from_raw(api).SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &1u32.into()).is_ok()
             }
         }
 
@@ -1218,6 +1254,17 @@ pub(crate) mod mf {
     /// anything again: the picture and the first sound track are taken over as they are, so
     /// nothing is lost. It starts at the key picture at or before `start`. The video's length.
     pub fn remux(from: &std::path::Path, to: &std::path::Path, start: i64, end: i64) -> Result<i64, String> {
+        remux_with(from, to, start, end, None)
+    }
+
+    /// The same for all of a video without sound from its key picture at exactly `key`, with `sound`
+    /// (48 kHz stereo from there on) as its sound track. (A file in parts has no list of its key
+    /// pictures to jump by, so it's read from its beginning.)
+    pub fn remux_from(from: &std::path::Path, to: &std::path::Path, key: i64, sound: &[i16]) -> Result<i64, String> {
+        remux_with(from, to, 0, 0, Some((key, sound)))
+    }
+
+    fn remux_with(from: &std::path::Path, to: &std::path::Path, start: i64, end: i64, own: Option<(i64, &[i16])>) -> Result<i64, String> {
         let e = |e: windows::core::Error| e.to_string();
         unsafe {
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), None).map_err(e)?;
@@ -1245,8 +1292,12 @@ pub(crate) mod mf {
             if start > 0 {
                 reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start + late)).map_err(e)?;
             }
+            let mut sound = match own {
+                Some((_, s)) if !s.is_empty() => Some((add_sound(&writer, Codec::H264)?, 0u64, s.chunks(9600))),
+                _ => None,
+            };
             writer.BeginWriting().map_err(e)?;
-            let mut base: Option<i64> = None;
+            let mut base = own.map(|o| o.0);
             let mut last = 0i64;
             let mut open = streams.len();
             while open > 0 {
@@ -1273,12 +1324,22 @@ pub(crate) mod mf {
                     base = Some(time);
                 }
                 let b = base.unwrap_or(0);
-                if time < b {
+                // (Times are rounded: 0.1 ms before a known key picture is that picture.)
+                if time < b - if own.is_some() { 1000 } else { 0 } {
                     continue;
                 }
+                let time = time.max(b);
                 s.SetSampleTime(time - b).map_err(e)?;
                 let d = s.GetSampleDuration().unwrap_or(0);
                 last = last.max(time - b + d);
+                // Its sound goes along with it, a little ahead.
+                if let Some((stream, at, rest)) = &mut sound {
+                    while (*at * 10_000_000 / crate::audio::RATE as u64) as i64 <= time - b + d {
+                        let Some(piece) = rest.next() else { break };
+                        writer.WriteSample(*stream, &sound_sample(*at, piece).map_err(e)?).map_err(e)?;
+                        *at += piece.len() as u64 / 2;
+                    }
+                }
                 writer.WriteSample(out, &s).map_err(e)?;
             }
             writer.Finalize().map_err(|x| format!("Couldn't finish the file: {x}"))?;
@@ -1524,6 +1585,8 @@ struct Ask {
     id: u64,
     screen: Rect,
     part: Rect,
+    /// How an HDR screen becomes normal colours: the mode, and whether it's a game.
+    look: (HdrMode, bool),
     reply: std::sync::mpsc::Sender<Vec<u8>>,
 }
 
@@ -1537,6 +1600,12 @@ static READING: std::sync::Mutex<Vec<Rect>> = std::sync::Mutex::new(Vec::new());
 /// picture: None when none is open, or no picture comes within `wait` (nothing at all moves).
 #[cfg(windows)]
 pub fn from_reader(screen: Rect, part: Rect, wait: Duration) -> Option<Vec<u8>> {
+    ask_reader(screen, part, wait, (HdrMode::Auto, false))
+}
+
+/// The same with a chosen conversion for a screen showing HDR.
+#[cfg(windows)]
+fn ask_reader(screen: Rect, part: Rect, wait: Duration, look: (HdrMode, bool)) -> Option<Vec<u8>> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     if !READING.lock().ok()?.contains(&screen) {
         return None;
@@ -1585,8 +1654,6 @@ impl WindowPictures {
     fn new(window: PickedWindow, device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> windows::core::Result<WindowPictures> {
         use windows::core::Interface;
         use windows::Graphics::Capture::*;
-    /// How an HDR screen becomes normal colours: the mode, and whether it's a game.
-    look: (HdrMode, bool),
         use windows::Graphics::DirectX::DirectXPixelFormat;
         use windows::Win32::Graphics::Dxgi::IDXGIDevice;
         use windows::Win32::System::WinRT::{Direct3D11::CreateDirect3D11DeviceFromDXGIDevice, Graphics::Capture::IGraphicsCaptureItemInterop};
@@ -1600,12 +1667,6 @@ impl WindowPictures {
             // No coloured frame around the window on the screen (Windows 10 always shows it). We draw
             // the pointer ourselves.
             let _ = session.SetIsBorderRequired(false);
-    ask_reader(screen, part, wait, (HdrMode::Auto, false))
-}
-
-/// The same with a chosen conversion for a screen showing HDR.
-#[cfg(windows)]
-fn ask_reader(screen: Rect, part: Rect, wait: Duration, look: (HdrMode, bool)) -> Option<Vec<u8>> {
             session.SetIsCursorCaptureEnabled(false)?;
             session.StartCapture()?;
             Ok(WindowPictures { window, device, pool, session, size })
@@ -1922,6 +1983,11 @@ impl Duplicator {
         }
     }
 
+    /// A screenshot waits for this screen's picture (see `from_reader`).
+    fn asked(&self) -> bool {
+        self.screen.is_some_and(|s| ASKS.lock().is_ok_and(|a| a.iter().any(|a| a.screen == s)))
+    }
+
     /// The driver's lists of moved and redrawn rectangles touch the area.
     unsafe fn area_changed(&mut self, dup: &windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication, need: usize) -> bool {
         use windows::Win32::Graphics::Dxgi::*;
@@ -1983,11 +2049,6 @@ impl Duplicator {
         let Some(mut g) = crate::capture::GdiGrabber::new(self.area.w, self.area.h) else { return false };
         let px = g.grab(self.origin.0, self.origin.1, false);
         if self.screen_hdr.is_some() {
-    /// A screenshot waits for this screen's picture (see `from_reader`).
-    fn asked(&self) -> bool {
-        self.screen.is_some_and(|s| ASKS.lock().is_ok_and(|a| a.iter().any(|a| a.screen == s)))
-    }
-
             crate::applog::line("Recording: nothing moves, so the first picture has Windows' normal colours instead of HDR.");
         }
         unsafe { self.ctx.UpdateSubresource(&self.latest, 0, None, px.as_ptr() as *const _, self.area.w as u32 * 4, 0) };
@@ -2125,6 +2186,56 @@ fn gpu_texture(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, w: u
     t
 }
 
+/// The part `at` of a screen's picture as B,G,R,255 rows. A picture with HDR's range (from a
+/// screen showing HDR) is converted with `tone`, on the graphics card.
+#[cfg(windows)]
+unsafe fn cut_out<'a>(
+    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    at: Rect,
+    tone: crate::gpu::Tone,
+    painter: impl FnOnce() -> Option<&'a mut crate::gpu::Painter>,
+) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
+    let mut td = D3D11_TEXTURE2D_DESC::default();
+    tex.GetDesc(&mut td);
+    if at.x < 0 || at.y < 0 || at.w <= 0 || at.h <= 0 || at.x + at.w > td.Width as i32 || at.y + at.h > td.Height as i32 {
+        return None;
+    }
+    let (w, h) = (at.w as u32, at.h as u32);
+    let bx = D3D11_BOX { left: at.x as u32, top: at.y as u32, front: 0, right: at.x as u32 + w, bottom: at.y as u32 + h, back: 1 };
+    let sd = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..td };
+    let mut staging: Option<ID3D11Texture2D> = None;
+    device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()?;
+    let staging = staging?;
+    match td.Format {
+        DXGI_FORMAT_B8G8R8A8_UNORM => ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, tex, 0, Some(&bx)),
+        DXGI_FORMAT_R16G16B16A16_FLOAT => {
+            let normal = gpu_texture(device, w, h, false)?;
+            if !painter()?.tone_apart(tex, &bx, &normal, tone) {
+                return None;
+            }
+            ctx.CopyResource(&staging, &normal);
+        }
+        _ => return None,
+    }
+    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+    ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).ok()?;
+    let (row, pitch) = (w as usize * 4, m.RowPitch as usize);
+    let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * (h as usize - 1) + row);
+    let mut out = Vec::with_capacity(row * h as usize);
+    for line in src.chunks(pitch) {
+        out.extend_from_slice(&line[..row]);
+    }
+    ctx.Unmap(&staging, 0);
+    for p in out.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    Some(out)
+}
+
 /// How many holders a texture has right now (COM reference count). A pool texture only we
 /// hold has 1: the encoder is done with it and it can take the next picture.
 #[cfg(windows)]
@@ -2186,56 +2297,6 @@ const GPU_POOL: usize = 8;
 fn start_direct(area: Rect, fps: u32, cursor: bool, game: bool, out: PathBuf, bitrate_kbps: u32, audio: crate::audio::AudioPlan, extras: Extras) -> Result<NativeRec, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let clock = Arc::new(RecClock::default());
-/// The part `at` of a screen's picture as B,G,R,255 rows. A picture with HDR's range (from a
-/// screen showing HDR) is converted with `tone`, on the graphics card.
-#[cfg(windows)]
-unsafe fn cut_out<'a>(
-    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
-    ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
-    tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
-    at: Rect,
-    tone: crate::gpu::Tone,
-    painter: impl FnOnce() -> Option<&'a mut crate::gpu::Painter>,
-) -> Option<Vec<u8>> {
-    use windows::Win32::Graphics::Direct3D11::*;
-    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
-    let mut td = D3D11_TEXTURE2D_DESC::default();
-    tex.GetDesc(&mut td);
-    if at.x < 0 || at.y < 0 || at.w <= 0 || at.h <= 0 || at.x + at.w > td.Width as i32 || at.y + at.h > td.Height as i32 {
-        return None;
-    }
-    let (w, h) = (at.w as u32, at.h as u32);
-    let bx = D3D11_BOX { left: at.x as u32, top: at.y as u32, front: 0, right: at.x as u32 + w, bottom: at.y as u32 + h, back: 1 };
-    let sd = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..td };
-    let mut staging: Option<ID3D11Texture2D> = None;
-    device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()?;
-    let staging = staging?;
-    match td.Format {
-        DXGI_FORMAT_B8G8R8A8_UNORM => ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, tex, 0, Some(&bx)),
-        DXGI_FORMAT_R16G16B16A16_FLOAT => {
-            let normal = gpu_texture(device, w, h, false)?;
-            if !painter()?.tone_apart(tex, &bx, &normal, tone) {
-                return None;
-            }
-            ctx.CopyResource(&staging, &normal);
-        }
-        _ => return None,
-    }
-    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-    ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).ok()?;
-    let (row, pitch) = (w as usize * 4, m.RowPitch as usize);
-    let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * (h as usize - 1) + row);
-    let mut out = Vec::with_capacity(row * h as usize);
-    for line in src.chunks(pitch) {
-        out.extend_from_slice(&line[..row]);
-    }
-    ctx.Unmap(&staging, 0);
-    for p in out.chunks_exact_mut(4) {
-        p[3] = 255;
-    }
-    Some(out)
-}
-
     let clock2 = clock.clone();
     let discard = Arc::new(AtomicBool::new(false));
     let exact: ExactSlot = Default::default();
@@ -2316,7 +2377,7 @@ fn record_direct(
     if !d.painter().is_some_and(|p| p.to_video(&whole, &pool[0], w, h)) {
         return fail("the graphics card can't make video pictures here".into());
     }
-    let writer = match mf::manager_for(&d.device).and_then(|m| mf::Writer::with_device(out, w, h, fps, bitrate_kbps, d.device.clone(), m, audio.sources().len())) {
+    let writer = match mf::manager_for(&d.device).and_then(|m| mf::Writer::with_device(mf::Target::File(out), w, h, fps, bitrate_kbps, d.device.clone(), m, audio.sources().len())) {
         Ok(wr) => wr,
         Err(e) => return fail(e),
     };
@@ -2347,6 +2408,9 @@ fn record_direct(
         if clock.paused() {
             // Right after the pause a fresh picture is taken.
             last_taken = None;
+            if d.asked() {
+                d.poll(cursor);
+            }
             continue;
         }
         let Some(mut changed) = d.poll(cursor) else {
@@ -2408,9 +2472,6 @@ fn record_direct(
                             if let Ok(dc) = s.GetDC(false) {
                                 crate::capture::draw_cursor_on(dc.0 as isize, d.origin.0 + px, d.origin.1 + py);
                                 let _ = s.ReleaseDC(None);
-            if d.asked() {
-                d.poll(cursor);
-            }
                             }
                         }
                         let back = D3D11_BOX { left: 0, top: 0, front: 0, right: pw as u32, bottom: ph as u32, back: 1 };
@@ -2509,6 +2570,9 @@ fn capture_loop(
         pace.wait();
         if clock.paused() {
             last_taken = None;
+            if let Some(d) = dupe.as_mut().filter(|d| d.asked()) {
+                d.poll(cursor);
+            }
             continue;
         }
         // What changed since the last tick, as the graphics driver reports it.
@@ -2570,9 +2634,6 @@ fn capture_loop(
         if !filled && game {
             // Nothing from the driver yet: try the older way once rather than nothing.
             if let Some(g) = gdi.as_mut() {
-            if let Some(d) = dupe.as_mut().filter(|d| d.asked()) {
-                d.poll(cursor);
-            }
                 buf.copy_from_slice(&g.grab(area.x, area.y, cursor)[..len]);
                 filled = true;
             }
@@ -3057,6 +3118,53 @@ mod tests {
         }
     }
 
+    /// The same from a screen showing HDR: the part asked for is, to the last bit, what the whole
+    /// picture gives with that conversion, and the recording's own source picture stays. Made up, so
+    /// no HDR screen is needed.
+    #[test]
+    fn hdr_screenshot_during_a_recording() {
+        use windows::Win32::Graphics::Direct3D11::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let Some((device, ctx)) = Duplicator::device(None, false) else { return };
+        let (w, h) = (300u32, 200u32);
+        // Half floats: 0x3C00 is 1.0; up to about 12 here, so far above white.
+        let px: Vec<u16> = (0..w * h).flat_map(|i| [0x3000 + (i * 7 % 0x1A00) as u16, 0x3000 + (i * 13 % 0x1A00) as u16, 0x3000 + (i % 0x1A00) as u16, 0x3C00]).collect();
+        let d = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        let init = D3D11_SUBRESOURCE_DATA { pSysMem: px.as_ptr() as _, SysMemPitch: w * 8, SysMemSlicePitch: 0 };
+        let mut screen = None;
+        unsafe { device.CreateTexture2D(&d, Some(&init), Some(&mut screen)).unwrap() };
+        let screen = screen.unwrap();
+        let mut painter = crate::gpu::Painter::new(&device).unwrap();
+        let all = Rect { x: 0, y: 0, w: w as i32, h: h as i32 };
+        let part = Rect { x: 40, y: 30, w: 120, h: 77 };
+        // The recording converts it its own way first.
+        let latest = gpu_texture(&device, w, h, false).unwrap();
+        let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
+        assert!(painter.tone(&screen, &bx, &latest, crate::gpu::Tone::new(HdrMode::Bright, true, 200.0, 1000.0)));
+        let tone = crate::gpu::Tone::new(HdrMode::Auto, false, 200.0, 1000.0);
+        for source in [&screen, &painter.last_hdr().unwrap()] {
+            let mut cut = |at| unsafe { cut_out(&device, &ctx, source, at, tone, || Some(&mut painter)) };
+            let whole = cut(all).unwrap();
+            let got = cut(part).unwrap();
+            assert_eq!(got.len(), 120 * 77 * 4);
+            for y in 0..77 {
+                let from = ((y + 30) * 300 + 40) * 4;
+                assert_eq!(got[y * 480..][..480], whole[from..][..480], "row {y}");
+            }
+            assert!(cut(Rect { x: 200, ..part }).is_none(), "not all of it is on the screen");
+        }
+        let normal = unsafe { cut_out(&device, &ctx, &latest, part, tone, || None) }.unwrap();
+        assert_ne!(normal, unsafe { cut_out(&device, &ctx, &screen, part, tone, || Some(&mut painter)) }.unwrap());
+    }
+
     /// Moments where nothing changed aren't encoded, yet the video still lasts the whole time.
     #[test]
     fn unchanged_moments_still_fill_the_video() {
@@ -3118,53 +3226,6 @@ mod tests {
             GdiFlush();
         };
         // Layered: Windows keeps what is painted outside the screens too.
-    /// The same from a screen showing HDR: the part asked for is, to the last bit, what the whole
-    /// picture gives with that conversion, and the recording's own source picture stays. Made up, so
-    /// no HDR screen is needed.
-    #[test]
-    fn hdr_screenshot_during_a_recording() {
-        use windows::Win32::Graphics::Direct3D11::*;
-        use windows::Win32::Graphics::Dxgi::Common::*;
-        let Some((device, ctx)) = Duplicator::device(None, false) else { return };
-        let (w, h) = (300u32, 200u32);
-        // Half floats: 0x3C00 is 1.0; up to about 12 here, so far above white.
-        let px: Vec<u16> = (0..w * h).flat_map(|i| [0x3000 + (i * 7 % 0x1A00) as u16, 0x3000 + (i * 13 % 0x1A00) as u16, 0x3000 + (i % 0x1A00) as u16, 0x3C00]).collect();
-        let d = D3D11_TEXTURE2D_DESC {
-            Width: w,
-            Height: h,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            ..Default::default()
-        };
-        let init = D3D11_SUBRESOURCE_DATA { pSysMem: px.as_ptr() as _, SysMemPitch: w * 8, SysMemSlicePitch: 0 };
-        let mut screen = None;
-        unsafe { device.CreateTexture2D(&d, Some(&init), Some(&mut screen)).unwrap() };
-        let screen = screen.unwrap();
-        let mut painter = crate::gpu::Painter::new(&device).unwrap();
-        let all = Rect { x: 0, y: 0, w: w as i32, h: h as i32 };
-        let part = Rect { x: 40, y: 30, w: 120, h: 77 };
-        // The recording converts it its own way first.
-        let latest = gpu_texture(&device, w, h, false).unwrap();
-        let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
-        assert!(painter.tone(&screen, &bx, &latest, crate::gpu::Tone::new(HdrMode::Bright, true, 200.0, 1000.0)));
-        let tone = crate::gpu::Tone::new(HdrMode::Auto, false, 200.0, 1000.0);
-        for source in [&screen, &painter.last_hdr().unwrap()] {
-            let mut cut = |at| unsafe { cut_out(&device, &ctx, source, at, tone, || Some(&mut painter)) };
-            let whole = cut(all).unwrap();
-            let got = cut(part).unwrap();
-            assert_eq!(got.len(), 120 * 77 * 4);
-            for y in 0..77 {
-                let from = ((y + 30) * 300 + 40) * 4;
-                assert_eq!(got[y * 480..][..480], whole[from..][..480], "row {y}");
-            }
-            assert!(cut(Rect { x: 200, ..part }).is_none(), "not all of it is on the screen");
-        }
-        let normal = unsafe { cut_out(&device, &ctx, &latest, part, tone, || None) }.unwrap();
-        assert_ne!(normal, unsafe { cut_out(&device, &ctx, &screen, part, tone, || Some(&mut painter)) }.unwrap());
-    }
-
         unsafe { SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA) };
         unsafe { ShowWindow(w, SW_SHOWNOACTIVATE) };
         paint(0x0000FF);
@@ -3377,7 +3438,7 @@ mod tests {
                     let m = crate::capture::cursor_monitor();
                     let Some(mut d) = Duplicator::new(Rect { x: m.x, y: m.y, w: w as i32, h: h as i32 }, true) else { continue };
                     let mgr = mf::manager_for(&d.device).unwrap();
-                    let wr = mf::Writer::with_device(&out, w, h, 30, 20_000, d.device.clone(), mgr, 0).unwrap();
+                    let wr = mf::Writer::with_device(mf::Target::File(&out), w, h, 30, 20_000, d.device.clone(), mgr, 0).unwrap();
                     let p = d.painter().unwrap();
                     let (pic, t) = (p.picture_texture(w, h).unwrap(), p.video_texture(w, h).unwrap());
                     p.upload(&pic, &px, w);

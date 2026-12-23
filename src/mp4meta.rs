@@ -62,7 +62,7 @@ fn clean(d: &mut [u8], start: usize, end: usize, depth: u32) -> usize {
 }
 
 /// The boxes in `d`, with what is in them.
-fn boxes(mut d: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+pub(crate) fn boxes(mut d: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     std::iter::from_fn(move || {
         let size = u32::from_be_bytes(d.get(..4)?.try_into().ok()?) as usize;
         let (head, size) = match size {
@@ -76,7 +76,7 @@ fn boxes(mut d: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     })
 }
 
-fn inside<'a>(d: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
+pub(crate) fn inside<'a>(d: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
     boxes(d).find(|b| b.0 == kind).map(|b| b.1)
 }
 

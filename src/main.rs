@@ -112,6 +112,9 @@ mod ocr;
 mod opener;
 mod rec_native;
 #[cfg(windows)]
+#[cfg_attr(not(test), allow(dead_code))]
+mod replay;
+#[cfg(windows)]
 mod recbar;
 mod record;
 #[cfg(windows)]
