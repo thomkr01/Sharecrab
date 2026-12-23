@@ -2109,8 +2109,9 @@ pub(crate) mod mf {
     /// What pictures need after they were read. All of it is about pictures as they're stored.
     #[derive(Clone, Copy)]
     struct Way {
-        /// They come as they were stored (NV12), and get the screen's colours here.
-        own: Option<crate::gpu::Yuv>,
+        /// They come as they were stored (NV12), and get the screen's colours here: by which standard, and
+        /// whether in full range.
+        own: Option<(u8, bool)>,
         /// What makes them upright, see `Marks`.
         turn: u8,
         /// How wide and how high each pixel is.
@@ -2141,10 +2142,10 @@ pub(crate) mod mf {
         unsafe fn ask(reader: &mut Reader, stream: u32, soft: bool, marks: crate::marks::Marks) -> windows::core::Result<Pictures> {
             let shape = pixel_shape(reader, stream, &marks);
             let way = Way { own: None, turn: marks.turn, shape, card: !soft };
-            if let Some((_, h)) = if soft { reader.decodes_here(stream)? } else { None } {
+            if soft && reader.decodes_here(stream)?.is_some() {
                 let says = h264_header(&reader.GetNativeMediaType(stream, 0)?);
                 let (matrix, full) = (stored_matrix(reader, stream, marks.matrix).unwrap_or(2), says.is_some_and(|s| s.full_range));
-                return Pictures::given(reader, stream, Way { own: Some(crate::gpu::Yuv::new(matrix, full, h)), ..way });
+                return Pictures::given(reader, stream, Way { own: Some((matrix, full)), ..way });
             }
             let set = |subtype: &GUID| {
                 let want = MFCreateMediaType()?;
@@ -2157,15 +2158,15 @@ pub(crate) mod mf {
             if soft && set(&MFVideoFormat_NV12).is_ok() {
                 let cur = reader.GetCurrentMediaType(stream)?;
                 let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
-                let h = size as u32;
                 // (Columns on the left or rows at the top that aren't shown: they're cut off here.)
-                let (x, y, ..) = shown_area(reader, stream, &cur, (size >> 32) as u32, h);
+                let (x, y, ..) = shown_area(reader, stream, &cur, (size >> 32) as u32, size as u32);
                 let matrix = stored_matrix(reader, stream, marks.matrix).unwrap_or(2);
-                let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
-                let known = matches!(matrix, 1 | 2) || (h <= 576 && matches!(matrix, 5 | 6));
-                // (Windows doesn't convert VP9 pictures without the graphics card.)
-                if full || !known || vp9 || x > 0 || y > 0 {
-                    return Pictures::given(reader, stream, Way { own: Some(crate::gpu::Yuv::new(matrix, full, h)), ..way });
+                // (Windows doesn't say it for an MKV before the first picture.)
+                let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32) || h264_header(&stored).is_some_and(|s| s.full_range);
+                // (Also BT.601 in small ones: later ones can be larger. And Windows doesn't convert VP9
+                // pictures without the graphics card.)
+                if full || !matches!(matrix, 1 | 2) || vp9 || x > 0 || y > 0 {
+                    return Pictures::given(reader, stream, Way { own: Some((matrix, full)), ..way });
                 }
             }
             if soft {
@@ -2262,7 +2263,7 @@ pub(crate) mod mf {
         /// The part of a picture that is shown, upright, as solid B,G,R,X.
         fn bgrx(&self, sample: &IMFSample) -> Result<Vec<u8>, String> {
             let px = match &self.way.own {
-                Some(colours) => self.convert(sample, colours).map_err(|e| e.to_string())?,
+                Some((matrix, full)) => self.convert(sample, &crate::gpu::Yuv::new(*matrix, *full, self.h)).map_err(|e| e.to_string())?,
                 None => pixels(sample, self.w, self.h, self.stride)?,
             };
             let mut px = cut(px, self.w, self.area);

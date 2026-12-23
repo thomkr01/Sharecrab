@@ -903,7 +903,7 @@ pub(crate) mod playback {
         pictures.head(first.into_iter())?;
         let marks = crate::marks::of(path);
         let matrix = Some(says.matrix).filter(|m| *m != 2).or(marks.matrix).unwrap_or(2);
-        let colours = Yuv::new(matrix, says.full_range, says.height as u32);
+        let full = says.full_range;
         let shape = marks.shape.or_else(|| crate::marks::h264_shape(head)).unwrap_or((1, 1));
         // Only Windows' reader mixes several sound tracks. (If Windows fails: one is better than none.)
         if largest != u32::MAX && reader.tracks().iter().filter(|t| t.codec_params.as_ref().is_some_and(|c| c.audio().is_some())).count() > 1 {
@@ -939,7 +939,7 @@ pub(crate) mod playback {
             }
             count += 1;
             // Before its sound is given: when it can't be shown, Windows starts over.
-            let picture = convert(&frame, colours, marks.turn, shape)?;
+            let picture = convert(&frame, Yuv::new(matrix, full, frame.height as u32), marks.turn, shape)?;
             pictures.recycle(frame);
             while sounds.front().is_some_and(|(t, _)| *t <= pts + 0.10) {
                 let (time, block) = sounds.pop_front().unwrap();
@@ -994,7 +994,7 @@ pub(crate) mod playback {
         }
         if count == 0 {
             let last = before.ok_or("Past the end of the video")?;
-            if !emit(start, convert(&last, colours, marks.turn, shape)?) {
+            if !emit(start, convert(&last, Yuv::new(matrix, full, last.height as u32), marks.turn, shape)?) {
                 return Ok(());
             }
         }

@@ -363,6 +363,32 @@ fn a_video_can_change_its_size() {
     }
 }
 
+/// Pictures that grow past the size up to which the old colour standard is taken: each has its colours,
+/// whether the file names that standard or leaves it to the size.
+#[test]
+fn colours_stay_right_when_pictures_grow() {
+    let _s = mf::Session::start().unwrap();
+    let old = Look { colours: &THREE, matrix: 6, k: (0.299, 0.114), full: false };
+    let unsaid = [Look { matrix: 2, ..old }, Look { colours: &THREE, matrix: 2, ..HD }];
+    for looks in [[old; 2], unsaid, unsaid.map(|l| Look { full: true, ..l })] {
+        let parts = [((640, 368), looks[0]), ((1280, 736), looks[1])].map(|((w, h), look)| {
+            let file = temp("part");
+            exact_pictures(&file, w, h, PLAIN, &[look; 4]);
+            file
+        });
+        let file = joined(&parts);
+        for (way, pictures) in seen(&file) {
+            // (See `a_video_can_change_its_size`.)
+            assert!(pictures.len() == 8 || way == "by Windows" && pictures.len() >= 6, "{way}: {}", pictures.len());
+            for (n, p) in pictures.iter().enumerate() {
+                let colours = [100, 500, 900].map(|x| at(p, x, 500));
+                assert!(colours.as_flattened().iter().zip(THREE.as_flattened()).all(|(a, b)| a.abs_diff(*b) < 6), "{} {} {way} {n}: {colours:?}", looks[0].matrix, looks[0].full);
+            }
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+}
+
 /// Blocks are whole, so 1080 rows are stored as 1088: that's no change of the size, which would cost pictures.
 #[test]
 fn hidden_rows_are_no_other_size() {
