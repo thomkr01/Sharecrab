@@ -185,6 +185,19 @@ mod report_tests {
         }
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn names_of_files_stay_out_here_too() {
+        for (line, kept) in [
+            ("Region saved: /home/me/Pictures/2026-12/firefox_aB3.png", "Region saved: *.png"),
+            ("Command line: /home/me/.local/bin/sharecrab --edit \"/data/a b/word_x.jpg\"", "Command line: /home/me/.local/bin/sharecrab --edit \"*.jpg\""),
+            ("Upload completed: https://files.catbox.moe/abc.png", "Upload completed: https://files.catbox.moe/abc.png"),
+            ("Personal path: /home/me/.local/share/sharecrab", "Personal path: /home/me/.local/share/sharecrab"),
+        ] {
+            assert_eq!(super::without_names(line), kept);
+        }
+    }
+
     /// The debug report says what matters and keeps secrets and folders out.
     #[test]
     fn report_keeps_secrets_out() {

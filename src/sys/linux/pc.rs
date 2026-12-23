@@ -1,0 +1,81 @@
+//! What Sharecrab asks of the computer itself.
+
+use crate::naming::Stamp;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The time on the person's clock.
+pub fn now() -> Stamp {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = since.as_secs() as libc::time_t;
+    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&secs, &mut t) };
+    Stamp {
+        year: (t.tm_year + 1900) as u32,
+        month: t.tm_mon as u32 + 1,
+        day: t.tm_mday as u32,
+        hour: t.tm_hour as u32,
+        minute: t.tm_min as u32,
+        second: t.tm_sec as u32,
+        millis: since.subsec_millis(),
+    }
+}
+
+/// It has a battery, and no mains power.
+pub fn on_battery() -> bool {
+    supplies_on_battery(Path::new("/sys/class/power_supply"))
+}
+
+fn supplies_on_battery(folder: &Path) -> bool {
+    let read = |f: &Path, what: &str| std::fs::read_to_string(f.join(what)).unwrap_or_default().trim().to_string();
+    let supplies: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    // (The battery of a mouse or a headset has the scope "Device".)
+    let battery = supplies.iter().any(|s| read(s, "type") == "Battery" && read(s, "scope") != "Device" && read(s, "status") == "Discharging");
+    battery && !supplies.iter().any(|s| read(s, "online") == "1")
+}
+
+/// Whether the system lets animations show.
+pub fn moves() -> bool {
+    true
+}
+
+/// The system's name and version, and the desktop, as the log's start says it.
+pub fn name() -> String {
+    let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let system = release.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map_or("Linux", |n| n.trim_matches('"')).to_string();
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "no desktop".into());
+    let shown = if std::env::var_os("WAYLAND_DISPLAY").is_some() { "Wayland" } else { "X11" };
+    format!("{system} ({desktop}, {shown}, {})", std::env::consts::ARCH)
+}
+
+/// GNOME takes Print Screen for its own screenshots, also when another program asks for it.
+pub fn print_is_taken() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|n| n.eq_ignore_ascii_case("gnome")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_laptop_without_mains_power_is_on_battery() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-power-{}", std::process::id()));
+        let put = |supply: &str, what: &str, says: &str| {
+            std::fs::create_dir_all(dir.join(supply)).unwrap();
+            std::fs::write(dir.join(supply).join(what), format!("{says}\n")).unwrap();
+        };
+        assert!(!supplies_on_battery(&dir), "a PC without any");
+        put("mouse", "type", "Battery");
+        put("mouse", "scope", "Device");
+        put("mouse", "status", "Discharging");
+        put("AC", "type", "Mains");
+        put("AC", "online", "0");
+        assert!(!supplies_on_battery(&dir), "a mouse's battery");
+        put("BAT0", "type", "Battery");
+        put("BAT0", "status", "Discharging");
+        assert!(supplies_on_battery(&dir));
+        put("AC", "online", "1");
+        assert!(!supplies_on_battery(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

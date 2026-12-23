@@ -4575,6 +4575,7 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "arboard",
+ "async-channel",
  "fast_image_resize",
  "gif",
  "gpui",

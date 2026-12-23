@@ -1044,6 +1044,13 @@ pub fn copy_text_and_files(text: &str, files: &[std::path::PathBuf]) -> Result<(
 /// The clipboard, also for what is on it after this is dropped.
 pub fn clipboard() -> Result<arboard::Clipboard, arboard::Error> {
     // (Here the program that copied something hands it out itself, for as long as it has one of these.)
+    #[cfg(target_os = "linux")]
+    {
+        static KEPT: std::sync::OnceLock<std::sync::Mutex<arboard::Clipboard>> = std::sync::OnceLock::new();
+        if KEPT.get().is_none() {
+            let _ = KEPT.set(std::sync::Mutex::new(arboard::Clipboard::new()?));
+        }
+    }
     arboard::Clipboard::new()
 }
 

@@ -1,0 +1,203 @@
+//! Reading the screens. Each screen comes in its own pixels, and scales can differ, so all are laid
+//! out on one plane of pixels: a screen's corner is where the desktop has it, at the finest screen's
+//! scale. An area on one screen is then exactly its pixels, also when it's used again later.
+
+pub use crate::capture::Rect;
+use image::RgbaImage;
+use sharecrab_linux::{screens, windows, Picture, Place, Screen};
+use sharecrab_picker::desk::{self, Area, Desk};
+
+/// The screens on that plane.
+pub struct Plane {
+    screens: Vec<Screen>,
+    rects: Vec<Rect>,
+    finest: f64,
+}
+
+fn scale(s: &Screen) -> f64 {
+    // (Sizes are told in whole units, so the plain ratio is a little off.)
+    ((s.pixels.0 as f64 / s.place.width.max(1) as f64) * 120.0).round() / 120.0
+}
+
+impl Plane {
+    pub fn new(screens: Vec<Screen>) -> Plane {
+        let finest = screens.iter().map(scale).fold(1.0, f64::max);
+        let at = |units: i32| (units as f64 * finest).round() as i32;
+        let rects = screens.iter().map(|s| Rect { x: at(s.place.x), y: at(s.place.y), w: s.pixels.0 as i32, h: s.pixels.1 as i32 }).collect();
+        Plane { screens, rects, finest }
+    }
+
+    pub fn now() -> Option<Plane> {
+        match screens::list() {
+            Ok(s) if !s.is_empty() => Some(Plane::new(s)),
+            Ok(_) => None,
+            Err(e) => {
+                crate::applog::line(&format!("Error: the screens aren't told: {e:#}"));
+                None
+            }
+        }
+    }
+
+    pub fn whole(&self) -> Rect {
+        around(self.rects.iter().copied()).unwrap_or(Rect { x: 0, y: 0, w: 0, h: 0 })
+    }
+
+    /// An area from the picker.
+    pub fn rect_of(&self, area: Area) -> Rect {
+        let on = self.rects[area.screen];
+        let r = Rect { x: on.x + area.part.x, y: on.y + area.part.y, w: area.part.width, h: area.part.height };
+        if within(&r, &on) {
+            return r;
+        }
+        let desk = Desk::new(self.screens.clone());
+        let parts = (0..self.screens.len()).filter_map(|i| desk.on_screen(area, i).map(|p| Rect { x: self.rects[i].x + p.x, y: self.rects[i].y + p.y, w: p.width, h: p.height }));
+        around(parts).unwrap_or(r)
+    }
+
+    /// A place in the desktop's own units.
+    pub fn rect_of_place(&self, p: Place) -> Rect {
+        let at = |units: i32| (units as f64 * self.finest).round() as i32;
+        let (x, y) = (at(p.x), at(p.y));
+        Rect { x, y, w: at(p.x + p.width as i32) - x, h: at(p.y + p.height as i32) - y }
+    }
+
+    /// The picture of an area of the plane.
+    pub fn cut(&self, pictures: Vec<Picture>, r: Rect) -> Option<RgbaImage> {
+        let parts: Vec<(usize, Rect)> = self.rects.iter().enumerate().filter_map(|(i, s)| r.intersect(s).map(|p| (i, p))).collect();
+        let inside = |i: usize, p: Rect| Rect { x: p.x - self.rects[i].x, y: p.y - self.rects[i].y, ..p };
+        if let [(i, part)] = parts[..] {
+            let p = inside(i, part);
+            return Some(image::imageops::crop_imm(&pictures.get(i)?.image, p.x as u32, p.y as u32, p.w as u32, p.h as u32).to_image());
+        }
+        let &(base, _) = parts.iter().max_by(|a, b| scale(&self.screens[a.0]).total_cmp(&scale(&self.screens[b.0])))?;
+        let desk = Desk::new(self.screens.clone());
+        let area = around(parts.iter().map(|&(i, p)| {
+            let p = inside(i, p);
+            let on_base = desk.area_from(Area { screen: i, part: desk::Rect { x: p.x, y: p.y, width: p.w, height: p.h } }, base);
+            Rect { x: on_base.x, y: on_base.y, w: on_base.width, h: on_base.height }
+        }))?;
+        // (The picker's pictures have blue first.)
+        let frames: Vec<Vec<u8>> = pictures
+            .into_iter()
+            .map(|p| {
+                let mut px = p.image.into_raw();
+                px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+                px
+            })
+            .collect();
+        let frames: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+        Some(desk.cut(Area { screen: base, part: desk::Rect { x: area.x, y: area.y, width: area.w, height: area.h } }, &frames))
+    }
+}
+
+fn within(r: &Rect, of: &Rect) -> bool {
+    r.intersect(of) == Some(*r)
+}
+
+fn around(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
+    rects.reduce(|a, b| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
+    })
+}
+
+/// All screens as they are now. Never on the thread that draws: the desktop can ask the person first.
+pub fn pictures() -> Option<Vec<Picture>> {
+    match screens::picture() {
+        Ok(p) if !p.is_empty() => Some(p),
+        Ok(_) => None,
+        Err(e) => {
+            super::native::unread(&e);
+            None
+        }
+    }
+}
+
+/// Where each screen is, and its scale as dots per inch (96 at 100 %).
+pub fn monitor_list() -> Vec<(Rect, u32)> {
+    Plane::now().map(|p| p.rects.iter().zip(&p.screens).map(|(r, s)| (*r, (scale(s) * 96.0).round() as u32)).collect()).unwrap_or_default()
+}
+
+pub fn virtual_screen() -> Rect {
+    Plane::now().map_or(Rect { x: 0, y: 0, w: 0, h: 0 }, |p| p.whole())
+}
+
+/// The screen the pointer is on, where the desktop tells that; else the first one.
+pub fn cursor_monitor() -> Rect {
+    let all = monitor_list();
+    let at = windows::pointer().ok();
+    let there = at.and_then(|(x, y)| all.iter().find(|(r, _)| r.contains(x, y)));
+    there.or(all.first()).map_or(Rect { x: 0, y: 0, w: 0, h: 0 }, |(r, _)| *r)
+}
+
+/// A part of the screens. The pointer isn't in it.
+pub fn grab(r: Rect, _with_cursor: bool) -> Option<RgbaImage> {
+    let pictures = pictures()?;
+    let plane = Plane::new(pictures.iter().map(|p| p.screen.clone()).collect());
+    plane.cut(pictures, r)
+}
+
+/// The window in front has this number; no other window can be told apart.
+const FRONT: isize = 1;
+
+pub fn foreground_window() -> isize {
+    FRONT
+}
+
+pub fn window_rect(_: isize) -> Option<Rect> {
+    let place = windows::front().ok().flatten()?;
+    let plane = Plane::now()?;
+    plane.rect_of_place(place).intersect(&plane.whole())
+}
+
+/// A window that was picked: no window can be on Linux yet.
+#[derive(Clone, Copy)]
+pub struct PickedWindow {
+    pub hwnd: isize,
+    pub offset: (i32, i32),
+}
+
+impl PickedWindow {
+    pub fn shown(&self) -> bool {
+        true
+    }
+}
+
+pub fn window_list() -> Vec<(isize, String)> {
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    fn screen(x: i32, width: u32, pixels: (u32, u32)) -> Screen {
+        Screen { name: x.to_string(), place: Place { x, y: 0, width, height: 4 }, pixels }
+    }
+
+    fn shown(s: &Screen, from: u8) -> Picture {
+        Picture { image: RgbaImage::from_fn(s.pixels.0, s.pixels.1, |x, y| Rgba([from + x as u8, y as u8, 7, 255])), screen: s.clone() }
+    }
+
+    #[test]
+    fn an_area_on_one_screen_is_exactly_its_pixels() {
+        let screens = vec![screen(0, 4, (4, 4)), screen(4, 4, (8, 8))];
+        let plane = Plane::new(screens.clone());
+        assert_eq!(plane.whole(), Rect { x: 0, y: 0, w: 16, h: 8 });
+        let r = plane.rect_of(Area { screen: 1, part: desk::Rect { x: 3, y: 1, width: 5, height: 3 } });
+        assert_eq!(r, Rect { x: 11, y: 1, w: 5, h: 3 });
+        let img = plane.cut(screens.iter().map(|s| shown(s, 100)).collect(), r).unwrap();
+        assert_eq!((img.dimensions(), img.get_pixel(0, 0).0, img.get_pixel(4, 2).0), ((5, 3), [103, 1, 7, 255], [107, 3, 7, 255]));
+    }
+
+    #[test]
+    fn an_area_over_two_screens_is_joined() {
+        let screens = vec![screen(-4, 4, (4, 4)), screen(0, 4, (4, 4))];
+        let plane = Plane::new(screens.clone());
+        let r = plane.rect_of(Area { screen: 0, part: desk::Rect { x: 2, y: 0, width: 4, height: 4 } });
+        assert_eq!(r, Rect { x: -2, y: 0, w: 4, h: 4 });
+        let img = plane.cut(vec![shown(&screens[0], 10), shown(&screens[1], 20)], r).unwrap();
+        assert_eq!((0..4).map(|x| img.get_pixel(x, 1).0[0]).collect::<Vec<_>>(), [12, 13, 20, 21]);
+    }
+}

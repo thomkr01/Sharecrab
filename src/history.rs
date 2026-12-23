@@ -183,6 +183,11 @@ fn write_all_of(p: &Path, text: &str) -> std::io::Result<()> {
 /// `write` puts a new file in the place of `p`.
 fn put_when_free(p: &Path, mut write: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
     // Linux puts it there while others write in the old one: it waits for them.
+    #[cfg(not(windows))]
+    {
+        let _alone = files::open_alone(p);
+        write()
+    }
     // (A file in use and one that can't be written fail alike: opening it tells them apart. It's
     // closed again before the next try, or that would fail on it.)
     #[cfg(windows)]

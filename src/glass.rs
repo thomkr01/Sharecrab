@@ -15,6 +15,8 @@ mod film;
 mod live;
 mod looks;
 
+#[cfg(target_os = "linux")]
+pub use crate::sys::glass::{missing, Live, Sample};
 #[cfg(windows)]
 pub use draw::Sample;
 #[cfg(windows)]

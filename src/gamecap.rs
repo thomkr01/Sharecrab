@@ -90,6 +90,11 @@ pub fn fullscreen_foreground() -> Option<Rect> {
     None
 }
 
+#[cfg(not(windows))]
+pub fn exclusive_fullscreen() -> bool {
+    false
+}
+
 /// Read one monitor's picture through the graphics driver. None when the driver can't (then
 /// the caller uses GDI).
 #[cfg(windows)]

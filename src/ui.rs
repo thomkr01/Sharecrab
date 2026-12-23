@@ -319,6 +319,27 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
     .detach();
 }
 
+/// The app is there without a window: each time it's shown it gets a new one.
+#[cfg(not(windows))]
+fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>, opens: Opens) {
+    window::start(cx);
+    // Its size comes back after an update; the desktop chooses the place.
+    let size = if let Opens::At(p) = &opens { (p[2], p[3]) } else { size };
+    let app = cx.new(|cx| App::new(window::MAIN, cx, shared, rx, shot));
+    let kept = app.clone();
+    let opened = move |window: &mut Window, cx: &mut Cx| {
+        kept.update(cx, |app, cx| app.hook(window, cx));
+        kept.clone()
+    };
+    window::keep_main(move |cx| main_window(size, cx), opened);
+    app.update(cx, |app, cx| app.begin(cx));
+    if matches!(opens, Opens::Hidden) {
+        window::ask_for_hotkeys();
+    } else {
+        raise_window(window::MAIN);
+    }
+}
+
 /// What an upload's message says, and whether something went wrong: only what was done.
 fn uploaded_text(url: &str, copied: Option<bool>) -> (String, bool) {
     match copied {

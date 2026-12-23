@@ -1,0 +1,29 @@
+//! Names that one program of this session holds at a time.
+
+use sharecrab_linux::instance;
+use std::fs::File;
+use std::sync::Mutex;
+
+static HELD: Mutex<Vec<(String, File)>> = Mutex::new(Vec::new());
+
+/// The first one to ask, until this program ends.
+pub fn only_setup(name: &str) -> bool {
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if held.iter().any(|(n, _)| n == name) {
+        return false;
+    }
+    match instance::keep_out(name) {
+        Ok(Some(lock)) => {
+            held.push((name.to_string(), lock));
+            true
+        }
+        Ok(None) => false,
+        // (No folder for running programs: nobody else can hold it.)
+        Err(_) => true,
+    }
+}
+
+/// Some program holds this name (`only_setup`).
+pub fn held(name: &str) -> bool {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(n, _)| n == name) || matches!(instance::keep_out(name), Ok(None))
+}

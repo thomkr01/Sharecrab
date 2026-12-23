@@ -1,0 +1,19 @@
+//! What a Linux desktop calls things.
+
+/// Where deleted files go.
+pub const BIN: &str = "the trash";
+/// The key with the system's sign.
+pub const SUPER: &str = "Super";
+pub const STARTS: &str = "Start when you sign in";
+pub const STARTS_HOW: &str = "Sharecrab is ready as soon as the desktop is.";
+pub const TO_TRAY: &str = "Keep running when its window is closed";
+pub const TO_TRAY_HOW: &str = "Its hotkeys keep working. The icon in the tray opens it again, and so does starting it again.";
+pub const START_HIDDEN: &str = "Start without its window";
+pub const STARTS_IN_TRAY: &str = "When it starts as you sign in: quietly, without its window. Off: the window opens.";
+pub const PREVIEW: &str = "Notification with the picture after a screenshot";
+pub const PREVIEW_HOW: &str = "A notification of the desktop that shows what you captured; click it to edit.";
+pub const NOTIFIES: &str = "A notification of the desktop; click it to open the file. Not for screenshots while the one with the picture is on.";
+pub const KEYS_KEPT: &str = "Kept in the desktop's password store, never in a file.";
+pub const OWN_LANGUAGE: &str = "Like en, de, fr or ja; empty reads in the system's own language.";
+pub const SYSTEM: &str = "Linux";
+pub const PIN_TIP: &str = "Drag to move · scroll to zoom · double-click to close";

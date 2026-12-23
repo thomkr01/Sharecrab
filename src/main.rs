@@ -23,6 +23,8 @@ use sys::{autostart, bgremove, dragout, install, native, opener, toast};
 /// The parts that only Windows has.
 #[cfg(windows)]
 use sys::{inspect, livepick, mechcheck, recbar, rulerbar, screens, scrollui};
+#[cfg(target_os = "linux")]
+use sys::{audio, rec_native, webcam};
 use imgtools::viewer;
 #[cfg(windows)]
 use install::setup;
@@ -180,6 +182,8 @@ pub static BENCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 type Ended = Result<(), String>;
 
 fn main() -> Ended {
+    #[cfg(target_os = "linux")]
+    sys::start();
     #[cfg(windows)]
     if let Some(code) = native::adminkeys::command() {
         std::process::exit(code);
@@ -280,6 +284,11 @@ fn main() -> Ended {
         i += 1;
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        // A key of the desktop takes a capture: no window comes with it.
+        minimized |= args.iter().any(|a| a == "--capture");
+    }
     if edit.is_some() {
         minimized = true; // Only the editor's window comes up.
     }
@@ -379,6 +388,10 @@ fn main() -> Ended {
         native::spawn(shared.clone());
         updates::start(shared.clone(), !minimized);
         viewer::open_here(shared.clone());
+        #[cfg(target_os = "linux")]
+        if let Some(action) = native::asked_capture(&args) {
+            native::run(action, false);
+        }
     }
     if let Some(p) = edit {
         shared.send(tasks::Event::EditFile(p));
@@ -386,6 +399,23 @@ fn main() -> Ended {
     trace("opening the window");
     crate::icons::run(move |cx| ui::start(cx, shared, rx, shot, opens));
     Ok(())
+}
+
+/// `--version`, `--install <unpacked package>`, `--uninstall [--yes]` and `--quit`. None: start normally.
+#[cfg(target_os = "linux")]
+fn install_or_uninstall(args: &[String]) -> Option<Ended> {
+    let has = |a: &str| args.iter().any(|x| x == a);
+    if has("--version") {
+        println!("{APP_NAME} {VERSION}");
+        return Some(Ok(()));
+    }
+    if has("--quit") {
+        return Some(if native::end_running() { Ok(()) } else { Err("Sharecrab is still running.".into()) });
+    }
+    if let Some(folder) = args.iter().position(|a| a == "--install").and_then(|i| args.get(i + 1)) {
+        return Some(install::install(folder.as_ref()));
+    }
+    has("--uninstall").then(|| install::uninstall(has("--yes")))
 }
 
 /// Installing from the download, and uninstalling (see install.rs). None: start normally.

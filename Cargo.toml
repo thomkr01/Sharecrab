@@ -41,11 +41,11 @@ resvg = { version = "0.45.1", default-features = false, features = ["text", "sys
 # rusty_h264 0.19.0, changed: it decodes on several threads while the file is read, and some
 # damaged files don't end the program any more.
 rusty_h264-decoder = { git = "https://github.com/thomkr01/rusty_h264", rev = "1a31e1b4f6110cf7ff6300d5ab7679f8e86c1ae4", default-features = false, features = ["std", "asm"] }
-# WebM: the VP9 encoder and the file.
-rusty_webm = { git = "https://github.com/thomkr01/rusty_vp9", rev = "b35dc8b313a2c2d3791c5d28dfd0eefc22e1e431" }
 symphonia = {version="0.6.1",default-features=false,features=["aac","mkv","isomp4","mp3","pcm","alac","flac","vorbis"]}
 
 [target.'cfg(windows)'.dependencies]
+# WebM: the VP9 encoder and the file.
+rusty_webm = { git = "https://github.com/thomkr01/rusty_vp9", rev = "b35dc8b313a2c2d3791c5d28dfd0eefc22e1e431" }
 # Not through gpui_platform: that puts its own manifest into the program, beside ours (build.rs).
 gpui_platform_windows = { version = "=0.3.0", default-features = false, features = ["d3d11"] }
 windows = { version = "0.62.2", features = ["Media_Ocr", "AI_MachineLearning", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation", "Foundation_Collections", "Win32_System_WinRT", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Devices_Display", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Media_Audio", "Win32_Devices_FunctionDiscovery", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell", "Win32_System_Variant", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "UI", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
@@ -94,6 +94,7 @@ gpui_platform_linux = { version = "=0.3.0", default-features = false, features =
 # What Linux does for Sharecrab, and the area picker there.
 sharecrab-linux = { path = "crates/system" }
 sharecrab-picker = { path = "crates/picker" }
+async-channel = "2"
 libc = "0.2"
 
 [build-dependencies]

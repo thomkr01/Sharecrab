@@ -1507,6 +1507,8 @@ mod tests {
         // A month folder that is a link stays, also when what it shows is empty.
         let (real, link) = (w.dir.join("real"), w.from.join("link"));
         std::fs::create_dir_all(&real).unwrap();
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
         #[cfg(windows)]
         assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&real).output().unwrap().status.success());
         w.picture("link/c.png", b"c");
@@ -1521,6 +1523,8 @@ mod tests {
     #[test]
     fn folders_in_each_other() {
         let way = |f: &str, d: &str| way(Path::new(f), Path::new(d)).map(|p| p.to_string_lossy().into_owned());
+        #[cfg(not(windows))]
+        assert_eq!([way("/pics/Dec/a.png", "/pics/").as_deref(), way("/Pics/a.png", "/pics").as_deref()], [Some("Dec/a.png"), None]);
         #[cfg(windows)]
         assert_eq!(way(r"C:\Pics\Dec\a.png", "c:/pics/").as_deref(), Some(r"Dec\a.png"));
         #[cfg(windows)]
@@ -1531,6 +1535,8 @@ mod tests {
         // Through a link: the same place, or files that have arrived.
         let mut w = World::new(true);
         w.to = w.dir.join("Link");
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(&w.from, &w.to).unwrap();
         #[cfg(windows)]
         assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&w.to).arg(&w.from).output().unwrap().status.success());
         w.picture("a.png", b"a");

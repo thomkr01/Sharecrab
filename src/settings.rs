@@ -973,6 +973,12 @@ fn known<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(file:
 }
 
 pub fn default_hotkeys() -> Vec<Hotkey> {
+    #[cfg(target_os = "linux")]
+    if crate::sys::pc::print_is_taken() {
+        // Windows' key and Shift, with S, F, W and T.
+        let own = [(Action::Region, 0x53), (Action::Fullscreen, 0x46), (Action::ActiveWindow, 0x57), (Action::Ocr, 0x54)];
+        return own.into_iter().filter(|o| crate::sys::offers(o.0)).map(|(a, key)| Hotkey { win: true, ..Hotkey::new(a, false, false, true, key) }).collect();
+    }
     let mut all = vec![
         Hotkey::new(Action::Region, true, false, false, VK_SNAPSHOT),
         Hotkey::new(Action::Fullscreen, false, false, false, VK_SNAPSHOT),
@@ -1006,6 +1012,10 @@ pub fn leads_to_own_screenshots(p: &Path) -> bool {
 /// The test build uses it too.
 pub fn data_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    #[cfg(target_os = "linux")]
+    if let Some(own) = crate::sys::files::own_folder() {
+        return DIR.get_or_init(|| own).clone();
+    }
     DIR.get_or_init(|| own_folder(&documents_dirs(), &std::env::temp_dir())).clone()
 }
 
@@ -1412,6 +1422,10 @@ impl Settings {
 
     pub fn screenshots_root(&self) -> PathBuf {
         if self.screenshots_folder.trim().is_empty() {
+            #[cfg(target_os = "linux")]
+            if let Some(pictures) = crate::sys::files::pictures_folder() {
+                return pictures;
+            }
             data_dir().join("Screenshots")
         } else {
             PathBuf::from(self.screenshots_folder.trim())

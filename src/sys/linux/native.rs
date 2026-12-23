@@ -1,0 +1,729 @@
+//! The helper thread: it hears the hotkeys, the tray and other starts of Sharecrab, and runs the
+//! actions. Actions wait for the person, so they stay off the thread that draws.
+
+use super::capture::{self, Plane};
+use super::window::{self, MAIN};
+use crate::actions::{self, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
+use crate::capture::Rect;
+use crate::naming::NameInfo;
+use crate::settings::{Action, Hotkey, Settings};
+use crate::tasks::{self, Event, Shared, Steps};
+use image::RgbaImage;
+use sharecrab_linux::{front, instance, keys, notices, tray, Bound, Can, Heard, Key, Listening, NoPicture};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+pub use crate::actions::{auto_capture_on, busy, do_action};
+
+enum Ask {
+    Run(Action, bool),
+    ShowMain,
+    /// The tray icon, its tip or its menu has changed.
+    Tray,
+    Quit,
+}
+
+static ASKS: LazyLock<(Mutex<Sender<Ask>>, Mutex<Option<Receiver<Ask>>>)> = LazyLock::new(|| {
+    let (tell, told) = channel();
+    (Mutex::new(tell), Mutex::new(Some(told)))
+});
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static IN_TRAY: AtomicBool = AtomicBool::new(false);
+static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn ask(what: Ask) {
+    let _ = lock(&ASKS.0).send(what);
+}
+
+/// Ask the helper thread to run an action. `from_ui` hides the main window first.
+pub fn run(action: Action, from_ui: bool) {
+    ask(Ask::Run(action, from_ui));
+}
+
+pub fn running() -> bool {
+    RUNNING.load(Ordering::SeqCst)
+}
+
+/// Without its window, Sharecrab can still be used: from the tray, or with its hotkeys.
+pub fn works_unseen() -> bool {
+    IN_TRAY.load(Ordering::SeqCst) || lock(&LISTENING).is_some()
+}
+
+/// What to say the first time the window is closed and Sharecrab goes on.
+pub fn still_runs() -> (&'static str, &'static str) {
+    if IN_TRAY.load(Ordering::SeqCst) {
+        return ("Still running in the tray", "Hotkeys keep working. Right-click the tray icon for the menu or to exit.");
+    }
+    ("Sharecrab is still running", "Hotkeys keep working. Start it again for its window; right-click its icon among your programs to exit.")
+}
+
+pub fn shutdown() {
+    ask(Ask::Quit);
+    while running() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The desktop gives the hotkeys back.
+    drop(lock(&LISTENING).take());
+}
+
+// ---------------------------------------------------------------- one copy
+
+/// The test build has its own, so it runs beside the installed one.
+const NAMES: [&str; 2] = ["sharecrab-dev", "sharecrab"];
+const NAME: usize = if cfg!(debug_assertions) { 0 } else { 1 };
+static ONLY: Mutex<Option<instance::Running>> = Mutex::new(None);
+/// Another copy runs, and has this one's arguments.
+static HANDED_OVER: AtomicBool = AtomicBool::new(false);
+
+/// When another copy is already running, it gets this one's arguments, and this returns true.
+pub fn signal_existing_instance(_wake: bool) -> bool {
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--edit") {
+        if let Some(p) = args.get_mut(i + 1) {
+            // (That copy was started in another folder.)
+            *p = std::path::absolute(&*p).map_or_else(|_| p.clone(), Into::into);
+        }
+    }
+    match instance::claim(NAMES[NAME], &args, |args| {
+        let args: Vec<String> = args.into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        started_again(&args);
+    }) {
+        Ok(Some(only)) => *lock(&ONLY) = Some(only),
+        Ok(None) => HANDED_OVER.store(true, Ordering::SeqCst),
+        Err(e) => {
+            eprintln!("Sharecrab: {e:#}");
+            HANDED_OVER.store(true, Ordering::SeqCst);
+        }
+    }
+    HANDED_OVER.load(Ordering::SeqCst)
+}
+
+/// The running copy got the picture with the arguments (`signal_existing_instance`).
+pub fn edit_in_running(_: &Path) -> bool {
+    HANDED_OVER.load(Ordering::SeqCst)
+}
+
+/// Ask the other copy to end, and wait a while for that: it still saves its settings. Whether it's gone.
+pub fn end_running() -> bool {
+    (0..50).any(|_| match instance::claim(NAMES[NAME], &["--quit".into()], |_| {}) {
+        Ok(None) => {
+            std::thread::sleep(Duration::from_millis(200));
+            false
+        }
+        gone => gone.is_ok(),
+    })
+}
+
+/// What later starts asked for while this one was still starting.
+static EARLY: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
+
+fn started_again(args: &[String]) {
+    let mut early = lock(&EARLY);
+    if SHARED.get().is_none() {
+        return early.push(args.to_vec());
+    }
+    drop(early);
+    if args.iter().any(|a| a == "--quit") {
+        if let Some(shared) = SHARED.get() {
+            shared.send(Event::Exit { ask: false });
+        }
+    } else if let Some(action) = asked_capture(args) {
+        run(action, false);
+    } else if let Some(p) = args.iter().position(|a| a == "--edit").and_then(|i| args.get(i + 1)) {
+        if let Some(shared) = SHARED.get() {
+            shared.send(Event::EditFile(p.into()));
+        }
+    } else if !args.iter().any(|a| a == "--minimized" || a == "--tray") {
+        ask(Ask::ShowMain);
+    }
+}
+
+/// The words for `--capture`, which a key of the desktop can be bound to.
+const CAPTURES: [(&str, Action); 7] = [
+    ("region", Action::Region),
+    ("screen", Action::Fullscreen),
+    ("window", Action::ActiveWindow),
+    ("monitor", Action::ActiveMonitor),
+    ("last-region", Action::LastRegion),
+    ("text", Action::Ocr),
+    ("qr", Action::QrScan),
+];
+
+/// `--capture <what>`: a capture without the window.
+pub fn asked_capture(args: &[String]) -> Option<Action> {
+    let what = args.get(args.iter().position(|a| a == "--capture")? + 1).map_or("region", String::as_str);
+    CAPTURES.iter().find(|(name, action)| *name == what && super::offers(*action)).map(|c| c.1)
+}
+
+pub struct Alone {
+    _until_dropped: Option<std::fs::File>,
+}
+
+/// The test build and the installed Sharecrab share one history: as long as this is kept, the other
+/// one doesn't start. The name of the other one is returned when it's running.
+pub fn alone() -> Result<Alone, &'static str> {
+    match instance::keep_out(NAMES[1 - NAME]) {
+        Ok(None) => Err(["Sharecrab", "DevSharecrab"][NAME]),
+        Ok(kept) => Ok(Alone { _until_dropped: kept }),
+        // (No folder for running programs: there can be no other.)
+        Err(_) => Ok(Alone { _until_dropped: None }),
+    }
+}
+
+// ---------------------------------------------------------------- the thread
+
+/// When each timer is over next. Auto capture's starts again by itself.
+static TIMERS: Mutex<[Option<(Instant, Duration)>; 2]> = Mutex::new([None; 2]);
+
+const fn place_of_timer(timer: Timer) -> usize {
+    match timer {
+        Timer::Auto => 0,
+        Timer::Delay => 1,
+    }
+}
+
+pub fn start_timer(timer: Timer, ms: u32) {
+    let every = Duration::from_millis(ms.into());
+    lock(&TIMERS)[place_of_timer(timer)] = Some((Instant::now() + every, every));
+}
+
+pub fn stop_timer(timer: Timer) {
+    lock(&TIMERS)[place_of_timer(timer)] = None;
+}
+
+/// Right after sign-in the desktop's tray can come later than Sharecrab.
+const TRAY_AFTER: [u64; 5] = [2, 5, 15, 30, 60];
+
+pub fn spawn(shared: Arc<Shared>) {
+    let early = {
+        let mut early = lock(&EARLY);
+        let _ = SHARED.set(shared.clone());
+        std::mem::take(&mut *early)
+    };
+    early.iter().for_each(|args| started_again(args));
+    let Some(asks) = lock(&ASKS.1).take() else { return };
+    RUNNING.store(true, Ordering::SeqCst);
+    let made = std::thread::Builder::new().name("sharecrab-host".into()).spawn(move || {
+        let start = Instant::now();
+        let (mut icon, mut looks) = (None, TRAY_AFTER.iter());
+        let mut look_at = Some(start);
+        loop {
+            if icon.is_none() && look_at.is_some_and(|at| at <= Instant::now()) {
+                icon = add_tray(&shared);
+                IN_TRAY.store(icon.is_some(), Ordering::SeqCst);
+                look_at = looks.next().map(|secs| start + Duration::from_secs(*secs));
+            }
+            let due = due_timer();
+            let next = lock(&TIMERS).iter().flatten().map(|t| t.0).chain(look_at.filter(|_| icon.is_none())).min();
+            match due {
+                Some(Timer::Auto) => actions::auto_capture_tick(shared.clone()),
+                Some(Timer::Delay) => actions::delay_over(),
+                None => {}
+            }
+            let asked = match next.filter(|_| due.is_none()) {
+                Some(at) => asks.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None if due.is_some() => asks.recv_timeout(Duration::ZERO),
+                None => asks.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match asked {
+                Ok(Ask::Run(action, from_ui)) => {
+                    do_action(shared.clone(), action, from_ui);
+                    renew(&shared, &icon);
+                }
+                Ok(Ask::ShowMain) => actions::open_main(&shared),
+                Ok(Ask::Tray) => renew(&shared, &icon),
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Ask::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        drop(icon);
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+    if made.is_err() {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn due_timer() -> Option<Timer> {
+    let now = Instant::now();
+    let mut timers = lock(&TIMERS);
+    [Timer::Delay, Timer::Auto].into_iter().find(|t| {
+        let slot = &mut timers[place_of_timer(*t)];
+        match slot {
+            Some((at, every)) if *at <= now => {
+                *at = now + *every;
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+// ---------------------------------------------------------------- hotkeys
+
+static LISTENING: Mutex<Option<Listening>> = Mutex::new(None);
+/// One question at a time. Apart from `LISTENING`, so that Sharecrab can end while it's open.
+static ASKING: Mutex<()> = Mutex::new(());
+
+/// Listen for the hotkeys as they are set now. The desktop can show them to the person first, so this
+/// has a thread of its own.
+pub fn reload_hotkeys() {
+    let Some(shared) = SHARED.get().cloned() else { return };
+    let _ = std::thread::Builder::new().name("sharecrab-keys".into()).spawn(move || {
+        let _one = lock(&ASKING);
+        drop(lock(&LISTENING).take());
+        if keys::can() != Can::Yes {
+            crate::applog::line("Hotkeys: this desktop has none for Sharecrab (as it was started)");
+            return;
+        }
+        let settings = shared.settings();
+        let mut used = Vec::new();
+        let wanted: Vec<(&Hotkey, Key)> = settings
+            .hotkeys
+            .iter()
+            .filter(|hk| hk.key != 0 && super::offers(hk.action))
+            .filter(|hk| !HOTKEYS_OFF.load(Ordering::SeqCst) || hk.action == Action::DisableHotkeys)
+            .filter(|hk| {
+                let new = !used.contains(&hk.combo());
+                used.push(hk.combo());
+                new
+            })
+            .filter_map(|hk| Some((hk, Key { id: id_of(hk), about: hk.action.label().into(), press: press_of(hk)? })))
+            .collect();
+        if wanted.is_empty() || !running() {
+            return;
+        }
+        let asked: Vec<Key> = wanted.iter().map(|w| w.1.clone()).collect();
+        let actions: Vec<(String, Action)> = wanted.iter().map(|(hk, key)| (key.id.clone(), hk.action)).collect();
+        let heard = move |heard: Heard| match heard {
+            Heard::Pressed(id) => {
+                if let Some((_, action)) = actions.iter().find(|a| a.0 == id) {
+                    run(*action, false);
+                }
+            }
+            Heard::Ended => {
+                crate::applog::line("Hotkeys ended by the desktop; asking again");
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(2));
+                    reload_hotkeys();
+                });
+            }
+        };
+        match keys::listen(&asked, heard) {
+            Ok(now) => {
+                let mut problems = Vec::new();
+                for ((hk, _), bound) in wanted.iter().zip(&now.keys) {
+                    let what = format!("{} ({})", hk.text(), hk.action.label());
+                    crate::applog::line(&format!("Hotkey {what}: {bound:?}"));
+                    if !matches!(bound, Bound::Works(_)) {
+                        problems.push(what);
+                    }
+                }
+                *lock(&LISTENING) = Some(now);
+                if !running() {
+                    // (It ended meanwhile, and nobody else gives them back.)
+                    drop(lock(&LISTENING).take());
+                    return;
+                }
+                shared.send(Event::HotkeyProblems(problems));
+            }
+            Err(e) => {
+                crate::applog::line(&format!("Error: no hotkeys: {e:#}"));
+                shared.send(Event::Failed(format!("The desktop gives Sharecrab no hotkeys: {e:#}.")));
+            }
+        }
+    });
+}
+
+/// The same action and keys have the same name each time: the desktop remembers the person's answer by it.
+fn id_of(hk: &Hotkey) -> String {
+    format!("{:?}-{}", hk.action, press_of(hk).unwrap_or_default().replace('+', "-")).to_lowercase()
+}
+
+/// The keys as the desktop writes them. None: Linux has no name for that key here.
+fn press_of(hk: &Hotkey) -> Option<String> {
+    let key = match hk.key {
+        0x2C => "Print".into(),
+        0x13 => "Pause".into(),
+        0x91 => "Scroll_Lock".into(),
+        0x2D => "Insert".into(),
+        0x24 => "Home".into(),
+        0x23 => "End".into(),
+        0x21 => "Prior".into(),
+        0x22 => "Next".into(),
+        k @ 0x70..=0x87 => format!("F{}", k - 0x6F),
+        k @ (0x30..=0x39 | 0x41..=0x5A) => char::from_u32(k)?.to_lowercase().to_string(),
+        _ => return None,
+    };
+    let held = [(hk.ctrl, "CTRL+"), (hk.alt, "ALT+"), (hk.shift, "SHIFT+"), (hk.win, "LOGO+")];
+    Some(held.iter().filter(|h| h.0).map(|h| h.1).collect::<String>() + &key)
+}
+
+/// Whether other programs leave these keys free is known only once they are asked for.
+pub fn hotkey_free(_: &Hotkey) -> bool {
+    true
+}
+
+// ---------------------------------------------------------------- the tray
+
+static UPDATE_TIP: Mutex<String> = Mutex::new(String::new());
+
+fn add_tray(shared: &Arc<Shared>) -> Option<tray::Shown> {
+    if tray::can() != Can::Yes {
+        return None;
+    }
+    let shown = tray::show(&tray_icon(), &tray_tip(), tray_menu(shared), |chosen| match chosen {
+        "open" => run(Action::OpenMainWindow, false),
+        "exit" => run(Action::Exit, false),
+        id => {
+            if let Some(action) = id.parse().ok().and_then(Action::from_id) {
+                run(action, false);
+            }
+        }
+    });
+    shown.inspect_err(|e| crate::applog::line(&format!("Error: no tray icon: {e:#}"))).ok()
+}
+
+fn renew(shared: &Arc<Shared>, icon: &Option<tray::Shown>) {
+    if let Some(icon) = icon {
+        icon.renew(&tray_icon(), &tray_tip(), tray_menu(shared));
+    }
+}
+
+/// The tray icon and its tip as they are now, also after another theme was chosen.
+pub fn renew_tray() {
+    ask(Ask::Tray);
+}
+
+fn tray_icon() -> RgbaImage {
+    crate::icons::logo_rgba(crate::icons::theme(), 48)
+}
+
+fn tray_tip() -> String {
+    let says = lock(&UPDATE_TIP).clone();
+    if says.is_empty() { crate::APP_NAME.into() } else { format!("{} \u{2014} {says}", crate::APP_NAME) }
+}
+
+fn tray_menu(shared: &Arc<Shared>) -> Vec<(String, String)> {
+    let hotkeys = shared.settings().hotkeys;
+    let line = |action: Action, text: &str| {
+        let keys = hotkeys.iter().find(|h| h.key != 0 && h.action == action).map(|h| format!("   {}", h.text().replace(" + ", "+")));
+        super::offers(action).then(|| (action.id().to_string(), format!("{text}{}", keys.unwrap_or_default())))
+    };
+    let gap = || Some((String::new(), String::new()));
+    [
+        line(Action::Region, "Capture region"),
+        line(Action::Fullscreen, "Capture entire screen"),
+        line(Action::ActiveWindow, "Capture active window"),
+        line(Action::LastRegion, "Capture last region"),
+        line(Action::Ocr, "Capture text (OCR)"),
+        line(Action::AutoCapture, if auto_capture_on() { "Stop auto capture" } else { "Start auto capture" }),
+        gap(),
+        line(Action::UploadClipboard, "Upload from clipboard"),
+        line(Action::OpenScreenshotsFolder, "Screenshots folder"),
+        line(Action::OpenMainWindow, "Open main window"),
+        gap(),
+        Some(("exit".into(), "Exit".into())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The tray menu opens where the desktop says, only with a click.
+pub fn in_tray_menu() -> bool {
+    false
+}
+
+pub fn show_tray_menu() {}
+
+// ---------------------------------------------------------------- notices
+
+fn notice(title: String, text: String, picture: Option<RgbaImage>, clicked: impl FnOnce() + Send + 'static) {
+    // (The desktop can take long to start its message part.)
+    std::thread::spawn(move || {
+        if let Err(e) = notices::show(&title, &text, picture.as_ref(), clicked) {
+            crate::applog::line(&format!("Error: a message couldn't be shown: {e:#}"));
+        }
+    });
+}
+
+/// A capture's preview.
+pub fn show_picture(img: RgbaImage, on_click: Box<dyn Fn() + Send>) {
+    notice("Captured".into(), "Click to edit it.".into(), Some(img), move || on_click());
+}
+
+/// Called when a capture was saved: a click opens the file.
+pub fn announce(title: &str, path: &str) {
+    let path = PathBuf::from(path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    notice(title.into(), format!("{name}\nClick to open it."), None, move || tasks::open_path(&path));
+}
+
+pub fn update_notice(version: &str, ready: bool, say: bool) {
+    *lock(&UPDATE_TIP) = format!("update {version} {}", if ready { "ready" } else { "available" });
+    renew_tray();
+    if say {
+        notice(format!("A new {}: {version}", crate::APP_NAME), "Click to see it.".into(), None, || {
+            if let Some(shared) = SHARED.get() {
+                shared.send(Event::OpenAbout);
+            }
+        });
+    }
+}
+
+pub fn message(title: &str, text: &str) {
+    notice(title.into(), text.into(), None, show_main);
+}
+
+/// Something didn't work, and there's no window to say it in.
+pub fn failure(text: &str) {
+    message(crate::APP_NAME, text);
+}
+
+/// Why the screens couldn't be read the last time.
+static WHY: Mutex<Option<String>> = Mutex::new(None);
+/// The desktop has to ask first, and Sharecrab's window has to be in front for that.
+static ASK_FIRST: AtomicBool = AtomicBool::new(false);
+
+/// The screens couldn't be read: say what the person can do about it, instead of `UNREAD`.
+pub fn why_unread() -> String {
+    lock(&WHY).take().unwrap_or_else(|| UNREAD.into())
+}
+
+pub fn unread(why: &sharecrab_linux::Error) {
+    let says = match why.downcast_ref::<NoPicture>() {
+        Some(NoPicture::NeedsWindow) => {
+            ASK_FIRST.store(true, Ordering::SeqCst);
+            window::raise_window(MAIN);
+            "The desktop asks you once if Sharecrab may take pictures, and only while its window is open. Try again now.".into()
+        }
+        Some(NoPicture::Refused) => "The desktop doesn't let Sharecrab take pictures. Allow screen sharing or screenshots for it in the desktop's settings, or answer yes the next time.".into(),
+        Some(NoPicture::SomeScreens) => "Share all screens with Sharecrab: you still choose the area yourself.".into(),
+        None => format!("Couldn't read the screen: {why:#}."),
+    };
+    let mut before = lock(&WHY);
+    if before.as_ref() != Some(&says) {
+        // (Not at each picture of the auto capture.)
+        crate::applog::line(&format!("Error: no picture of the screen: {why:#}"));
+    }
+    *before = Some(says);
+}
+
+// ---------------------------------------------------------------- the main window
+
+pub fn show_main() {
+    window::raise_window(MAIN);
+    if let Some(shared) = SHARED.get() {
+        shared.send(Event::ShowWindow);
+    }
+}
+
+/// Move our own window out of the way. Whether it was there.
+pub fn put_away() -> bool {
+    if ASK_FIRST.swap(false, Ordering::SeqCst) {
+        // For the question only: Sharecrab's window is in this picture.
+        let _ = sharecrab_linux::screens::picture();
+    }
+    while window::opening() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let shown = window::visible(MAIN);
+    if shown {
+        window::hide(MAIN);
+        while window::visible(MAIN) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    shown
+}
+
+pub fn bring_back(_in_front: bool) {
+    window::raise_window(MAIN);
+}
+
+/// Sharecrab's window is open (not in the tray), or is within 5 seconds: it was just started.
+pub fn wait_until_shown() -> bool {
+    (0..100).any(|_| {
+        let shown = window::visible(MAIN);
+        if !shown {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        shown
+    })
+}
+
+/// The desktop chooses where a window comes up.
+pub fn center_next_show() {}
+pub fn take_center_next() -> bool {
+    false
+}
+pub fn place_of(_: isize) -> Option<Vec<f32>> {
+    None
+}
+pub fn as_card(_: isize, _: (f32, f32)) {}
+
+pub fn drag_window(hwnd: isize) {
+    window::drag_pin(hwnd);
+}
+
+// ---------------------------------------------------------------- captures
+
+pub fn screen_picture(r: Rect, cursor: bool) -> Option<RgbaImage> {
+    capture::grab(r, cursor)
+}
+
+/// An area of the frozen screens, picked by the person. None: called off, or the screens can't be read.
+pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
+    let Some(pictures) = capture::pictures() else {
+        shared.send(Event::Failed(why_unread()));
+        return None;
+    };
+    let plane = Plane::new(pictures.iter().map(|p| p.screen.clone()).collect());
+    let (tell, told) = channel();
+    let accent = {
+        let [r, g, b, _] = crate::icons::pal().accent.to_srgba_unmultiplied();
+        u32::from_be_bytes([0, r, g, b])
+    };
+    window::later(move |cx| {
+        cx.spawn(async move |cx| {
+            let windows = if pick == Pick::Area { Vec::new() } else { sharecrab_picker::windows(cx) };
+            let _ = tell.send(sharecrab_picker::pick(pictures, windows, accent, cx).await);
+        })
+        .detach();
+    });
+    match told.recv() {
+        Ok(Ok(picked)) => picked.map(|p| Picked { area: plane.rect_of(p.area), picture: p.image }),
+        Ok(Err(e)) => {
+            shared.send(Event::Failed(format!("The area picker couldn't open: {e:#}.")));
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// A picture of the window in front, as it is on the screen.
+pub fn window_picture(_: isize, r: Rect, s: &Settings, now: bool) -> Box<dyn FnOnce() -> Option<RgbaImage> + Send> {
+    let cursor = s.show_cursor;
+    actions::now_or_later(now, move || screen_picture(r, cursor))
+}
+
+pub fn program_in_front() -> NameInfo {
+    let front = front::window();
+    let own = front.program.to_lowercase().contains("sharecrab");
+    NameInfo { process: if own { String::new() } else { front.program }, title: front.title, ..Default::default() }
+}
+
+pub fn name_info(_: isize) -> NameInfo {
+    program_in_front()
+}
+
+pub fn picked_info(_: Rect, front: NameInfo) -> NameInfo {
+    front
+}
+
+/// A picked window is cut from the screen: no other program can be asked to draw itself.
+pub fn window_alone(_: Rect, _: bool) -> Option<Box<dyn FnOnce() -> Option<RgbaImage> + Send>> {
+    None
+}
+
+/// The picker starts no scrolling capture here.
+pub fn scroll_if_asked(_: &Arc<Shared>, _: Rect, crop: RgbaImage) -> Result<Option<RgbaImage>, RgbaImage> {
+    Err(crop)
+}
+
+/// The desktop doesn't tell whether a game has the screen to itself.
+pub fn took_from_game(_: &Arc<Shared>, _: Action, _: &Settings, _: &NameInfo) -> bool {
+    false
+}
+
+/// There's no menu at the pointer: the steps from the settings are done.
+pub fn quick_task_menu() -> Option<Steps> {
+    SHARED.get().map(|s| Steps::from(&s.settings()))
+}
+
+/// The person went to another program while an area was picked. The desktop doesn't tell.
+pub fn take_left() -> bool {
+    false
+}
+
+/// Every action of Linux is a general one.
+pub fn own_action(shared: &Arc<Shared>, action: Action, _: bool, _: bool) -> bool {
+    let missing = !super::offers(action);
+    if missing {
+        // (From settings that came over from Windows.)
+        shared.send(Event::Failed(format!("{} isn't in Sharecrab for this desktop.", action.label())));
+    }
+    missing
+}
+
+pub fn own_capture(shared: &Arc<Shared>, _: Action, _: &Settings, _: NameInfo, _: bool) {
+    shared.send(Event::Failed(UNREAD.into()));
+}
+
+// Recording isn't made yet for Linux.
+pub fn recording() -> bool {
+    false
+}
+pub fn recording_now() -> bool {
+    false
+}
+pub fn save_replay(_: &Arc<Shared>) {}
+pub fn renew_replay() {}
+
+/// Sharecrab has no part that runs as administrator here.
+pub mod adminkeys {
+    pub fn possible() -> bool {
+        false
+    }
+}
+
+// Not made for Linux, and not offered (`sys::offers`).
+pub fn highlighter_on() -> bool {
+    false
+}
+pub fn ruler_open() -> bool {
+    false
+}
+pub fn toolbar_open() -> bool {
+    false
+}
+
+pub fn replay_megabytes(_: &Settings) -> usize {
+    0
+}
+/// There is one main window, and it isn't always there.
+pub fn set_main_window(_: isize) {}
+/// The desktop tells of the hotkeys (`reload_hotkeys`).
+pub fn listen_keys() {}
+pub fn run_window(_: isize) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hotkey_gets_the_names_of_linux() {
+        let hk = Hotkey { action: Action::Region, ctrl: true, alt: false, shift: true, win: false, key: 0x2C };
+        assert_eq!(press_of(&hk).as_deref(), Some("CTRL+SHIFT+Print"));
+        assert_eq!(id_of(&hk), "region-ctrl-shift-print");
+        assert_eq!(press_of(&Hotkey { key: 0x53, win: true, ..hk.clone() }).as_deref(), Some("CTRL+SHIFT+LOGO+s"));
+        assert_eq!(press_of(&Hotkey { key: 0x07, ..hk }), None);
+    }
+
+    #[test]
+    fn a_capture_is_asked_for_by_its_word() {
+        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert!(asked_capture(&args("--capture region")) == Some(Action::Region));
+        assert!(asked_capture(&args("--capture")) == Some(Action::Region));
+        assert!(asked_capture(&args("--capture nothing")).is_none());
+        assert!(asked_capture(&args("--minimized")).is_none());
+    }
+}

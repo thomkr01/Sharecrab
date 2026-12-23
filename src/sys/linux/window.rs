@@ -1,0 +1,344 @@
+//! What Sharecrab does with its own windows beyond GPUI. A window here can't be hidden and shown
+//! again: the main one is closed, which also lets the graphics card go, and opened anew around the
+//! same `App`. Where a window comes up is the desktop's choice.
+
+use crate::capture::Rect;
+use crate::icons::{icon, pal, text};
+use gpui::{div, prelude::*, px, AnyElement, AnyWindowHandle, App, AsyncApp, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window, WindowBounds, WindowDecorations, WindowOptions};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
+
+/// The main window, whether it's open or not.
+pub const MAIN: isize = 1;
+
+type Job = Box<dyn FnOnce(&mut AsyncApp) + Send>;
+
+/// What other threads, and code in the middle of something, ask of the windows.
+static JOBS: LazyLock<(async_channel::Sender<Job>, async_channel::Receiver<Job>)> = LazyLock::new(async_channel::unbounded);
+static MAIN_OPEN: AtomicBool = AtomicBool::new(false);
+/// The main window is being opened: the graphics can take a moment.
+static OPENING: AtomicBool = AtomicBool::new(false);
+
+type Closing = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+
+/// How the main window is opened, and how it was when it was closed last.
+struct Main {
+    open: Box<dyn Fn(Option<WindowBounds>, &mut AsyncApp)>,
+    bounds: Option<WindowBounds>,
+}
+
+thread_local! {
+    static MAIN_WINDOW: RefCell<Option<Main>> = const { RefCell::new(None) };
+    static MAIN_HANDLE: Cell<Option<AnyWindowHandle>> = const { Cell::new(None) };
+    /// What each window does about its close button, for the title bar that Sharecrab draws.
+    static CLOSING: RefCell<HashMap<isize, Closing>> = RefCell::new(HashMap::new());
+}
+
+/// Do this on the windows' thread, once nothing of the app is in use.
+pub fn later(job: impl FnOnce(&mut AsyncApp) + Send + 'static) {
+    let _ = JOBS.0.try_send(Box::new(job));
+}
+
+/// Start doing what is asked with `later`. Sharecrab goes on without a window.
+pub fn start(cx: &mut App) {
+    cx.set_quit_mode(gpui::QuitMode::Explicit);
+    cx.spawn(async move |cx| {
+        while let Ok(job) = JOBS.1.recv().await {
+            job(cx);
+        }
+    })
+    .detach();
+}
+
+/// Keep how the main window is opened. `opened` makes its contents, each time again.
+pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'static, opened: impl Fn(&mut Window, &mut App) -> gpui::Entity<V> + Clone + 'static) {
+    let open = move |bounds: Option<WindowBounds>, cx: &mut AsyncApp| {
+        let opened = opened.clone();
+        let made = cx.update(|cx| {
+            let mut options = for_desktop(options(cx));
+            if bounds.is_some() {
+                options.window_bounds = bounds;
+            }
+            cx.open_window(options, move |window, cx| {
+                MAIN_HANDLE.set(Some(window.window_handle()));
+                MAIN_OPEN.store(true, Ordering::SeqCst);
+                opened(window, cx)
+            })
+        });
+        cx.spawn(async move |cx| {
+            let made = made.await;
+            OPENING.store(false, Ordering::SeqCst);
+            match made {
+                Ok(window) => {
+                    let _ = window.update(cx, |_, window, _| {
+                        window.activate_window();
+                        window.on_next_frame(|_, _| ask_for_hotkeys());
+                    });
+                }
+                Err(e) => {
+                    crate::applog::line(&format!("Error: the window couldn't be opened: {e}"));
+                    cx.update(|cx| cx.quit());
+                }
+            }
+        })
+        .detach();
+    };
+    MAIN_WINDOW.set(Some(Main { open: Box::new(open), bounds: None }));
+}
+
+/// Ask the desktop for the hotkeys, once. It can show the person a question then, and a window of
+/// Sharecrab that opens later would cover it: with a window, this waits until it's on the screen.
+pub fn ask_for_hotkeys() {
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    ASKED.call_once(crate::native::reload_hotkeys);
+}
+
+/// The window's number for Sharecrab.
+pub fn hwnd_of(window: &Window) -> isize {
+    number(window.window_handle())
+}
+
+fn number(handle: AnyWindowHandle) -> isize {
+    if MAIN_HANDLE.get() == Some(handle) { MAIN } else { handle.window_id().as_u64() as isize }
+}
+
+fn with(hwnd: isize, cx: &mut AsyncApp, act: impl FnOnce(&mut Window, &mut App)) {
+    let window = cx.update(|cx| cx.windows()).into_iter().find(|w| number(*w) == hwnd);
+    if let Some(window) = window {
+        let _ = window.update(cx, |_, window, cx| act(window, cx));
+    }
+}
+
+/// These options with what a Linux desktop wants to know. The person sees the name of a window that is
+/// ready at once: there is no showing it later.
+pub fn for_desktop(options: WindowOptions) -> WindowOptions {
+    WindowOptions { focus: true, show: true, app_id: Some(sharecrab_linux::APP_ID.into()), window_decorations: Some(WindowDecorations::Server), icon: icon_for_x11(), ..options }
+}
+
+/// X11 has the icon from the window; Wayland takes it from the installed program.
+fn icon_for_x11() -> Option<Arc<gpui::BgraImage>> {
+    let mut logo = crate::icons::logo_rgba(crate::icons::theme(), 128);
+    logo.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    gpui::BgraImage::from_bgra(logo.width(), logo.height(), logo.into_raw()).ok().map(Arc::new)
+}
+
+pub fn visible(hwnd: isize) -> bool {
+    hwnd != MAIN || MAIN_OPEN.load(Ordering::SeqCst)
+}
+
+pub fn opening() -> bool {
+    OPENING.load(Ordering::SeqCst)
+}
+
+/// The desktop doesn't tell.
+pub fn minimised(_: isize) -> bool {
+    false
+}
+
+pub fn hide(hwnd: isize) {
+    later(move |cx| {
+        with(hwnd, cx, |window, _| {
+            if hwnd == MAIN {
+                MAIN_WINDOW.with_borrow_mut(|m| {
+                    if let Some(m) = m {
+                        m.bounds = Some(window.window_bounds());
+                    }
+                });
+            }
+            window.remove_window();
+        });
+        if hwnd == MAIN {
+            MAIN_HANDLE.set(None);
+            MAIN_OPEN.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
+/// The window comes to the front; the main one is opened when it isn't there.
+pub fn raise_window(hwnd: isize) {
+    later(move |cx| {
+        if hwnd == MAIN && !MAIN_OPEN.load(Ordering::SeqCst) {
+            MAIN_WINDOW.with_borrow_mut(|m| {
+                if let Some(m) = m.as_mut().filter(|_| !OPENING.swap(true, Ordering::SeqCst)) {
+                    (m.open)(m.bounds.take(), cx);
+                }
+            });
+            return;
+        }
+        with(hwnd, cx, |window, _| window.activate_window());
+    });
+}
+
+/// (It came up when it was made.)
+pub fn show_sized(_: isize, _: (f32, f32)) {}
+pub fn show_behind(_: isize) {}
+pub fn show_aside(_: isize) {}
+pub fn center(_: isize) {}
+pub fn center_sized(_: isize, _: (f32, f32)) {}
+
+/// Sharecrab draws its title bars in the theme's colours, where it draws them itself.
+pub fn style_title_bar(_: isize, _: bool) {}
+
+// ------------------------------------------------------------- the title bar
+
+const BAR: f32 = 34.0;
+/// How near the pointer has to be to an edge to pull at it.
+const EDGE: f32 = 5.0;
+
+/// Asked before the window closes, by its close button too. False: it stays.
+pub fn on_closing(window: &mut Window, cx: &mut App, asked: impl Fn(&mut Window, &mut App) -> bool + 'static) {
+    let (asked, hwnd): (Closing, _) = (Rc::new(asked), hwnd_of(window));
+    CLOSING.with_borrow_mut(|c| c.insert(hwnd, asked.clone()));
+    window.on_window_should_close(cx, move |window, cx| asked(window, cx));
+}
+
+/// What a window shows, under a title bar of Sharecrab's own where the desktop gives it none (GNOME).
+pub fn framed(title: &str, content: impl IntoElement, window: &Window) -> AnyElement {
+    let Decorations::Client { tiling } = window.window_decorations() else { return content.into_any_element() };
+    let p = pal();
+    let can = window.window_controls();
+    let bar = div()
+        .id("title-bar")
+        .flex()
+        .flex_none()
+        .items_center()
+        .w_full()
+        .h(px(BAR))
+        .bg(p.bg)
+        .text_color(p.text)
+        .border_b_1()
+        .border_color(p.sep)
+        .on_mouse_move(|e, window, _| {
+            if e.pressed_button == Some(MouseButton::Left) {
+                window.start_window_move();
+            }
+        })
+        .on_click(|e, window, _| {
+            if e.click_count() == 2 && window.is_resizable() {
+                window.zoom_window();
+            }
+        })
+        .child(div().flex_1().min_w_0().pl(px(12.0)).truncate().child(text(title.to_string())))
+        .children(can.minimize.then(|| bar_button("minimise", "\u{E921}", |window, _| window.minimize_window())))
+        .children((can.maximize && window.is_resizable()).then(|| bar_button("maximise", if window.is_maximized() { "\u{E923}" } else { "\u{E922}" }, |window, _| window.zoom_window())))
+        .child(bar_button("close", "\u{E8BB}", |window, cx| {
+            let asked = CLOSING.with_borrow(|c| c.get(&hwnd_of(window)).cloned());
+            if asked.is_none_or(|asked| asked(window, cx)) {
+                window.remove_window();
+            }
+        }));
+    let edges = (window.is_resizable() && !window.is_maximized()).then(edges).into_iter().flatten();
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .size_full()
+        .font_family(crate::icons::text_font())
+        .text_size(px(crate::icons::BODY))
+        .when(!tiling.is_tiled(), |d| d.border_1().border_color(p.edge))
+        .child(bar)
+        .child(div().flex_1().min_h_0().w_full().child(content))
+        .children(edges)
+        .into_any_element()
+}
+
+fn bar_button(id: &'static str, glyph: &'static str, act: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    let p = pal();
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(42.0))
+        .h_full()
+        .hover(move |d| d.bg(p.hover))
+        .on_mouse_move(|_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            act(window, cx);
+        })
+        .child(icon(glyph, 10.0, p.text))
+}
+
+/// The window's edges and corners, to pull at.
+fn edges() -> Vec<Div> {
+    use ResizeEdge::*;
+    let (e, corner) = (px(EDGE), px(EDGE * 2.0));
+    let at = |d: Div, edge: ResizeEdge, cursor: CursorStyle| {
+        d.absolute().cursor(cursor).on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            window.start_window_resize(edge);
+        })
+    };
+    vec![
+        at(div().top_0().left_0().right_0().h(e), Top, CursorStyle::ResizeUpDown),
+        at(div().bottom_0().left_0().right_0().h(e), Bottom, CursorStyle::ResizeUpDown),
+        at(div().left_0().top_0().bottom_0().w(e), Left, CursorStyle::ResizeLeftRight),
+        at(div().right_0().top_0().bottom_0().w(e), Right, CursorStyle::ResizeLeftRight),
+        at(div().top_0().left_0().size(corner), TopLeft, CursorStyle::ResizeUpLeftDownRight),
+        at(div().bottom_0().right_0().size(corner), BottomRight, CursorStyle::ResizeUpLeftDownRight),
+        at(div().top_0().right_0().size(corner), TopRight, CursorStyle::ResizeUpRightDownLeft),
+        at(div().bottom_0().left_0().size(corner), BottomLeft, CursorStyle::ResizeUpRightDownLeft),
+    ]
+}
+
+// ------------------------------------------------------------- pinned pictures
+
+/// The screen a window is on.
+pub fn screen_of(_: isize) -> Rect {
+    crate::capture::cursor_monitor()
+}
+
+pub fn show_pin(hwnd: isize, size: (i32, i32), _aside: bool) {
+    size_pin(hwnd, size);
+}
+
+/// A pinned picture's window gets this size in screen pixels.
+pub fn size_pin(hwnd: isize, (w, h): (i32, i32)) {
+    later(move |cx| {
+        with(hwnd, cx, |window, _| {
+            let k = window.scale_factor();
+            window.resize(gpui::size(px(w as f32 / k), px(h as f32 / k)));
+        })
+    });
+}
+
+/// The window moves with the pointer until the button is let go. (The desktop doesn't move a window
+/// that lies over all others, so this does.)
+pub fn drag_pin(hwnd: isize) {
+    later(move |cx| {
+        with(hwnd, cx, |window, _| {
+            let (start, k) = (window.bounds(), window.scale_factor());
+            std::thread::spawn(move || {
+                let moved = sharecrab_linux::windows::dragged(|x, y| {
+                    later(move |cx| {
+                        with(hwnd, cx, |window, _| {
+                            let by = gpui::point(px(x as f32 / k), px(y as f32 / k));
+                            window.set_bounds(gpui::Bounds { origin: start.origin + by, size: start.size }, None);
+                        })
+                    });
+                });
+                if let Err(e) = moved {
+                    crate::applog::line(&format!("Error: the pinned picture couldn't be moved: {e:#}"));
+                }
+            });
+        })
+    });
+}
+
+/// There is no menu that can be bigger than its window.
+pub fn pin_menu(_: isize) -> i32 {
+    0
+}
+
+/// The window system, for GPUI.
+pub fn platform() -> Rc<dyn gpui::Platform> {
+    gpui_platform_linux::current_platform(false)
+}
+
+/// GPUI shows every pointer of the desktop here.
+pub fn own_cursor(_: Option<CursorStyle>) {}

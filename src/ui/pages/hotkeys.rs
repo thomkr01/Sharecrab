@@ -82,6 +82,8 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
     // The test build changes nothing in Windows.
     #[cfg(windows)]
     let print_screen = (!cfg!(debug_assertions)).then(|| print_screen_card(cx));
+    #[cfg(not(windows))]
+    let print_screen = None::<Div>;
     div()
         .child(panel("\u{E765}", "Your hotkeys", "What each key combination does.", rows))
         .children(print_screen)
