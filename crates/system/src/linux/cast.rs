@@ -50,8 +50,9 @@ pub fn picture(screens: &[Screen], pointer: bool) -> Result<Vec<Picture>> {
     screens.iter().zip(films).map(picture).collect()
 }
 
-/// The screen that has the pointer, and its place there. `None` if the desktop does not tell it.
-pub fn pointer(screens: &[Screen]) -> Result<Option<(Screen, (i32, i32))>> {
+/// The picture of the screen that has the pointer, with it if `pointer`. `None` if the desktop does
+/// not tell where it is.
+pub fn pointed(screens: &[Screen], pointer: bool) -> Result<Option<Picture>> {
     let modes = async {
         let connection = zbus::Connection::session().await?;
         let portal = Screencast::with_connection(connection).await?;
@@ -61,7 +62,7 @@ pub fn pointer(screens: &[Screen]) -> Result<Option<(Screen, (i32, i32))>> {
     if !modes?.contains(CursorMode::METADATA) {
         return Ok(None);
     }
-    film::cast::pointer(screens)
+    film::cast::pointed(screens, pointer)
 }
 
 /// Asks for all screens, with the answer from last time if the screens are the

@@ -44,11 +44,6 @@ pub fn virtual_screen() -> Rect {
     }
 }
 
-/// The monitor to capture for "active monitor".
-pub fn active_monitor() -> Option<Rect> {
-    Some(cursor_monitor())
-}
-
 /// The monitor under the mouse pointer.
 pub fn cursor_monitor() -> Rect {
     unsafe {

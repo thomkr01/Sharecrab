@@ -262,8 +262,7 @@ fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden: bool)
             finish(&shared, native::screen_picture(r, cursor), front, false, "Entire screen");
         }
         Action::ActiveMonitor => {
-            let picture = capture::active_monitor().and_then(|r| native::screen_picture(r, cursor));
-            finish(&shared, picture, front, false, "Active monitor");
+            finish(&shared, native::monitor_picture(cursor), front, false, "Active monitor");
         }
         Action::ActiveWindow => {
             let w = capture::foreground_window();

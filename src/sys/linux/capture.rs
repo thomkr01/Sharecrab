@@ -123,6 +123,12 @@ pub fn ask(cursor: bool) -> Result<Vec<Picture>, sharecrab_linux::Error> {
     asking(|| screens::picture(cursor))
 }
 
+/// The screen the pointer is on, as it is now.
+pub fn monitor(cursor: bool) -> Option<RgbaImage> {
+    let told = asking(|| around::picture(cursor));
+    told.inspect_err(super::native::unread).ok().map(|p| p.image)
+}
+
 /// All screens as they are now. Never on the thread that draws: the desktop can ask the person first.
 pub fn pictures(cursor: bool) -> Option<Vec<Picture>> {
     match ask(cursor) {
@@ -150,13 +156,6 @@ pub fn cursor_monitor() -> Rect {
     let at = (windows::can() == sharecrab_linux::Can::Yes).then(|| windows::pointer().ok()).flatten();
     let there = at.and_then(|(x, y)| all.iter().find(|(r, _)| r.contains(x, y)));
     there.or(all.first()).map_or(Rect { x: 0, y: 0, w: 0, h: 0 }, |(r, _)| *r)
-}
-
-/// The screen the pointer is on, asked anew. None: it can't be told, or the person doesn't let the
-/// desktop tell it.
-pub fn active_monitor() -> Option<Rect> {
-    let name = asking(around::screen).inspect_err(super::native::unread).ok()?;
-    Plane::now()?.screens().find(|(s, _)| s.name == name).map(|(_, r)| r)
 }
 
 /// A part of the screens.

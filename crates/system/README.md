@@ -25,7 +25,7 @@ Linux.
 
 | Part | Functions |
 | --- | --- |
-| `screens` | `can()`, `list()`, `picture(pointer)`, `pointer()`, `can_follow()`, `part(screen, place)` |
+| `screens` | `can()`, `list()`, `picture(pointer)`, `can_follow()`, `part(screen, place)` |
 | `film` | `can()`, `open(screens, pointer)`, then for each screen `look()` and `read(part, into, stride)` |
 | `wheel` | `can()`, `Wheel::new(screen)`, `pointer()`, `point_at(x, y)`, `turn(steps, sideways)`, `held()` |
 | `outline` | `can()`, `Outline::new(screen, colours, thick)`, `show(part)` |
@@ -42,7 +42,7 @@ Linux.
 | `notices` | `can()`, `show(title, text, picture, clicked)`, `offer(title, text, buttons, pressed)` |
 | `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |
 | `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `Presses`, `Keyboard::give_to(window)` |
-| `around` | `can()`, `can_point()`, `windows()`, `places()`, `front()`, `screen()` |
+| `around` | `can()`, `can_point()`, `windows()`, `places()`, `front()`, `picture(pointer)` |
 | `ring` | `can()`, `Ring::new(draw, ended)` |
 | `backdrop` | `can()`, `front()` |
 | `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |

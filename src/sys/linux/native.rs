@@ -725,6 +725,10 @@ pub fn screen_picture(r: Rect, cursor: bool) -> Option<RgbaImage> {
     capture::grab(r, cursor)
 }
 
+pub fn monitor_picture(cursor: bool) -> Option<RgbaImage> {
+    capture::monitor(cursor)
+}
+
 /// Shows the frozen screens with `picker` and waits for what it gives back. None: the screens can't be
 /// read, or the picker failed; both are said.
 fn on_frozen_screens<T, F>(shared: &Arc<Shared>, picker: impl FnOnce(Vec<Picture>, u32, AsyncApp) -> F + Send + 'static) -> Option<T>

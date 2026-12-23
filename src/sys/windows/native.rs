@@ -1439,6 +1439,11 @@ pub fn screen_picture(r: Rect, cursor: bool) -> Option<RgbaImage> {
     early.filter(|(at, _)| at.elapsed() <= EARLY_MAX_AGE).and_then(|(_, copy)| copy.part(r)).or_else(|| capture::grab(r, cursor))
 }
 
+/// The monitor the pointer is on.
+pub fn monitor_picture(cursor: bool) -> Option<RgbaImage> {
+    screen_picture(capture::cursor_monitor(), cursor)
+}
+
 /// All screens, and where they are, to pick on. Says so when they can't be read.
 fn whole_screen(shared: &Arc<Shared>) -> Option<(Rect, RgbaImage)> {
     let screen = capture::virtual_screen();

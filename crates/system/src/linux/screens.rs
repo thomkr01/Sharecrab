@@ -17,7 +17,7 @@ use ashpd::{
 use futures_lite::future::block_on;
 use image::{RgbaImage, imageops};
 
-use super::{NO_DESKTOP, Session, cast, copy, portal, session, wayland, windows, x11};
+use super::{NO_DESKTOP, Session, cast, copy, portal, session, wayland, x11};
 use crate::{Can, NoPicture, Picture, Place, Screen};
 
 pub fn can() -> Can {
@@ -74,25 +74,6 @@ pub fn picture(pointer: bool) -> Result<Vec<Picture>> {
             // The question can have been open for long, so look at the screens again.
             cut(&whole, wayland::screens()?)
         }
-    }
-}
-
-/// The screen that has the mouse pointer, and its place in that screen's picture. `None` where the desktop
-/// does not tell it, such as on Sway. It can ask the person, as [`picture`] does.
-pub fn pointer() -> Result<Option<(Screen, (i32, i32))>> {
-    match session().context(NO_DESKTOP)? {
-        Session::X11 => {
-            let (x, y) = windows::pointer()?;
-            let on_it = |screen: &Screen| {
-                let (left, top) = (x - screen.place.x, y - screen.place.y);
-                let inside = (0..screen.place.width as i32).contains(&left)
-                    && (0..screen.place.height as i32).contains(&top);
-                inside.then(|| (screen.clone(), (left, top)))
-            };
-            Ok(x11::screens()?.iter().find_map(on_it))
-        }
-        Session::Wayland if cast::can() => cast::pointer(&wayland::screens()?),
-        Session::Wayland => Ok(None),
     }
 }
 

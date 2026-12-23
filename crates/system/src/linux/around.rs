@@ -6,7 +6,7 @@ use std::{os::unix::net::UnixStream, sync::OnceLock};
 use anyhow::{Context, Result};
 
 use super::{Session, cast, cursor, front, kwin, screens, session, sway, windows, x11};
-use crate::{Can, Place, Seen};
+use crate::{Can, Picture, Place, Seen};
 
 /// Who tells where the windows are.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,29 +74,32 @@ pub fn front() -> Result<Option<Seen>> {
     Ok(windows()?.into_iter().find(|window| window.front))
 }
 
-/// The name of the screen that the pointer is on. Without a pointer, Sway tells the one that the
-/// person works on. On GNOME it can ask the person, as [`screens::picture`] does.
-pub fn screen() -> Result<String> {
-    match way() {
-        Some(Way::X11) => {}
-        Some(Way::Kde) => {
-            if let Some(name) = kwin::look()?.screen {
-                return Ok(name);
-            }
-        }
-        Some(Way::Sway) | None => {
-            if let Ok(at) = cursor::place() {
-                let screens = screens::list()?;
-                let there = screens.into_iter().find(|screen| screen.place.holds(at));
-                return Ok(there.context(NO_POINTER)?.name);
-            }
-            if way() == Some(Way::Sway) {
-                return sway::screen();
-            }
-        }
-    }
-    let (screen, _) = screens::pointer()?.context(NO_POINTER)?;
-    Ok(screen.name)
+/// The picture of the screen that the pointer is on, with it if `pointer`. Without a pointer, Sway
+/// takes the screen that the person works on. It can ask the person, as [`screens::picture`] does.
+pub fn picture(pointer: bool) -> Result<Picture> {
+    let Some(name) = screen()? else {
+        // Screen sharing tells it only together with the pictures.
+        return cast::pointed(&screens::list()?, pointer)?.context(NO_POINTER);
+    };
+    let mut pictures = screens::picture(pointer)?.into_iter();
+    let there = pictures.find(|picture| picture.screen.name == name);
+    there.context("the screen with the pointer is gone")
+}
+
+/// The name of the screen that the pointer is on. `None` if only screen sharing can tell it.
+fn screen() -> Result<Option<String>> {
+    let at = match way() {
+        Some(Way::X11) => windows::pointer()?,
+        Some(Way::Kde) => return Ok(kwin::look()?.screen),
+        Some(Way::Sway) | None => match cursor::place() {
+            Ok(at) => at,
+            Err(_) if way() == Some(Way::Sway) => return sway::screen().map(Some),
+            Err(_) => return Ok(None),
+        },
+    };
+    let mut screens = screens::list()?.into_iter();
+    let there = screens.find(|screen| screen.place.holds(at));
+    Ok(Some(there.context(NO_POINTER)?.name))
 }
 
 /// Tells each new place of the pointer on a Wayland desktop, in the desktop's units, until `stopped`

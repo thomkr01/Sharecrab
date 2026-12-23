@@ -3,6 +3,7 @@
 //! memory until the next comes, so nothing is copied before it is read.
 
 use std::{
+    mem::offset_of,
     slice,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle},
@@ -34,14 +35,16 @@ use pipewire::{
 };
 use rustix::time::{ClockId, clock_gettime};
 
-use super::{Film, Memory, Order};
+use super::{Film, Memory, Order, x11};
 use crate::{
-    Place, Screen,
+    Picture, Place, Screen,
     system::{cast, pixels, wayland},
 };
 
 /// A shared screen sends its first picture at once.
 const LONGEST_WAIT: Duration = Duration::from_secs(3);
+/// The picture comes at the same time as the place of the pointer, if it comes.
+const BESIDE_POINTER: Duration = Duration::from_millis(100);
 
 /// Can wait for the person, the first time and after a change of the screens.
 pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
@@ -67,25 +70,46 @@ pub fn films(screens: &[Screen], pointer: bool) -> Result<Vec<Cast>> {
     films.collect()
 }
 
-/// The screen that has the pointer, and its place in that screen's picture. `None` if the desktop does
-/// not tell it. The pictures themselves can stay away here: GNOME sends none of a screen on which
-/// nothing but the pointer moves.
-pub fn pointer(screens: &[Screen]) -> Result<Option<(Screen, (i32, i32))>> {
-    let (shown, _running) = start(screens, CursorMode::METADATA)?;
+/// The picture of the screen that has the pointer, with it if `pointer`. `None` if no screen has it.
+/// With several screens, GNOME can send the place of the pointer again and again, and put off the
+/// picture each time. Then the screen is shared once more without that place.
+pub fn pointed(screens: &[Screen], pointer: bool) -> Result<Option<Picture>> {
+    let (shown, running) = start(screens, CursorMode::METADATA)?;
     let end = Instant::now() + LONGEST_WAIT;
-    while Instant::now() < end {
-        for (screen, shown) in screens.iter().zip(&shown) {
-            let state = shown.state();
-            if let Some(at) = state.pointer {
-                return Ok(Some((screen.clone(), at)));
-            }
-            if let Some(why) = &state.ended {
+    let (screen, shown) = loop {
+        let mut both = screens.iter().zip(&shown);
+        // Near an edge, the picture of the pointer is on two screens, and its tip only on one.
+        let found = both.find(|(_, shown)| shown.state().has_tip());
+        if let Some(found) = found {
+            break found;
+        }
+        for shown in &shown {
+            if let Some(why) = &shown.state().ended {
                 bail!("the shared screen ended: {why}");
             }
         }
+        if Instant::now() > end {
+            return Ok(None);
+        }
         thread::sleep(Duration::from_millis(2));
-    }
-    Ok(None)
+    };
+    let image = if shown.wait(Instant::now() + BESIDE_POINTER).is_ok() {
+        let state = shown.state();
+        let mut image = state.picture()?;
+        if let (true, Some(at), Some(look)) = (pointer, state.pointer, &state.look) {
+            look.draw(at, &mut image).context("the pointer")?;
+        }
+        image
+    } else {
+        // The first sharing ends before the next begins.
+        drop(running);
+        let films = films(slice::from_ref(screen), pointer)?;
+        films.first().context("no screen")?.picture()?
+    };
+    Ok(Some(Picture {
+        screen: screen.clone(),
+        image,
+    }))
 }
 
 fn start(screens: &[Screen], pointer: CursorMode) -> Result<(Vec<Arc<Shown>>, Arc<Running>)> {
@@ -126,11 +150,7 @@ pub struct Cast {
 impl Cast {
     /// The whole newest picture.
     pub fn picture(&self) -> Result<RgbaImage> {
-        let state = self.shown.state();
-        let newest = state.newest()?;
-        let Memory { stride, order, .. } = newest.memory();
-        pixels::picture(newest.memory().bytes, stride, newest.size, order)
-            .context("the shared picture is damaged")
+        self.shown.state().picture()
     }
 }
 
@@ -188,6 +208,8 @@ struct State {
     size: Option<(u32, u32)>,
     /// Where the pointer is, if it is on this screen and the desktop was asked to tell it.
     pointer: Option<(i32, i32)>,
+    /// How the pointer looks, which is told only when it changes.
+    look: Option<Look>,
     ended: Option<String>,
 }
 
@@ -197,6 +219,20 @@ impl State {
             bail!("the shared screen ended: {why}");
         }
         self.newest.as_ref().context("no picture yet")
+    }
+
+    fn picture(&self) -> Result<RgbaImage> {
+        let newest = self.newest()?;
+        let Memory { stride, order, .. } = newest.memory();
+        pixels::picture(newest.memory().bytes, stride, newest.size, order)
+            .context("the shared picture is damaged")
+    }
+
+    /// Whether the pointer points at this screen.
+    fn has_tip(&self) -> bool {
+        self.pointer.zip(self.size).is_some_and(|((x, y), size)| {
+            (0..size.0 as i32).contains(&x) && (0..size.1 as i32).contains(&y)
+        })
     }
 }
 
@@ -308,24 +344,104 @@ unsafe fn made(buffer: *mut pw_buffer) -> Instant {
     age.and_then(|age| now.checked_sub(age)).unwrap_or(now)
 }
 
-/// Where the pointer is on this screen, which the desktop writes beside a picture or without one.
+/// The picture of the pointer.
+#[derive(Clone)]
+struct Look {
+    /// Red first, and already multiplied with their cover.
+    dots: Vec<u32>,
+    size: (u32, u32),
+    /// The dot that points.
+    tip: (i32, i32),
+}
+
+impl Look {
+    /// `None` if the desktop says nothing new about it.
+    fn of(beside: &[u8]) -> Option<Self> {
+        let number = |at: usize| Some(u32::from_ne_bytes(*beside.get(at..)?.first_chunk()?));
+        let from = number(offset_of!(spa_sys::spa_meta_cursor, bitmap_offset))? as usize;
+        if from == 0 {
+            return None;
+        }
+        let of_picture = |field| number(from + field);
+        let size = offset_of!(spa_sys::spa_meta_bitmap, size);
+        let size = (of_picture(size)?, of_picture(size + 4)?);
+        let stride = of_picture(offset_of!(spa_sys::spa_meta_bitmap, stride))? as usize;
+        let start = of_picture(offset_of!(spa_sys::spa_meta_bitmap, offset))? as usize;
+        let tip = offset_of!(spa_sys::spa_meta_cursor, hotspot);
+        let tip = (number(tip)? as i32, number(tip + 4)? as i32);
+        let row = size.0 as usize * 4;
+        if start == 0 || row == 0 || size.1 == 0 {
+            // It can't be seen now.
+            return Some(Self {
+                dots: Vec::new(),
+                size: (0, 0),
+                tip,
+            });
+        }
+        let format = of_picture(offset_of!(spa_sys::spa_meta_bitmap, format))?;
+        let blue_first = match VideoFormat::from_raw(format) {
+            VideoFormat::BGRA => true,
+            VideoFormat::RGBA => false,
+            _ => return None,
+        };
+        if stride < row {
+            return None;
+        }
+        let length = stride.checked_mul(size.1 as usize - 1)?.checked_add(row)?;
+        let bytes = beside.get(from + start..)?.get(..length)?;
+        let dots = bytes.chunks(stride).flat_map(|line| {
+            line[..row].as_chunks::<4>().0.iter().map(|dot| {
+                let [a, b, c, cover] = *dot;
+                u32::from_le_bytes(if blue_first { [c, b, a, cover] } else { *dot })
+            })
+        });
+        Some(Self {
+            dots: dots.collect(),
+            size,
+            tip,
+        })
+    }
+
+    /// Lays it over the picture, with its tip `at` this dot.
+    fn draw(&self, at: (i32, i32), image: &mut RgbaImage) -> Option<()> {
+        let size = (
+            self.size.0 as usize,
+            image.width() as i32,
+            image.height() as i32,
+        );
+        let corner = (at.0 - self.tip.0, at.1 - self.tip.1);
+        let stride = image.width() as usize * 4;
+        x11::draw(&self.dots, size, corner, image, stride)
+    }
+}
+
+/// Where the pointer is on this screen, and how it looks if that has changed. The desktop writes
+/// it beside a picture or without one. `None` if it says nothing about it.
 ///
 /// # Safety
 /// `buffer` was just taken from its stream.
-unsafe fn pointer_beside(buffer: *mut pw_buffer) -> Option<(i32, i32)> {
-    // SAFETY: the function looks for a part of this size and kind.
-    let pointer = unsafe {
-        spa_sys::spa_buffer_find_meta_data(
-            (*buffer).buffer,
-            spa_sys::SPA_META_Cursor,
-            size_of::<spa_sys::spa_meta_cursor>(),
-        )
-        .cast::<spa_sys::spa_meta_cursor>()
-        .as_ref()
+unsafe fn pointer_beside(buffer: *mut pw_buffer) -> Option<(Option<(i32, i32)>, Option<Look>)> {
+    // SAFETY: the function looks for a part of this kind, which is as long as it says.
+    let beside = unsafe {
+        let kind = spa_sys::SPA_META_Cursor;
+        let found = spa_sys::spa_buffer_find_meta((*buffer).buffer, kind).as_ref()?;
+        if found.data.is_null() || (found.size as usize) < size_of::<spa_sys::spa_meta_cursor>() {
+            return None;
+        }
+        slice::from_raw_parts(found.data.cast::<u8>(), found.size as usize)
+    };
+    let number = |at: usize| {
+        beside[at..]
+            .first_chunk()
+            .map(|bytes| i32::from_ne_bytes(*bytes))
     };
     // Number 0 is no pointer.
-    let pointer = pointer.filter(|pointer| pointer.id != 0)?;
-    Some((pointer.position.x, pointer.position.y))
+    if number(offset_of!(spa_sys::spa_meta_cursor, id))? == 0 {
+        return Some((None, None));
+    }
+    let place = offset_of!(spa_sys::spa_meta_cursor, position);
+    let place = (number(place)?, number(place + 4)?);
+    Some((Some(place), Look::of(beside)))
 }
 
 /// Runs until it is stopped. The sharing ends when `shared` is dropped.
@@ -436,7 +552,10 @@ fn take(stream: &Stream, format: &VideoInfoRaw, shown: &Shown) {
                 break;
             }
             let at = made(buffer);
-            state.pointer = pointer_beside(buffer);
+            if let Some((at, look)) = pointer_beside(buffer) {
+                state.pointer = at;
+                state.look = look.or(state.look.take());
+            }
             let old = match Newest::of(buffer, size, order) {
                 Some(newest) => {
                     state.new = Some(at);
@@ -507,4 +626,29 @@ fn bytes(object: Object) -> Result<Vec<u8>> {
     Ok(PodSerializer::serialize(bytes, &Value::Object(object))?
         .0
         .into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pointer_is_read_with_its_picture() {
+        // The number of the pointer, no marks, its place, its tip, and where its picture is. Then its
+        // format, size, bytes in a row, and where its dots are.
+        let head = [1, 0, 40, 30, 1, 0, 28, VideoFormat::RGBA.as_raw(), 1, 2, 8, 20];
+        let mut bytes: Vec<u8> = head.iter().flat_map(|part| part.to_ne_bytes()).collect();
+        // Each row has four bytes too many, except the last.
+        bytes.extend([1, 2, 3, 255, 9, 9, 9, 9, 4, 5, 6, 255]);
+        let look = Look::of(&bytes).unwrap();
+        assert_eq!((look.size, look.tip), ((1, 2), (1, 0)));
+        let mut image = RgbaImage::new(2, 2);
+        look.draw((1, 0), &mut image).unwrap();
+        assert_eq!(image.get_pixel(0, 0).0[..3], [1, 2, 3]);
+        assert_eq!(image.get_pixel(0, 1).0[..3], [4, 5, 6]);
+        // Cut off, it isn't read. Without a picture, nothing is new.
+        assert!(Look::of(&bytes[..bytes.len() - 1]).is_none());
+        bytes[24..28].fill(0);
+        assert!(Look::of(&bytes).is_none());
+    }
 }

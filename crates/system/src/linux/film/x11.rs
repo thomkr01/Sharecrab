@@ -201,7 +201,7 @@ pub fn draw_pointer(
 }
 
 /// Lays the pointer over the picture. Its colours are already multiplied with its cover.
-fn draw(
+pub(super) fn draw(
     pointer: &[u32],
     (across, width, height): (usize, i32, i32),
     (left, top): (i32, i32),
