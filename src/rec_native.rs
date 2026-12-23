@@ -1733,6 +1733,112 @@ pub(crate) mod mf {
         pv
     }
 
+    /// How many of a video's pictures are decoded at another time than they're shown.
+    #[cfg(test)]
+    fn out_of_order(path: &std::path::Path) -> usize {
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).unwrap();
+            let (mut n, stream) = (0, MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32);
+            loop {
+                let (mut flags, mut sample) = (0u32, None);
+                reader.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample)).unwrap();
+                if let Some(s) = sample {
+                    let decoded = s.GetUINT64(&MFSampleExtension_DecodeTimestamp).ok();
+                    n += decoded.is_some_and(|d| d as i64 != s.GetSampleTime().unwrap()) as usize;
+                }
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    return n;
+                }
+            }
+        }
+    }
+
+    /// A trim without encoding keeps every picture, also where they're stored out of order: by
+    /// Sharecrab's own writer, and by Windows' encoder on the processor with two B-pictures.
+    #[test]
+    fn a_trim_keeps_every_picture() {
+        let _s = Session::start().unwrap();
+        let shade = |n: i64| 20 + (n % 20 * 10) as u8;
+        for (name, software) in [("own", false), ("software", true)] {
+            let file = std::env::temp_dir().join(format!("sharecrab-trim-{name}-{}.mp4", crate::naming::random_u64()));
+            let writer = if software {
+                Writer::with(Target::File(&file), 64, 64, 30, 2000, None, 1, Setup { tuned: true, ..OURS })
+            } else {
+                Writer::new(&file, 64, 64, 30, 500, 1)
+            };
+            let writer = writer.unwrap();
+            // Sound in every second half second, so that where it starts says whether it's in step.
+            for n in 0..90i64 {
+                writer.write(&[shade(n), shade(n), shade(n), 255].repeat(64 * 64), n * 333_333, 333_333).unwrap();
+                let v: i16 = if n / 15 % 2 == 1 { 16_000 } else { 0 };
+                let tone: Vec<i16> = (0..1600).flat_map(|k| [if k / 24 % 2 == 0 { v } else { -v }; 2]).collect();
+                writer.write_audio(0, n as u64 * 1600, &tone).unwrap();
+            }
+            writer.finish().unwrap();
+            assert!(out_of_order(&file) > 0, "{name}: stored in order, so this shows nothing");
+            let copy = file.with_extension("copy.mp4");
+            for (start, end) in [(0, i64::MAX), (0, 20_000_000), (22_000_000, i64::MAX)] {
+                let length = remux(&file, &copy, start, end).unwrap();
+                let mut pictures = Vec::new();
+                decode_from(&copy, 0, |bgra, _, _, t| {
+                    pictures.push((bgra[0], t));
+                    true
+                })
+                .unwrap();
+                // The first and last pictures of the copy, counted in the source.
+                let kept = pictures.len() as i64;
+                let (first, last) = if start == 0 { (0, kept - 1) } else { (90 - kept, 89) };
+                let what = format!("{name} {start} {end}: {kept} pictures, length {length}");
+                // (Past the end there may be the one or two that others are made from.)
+                assert!(if end < 30_000_000 { (60..=63).contains(&kept) } else { first % 30 == 0 && last == 89 }, "{what}");
+                assert!(start != 0 || end < 30_000_000 || kept == 90, "{what}");
+                assert!(pictures[0].0.abs_diff(shade(first)) <= 4, "{what}: {} first", pictures[0].0);
+                for (i, p) in pictures.iter().enumerate().take(60) {
+                    assert!(p.0.abs_diff(shade(first + i as i64)) <= 4, "{what}: {} at {i}", p.0);
+                }
+                let span = pictures[pictures.len() - 1].1 - pictures[0].1;
+                assert!((span - (kept - 1) * 333_333).abs() < 1_000_000, "{what}: {span}");
+                assert!((length - duration(&copy).unwrap()).abs() < 1_000_000, "{what}: {:?}", duration(&copy));
+                // The first sound that starts, against the picture it started with.
+                let (mut quiet, mut onset) = (false, None);
+                crate::playback::play(&copy, 0.0, |t, out| {
+                    if let crate::playback::Output::Sound(a) = out {
+                        for (k, v) in a.samples.iter().step_by(2).enumerate() {
+                            if onset.is_none() && quiet && v.unsigned_abs() > 8000 {
+                                onset = Some(t + k as f64 / 48_000.0);
+                            }
+                            quiet |= v.unsigned_abs() < 100;
+                        }
+                    }
+                    true
+                })
+                .unwrap();
+                let loud = (first..).find(|n| n % 30 == 15).unwrap();
+                let picture = pictures[(loud - first) as usize].1 as f64 / 10_000_000.0;
+                assert!((onset.unwrap() - picture).abs() < 0.08, "{what}: sound at {onset:?}, picture at {picture}");
+            }
+            // From a key picture in the middle, with its own sound: it still starts at once.
+            if software {
+                let mut times = Vec::new();
+                decode_from(&file, 0, |_, _, _, t| {
+                    times.push(t);
+                    true
+                })
+                .unwrap();
+                remux_from(&file, &copy, times[60], &[0; 96_000]).unwrap();
+                let mut after = Vec::new();
+                decode_from(&copy, 0, |_, _, _, t| {
+                    after.push(t);
+                    true
+                })
+                .unwrap();
+                assert!(after.len() == 30 && after[0] < 1_000_000, "{} pictures from {:?}", after.len(), after.first());
+            }
+            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(&copy);
+        }
+    }
+
     /// How long a video lasts (100 ns units), when it says.
     pub fn duration(path: &std::path::Path) -> Option<i64> {
         unsafe {
@@ -1798,6 +1904,10 @@ pub(crate) mod mf {
             let mut base = own.map(|o| o.0);
             let mut last = 0i64;
             let mut open = streams.len();
+            // How far every time moves along, so that no picture is decoded before 0.
+            let mut shift: Option<i64> = None;
+            // Sound that's read before the first picture is, though it plays with it or after.
+            let mut early: Vec<(u32, i64, IMFSample)> = Vec::new();
             while open > 0 {
                 let (mut idx, mut flags, mut time) = (0u32, 0u32, 0i64);
                 let mut sample: Option<IMFSample> = None;
@@ -1806,7 +1916,10 @@ pub(crate) mod mf {
                     .map_err(e)?;
                 let Some(&(_, out, video)) = streams.iter().find(|s| s.0 == idx) else { continue };
                 let time = time - if video { late } else { sound_late.iter().find(|s| s.0 == idx).map_or(0, |s| s.1) };
-                let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (time > end && end > start);
+                // Where pictures are stored out of order, each is decoded some time before it's shown.
+                let decoded = sample.as_ref().filter(|_| video).and_then(|s| s.GetUINT64(&MFSampleExtension_DecodeTimestamp).ok()).map(|at| at as i64 - late);
+                // (The end is by when a picture is decoded: the ones before it can be stored after it.)
+                let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (decoded.unwrap_or(time) > end && end > start);
                 if ended {
                     // That stream is done: no more of it.
                     let _ = reader.SetStreamSelection(idx, false);
@@ -1814,25 +1927,46 @@ pub(crate) mod mf {
                     continue;
                 }
                 let Some(s) = sample else { continue };
-                // Everything starts with the first picture.
-                if base.is_none() {
-                    if !video {
-                        continue;
-                    }
-                    base = Some(time);
-                }
-                let b = base.unwrap_or(0);
-                // (Times are rounded: 0.1 ms before a known key picture is that picture.)
-                if time < b - if own.is_some() { 1000 } else { 0 } {
+                // (What's before the given start is left out. Times are rounded: 0.1 ms before a known
+                // key picture is that picture.)
+                if video && base.is_some_and(|b| time < b - 1000) {
                     continue;
                 }
-                let time = time.max(b);
-                s.SetSampleTime(time - b).map_err(e)?;
+                // Everything starts with the first picture (or where the given sound does).
+                if shift.is_none() {
+                    if !video {
+                        early.push((out, time, s));
+                        continue;
+                    }
+                    let b = *base.get_or_insert(time);
+                    let ahead = decoded.map_or(0, |d| (b - d).max(0));
+                    shift = Some(ahead);
+                    if let Some((_, at, _)) = &mut sound {
+                        *at = ahead as u64 * crate::audio::RATE as u64 / 10_000_000;
+                    }
+                }
+                let b = base.unwrap_or(0);
+                // What's 0 in the new file.
+                let from = b - shift.unwrap_or(0);
+                for (out, time, s) in early.drain(..).filter(|e| e.1 >= from) {
+                    s.SetSampleTime(time - from).map_err(e)?;
+                    last = last.max(time - from + s.GetSampleDuration().unwrap_or(0));
+                    writer.WriteSample(out, &s).map_err(e)?;
+                }
+                let first = if video { b } else { from };
+                if !video && time < first {
+                    continue;
+                }
+                let time = time.max(first);
+                s.SetSampleTime(time - from).map_err(e)?;
+                if let Some(decoded) = decoded {
+                    s.SetUINT64(&MFSampleExtension_DecodeTimestamp, (decoded - from).max(0) as u64).map_err(e)?;
+                }
                 let d = s.GetSampleDuration().unwrap_or(0);
-                last = last.max(time - b + d);
+                last = last.max(time - from + d);
                 // Its sound goes along with it, a little ahead.
                 if let Some((stream, at, rest)) = &mut sound {
-                    while (*at * 10_000_000 / crate::audio::RATE as u64) as i64 <= time - b + d {
+                    while (*at * 10_000_000 / crate::audio::RATE as u64) as i64 <= time - from + d {
                         let Some(piece) = rest.next() else { break };
                         writer.WriteSample(*stream, &sound_sample(*at, piece).map_err(e)?).map_err(e)?;
                         *at += piece.len() as u64 / 2;
