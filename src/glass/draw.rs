@@ -375,5 +375,21 @@ mod tests {
         let (ends, goes_on) = (to(400), to(700));
         assert!(near(ends.get_pixel(395, 100), [102, 102, 153]) && near(goes_on.get_pixel(300, 100), [102, 102, 153]));
         assert!(near(goes_on.get_pixel(600, 100), [0, 0, 255]) && near(goes_on.get_pixel(690, 5), [0, 0, 255]));
+        // The brightness of the tint, but the colour behind: as the sums for readable text have it.
+        for (c, tint) in [([255u8, 90, 30], [0.1, 0.17, 0.17]), ([20, 30, 200], [0.95, 0.97, 1.0]), ([255, 255, 255], [0.1, 0.17, 0.17]), ([10, 200, 90], [0.5, 0.1, 0.1])] {
+            let mut sample = Sample::new(&image::RgbaImage::from_pixel(200, 100, image::Rgba([c[0], c[1], c[2], 255]))).unwrap();
+            for even in [0.0, 0.6, 1.0] {
+                let pane = Pane { tint, cover: 0.2, brightness: 0.8, saturation: 1.5, edge: 1.0, even, ..Default::default() };
+                let is = sample.picture(&Look { blur: 1.0, panes: vec![pane] }, (200, 100)).unwrap();
+                let wanted = pane.over(c.map(|v| v as f32 / 255.0)).map(|v| (v * 255.0).round() as i32);
+                assert!(near(is.get_pixel(100, 50), wanted), "{c:?} {even}: {:?}, not {wanted:?}", is.get_pixel(100, 50));
+            }
+            // The grain is fine and stays small.
+            let pane = Pane { tint, cover: 0.2, brightness: 0.8, saturation: 1.0, edge: 1.0, grain: 0.05, ..Default::default() };
+            let is = sample.picture(&Look { blur: 1.0, panes: vec![pane] }, (200, 100)).unwrap();
+            let reds = || is.pixels().map(|p| p[0]);
+            let far = reds().max().unwrap() - reds().min().unwrap();
+            assert!((5..=14).contains(&far), "{far}");
+        }
     }
 }

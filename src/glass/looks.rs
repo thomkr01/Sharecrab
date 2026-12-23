@@ -16,16 +16,20 @@ pub struct Glass {
     pub bend: u32,
     pub rim: u32,
     pub corners: u32,
+    /// How far everything behind gets the same brightness, so that only its colours are left.
+    pub even: u32,
+    pub grain: u32,
 }
 
-const STANDARD: Glass = Glass { blur: 60, opacity: 42, tint: None, strength: 0, bend: 80, rim: 50, corners: 16 };
+const STANDARD: Glass = Glass { blur: 60, opacity: 42, tint: None, strength: 0, bend: 80, rim: 50, corners: 16, even: 0, grain: 0 };
 
 /// The ready-made ones: id, name, and what they are like.
-pub const READY: [(&str, &str, Glass); 4] = [
+pub const READY: [(&str, &str, Glass); 5] = [
     ("standard", "Standard", STANDARD),
     ("clear", "Clear", Glass { blur: 28, opacity: 16, rim: 60, ..STANDARD }),
     ("tinted", "Tinted", Glass { opacity: 62, strength: 30, ..STANDARD }),
     ("frosted", "Frosted", Glass { blur: 95, opacity: 52, bend: 25, rim: 25, ..STANDARD }),
+    ("acrylic", "Acrylic", Glass { blur: 80, opacity: 15, bend: 0, rim: 0, corners: 8, even: 90, grain: 20, ..STANDARD }),
 ];
 
 /// The id of a glass of one's own (settings: own_glass).
@@ -47,11 +51,13 @@ impl Glass {
             bend: n("bend", STANDARD.bend),
             rim: n("rim", STANDARD.rim),
             corners: n("corners", STANDARD.corners).min(ROUNDEST),
+            even: n("even", STANDARD.even),
+            grain: n("grain", STANDARD.grain),
         })
     }
 
     pub fn to_file(self, name: &str) -> Value {
-        let mut f = json!({ "name": name, "glass": { "blur": self.blur, "opacity": self.opacity, "tint_strength": self.strength, "bend": self.bend, "rim": self.rim, "corners": self.corners } });
+        let mut f = json!({ "name": name, "glass": { "blur": self.blur, "opacity": self.opacity, "tint_strength": self.strength, "bend": self.bend, "rim": self.rim, "corners": self.corners, "even": self.even, "grain": self.grain } });
         if let Some(c) = self.tint {
             f["glass"]["tint"] = crate::colorpick::hex(c).into();
         }
@@ -88,28 +94,54 @@ const DIM: f32 = 0.44;
 /// Space around the menu's pane, and how wide the pane is.
 pub const MENU_GAP: f32 = 8.0;
 
-/// One surface of the glass: its colour, how much of it covers what is behind, and the darkest and the
-/// brightest it can get.
+/// One surface of the glass: how it is drawn, and the darkest and the brightest it can get.
 struct Ground {
-    tint: Color32,
-    cover: f32,
+    pane: Pane,
     ends: [Color32; 2],
 }
 
+/// The strongest colours there are, black and white first.
+const STRONGEST: [[f32; 3]; 8] = [[0.0; 3], [1.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0]];
+
 impl Ground {
     /// `share`: from as much as shows through while text can still be read (0) to solid (1).
-    fn new(p: &Palette, base: Color32, g: &Glass, share: f32) -> Ground {
+    fn new(p: &Palette, base: Color32, saturation: f32, g: &Glass, share: f32) -> Ground {
         let end = if p.dark { Color32::WHITE } else { Color32::BLACK };
         let wanted = base.lerp_to_gamma(g.tint.unwrap_or(p.accent), g.strength as f32 / 100.0 * 0.8);
         // As much of the tint as text allows.
         let tint = (0..=20).map(|i| wanted.lerp_to_gamma(base, i as f32 / 20.0)).find(|c| contrast(end, *c) >= 7.0).unwrap_or(base);
-        let ends = |cover: f32| {
-            let v = if p.dark { (DIM * 255.0) as u8 } else { 255 };
-            [Color32::BLACK, Color32::from_rgb(v, v, v)].map(|c| c.lerp_to_gamma(tint, cover))
+        let glass = Pane {
+            tint: [tint.r(), tint.g(), tint.b()].map(|v| v as f32 / 255.0),
+            brightness: if p.dark { DIM } else { 1.0 },
+            saturation,
+            even: g.even as f32 / 100.0,
+            grain: g.grain as f32 * 0.0007,
+            edge: 1.0,
+            ..Default::default()
         };
-        let least = (0..=100).map(|i| i as f32 / 100.0).find(|c| ends(*c).iter().all(|e| contrast(end, *e) >= if p.dark { 4.75 } else { 5.5 })).unwrap_or(1.0);
+        // With its own brightness, nothing is darker than black or brighter than white.
+        let behind = if g.even == 0 { &STRONGEST[..2] } else { &STRONGEST };
+        let ends = |cover: f32| {
+            let pane = Pane { cover, ..glass };
+            let grain = pane.grain / 2.0;
+            let shown = |more: f32| behind.iter().map(move |c| pane.over(*c).map(|v| ((v + more) * 255.0).round() as u8)).map(|c| Color32::from_rgb(c[0], c[1], c[2]));
+            let bright = |c: &Color32| contrast(*c, Color32::BLACK);
+            let by = |a: &Color32, b: &Color32| bright(a).total_cmp(&bright(b));
+            [shown(-grain).min_by(by), shown(grain).max_by(by)].map(|c| c.unwrap_or(tint))
+        };
+        // Found by halving: this is asked for each frame.
+        let (mut low, mut least) = (0, 100);
+        while low < least {
+            let mid = (low + least) / 2;
+            if ends(mid as f32 / 100.0).iter().all(|e| contrast(end, *e) >= if p.dark { 4.75 } else { 5.5 }) {
+                least = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        let least = least as f32 / 100.0;
         let cover = least + (1.0 - least) * share;
-        Ground { tint, cover, ends: ends(cover) }
+        Ground { pane: Pane { cover, ..glass }, ends: ends(cover) }
     }
 }
 
@@ -118,28 +150,20 @@ pub fn dress(g: &Glass, p: &Palette, menu_width: f32, scale: f32) -> Dress {
     let share = g.opacity as f32 / 100.0;
     // The menu lets more through, and both are solid at 100 %.
     let deep = share.powf(2.4);
-    let (mut page, mut menu) = (Ground::new(p, p.panel, g, share), Ground::new(p, p.bg, g, deep));
-    let pane = |on: &Ground, saturation: f32| Pane {
-        tint: [on.tint.r(), on.tint.g(), on.tint.b()].map(|v| v as f32 / 255.0),
-        cover: on.cover,
-        brightness: if p.dark { DIM } else { 1.0 },
-        saturation,
-        edge: 1.0,
-        ..Default::default()
-    };
+    let (mut page, mut menu) = (Ground::new(p, p.panel, 1.5, g, share), Ground::new(p, p.bg, 1.9, g, deep));
     let look = Look {
         blur: (g.blur as f32 / 20.0 + scale.log2()).clamp(0.0, 5.0),
         panes: vec![
-            pane(&page, 1.5),
+            page.pane,
             Pane {
                 area: [MENU_GAP * scale, MENU_GAP * scale, menu_width * scale, -MENU_GAP * scale],
                 corners: g.corners as f32 * scale,
                 edge: 26.0 * scale,
                 bend: g.bend as f32 * scale,
                 rim: g.rim as f32 / if p.dark { 50.0 } else { 42.0 },
-                sharp: 0.1,
+                sharp: if g.even == 0 { 0.1 } else { 0.0 },
                 shadow: if p.dark { 0.35 } else { 0.18 },
-                ..pane(&menu, 1.9)
+                ..menu.pane
             },
         ],
     };
@@ -187,12 +211,23 @@ mod tests {
     use super::*;
     use crate::icons::{palette, themes};
 
+    fn colour(c: [f32; 3]) -> Color32 {
+        let c = c.map(|v| (v * 255.0).round() as u8);
+        Color32::from_rgb(c[0], c[1], c[2])
+    }
+
     /// What a pane makes of something black and something white behind it.
     fn shown(pane: &Pane) -> [Color32; 2] {
-        [0.0, 1.0].map(|v| {
-            let c = pane.tint.map(|t| ((v * pane.brightness * (1.0 - pane.cover) + t * pane.cover) * 255.0).round() as u8);
-            Color32::from_rgb(c[0], c[1], c[2])
-        })
+        [0.0, 1.0].map(|v| colour(pane.over([v; 3])))
+    }
+
+    /// The darkest and the brightest that a pane makes of all kinds of colours, with its grain.
+    fn ends(pane: &Pane) -> [Color32; 2] {
+        let steps = if pane.even > 0.0 { 5 } else { 2 };
+        let at = |i: usize| i as f32 / (steps - 1) as f32;
+        let all = |more: f32| (0..steps * steps * steps).map(move |i| colour(pane.over([at(i % steps), at(i / steps % steps), at(i / steps / steps)]).map(|v| v + more)));
+        let by = |a: &Color32, b: &Color32| contrast(*a, Color32::BLACK).total_cmp(&contrast(*b, Color32::BLACK));
+        [all(-pane.grain / 2.0).min_by(by).unwrap(), all(pane.grain / 2.0).max_by(by).unwrap()]
     }
 
     #[test]
@@ -200,7 +235,7 @@ mod tests {
         let extreme = |opacity, tint| Glass { opacity, tint: Some(tint), strength: 100, ..STANDARD };
         let yellow = Color32::from_rgb(255, 240, 0);
         let navy = Color32::from_rgb(0, 0, 90);
-        let glasses: Vec<Glass> = READY.iter().map(|r| r.2).chain([0, 20, 70, 100].into_iter().flat_map(|o| [extreme(o, yellow), extreme(o, navy), Glass { opacity: o, ..STANDARD }])).collect();
+        let glasses: Vec<Glass> = READY.iter().map(|r| r.2).chain([0, 20, 70, 100].into_iter().flat_map(|o| [extreme(o, yellow), extreme(o, navy), Glass { opacity: o, ..STANDARD }, Glass { even: 60, ..extreme(o, yellow) }, Glass { even: 100, grain: 100, ..extreme(o, navy) }, Glass { opacity: o, ..READY[4].2 }])).collect();
         for (i, t) in themes().iter().enumerate() {
             for dark in [true, false] {
                 let own = palette(dark, i);
@@ -215,14 +250,14 @@ mod tests {
                         let [r, g, b, a] = c.to_srgba_unmultiplied();
                         under.lerp_to_gamma(Color32::from_rgb(r, g, b), a as f32 / 255.0)
                     };
-                    for e in shown(&d.look.panes[0]) {
+                    for e in ends(&d.look.panes[0]) {
                         for under in [e, over(e, p.tile), over(e, p.tile_hover), over(e, p.hover), over(over(e, p.tile), p.field), over(over(e, p.tile), p.button), p.window] {
                             for (what, c) in [("text", p.text), ("small text", p.weak), ("accent", p.accent), ("red", p.red), ("green", p.green), ("icon", p.solid), ("first icon", p.icons[0]), ("last icon", p.icons[16])] {
                                 ok(what, c, under, 4.5);
                             }
                         }
                     }
-                    for e in shown(&d.look.panes[1]) {
+                    for e in ends(&d.look.panes[1]) {
                         for under in [e, over(e, p.hover)] {
                             ok("menu text", p.text, under, 4.5);
                             ok("menu arrow", p.weak, under, 2.95);

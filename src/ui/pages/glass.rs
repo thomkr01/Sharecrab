@@ -263,7 +263,9 @@ impl App {
             .child(slider("glass-strength", "Tint strength", g.strength, 100, " %", |g, v| g.strength = v))
             .child(slider("glass-bend", "Edge bend", g.bend, 100, " %", |g, v| g.bend = v))
             .child(slider("glass-rim", "Rim brightness", g.rim, 100, " %", |g, v| g.rim = v))
-            .child(slider("glass-corners", "Corner roundness", g.corners, ROUNDEST, " px", |g, v| g.corners = v));
+            .child(slider("glass-corners", "Corner roundness", g.corners, ROUNDEST, " px", |g, v| g.corners = v))
+            .child(slider("glass-even", "Even brightness", g.even, 100, " %", |g, v| g.even = v))
+            .child(slider("glass-grain", "Grain", g.grain, 100, " %", |g, v| g.grain = v));
         let picture = self.glass_samples.show("own", g, &palette(glass::dark(s), theme()), LARGE_SIZE, window);
         let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a glass file").add_filter("Sharecrab glass", &["json"]).pick_file(), |app, f, cx| app.open_glass(&f, cx)));
         let share = App::on(cx, |app, _, cx| write_file(cx, "glass", &own_file(&app.shared.settings())));

@@ -43,6 +43,10 @@ pub struct Pane {
     pub sharp: f32,
     /// The shadow it throws on the panes under it.
     pub shadow: f32,
+    /// How far everything behind gets the brightness of the tint (0 to 1), and how strong the grain is.
+    pub even: f32,
+    pub grain: f32,
+    pub _room: [f32; 2],
 }
 
 impl Pane {
@@ -53,6 +57,22 @@ impl Pane {
             }
         }
         self
+    }
+
+    /// What it makes of a colour behind it, without the grain (glass.hlsl does the same).
+    pub fn over(&self, c: [f32; 3]) -> [f32; 3] {
+        let light = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let grey = light(c);
+        let c = c.map(|v| (grey + (v - grey) * self.saturation).clamp(0.0, 1.0));
+        let (is, wanted) = (light(c), light(self.tint));
+        let far = c.map(|v| v - is);
+        // As much of the colour as this brightness has room for.
+        let part = far.iter().map(|f| if *f < 0.0 { wanted / -f } else { (1.0 - wanted) / f.max(1e-4) }).fold(1.0, f32::min);
+        std::array::from_fn(|i| {
+            let (plain, even) = (c[i] * self.brightness, (wanted + far[i] * part).min(self.brightness));
+            let c = plain + (even - plain) * self.even;
+            c + (self.tint[i] - c) * self.cover
+        })
     }
 }
 

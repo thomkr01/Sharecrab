@@ -110,7 +110,9 @@ A glass file is a JSON file of at most 512 KB:
     "tint_strength": 20,
     "bend": 80,
     "rim": 50,
-    "corners": 16
+    "corners": 16,
+    "even": 0,
+    "grain": 0
   }
 }
 ```
@@ -124,6 +126,8 @@ A glass file is a JSON file of at most 512 KB:
 | `bend` | How far the edge of the menu bends what is behind it, from 0 to 100 |
 | `rim` | How bright the edge of the menu is, from 0 to 100 |
 | `corners` | How round the corners of the menu are, in pixels |
+| `even` | How much everything behind gets the same brightness, from 0 to 100. At 100, only its colours are left |
+| `grain` | How strong the fine grain on the glass is, from 0 to 100 |
 
 Sharecrab uses the value of **Standard** for a number that is missing or is not a number. A number that
 is too small or too large becomes the nearest permitted one.
