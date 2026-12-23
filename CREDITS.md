@@ -614,6 +614,12 @@ Changed: the signs that Sharecrab uses are in a font of their own, a little larg
 The look of the glass "HyperGlass style" is after HyperGlass in [RustyFiles](https://github.com/gelenmedya/rustyfiles), Copyright (c) 2026 Özer Güzel (gelenmedya), [MIT](#mit).
 HyperGlass is after [amazing-glass](https://github.com/tomacco/amazing-glass), Copyright (c) 2026 Ivan Tomac, MIT. Changed: the values are in the numbers of Sharecrab's own glass.
 
+The layered glass (`src/glass/layered.rs`) is Sharecrab's own. Some of its values are from the measurements of these projects, or were set with their pictures. None of their code is in it.
+
+- [amazing-glass](https://github.com/tomacco/amazing-glass), Copyright (c) 2026 Ivan Tomac, [MIT](#mit)
+- [liquid_glass_widgets](https://github.com/sdegenaar/liquid_glass_widgets), Copyright (c) 2024-2026 Sebastian Degenaar, [MIT](#mit)
+- [liquidglass](https://github.com/shayann07/liquidglass), Copyright 2026 Shayan, Apache-2.0
+
 ## Licence texts
 
 The source code of each library is at its link above, and on [crates.io](https://crates.io).

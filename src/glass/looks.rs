@@ -1,5 +1,6 @@
 //! What a glass is like, and the colours of what lies on it.
 
+use super::layered;
 use super::{halved_once, Look, Pane};
 use crate::icons::{contrast, geo::Color32, Palette};
 use crate::settings::Settings;
@@ -12,11 +13,13 @@ pub enum Kind {
     Plain,
     /// The bend goes around the whole window, and dark glass dims little but what is too bright for text.
     Around,
+    /// Two layers of blur and measured tones (layered.rs). The opacity goes along its marks.
+    Layered,
 }
 
 impl Kind {
     /// As it stands in a glass file; what is not there or not known is plain.
-    const IDS: [(Kind, &str); 2] = [(Kind::Plain, "plain"), (Kind::Around, "around")];
+    const IDS: [(Kind, &str); 3] = [(Kind::Plain, "plain"), (Kind::Around, "around"), (Kind::Layered, "layered")];
 }
 
 /// A glass, in numbers from 0 to 100 (the corners in pixels).
@@ -42,8 +45,11 @@ pub struct Glass {
 
 const STANDARD: Glass = Glass { kind: Kind::Plain, blur: 60, opacity: 42, tint: None, strength: 0, bend: 80, rim: 50, corners: 16, even: 0, grain: 0, saturation: 50, edge: 26 };
 
+/// What the layered glass is called in the app.
+const LAYERED_NAME: &str = "Clear water";
+
 /// The ready-made ones: id, name, and what they are like.
-pub const READY: [(&str, &str, Glass); 6] = [
+pub const READY: [(&str, &str, Glass); 7] = [
     ("standard", "Standard", STANDARD),
     ("clear", "Clear", Glass { blur: 28, opacity: 16, rim: 60, ..STANDARD }),
     ("tinted", "Tinted", Glass { opacity: 62, strength: 30, ..STANDARD }),
@@ -51,6 +57,7 @@ pub const READY: [(&str, &str, Glass); 6] = [
     ("acrylic", "Acrylic", Glass { blur: 80, opacity: 15, bend: 0, rim: 0, corners: 8, even: 90, grain: 20, ..STANDARD }),
     // The values of HyperGlass in RustyFiles, in the numbers of this glass (CREDITS.md).
     ("hyperglass", "HyperGlass style", Glass { kind: Kind::Around, blur: 49, opacity: 10, bend: 77, rim: 12, corners: 8, saturation: 75, edge: 44, ..STANDARD }),
+    ("layered", LAYERED_NAME, layered::GLASS),
 ];
 
 /// The id of a glass of one's own (settings: own_glass).
@@ -122,7 +129,7 @@ pub struct Dress {
 const DIM: f32 = 0.44;
 const CLEARER_DIM: f32 = 0.8;
 /// The most light behind the text of dark glass that is dimmed less than `DIM`.
-const LIMIT: f32 = 0.139;
+pub const LIMIT: f32 = 0.139;
 /// Space around the menu's pane, and how wide the pane is.
 pub const MENU_GAP: f32 = 8.0;
 
@@ -148,13 +155,15 @@ impl Ground {
         let wanted = base.lerp_to_gamma(g.tint.unwrap_or(p.accent), g.strength as f32 / 100.0 * 0.8);
         // As much of the tint as text allows.
         let tint = (0..=20).map(|i| wanted.lerp_to_gamma(base, i as f32 / 20.0)).find(|c| contrast(end, *c) >= 7.0).unwrap_or(base);
-        let around = g.kind == Kind::Around;
-        let own = Pane {
-            brightness: if !p.dark { 1.0 } else if around { CLEARER_DIM } else { DIM },
-            saturation: colour * g.saturation as f32,
-            even: g.even as f32 / 100.0,
-            limit: if p.dark && around { LIMIT } else { 0.0 },
-            ..Default::default()
+        let own = match g.kind {
+            Kind::Layered => layered::pane(g, p.dark),
+            kind => Pane {
+                brightness: if !p.dark { 1.0 } else if kind == Kind::Around { CLEARER_DIM } else { DIM },
+                saturation: colour * g.saturation as f32,
+                even: g.even as f32 / 100.0,
+                limit: if p.dark && kind == Kind::Around { LIMIT } else { 0.0 },
+                ..Default::default()
+            },
         };
         let glass = Pane { tint: [tint.r(), tint.g(), tint.b()].map(|v| v as f32 / 255.0), grain: g.grain as f32 * 0.0007, edge: 1.0, ..own };
         // With its own brightness, nothing is darker than black or brighter than white.
@@ -191,7 +200,9 @@ impl Ground {
 
 /// `scale`: the window's, 1 at 100 %.
 pub fn dress(g: &Glass, p: &Palette, menu_width: f32, scale: f32) -> Dress {
-    let share = g.opacity as f32 / 100.0;
+    let layered = g.kind == Kind::Layered;
+    // Layered glass is never solid: only a tint of one's own covers what is behind.
+    let share = if layered { g.strength as f32 / 200.0 } else { g.opacity as f32 / 100.0 };
     // The menu lets more through, and both are solid at 100 %.
     let deep = share.powf(2.4);
     let (mut page, mut menu) = (Ground::new(p, p.panel, 0.03, g, share), Ground::new(p, p.bg, 0.038, g, deep));
@@ -209,9 +220,13 @@ pub fn dress(g: &Glass, p: &Palette, menu_width: f32, scale: f32) -> Dress {
     let mut look = Look {
         blur: (g.blur as f32 / 20.0 + scale.log2()).clamp(0.0, 5.0),
         clearer: 0.0,
-        panes: vec![page.pane, Pane { area: [MENU_GAP * scale, MENU_GAP * scale, menu_width * scale, -MENU_GAP * scale], ..bent }],
+        panes: vec![page.pane, Pane { area: [MENU_GAP * scale, MENU_GAP * scale, menu_width * scale, -MENU_GAP * scale], ..if layered { layered::bent(g, p.dark, scale, menu.pane) } else { bent } }],
     };
-    look.clearer = halved_once(look.blur);
+    if layered {
+        (look.blur, look.clearer) = layered::blurs(g, p.dark, scale);
+    } else {
+        look.clearer = halved_once(look.blur);
+    }
     if g.kind == Kind::Around {
         // (The light of the rim stays on the outermost pixels: there is text on the page.)
         look.panes[0] = Pane { corners: bent.corners, edge: bent.edge, bend: bent.bend, rim: bent.rim, glow: 4.0 * scale, ..look.panes[0] };
@@ -284,7 +299,7 @@ mod tests {
         let extreme = |opacity, tint| Glass { opacity, tint: Some(tint), strength: 100, ..STANDARD };
         let yellow = Color32::from_rgb(255, 240, 0);
         let navy = Color32::from_rgb(0, 0, 90);
-        let glasses: Vec<Glass> = READY.iter().map(|r| r.2).chain([0, 20, 70, 100].into_iter().flat_map(|o| [extreme(o, yellow), extreme(o, navy), Glass { opacity: o, ..STANDARD }, Glass { even: 60, ..extreme(o, yellow) }, Glass { even: 100, grain: 100, ..extreme(o, navy) }, Glass { opacity: o, ..READY[4].2 }, Glass { opacity: o, saturation: 100, edge: WIDEST, ..READY[5].2 }])).collect();
+        let glasses: Vec<Glass> = READY.iter().map(|r| r.2).chain([0, 20, 70, 100].into_iter().flat_map(|o| [extreme(o, yellow), extreme(o, navy), Glass { opacity: o, ..STANDARD }, Glass { even: 60, ..extreme(o, yellow) }, Glass { even: 100, grain: 100, ..extreme(o, navy) }, Glass { opacity: o, ..READY[4].2 }, Glass { opacity: o, saturation: 100, edge: WIDEST, ..READY[5].2 }, Glass { opacity: o, ..READY[6].2 }, Glass { opacity: o, saturation: 100, grain: 100, strength: 50, tint: Some(yellow), ..READY[6].2 }])).collect();
         for (i, t) in themes().iter().enumerate() {
             for dark in [true, false] {
                 let own = palette(dark, i);

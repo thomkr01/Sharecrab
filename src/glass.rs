@@ -3,6 +3,7 @@
 //! changes.
 //!
 //! - `looks`: what a glass is like (the ready-made ones and one's own), and the colours on it.
+//! - `layered`: the values of the glass with two layers of blur.
 //! - `film`: what lies behind the window, from Windows.
 //! - `draw`: the glass drawn from that.
 //! - `live`: keeps a window's glass up to date.
@@ -13,6 +14,7 @@ mod draw;
 mod film;
 #[cfg(windows)]
 mod live;
+mod layered;
 mod looks;
 
 #[cfg(target_os = "linux")]
@@ -21,7 +23,8 @@ pub use crate::sys::glass::{missing, Live, Sample};
 pub use draw::Sample;
 #[cfg(windows)]
 pub use live::Live;
-pub use looks::{dark, dress, in_use, Glass, MENU_GAP, OWN, READY, ROUNDEST, WIDEST};
+pub use layered::MARKS;
+pub use looks::{dark, dress, in_use, Glass, Kind, MENU_GAP, OWN, READY, ROUNDEST, WIDEST};
 
 /// How the glass of a window is doing.
 #[derive(Clone, Debug, PartialEq)]

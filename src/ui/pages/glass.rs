@@ -1,7 +1,7 @@
 //! The glass on the Appearance page: on or off, which one, how solid, and one's own.
 
 use super::*;
-use crate::glass::{self, Glass, Look, Sample, State, OWN, READY, ROUNDEST, WIDEST};
+use crate::glass::{self, Glass, Kind, Look, MARKS, Sample, State, OWN, READY, ROUNDEST, WIDEST};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -56,8 +56,9 @@ impl GlassSamples {
         let mut dress = glass::dress(g, own, menu, scale);
         // As the window, but smaller: so are the blur and the edges.
         let k = w / 520.0;
-        dress.look.blur = (dress.look.blur + k.log2()).max(0.0);
-        dress.look.clearer = glass::halved_once(dress.look.blur);
+        let smaller = |blur: f32| (blur + k.log2()).max(0.0);
+        dress.look.blur = smaller(dress.look.blur);
+        dress.look.clearer = if g.kind == Kind::Layered { smaller(dress.look.clearer) } else { glass::halved_once(dress.look.blur) };
         for p in &mut dress.look.panes {
             (p.corners, p.edge, p.glow, p.bend) = (p.corners * k * 1.6, (p.edge * k * 1.6).max(1.0), p.glow * k * 1.6, p.bend * k * 1.6);
             for at in &mut p.area[..] {
@@ -100,6 +101,15 @@ impl GlassSamples {
                     .child(line(22.0, c.accent)),
             )
     }
+}
+
+/// How solid a glass is. Layered glass has marks to go by, and says their names.
+fn opacity(g: &Glass, set: impl Fn(f64, &mut Window, &mut Cx) + 'static) -> Num {
+    let n = num("glass-opacity", g.opacity as f64, 0.0..=100.0, set).suffix(" %");
+    if g.kind != Kind::Layered {
+        return n;
+    }
+    n.marks(MARKS.map(|m| m.0 as f64)).fmt(|v| MARKS.iter().find(|m| m.0 as f64 == v).map_or_else(|| format!("{v:.0} %"), |m| m.1.to_string()))
 }
 
 /// The own glass's file, to be changed.
@@ -164,7 +174,7 @@ impl App {
                 .child(self.glass_list(s, window, cx))
                 .children((s.glass_kind == OWN).then(|| self.own_glass(s, &g, window, cx)))
                 .child(line("Light or dark", tones.into_any_element()))
-                .child(line("Opacity", side(num("glass-opacity", g.opacity as f64, 0.0..=100.0, solid).suffix(" %")).into_any_element()))
+                .child(line("Opacity", side(opacity(&g, solid)).into_any_element()))
         });
         setsearch::setting("Glass effect", &says, card_box().child(top).children(body))
     }
@@ -270,7 +280,8 @@ impl App {
             .child(slider("glass-rim", "Rim brightness", g.rim, 100, " %", |g, v| g.rim = v))
             .child(slider("glass-corners", "Corner roundness", g.corners, ROUNDEST, " px", |g, v| g.corners = v))
             .child(slider("glass-saturation", "Colour strength", g.saturation, 100, " %", |g, v| g.saturation = v))
-            .child(slider("glass-even", "Even brightness", g.even, 100, " %", |g, v| g.even = v))
+            // (Layered glass has its own tones.)
+            .children((g.kind != Kind::Layered).then(|| slider("glass-even", "Even brightness", g.even, 100, " %", |g, v| g.even = v)))
             .child(slider("glass-grain", "Grain", g.grain, 100, " %", |g, v| g.grain = v));
         let picture = self.glass_samples.show("own", g, &palette(glass::dark(s), theme()), LARGE_SIZE, window);
         let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a glass file").add_filter("Sharecrab glass", &["json"]).pick_file(), |app, f, cx| app.open_glass(&f, cx)));

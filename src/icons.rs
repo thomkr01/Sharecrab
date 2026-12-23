@@ -2394,12 +2394,14 @@ pub struct Num {
     fmt: Rc<dyn Fn(f64) -> String>,
     set: Set<f64>,
     off: bool,
+    /// Values that are marked on the slider.
+    marks: Rc<[f64]>,
 }
 
 /// A number and its range; `.boxed()` shows it as a box to type in, `.slider(width)` as a
 /// slider with the box beside it.
 pub fn num(id: impl Into<SharedString>, v: f64, range: std::ops::RangeInclusive<f64>, set: impl Fn(f64, &mut Window, &mut App) + 'static) -> Num {
-    Num { id: id.into(), v, lo: *range.start(), hi: *range.end(), nudge: 1.0, step: 1.0, log: false, fmt: Rc::new(|v| format!("{v:.0}")), set: Rc::new(set), off: false }
+    Num { id: id.into(), v, lo: *range.start(), hi: *range.end(), nudge: 1.0, step: 1.0, log: false, fmt: Rc::new(|v| format!("{v:.0}")), set: Rc::new(set), off: false, marks: Rc::new([]) }
 }
 
 impl Num {
@@ -2432,6 +2434,11 @@ impl Num {
     }
     pub fn fmt(mut self, f: impl Fn(f64) -> String + 'static) -> Self {
         self.fmt = Rc::new(f);
+        self
+    }
+    /// Values that are marked on the slider; it goes anywhere between them too.
+    pub fn marks(mut self, at: impl IntoIterator<Item = f64>) -> Self {
+        self.marks = at.into_iter().collect();
         self
     }
     pub fn enabled(mut self, on: bool) -> Self {
@@ -2475,6 +2482,7 @@ impl Num {
     pub fn bare(self, width: f32) -> Div {
         let n = self;
         let (id, t) = (n.id.clone(), n.share(n.v) as f32);
+        let marks: Vec<f32> = n.marks.iter().map(|m| n.share(*m) as f32).collect();
         let keys = n.arrows("slide-keys", n.step.max((n.hi - n.lo) / 100.0));
         div().flex_none().w(px(width)).h(px(20.0)).child(keys.size_full().child(
             pad(
@@ -2486,6 +2494,10 @@ impl Num {
                     let x = l + (rr - l) * t;
                     b.fill(Rect::from_min_max(pos2(l - 4.0, y - 2.5), pos2(rr + 4.0, y + 2.5)), 2.5, p.button);
                     b.fill(Rect::from_min_max(pos2(l - 4.0, y - 2.5), pos2(x, y + 2.5)), 2.5, p.select);
+                    for m in &marks {
+                        let at = l + (rr - l) * m;
+                        b.fill(Rect::from_min_max(pos2(at - 1.0, y - 6.0), pos2(at + 1.0, y + 6.0)), 1.0, p.weak);
+                    }
                     b.dot(pos2(x, y), if over { 7.0 } else { 6.0 }, if p.dark { Color32::from_gray(0xC8) } else { p.accent });
                 },
                 move |t, w, cx| {
