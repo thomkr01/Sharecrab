@@ -205,6 +205,15 @@ pub fn turned_size((w, h): (u32, u32), turn: u8) -> (u32, u32) {
     if turn % 2 == 1 { (h, w) } else { (w, h) }
 }
 
+/// A picture of 4-byte pixels at another size.
+pub fn stretched(px: Vec<u8>, (w, h): (u32, u32), to: (u32, u32)) -> Result<Vec<u8>, String> {
+    if (w, h) == to {
+        return Ok(px);
+    }
+    let img = image::RgbaImage::from_raw(w, h, px).ok_or("bad picture")?;
+    Ok(image::imageops::resize(&img, to.0, to.1, image::imageops::FilterType::Lanczos3).into_raw())
+}
+
 /// Added to a number of quarter turns: the picture is mirrored (left is right) before it's turned.
 pub const MIRRORED: u8 = 4;
 

@@ -523,8 +523,8 @@ pub(crate) mod playback {
         Progress,
     }
 
-    /// Planar YUV to GPUI's BGRA pixels, in the colours the video means and upright.
-    fn convert(frame: &YuvFrame, colours: Yuv, turn: u8) -> Result<Output, String> {
+    /// Planar YUV to GPUI's BGRA pixels, in the colours the video means, upright and with square pixels.
+    fn convert(frame: &YuvFrame, colours: Yuv, turn: u8, shape: (u32, u32)) -> Result<Output, String> {
         let (w, h) = (frame.width, frame.height);
         if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || w * h > 33_554_432 {
             return Err("Unsupported video dimensions".into());
@@ -534,8 +534,11 @@ pub(crate) mod playback {
             let c = n / 2 * (w / 2);
             colours.row(y, &frame.u[c..c + w / 2], &frame.v[c..c + w / 2], out);
         }
-        let (width, height) = crate::gpu::turned_size((w as u32, h as u32), turn);
-        Ok(Output::Picture { width, height, bgra: crate::gpu::turned(bgra, w, turn), whole: (width, height) })
+        let stored = (w as u32, h as u32);
+        let size = crate::marks::squared(stored, shape);
+        let bgra = crate::gpu::turned(crate::gpu::stretched(bgra, stored, size)?, size.0 as usize, turn);
+        let (width, height) = crate::gpu::turned_size(size, turn);
+        Ok(Output::Picture { width, height, bgra, whole: (width, height) })
     }
 
     /// Pictures of 8 bits a colour are decoded on several threads. The few files with more bits are
@@ -828,11 +831,14 @@ pub(crate) mod playback {
             })
             .ok_or("Missing AVC configuration")?;
         let (length, first) = config(&extra.data).ok_or("Missing AVC configuration")?;
-        let says = StreamInfo::parse(first.first().ok_or("Missing AVC configuration")?).map_err(|e| format!("{e:?}"))?;
+        let head = *first.first().ok_or("Missing AVC configuration")?;
+        let says = StreamInfo::parse(head).map_err(|e| format!("{e:?}"))?;
         let mut pictures = Timed::new(&says);
         pictures.head(first.into_iter())?;
-        let colours = Yuv::new(says.matrix, says.full_range, says.height as u32);
-        let turn = crate::marks::of(path).turn;
+        let marks = crate::marks::of(path);
+        let matrix = Some(says.matrix).filter(|m| *m != 2).or(marks.matrix).unwrap_or(2);
+        let colours = Yuv::new(matrix, says.full_range, says.height as u32);
+        let shape = marks.shape.or_else(|| crate::marks::h264_shape(head)).unwrap_or((1, 1));
         // Only Windows' reader mixes several sound tracks. (If Windows fails: one is better than none.)
         if largest != u32::MAX && reader.tracks().iter().filter(|t| t.codec_params.as_ref().is_some_and(|c| c.audio().is_some())).count() > 1 {
             return Err("Several sound tracks".into());
@@ -867,7 +873,7 @@ pub(crate) mod playback {
             }
             count += 1;
             // Before its sound is given: when it can't be shown, Windows starts over.
-            let picture = convert(&frame, colours, turn)?;
+            let picture = convert(&frame, colours, marks.turn, shape)?;
             pictures.recycle(frame);
             while sounds.front().is_some_and(|(t, _)| *t <= pts + 0.10) {
                 let (time, block) = sounds.pop_front().unwrap();
@@ -922,7 +928,7 @@ pub(crate) mod playback {
         }
         if count == 0 {
             let last = before.ok_or("Past the end of the video")?;
-            if !emit(start, convert(&last, colours, turn)?) {
+            if !emit(start, convert(&last, colours, marks.turn, shape)?) {
                 return Ok(());
             }
         }
@@ -1017,8 +1023,10 @@ pub(crate) mod playback {
             /// Pairs of columns on the left and of rows at the top that aren't shown, white too.
             pub before: u32,
             pub sound: bool,
+            /// How wide and how high each pixel is, and whether the file itself says it, too.
+            pub shape: ((u32, u32), bool),
         }
-        pub(crate) const PLAIN: Kind = Kind { bits: 8, fields: false, hidden: 0, before: 0, sound: false };
+        pub(crate) const PLAIN: Kind = Kind { bits: 8, fields: false, hidden: 0, before: 0, sound: false, shape: ((1, 1), true) };
 
         /// An H.264 file of a still picture with exactly these colours in it.
         fn exact_video(file: &Path, w: u32, h: u32, colours: &[[u8; 3]], matrix: u32, k: (f64, f64), full: bool) {
@@ -1080,7 +1088,10 @@ pub(crate) mod playback {
                 if kind.hidden + kind.before > 0 {
                     [kind.before, 0, kind.before, kind.hidden].iter().for_each(|&v| sps.ue(v));
                 }
-                sps.put(0b1001, 4);
+                let ((x, y), _) = kind.shape;
+                sps.put(1, 1);
+                if x == y { sps.put(0, 1) } else { [(1, 1), (255, 8), (x, 16), (y, 16)].iter().for_each(|&(v, n)| sps.put(v, n)) }
+                sps.put(0b01, 2);
                 sps.put(5, 3);
                 sps.put(look.full as u32, 1);
                 sps.put(1, 1);
@@ -1150,6 +1161,9 @@ pub(crate) mod playback {
                 t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).unwrap();
                 t.SetUINT64(&MF_MT_FRAME_SIZE, ((w - 2 * kind.before) as u64) << 32 | (h - 2 * parts * (kind.hidden + kind.before)) as u64).unwrap();
                 t.SetUINT64(&MF_MT_FRAME_RATE, 30 << 32 | 1).unwrap();
+                if let ((x, y), true) = kind.shape {
+                    t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, u64::from(x) << 32 | u64::from(y)).unwrap();
+                }
                 t.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &head(&looks[0])).unwrap();
                 let out = MFCreateSinkWriterFromURL(&windows::core::HSTRING::from(file.as_os_str()), None, None).unwrap();
                 let stream = out.AddStream(&t).unwrap();

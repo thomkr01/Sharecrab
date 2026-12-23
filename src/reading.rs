@@ -54,7 +54,7 @@ pub unsafe fn h264_head(stored: &IMFMediaType) -> Option<Vec<u8>> {
     Some(head)
 }
 
-fn first_unit(head: &[u8]) -> Option<&[u8]> {
+pub fn first_unit(head: &[u8]) -> Option<&[u8]> {
     units(head).find(|u| u.first().is_some_and(|b| b & 0x1F == 7))
 }
 

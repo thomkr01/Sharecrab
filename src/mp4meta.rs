@@ -125,7 +125,34 @@ fn track<'a>(moov: &'a [u8], kind: &'a [u8; 4]) -> Option<&'a [u8]> {
 pub fn marks(path: &Path) -> Option<crate::marks::Marks> {
     let d = moov(path)?;
     let track = track(&d, b"vide");
-    Some(crate::marks::Marks { turn: track.and_then(track_turn).unwrap_or(0), ..Default::default() })
+    Some(crate::marks::Marks { turn: track.and_then(track_turn).unwrap_or(0), shape: track.and_then(track_shape), ..Default::default() })
+}
+
+/// What says how the first pictures are stored.
+fn first_kind(trak: &[u8]) -> Option<&[u8]> {
+    let table = [b"minf", b"stbl", b"stsd"].iter().try_fold(inside(trak, b"mdia")?, |d, kind| inside(d, kind))?;
+    Some(boxes(table.get(8..)?).next()?.1)
+}
+
+fn stored_size(trak: &[u8]) -> Option<(u32, u32)> {
+    let d = first_kind(trak)?.get(24..28)?;
+    Some((u16::from_be_bytes([d[0], d[1]]).into(), u16::from_be_bytes([d[2], d[3]]).into()))
+}
+
+/// How wide and how high each pixel is, when the file says it: by itself, or by the size of the track.
+fn track_shape(trak: &[u8]) -> Option<(u32, u32)> {
+    let side = |d: &[u8], at: usize| Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?));
+    if let Some(d) = first_kind(trak)?.get(78..).and_then(|d| inside(d, b"pasp")) {
+        return crate::marks::shape(side(d, 0)?, side(d, 4)?);
+    }
+    let tkhd = inside(trak, b"tkhd")?;
+    let (at, (w, h)) = (matrix_at(tkhd)? + 36, stored_size(trak)?);
+    let shown = (side(tkhd, at)? >> 16, side(tkhd, at + 4)? >> 16);
+    // (Some files have the size of the turned picture there.)
+    if crate::marks::alike(shown, (h, w)) {
+        return None;
+    }
+    crate::marks::shape(shown.0.checked_mul(h)?, shown.1.checked_mul(w)?).filter(|s| *s != (1, 1))
 }
 
 /// Where the marks are in the head of a track.
@@ -133,23 +160,24 @@ fn matrix_at(tkhd: &[u8]) -> Option<usize> {
     Some(if *tkhd.first()? == 1 { 52 } else { 40 })
 }
 
-/// Give the pictures of a new MP4 this mark (see `Marks`).
+/// Give the pictures of a new MP4 these marks (see `Marks`).
 #[cfg(windows)]
-pub fn set_turn(path: &Path, turn: u8) -> Result<(), String> {
+pub fn set_marks(path: &Path, turn: u8, shape: (u32, u32)) -> Result<(), String> {
     use std::io::{Seek, SeekFrom, Write};
     let e = |e: std::io::Error| e.to_string();
     let (moov, at) = moov_at(path).ok_or("not a readable MP4")?;
-    let tkhd = track(&moov, b"vide").and_then(|t| inside(t, b"tkhd")).ok_or("no picture track")?;
+    let trak = track(&moov, b"vide").ok_or("no picture track")?;
+    let tkhd = inside(trak, b"tkhd").ok_or("no picture track")?;
     let place = matrix_at(tkhd).ok_or("no picture track")?;
     let mirror = if turn < crate::gpu::MIRRORED { 1 } else { -1 };
     let [a, b, c, d] = [[1, 0, 0, 1], [0, 1, -1, 0], [-1, 0, 0, -1], [0, -1, 1, 0]][usize::from(turn % crate::gpu::MIRRORED)];
     let (a, b) = (a * mirror, b * mirror);
     // (And moved back to where it was: left of or above it, some players show nothing.)
-    let side = |n: usize| tkhd.get(place + n..place + n + 4).map_or(0, |v| i32::from_be_bytes([v[0], v[1], v[2], v[3]]));
-    let (w, h) = (side(36), side(40));
     let one = 1 << 16;
+    let size = crate::marks::squared(stored_size(trak).ok_or("no picture track")?, shape);
+    let (w, h) = ((size.0.min(0x7FFF) << 16) as i32, (size.1.min(0x7FFF) << 16) as i32);
     let back = |x: i32, y: i32| -((x * w).min(0) + (y * h).min(0));
-    let matrix: Vec<u8> = [a * one, b * one, 0, c * one, d * one, 0, back(a, c), back(b, d), 1 << 30].into_iter().flat_map(i32::to_be_bytes).collect();
+    let matrix: Vec<u8> = [a * one, b * one, 0, c * one, d * one, 0, back(a, c), back(b, d), 1 << 30, w, h].into_iter().flat_map(i32::to_be_bytes).collect();
     let mut f = std::fs::OpenOptions::new().write(true).open(path).map_err(e)?;
     let inside = tkhd.as_ptr() as usize - moov.as_ptr() as usize + place;
     f.seek(SeekFrom::Start(at + inside as u64)).map_err(e)?;

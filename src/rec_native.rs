@@ -851,10 +851,7 @@ pub(crate) mod mf {
                         edit.at.store(new.max(0), std::sync::atomic::Ordering::Relaxed);
                         let b = base.get_or_insert((source, new)).1;
                         let mut px = cut(fit(pictures.bgrx(&s)?, pictures.size(), all)?, all.0, part);
-                        if (ow, oh) != (w, h) {
-                            let img = image::RgbaImage::from_raw(w, h, px).ok_or("bad picture")?;
-                            px = image::imageops::resize(&img, ow, oh, image::imageops::FilterType::Lanczos3).into_raw();
-                        }
+                        px = crate::gpu::stretched(px, (w, h), (ow, oh))?;
                         // Each picture lasts until the next one. (Never back: some joined files start over.)
                         let mut t = (new - b).max(0);
                         if let Some((prev, pt)) = held.take() {
@@ -1080,7 +1077,7 @@ pub(crate) mod mf {
                 return Err("it's HDR".into());
             }
             let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
-            let pictures = Pictures::given(reader, stream, None, 0).map_err(e)?;
+            let pictures = Pictures::given(reader, stream, Way { own: None, turn: 0, shape: (1, 1), card: false }).map_err(e)?;
             self.colours = crate::gpu::Yuv::new(stored_matrix(reader, stream, self.said).unwrap_or(2), full, pictures.h).matrix();
             Ok(pictures)
         }
@@ -1148,6 +1145,7 @@ pub(crate) mod mf {
             // (A picture that is kept for later also keeps what was true for it.)
             let mut pictures = std::rc::Rc::new(match &mut card {
                 Some(_) if marks.turn > 0 => return Err("it's turned".into()),
+                Some(_) if pixel_shape(&reader, vs, &marks) != (1, 1) => return Err("its pixels aren't square".into()),
                 Some(card) => card.ask(&reader, vs, marks.matrix)?,
                 None => Pictures::ask(&mut reader, vs, gpu.is_none(), marks).map_err(|_| "Windows has no decoder for this video.")?,
             });
@@ -1882,6 +1880,7 @@ pub(crate) mod mf {
             // The first picture and every sound stream, as they're stored.
             let starts = crate::mp4meta::sound_starts(from);
             let picture = first_pictures(&reader, from)?;
+            let marks = crate::marks::of(from);
             // (The sound in the file's order, so that the copy keeps it.)
             let wanted = std::iter::once(picture).chain(crate::soundtracks::in_file_order(&reader, from, MFMediaType_Audio));
             let mut streams: Vec<(u32, u32, bool)> = Vec::new();
@@ -1978,9 +1977,9 @@ pub(crate) mod mf {
             }
             writer.Finalize().map_err(|x| format!("Couldn't finish the file: {x}"))?;
             // (Windows' writer keeps the mark of a turned picture, but not all others.)
-            let turn = crate::marks::of(from).turn;
-            if crate::marks::of(to).turn != turn {
-                crate::mp4meta::set_turn(to, turn)?;
+            let (kept, shape) = (crate::marks::of(to), pixel_shape(&reader, picture, &marks));
+            if kept.turn != marks.turn || !crate::marks::alike(kept.shape.unwrap_or((1, 1)), shape) {
+                crate::mp4meta::set_marks(to, marks.turn, shape)?;
             }
             Ok(last)
         }
@@ -2003,6 +2002,18 @@ pub(crate) mod mf {
         }
         // Nor for H.264.
         h264_header(&stored).map(|i| i.matrix).filter(|m| *m != 2).or(said)
+    }
+
+    /// How wide and how high each pixel of a video is: most are square.
+    unsafe fn pixel_shape(reader: &IMFSourceReader, stream: u32, marks: &crate::marks::Marks) -> (u32, u32) {
+        let Ok(stored) = reader.GetNativeMediaType(stream, 0) else { return (1, 1) };
+        let header = || crate::marks::h264_shape(crate::reading::first_unit(&crate::reading::h264_head(&stored)?)?);
+        marks.shape.or(Some(windows_shape(&stored)).filter(|s| *s != (1, 1))).or_else(header).unwrap_or((1, 1))
+    }
+
+    unsafe fn windows_shape(stored: &IMFMediaType) -> (u32, u32) {
+        let said = stored.GetUINT64(&MF_MT_PIXEL_ASPECT_RATIO).unwrap_or(0);
+        crate::marks::shape((said >> 32) as u32, said as u32).unwrap_or((1, 1))
     }
 
     unsafe fn says_hd(stored: &IMFMediaType) -> bool {
@@ -2048,21 +2059,31 @@ pub(crate) mod mf {
         x << 32 | y
     }
 
+    /// What pictures need after they were read. All of it is about pictures as they're stored.
+    #[derive(Clone, Copy)]
+    struct Way {
+        /// They come as they were stored (NV12), and get the screen's colours here.
+        own: Option<crate::gpu::Yuv>,
+        /// What makes them upright, see `Marks`.
+        turn: u8,
+        /// How wide and how high each pixel is.
+        shape: (u32, u32),
+        /// The graphics card's converter gives only the shown part, with square pixels.
+        card: bool,
+    }
+
     /// How a reader gives its pictures.
     struct Pictures {
         w: u32,
         h: u32,
         stride: i32,
+        /// The part of them that is shown.
         area: (u32, u32, u32, u32),
-        /// They come as they were stored (NV12), and get the screen's colours here.
-        own: Option<crate::gpu::Yuv>,
-        /// `w`, `h` and `area` when Windows doesn't make them smaller.
-        coded: (u32, u32),
-        whole: (u32, u32, u32, u32),
+        /// The size of that part with square pixels, when Windows doesn't make it smaller.
+        whole: (u32, u32),
         /// The size Windows was asked to make them, when upright.
         want: Option<(u32, u32)>,
-        /// What makes them upright (see `Marks`). All else here but `want` is as stored.
-        turn: u8,
+        way: Way,
     }
 
     impl Pictures {
@@ -2070,22 +2091,22 @@ pub(crate) mod mf {
         /// takes every video for limited range, and one of more than 576 rows for BT.709. Where the
         /// file says something else, the pictures are converted here.
         unsafe fn ask(reader: &mut Reader, stream: u32, soft: bool, marks: crate::marks::Marks) -> windows::core::Result<Pictures> {
-            let turn = marks.turn;
+            let shape = pixel_shape(reader, stream, &marks);
+            let way = Way { own: None, turn: marks.turn, shape, card: !soft };
             if let Some((_, h)) = if soft { reader.decodes_here(stream)? } else { None } {
                 let says = h264_header(&reader.GetNativeMediaType(stream, 0)?);
                 let (matrix, full) = (stored_matrix(reader, stream, marks.matrix).unwrap_or(2), says.is_some_and(|s| s.full_range));
-                return Pictures::given(reader, stream, Some(crate::gpu::Yuv::new(matrix, full, h)), turn);
+                return Pictures::given(reader, stream, Way { own: Some(crate::gpu::Yuv::new(matrix, full, h)), ..way });
             }
-            let set = |subtype: &GUID, size: Option<u64>| {
+            let set = |subtype: &GUID| {
                 let want = MFCreateMediaType()?;
                 want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
                 want.SetGUID(&MF_MT_SUBTYPE, subtype)?;
-                if let Some(size) = size {
-                    want.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
-                }
                 reader.SetCurrentMediaType(stream, None, &want)
             };
-            if soft && set(&MFVideoFormat_NV12, None).is_ok() {
+            let stored = reader.GetNativeMediaType(stream, 0)?;
+            let vp9 = stored.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_VP90;
+            if soft && set(&MFVideoFormat_NV12).is_ok() {
                 let cur = reader.GetCurrentMediaType(stream)?;
                 let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
                 let h = size as u32;
@@ -2095,94 +2116,89 @@ pub(crate) mod mf {
                 let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
                 let known = matches!(matrix, 1 | 2) || (h <= 576 && matches!(matrix, 5 | 6));
                 // (Windows doesn't convert VP9 pictures without the graphics card.)
-                let vp9 = reader.GetNativeMediaType(stream, 0)?.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_VP90;
                 if full || !known || vp9 || x > 0 || y > 0 {
-                    return Pictures::given(reader, stream, Some(crate::gpu::Yuv::new(matrix, full, h)), turn);
+                    return Pictures::given(reader, stream, Way { own: Some(crate::gpu::Yuv::new(matrix, full, h)), ..way });
                 }
             }
-            if !soft {
-                // The graphics card's converter only goes by what Windows says of VP9 (see `stored_matrix`).
-                let stored = reader.GetNativeMediaType(stream, 0)?;
-                if stored.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_VP90 && marks.matrix.is_some_and(|m| (m == 1) != says_hd(&stored)) {
-                    return Err(MF_E_INVALIDMEDIATYPE.into());
-                }
+            if soft {
+                set(&MFVideoFormat_RGB32)?;
+                return Pictures::given(reader, stream, way);
             }
-            set(&MFVideoFormat_RGB32, None)?;
-            if !soft {
-                // The graphics card's converter offers the size of a turned picture. And it leaves out
-                // rows that aren't shown, but offers the size with them: there would be bars instead.
-                let cur = reader.GetCurrentMediaType(stream)?;
-                let offered = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
-                let stored = reader.GetNativeMediaType(stream, 0)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
-                let wide = |size: u64| (size >> 32).cmp(&(size & 0xFFFF_FFFF));
-                let size = if wide(offered) == wide(stored).reverse() { offered.rotate_left(32) } else { offered };
-                let (_, _, w, h) = shown_area(reader, stream, &cur, (size >> 32) as u32, size as u32);
-                let size = u64::from(w) << 32 | u64::from(h);
-                if size != offered {
-                    set(&MFVideoFormat_RGB32, Some(size))?;
-                }
+            // The graphics card's converter only goes by what Windows says: of the colours of VP9 (see
+            // `stored_matrix`), and of the shape of pixels.
+            if vp9 && marks.matrix.is_some_and(|m| (m == 1) != says_hd(&stored)) || !crate::marks::alike(windows_shape(&stored), shape) {
+                return Err(MF_E_INVALIDMEDIATYPE.into());
             }
-            every_picture(reader, stream);
-            Pictures::given(reader, stream, None, turn)
+            set(&MFVideoFormat_RGB32)?;
+            // It offers the size of a turned picture, or one with the rows that aren't shown, and leaves
+            // those out: there would be bars. So it's asked for the size that is shown.
+            let size = stored.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let (_, _, w, h) = shown_area(reader, stream, &reader.GetCurrentMediaType(stream)?, (size >> 32) as u32, size as u32);
+            Pictures { whole: crate::marks::squared((w, h), shape), ..Pictures::given(reader, stream, way)? }.fitted(reader, stream, None)
         }
 
-        unsafe fn given(reader: &Reader, stream: u32, own: Option<crate::gpu::Yuv>, turn: u8) -> windows::core::Result<Pictures> {
-            if let Some((w, h)) = reader.size_here() {
-                let area = (0, 0, w, h);
-                return Ok(Pictures { w, h, stride: w as i32, area, own, coded: (w, h), whole: area, want: None, turn });
-            }
-            let cur = reader.GetCurrentMediaType(stream)?;
-            let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
-            let (w, h) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
-            let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
-            let area = shown_area(reader, stream, &cur, w, h);
-            Ok(Pictures { w, h, stride, area, own, coded: (w, h), whole: area, want: None, turn })
+        unsafe fn given(reader: &Reader, stream: u32, way: Way) -> windows::core::Result<Pictures> {
+            let (w, h, stride, area) = match reader.size_here() {
+                Some((w, h)) => (w, h, w as i32, (0, 0, w, h)),
+                None => {
+                    let cur = reader.GetCurrentMediaType(stream)?;
+                    let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
+                    let (w, h) = ((size >> 32) as u32, size as u32);
+                    let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
+                    (w, h, stride, if way.card { (0, 0, w, h) } else { shown_area(reader, stream, &cur, w, h) })
+                }
+            };
+            let pictures = Pictures { w, h, stride, area, whole: (0, 0), want: None, way };
+            Ok(Pictures { whole: pictures.shown(), ..pictures })
         }
 
         /// The same after the reader changed them by itself.
         unsafe fn again(&self, reader: &Reader, stream: u32) -> windows::core::Result<Pictures> {
-            let now = Pictures::given(reader, stream, self.own, self.turn)?;
-            // (They're still the size that was asked for: the file's area is in its own size.)
-            let kept = self.want.is_some() && (now.w, now.h) == (self.w, self.h);
-            Ok(if kept { Pictures { area: self.area, coded: self.coded, whole: self.whole, want: self.want, ..now } } else { now })
+            let now = Pictures::given(reader, stream, self.way)?;
+            // (They're still the size that was asked for.)
+            Ok(if self.way.card { Pictures { whole: self.whole, want: self.want, ..now } } else { now })
         }
 
-        /// The shown part at `want` pixels, made by the graphics card, or as it is.
+        /// The shown part at `want` pixels, made by the graphics card, or as large as it is.
         unsafe fn fitted(&self, reader: &Reader, stream: u32, want: Option<(u32, u32)>) -> windows::core::Result<Pictures> {
-            let ((cw, ch), (x, y, aw, ah)) = (self.coded, self.whole);
-            let part = |v: u32, to: u32, of: u32| (u64::from(v) * u64::from(to) / u64::from(of)) as u32;
-            let made = want.map(|s| crate::gpu::turned_size(s, self.turn));
-            // What's cut off afterwards gets smaller too.
-            let (w, h) = made.map_or((cw, ch), |(w, h)| (w + part(cw - aw, w, aw), h + part(ch - ah, h, ah)));
+            let (w, h) = want.map_or(self.whole, |s| crate::gpu::turned_size(s, self.way.turn));
             let kind = MFCreateMediaType()?;
             kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
             kind.SetUINT64(&MF_MT_FRAME_SIZE, u64::from(w) << 32 | u64::from(h))?;
             // (Rounded sides are not quite the picture's shape. Windows would keep that, with a black
             // row or column: with pixels of this shape there's no room for one.)
-            kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, filling((cw.into(), ch.into()), (w, h)))?;
+            let size = reader.GetNativeMediaType(stream, 0)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let (_, _, sw, sh) = shown_area(reader, stream, &kind, (size >> 32) as u32, size as u32);
+            let all = (u64::from(sw) * u64::from(self.way.shape.0), u64::from(sh) * u64::from(self.way.shape.1));
+            kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, filling(all, (w, h)))?;
             reader.SetCurrentMediaType(stream, None, &kind)?;
             every_picture(reader, stream);
-            let now = Pictures::given(reader, stream, None, self.turn)?;
+            let now = Pictures::given(reader, stream, self.way)?;
             if (now.w, now.h) != (w, h) {
                 return Err(MF_E_INVALIDMEDIATYPE.into());
             }
-            let area = made.map_or(self.whole, |(w, h)| (part(x, w, aw), part(y, h, ah), w, h));
-            Ok(Pictures { area, coded: self.coded, whole: self.whole, want, ..now })
+            Ok(Pictures { whole: self.whole, want, ..now })
         }
 
-        /// How large they are when upright: the part that is shown, and all of it in the file.
+        /// The size of the shown part, with square pixels.
+        fn shown(&self) -> (u32, u32) {
+            let size = (self.area.2, self.area.3);
+            if self.way.card { size } else { crate::marks::squared(size, self.way.shape) }
+        }
+
+        /// How large they are when upright, and how large in the file.
         fn size(&self) -> (u32, u32) {
-            crate::gpu::turned_size((self.area.2, self.area.3), self.turn)
+            crate::gpu::turned_size(self.shown(), self.way.turn)
         }
 
         fn whole_size(&self) -> (u32, u32) {
-            crate::gpu::turned_size((self.whole.2, self.whole.3), self.turn)
+            crate::gpu::turned_size(self.whole, self.way.turn)
         }
 
         /// The part of a picture that is shown, upright, as solid B,G,R,X.
         fn bgrx(&self, sample: &IMFSample) -> Result<Vec<u8>, String> {
-            let px = match &self.own {
+            let px = match &self.way.own {
                 Some(colours) => self.convert(sample, colours).map_err(|e| e.to_string())?,
                 None => pixels(sample, self.w, self.h, self.stride)?,
             };
@@ -2190,7 +2206,9 @@ pub(crate) mod mf {
             for p in px.chunks_exact_mut(4) {
                 p[3] = 255;
             }
-            Ok(crate::gpu::turned(px, self.area.2 as usize, self.turn))
+            let shown = self.shown();
+            let px = crate::gpu::stretched(px, (self.area.2, self.area.3), shown)?;
+            Ok(crate::gpu::turned(px, shown.0 as usize, self.way.turn))
         }
 
         fn convert(&self, sample: &IMFSample, colours: &crate::gpu::Yuv) -> windows::core::Result<Vec<u8>> {
@@ -2262,21 +2280,20 @@ pub(crate) mod mf {
     /// A picture of 4-byte pixels at another size: all of it is seen, with black beside it when the
     /// shape is another one. (Some videos change the size of their pictures, what's made of them can't.)
     fn fit(px: Vec<u8>, (w, h): (u32, u32), to: (u32, u32)) -> Result<Vec<u8>, String> {
-        use image::imageops;
         if (w, h) == to {
             return Ok(px);
         }
-        let img = image::RgbaImage::from_raw(w, h, px).ok_or("bad picture")?;
         let k = (to.0 as f64 / w as f64).min(to.1 as f64 / h as f64);
         // (Two pixels less than all of a side is how sizes are rounded.)
         let side = |v: u32, most: u32| Some((v as f64 * k).round() as u32).filter(|s| s + 2 < most).unwrap_or(most).max(1);
-        let (w, h) = (side(w, to.0), side(h, to.1));
-        let img = imageops::resize(&img, w, h, imageops::FilterType::Lanczos3);
-        if (w, h) == to {
-            return Ok(img.into_raw());
+        let size = (side(w, to.0), side(h, to.1));
+        let px = crate::gpu::stretched(px, (w, h), size)?;
+        if size == to {
+            return Ok(px);
         }
+        let ((w, h), img) = (size, image::RgbaImage::from_raw(size.0, size.1, px).ok_or("bad picture")?);
         let mut all = image::RgbaImage::from_pixel(to.0, to.1, image::Rgba([0, 0, 0, 255]));
-        imageops::replace(&mut all, &img, ((to.0 - w) / 2).into(), ((to.1 - h) / 2).into());
+        image::imageops::replace(&mut all, &img, ((to.0 - w) / 2).into(), ((to.1 - h) / 2).into());
         Ok(all.into_raw())
     }
 

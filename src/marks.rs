@@ -10,6 +10,8 @@ pub struct Marks {
     pub turn: u8,
     /// The colour standard, as H.264 numbers them.
     pub matrix: Option<u8>,
+    /// How wide and how high each pixel is.
+    pub shape: Option<(u32, u32)>,
 }
 
 /// The marks of a video's first picture track.
@@ -99,9 +101,110 @@ fn tracks(path: &Path) -> Option<Vec<u8>> {
     None
 }
 
+/// Whether two shapes differ by no more than how sides are rounded.
+pub fn alike(a: (u32, u32), b: (u32, u32)) -> bool {
+    let k = |s: (u32, u32)| s.0 as f64 / s.1 as f64;
+    (k(a) / k(b) - 1.).abs() < 0.02
+}
+
+/// Pixels of this width and height. None when that makes no sense.
+pub fn shape(w: u32, h: u32) -> Option<(u32, u32)> {
+    let known = (1. / 3.0..=3.).contains(&(w as f64 / h as f64));
+    known.then_some(if alike((w, h), (1, 1)) { (1, 1) } else { (w, h) })
+}
+
+/// The size with square pixels of a picture that has others. None of its pixels are lost: one side
+/// becomes longer.
+pub fn squared((w, h): (u32, u32), (x, y): (u32, u32)) -> (u32, u32) {
+    // (Even, as the encoders need it.)
+    let longer = |v: u32, by: u32, of: u32| (v as f64 * by as f64 / of as f64 / 2.).round() as u32 * 2;
+    match x.cmp(&y) {
+        std::cmp::Ordering::Greater => (longer(w, x, y), h),
+        std::cmp::Ordering::Less => (w, longer(h, y, x)),
+        std::cmp::Ordering::Equal => (w, h),
+    }
+}
+
+/// The shape of pixels that the first unit of an H.264 file says.
+pub fn h264_shape(unit: &[u8]) -> Option<(u32, u32)> {
+    let d = unescaped(unit.get(1..)?);
+    let at = std::cell::Cell::new(0usize);
+    let bits = |n: usize| {
+        (0..n).try_fold(0u32, |v, _| {
+            let i = at.replace(at.get() + 1);
+            Some(v << 1 | u32::from(d.get(i / 8)? >> (7 - i % 8) & 1))
+        })
+    };
+    // Numbers of any length: as many bits as zeros come before the first one.
+    let number = || {
+        let mut zeros = 0;
+        while bits(1)? == 0 {
+            zeros += 1;
+        }
+        (zeros < 32).then(|| Some(((1u64 << zeros) - 1) as u32 + bits(zeros)?))?
+    };
+    let numbers = |n: u32| (0..n).try_for_each(|_| number().map(|_| ()));
+    let profile = bits(8)?;
+    bits(16)?;
+    number()?;
+    if [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].contains(&profile) {
+        let colours = number()?;
+        if colours == 3 {
+            bits(1)?;
+        }
+        numbers(2)?;
+        bits(1)?;
+        if bits(1)? == 1 {
+            for list in 0..if colours == 3 { 12 } else { 8 } {
+                if bits(1)? == 0 {
+                    continue;
+                }
+                // (Each is the difference to the last one; at zero the rest isn't stored.)
+                let mut last = 8;
+                for _ in 0..if list < 6 { 16 } else { 64 } {
+                    let v = number()? as i64;
+                    last = (last + if v % 2 == 1 { (v + 1) / 2 } else { -v / 2 }).rem_euclid(256);
+                    if last == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    number()?;
+    match number()? {
+        0 => numbers(1)?,
+        1 => {
+            bits(1)?;
+            numbers(2)?;
+            numbers(number()?.min(255))?;
+        }
+        _ => {}
+    }
+    number()?;
+    bits(1)?;
+    numbers(2)?;
+    if bits(1)? == 0 {
+        bits(1)?;
+    }
+    bits(1)?;
+    if bits(1)? == 1 {
+        numbers(4)?;
+    }
+    // Whether it says how it's to look, and this of it.
+    if bits(1)? == 0 || bits(1)? == 0 {
+        return None;
+    }
+    const KNOWN: [(u32, u32); 16] = [(1, 1), (12, 11), (10, 11), (16, 11), (40, 33), (24, 11), (20, 11), (32, 11), (80, 33), (18, 11), (15, 11), (64, 33), (160, 99), (4, 3), (3, 2), (2, 1)];
+    let (w, h) = match bits(8)? {
+        255 => (bits(16)?, bits(16)?),
+        n => *KNOWN.get((n as usize).checked_sub(1)?)?,
+    };
+    shape(w, h)
+}
+
 /// A unit of H.264 without the fillers in it: a 3 after two zeros is only there so that they aren't taken
 /// for the start of the next one.
-#[cfg(windows)]
 pub fn unescaped(unit: &[u8]) -> Vec<u8> {
     let mut zeros = 0;
     let mut out = unit.to_vec();
@@ -128,12 +231,27 @@ fn mkv(path: &Path) -> Option<Marks> {
         }
         quarters.round().rem_euclid(4.) as u8 + if yaw == 0. { 0 } else { crate::gpu::MIRRORED }
     });
-    Some(Marks { turn, matrix })
+    // The size it's shown at, in pixels or as a shape. (Where edges are left out, that's of the rest.)
+    let shape = || {
+        let [w, h, across, down] = [0xB0, 0xBA, 0x54B0, 0x54BA].map(|id| uint(video, id).and_then(|v| u32::try_from(v).ok()));
+        let cut = [0x54AA, 0x54BB, 0x54CC, 0x54DD].iter().any(|&id| uint(video, id).unwrap_or(0) > 0);
+        if cut || ![0, 3].contains(&uint(video, 0x54B2).unwrap_or(0)) {
+            return None;
+        }
+        self::shape(across?.checked_mul(h?)?, down?.checked_mul(w?)?)
+    };
+    Some(Marks { turn, matrix, shape: shape() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_get_square_pixels() {
+        assert_eq!([(4, 3), (3, 4), (1, 1)].map(|s| squared((720, 576), s)), [(960, 576), (720, 768), (720, 576)]);
+        assert_eq!([shape(1920, 1917), shape(64, 45), shape(1, 0), shape(0, 1), shape(9, 2)], [Some((1, 1)), Some((64, 45)), None, None, None]);
+    }
 
     #[test]
     fn sizes_and_ids_are_read() {

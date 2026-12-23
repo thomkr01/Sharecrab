@@ -456,3 +456,56 @@ fn webm_colours_go_by_the_right_mark() {
     }
     [file, webm].iter().for_each(|f| std::fs::remove_file(f).unwrap());
 }
+
+/// Pixels that aren't square: the picture has the shape that is meant, however the file says it, and
+/// none of its colours is cut off or has a bar beside it.
+#[test]
+fn pictures_get_the_shape_that_is_meant() {
+    let _s = mf::Session::start().unwrap();
+    let file = temp("shape");
+    for (w, h, shape, to) in [(720, 576, (4, 3), (960, 576)), (720, 576, (3, 4), (720, 768)), (1440, 736, (4, 3), (1920, 736)), (720, 480, (32, 27), (854, 480))] {
+        let check = |what: &str, file: &Path, turn: u8| {
+            for (way, pictures) in seen(file) {
+                let p = &pictures[0];
+                assert_eq!((p.1, p.2), crate::gpu::turned_size(to, turn), "{what} {way}");
+                for (x, n) in [(1, 0), (500, 1), (998, 2)] {
+                    for y in [1, 998] {
+                        let c = if turn == 0 { at(p, x, y) } else { at(p, y, x) };
+                        assert!((0..3).all(|i| c[i].abs_diff(THREE[n][i]) < 25), "{shape:?} {what} {way}: {c:?} at {x}, {y}");
+                    }
+                }
+            }
+        };
+        let look = [Look { colours: &THREE, ..HD }; 4];
+        // Said by the MP4 and by the pictures, and by the pictures alone.
+        for says in [true, false] {
+            exact_pictures(&file, w, h, Kind { shape: (shape, says), ..PLAIN }, &look);
+            check(&format!("mp4 {says}"), &file, 0);
+            let cut = file.with_extension("cut.mp4");
+            vidtools::trim(&file, &cut, 0., 0.).unwrap();
+            check(&format!("mp4 {says} trimmed"), &cut, 0);
+            assert!(crate::marks::alike(crate::marks::of(&cut).shape.unwrap_or((1, 1)), shape), "other players need it");
+            std::fs::remove_file(cut).unwrap();
+        }
+        // Only by the MKV, and by the pictures in it.
+        let stored = as_mkv(&file, &[]);
+        check("mkv", &stored, 0);
+        std::fs::remove_file(stored).unwrap();
+        exact_pictures(&file, w, h, PLAIN, &look);
+        let said = as_mkv(&file, &[num(0x54B0, (w * shape.0).into()), num(0x54BA, (h * shape.1).into()), num(0x54B2, 3)].concat());
+        check("mkv says it", &said, 0);
+        let cut = file.with_extension("cut.mp4");
+        vidtools::trim(&said, &cut, 0., 0.).unwrap();
+        check("mkv trimmed", &cut, 0);
+        [said, cut].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        exact_pictures(&file, w, h, Kind { shape: (shape, true), ..PLAIN }, &look);
+        mark(&file, 1);
+        check("turned", &file, 1);
+        for f in [convert::Format::H264, convert::Format::Vp9] {
+            let to = made(&file, f, 0);
+            check(&format!("{f:?}"), &to, 1);
+            std::fs::remove_file(to).unwrap();
+        }
+    }
+    std::fs::remove_file(file).unwrap();
+}
