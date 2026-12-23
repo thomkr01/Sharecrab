@@ -339,7 +339,14 @@ fn mkv(path: &Path) -> Option<Marks> {
         let of_it = |id, start: &[u8]| [BLOCK, SIMPLE_BLOCK].contains(&id) && number(start, false).is_some_and(|n| n.0 == nth);
         let block = first(path, &[CLUSTER, GROUP], of_it, 64)?;
         // (Its track, its time and what kind of block it is.)
-        vp9_matrix(block.get(number(&block, false)?.1 + 3..)?)
+        vp9_matrix(block.get(number(&block, false)?.1 + 3..)?).or_else(|| {
+            // The one that mostly goes with its colours.
+            match inside(video, 0x55B0).and_then(|c| uint(c, 0x55BB))? {
+                1 => Some(1),
+                5 | 6 => Some(6),
+                _ => None,
+            }
+        })
     });
     // A flat picture (0) can be mirrored and then turned; anything else is a view all around.
     let turn = inside(video, 0x7670).filter(|p| uint(p, 0x7671).unwrap_or(0) == 0).map_or(0, |p| {

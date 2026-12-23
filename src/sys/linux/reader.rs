@@ -307,7 +307,7 @@ impl Kind {
     pub fn is_key(&self, data: &[u8]) -> bool {
         match self {
             Kind::H264 { length, .. } => playback::is_key(data, *length),
-            Kind::Vp9 => vp9_head(data).is_some(),
+            Kind::Vp9 => vp9_full(data).is_some(),
             Kind::Av1(_) => av1_names_all(data),
             #[cfg(feature = "hevc")]
             Kind::Hevc { length, .. } => playback::units(data, *length).any(|u| u.first().is_some_and(|b| (16..=21).contains(&(b >> 1 & 0x3F)))),
@@ -322,9 +322,8 @@ fn unknown(name: &str) -> String {
     format!("Sharecrab can't read this kind of video ({}).", name.trim())
 }
 
-/// The colour standard (as H.264 numbers them) and whether it's in full range, from the head of a VP9
-/// picture that needs no earlier one.
-fn vp9_head(data: &[u8]) -> Option<(u8, bool)> {
+/// Whether a VP9 picture that needs no earlier one is in full range.
+fn vp9_full(data: &[u8]) -> Option<bool> {
     let bit = |at: usize| Some(data.get(at / 8)? >> (7 - at % 8) & 1);
     let bits = |at: usize, n: usize| (at..at + n).try_fold(0u8, |v, i| Some(v << 1 | bit(i)?));
     let profile = bit(2)? | bit(3)? << 1;
@@ -333,15 +332,8 @@ fn vp9_head(data: &[u8]) -> Option<(u8, bool)> {
     if bits(0, 2)? != 2 || bits(at, 2)? != 0 || [0x49, 0x83, 0x42].iter().enumerate().any(|(i, b)| bits(at + 4 + i * 8, 8) != Some(*b)) {
         return None;
     }
-    let at = at + 28 + usize::from(profile >= 2);
-    let matrix = match bits(at, 3)? {
-        1 | 3 => 6,
-        2 => 1,
-        4 => 7,
-        5 => 9,
-        _ => 2,
-    };
-    Some((matrix, bit(at + 3)? == 1))
+    // (Behind the depth of the colours and their standard.)
+    Some(bit(at + 28 + usize::from(profile >= 2) + 3)? == 1)
 }
 
 /// The units of AV1 data: the kind of each, and all of it.
@@ -504,10 +496,8 @@ impl Pictures {
                 return Ok(());
             }
             (Decoder::Vp9(d), _) => {
-                if let Some((matrix, full)) = vp9_head(&p.data) {
-                    self.look.matrix = if self.look.matrix == 2 { matrix } else { self.look.matrix };
-                    self.look.full = full;
-                }
+                // (`Marks` has what these pictures say of their colours, but for the range.)
+                self.look.full = vp9_full(&p.data).unwrap_or(self.look.full);
                 d.decode_and_show_any_depth(&p.data).map(|shows| if shows { one = plain(d.shown(), d.shown_high()) }).map_err(|e| e.to_string())
             }
             (Decoder::Av1(d), Kind::Av1(first)) => {

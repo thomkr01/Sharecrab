@@ -1,6 +1,7 @@
 //! Makes a video of another one: a part of it, smaller, of another kind.
 
 use super::mf::{Codec, Edit, Kind, Setup, Shown, Transcoded, Writer, EDGE, OURS};
+use crate::movie::has_room;
 use super::reader::{Next, Picture, Reader};
 use crate::audio::{Chunk, Mixer, RATE};
 use std::io::{BufWriter, Write};
@@ -100,15 +101,14 @@ impl Sounds<'_> {
 #[allow(clippy::too_many_arguments)]
 pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Answer<Transcoded> {
     let mut reader = Reader::open(from, true, sound)?;
-    let stays = super::reader::facts(from).map_or(0, |f| f.stays);
+    let facts = super::reader::facts(from);
+    let stays = facts.as_ref().map_or(0, |f| f.stays);
     let fps = if stays > 0 { ((1e7 / stays as f64).round() as u32).clamp(1, 240) } else { 30 };
     let first = reader.picture()?.ok_or("There is no picture in this file.")?;
-    let all = first.whole_size();
-    let part = edit.crop.unwrap_or((0, 0, all.0, all.1));
-    let (x, y, w, h) = part;
-    if w == 0 || h == 0 || x + w > all.0 || y + h > all.1 {
-        return Err("that part isn't inside the picture".into());
-    }
+    // (Smaller ones of a video that changes their size are made as large as the largest.)
+    let all = crate::playback::largest(from, start as f64 / 1e7, end as f64 / 1e7).unwrap_or(first.whole_size());
+    let part = crate::videoedit::crop_pixels(edit.crop, all.0, all.1).unwrap_or((0, 0, all.0, all.1));
+    let (.., w, h) = part;
     let parts = if edit.parts.is_empty() { vec![(start, i64::MAX, 0)] } else { edit.parts.clone() };
     // Even sizes (the encoders need them), never wider than asked.
     let (ow, oh) = if width > 0 && width < w { (width, (u64::from(h) * u64::from(width) / u64::from(w)) as u32) } else { (w, h) };
@@ -119,6 +119,11 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
         Kind::Windows(Codec::Wmv, _) => return Err("WMV files can only be made on Windows. Choose MP4 or WebM.".into()),
         Kind::Windows(codec, bpp) => {
             kbps = ((f64::from(ow) * f64::from(oh) * f64::from(fps) * bpp / 1000.0).round() as u32).clamp(300, 200_000);
+            let whole = facts.map_or(0, |f| f.length);
+            let until = if end > start { end.min(whole) } else { whole };
+            let long = if edit.parts.is_empty() { until - start } else { parts.iter().map(|p| p.1 - p.0).sum() }.max(0) as f64;
+            // (With 192 kbps of sound.)
+            has_room(from, to, long / whole.max(1) as f64, Some((f64::from(kbps + 192 * count as u32) * long / 80_000.) as u64))?;
             (Sink::Mp4(Writer::set_up(to, ow, oh, fps, kbps, count, Setup { codec, ..OURS })?), count)
         }
         Kind::WebM(quality) => {

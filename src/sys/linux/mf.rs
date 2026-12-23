@@ -271,22 +271,18 @@ pub fn decode(path: &Path, mut each: impl FnMut(Vec<u8>, u32, u32, i64)) -> Answ
     })
 }
 
-/// A video's pictures as RGBA from `start` (100 ns), for as long as `each` says so. All are as large as
-/// the first one.
+/// A video's pictures as RGBA from `start` (100 ns), for as long as `each` says so.
 pub fn decode_from(path: &Path, start: i64, mut each: impl FnMut(Vec<u8>, u32, u32, i64) -> bool) -> Answer<()> {
     let mut reader = Reader::open(path, true, false)?;
     if start > 0 {
         reader.jump(start)?;
     }
-    let mut first = None;
     while let Some(picture) = reader.picture()? {
-        let (w, h, px) = picture.pixels()?;
-        let size = *first.get_or_insert((w, h));
-        let mut px = crate::gpu::fit(px, (w, h), size)?;
+        let (w, h, mut px) = picture.pixels()?;
         px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
         let time = picture.time;
         reader.recycle(picture);
-        if !each(px, size.0, size.1, time) {
+        if !each(px, w, h, time) {
             break;
         }
     }
