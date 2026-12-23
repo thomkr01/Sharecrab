@@ -118,7 +118,7 @@ mod tests {
     use super::*;
 
     fn item(id: u64, path: &str) -> Item {
-        Item { id, kind: Kind::File, path: path.into(), time: String::new(), unix: 0, url: String::new(), source: String::new(), width: 0, height: 0, bytes: 0, uploads: Vec::new() }
+        Item { id, kind: Kind::File, path: path.into(), time: String::new(), unix: 0, url: String::new(), source: String::new(), width: 0, height: 0, bytes: 0, uploads: Vec::new(), window: String::new() }
     }
 
     #[test]
