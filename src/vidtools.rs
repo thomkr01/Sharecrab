@@ -1515,6 +1515,7 @@ pub(crate) mod playback {
                 let whole = (1280, 736 - 2 * hidden);
                 let view = View::new(None, Room::of(801., 700.));
                 let mut sizes = Vec::new();
+                let (mut asked, mut short) = (std::time::Instant::now(), true);
                 mf::play_for(&view, &file, 0., |_, out| {
                     if let Output::Picture { whole: says, .. } = &out {
                         let (size, worst) = off(&out, RED[0]).unwrap();
@@ -1523,8 +1524,15 @@ pub(crate) mod playback {
                         match sizes.len() {
                             8 => view.room.set(1111., 1000.),
                             // (Not for long enough.)
-                            18 => view.room.set(500., 500.),
-                            20 => view.room.set(3000., 3000.),
+                            18 => {
+                                asked = std::time::Instant::now();
+                                view.room.set(500., 500.)
+                            }
+                            20 => {
+                                // (On a busy computer it can be long enough.)
+                                short = asked.elapsed().as_millis() < 200;
+                                view.room.set(3000., 3000.)
+                            }
                             _ => false,
                         };
                         std::thread::sleep(std::time::Duration::from_millis(40));
@@ -1533,8 +1541,11 @@ pub(crate) mod playback {
                 })
                 .unwrap();
                 let fit = |w, h| Room::of(w, h).smaller(whole).unwrap();
-                // (Two changes, which can cost two pictures each.)
-                assert!(sizes.len() >= 30, "{sizes:?}");
+                // (Two changes, which can cost two pictures each. One more on a busy computer.)
+                assert!(sizes.len() >= if short { 30 } else { 28 }, "{sizes:?}");
+                if !short {
+                    sizes.retain(|s| *s != fit(500., 500.));
+                }
                 sizes.dedup();
                 assert_eq!(sizes, [fit(801., 700.), fit(1111., 1000.), whole]);
             }
