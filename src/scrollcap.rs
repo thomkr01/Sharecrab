@@ -105,6 +105,11 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
     let around = || take(turn(Rect { y: turn(monitor).y, h: turn(monitor).h, ..turn(area) }));
     let mut page = (area.y, area.y + area.h);
     let mut seen = around();
+    // The row of those pictures where the area begins. (An area can reach over the edge of its screen.)
+    let begins = || u32::try_from(turn(area).y - turn(monitor).y).ok();
+    if let Some((page, first)) = seen.clone().zip(begins()) {
+        stitch.look_around(page, first);
+    }
     let mut seen_across = None;
     if shift {
         sideways.set(true);
@@ -224,9 +229,25 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
         pause(22);
         shift |= system.shift_held();
         let Some(now) = grab() else { gap = true; break };
-        if &now == stitch.last() {
+        let rests = &now == stitch.last();
+        let undecided = !rests && stitch.rests_undecided(&now);
+        if rests {
             gap = false;
-        } else {
+        }
+        if undecided || rests && stitch.wants_around() {
+            // What is before and after the area can tell more than the area itself.
+            match around().zip(begins()).and_then(|(page, first)| stitch.look_around(page, first)) {
+                Some(dy) => {
+                    gap = false;
+                    if dy != 0 {
+                        last_move = std::time::Instant::now();
+                        travel += dy;
+                    }
+                }
+                None => gap |= undecided,
+            }
+        }
+        if !rests && !undecided {
             let joined = stitch.join(now, shift);
             if stitch.sideways && !sideways.replace(true) {
                 page = (area.x, area.x + area.w);
@@ -245,6 +266,10 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
             }
         }
         if !auto || last_wheel.elapsed().as_millis() < 220 || last_move.elapsed().as_millis() < 100 {
+            continue;
+        }
+        if gap && stitch.undecided() && last_wheel.elapsed().as_millis() < 600 {
+            // Its surroundings can still tell, as soon as the page rests.
             continue;
         }
         waiting = false;
@@ -476,6 +501,8 @@ mod tests {
     /// A screen with a page that scrolls, and a person in front of it.
     #[derive(Default)]
     struct Pretend {
+        /// Where the page has an even area, and how long that is.
+        even: (i32, i32),
         at: Cell<i32>,
         pointer: Cell<(i32, i32)>,
         has_bar: bool,
@@ -496,15 +523,20 @@ mod tests {
             self.at.set((self.at.get() + by).clamp(0, PAGE - (VIEW.1 - VIEW.0)));
         }
 
+        fn dot(&self, x: i32, row: i32) -> image::Rgba<u8> {
+            let (from, long) = self.even;
+            dot(x, 5000 + if (from..from + long).contains(&row) { from } else { row })
+        }
+
+        fn page(&self, rows: (i32, i32)) -> RgbaImage {
+            RgbaImage::from_fn(AREA.w as u32, (rows.1 - rows.0) as u32, |x, y| self.dot(AREA.x + x as i32, rows.0 + y as i32))
+        }
+
         /// The rows of the page that are in the area.
         fn rows(&self) -> (i32, i32) {
             let first = self.at.get() + AREA.y - VIEW.0;
             (first, first + AREA.h)
         }
-    }
-
-    fn page(rows: (i32, i32)) -> RgbaImage {
-        RgbaImage::from_fn(AREA.w as u32, (rows.1 - rows.0) as u32, |x, y| dot(AREA.x + x as i32, 5000 + rows.0 + y as i32))
     }
 
     impl System for Pretend {
@@ -513,7 +545,7 @@ mod tests {
             Some(RgbaImage::from_fn(r.w as u32, r.h as u32, |x, y| {
                 let (x, y) = (r.x + x as i32, r.y + y as i32);
                 let in_page = (VIEW.0..VIEW.1).contains(&y);
-                dot(x, if in_page { 5000 + at + y - VIEW.0 } else { y })
+                if in_page { self.dot(x, at + y - VIEW.0) } else { dot(x, y) }
             }))
         }
         fn monitor_of(&self, _: Rect) -> Rect {
@@ -574,8 +606,20 @@ mod tests {
         let img = run(&system, false).unwrap();
         let last = system.rows().1;
         assert_eq!(last, PAGE - (VIEW.1 - AREA.y - AREA.h), "all of the page went by");
-        assert!(img == page((first, last)));
+        assert!(img == system.page((first, last)));
         assert_eq!(system.pointer(), (3, 4), "the pointer is back");
+    }
+
+    /// Within a long even area, only what is above and below the area shows how far the page goes.
+    #[test]
+    fn even_areas_are_scrolled_through() {
+        for even in [(400, 180), (430, 260), (460, 300)] {
+            let system = Pretend { even, ..Default::default() };
+            let first = system.rows().0;
+            let img = run(&system, false).unwrap();
+            assert_eq!(system.rows().1, PAGE - (VIEW.1 - AREA.y - AREA.h), "to the end: {even:?}");
+            assert!(img == system.page((first, system.rows().1)), "{even:?}");
+        }
     }
 
     #[test]
@@ -584,7 +628,7 @@ mod tests {
         let first = system.rows().0;
         let img = run(&system, true).unwrap();
         assert!(system.rows().0 > first);
-        assert!(img == page((first, system.rows().1)));
+        assert!(img == system.page((first, system.rows().1)));
         assert_eq!(system.pointer(), (3, 4), "nobody touched it");
     }
 
@@ -593,7 +637,7 @@ mod tests {
     fn without_bar_and_esc_it_still_ends() {
         let system = Pretend { no_esc: true, ..Default::default() };
         let first = system.rows().0;
-        assert!(run(&system, true).unwrap() == page((first, system.rows().1)));
+        assert!(run(&system, true).unwrap() == system.page((first, system.rows().1)));
         assert_eq!(system.rows().1, PAGE - (VIEW.1 - AREA.y - AREA.h));
     }
 

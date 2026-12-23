@@ -180,7 +180,8 @@ fn soft_shift(a: &[Row], b: &[Row]) -> Option<i32> {
     let mut best = (0.0, 0);
     let mut runner = 0.0f64;
     for (bin, &score) in votes.iter().enumerate() {
-        if score < 10 {
+        // (Too few to win, but still enough to cast doubt on another one.)
+        if score < 5 {
             continue;
         }
         let dy = bin as i32 - a.len() as i32;
@@ -193,8 +194,8 @@ fn soft_shift(a: &[Row], b: &[Row]) -> Option<i32> {
             continue;
         }
         let quality = score as f64 / (possible as f64 + 3.);
-        if quality > best.0 {
-            runner = best.0;
+        if score >= 10 && quality > best.0 {
+            runner = runner.max(best.0);
             best = (quality, dy);
         } else {
             runner = runner.max(quality);
@@ -203,12 +204,13 @@ fn soft_shift(a: &[Row], b: &[Row]) -> Option<i32> {
     (best.0 > runner + 0.04).then_some(best.1)
 }
 
-/// Signed change in page position. Compare both directions using the same row hashes.
-fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
+/// How many rows at the top and at the bottom stay where they are, as headers and footers do.
+/// None: all of them.
+fn fixed(ra: &[Row], rb: &[Row]) -> Option<(usize, usize)> {
     let h = ra.len();
     let top = (0..h).take_while(|i| ra[*i].parts == rb[*i].parts).count();
     if top == h {
-        return Some((0, 0, 0));
+        return None;
     }
     let mut bottom = (0..h)
         .rev()
@@ -230,7 +232,15 @@ fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
     while top > 0 && page_blank(&ra[top - 1]) && page_blank(&rb[top - 1]) {
         top -= 1;
     }
-    let (lo, hi) = (top, h - bottom);
+    Some((top, bottom))
+}
+
+/// Signed change in page position. Compare both directions using the same row hashes.
+fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
+    let Some((top, bottom)) = fixed(ra, rb) else {
+        return Some((0, 0, 0));
+    };
+    let (lo, hi) = (top, ra.len() - bottom);
     let anchor = anchored_shift(&ra[lo..hi], &rb[lo..hi]);
     if let Some((dy, true)) = anchor {
         return Some((top, bottom, dy));
@@ -241,34 +251,59 @@ fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
     if let Some((dy, _)) = anchor {
         return Some((top, bottom, dy));
     }
-    let need = ((hi - lo) / 10).clamp(8, 24);
-    // (score, dy, rows agreeing)
-    let mut best: Option<(f64, i32, usize)> = None;
-    for (ra, rb, sign) in [(ra, rb, 1), (rb, ra, -1)] {
-        for dy in 1..(hi - lo) {
+    full_shift(&ra[lo..hi], &rb[lo..hi]).map(|dy| (top, bottom, dy))
+}
+
+/// How well two pictures fit when the page moved by `dy`.
+struct Fit {
+    dy: i32,
+    /// Rows with something in them that are the same, of those that were looked at.
+    agree: usize,
+    looked: usize,
+    /// Places where one row and the next differ, in the same way in both pictures. Only they tell the
+    /// distance: inside an even area (a bar, a gradient from side to side) each distance fits.
+    pinned: usize,
+}
+
+impl Fit {
+    fn quality(&self) -> f64 {
+        self.agree as f64 / (self.looked as f64 + 3.0)
+    }
+}
+
+/// Tries each distance with all rows. None if none fits, or if another one fits as well: a page that is
+/// joined at the wrong place is worse than one that isn't joined.
+fn full_shift(a: &[Row], b: &[Row]) -> Option<i32> {
+    let h = a.len();
+    let need = (h / 10).clamp(8, 24);
+    let changes = |rows: &[Row]| -> Vec<bool> { rows.windows(2).map(|r| r[0].parts != r[1].parts).collect() };
+    let (changes_a, changes_b) = (changes(a), changes(b));
+    let mut fits = Vec::new();
+    for (a, b, changes_a, changes_b, sign) in [(a, b, &changes_a, &changes_b, 1), (b, a, &changes_b, &changes_a, -1)] {
+        for dy in 1..h {
             // Row i of the new picture is row i + dy of the old one.
-            let (mut agree, mut looked) = (0usize, 0usize);
-            for i in lo..hi - dy {
-                if rb[i].plain() && ra[i + dy].plain() {
-                    continue; // plain rows match anywhere: they don't count
+            let mut fit = Fit { dy: sign * dy as i32, agree: 0, looked: 0, pinned: 0 };
+            let mut before = false;
+            for i in 0..h - dy {
+                let equal = same(&b[i], &a[i + dy]);
+                // Plain rows match anywhere: they don't count.
+                if !(b[i].plain() && a[i + dy].plain()) {
+                    fit.looked += 1;
+                    fit.agree += usize::from(equal);
                 }
-                looked += 1;
-                agree += same(&rb[i], &ra[i + dy]) as usize;
+                if before && equal && (changes_b[i - 1] || changes_a[i + dy - 1]) {
+                    fit.pinned += 1;
+                }
+                before = equal;
             }
-            if looked < need || agree < 8 {
-                continue;
-            }
-            let score = agree as f64 / looked as f64;
-            if score >= 0.6
-                && best.is_none_or(|b| {
-                    score > b.0 + 1e-9 || ((score - b.0).abs() <= 1e-9 && agree > b.2)
-                })
-            {
-                best = Some((score, sign * dy as i32, agree));
+            if fit.agree >= 8 && fit.agree * 10 >= fit.looked * 6 {
+                fits.push(fit);
             }
         }
     }
-    best.map(|b| (top, bottom, b.1))
+    let best = fits.iter().filter(|fit| fit.looked >= need && fit.pinned > 0).max_by(|a, b| a.quality().total_cmp(&b.quality()))?;
+    let as_good = |other: &Fit| other.dy != best.dy && other.quality() > best.quality() - 0.04 && (other.pinned * 2 >= best.pinned || other.agree == other.looked);
+    (!fits.iter().any(as_good)).then_some(best.dy)
 }
 
 /// The rows that show the scrolled page, from two pictures of the screen around it: its first row
@@ -295,6 +330,10 @@ pub struct Stitch {
     last: RgbaImage,
     hashes: Vec<Row>,
     position: i32,
+    /// The newest picture, if it couldn't be joined, and whether its surroundings were asked too.
+    missed: Option<(RgbaImage, bool)>,
+    /// The page at rest: a larger picture, with what is before and after the area, and the position.
+    rest: Option<(RgbaImage, i32)>,
     pub above: u32,
     pub below: u32,
     pub upward: bool,
@@ -329,6 +368,8 @@ impl Stitch {
             hashes: rows(&first),
             last: first,
             position: 0,
+            missed: None,
+            rest: None,
             above: 0,
             below: 0,
             upward: false,
@@ -371,10 +412,82 @@ impl Stitch {
             return None;
         }
         let hashes = rows(&next);
-        let (top, bottom, dy) = movement(&self.hashes, &hashes)?;
+        let Some((top, bottom, dy)) = movement(&self.hashes, &hashes) else {
+            if self.missed.as_ref().is_none_or(|(missed, _)| *missed != next) {
+                self.missed = Some((next, false));
+            }
+            return None;
+        };
+        self.missed = None;
         if dy == 0 {
             return Some(0);
         }
+        self.place(next, hashes, (top, bottom), dy);
+        Some(dy.unsigned_abs())
+    }
+
+    /// The newest picture couldn't be joined, and `look_around` hasn't been asked yet.
+    pub fn undecided(&self) -> bool {
+        self.missed.as_ref().is_some_and(|(_, asked)| !asked)
+    }
+
+    /// The same, and this is that picture again: the page has come to rest there.
+    pub fn rests_undecided(&self, next: &RgbaImage) -> bool {
+        self.undecided() && self.missed.as_ref().is_some_and(|(missed, _)| missed == next)
+    }
+
+    /// Nothing in the area shows how far the page goes, until something else comes into it.
+    fn even(&self) -> bool {
+        self.hashes.windows(2).all(|r| r[0].parts == r[1].parts)
+    }
+
+    /// Whether a larger picture is of use now, while the page rests: the first one at this place, and
+    /// more where the area alone doesn't show if the page moves.
+    pub fn wants_around(&self) -> bool {
+        self.even() || self.rest.as_ref().is_none_or(|(_, at)| *at != self.position)
+    }
+
+    /// `around` is the page at rest with what is before and after the area, which begins at its row
+    /// `first`. Two of them tell the distance where the area alone doesn't. None: they don't either.
+    pub fn look_around(&mut self, around: RgbaImage, first: u32) -> Option<u32> {
+        if let Some((_, asked)) = &mut self.missed {
+            *asked = true;
+        }
+        let (w, h) = self.last.dimensions();
+        if around.width() != w || first + h > around.height() {
+            return None;
+        }
+        let next = image::imageops::crop_imm(&around, 0, first, w, h).to_image();
+        let to = match &self.rest {
+            Some((was, at)) if *was == around => Some(*at),
+            Some((was, at)) if was.dimensions() == around.dimensions() => movement(&rows(was), &rows(&around)).map(|(_, _, dy)| at + dy),
+            _ => None,
+        };
+        // The same picture is the same place, but for an even area.
+        let to = if next == self.last && !(self.even() && to.is_some()) { self.position } else { to? };
+        let dy = to - self.position;
+        if dy != 0 {
+            let hashes = rows(&next);
+            let (mut top, mut bottom) = fixed(&self.hashes, &hashes).unwrap_or((0, 0));
+            // An even area of the page that reaches the edge isn't a header or a footer.
+            let goes_on = |i: usize| [&self.hashes, &hashes].iter().any(|rows| rows[i].parts == rows[i + 1].parts);
+            while top > 0 && goes_on(top - 1) {
+                top -= 1;
+            }
+            while bottom > 0 && goes_on(h as usize - bottom - 1) {
+                bottom -= 1;
+            }
+            if dy.unsigned_abs() as usize > h as usize - top - bottom {
+                return None; // Rows between the two were never seen.
+            }
+            self.place(next, hashes, (top, bottom), dy);
+        }
+        self.missed = None;
+        self.rest = Some((around, to));
+        Some(dy.unsigned_abs())
+    }
+
+    fn place(&mut self, next: RgbaImage, hashes: Vec<Row>, (top, bottom): (usize, usize), dy: i32) {
         self.position += dy;
         self.upward = dy < 0;
         let stride = next.width() as usize * 4;
@@ -396,7 +509,6 @@ impl Stitch {
         self.hashes = hashes;
         self.last = next;
         self.shots += 1;
-        Some(dy.unsigned_abs())
     }
 
     pub fn finish(self) -> RgbaImage {
@@ -675,6 +787,34 @@ mod tests {
         assert_eq!(s.add(shot(42, 1)), Some(58));
         assert_eq!(s.add(shot(160, 2)), Some(118));
         assert_eq!(s.height(), 338);
+    }
+
+    /// Bars that are the same from top to bottom, between lines of text. Where a bar fills all that two
+    /// pictures share, nobody can tell the distance: then it isn't joined, and never at a wrong place.
+    #[test]
+    fn even_areas_are_never_joined_wrongly() {
+        let noise = |x: u32, y: u32| ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(97) >> 9) as u8;
+        let page = RgbaImage::from_fn(340, 1100, |x, y| match (y / 220, y % 220) {
+            (_, 0..60) if y % 20 < 11 => image::Rgba([noise(x, y), 40, 40, 255]),
+            (bar, 70..210) => image::Rgba([noise(x / 20, bar), noise(bar, x / 20), 90, 255]),
+            _ => image::Rgba([250, 250, 250, 255]),
+        });
+        let shot = |at: u32| rows(&image::imageops::crop_imm(&page, 0, at, 340, 200).to_image());
+        let shots: Vec<_> = (0..=900).step_by(9).map(shot).collect();
+        let (mut joined, mut left) = (0, 0);
+        for (i, a) in shots.iter().enumerate() {
+            for (j, b) in shots.iter().enumerate().skip(i.saturating_sub(24)).take(49) {
+                let moved = (j as i32 - i as i32) * 9;
+                match movement(a, b) {
+                    Some((_, _, dy)) => {
+                        assert_eq!(dy, moved, "from {} to {}", i * 9, j * 9);
+                        joined += 1;
+                    }
+                    None => left += 1,
+                }
+            }
+        }
+        assert!(joined > left, "{joined} joined, {left} not");
     }
 
     #[test]
