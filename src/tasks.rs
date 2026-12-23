@@ -244,9 +244,10 @@ pub fn jpeg_bytes(img: &RgbaImage, quality: u8) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     let mut enc = jpeg_encoder::Encoder::new(&mut buf, quality.clamp(1, 100));
     enc.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
-    enc.set_optimized_huffman_tables(true);
     enc.encode(img.as_raw(), w, h, jpeg_encoder::ColorType::Rgba).map_err(|e| e.to_string())?;
-    Ok(buf)
+    // The encoder can fit the tables itself, but then it writes each colour in a scan of its own,
+    // which some readers get wrong, and holds the whole picture a second time.
+    Ok(crate::jpegcodes::fit(&buf).unwrap_or(buf))
 }
 
 /// A free file path in this month's folder.

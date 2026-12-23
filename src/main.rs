@@ -95,6 +95,7 @@ mod imgtools;
 mod install;
 #[cfg(windows)]
 mod inspect;
+mod jpegcodes;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
