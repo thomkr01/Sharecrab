@@ -2,7 +2,7 @@
 //! the sound are rec_native.rs.
 
 use crate::capture::{PickedWindow, Rect};
-use crate::history::{self, Item, Kind};
+use crate::history::{self, Item, Kind, REPLAY};
 use crate::naming::{self, NameInfo};
 use crate::tasks::{Event, Held, NotSaved, Shared};
 use std::path::{Path, PathBuf};
@@ -73,41 +73,7 @@ impl Recording {
 
 /// Put a finished recording on the clipboard as a file (pasted as the video itself).
 pub fn copy_recording(path: &Path) -> bool {
-    arboard::Clipboard::new().and_then(|mut cb| cb.set().file_list(&[path])).is_ok()
-}
-
-/// Where ffmpeg is (the converter uses it for AV1 when the graphics card can't make it): the setting, next to this program, or on PATH.
-pub fn find_ffmpeg(setting: &str) -> Option<PathBuf> {
-    let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    if !setting.trim().is_empty() {
-        let p = PathBuf::from(setting.trim());
-        return p.is_file().then_some(p);
-    }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
-        let p = dir.join(exe);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        if let Some(p) = std::env::split_paths(&path).map(|d| d.join(exe)).find(|p| p.is_file()) {
-            return Some(p);
-        }
-    }
-    // An ffmpeg that's already on this PC: ShareX's own copy (no second download needed),
-    // or one installed with winget.
-    let mut places: Vec<PathBuf> = Vec::new();
-    for var in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
-        if let Some(v) = std::env::var_os(var) {
-            places.push(PathBuf::from(v).join("ShareX").join(exe));
-        }
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let local = PathBuf::from(local);
-        places.push(local.join("Programs").join("ShareX").join(exe));
-        places.push(local.join("Microsoft").join("WinGet").join("Links").join(exe));
-    }
-    places.into_iter().find(|p| p.is_file())
+    crate::tasks::clipboard().and_then(|mut cb| cb.set().file_list(&[path])).is_ok()
 }
 
 /// `window`: record only this window; `region` is its frame.
@@ -219,10 +185,6 @@ fn copy_steps(s: &crate::settings::Settings, path: &Path) {
         crate::tasks::copy_text(&path.to_string_lossy());
     }
 }
-
-/// `Item::source` of a saved replay.
-#[cfg(windows)]
-pub const REPLAY: &str = "Replay";
 
 /// Save what replay keeps, with what comes after a recording. But it's never uploaded by itself:
 /// everything that was on the screen is in it.

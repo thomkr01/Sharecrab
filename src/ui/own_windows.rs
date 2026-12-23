@@ -48,7 +48,7 @@ pub(super) fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32)
         window_min_size: least.map(|(w, h)| gpui::size(px(w), px(h))),
         ..Default::default()
     };
-    let made = cx.open_window(options, |window, cx| {
+    let made = cx.open_window(window::for_desktop(options), |window, cx| {
         style_title_bar(hwnd_of(window), pal().dark);
         make(window, cx)
     });
@@ -64,14 +64,11 @@ pub(super) fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32)
             Err(e) => return crate::applog::line(&format!("Error: the window \"{title}\" couldn't be opened: {e}")),
         };
         // Placed here, where nothing of the app is in use: the window tells it of its new size.
-        unsafe {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
-            crate::native::center_window_sized(hwnd as _, (w, h));
-            match comes {
-                Comes::InFront => raise_window(hwnd),
-                Comes::Behind => drop(ShowWindow(hwnd as _, SW_SHOWNOACTIVATE)),
-                Comes::Aside => show_aside(hwnd),
-            }
+        window::center_sized(hwnd, (w, h));
+        match comes {
+            Comes::InFront => raise_window(hwnd),
+            Comes::Behind => window::show_behind(hwnd),
+            Comes::Aside => show_aside(hwnd),
         }
     })
     .detach();

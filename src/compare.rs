@@ -506,7 +506,7 @@ pub fn run(start_sharex: bool, on_screen: bool, say: &dyn Fn(&str)) -> Report {
     }
 
     // ---- The test picture: shown on screen, captured by both, checked against the original
-    let ff_for_test = crate::record::find_ffmpeg(&settings.ffmpeg_path);
+    let ff_for_test = crate::convert::find_ffmpeg(&settings.ffmpeg_path);
     test_picture(&mut r, &settings, &dir, sharex_exe.as_deref(), personal.as_deref(), ff_for_test.as_deref(), on_screen, say);
 
     // Lossy saves among each program's screenshots.
@@ -538,7 +538,7 @@ pub fn run(start_sharex: bool, on_screen: bool, say: &dyn Fn(&str)) -> Report {
 
     // ---- Recording (Sharecrab's own recorder; ShareX records through ffmpeg)
     say("Recording 3 seconds of the screen…");
-    let ff = crate::record::find_ffmpeg(&settings.ffmpeg_path);
+    let ff = crate::convert::find_ffmpeg(&settings.ffmpeg_path);
     let sx_rec = ff.as_deref().and_then(|f| {
         say("Recording 3 seconds the way ShareX does (ffmpeg)…");
         ffmpeg_test(f, screen, &dir.join("recording (ShareX's way, ffmpeg).mp4"))
@@ -1503,7 +1503,7 @@ struct ConvTest {
 fn converter_probe() {
     let dir = std::env::temp_dir().join(format!("sharecrab-probe-{}", crate::naming::random_u64()));
     std::fs::create_dir_all(&dir).unwrap();
-    let ff = crate::record::find_ffmpeg("");
+    let ff = crate::convert::find_ffmpeg("");
     let (sc, sx) = convert_test(ff.as_deref(), &dir).unwrap();
     eprintln!("PROBE sharecrab {:.2} s {:.2} dB {} KB | sharex {:?}", sc.wall, sc.psnr, sc.bytes / 1024, sx.map(|x| (x.wall, x.psnr, x.bytes / 1024)));
     let _ = std::fs::remove_dir_all(&dir);

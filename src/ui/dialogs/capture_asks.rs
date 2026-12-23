@@ -222,7 +222,7 @@ impl App {
                 let (shown, said) = v.text.clone();
                 col()
                     .child(weak(said))
-                    .child(read_only(field("clip-text", shown, |_, _, _| {}).rows(1, 18)).font_family("Consolas"))
+                    .child(read_only(field("clip-text", shown, |_, _, _| {}).rows(1, 18)).font_family(mono_font()))
             }
             tasks::ClipContent::Files(list) => {
                 let sizes: Vec<u64> = list.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).collect();

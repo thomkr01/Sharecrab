@@ -519,7 +519,7 @@ pub fn check_now() {
 pub fn start(shared: std::sync::Arc<crate::tasks::Shared>, shown: bool) {
     // The builder's test copy (DevSharecrab) never checks by itself: its update window would
     // pop up beside the installed Sharecrab's.
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || !crate::sys::shows("Updates") {
         return;
     }
     if shown {
@@ -655,29 +655,10 @@ pub fn clear() {
     }
 }
 
-/// The first one to ask, in this Windows session, until this program ends. Two setups of one update
-/// would get in each other's way, and the last one decides if Sharecrab's window comes back.
-pub fn only_setup(name: &str) -> bool {
-    use windows_sys::Win32::{Foundation::*, System::Threading::CreateMutexW};
-    // (Never closed: it is held for the life of the process.)
-    unsafe { !(!CreateMutexW(std::ptr::null(), 0, session_name(name).as_ptr()).is_null() && GetLastError() == ERROR_ALREADY_EXISTS) }
-}
-
 /// Held by a Sharecrab that was asked to exit and still finishes a recording or an upload.
 pub const FINISHING: &str = "SharecrabFinishing";
 
-/// Some program of this Windows session holds this name (`only_setup`).
-pub fn held(name: &str) -> bool {
-    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE}};
-    unsafe {
-        let it = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, session_name(name).as_ptr());
-        !it.is_null() && CloseHandle(it) != 0
-    }
-}
-
-fn session_name(name: &str) -> Vec<u16> {
-    format!("Local\\{name}").encode_utf16().chain(Some(0)).collect()
-}
+pub use crate::sys::once::{held, only_setup};
 
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -990,8 +971,8 @@ mod tests {
     fn release_notes_name_this_program() {
         assert_eq!(release_in("ABC 0.1-beta3\r\n", "abc").as_deref(), Some("0.1-beta3"));
         assert_eq!(release_in("abc 0.1-beta3", "def"), None, "another program");
-        assert_eq!(release_of_setup(Path::new(r"C:\x\Sharecrab-Setup-0.1-beta3.exe")).as_deref(), Some("0.1-beta3"));
-        assert_eq!(release_of_setup(Path::new(r"C:\x\Sharecrab-Setup.exe")), None);
+        assert_eq!(release_of_setup(Path::new("x/Sharecrab-Setup-0.1-beta3.exe")).as_deref(), Some("0.1-beta3"));
+        assert_eq!(release_of_setup(Path::new("x/Sharecrab-Setup.exe")), None);
     }
 
     /// The release pages, read as when the API's hourly limit is used up (as the person met it).

@@ -254,7 +254,7 @@ impl App {
                     ))
                     .child(card("\u{E945}", "Model", "Which of the service's models answers.", field("ai-model", s.ai_model.clone(), App::put(cx, |s, v| s.ai_model = v)).width(180.0)))
                     .child(card("\u{E8BD}", "Question", "What the \"Analyse a part of the screen\" hotkey asks about that part.", field("ai-prompt", s.ai_prompt.clone(), App::put(cx, |s, v| s.ai_prompt = v)).width(230.0)))
-                    .child(card("\u{E8D7}", "Key", "Kept in Windows' Credential Manager, never in a file.", key))
+                    .child(card("\u{E8D7}", "Key", words::KEYS_KEPT, key))
             }
             5 => {
                 let (n, all) = self.read;
@@ -262,7 +262,7 @@ impl App {
                 let search = format!("Read and kept on this PC, with the title of a new capture's window. Nothing is sent.{read}");
                 let scale = num("ocr-scale", s.ocr_scale as f64, 1.0..=4.0, App::put(cx, |s, v: f64| s.ocr_scale = v as f32)).step(0.5).suffix("×");
                 div()
-                    .child(card("\u{E8D2}", "Language", "Like en, de, fr or ja; empty reads in Windows' own language.", field("ocr-language", s.ocr_language.clone(), App::put(cx, |s, v| s.ocr_language = v)).width(90.0)))
+                    .child(card("\u{E8D2}", "Language", words::OWN_LANGUAGE, field("ocr-language", s.ocr_language.clone(), App::put(cx, |s, v| s.ocr_language = v)).width(90.0)))
                     .child(card("\u{E71E}", "Enlarge first", "Small text is read better from a bigger picture.", side(scale)))
                     .child(toggle(cx, "ocr-one-line", "\u{E8FD}", "Put all text on one line", "Lines joined with spaces.", s.ocr_single_line, |s, v| s.ocr_single_line = v))
                     .child(toggle(cx, "ocr-copy", "\u{E8C8}", "Copy the text right away", "Straight to the clipboard when it's read.", s.ocr_auto_copy, |s, v| s.ocr_auto_copy = v))

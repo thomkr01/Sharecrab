@@ -9,6 +9,40 @@ use std::path::{Path, PathBuf};
 
 const S: f64 = 10_000_000.0;
 
+/// Where ffmpeg is (used for AV1 when the graphics card can't make it): the setting, next to this program, or on PATH.
+pub fn find_ffmpeg(setting: &str) -> Option<PathBuf> {
+    let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    if !setting.trim().is_empty() {
+        let p = PathBuf::from(setting.trim());
+        return p.is_file().then_some(p);
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        let p = dir.join(exe);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        if let Some(p) = std::env::split_paths(&path).map(|d| d.join(exe)).find(|p| p.is_file()) {
+            return Some(p);
+        }
+    }
+    // An ffmpeg that's already on this PC: ShareX's own copy (no second download needed),
+    // or one installed with winget.
+    let mut places: Vec<PathBuf> = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+        if let Some(v) = std::env::var_os(var) {
+            places.push(PathBuf::from(v).join("ShareX").join(exe));
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let local = PathBuf::from(local);
+        places.push(local.join("Programs").join("ShareX").join(exe));
+        places.push(local.join("Microsoft").join("WinGet").join("Links").join(exe));
+    }
+    places.into_iter().find(|p| p.is_file())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
     H264,
@@ -266,7 +300,7 @@ mod tests {
             }
             wr.finish().unwrap();
         }
-        let ff = crate::record::find_ffmpeg("");
+        let ff = crate::convert::find_ffmpeg("");
         for f in Format::ALL {
             if ff.is_none() && f == Format::Av1 && mf::AV1.name().is_none() {
                 continue;

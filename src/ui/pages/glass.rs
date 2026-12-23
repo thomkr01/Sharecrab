@@ -127,6 +127,9 @@ fn with_glass(file: &Value, g: Glass) -> Value {
 impl App {
     /// Glass on or off, and all that belongs to it.
     pub(super) fn glass_card(&mut self, s: &Settings, window: &Window, cx: &mut Context<Self>) -> Div {
+        if !crate::sys::shows("Glass effect") {
+            return div();
+        }
         let failed = match self.glass.as_ref().map(|g| g.state()) {
             Some(State::Failed(why)) => Some(format!("Windows gives no picture of what is behind the window: {why}")),
             _ => None,

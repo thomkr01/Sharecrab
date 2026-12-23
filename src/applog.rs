@@ -75,13 +75,17 @@ fn without_names(msg: &str) -> String {
     out + rest
 }
 
-/// Where the first full path begins, and how long its beginning is (C:\, or \\ in a network).
+/// Where the first full path begins, and how long its beginning is (C:\, or \\ in a network; / on Linux).
 fn path_start(text: &str) -> Option<(usize, usize)> {
     let b = text.as_bytes();
     let slash = |i: usize| matches!(b.get(i), Some(b'\\' | b'/'));
     (0..b.len()).find_map(|i| {
         let drive = b[i].is_ascii_alphabetic() && b.get(i + 1) == Some(&b':') && slash(i + 2) && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
         let network = b[i..].starts_with(br"\\");
+        let root = cfg!(not(windows)) && b[i] == b'/' && (i == 0 || !matches!(b[i - 1], b':' | b'/' | b'.') && !b[i - 1].is_ascii_alphanumeric());
+        if root {
+            return Some((i, 1));
+        }
         if drive { Some((i, 3)) } else { network.then_some((i, 2)) }
     })
 }
@@ -127,10 +131,8 @@ pub fn report(s: &crate::settings::Settings) -> String {
     let _ = writeln!(o, "Version: {} ({}){}{}", crate::updates::shown_version(), if cfg!(debug_assertions) { "test build" } else { "release build" },
         option_env!("SHARECRAB_COMMIT").filter(|c| !c.is_empty()).map(|c| format!(", commit {c}")).unwrap_or_default(),
         option_env!("SHARECRAB_BUILT").filter(|c| !c.is_empty()).map(|c| format!(", built {c}")).unwrap_or_default());
-    #[cfg(windows)]
     let _ = writeln!(o, "Installed copy: {}", if crate::install::is_installed_copy() { "yes" } else { "no (run from elsewhere)" });
-    let _ = writeln!(o, "Windows: {}", windows_version());
-    #[cfg(windows)]
+    let _ = writeln!(o, "{}: {}", if cfg!(windows) { "Windows" } else { "System" }, system_name());
     {
         let screens = crate::capture::monitor_list();
         let _ = writeln!(o, "Screens: {}", screens.len());
@@ -161,43 +163,7 @@ pub fn report(s: &crate::settings::Settings) -> String {
     o
 }
 
-/// Windows' name and version, as the log's start says it (from the registry).
-/// Windows' build number (22000 and later: Windows 11); 0 when unknown.
-pub fn windows_build() -> u32 {
-    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *BUILD.get_or_init(|| {
-        let v = windows_version();
-        v.split("(build ").nth(1).and_then(|s| s.split([',', ')']).next()).and_then(|b| b.trim().parse().ok()).unwrap_or(0)
-    })
-}
-
-pub fn windows_version() -> String {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-        let get = |name: &str| -> Option<String> {
-            let key: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\0".encode_utf16().collect();
-            let n: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-            let mut buf = vec![0u16; 256];
-            let mut size = (buf.len() * 2) as u32;
-            let ok = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as _, &mut size) } == 0;
-            ok.then(|| String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]))
-        };
-        let display = get("DisplayVersion").unwrap_or_default();
-        let build = get("CurrentBuild").unwrap_or_default();
-        // Windows 11 still calls itself "Windows 10" there: build 22000
-        // and later is Windows 11.
-        let mut product = get("ProductName").unwrap_or_else(|| "Windows".into());
-        if build.parse::<u32>().is_ok_and(|b| b >= 22000) {
-            product = product.replace("Windows 10", "Windows 11");
-        }
-        format!("{product} {display} (build {build}, {})", std::env::consts::ARCH)
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::consts::OS.to_string()
-    }
-}
+pub use crate::sys::pc::name as system_name;
 
 #[cfg(test)]
 mod report_tests {
@@ -228,7 +194,7 @@ mod report_tests {
         s.catbox_userhash = "SECRET-CATBOX-HASH".into();
         s.screenshots_folder = r"C:\Users\Someone\Private".into();
         let r = super::report(&s);
-        assert!(r.contains("Sharecrab debug report") && r.contains("Windows:") && r.contains("Hotkeys:"), "{r}");
+        assert!(r.contains("Sharecrab debug report") && r.contains(if cfg!(windows) { "Windows:" } else { "System:" }) && r.contains("Hotkeys:"), "{r}");
         for secret in ["SECRET-PUSH-TOKEN", "SECRET-IMGUR-ID", "SECRET-CATBOX-HASH", r"C:\Users\Someone\Private"] {
             assert!(!r.contains(secret), "{secret} leaked");
         }

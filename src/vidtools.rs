@@ -456,11 +456,11 @@ mod tests {
     }
 }
 
-#[cfg(windows)]
 pub(crate) mod playback {
     //! Content probing, track selection and decoding. The output sink supplies the
     //! clock and device, keeping the codecs independent of the window and OS.
     use crate::gpu::Yuv;
+    pub use crate::sys::card::{Card, Surface};
     use rusty_h264_decoder::{Decoder16, StreamDecoder, StreamInfo, YuvFrame, YuvFrame16};
     use std::{collections::VecDeque, path::Path};
     use symphonia::core::{
@@ -469,20 +469,6 @@ pub(crate) mod playback {
         io::MediaSourceStream,
         units::{TimeBase, Timestamp},
     };
-
-    pub type Card = windows::Win32::Graphics::Direct3D11::ID3D11Device;
-
-    /// Makes a graphics card ready to decode while a window draws with it.
-    pub fn shared(card: Card) -> Option<Card> {
-        use windows::{core::Interface, Win32::Graphics::Direct3D11::ID3D11Multithread};
-        let _ = unsafe { card.cast::<ID3D11Multithread>().ok()?.SetMultithreadProtected(true) };
-        Some(card)
-    }
-
-    /// Its driver was updated or started over.
-    pub fn is_gone(card: &Card) -> bool {
-        unsafe { card.GetDeviceRemovedReason() }.is_err()
-    }
 
     pub struct Audio {
         pub samples: Vec<i16>,
@@ -523,7 +509,7 @@ pub(crate) mod playback {
         /// `whole` is its size in the file, when it was made smaller.
         Picture { width: u32, height: u32, bgra: Vec<u8>, whole: (u32, u32) },
         /// A picture that stays on the graphics card.
-        Card(std::sync::Arc<gpui::D3D11Surface>),
+        Card(std::sync::Arc<Surface>),
         Sound(Audio),
         SilentTrack,
         Progress,
@@ -1338,7 +1324,7 @@ pub(crate) mod playback {
                     shown("played", &file, &View::default(), size, false);
                     shown("played by Windows", &file, &View::default(), size, true);
                     shown("made smaller", &file, &View::new(None, Room::of(200., 200.)), size, true);
-                    shown("on the card", &file, &View::new(mf::shared_device().and_then(shared), Room::default()), size, true);
+                    shown("on the card", &file, &View::new(mf::shared_device().and_then(crate::sys::card::shared), Room::default()), size, true);
                     mf::play_soft(&file, |_, out| {
                         if let Output::Picture { width, height, bgra, .. } = out {
                             assert_eq!((width, height), size);

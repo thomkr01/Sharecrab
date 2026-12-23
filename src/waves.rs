@@ -6,8 +6,6 @@ use crate::rec_native::mf;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use windows::core::HSTRING;
-use windows::Win32::Media::MediaFoundation::*;
 
 /// Sound frames in one value.
 const EACH: u64 = RATE as u64 / 100;
@@ -66,30 +64,9 @@ fn add(values: &mut Vec<u8>, start: u64, samples: &[i16]) {
 }
 
 fn read(path: &Path, into: &Loudness, stop: &AtomicBool) -> Result<(), String> {
-    let e = |e: windows::core::Error| e.to_string();
     let _s = mf::Session::start()?;
-    unsafe {
-        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(e)?;
-        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).map_err(e)?;
-        let mut audio = crate::soundtracks::Tracks::open(&reader, path);
-        into.lock().unwrap_or_else(|e| e.into_inner()).resize(audio.count(), Vec::new());
-        let mut open = audio.count();
-        while open > 0 && !stop.load(Ordering::Relaxed) {
-            let (mut stream, mut flags, mut time) = (0u32, 0u32, 0i64);
-            let mut sample: Option<IMFSample> = None;
-            reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut stream), Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(e)?;
-            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                reader.SetStreamSelection(stream, false).map_err(e)?;
-                open -= 1;
-                continue;
-            }
-            let Some(sample) = sample else { continue };
-            if let Some((track, start, samples)) = audio.read(stream, &sample, time - audio.late(stream))? {
-                add(&mut into.lock().unwrap_or_else(|e| e.into_inner())[track], start, &samples);
-            }
-        }
-    }
-    Ok(())
+    let all = || into.lock().unwrap_or_else(|e| e.into_inner());
+    mf::every_sound(path, stop, |count| all().resize(count, Vec::new()), |track, start, samples| add(&mut all()[track], start, samples))
 }
 
 #[cfg(test)]

@@ -73,7 +73,7 @@ impl App {
                     div().w(gpui::relative(0.5)).child(check(a.label(), s.toolbar_actions.contains(&a), a.label(), set))
                 });
                 div()
-                    .child(card("\u{E90F}", "Actions toolbar", "A small bar of buttons that stays on top; drag it by its dots, right-click closes it.", btn(if crate::screens::toolbar_open() { "Hide it" } else { "Show it" }).click(show)))
+                    .child(card("\u{E90F}", "Actions toolbar", "A small bar of buttons that stays on top; drag it by its dots, right-click closes it.", btn(if crate::native::toolbar_open() { "Hide it" } else { "Show it" }).click(show)))
                     .child(card_below("\u{E700}", "Buttons on the toolbar", "Changes show the next time the toolbar opens.", div().flex().flex_wrap().gap_y(px(SPACE_XS)).children(ticks)))
             }
             5 => self.backup_part(s, cx),
@@ -129,20 +129,20 @@ impl App {
         div()
             // The test build is only there while its window is, and changes nothing in Windows.
             .when(!cfg!(debug_assertions), |d| {
-                d.child(toggle(cx, "to-tray", "\u{E921}", "Keep running in the tray when closed", "Closing the window leaves Sharecrab by the clock, where its hotkeys keep working.", s.close_to_tray, |s, v| s.close_to_tray = v))
+                d.child(toggle(cx, "to-tray", "\u{E921}", words::TO_TRAY, words::TO_TRAY_HOW, s.close_to_tray, |s, v| s.close_to_tray = v))
                     .child(heading("Sharecrab Viewer"))
                     .child(card_switch("viewer", "\u{E8B9}", "Use the built-in viewer", help, s.internal_viewer, viewer))
                     .children(guide)
                     .child(rule().my(px(SPACE_M)))
-                    .child(card_switch("autostart", "\u{E7E8}", "Start with Windows", "It's also in Task Manager › Startup apps, where it can be switched too.", crate::autostart::is_enabled(), starts))
-                    .child(toggle(cx, "start-in-tray", "\u{E921}", "Start in the tray", "When it starts with Windows: quietly by the clock. Off: the window opens, in the middle of the screen.", s.start_in_tray, |s, v| s.start_in_tray = v))
+                    .child(card_switch("autostart", "\u{E7E8}", words::STARTS, words::STARTS_HOW, crate::autostart::is_enabled(), starts))
+                    .child(toggle(cx, "start-in-tray", "\u{E921}", words::START_HIDDEN, words::STARTS_IN_TRAY, s.start_in_tray, |s, v| s.start_in_tray = v))
             })
             .child(toggle(
                 cx,
                 "corner-picture",
                 "\u{E91B}",
-                "Picture in the corner after a screenshot",
-                "Shown a few seconds, longer while the pointer is on it. Click it to edit, right-click to close. Not shown over a fullscreen or borderless program.",
+                words::PREVIEW,
+                words::PREVIEW_HOW,
                 s.toast_preview,
                 |s, v| s.toast_preview = v,
             ))
@@ -151,7 +151,7 @@ impl App {
                 "notification",
                 "\u{EA8F}",
                 "Notification after each capture",
-                "A Windows notification; click it to open the file. Not for screenshots while the picture in the corner is on.",
+                words::NOTIFIES,
                 s.show_notification,
                 |s, v| s.show_notification = v,
             ))
@@ -200,7 +200,7 @@ impl App {
             .child(card(
                 "\u{E7C3}",
                 "Keep a log on this PC",
-                "One file a month in Documents\\Sharecrab\\Logs: how Sharecrab started, its hotkeys, captures, uploads and problems. It never leaves this PC.",
+                &format!("One file a month in {}: how Sharecrab started, its hotkeys, captures, uploads and problems. It never leaves this PC.", if cfg!(windows) { r"Documents\Sharecrab\Logs".into() } else { crate::applog::folder().display().to_string() }),
                 row().child(open_log).child(switch("log", !s.disable_logging, log)),
             ))
             .child(card("\u{E81C}", "Clean up old weekly backups", &keep_sub, row().child(keep.boxed()).child(switch("backup-cleanup", s.backup_cleanup, App::put(cx, |s, v| s.backup_cleanup = v)))))

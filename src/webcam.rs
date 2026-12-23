@@ -3,30 +3,9 @@
 //! pixels that fall together, so nothing is thrown away); the recorder lays it over each frame.
 
 use crate::capture::Rect;
+use crate::settings::Corner;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub enum Corner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    #[default]
-    BottomRight,
-}
-
-impl Corner {
-    pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Corner::TopLeft => "Top left",
-            Corner::TopRight => "Top right",
-            Corner::BottomLeft => "Bottom left",
-            Corner::BottomRight => "Bottom right",
-        }
-    }
-}
 
 /// How a recording shows the camera.
 #[derive(Clone, Debug, PartialEq)]
@@ -304,11 +283,6 @@ impl Camera {
             }
         }
     }
-
-    #[cfg(not(windows))]
-    pub fn start(_plan: CamPlan, _area: Rect) -> Result<Camera, String> {
-        Err("cameras work on Windows only".into())
-    }
 }
 
 impl Drop for Camera {
@@ -322,12 +296,7 @@ impl Drop for Camera {
 
 /// The cameras Windows knows, by name (none is switched on for this).
 pub fn cameras() -> Vec<String> {
-    #[cfg(windows)]
-    {
-        win::list().map(|l| l.into_iter().map(|(n, _)| n).collect()).unwrap_or_default()
-    }
-    #[cfg(not(windows))]
-    Vec::new()
+    win::list().map(|l| l.into_iter().map(|(n, _)| n).collect()).unwrap_or_default()
 }
 
 #[cfg(windows)]

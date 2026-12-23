@@ -3,7 +3,8 @@
 use super::*;
 
 /// The history's columns (the link gets the rest), and how narrow it gets before it scrolls sideways.
-pub(super) const HISTORY_COLS: [f32; 4] = [135.0, 288.0, 45.0, 70.0];
+/// Linux has wider fonts, and they aren't all known.
+pub(super) const HISTORY_COLS: [f32; 4] = [if cfg!(windows) { 135.0 } else { 160.0 }, 288.0, 45.0, 70.0];
 
 pub(super) const HISTORY_LEAST: f32 = 840.0;
 

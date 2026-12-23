@@ -4,6 +4,8 @@
 use crate::audio::{Converter, RATE};
 use crate::rec_native::mf;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use windows::core::HSTRING;
 use windows::Win32::Media::MediaFoundation::*;
 
 struct Track {
@@ -67,4 +69,32 @@ impl Tracks {
         track.next = Some(start + samples.len() as u64 / 2);
         Ok(Some((n, start, samples)))
     }
+}
+
+/// Read all the sound of a video: `opened` hears how many tracks it has, `each` gets a track's next
+/// samples (48 kHz stereo) and where they start (48 kHz frames).
+pub fn every_sound(path: &Path, stop: &AtomicBool, opened: impl FnOnce(usize), mut each: impl FnMut(usize, u64, &[i16])) -> Result<(), String> {
+    let e = |e: windows::core::Error| e.to_string();
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).map_err(e)?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).map_err(e)?;
+        let mut audio = Tracks::open(&reader, path);
+        opened(audio.count());
+        let mut open = audio.count();
+        while open > 0 && !stop.load(Ordering::Relaxed) {
+            let (mut stream, mut flags, mut time) = (0u32, 0u32, 0i64);
+            let mut sample: Option<IMFSample> = None;
+            reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut stream), Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(e)?;
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                reader.SetStreamSelection(stream, false).map_err(e)?;
+                open -= 1;
+                continue;
+            }
+            let Some(sample) = sample else { continue };
+            if let Some((track, start, samples)) = audio.read(stream, &sample, time - audio.late(stream))? {
+                each(track, start, &samples);
+            }
+        }
+    }
+    Ok(())
 }

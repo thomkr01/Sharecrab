@@ -421,6 +421,9 @@ pub fn start_with(
 #[cfg(windows)]
 pub(crate) mod mf {
     pub use crate::movie::*;
+    pub use crate::soundtracks::every_sound;
+    /// A picture as it was read, before `Stills::picture` makes pixels of it.
+    pub type Still = IMFSample;
     use windows::core::{GUID, HSTRING};
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -4296,7 +4299,7 @@ mod tests {
         let m = crate::capture::cursor_monitor();
         let area = Rect { x: m.x, y: m.y, w: 640, h: 360 };
         for fps in [24u32, 30, 60] {
-            let plan = crate::webcam::CamPlan { device: String::new(), corner: crate::webcam::Corner::TopLeft, round: false, width: 30, margin: 8, mirror: false };
+            let plan = crate::webcam::CamPlan { device: String::new(), corner: crate::settings::Corner::TopLeft, round: false, width: 30, margin: 8, mirror: false };
             let cam = crate::webcam::Camera::made_up(plan, (640, 360), |i| ([(i * 9) as u8, 200, 30, 255].repeat(160 * 90), 160, 90));
             let extras = Extras { camera: Some(Arc::new(cam)), ..Default::default() };
             let out = std::env::temp_dir().join(format!("sharecrab-rate-{}.mp4", crate::naming::random_u64()));
@@ -4356,7 +4359,8 @@ mod tests {
     #[test]
     fn webcam_is_in_the_recording() {
         let _turn = one_at_a_time();
-        use crate::webcam::{CamPlan, Camera, Corner};
+        use crate::settings::Corner;
+        use crate::webcam::{CamPlan, Camera};
         let m = crate::capture::cursor_monitor();
         let area = Rect { x: m.x, y: m.y, w: 640, h: 360 };
         let plan = CamPlan { device: String::new(), corner: Corner::BottomRight, round: false, width: 25, margin: 20, mirror: false };
@@ -4473,7 +4477,7 @@ mod tests {
             let exact = out.with_extension("webp");
             let _gone = Gone([out.clone(), exact.clone()]);
             // A made-up camera changes the picture all the time, so there are many frames.
-            let plan = crate::webcam::CamPlan { device: String::new(), corner: crate::webcam::Corner::TopLeft, round: true, width: 30, margin: 8, mirror: false };
+            let plan = crate::webcam::CamPlan { device: String::new(), corner: crate::settings::Corner::TopLeft, round: true, width: 30, margin: 8, mirror: false };
             let cam = crate::webcam::Camera::made_up(plan, (320, 200), |i| ([(i * 9) as u8, 200, 30, 255].repeat(160 * 90), 160, 90));
             let extras = Extras { camera: Some(Arc::new(cam)), exact: Some(exact.clone()), ..Default::default() };
             let rec = start_with(area, 30, false, false, out.clone(), 8000, gif, Default::default(), extras).unwrap();

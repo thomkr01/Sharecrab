@@ -8,7 +8,7 @@ impl App {
     /// The window's close button. Returns whether the window really goes.
     pub(super) fn closing(&mut self, cx: &mut Context<Self>) -> bool {
         // (Closing the test build ends it: the hotkeys are the installed one's again.)
-        if !cfg!(debug_assertions) && self.shot.is_none() && self.shared.settings().close_to_tray && crate::native::running() {
+        if !cfg!(debug_assertions) && self.shot.is_none() && self.shared.settings().close_to_tray && crate::native::works_unseen() {
             // The tray menu has Exit.
             self.hide_to_tray(cx);
             // Closed with X: it opens in the middle of the screen next time.
@@ -89,7 +89,8 @@ impl App {
         self.search.let_go();
         if !self.shared.settings().told_about_tray {
             self.edit(cx, |s| s.told_about_tray = true);
-            crate::native::message("Still running in the tray", "Hotkeys keep working. Right-click the tray icon for the menu or to exit.");
+            let (title, how) = crate::native::still_runs();
+            crate::native::message(title, how);
         }
     }
 
@@ -103,7 +104,7 @@ impl App {
         outside(cx, move || {
             // Closed with X before: back in the middle of the screen.
             if crate::native::take_center_next() {
-                unsafe { crate::native::center_window(hwnd as _) };
+                window::center(hwnd);
             }
             raise_window(hwnd);
         });
@@ -138,13 +139,13 @@ impl App {
                     let wait = step.strip_prefix("wait ").and_then(|n| n.trim().parse().ok()).unwrap_or(120);
                     for event in preview_input(step) {
                         let _ = cx.update(|window, cx| match event {
-                            Played::Pointer(what, with, at) => point_at(hwnd, what, with, at, window.scale_factor()),
+                            Played::Pointer(what, with, at) => window::point_at(hwnd, what, with, at, window.scale_factor()),
                             Played::Key(k) => {
                                 // (A control is pressed as the key comes up.)
                                 let vk = ["enter", "space", "tab", "up", "down", "left", "right"].iter().position(|n| *n == k.key).map(|i| [0x0D, 0x20, 0x09, 0x26, 0x28, 0x25, 0x27][i]);
                                 window.dispatch_keystroke(k, cx);
                                 if let Some(vk) = vk {
-                                    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd as _, windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYUP, vk, 0) };
+                                    window::key_up(hwnd, vk);
                                 }
                             }
                         });
@@ -159,7 +160,7 @@ impl App {
                 if let Some(dir) = path.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                if let Some(img) = client_picture(alone.unwrap_or(hwnd)) {
+                if let Some(img) = window::client_picture(alone.unwrap_or(hwnd)) {
                     let (w, h) = img.dimensions();
                     let _ = img.save(&path);
                     // Layout facts beside the picture (the values check reads them).

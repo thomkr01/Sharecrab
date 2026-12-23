@@ -224,7 +224,8 @@ impl Hotkey {
             s += "Shift + ";
         }
         if self.win {
-            s += "Win + ";
+            s += crate::sys::words::SUPER;
+            s += " + ";
         }
         s += &key_name(self.key);
         s
@@ -244,6 +245,29 @@ pub fn key_name(vk: u32) -> String {
         0x70..=0x87 => format!("F{}", vk - 0x6F),
         0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk).map(String::from).unwrap_or_default(),
         _ => format!("Key {vk}"),
+    }
+}
+
+/// Where a recording shows the camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Corner::TopLeft => "Top left",
+            Corner::TopRight => "Top right",
+            Corner::BottomLeft => "Bottom left",
+            Corner::BottomRight => "Bottom right",
+        }
     }
 }
 
@@ -445,7 +469,7 @@ pub struct Settings {
     /// The webcam in recordings (empty device = the first camera).
     pub webcam: bool,
     pub webcam_device: String,
-    pub webcam_corner: crate::webcam::Corner,
+    pub webcam_corner: Corner,
     pub webcam_round: bool,
     pub webcam_width: u32,
     pub webcam_margin: u32,
@@ -827,7 +851,7 @@ impl Default for Settings {
             desktop_volume: 100,
             webcam: false,
             webcam_device: String::new(),
-            webcam_corner: crate::webcam::Corner::BottomRight,
+            webcam_corner: Corner::BottomRight,
             webcam_round: false,
             webcam_width: 20,
             webcam_margin: 20,
@@ -949,14 +973,16 @@ fn known<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(file:
 }
 
 pub fn default_hotkeys() -> Vec<Hotkey> {
-    vec![
+    let mut all = vec![
         Hotkey::new(Action::Region, true, false, false, VK_SNAPSHOT),
         Hotkey::new(Action::Fullscreen, false, false, false, VK_SNAPSHOT),
         Hotkey::new(Action::ActiveWindow, false, true, false, VK_SNAPSHOT),
         Hotkey::new(Action::RecordVideo, false, false, true, VK_SNAPSHOT),
         Hotkey::new(Action::RecordGif, true, false, true, VK_SNAPSHOT),
         text_hotkey(),
-    ]
+    ];
+    all.retain(|h| crate::sys::offers(h.action));
+    all
 }
 
 fn text_hotkey() -> Hotkey {
@@ -976,10 +1002,37 @@ pub fn leads_to_own_screenshots(p: &Path) -> bool {
     }
 }
 
-/// The app's own folder: Documents\Sharecrab. The test build uses it too.
+/// The app's own folder: Documents\Sharecrab, on Linux where the desktop keeps what programs own.
+/// The test build uses it too.
 pub fn data_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| own_folder(&documents_dirs(), &std::env::temp_dir())).clone()
+}
+
+/// Take Sharecrab's own files off: settings, history, logs and model. Pictures and recordings stay,
+/// in the folder that's returned.
+pub fn remove_own_files() -> PathBuf {
+    let d = data_dir();
+    for name in ["settings.json", "history.jsonl", "moving.json"] {
+        let _ = std::fs::remove_file(d.join(name));
+    }
+    for dir in ["Thumbnails", "Backup", "ShareX comparison"] {
+        let _ = std::fs::remove_dir_all(d.join(dir));
+    }
+    let _ = std::fs::remove_file(d.join("Models").join("u2netp.onnx"));
+    let _ = std::fs::remove_dir(d.join("Models"));
+    let logs = d.join("Logs");
+    if let Ok(files) = std::fs::read_dir(&logs) {
+        for file in files.flatten() {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("Sharecrab-Log-") && name.ends_with(".txt") {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(logs);
+    d
 }
 
 /// The places Documents can be: in the person's folder, and where Windows says it was moved to

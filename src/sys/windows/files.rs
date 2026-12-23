@@ -1,0 +1,190 @@
+//! What Sharecrab needs of files beyond the standard library.
+
+use std::fs::{File, FileTimes, Metadata, OpenOptions};
+use std::io;
+use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
+use std::path::Path;
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_LOCK_VIOLATION, ERROR_NOT_SAME_DEVICE, ERROR_SHARING_VIOLATION};
+
+/// Both lie on one drive.
+pub fn one_drive(a: &Path, b: &Path) -> bool {
+    let drive = |f: &Path| {
+        let f = f.ancestors().find(|f| f.is_dir())?;
+        let mut out = [0u16; 1024];
+        let told = unsafe { windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW(long(f).ok()?.as_ptr(), out.as_mut_ptr(), out.len() as u32) } != 0;
+        told.then_some(out)
+    };
+    drive(a).is_some_and(|d| drive(b) == Some(d))
+}
+
+/// A path as Windows takes it at any length.
+fn long(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let path = std::path::absolute(path)?;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let text = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    let start = if wide.starts_with(&text(r"\\?\")) || wide.starts_with(&text(r"\\.\")) {
+        Vec::new()
+    } else if wide.starts_with(&text(r"\\")) {
+        text(r"\\?\UNC")
+    } else {
+        text(r"\\?\")
+    };
+    let rest = if start.len() > 4 { &wide[1..] } else { &wide[..] };
+    Ok(start.iter().chain(rest).copied().chain(Some(0)).collect())
+}
+
+/// On the disk before this returns. It never replaces a file and never copies one to another drive.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    rename_with(from, to, 0)
+}
+
+/// The same, but it takes the place of a file that's there.
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    rename_with(from, to, windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING)
+}
+
+fn rename_with(from: &Path, to: &Path, more: u32) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    let (from, to) = (long(from)?, long(to)?);
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH | more) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn is(e: &io::Error, codes: &[u32]) -> bool {
+    e.raw_os_error().is_some_and(|c| codes.contains(&(c as u32)))
+}
+
+/// The name is taken.
+pub fn taken(e: &io::Error) -> bool {
+    is(e, &[ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS])
+}
+
+/// A program has the file open.
+pub fn used(e: &io::Error) -> bool {
+    is(e, &[ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION])
+}
+
+/// A program has the file open, or it can't be opened at all.
+pub fn used_or_refused(e: &io::Error) -> bool {
+    used(e) || is(e, &[ERROR_ACCESS_DENIED])
+}
+
+/// The new place is on another drive.
+pub fn on_other_drive(e: &io::Error) -> bool {
+    is(e, &[ERROR_NOT_SAME_DEVICE])
+}
+
+/// The error of a file that a program has open.
+pub fn in_use() -> io::Error {
+    io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32)
+}
+
+/// A new file that nobody else opens while it's written.
+pub fn create_alone(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).share_mode(0).open(path)
+}
+
+/// When it was changed: 100 ns since 1601.
+pub fn changed(m: &Metadata) -> u64 {
+    m.last_write_time()
+}
+
+/// These times with the one a file was made at.
+pub fn with_made(times: FileTimes, m: &Metadata) -> FileTimes {
+    m.created().map_or(times, |made| times.set_created(made))
+}
+
+/// The bytes free on the drive of this folder.
+pub fn room(folder: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let name: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0u64;
+    let told = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(name.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0;
+    told.then_some(free)
+}
+
+/// Sorts files as Explorer sorts their names.
+#[derive(PartialEq, Eq)]
+pub struct ByName(Vec<u16>);
+
+pub fn by_name(path: &Path) -> ByName {
+    ByName(path.file_name().unwrap_or_default().to_string_lossy().encode_utf16().chain([0]).collect())
+}
+
+impl Ord for ByName {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        unsafe { windows_sys::Win32::UI::Shell::StrCmpLogicalW(self.0.as_ptr(), other.0.as_ptr()) }.cmp(&0)
+    }
+}
+
+impl PartialOrd for ByName {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// As long as this is kept, nothing in this or another copy of Sharecrab puts a new file in the place
+/// of this one.
+pub struct Placing(windows_sys::Win32::Foundation::HANDLE);
+
+impl Placing {
+    pub fn start(file: &Path) -> Placing {
+        use std::hash::{Hash, Hasher};
+        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject, INFINITE};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        crate::tasks::one_name(file).hash(&mut h);
+        let name: Vec<u16> = format!("Local\\SharecrabPlacing{:x}\0", h.finish()).encode_utf16().collect();
+        unsafe {
+            let m = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            WaitForSingleObject(m, INFINITE);
+            Placing(m)
+        }
+    }
+}
+
+impl Drop for Placing {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// Into the Recycle Bin. Where there is none, Windows asks before it deletes for good; it also says
+/// what went wrong. True: the file is gone.
+pub fn recycle(path: &Path, owner: isize) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
+    let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    unsafe {
+        let com = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        let mut job: SHFILEOPSTRUCTW = std::mem::zeroed();
+        job.hwnd = owner as _;
+        job.wFunc = FO_DELETE;
+        job.pFrom = from.as_ptr();
+        job.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
+        let done = SHFileOperationW(&mut job) == 0;
+        if com {
+            CoUninitialize();
+        }
+        done && !path.exists()
+    }
+}
+
+/// What belongs to this computer only and can be made again.
+pub fn local_folder() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Sharecrab"))
+}
+
+/// Open for writing, while others can only read.
+pub fn open_alone(p: &Path) -> std::io::Result<File> {
+    let mut how = std::fs::OpenOptions::new();
+    how.create(true).truncate(false).read(true).write(true);
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut how, windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+    how.open(p)
+}

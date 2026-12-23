@@ -1,6 +1,7 @@
 //! Deleting a capture, here and online.
 
 use super::*;
+use crate::sys::words::BIN;
 
 impl App {
     pub(in crate::ui) fn delete_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -12,9 +13,9 @@ impl App {
         let kept = count(str::is_empty);
         let direct = it.uploads.len() - pages - kept;
         let (what, yes) = match gone {
-            Gone::File if it.deletable() => (format!("{name} goes to the Recycle Bin. Its online copy stays, and so does its line in the history, to delete that copy later."), "Delete"),
-            Gone::File if !it.url.is_empty() => (format!("{name} goes to the Recycle Bin. Its online copy stays online."), "Delete"),
-            Gone::File => (format!("{name} goes to the Recycle Bin."), "Delete"),
+            Gone::File if it.deletable() => (format!("{name} goes to {BIN}. Its online copy stays, and so does its line in the history, to delete that copy later."), "Delete"),
+            Gone::File if !it.url.is_empty() => (format!("{name} goes to {BIN}. Its online copy stays online."), "Delete"),
+            Gone::File => (format!("{name} goes to {BIN}."), "Delete"),
             Gone::Entry => (format!("If {name} is still online, it stays there, and Sharecrab can't delete it any more."), "Remove"),
             Gone::Online => {
                 let mut what = match direct {

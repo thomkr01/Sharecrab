@@ -10,6 +10,11 @@ pub(super) const KEYS: &[u32] = &[
     0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A,
 ];
 
+/// The actions that work on this system.
+fn offered() -> Vec<Action> {
+    Action::ALL.into_iter().filter(|a| crate::sys::offers(*a)).collect()
+}
+
 /// For each row, the earlier row with the same keys: only the first one works.
 pub(super) fn repeats(all: &[Hotkey]) -> Vec<Option<usize>> {
     all.iter().enumerate().map(|(i, hk)| (hk.key != 0).then(|| all[..i].iter().position(|o| o.key != 0 && o.combo() == hk.combo())).flatten()).collect()
@@ -40,12 +45,13 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
             }
         })
     }
+    let actions = offered();
     let keys: Vec<u32> = std::iter::once(0).chain(KEYS.iter().copied()).collect();
     let key_names: Vec<SharedString> = keys.iter().map(|k| if *k == 0 { "None".into() } else { settings::key_name(*k).into() }).collect();
     // Drawn as columns, each as wide as its widest.
     let mut columns: [Div; 8] = std::array::from_fn(|i| if i < 7 { col().flex_none() } else { col().flex_1().min_w(px(100.0)) });
     for (i, (hk, same)) in s.hotkeys.iter().zip(repeats(&s.hotkeys)).enumerate() {
-        let action = dropdown(format!("hotkey-action-{i}"), Action::ALL.iter().map(|a| a.label()), Action::ALL.iter().position(|a| *a == hk.action), at(cx, i, |h, k: usize| h.action = Action::ALL[k])).width(200.0);
+        let action = dropdown(format!("hotkey-action-{i}"), actions.iter().map(|a| a.label()), actions.iter().position(|a| *a == hk.action), at(cx, i, |h, k: usize| h.action = offered()[k])).width(200.0);
         let values = keys.clone();
         let key = dropdown(format!("hotkey-key-{i}"), key_names.clone(), keys.iter().position(|k| *k == hk.key), at(cx, i, move |h, k: usize| h.key = values[k])).width(110.0).says(settings::key_name(hk.key));
         let remove = btn("✖").id(("hotkey-remove", i)).tip("Remove").click(App::on(cx, move |app, _, cx| app.edit(cx, |s| if i < s.hotkeys.len() { s.hotkeys.remove(i); })));
@@ -55,7 +61,7 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
             check(("ctrl", i), hk.ctrl, "Ctrl", at(cx, i, |h, v| h.ctrl = v)).into_any_element(),
             check(("alt", i), hk.alt, "Alt", at(cx, i, |h, v| h.alt = v)).into_any_element(),
             check(("shift", i), hk.shift, "Shift", at(cx, i, |h, v| h.shift = v)).into_any_element(),
-            check(("win", i), hk.win, "Win", at(cx, i, |h, v| h.win = v)).into_any_element(),
+            check(("win", i), hk.win, words::SUPER, at(cx, i, |h, v| h.win = v)).into_any_element(),
             key.into_any_element(),
             remove.into_any_element(),
             div().id(("hotkey-same", i)).text_size(px(NOTE_SIZE)).line_height(px(13.0)).children(same.is_some().then(|| label(&clash, pal().red))).tip(clash).into_any_element(),
@@ -72,10 +78,11 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
         .children(taken)
         .child(div().flex().gap(px(SPACE_S)).children(columns))
         .child(row().mt(px(SPACE_S)).child(btn("➕ Add").click(add)).child(btn("Reset to defaults").click(reset)));
+    // The test build changes nothing in Windows.
+    let print_screen = (!cfg!(debug_assertions)).then(|| print_screen_card(cx));
     div()
         .child(panel("\u{E765}", "Your hotkeys", "What each key combination does.", rows))
-        // The test build changes nothing in Windows.
-        .children((!cfg!(debug_assertions)).then(|| print_screen_card(cx)))
+        .children(print_screen)
         .children(crate::native::adminkeys::possible().then(|| {
             toggle(
                 cx,

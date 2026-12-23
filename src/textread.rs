@@ -188,13 +188,7 @@ pub fn work(index: &Index, wake: &Receiver<()>, may: impl Fn(&Item) -> bool, tol
 /// waits until the PC has mains power.
 pub fn good_moment(item: &Item) -> bool {
     let new = crate::naming::unix_time().saturating_sub(item.unix) < 600;
-    crate::gamecap::fullscreen_foreground().is_none() && !crate::native::recording() && (new || !on_battery())
-}
-
-fn on_battery() -> bool {
-    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
-    unsafe { GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 0 }
+    crate::gamecap::fullscreen_foreground().is_none() && !crate::native::recording() && (new || !crate::sys::pc::on_battery())
 }
 
 /// For the check of a finished program: does it read its test picture?

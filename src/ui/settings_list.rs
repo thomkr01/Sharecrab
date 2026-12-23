@@ -54,6 +54,9 @@ impl App {
         if self.settings_found.is_empty() {
             self.settings_found = setsearch::collect(SETTINGS.len(), |i| {
                 let part = &SETTINGS[i];
+                if !crate::sys::shows(part.name) {
+                    return;
+                }
                 self.settings_part(part.show, s, window, cx);
                 if let Some((more, heading)) = part.also {
                     setsearch::heading(heading);
@@ -109,7 +112,7 @@ impl App {
         let cur = self.settings_index();
         let searching = !self.settings_search.trim().is_empty();
         let mut list = col().gap(px(SPACE_XXS));
-        for (i, c) in SETTINGS.iter().enumerate() {
+        for (i, c) in SETTINGS.iter().enumerate().filter(|(_, c)| crate::sys::shows(c.name)) {
             if c.gap {
                 list = list.child(separator());
             }

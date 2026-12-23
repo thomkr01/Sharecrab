@@ -5,7 +5,6 @@ use crate::icons::Room;
 use crate::rec_native::mf;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use windows::Win32::Media::MediaFoundation::IMFSample;
 
 /// Read on rather than jump when the wanted picture is this near (100 ns): a jump starts at a key
 /// picture, which lies some way back.
@@ -27,7 +26,7 @@ pub struct Picture {
 pub struct Frames {
     video: mf::Stills,
     /// The picture read last, with its time.
-    last: Option<(i64, IMFSample)>,
+    last: Option<(i64, mf::Still)>,
     /// The time of the one before it, or where the reading started.
     before: i64,
 }

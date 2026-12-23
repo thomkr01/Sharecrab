@@ -4,6 +4,9 @@ use super::*;
 
 // ------------------------------------------------------------- taking hotkeys back
 
+/// Whether keys can be taken back at all: only Windows lets a program do that.
+pub(super) const CAN_TAKE: bool = cfg!(windows);
+
 /// Who holds the keys Sharecrab couldn't register, as far as can be told.
 #[derive(Clone, Default)]
 pub(super) struct Takeover {

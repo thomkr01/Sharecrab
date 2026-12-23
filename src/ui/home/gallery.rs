@@ -226,7 +226,7 @@ impl App {
             it.time,
             human_size(it.bytes),
             if it.url.is_empty() { String::new() } else { format!("\n{}", it.url) },
-            if missing { "" } else { "\nDrag it out to copy it into a folder, a chat or anywhere else" }
+            if missing || !crate::sys::shows("Drag files out") { "" } else { "\nDrag it out to copy it into a folder, a chat or anywhere else" }
         );
         let (this, id, path) = (cx.weak_entity(), it.id, PathBuf::from(&it.path));
         let touch = pad(
@@ -265,7 +265,7 @@ impl App {
             Press::Down if t.button == MouseButton::Right => self.selected = Some(id),
             Press::Drag if self.seen.pressed.is_some_and(|from| (t.at - from).length() > 6.0) => {
                 self.seen.pressed = None;
-                if path.exists() {
+                if path.exists() && crate::sys::shows("Drag files out") {
                     self.drag_out(path.to_path_buf(), cx);
                 }
             }
@@ -311,6 +311,9 @@ impl App {
         let kept = if online && !deletable { crate::upload::why_kept(&it.url) } else { "" };
         let it = std::rc::Rc::new(it);
         let does = |label: &str, f: fn(&mut App, &Item, &mut Context<App>)| {
+            if !crate::sys::shows(label) {
+                return Mi::Nothing;
+            }
             let it = it.clone();
             line(cx, label, move |app, cx| f(app, &it, cx))
         };
@@ -323,7 +326,11 @@ impl App {
             does("Pin to screen", |app, it, cx| app.pin_file(Path::new(&it.path), cx)).enabled(picture),
             does("Show link as QR code", |app, it, cx| app.show_qr(QrView::new(it.url.clone(), false), cx)).enabled(online),
             does("Read text (OCR)", |app, it, cx| app.ocr_file(Path::new(&it.path), cx)).enabled(picture),
-            does("Convert\u{2026}", |app, it, _| app.convert_video(PathBuf::from(&it.path))).enabled(exists && crate::videothumb::is_video(Path::new(&it.path))),
+            if crate::sys::shows(crate::toolpage::Tool::VideoConvert.label()) {
+                does("Convert\u{2026}", |app, it, _| app.convert_video(PathBuf::from(&it.path))).enabled(exists && crate::videothumb::is_video(Path::new(&it.path)))
+            } else {
+                Mi::Nothing
+            },
             does("Copy file path", |app, it, _| { app.copy(&it.path, "File path copied"); }),
             does(if online { "Copy link" } else { "Copy link (file location)" }, |app, it, _| { app.copy(if it.url.is_empty() { &it.path } else { &it.url }, "Link copied"); }).enabled(online || exists),
             does(if online { "Open link" } else { "Open link (show in folder)" }, |_, it, _| if it.url.is_empty() { tasks::show_in_folder(Path::new(&it.path)) } else { tasks::open_url(&it.url) }).enabled(online || exists),

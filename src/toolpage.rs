@@ -44,6 +44,11 @@ pub enum Tool {
     Borderless,
 }
 
+/// The tools that work on this system.
+fn here() -> impl ExactSizeIterator<Item = Tool> {
+    Tool::ALL.into_iter().filter(|t| crate::sys::shows(t.label())).collect::<Vec<_>>().into_iter()
+}
+
 impl Tool {
     pub const ALL: [Tool; 26] = [
         Tool::Resize,
@@ -370,10 +375,10 @@ impl ToolPage {
     fn tool_card(&self, cx: &Context<App>) -> Div {
         let which = dropdown(
             "which-tool",
-            Tool::ALL.map(Tool::label),
-            Tool::ALL.iter().position(|t| *t == self.tool),
+            here().map(Tool::label),
+            here().position(|t| t == self.tool),
             put(cx, |t, i: usize| {
-                t.set_tool(Tool::ALL[i]);
+                t.set_tool(here().nth(i).unwrap_or(t.tool));
             }),
         )
         .says("Change tool")
@@ -510,11 +515,10 @@ impl ToolPage {
                     }
                 });
                 let ways = ways.into_iter().enumerate().map(|(i, way)| row().child(mono().child(way.clone())).child(btn("Copy").id(("copy", i)).small().click(move |_, _| { crate::tasks::copy_text(&way); })));
-                let pick = btn("Pick a colour from the screen").click(|_, _| {
-                    #[cfg(windows)]
+                let pick = crate::sys::offers(crate::settings::Action::ColorPicker).then(|| btn("Pick a colour from the screen").click(|_, _| {
                     crate::native::run(crate::settings::Action::ColorPicker, true);
-                });
-                let beside = col().items_start().children(ways).child(row().child(text("Type a colour")).child(field("hex", hex, typed).width(90.0))).child(pick);
+                }));
+                let beside = col().items_start().children(ways).child(row().child(text("Type a colour")).child(field("hex", hex, typed).width(90.0))).children(pick);
                 page.child(wrap().items_start().child(picker("colour", self.colour, put(cx, |t, c| t.colour = c))).child(beside))
             }
             #[cfg(windows)]
@@ -590,7 +594,6 @@ impl ToolPage {
 
     /// The tool's own choices, each group in a card.
     fn options(&mut self, s: &Settings, wake: &Wake, cx: &mut Context<App>) -> Vec<Div> {
-        #[cfg(windows)]
         if self.tool == Tool::VideoConvert {
             return self.video_cards(s, wake, cx);
         }
@@ -614,14 +617,13 @@ impl ToolPage {
     }
 
     /// The video converter's cards: format and quality, size and part, sound or pictures a second.
-    #[cfg(windows)]
     fn video_cards(&mut self, s: &Settings, wake: &Wake, cx: &mut Context<App>) -> Vec<Div> {
         use crate::convert::{Format, QUALITY};
         let cx = &*cx;
         let f = Format::ALL[self.vformat];
         if f == Format::Av1 {
             // (Also when the graphics card makes it: it may refuse this video.)
-            self.ffmpeg = crate::record::find_ffmpeg(&s.ffmpeg_path);
+            self.ffmpeg = crate::convert::find_ffmpeg(&s.ffmpeg_path);
         }
         let w = wake.clone();
         let note = (f.needs_ffmpeg(move || w.wake()) == Some(true)).then(|| match &self.ffmpeg {
@@ -663,7 +665,6 @@ impl ToolPage {
                     .child(field("model", s.bg_model.clone(), App::put(cx, |s, v| s.bg_model = v)).hint("an .onnx file").width(300.0))
                     .child(btn("Choose\u{2026}").click(choose))
                     .child(check("gpu", s.bg_gpu, "Use the graphics card", App::put(cx, |s, v| s.bg_gpu = v)));
-                #[cfg(windows)]
                 let model = {
                     let download = App::on(cx, |_, _, cx| {
                         crate::ui::in_background(cx, || Some(crate::bgremove::download_small()), |app, got, cx| match got {
@@ -830,7 +831,7 @@ const PICTURED: usize = 8;
 const MONO: f32 = 13.0;
 /// Letters of one width.
 fn mono() -> Div {
-    div().font_family("Consolas").text_size(px(MONO))
+    div().font_family(crate::icons::mono_font()).text_size(px(MONO))
 }
 
 fn file_name(f: &Path) -> String {
@@ -1077,14 +1078,12 @@ impl Job {
         }
         let first = self.files.first().ok_or("no file chosen")?;
         match self.tool {
-            #[cfg(windows)]
             Tool::VideoTrim => {
                 let to = it::beside(first, "trimmed", "mp4");
                 out.text = crate::vidtools::trim(first, &to, self.from, self.to)?;
                 out.files.push(to);
                 Ok(())
             }
-            #[cfg(windows)]
             Tool::VideoGif => {
                 let to = it::beside(first, "GIF", "gif");
                 let secs = if self.to > self.from { self.to - self.from } else { 0.0 };
@@ -1092,7 +1091,6 @@ impl Job {
                 out.files.push(to);
                 Ok(())
             }
-            #[cfg(windows)]
             Tool::VideoSheet => {
                 let to = it::beside(first, "sheet", "png");
                 out.text = crate::vidtools::sheet(first, &to, self.cols, self.rows)?;
@@ -1105,9 +1103,6 @@ impl Job {
                 out.files.push(to);
                 Ok(())
             }
-            #[cfg(not(windows))]
-            Tool::VideoTrim | Tool::VideoGif | Tool::VideoSheet => Err("Windows only".into()),
-            #[cfg(windows)]
             Tool::Background => {
                 if self.model.0.is_empty() {
                     return Err("choose a model first (or download the small one)".into());
@@ -1120,7 +1115,6 @@ impl Job {
                 }
                 Ok(())
             }
-            #[cfg(windows)]
             Tool::VideoConvert => {
                 let f = crate::convert::Format::ALL[self.vformat.min(crate::convert::Format::ALL.len() - 1)];
                 let to = it::beside(first, "converted", f.ext());
@@ -1129,11 +1123,7 @@ impl Job {
                 out.files.push(to);
                 Ok(())
             }
-            #[cfg(not(windows))]
-            Tool::VideoConvert => Err("Windows only".into()),
             Tool::Clipboard | Tool::Window | Tool::Network | Tool::Colour | Tool::Shorten | Tool::Borderless => Ok(()),
-            #[cfg(not(windows))]
-            Tool::Background => Err("Windows only".into()),
             Tool::Resize => self.each(out, "resized", None, |i| Some(it::resize(i, self.w, self.h))),
             Tool::Thumbnail => self.each(out, "thumbnail", None, |i| {
                 let (w, h) = (if self.w == 0 { 256 } else { self.w }, if self.h == 0 { self.w.max(256) } else { self.h });

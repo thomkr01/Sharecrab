@@ -331,7 +331,7 @@ pub fn fixed_region(shared: &Arc<Shared>) -> Option<Rect> {
 
 pub fn finish(shared: &Arc<Shared>, img: Option<RgbaImage>, info: NameInfo, window: bool, source: &'static str) {
     let Some(img) = img else {
-        shared.send(Event::Failed(UNREAD.into()));
+        shared.send(Event::Failed(native::why_unread()));
         return;
     };
     finish_with(shared, move || Some(img), info, window, source);
@@ -362,7 +362,7 @@ pub fn finish_with(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaIm
     let here = steps.save_dialog && !review && !steps.annotate;
     let shared = shared.clone();
     let rest = move || {
-        let Some(img) = picture() else { return shared.send(Event::Failed(UNREAD.into())) };
+        let Some(img) = picture() else { return shared.send(Event::Failed(native::why_unread())) };
         let pending = |steps| crate::editor::Pending { info: info.clone(), window, source: source.into(), steps: Some(steps) };
         if review {
             return shared.send(Event::AfterCaptureWindow(Box::new((img, pending(steps)))));

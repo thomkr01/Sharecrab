@@ -472,7 +472,7 @@ fn maximised_area(hwnd: HWND) -> Option<Rect> {
 /// How round a window's corners are drawn (Windows 11), in pixels; None when they're square
 /// (Windows 10, maximised or snapped to the screen's edges, or the program asked for square).
 pub fn corner_radius(hwnd: HWND) -> Option<f32> {
-    if crate::applog::windows_build() < 22000 {
+    if crate::sys::pc::windows_build() < 22000 {
         return None;
     }
     unsafe {

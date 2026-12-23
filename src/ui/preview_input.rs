@@ -41,29 +41,3 @@ pub(super) fn preview_input(step: &str) -> Vec<Played> {
     }
 }
 
-/// Send the window a pointer message as Windows would; the real pointer stays where it is.
-pub(super) fn point_at(hwnd: isize, what: u32, with: usize, at: Pos2, scale: f32) {
-    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_MOUSEWHEEL};
-    let mut p = windows_sys::Win32::Foundation::POINT { x: (at.x * scale) as i32, y: (at.y * scale) as i32 };
-    unsafe {
-        // (The wheel's place is given on the screen, the others' inside the window.)
-        if what == WM_MOUSEWHEEL {
-            ClientToScreen(hwnd as _, &mut p);
-        }
-        PostMessageW(hwnd as _, what, with, ((p.y as i16 as u16 as isize) << 16) | p.x as i16 as u16 as isize);
-    }
-}
-
-/// The inside of one of this program's windows as it's drawn (also off the screen).
-pub(super) fn client_picture(hwnd: isize) -> Option<image::RgbaImage> {
-    use windows_sys::Win32::Foundation::{POINT, RECT};
-    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
-    let (mut r, mut o) = (RECT { left: 0, top: 0, right: 0, bottom: 0 }, POINT { x: 0, y: 0 });
-    unsafe {
-        GetClientRect(hwnd as _, &mut r);
-        ClientToScreen(hwnd as _, &mut o);
-    }
-    crate::capture::print_window(hwnd as _, crate::capture::Rect { x: o.x, y: o.y, w: r.right, h: r.bottom }, false)
-}

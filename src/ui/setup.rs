@@ -12,7 +12,7 @@ impl App {
             cx.notify();
         }
         outside(cx, move || {
-            unsafe { crate::native::center_window_sized(hwnd as _, (w, h)) };
+            window::center_sized(hwnd, (w, h));
             match opens {
                 Opens::Hidden => {}
                 _ if aside => show_aside(hwnd),
@@ -23,13 +23,40 @@ impl App {
                 }
             }
         });
-        self.begin(window, cx);
+        self.begin(cx);
+        if self.shot.is_some() {
+            self.take_picture(window, cx);
+        }
     }
 
-    pub(super) fn new(window: &mut Window, cx: &mut Context<App>, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>) -> App {
-        let hwnd = hwnd_of(window);
+    /// What the app does about its window, set when the window is made.
+    pub(super) fn hook(&self, window: &mut Window, cx: &mut Context<App>) {
+        style_title_bar(hwnd_of(window), self.window_dark());
+        let this = cx.weak_entity();
+        window::on_closing(window, cx, move |_, cx| this.update(cx, |app, cx| app.closing(cx)).unwrap_or(true));
+        window.focus(&self.focus, cx);
+        // What had the keyboard is gone: the window has it, so its keys keep working.
+        cx.on_focus_lost(window, |_, window, cx| {
+            cx.defer_in(window, |app, window, cx| {
+                window.focus(&app.focus, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        // Windows went dark or light, and GPUI with it: the glass keeps the theme's own look.
+        cx.observe_window_appearance(window, |app, window, _| style_title_bar(hwnd_of(window), app.window_dark())).detach();
+        // Back from another program, which may have moved or deleted files.
+        cx.observe_window_activation(window, |app, window, cx| {
+            if window.is_window_active() {
+                app.look_for_files(cx);
+                app.tidy_thumbs(cx);
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn new(hwnd: isize, cx: &mut Context<App>, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>) -> App {
         let s = shared.settings();
-        style_title_bar(hwnd, s.dark_theme);
         if shot.is_none() {
             // The tray helper is already running (started before the window).
             crate::native::set_main_window(hwnd);
@@ -66,28 +93,7 @@ impl App {
                 },
             };
         }
-        let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| this.update(cx, |app, cx| app.closing(cx)).unwrap_or(true));
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        // What had the keyboard is gone: the window has it, so its keys keep working.
-        cx.on_focus_lost(window, |_, window, cx| {
-            cx.defer_in(window, |app, window, cx| {
-                window.focus(&app.focus, cx);
-                cx.notify();
-            });
-        })
-        .detach();
-        // Windows went dark or light, and GPUI with it: the glass keeps the theme's own look.
-        cx.observe_window_appearance(window, |app, window, _| style_title_bar(hwnd_of(window), app.window_dark())).detach();
-        // Back from another program, which may have moved or deleted files.
-        cx.observe_window_activation(window, |app, window, cx| {
-            if window.is_window_active() {
-                app.look_for_files(cx);
-                app.tidy_thumbs(cx);
-            }
-        })
-        .detach();
         let mut app = App {
             gone: Default::default(),
             looked: (0, None),
@@ -391,7 +397,7 @@ impl App {
     }
 
     /// Once the window is there: events come in as they're sent, and what waited from the start.
-    pub(super) fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn begin(&mut self, cx: &mut Context<Self>) {
         let wake = self.shared.wake.clone();
         cx.spawn(async move |this, cx| loop {
             wake.wait().await;
@@ -416,9 +422,6 @@ impl App {
         // A fresh start with a downloaded update waiting: the update window says so.
         if self.update_ready.is_some() && !self.updates_itself() {
             self.show_update_window(cx);
-        }
-        if self.shot.is_some() {
-            self.take_picture(window, cx);
         }
         self.shared.wake.wake();
     }

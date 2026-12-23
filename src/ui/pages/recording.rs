@@ -43,7 +43,7 @@ pub(super) fn line(label: &'static str, wide: f32, inner: impl IntoElement) -> D
 }
 
 pub(super) fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut Context<App>) -> Div {
-    let found = crate::record::find_ffmpeg(&s.ffmpeg_path);
+    let found = crate::convert::find_ffmpeg(&s.ffmpeg_path);
     let ff_sub = match &found {
         Some(p) => format!("Only for AV1 in the video converter, when the graphics card can't make it. Using {}", p.display()),
         None => "Only for AV1 in the video converter, when the graphics card can't make it. Not found: install it (winget install ffmpeg) or choose ffmpeg.exe.".to_string(),
@@ -101,7 +101,7 @@ pub(super) fn replay_cards(s: &Settings, cx: &mut Context<App>) -> Div {
         _ => None,
     };
     let saves = keys.map_or("Choose keys to save them in Settings \u{203A} Hotkeys.".into(), |k| format!("{k} saves them."));
-    let sub = format!("Keeps the last seconds of your main screen and the PC's sound in memory. {saves} Uses up to {} MB.", crate::replay::most_megabytes(s));
+    let sub = format!("Keeps the last seconds of your main screen and the PC's sound in memory. {saves} Uses up to {} MB.", crate::native::replay_megabytes(s));
     let lengths = wrap().children([(15, "15 s"), (30, "30 s"), (60, "1 minute")].map(|(n, label)| pick(cx, label, s.replay_seconds == n, move |s| s.replay_seconds = n)));
     let on = toggle(cx, "replay", "\u{E81C}", "Replay", &sub, s.replay, |s, on| s.set_replay(on, crate::native::hotkey_free));
     div().child(on.child(div().mt(px(SPACE_M)).pl(px(CARD_INDENT)).child(lengths)))
@@ -140,7 +140,7 @@ pub(super) fn webcam_cards(s: &Settings, cx: &mut Context<App>) -> Div {
         camera = camera.says("First camera");
     }
     let camera = wrap().child(camera).child(look_again(cx, "cams-again", &CAMS, crate::webcam::cameras)).children(list.is_empty().then(|| small("no camera connected")));
-    let corners = wrap().children(crate::webcam::Corner::ALL.map(|c| pick(cx, c.label(), s.webcam_corner == c, move |s| s.webcam_corner = c)));
+    let corners = wrap().children(crate::settings::Corner::ALL.map(|c| pick(cx, c.label(), s.webcam_corner == c, move |s| s.webcam_corner = c)));
     let shape = wrap()
         .child(pick(cx, "Rectangle", !s.webcam_round, |s| s.webcam_round = false))
         .child(pick(cx, "Circle", s.webcam_round, |s| s.webcam_round = true))

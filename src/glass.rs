@@ -13,8 +13,17 @@ mod live;
 mod looks;
 
 pub use draw::Sample;
-pub use live::{Live, State};
+pub use live::Live;
 pub use looks::{dark, dress, in_use, Glass, MENU_GAP, OWN, READY, ROUNDEST, WIDEST};
+
+/// How the glass of a window is doing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    /// Not there yet, or not now: the window is drawn solid.
+    Waiting,
+    Shown,
+    Failed(String),
+}
 
 /// What to draw: how often the blur doubles, and the panes, from the lowest up.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -82,7 +91,7 @@ impl Pane {
 pub fn missing() -> Option<&'static str> {
     use windows_sys::Win32::UI::{Accessibility::HIGHCONTRASTW, WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST}};
     // Windows leaves a window out of the pictures of its screen from version 24H2.
-    if crate::applog::windows_build() < 26100 {
+    if crate::sys::pc::windows_build() < 26100 {
         return Some("It needs Windows 11, version 24H2 or later.");
     }
     let mut c: HIGHCONTRASTW = unsafe { std::mem::zeroed() };

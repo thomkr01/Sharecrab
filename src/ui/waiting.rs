@@ -271,7 +271,7 @@ impl App {
     /// What went wrong while the window isn't there to say it: a Windows notification, unless those
     /// are off. Never over a fullscreen game: it waits until that's gone.
     pub(super) fn tell_failure(&mut self) {
-        let shown = visible(self.hwnd) && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(self.hwnd as _) } == 0;
+        let shown = visible(self.hwnd) && !window::minimised(self.hwnd);
         if shown || !self.shared.settings().show_notification {
             self.failure = None;
         // (During a capture the window can be away for a moment.)

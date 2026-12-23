@@ -1,6 +1,9 @@
 //! The background helper thread (Windows): global hotkeys, the tray icon, the region picker
 //! and running captures. It works even while the main window is hidden.
 
+pub use crate::replay::most_megabytes as replay_megabytes;
+pub use super::rulerbar::ruler_open;
+pub use super::screens::{highlighter_on, toolbar_open};
 use crate::actions::{self, do_action, fixed_region, finish, finish_with, now_or_later, open_main, set_busy, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
 pub use crate::actions::{auto_capture_on, busy};
 use crate::capture::{self, Rect};
@@ -219,6 +222,20 @@ pub fn shutdown() {
 
 pub fn running() -> bool {
     HOST_HWND.load(Ordering::SeqCst) != 0
+}
+
+/// Without its window, Sharecrab can still be used: its icon is in the tray.
+pub fn works_unseen() -> bool {
+    running()
+}
+/// What to say the first time the window is closed and Sharecrab goes on.
+pub fn still_runs() -> (&'static str, &'static str) {
+    ("Still running in the tray", "Hotkeys keep working. Right-click the tray icon for the menu or to exit.")
+}
+
+/// What to say when the screens couldn't be read.
+pub fn why_unread() -> String {
+    UNREAD.into()
 }
 
 /// The test build and the installed Sharecrab share one history: as long as this is kept, the other

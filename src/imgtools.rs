@@ -837,14 +837,12 @@ mod corner_tests {
     }
 }
 
-#[cfg(windows)]
 pub(crate) mod viewer {
     //! The viewer: a window of the running Sharecrab for a picture opened there, else a program of its
     //! own. That one never starts a second tray host, runs setup, or changes startup or hotkey preferences.
-    use crate::associations::{IMAGES, VIDEOS};
-    use crate::icons::{begin_view, close_popup, geo::Color32, icon, menu_open, mouse_used, lit, pal, text_font, Fitted, Room, Tipped, BODY};
+    use crate::icons::{close_popup, geo::Color32, icon, lit, menu_open, mouse_used, pal, text_font, Fitted, Room, Tipped, BODY};
     use gpui::{
-        div, img, prelude::*, px, rgb, size, surface, App, Bounds, Context, D3D11Surface, ObjectFit, RenderImage,
+        div, img, prelude::*, px, rgb, size, App, Bounds, Context, ObjectFit, RenderImage,
         StyledImage, Window, WindowBounds, WindowOptions,
     };
     use super::{on_screen, profile, LIMIT};
@@ -858,6 +856,14 @@ pub(crate) mod viewer {
         path::{Path, PathBuf},
         sync::Arc,
     };
+
+    /// The files it opens.
+    pub const IMAGES: &[&str] = &[
+        "png", "apng", "jpg", "jpeg", "jfif", "bmp", "gif", "webp", "tif", "tiff", "ico", "tga", "ppm",
+        "pgm", "pbm", "pam", "pnm", "qoi", "hdr", "exr", "dds", "ff", "svg",
+    ];
+    pub const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "mkv", "3gp", "webm", "wmv", "avi", "mpg", "mpeg", "m2ts"];
+
     static PREFERRED: AtomicBool = AtomicBool::new(false);
     /// The running Sharecrab, when this is it.
     static HERE: std::sync::OnceLock<Arc<crate::tasks::Shared>> = std::sync::OnceLock::new();
@@ -897,19 +903,16 @@ pub(crate) mod viewer {
         known(path) && path.is_file()
     }
 
-    /// The pictures and videos in this file's folder, in the order Windows sorts names. The file
+    /// The pictures and videos in this file's folder, in the order the file manager sorts names. The file
     /// itself has its place among them also when it's gone.
     fn folder_files(path: &Path) -> Vec<PathBuf> {
-        let wide = |p: &PathBuf| -> Vec<u16> {
-            p.file_name().unwrap_or_default().to_string_lossy().encode_utf16().chain([0]).collect()
-        };
         let Some(entries) = path.parent().and_then(|d| std::fs::read_dir(d).ok()) else { return Vec::new() };
-        let mut files: Vec<_> = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| e.path()).filter(|p| known(p)).map(|p| (wide(&p), p)).collect();
-        if !files.iter().any(|(_, p)| p.file_name() == path.file_name()) {
-            files.push((wide(&path.to_path_buf()), path.to_path_buf()));
+        let mut files: Vec<_> = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| e.path()).filter(|p| known(p)).collect();
+        if !files.iter().any(|p| p.file_name() == path.file_name()) {
+            files.push(path.to_path_buf());
         }
-        files.sort_by(|a, b| unsafe { windows_sys::Win32::UI::Shell::StrCmpLogicalW(a.0.as_ptr(), b.0.as_ptr()) }.cmp(&0));
-        files.into_iter().map(|(_, p)| p).collect()
+        files.sort_by_cached_key(|p| crate::sys::files::by_name(p));
+        files
     }
 
     /// The next (or previous) file in the folder; after the last comes the first.
@@ -938,29 +941,9 @@ pub(crate) mod viewer {
         let index = crate::textindex::Index::new();
         index.change(&[path], || ());
         // A thread of its own: Windows may ask something there.
-        let gone = std::thread::scope(|s| s.spawn(|| recycle_here(path, owner)).join().unwrap_or(false));
+        let gone = std::thread::scope(|s| s.spawn(|| crate::sys::files::recycle(path, owner)).join().unwrap_or(false));
         index.change(&[path], || ());
         gone
-    }
-
-    fn recycle_here(path: &Path, owner: isize) -> bool {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-        use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
-        let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
-        unsafe {
-            let com = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
-            let mut job: SHFILEOPSTRUCTW = std::mem::zeroed();
-            job.hwnd = owner as _;
-            job.wFunc = FO_DELETE;
-            job.pFrom = from.as_ptr();
-            job.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
-            let done = SHFileOperationW(&mut job) == 0;
-            if com {
-                CoUninitialize();
-            }
-            done && !path.exists()
-        }
     }
 
     pub fn open_preferred(path: &Path) -> bool {
@@ -1124,7 +1107,9 @@ pub(crate) mod viewer {
     }
 
     const BAR: f32 = 60.;
-    use crate::playback::{is_gone, Audio, Card, Output, View};
+    use crate::playback::{Audio, Output, View};
+    use crate::sys::card::{is_gone, Card, Surface};
+    use crate::sys::viewplace::{place_now, say_it_closes, take_place};
     use crate::frames::Follower;
     use crate::speaker::Speaker;
     use crate::cutlist::Levels;
@@ -1147,7 +1132,7 @@ pub(crate) mod viewer {
         /// With its size in the file: it can have been made smaller for the window.
         Memory(Fitted, (u32, u32)),
         /// It never leaves the graphics card, which also makes it the right size.
-        Card(Arc<D3D11Surface>),
+        Card(Arc<Surface>),
     }
 
     impl Shown {
@@ -1155,7 +1140,7 @@ pub(crate) mod viewer {
         fn size(&self) -> (u32, u32) {
             match self {
                 Shown::Memory(_, whole) => *whole,
-                Shown::Card(p) => (p.visible().size.width.0 as u32, p.visible().size.height.0 as u32),
+                Shown::Card(p) => crate::sys::card::size(p),
             }
         }
 
@@ -1178,7 +1163,7 @@ pub(crate) mod viewer {
 
     /// The graphics card that draws the window: the pictures of large video stay on it.
     fn card(window: &Window) -> Option<Card> {
-        crate::playback::shared(window.d3d11_device()?)
+        crate::sys::card::of(window)
     }
 
     type Message = Result<(f64, Part), String>;
@@ -1528,7 +1513,7 @@ pub(crate) mod viewer {
         }
         fn tick(&mut self, window: &mut Window) {
             if let Some(card) = &self.view.card {
-                let now = window.d3d11_device();
+                let now = crate::sys::card::current(window);
                 if now.is_none() || is_gone(card) && now.as_ref() == Some(card) {
                     // The window gets another one soon.
                     window.request_animation_frame();
@@ -1696,8 +1681,6 @@ pub(crate) mod viewer {
 
     /// Held by each viewer that is a program of its own, for as long as it runs.
     pub const OPEN: &str = "SharecrabViewer";
-    /// On the window of a viewer that asks before it closes, or saves first: another program sees that.
-    pub const CLOSES: windows_sys::core::PCWSTR = windows_sys::w!("SharecrabCloses");
     pub const SIZE: (f32, f32) = (960., 640.);
     pub const LEAST: (f32, f32) = (600., 390.);
 
@@ -1747,7 +1730,7 @@ pub(crate) mod viewer {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
             let this = cx.weak_entity();
-            window.on_window_should_close(cx, move |window, cx| this.update(cx, |view, cx| view.closing(window, cx)).unwrap_or(true));
+            crate::sys::window::on_closing(window, cx, move |window, cx| this.update(cx, |view, cx| view.closing(window, cx)).unwrap_or(true));
             // (Until the window is laid out.)
             let (all, k) = (window.viewport_size(), window.scale_factor());
             let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
@@ -1918,7 +1901,7 @@ pub(crate) mod viewer {
                     video.rest();
                 }
                 self.set_closes(true, window);
-                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(crate::ui::hwnd_of(window) as _, 0) };
+                crate::sys::window::hide(crate::ui::hwnd_of(window));
                 return false;
             }
             self.set_closes(true, window);
@@ -1928,16 +1911,8 @@ pub(crate) mod viewer {
         }
 
         fn set_closes(&mut self, on: bool, window: &Window) {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{RemovePropW, SetPropW};
             self.closes = on;
-            let w = crate::ui::hwnd_of(window) as _;
-            unsafe {
-                if on {
-                    SetPropW(w, CLOSES, 1 as _);
-                } else {
-                    RemovePropW(w, CLOSES);
-                }
-            }
+            say_it_closes(crate::ui::hwnd_of(window), on);
         }
 
         /// The question about an edit that isn't saved: 0 stays, 1 closes without it, 2 saves it first.
@@ -2368,7 +2343,6 @@ pub(crate) mod viewer {
             if window.focused(cx).is_none() {
                 window.focus(&self.focus, cx);
             }
-            begin_view(window);
             crate::icons::begin_view(window);
             for old in self.retired.drain(..) {
                 let _ = window.drop_image(old);
@@ -2413,7 +2387,7 @@ pub(crate) mod viewer {
                     if let Some(frame) = &video.frame {
                         stage = stage.child(match frame {
                             Shown::Memory(p, _) => img(p.drawn().clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
-                            Shown::Card(p) => surface(p.clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                            Shown::Card(p) => crate::sys::card::drawn(p.clone()),
                         });
                     } else {
                         stage = stage.child(div().p_6().child(video.status.clone()));
@@ -2615,7 +2589,7 @@ pub(crate) mod viewer {
                 let name = self.path.file_name().unwrap_or_default().to_string_lossy();
                 let view = cx.weak_entity();
                 let asks = if self.asking {
-                    ask_delete(format!("{name} goes to the Recycle Bin."), "Delete", move |yes, window, cx| {
+                    ask_delete(format!("{name} goes to {}.", crate::sys::words::BIN), "Delete", move |yes, window, cx| {
                         let _ = view.update(cx, |view, cx| view.answer(yes, window, cx));
                     })
                 } else {
@@ -2628,7 +2602,7 @@ pub(crate) mod viewer {
                 };
                 div().absolute().inset_0().text_color(pal().text).child(asks)
             });
-            div()
+            let page = div()
                 .relative()
                 .size_full()
                 .track_focus(&self.focus)
@@ -2655,46 +2629,18 @@ pub(crate) mod viewer {
                 .children(line)
                 .child(bar)
                 .children(below)
-                .children(question)
+                .children(question);
+            let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+            crate::sys::window::framed(&name, page, window)
         }
     }
 
     /// Left, top, right, bottom of a window.
-    type Place = [i32; 4];
-
-    fn edges(r: windows_sys::Win32::Foundation::RECT) -> Place {
-        [r.left, r.top, r.right, r.bottom]
-    }
-
-    fn place_of(window: isize) -> Option<windows_sys::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT> {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
-        unsafe {
-            let mut place: WINDOWPLACEMENT = std::mem::zeroed();
-            place.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-            (GetWindowPlacement(window as _, &mut place) != 0).then_some(place)
-        }
-    }
-
-    /// Where a window is. (Windows' own answer for one snapped to a side is its place before that.)
-    /// Of a maximized one, the place it goes back to.
-    fn place_now(window: isize) -> Place {
-        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed};
-        unsafe {
-            let (mut r, mut screen): (_, MONITORINFO) = (std::mem::zeroed(), std::mem::zeroed());
-            screen.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-            if IsZoomed(window as _) != 0 || GetWindowRect(window as _, &mut r) == 0 || GetMonitorInfoW(MonitorFromWindow(window as _, MONITOR_DEFAULTTONEAREST), &mut screen) == 0 {
-                return place_of(window).map_or(Place::default(), |p| edges(p.rcNormalPosition));
-            }
-            // (Places to go back to are counted from the part of the screen that the taskbar leaves free.)
-            let (x, y) = (screen.rcWork.left - screen.rcMonitor.left, screen.rcWork.top - screen.rcMonitor.top);
-            [r.left - x, r.top - y, r.right - x, r.bottom - y]
-        }
-    }
+    pub type Place = [i32; 4];
 
     /// Where a window that fills `screen` goes back to: its place from `before`, or if that was
     /// on another screen, just as big in the middle of this one.
-    fn back_from_full(screen: Place, before: Place) -> Place {
+    pub fn back_from_full(screen: Place, before: Place) -> Place {
         let [l, t, r, b] = before;
         let [sl, st, sr, sb] = screen;
         if r <= l || b <= t {
@@ -2707,30 +2653,6 @@ pub(crate) mod viewer {
         let (w, h) = ((r - l).min(sr - sl), (b - t).min(sb - st));
         let (l, t) = (sl + (sr - sl - w) / 2, st + (sb - st - h) / 2);
         [l, t, l + w, t + h]
-    }
-
-    /// Put a window (not shown yet) where `old` is, just as big, and close that one. True: `old`
-    /// filled the screen (it has no title bar then), and was at `before` until then.
-    fn take_place(new: isize, old: isize, before: Place) -> bool {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, IsWindow, PostMessageW, SetWindowPlacement, GWL_STYLE, WM_CLOSE, WS_CAPTION};
-        unsafe {
-            // (Closed meanwhile: its own place then.)
-            let full = IsWindow(old as _) != 0 && GetWindowLongPtrW(old as _, GWL_STYLE) as u32 & WS_CAPTION != WS_CAPTION;
-            if let Some(mut place) = place_of(old) {
-                if full {
-                    let [left, top, right, bottom] = back_from_full(edges(place.rcNormalPosition), before);
-                    place.rcNormalPosition = windows_sys::Win32::Foundation::RECT { left, top, right, bottom };
-                }
-                // (Twice: a screen of another scale changes the size on the way there.)
-                SetWindowPlacement(new as _, &place);
-                SetWindowPlacement(new as _, &place);
-            } else {
-                crate::native::center_window_sized(new as _, SIZE);
-            }
-            crate::ui::raise_window(new);
-            PostMessageW(old as _, WM_CLOSE, 0, 0);
-            full
-        }
     }
 
     /// The viewer as a program of its own, in the place of the viewer window `instead` if given.
@@ -2754,7 +2676,7 @@ pub(crate) mod viewer {
                 window_min_size: Some(size(px(LEAST.0), px(LEAST.1))),
                 ..Default::default()
             };
-            let made = cx.open_window(options, move |window, cx| {
+            let made = cx.open_window(crate::sys::window::for_desktop(options), move |window, cx| {
                 crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
                 cx.new(|cx| Viewer::new(path, false, window, cx))
             });

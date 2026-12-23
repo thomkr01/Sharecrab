@@ -16,7 +16,9 @@ impl App {
         if t.sharex {
             who.push("ShareX, which is still running");
         }
-        let why = if who.is_empty() {
+        let why = if !CAN_TAKE {
+            "The desktop or another program uses them. Pick other keys, or free these in the desktop's settings.".to_string()
+        } else if who.is_empty() {
             "Another program is using them. Sharecrab can try to take them back, or you can pick other keys.".to_string()
         } else {
             format!("They're held by {}. Sharecrab can take them over for you.", who.join(" and "))
@@ -47,7 +49,7 @@ impl App {
             app.go(Page::Hotkeys);
             app.takeover = None;
         });
-        let mut buttons = row().justify_center().mt(px(SPACE_L)).child(btn("Take them over").main().size(wide, 30.0).click(take));
+        let mut buttons = row().justify_center().mt(px(SPACE_L)).children(CAN_TAKE.then(|| btn("Take them over").main().size(wide, 30.0).click(take)));
         if t.tried {
             buttons = buttons.child(btn("Windows settings").size(wide, 30.0).tip(format!("Opens {PRINT_SCREEN_SETTING}.\nSwitch it off so Print Screen is free for Sharecrab.")).click(settings));
         }

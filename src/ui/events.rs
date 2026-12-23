@@ -19,7 +19,7 @@ impl App {
                         });
                     }
                     // A replay is saved in the middle of a game: nothing comes up over it.
-                    let in_a_game = item.source == crate::record::REPLAY && crate::gamecap::fullscreen_foreground().is_some();
+                    let in_a_game = item.source == crate::history::REPLAY && crate::gamecap::fullscreen_foreground().is_some();
                     if s.show_notification && item.kind != Kind::File && !toasted && !in_a_game {
                         let title = match item.kind {
                             Kind::Image => "Screenshot saved",
@@ -385,7 +385,7 @@ impl App {
                         if self.hwnd != 0 {
                             crate::native::message(
                                 "Some hotkeys are taken",
-                                "Open Sharecrab to take them over or pick other keys.",
+                                if CAN_TAKE { "Open Sharecrab to take them over or pick other keys." } else { "Open Sharecrab to pick other keys." },
                             );
                         }
                     }

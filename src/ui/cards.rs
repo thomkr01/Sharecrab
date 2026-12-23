@@ -53,6 +53,9 @@ pub(super) fn head(first: impl IntoElement, title: &str, sub: &str) -> Div {
 
 /// A card: an icon, a title with a line under it, and something on the right.
 pub(super) fn card(i: &str, title: &str, sub: &str, right: impl IntoElement) -> Div {
+    if !crate::sys::shows(title) {
+        return div();
+    }
     setsearch::setting(title, sub, card_box().child(row().gap(px(CARD_GAP)).child(card_head(i, title, sub)).child(row().flex_none().child(right))))
 }
 
@@ -63,6 +66,9 @@ pub(crate) fn card_switch(id: &'static str, i: &str, title: &str, sub: &str, on:
 
 /// A card whose controls sit under its title (a row of buttons, a list of choices).
 pub(crate) fn card_below(i: &str, title: &str, sub: &str, body: impl IntoElement) -> Div {
+    if !crate::sys::shows(title) {
+        return div();
+    }
     setsearch::setting(title, sub, panel(i, title, sub, body))
 }
 

@@ -29,10 +29,7 @@ impl Pin {
     pub(super) fn resize(&self, cx: &mut Context<Self>) {
         let (hwnd, (w, h)) = (self.hwnd, self.size());
         cx.foreground_executor()
-            .spawn(async move {
-                use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER};
-                unsafe { SetWindowPos(hwnd as _, std::ptr::null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
-            })
+            .spawn(async move { window::size_pin(hwnd, (w, h)) })
             .detach();
         cx.notify();
     }
@@ -40,7 +37,7 @@ impl Pin {
     pub(super) fn menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hwnd = self.hwnd;
         cx.spawn_in(window, async move |this, cx| {
-            let picked = pin_menu(hwnd);
+            let picked = window::pin_menu(hwnd);
             let _ = this.update_in(cx, |pin, window, cx| match picked {
                 1 => {
                     let _ = tasks::copy_image(&pin.img);
@@ -84,7 +81,7 @@ impl Render for Pin {
                 let Some(from) = pin.held.filter(|_| e.pressed_button == Some(MouseButton::Left)) else { return };
                 if Pos2::from(from).distance(e.position.into()) > 4.0 {
                     pin.held = None;
-                    drag_window(pin.hwnd);
+                    window::drag_pin(pin.hwnd);
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|pin, e: &gpui::MouseUpEvent, window, _| {
@@ -107,7 +104,7 @@ impl Render for Pin {
             }))
             .child(self.pic.sized(size.width.into(), size.height.into()))
             .child(div().absolute().inset_0().border_1().border_color(pal().accent))
-            .tip("Drag to move · scroll to zoom · double-click or Esc to close")
+            .tip(crate::sys::words::PIN_TIP)
     }
 }
 
@@ -118,56 +115,6 @@ pub(super) fn zoomed(scale: f32, up: bool) -> f32 {
 /// Large pictures start smaller so they fit on the screen.
 pub(super) fn first_scale((w, h): (u32, u32), screen: crate::capture::Rect) -> f32 {
     (screen.w as f32 * 0.6 / w as f32).min(screen.h as f32 * 0.6 / h as f32).clamp(0.1, 1.0)
-}
-
-/// The screen a window is on.
-pub(super) fn screen_of(hwnd: isize) -> crate::capture::Rect {
-    let mut r = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd as _, &mut r) };
-    crate::capture::monitor_list().into_iter().map(|(m, _)| m).find(|m| m.contains(r.left, r.top)).unwrap_or_else(crate::capture::cursor_monitor)
-}
-
-/// Only the picture, without a frame, in front of every window, where Windows puts new ones.
-pub(super) fn show_pin(hwnd: isize, (w, h): (i32, i32), aside: bool) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_SHOWWINDOW, WS_CLIPSIBLINGS, WS_POPUP};
-    unsafe {
-        SetWindowLongPtrW(hwnd as _, GWL_STYLE, (WS_POPUP | WS_CLIPSIBLINGS) as isize);
-        SetWindowPos(hwnd as _, HWND_TOPMOST, 0, 0, w, h, SWP_NOMOVE | SWP_FRAMECHANGED | if aside { SWP_NOACTIVATE } else { SWP_SHOWWINDOW });
-        if aside {
-            show_aside(hwnd);
-        } else {
-            SetForegroundWindow(hwnd as _);
-        }
-    }
-}
-
-/// Windows moves the window with the pointer until the button is let go.
-pub(super) fn drag_window(hwnd: isize) {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, HTCAPTION, SC_MOVE, WM_SYSCOMMAND};
-    unsafe {
-        ReleaseCapture();
-        PostMessageW(hwnd as _, WM_SYSCOMMAND, (SC_MOVE | HTCAPTION) as usize, 0);
-    }
-}
-
-/// A pinned picture's menu: one of Windows' own, as it can be bigger than the window. Returns which
-/// was chosen, from 1 (0: none). It waits for the answer, so never call it while the app is in use.
-pub(super) fn pin_menu(hwnd: isize) -> i32 {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, TrackPopupMenu, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON};
-    let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-    unsafe {
-        crate::native::match_windows_menu_theme();
-        let menu = CreatePopupMenu();
-        for (i, s) in ["Copy", "Save as…", "Actual size", "Close"].into_iter().enumerate() {
-            let s: Vec<u16> = s.encode_utf16().chain([0]).collect();
-            AppendMenuW(menu, MF_STRING, i + 1, s.as_ptr());
-        }
-        GetCursorPos(&mut at);
-        let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, hwnd as _, std::ptr::null());
-        DestroyMenu(menu);
-        picked
-    }
 }
 
 impl App {
@@ -190,7 +137,7 @@ impl App {
                 is_minimizable: false,
                 ..Default::default()
             };
-            let opened = cx.open_window(options, |window, cx| {
+            let opened = cx.open_window(window::for_desktop(options), |window, cx| {
                 let me = window.window_handle();
                 let _ = this.update(cx, |app, _| app.pins.push(me));
                 cx.new(|cx| {
@@ -206,11 +153,11 @@ impl App {
                 Ok(w) => {
                     let place = w.update(cx, |pin, window, cx| {
                         window.focus(&pin.focus, cx);
-                        pin.scale = first_scale(pin.img.dimensions(), screen_of(pin.hwnd));
+                        pin.scale = first_scale(pin.img.dimensions(), window::screen_of(pin.hwnd));
                         (pin.hwnd, pin.size())
                     });
                     if let Ok((hwnd, size)) = place {
-                        show_pin(hwnd, size, aside);
+                        window::show_pin(hwnd, size, aside);
                     }
                 }
                 Err(e) => crate::applog::line(&format!("Error: a pinned picture couldn't be opened: {e}")),

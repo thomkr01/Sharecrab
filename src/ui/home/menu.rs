@@ -20,11 +20,17 @@ pub(super) fn line(cx: &Context<App>, label: impl Into<String>, f: impl Fn(&mut 
 
 /// A line that runs one of Sharecrab's actions.
 pub(super) fn runs(cx: &Context<App>, label: &str, a: Action) -> Mi {
+    if !crate::sys::offers(a) {
+        return Mi::Nothing;
+    }
     line(cx, label, move |app, _| app.run(a))
 }
 
 /// A setting to tick; the menu stays open.
 pub(super) fn box_line(cx: &Context<App>, label: &'static str, on: bool, set: fn(&mut Settings, bool)) -> Mi {
+    if !crate::sys::shows(label) {
+        return Mi::Nothing;
+    }
     Mi::Any(check(label, on, label, App::put(cx, set)).into_any_element())
 }
 
@@ -188,7 +194,7 @@ impl App {
             line(cx, "Copy a debug report", |app, _| {
                 app.copy(&crate::applog::report(&app.shared.settings()), "Debug report copied: paste it into your message.");
             })
-            .hint("Version, Windows, screens, the settings that matter (no keys, passwords or folders) and the log's last lines, ready to paste into a message or a GitHub issue."),
+            .hint(format!("Version, {}, screens, the settings that matter (no keys, passwords or folders) and the log's last lines, ready to paste into a message or a GitHub issue.", words::SYSTEM)),
             line(cx, "Save a debug report\u{2026}", |_, cx| {
                 let name = format!("Sharecrab-debug-report-{}.txt", crate::naming::now().text().get(..10).unwrap_or("now"));
                 ask(
@@ -237,7 +243,9 @@ impl App {
         if windows.is_empty() {
             windows.push(Mi::Head("No windows".into()));
         }
-        out.push(sub("🗔  Window", windows));
+        if crate::sys::shows("Window") {
+            out.push(sub("🗔  Window", windows));
+        }
         let auto = if self.auto_capture { "⏹  Stop auto capture" } else { "\u{E823}  Auto capture" };
         out.extend([runs(cx, auto, Action::AutoCapture).hint("A capture every few seconds (Settings › Capture)"), Mi::Line]);
         if self.recording {
@@ -265,7 +273,7 @@ impl App {
             line(cx, "\u{E70B}  Upload text...", |app, _| app.text_upload = Some(String::new())),
             line(cx, "🔗  Upload from a link...", |app, _| {
                 // A copied link is put in already.
-                let copied = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
+                let copied = tasks::clipboard().and_then(|mut c| c.get_text()).unwrap_or_default();
                 let copied = copied.trim();
                 app.link_upload = Some(if copied.starts_with("http") && !copied.contains(char::is_whitespace) { copied.to_string() } else { String::new() });
             }),
@@ -285,6 +293,9 @@ impl App {
 
     pub(super) fn tools_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
         let tool = |label: &str, t: crate::toolpage::Tool| {
+            if !crate::sys::shows(t.label()) {
+                return Mi::Nothing;
+            }
             line(cx, label, move |app, _| {
                 app.tool_page.tool = t;
                 app.go(Page::Tools);
@@ -304,12 +315,12 @@ impl App {
             line(cx, "Image and file tools…", |app, _| app.go(Page::Tools)),
             runs(cx, "Screen colour picker", Action::ColorPicker),
             runs(cx, "Monitor test", Action::MonitorTest),
-            runs(cx, if crate::screens::highlighter_on() { "Pointer highlighter off" } else { "Pointer highlighter" }, Action::MouseHighlighter),
+            runs(cx, if crate::native::highlighter_on() { "Pointer highlighter off" } else { "Pointer highlighter" }, Action::MouseHighlighter),
             runs(cx, "Actions toolbar", Action::ActionsToolbar),
             runs(cx, "Pin a part of the screen", Action::PinRegion),
             runs(cx, "Analyse a part of the screen (AI)", Action::AnalyzeImage),
             runs(cx, "Screen ruler", Action::Ruler).hint("Drag over what to measure; its size is shown and copied"),
-            runs(cx, if crate::rulerbar::ruler_open() { "Close the ruler bar" } else { "Ruler bar" }, Action::RulerBar).hint("A ruler that stays on top: drag it, R turns it, the wheel makes it longer"),
+            runs(cx, if crate::native::ruler_open() { "Close the ruler bar" } else { "Ruler bar" }, Action::RulerBar).hint("A ruler that stays on top: drag it, R turns it, the wheel makes it longer"),
             tool("Borderless windows\u{2026}", crate::toolpage::Tool::Borderless),
             tool("Video converter\u{2026}", crate::toolpage::Tool::VideoConvert),
             runs(cx, "Read QR code from screen", Action::QrScan),

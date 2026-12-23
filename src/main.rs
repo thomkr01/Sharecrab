@@ -1,7 +1,6 @@
 #![windows_subsystem = "windows"]
 //! Sharecrab: a small, fast screen capture and sharing tool.
 
-#[cfg(windows)]
 mod actions;
 mod analyze;
 mod audio;
@@ -9,19 +8,20 @@ mod applog;
 mod backup;
 mod capture;
 mod cloud;
-mod clock;
 #[cfg(windows)]
+mod clock;
 mod convert;
 mod colorpick;
-mod compare;
 #[cfg(windows)]
+mod compare;
 mod cutlist;
 mod editor;
 use editor::photo_edit;
 /// The parts that each system has its own of.
+use sys::{autostart, bgremove, dragout, install, native, opener, toast};
+/// The parts that only Windows has.
 #[cfg(windows)]
-use sys::{autostart, bgremove, dragout, inspect, install, livepick, mechcheck, native, opener, recbar, rulerbar, screens, scrollui, toast};
-#[cfg(windows)]
+use sys::{inspect, livepick, mechcheck, recbar, rulerbar, screens, scrollui};
 use imgtools::viewer;
 #[cfg(windows)]
 use install::setup;
@@ -79,14 +79,10 @@ mod release_check {
         0
     }
 }
-#[cfg(windows)]
 use vidtools::playback;
-#[cfg(windows)]
 use audio::speaker;
-#[cfg(windows)]
 use install::associations;
 mod extras;
-#[cfg(windows)]
 mod frames;
 mod gamecap;
 mod glass;
@@ -96,9 +92,7 @@ mod history;
 mod icons;
 mod imgtools;
 mod jpegcodes;
-#[cfg(windows)]
 mod movefiles;
-mod movie;
 mod naming;
 mod netmon;
 mod nav;
@@ -114,7 +108,6 @@ mod sqlite_read;
 #[cfg(windows)]
 mod soundtracks;
 mod squeeze;
-#[cfg(windows)]
 mod strip;
 mod stats;
 mod stats_filter;
@@ -132,14 +125,12 @@ mod timeline;
 mod toolpage;
 mod ui;
 mod updates;
+mod movie;
 mod mp4meta;
 mod upload;
 mod videothumb;
-#[cfg(windows)]
 mod videoedit;
-#[cfg(windows)]
 mod vidtools;
-#[cfg(windows)]
 mod waves;
 mod webcam;
 
@@ -192,7 +183,6 @@ fn main() -> Ended {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-review-input")) {
         std::process::exit(ui::capture_review::check_input());
     }
-    #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--capture-review")) {
         ui::capture_review::run();
         return Ok(());
@@ -204,7 +194,6 @@ fn main() -> Ended {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--release-check")) {
         std::process::exit(release_check::check());
     }
-    #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--view")) {
         if let Some(path) = std::env::args_os().nth(2) {
             let more = |i| std::env::args_os().nth(i).and_then(|a| a.into_string().ok()).unwrap_or_default();
@@ -212,12 +201,10 @@ fn main() -> Ended {
         }
         return Ok(());
     }
-    #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--decode")) {
         return std::env::args_os().nth(2).map_or(Ok(()), |path| viewer::decode_for_other(&PathBuf::from(path), std::env::args_os().nth(3).is_some()).map_err(|e| e.to_string()));
     }
-    // Explorer can also launch an executable directly with a single file argument.
-    #[cfg(windows)]
+    // A file manager can also launch an executable directly with a single file argument.
     if std::env::args_os().len() == 2 {
         if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| viewer::supported_file(p)) {
             viewer::run(path, None, "");
@@ -225,9 +212,7 @@ fn main() -> Ended {
         }
     }
     // `--edit <picture>` (the viewer's Edit): opened in the running Sharecrab's editor, or in this one.
-    #[cfg(windows)]
     let edit = (std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--edit"))).then(|| std::env::args_os().nth(2)).flatten().map(PathBuf::from);
-    #[cfg(windows)]
     if edit.as_ref().is_some_and(|p| native::edit_in_running(p)) {
         return Ok(());
     }
@@ -253,7 +238,6 @@ fn main() -> Ended {
         }
         return Ok(());
     }
-    #[cfg(windows)]
     if let Some(r) = edit.is_none().then(|| install_or_uninstall(&args)).flatten() {
         return r;
     }
@@ -271,7 +255,7 @@ fn main() -> Ended {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--screenshot" if i + 1 < args.len() => {
+            "--screenshot" if cfg!(windows) && i + 1 < args.len() => {
                 shot = Some(PathBuf::from(&args[i + 1]));
                 i += 1;
             }
@@ -290,11 +274,9 @@ fn main() -> Ended {
         i += 1;
     }
 
-    #[cfg(windows)]
     if edit.is_some() {
         minimized = true; // Only the editor's window comes up.
     }
-    #[cfg(windows)]
     // Started by the person: the running Sharecrab shows its window. Started for the tray, by
     // Windows or by an update: it stays out of sight (nothing may come up over a game).
     let quiet_start = minimized || args.iter().any(|a| a == "--after-update" || a == "--minimized" || a == "--tray");
@@ -312,7 +294,6 @@ fn main() -> Ended {
     }
     // Nothing is installed without the person saying so ("Install now" on the About page).
     // Started again by an update, its downloads are cleared whether it worked or not.
-    #[cfg(windows)]
     if shot.is_none() && !bench && args.iter().any(|a| a == "--after-update") {
         updates::clear();
     }
@@ -335,7 +316,6 @@ fn main() -> Ended {
     if shot.is_none() && !bench {
         history::take_over(&std::env::temp_dir().join("Sharecrab").join("history.jsonl"), &history::path());
     }
-    #[cfg(windows)]
     viewer::set_preferred(settings.internal_viewer);
     applog::set_enabled(!settings.disable_logging && shot.is_none() && !bench);
     applog::catch_panics();
@@ -344,7 +324,7 @@ fn main() -> Ended {
     applog::line(&format!("Build: {}", if cfg!(debug_assertions) { "Debug" } else { "Release" }));
     applog::line(&format!("Command line: {}", std::env::args().collect::<Vec<_>>().join(" ")));
     applog::line(&format!("Personal path: {}", settings::data_dir().display()));
-    applog::line(&format!("Operating system: {}", applog::windows_version()));
+    applog::line(&format!("Operating system: {}", applog::system_name()));
     trace("settings loaded");
     // (Not the test build: starting with Windows and Print Screen stay the installed one's.)
     if shot.is_none() && !bench && !cfg!(debug_assertions) {
@@ -354,13 +334,13 @@ fn main() -> Ended {
         // Also once, before the hotkeys are registered: switch off Windows' "Print screen key
         // opens screen capture" so Print Screen reaches Sharecrab. Later changes are the person's
         // (Settings, or the same switch in Windows Settings).
-        let claim = !settings.print_screen_claimed;
+        let claim = cfg!(windows) && !settings.print_screen_claimed;
         if claim {
             autostart::set_print_screen_free(true);
         }
         if !settings.autostart_listed || claim {
             settings.autostart_listed = true;
-            settings.print_screen_claimed = true;
+            settings.print_screen_claimed |= claim;
             settings.save();
         }
     }
@@ -388,13 +368,11 @@ fn main() -> Ended {
     }
     // Tray icon and hotkeys first: right after sign-in Windows can take a while to get the
     // graphics going, and Print Screen should work during that time already.
-    #[cfg(windows)]
     if shot.is_none() && !bench {
         native::spawn(shared.clone());
         updates::start(shared.clone(), !minimized);
         viewer::open_here(shared.clone());
     }
-    #[cfg(windows)]
     if let Some(p) = edit {
         shared.send(tasks::Event::EditFile(p));
     }

@@ -1364,7 +1364,7 @@ mod tests {
         assert_eq!(st.gif_dither, "bayer");
         assert_eq!(st.name_pattern, "%y-%mo-%d_%ra{5}");
         assert_eq!(st.subfolder_pattern, "%y/%mo");
-        assert_eq!(st.screenshots_folder, r"C:\X\ShareX\Screenshots");
+        assert_eq!(Path::new(&st.screenshots_folder), Path::new(r"C:\X\ShareX").join("Screenshots"));
         assert_eq!(st.hotkeys.len(), 1);
         assert_eq!(st.hotkeys[0].key, 0x31);
         assert!(out.skipped.iter().any(|s| s.contains("NetworkMonitor")));

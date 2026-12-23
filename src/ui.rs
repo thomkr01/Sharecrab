@@ -10,6 +10,9 @@ use crate::setsearch::{self, Hit};
 use crate::settings::{self, Action, Settings};
 use crate::style::*;
 pub(crate) use crate::style::CARD_ROUND;
+use crate::sys::window::{self, hide, show_aside};
+use crate::sys::words;
+pub(crate) use crate::sys::window::{hwnd_of, raise_window, show_sized, style_title_bar, visible};
 use crate::tasks::{self, Event, Shared};
 use crate::thumbs::Thumbs;
 use gpui::{
@@ -226,25 +229,6 @@ fn outside(cx: &Cx, act: impl FnOnce() + 'static) {
     cx.foreground_executor().spawn(async move { act() }).detach();
 }
 
-/// The window's own handle in Windows.
-pub fn hwnd_of(window: &Window) -> isize {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Win32(w)) => w.hwnd.get(),
-        _ => 0,
-    }
-}
-
-pub(crate) fn visible(hwnd: isize) -> bool {
-    hwnd != 0 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd as _) } != 0
-}
-
-/// Off the screen and behind everything, never the window in use: for pictures of the app.
-fn show_aside(hwnd: isize) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW};
-    unsafe { SetWindowPos(hwnd as _, HWND_BOTTOM, -20000, -20000, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
-}
-
 /// Ask something that waits for the person (a file dialog) off the window's thread, then go on
 /// with the answer. Never open one straight from a click: the window would be drawn while it's
 /// still busy with that click.
@@ -287,13 +271,16 @@ pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option
     set_theme(shared.settings().dark_theme);
     set_gradients(shared.settings().gradients);
     set_colour_blind(shared.settings().colour_blind);
-    let (w, h) = std::env::var("SHARECRAB_PREVIEW_SIZE")
+    let size = std::env::var("SHARECRAB_PREVIEW_SIZE")
         .ok()
         .filter(|_| shot.is_some())
         .and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
         .unwrap_or((1180.0, 760.0));
-    let aside = shot.is_some() && !matches!(opens, Opens::Hidden);
-    let options = WindowOptions {
+    open(cx, size, shared, rx, shot, opens);
+}
+
+fn main_window((w, h): (f32, f32), cx: &mut Cx) -> WindowOptions {
+    WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, gpui::size(px(w), px(h)), cx))),
         titlebar: Some(TitlebarOptions { title: Some(crate::APP_NAME.into()), ..Default::default() }),
         // Made hidden, then put in its place.
@@ -301,14 +288,24 @@ pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option
         show: false,
         window_min_size: Some(gpui::size(px(560.0), px(380.0))),
         ..Default::default()
-    };
+    }
+}
+
+/// The one window stays, hidden or shown.
+fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>, opens: Opens) {
     let unseen = matches!(opens, Opens::Hidden);
+    let aside = shot.is_some() && !unseen;
+    let options = main_window(size, cx);
     let made = cx.open_window(options, move |window, cx| {
         crate::trace("window and graphics ready");
-        cx.new(|cx| App { unseen, ..App::new(window, cx, shared, rx, shot) })
+        cx.new(|cx| {
+            let app = App { unseen, ..App::new(hwnd_of(window), cx, shared, rx, shot) };
+            app.hook(window, cx);
+            app
+        })
     });
     cx.spawn(async move |cx| match made.await {
-        Ok(window) => drop(window.update(cx, |app, window, cx| app.placed((w, h), aside, opens, window, cx))),
+        Ok(window) => drop(window.update(cx, |app, window, cx| app.placed(size, aside, opens, window, cx))),
         Err(e) => {
             crate::applog::line(&format!("Error: the window couldn't be opened: {e}"));
             cx.update(|cx| cx.quit());
@@ -530,7 +527,7 @@ impl Render for App {
         let toasts = self.toasts_view(window, cx);
         // As laid out (in pixels), for the values check (mechanics).
         let measure = gpui::canvas(|b, window, _| MENU_SHOWN_PX.store((f32::from(b.size.width) * window.scale_factor()).round() as u32, std::sync::atomic::Ordering::Relaxed), |_, _, _, _| {});
-        sheet()
+        let page = sheet()
             .when(glass, |d| d.bg(Color32::TRANSPARENT))
             .id("app")
             .relative()
@@ -578,13 +575,9 @@ impl Render for App {
             .child(div().flex_1().min_w_0().h_full().when(!glass, |d| d.bg(p.panel)).pl(px(SPACE_M)).pr(px(SPACE_XS)).pt(px(SPACE_M)).pb(px(SPACE_XS)).child(central))
             .children(dialogs)
             .child(toasts)
-            .children(lent)
-            .into_any_element()
+            .children(lent);
+        window::framed(crate::APP_NAME, page, window)
     }
-}
-
-fn hide(hwnd: isize) {
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd as _, windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE) };
 }
 
 /// The About page says "GPL-3.0": the licence in Cargo.toml must stay version 3 only.
@@ -623,74 +616,9 @@ fn sample_update() -> crate::updates::Release {
     crate::updates::Release { version: "0.1.5".into(), page: String::new(), setup: Some("https://example.invalid/Sharecrab-Setup.exe".into()), checksum: None, notes: notes.into(), prerelease: false, published: String::new(), sha256: None }
 }
 
-/// Colour the window's title bar to match the theme (Windows 10/11).
-pub fn style_title_bar(hwnd: isize, dark: bool) {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-        if hwnd == 0 {
-            return;
-        }
-        let p = palette(dark, theme());
-        let on: i32 = p.dark as i32;
-        // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-        DwmSetWindowAttribute(hwnd as _, 20, &on as *const i32 as _, 4);
-        crate::native::show_logo(hwnd);
-        // COLORREF is 0x00BBGGRR. DWMWA_CAPTION_COLOR = 35, DWMWA_TEXT_COLOR = 36.
-        let caption: u32 = (p.bg.b() as u32) << 16 | (p.bg.g() as u32) << 8 | p.bg.r() as u32;
-        let text: u32 = (p.text.b() as u32) << 16 | (p.text.g() as u32) << 8 | p.text.r() as u32;
-        DwmSetWindowAttribute(hwnd as _, 35, &caption as *const u32 as _, 4);
-        DwmSetWindowAttribute(hwnd as _, 36, &text as *const u32 as _, 4);
-    }
-    #[cfg(not(windows))]
-    let _ = (hwnd, dark);
-}
-
-/// Show a window that was opened hidden, with this much room inside (at 100 %), in the middle of the
-/// screen the pointer is on. Not while the app is in use: the window wouldn't hear of its new size.
-#[cfg(windows)]
-pub fn show_sized(hwnd: isize, size: (f32, f32)) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
-    unsafe {
-        crate::native::center_window_sized(hwnd as _, size);
-        ShowWindow(hwnd as _, SW_SHOW);
-    }
-}
-
-/// Bring one of this program's windows to the front (restored if minimised) and give it the focus.
-#[cfg(windows)]
-pub fn raise_window(hwnd: isize) {
-    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
-    };
-    unsafe {
-        let h = hwnd as _;
-        ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
-        // Windows only lets the program in use bring a window forward. Joining its input for a
-        // moment makes this one count as in use, as when Windows itself opens something.
-        let me = GetCurrentThreadId();
-        let front = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
-        let joined = front != 0 && front != me && AttachThreadInput(me, front, 1) != 0;
-        // Above every window, then back among them (so it doesn't stay pinned on top).
-        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-        SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-        BringWindowToTop(h);
-        SetForegroundWindow(h);
-        SetFocus(h);
-        if joined {
-            AttachThreadInput(me, front, 0);
-        }
-    }
-}
-
-#[cfg(windows)]
 mod aftercapture;
 /// The GPUI window runs its own event loop. Only a bounded preview goes over
 /// the anonymous pipe. The host retains the original and executes the steps.
-#[cfg(windows)]
 pub(crate) mod capture_review;
 mod gallerypick;
 mod parts;

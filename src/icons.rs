@@ -13,14 +13,14 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// GPUI on Windows, for every process that shows its windows.
+/// GPUI, for every process that shows its windows.
 pub fn run(start: impl FnOnce(&mut App) + 'static) {
-    let windows = gpui_platform_windows::WindowsPlatform::new(false).expect("the window system couldn't start");
-    gpui::Application::new_inaccessible(Rc::new(windows)).run(|cx| {
+    gpui::Application::new_inaccessible(crate::sys::window::platform()).run(|cx| {
         // Text in shades of its own colour, without coloured edges.
         cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
         // The pointer stays in sight while typing.
         cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
+        crate::sys::fonts::add(cx);
         start(cx)
     });
 }
@@ -517,9 +517,9 @@ pub fn spin_shown(since_click: f32, since_end: Option<f32>) -> f32 {
     since_end.map_or(fade_in, |e| fade_in.min(1.0 - smooth(e / SPIN_FADE)))
 }
 
-/// Whether Windows may show animations, for a click that plays one.
+/// Whether the system lets animations show, for a click that plays one.
 pub fn animations_on() -> bool {
-    moves()
+    crate::sys::pc::moves()
 }
 
 /// The loading animation with its own name (one per place in a window), and whether its turn is over.
@@ -532,7 +532,7 @@ pub fn loading_as(key: &'static str, side: f32, done: bool, window: &mut Window,
             }
         })
         .detach();
-        Loading::new(moves())
+        Loading::new(crate::sys::pc::moves())
     });
     let over = state.update(cx, |l, _| {
         l.tick(done);
@@ -596,7 +596,7 @@ pub fn wave(key: &'static str, width: f32, height: f32, done: bool, window: &mut
         .detach();
         Wave { began: Instant::now(), ended: None, picture: None }
     });
-    let moving = moves();
+    let moving = crate::sys::pc::moves();
     let (w, h) = ((width * window.scale_factor()).round().max(1.0) as u32, (height * window.scale_factor()).round().max(1.0) as u32);
     let (picture, old, shown, over) = state.update(cx, |s, _| {
         if done && s.ended.is_none() {
@@ -973,14 +973,6 @@ fn wave_rgba(theme: usize, w: u32, h: u32, t: f32, light: bool) -> image::RgbaIm
 static LOADING: &[u8] = include_bytes!("../assets/brand/loading.webp");
 const LOADING_FRAMES: usize = 180;
 
-/// Whether Windows may show animations (Settings, Accessibility, Visual effects).
-fn moves() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
-    let mut on = 1i32;
-    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0) };
-    on != 0
-}
-
 struct Loading {
     /// Where each frame's picture is in the file.
     frames: Vec<&'static [u8]>,
@@ -1329,21 +1321,7 @@ pub fn set_gradients(on: bool) {
 pub const BODY: f32 = 14.0;
 pub const SMALL: f32 = 12.5;
 
-fn font_there(file: &str) -> bool {
-    std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("Fonts").join(file).exists()
-}
-
-/// Arial: plain and easy to read, small text included; Segoe UI when it's missing.
-pub fn text_font() -> &'static str {
-    static F: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    F.get_or_init(|| if font_there("arial.ttf") { "Arial" } else { "Segoe UI" })
-}
-
-/// Windows' own icons.
-pub fn icon_font() -> &'static str {
-    static F: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    F.get_or_init(|| if font_there("segmdl2.ttf") { "Segoe MDL2 Assets" } else { "Segoe Fluent Icons" })
-}
+pub use crate::sys::fonts::{icon_font, mono_font, text_font};
 
 /// Wakes the window from any thread: something is waiting for it.
 #[derive(Clone, Default)]
@@ -3565,6 +3543,8 @@ pub enum Mi {
     Head(String),
     Any(AnyElement),
     Line,
+    /// Left out.
+    Nothing,
 }
 
 pub fn mi(label: impl Into<String>, act: impl Fn(&mut Window, &mut App) + 'static) -> Mi {
@@ -3640,6 +3620,7 @@ impl RenderOnce for Menu {
         };
         for (k, m) in self.0.into_iter().enumerate() {
             c = match m {
+                Mi::Nothing => c,
                 Mi::Line => c.child(div().flex_none().h(px(1.0)).my(px(4.0)).bg(p.button_hover)),
                 Mi::Head(s) => c.child(small(s).flex_none().whitespace_nowrap().px(px(8.0)).py(px(3.0))),
                 Mi::Any(e) => c.child(div().id(k).flex_none().px(px(8.0)).py(px(3.0)).child(e)),
@@ -4683,19 +4664,16 @@ pub mod geo {
             Color32(std::array::from_fn(|i| (self.0[i] as f32 + (o.0[i] as f32 - self.0[i] as f32) * t).round() as u8))
         }
     }
-    #[cfg(windows)]
     impl From<Color32> for gpui::Hsla {
         fn from(c: Color32) -> gpui::Hsla {
             gpui::rgba(u32::from_be_bytes(c.0)).into()
         }
     }
-    #[cfg(windows)]
     impl From<Color32> for gpui::Background {
         fn from(c: Color32) -> gpui::Background {
             gpui::Hsla::from(c).into()
         }
     }
-    #[cfg(windows)]
     impl From<Color32> for gpui::Fill {
         fn from(c: Color32) -> gpui::Fill {
             gpui::Hsla::from(c).into()

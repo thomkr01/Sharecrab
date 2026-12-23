@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
 use crate::clock::RecClock;
 
 /// The sound tracks' format: 48 kHz, stereo, 16 bit.
@@ -338,16 +339,6 @@ impl Mixer {
     }
 }
 
-#[cfg(not(windows))]
-fn capture(_source: Source, track: usize, clock: Arc<RecClock>, _volume: f32, stop: Arc<AtomicBool>, tx: Sender<Chunk>, _wav: Option<PathBuf>) {
-    let mut t = Track { track, clock, written: 0, tx, wav: None, mixed: false };
-    while !stop.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(50));
-        t.fill_silence(0);
-    }
-    t.fill_silence(0);
-}
-
 #[cfg(windows)]
 unsafe fn device(source: &Source, strict: bool) -> Result<windows::Win32::Media::Audio::IMMDevice, String> {
     use windows::Win32::Media::Audio::*;
@@ -406,8 +397,6 @@ pub fn microphones() -> Vec<String> {
         let Ok(list) = en.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else { return Vec::new() };
         (0..list.GetCount().unwrap_or(0)).filter_map(|i| list.Item(i).ok()).filter_map(|d| friendly_name(&d)).collect()
     }
-    #[cfg(not(windows))]
-    Vec::new()
 }
 
 /// Whether sound is missing before this packet (Windows sends none while nothing plays), by the

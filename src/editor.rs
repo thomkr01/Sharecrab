@@ -1156,15 +1156,12 @@ impl Editor {
 
 // ------------------------------------------------------------ picking and changing shapes
 
-/// The editor's text font: the app's own (Arial; Segoe UI without it), so the saved picture shows
+/// The editor's text font: the app's own, so the saved picture shows
 /// the same letters as the screen.
 fn label_font() -> Option<ab_glyph::FontRef<'static>> {
     static FONT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
     let bytes = FONT
-        .get_or_init(|| {
-            let dir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
-            ["arial.ttf", "segoeui.ttf"].iter().find_map(|f| std::fs::read(dir.join(f)).ok())
-        })
+        .get_or_init(crate::sys::fonts::text_file)
         .as_deref()?;
     ab_glyph::FontRef::try_from_slice(bytes).ok()
 }
@@ -1862,25 +1859,6 @@ impl Editor {
     }
 }
 
-/// GPUI shows a plain arrow for the moving and corner cursors on Windows: show Windows' own.
-/// None hides it.
-fn own_cursor(c: Option<CursorStyle>) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{LoadCursorW, SetCursor, IDC_ARROW, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENWSE};
-    let Some(c) = c else {
-        unsafe { SetCursor(std::ptr::null_mut()) };
-        return;
-    };
-    let name = match c {
-        // Back in sight at once after it was hidden.
-        CursorStyle::Arrow => IDC_ARROW,
-        CursorStyle::OpenHand | CursorStyle::ClosedHand => IDC_SIZEALL,
-        CursorStyle::ResizeUpLeftDownRight => IDC_SIZENWSE,
-        CursorStyle::ResizeUpRightDownLeft => IDC_SIZENESW,
-        _ => return,
-    };
-    unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), name)) };
-}
-
 // ------------------------------------------------------------ the editor on screen
 
 /// A thin line between groups of buttons.
@@ -2162,7 +2140,7 @@ impl Editor {
             .children(self.source.is_some().then(|| btn("Save as new picture").tip("Ctrl+Shift+S").click(Self::say(cx, |e| Outcome::SaveCopy(e.finish())))))
             .child(btn("Copy").tip("Ctrl+C").click(Self::say(cx, |e| Outcome::Copy(e.finish()))))
             .child(btn("Upload").click(Self::say(cx, |e| Outcome::Upload(e.finish()))))
-            .child(btn("Pin to screen").click(Self::say(cx, |e| Outcome::Pin(e.finish()))))
+            .children(crate::sys::shows("Pin to screen").then(|| btn("Pin to screen").click(Self::say(cx, |e| Outcome::Pin(e.finish())))))
             .child(btn("Close").tip("Ctrl+W").click(Self::say(cx, |_| Outcome::Close)))
             .child(weak(format!("{} × {}", self.base.width(), self.base.height())))
             .children(sel)
@@ -2409,7 +2387,7 @@ impl Render for Editor {
         };
         let touch = cx.processor(|e, t: Touch, _, cx| {
             e.touch(t);
-            own_cursor(e.cursor());
+            crate::sys::window::own_cursor(e.cursor());
             // Only Select shows what the pointer is over.
             if t.press != Press::Over || e.tool == Tool::Select {
                 cx.notify();
@@ -2867,11 +2845,7 @@ fn step_text_color(c: Color32) -> Color32 {
 
 fn font_bytes() -> Option<&'static [u8]> {
     static FONT: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
-    FONT.get_or_init(|| {
-        let dir = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("Fonts");
-        ["segoeui.ttf", "arial.ttf"].iter().find_map(|f| std::fs::read(dir.join(f)).ok())
-    })
-    .as_deref()
+    FONT.get_or_init(crate::sys::fonts::drawing_file).as_deref()
 }
 
 /// Draw the shapes into a copy of the picture at full resolution.
@@ -3650,7 +3624,7 @@ mod tests {
         let (turned, was) = (e.shapes[0].clone(), begins(&e.shapes[0]));
         (e.tool, e.selected) = (Tool::Select, vec![0]);
         double(&mut e, at, Vec2::ZERO);
-        e.typing.as_mut().unwrap().1 = "Note that is longer".into();
+        e.typing.as_mut().unwrap().1 = "Note Note Note".into();
         e.commit_typing();
         assert!(begins(&e.shapes[0]).distance(was) < 0.01 && e.shapes[0] != turned, "{:?}", e.shapes[0]);
         e.shapes[0] = turned;

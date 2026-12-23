@@ -51,7 +51,7 @@ pub(super) fn view(
         .child(div().relative().flex_1().min_h_0().rounded(px(ROUND_SMALL)).overflow_hidden().bg(p.field).child(picture))
         .child(weak(format!("{} × {} pixels", size.0, size.1)));
     let groups = GROUPS.iter().map(|&(glyph, title, places)| {
-        let cells = places.iter().map(|&i| {
+        let cells = places.iter().filter(|&&i| crate::sys::shows(rows[i].0)).map(|&i| {
             let (name, on) = (rows[i].0, *rows[i].1);
             let tick = tick.clone();
             div().w(relative(0.5)).child(check(("step", i), on, name, move |_, w, cx| tick(i, w, cx)))

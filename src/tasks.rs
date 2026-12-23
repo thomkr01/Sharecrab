@@ -43,7 +43,6 @@ pub enum Event {
     Pin(Box<RgbaImage>),
     /// The after-capture window: the capture and its steps, to change before they run.
     AfterCaptureWindow(Box<(RgbaImage, crate::editor::Pending)>),
-    #[cfg(windows)]
     CaptureReviewed(Box<(Arc<RgbaImage>, crate::editor::Pending, std::io::Result<Option<Steps>>)>),
     /// A newer Sharecrab is on GitHub.
     UpdateAvailable(Box<crate::updates::Release>),
@@ -58,12 +57,9 @@ pub enum Event {
     /// Show this picture in the viewer.
     View(PathBuf),
     /// A file mover needs the window's thread.
-    #[cfg(windows)]
     Move(crate::movefiles::Job),
-    #[cfg(windows)]
     MoveEnded(crate::movefiles::Report),
     /// Go on with the move that wasn't done when Sharecrab ended: from, to.
-    #[cfg(windows)]
     MoveOn(Vec<PathBuf>, PathBuf),
     /// What the update check found, in words ("up to date", "couldn't check").
     UpdateStatus(String),
@@ -268,7 +264,7 @@ pub fn read_clipboard() -> Option<ClipContent> {
 /// first, and one that hangs would hold up every capture that waits to be saved.
 pub fn from_clipboard<T: Send + 'static>(read: impl FnOnce(arboard::Clipboard) -> Option<T> + Send + 'static) -> Option<T> {
     let (done, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || done.send(arboard::Clipboard::new().ok().and_then(read)));
+    std::thread::spawn(move || done.send(clipboard().ok().and_then(read)));
     wait.recv_timeout(std::time::Duration::from_secs(2)).ok()?
 }
 
@@ -369,9 +365,11 @@ pub fn in_use(file: &Path) -> bool {
     IN_USE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(f, _)| *f == name)
 }
 
-/// The same for each way to write a path: small and capital letters, and both slashes, are alike.
+/// The same for each way to write a path: for Windows small and capital letters, and both slashes, are
+/// alike.
 pub fn one_name(file: &Path) -> String {
-    file.to_string_lossy().replace('/', "\\").to_lowercase()
+    let name = file.to_string_lossy();
+    if cfg!(windows) { name.replace('/', "\\").to_lowercase() } else { name.into_owned() }
 }
 
 /// Wait for that work, 3 minutes at most.
@@ -557,8 +555,8 @@ impl Steps {
             effects: s.add_effects,
             annotate: s.open_editor,
             copy_image: s.copy_image,
-            pin: s.pin_to_screen,
-            print: s.print_image,
+            pin: s.pin_to_screen && crate::sys::shows("Pin to screen"),
+            print: s.print_image && crate::sys::shows("Print"),
             save: s.save_image,
             save_dialog: s.save_image && s.save_as_dialog,
             thumbnail: s.save_thumbnail,
@@ -711,33 +709,7 @@ fn with_ending(path: PathBuf, ext: &str) -> PathBuf {
     free_path(path.parent().unwrap_or(Path::new("")), &name, ext)
 }
 
-/// As long as this is kept, nothing in this or another copy of Sharecrab puts a new file in the place
-/// of this one.
-pub struct Placing(windows_sys::Win32::Foundation::HANDLE);
-
-impl Placing {
-    pub fn start(file: &Path) -> Placing {
-        use std::hash::{Hash, Hasher};
-        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject, INFINITE};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        one_name(file).hash(&mut h);
-        let name: Vec<u16> = format!("Local\\SharecrabPlacing{:x}\0", h.finish()).encode_utf16().collect();
-        unsafe {
-            let m = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
-            WaitForSingleObject(m, INFINITE);
-            Placing(m)
-        }
-    }
-}
-
-impl Drop for Placing {
-    fn drop(&mut self) {
-        unsafe {
-            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
-            windows_sys::Win32::Foundation::CloseHandle(self.0);
-        }
-    }
-}
+pub use crate::sys::files::Placing;
 
 /// Write a whole file or nothing: what was there stays until the new one is complete.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -829,17 +801,8 @@ pub fn room(folder: &Path) -> Option<u64> {
     if stand_in_full(folder).is_err() {
         return Some(0);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        // (A folder that isn't made yet: the one it goes in.)
-        let name: Vec<u16> = folder.ancestors().find(|f| f.is_dir())?.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut free = 0u64;
-        let told = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(name.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0;
-        told.then_some(free)
-    }
-    #[cfg(not(windows))]
-    None
+    // (A folder that isn't made yet: the one it goes in.)
+    crate::sys::files::room(folder.ancestors().find(|f| f.is_dir())?)
 }
 
 /// There's (almost) no room left on this folder's drive.
@@ -943,7 +906,7 @@ pub fn copy_image_with(img: &RgbaImage, saved_png: Option<&[u8]>) -> Result<(), 
     #[cfg(not(windows))]
     {
         let _ = (png, dib);
-        let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+        let mut cb = clipboard().map_err(|e| e.to_string())?;
         cb.set_image(arboard::ImageData {
             width: img.width() as usize,
             height: img.height() as usize,
@@ -1053,69 +1016,46 @@ mod win_clipboard {
 /// Text and files on the clipboard together: a text box pastes the text, a folder, chat or
 /// mail pastes the files (pictures, videos, the report).
 pub fn copy_text_and_files(text: &str, files: &[std::path::PathBuf]) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        let mut t: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
-        t.shrink_to_fit();
-        // DROPFILES: offset of the list (20), a point and two flags (wide = 1), then each
-        // path in UTF-16 ending in a zero, and one more zero at the end.
-        let mut drop = Vec::new();
-        drop.extend_from_slice(&20u32.to_le_bytes());
-        drop.extend_from_slice(&[0u8; 8]);
-        drop.extend_from_slice(&0u32.to_le_bytes());
-        drop.extend_from_slice(&1u32.to_le_bytes());
-        for f in files.iter().filter(|f| f.exists()) {
-            for c in f.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)) {
-                drop.extend_from_slice(&c.to_le_bytes());
-            }
+    let mut t: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
+    t.shrink_to_fit();
+    // DROPFILES: offset of the list (20), a point and two flags (wide = 1), then each
+    // path in UTF-16 ending in a zero, and one more zero at the end.
+    let mut drop = Vec::new();
+    drop.extend_from_slice(&20u32.to_le_bytes());
+    drop.extend_from_slice(&[0u8; 8]);
+    drop.extend_from_slice(&0u32.to_le_bytes());
+    drop.extend_from_slice(&1u32.to_le_bytes());
+    for f in files.iter().filter(|f| f.exists()) {
+        for c in f.as_os_str().to_string_lossy().encode_utf16().chain(std::iter::once(0)) {
+            drop.extend_from_slice(&c.to_le_bytes());
         }
-        drop.extend_from_slice(&0u16.to_le_bytes());
-        win_clipboard::set(&[(win_clipboard::Format::Text, &t), (win_clipboard::Format::Files, &drop)])
     }
-    #[cfg(not(windows))]
-    {
-        let _ = files;
-        copy_text(text);
-        Ok(())
-    }
+    drop.extend_from_slice(&0u16.to_le_bytes());
+    win_clipboard::set(&[(win_clipboard::Format::Text, &t), (win_clipboard::Format::Files, &drop)])
+}
+
+/// The clipboard, also for what is on it after this is dropped.
+pub fn clipboard() -> Result<arboard::Clipboard, arboard::Error> {
+    // (Here the program that copied something hands it out itself, for as long as it has one of these.)
+    arboard::Clipboard::new()
 }
 
 /// Whether the text is on the clipboard now: say "copied" only then.
 pub fn copy_text(text: &str) -> bool {
-    arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text.to_string())).is_ok()
+    clipboard().and_then(|mut cb| cb.set_text(text.to_string())).is_ok()
 }
 
-/// Ask Windows to "open" something with its default handler: the default file manager for
-/// folders, the default viewer/player for files, the default browser for links.
-#[cfg(windows)]
-fn shell_open(target: &std::ffi::OsStr) {
-    crate::opener::open(target);
-}
-
+/// Open something with its default handler: the default file manager for folders, the default
+/// viewer/player for files, the default browser for links.
 pub fn open_path(p: &Path) {
-    #[cfg(windows)]
-    if !crate::viewer::open_preferred(p) { shell_open(p.as_os_str()); }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(p).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+    if !crate::viewer::open_preferred(p) {
+        crate::opener::open(p.as_os_str());
     }
 }
 
+/// The "open folder and select" call of the default file manager.
 pub fn show_in_folder(p: &Path) {
-    // The shell's "open folder and select" call: file managers that replace Explorer as the
-    // default handle it; otherwise the folder opens in the default way.
-    #[cfg(windows)]
-    {
-        crate::opener::show_in_folder(p);
-    }
-    #[cfg(not(windows))]
-    if let Some(d) = p.parent() {
-        open_path(d);
-    }
+    crate::opener::show_in_folder(p);
 }
 
 /// The source of the pictures that auto capture takes.
@@ -1238,7 +1178,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     }
     if st.copy_file {
         // The file itself, ready to paste into a folder, chat or e-mail.
-        if let Ok(mut cb) = arboard::Clipboard::new() {
+        if let Ok(mut cb) = clipboard() {
             let _ = cb.set().file_list(&[&path]);
         }
     }
@@ -1425,20 +1365,14 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
     });
 }
 
-/// Open any address Windows understands (for example `ms-settings:` pages).
+/// Open any address the system understands (for example `ms-settings:` pages).
 pub fn open_url_any(url: &str) {
-    #[cfg(windows)]
-    shell_open(std::ffi::OsStr::new(url));
-    #[cfg(not(windows))]
-    let _ = url;
+    crate::opener::open(std::ffi::OsStr::new(url));
 }
 
 pub fn open_url(url: &str) {
     if url.starts_with("http://") || url.starts_with("https://") {
-        #[cfg(windows)]
-        shell_open(std::ffi::OsStr::new(url));
-        #[cfg(not(windows))]
-        open_path(Path::new(url));
+        open_url_any(url);
     }
 }
 
@@ -1449,7 +1383,7 @@ mod tests {
     #[test]
     fn a_file_is_in_use_until_the_last_is_done() {
         let file = std::env::temp_dir().join("Sharecrab-In-Use.png");
-        let same = PathBuf::from(file.to_string_lossy().to_uppercase().replace('\\', "/"));
+        let same = if cfg!(windows) { PathBuf::from(file.to_string_lossy().to_uppercase().replace('\\', "/")) } else { file.clone() };
         assert!(!in_use(&file));
         let (editor, upload) = (InUse::start(&file), InUse::start(&same));
         assert!(in_use(&same) && InUse::alone(&file).is_none());
@@ -1558,8 +1492,8 @@ mod tests {
         std::fs::remove_file(full.join("drive is full")).unwrap();
         assert_eq!(keep(one.clone(), b"one", &[], false).unwrap().0, one);
         std::fs::remove_dir_all(dir).unwrap();
-        // What Windows says for a full drive (112), and a drive letter that nothing has.
-        assert!(Trouble { path: one, error: std::io::Error::from_raw_os_error(112) }.full());
+        // What the system says for a full drive, and a drive letter that nothing has.
+        assert!(Trouble { path: one, error: std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 }) }.full());
         if let Some(root) = ('D'..='Z').rev().map(|c| format!("{c}:\\")).find(|r| !Path::new(r).exists()) {
             let e = keep(Path::new(&root).join("Shots").join("a.png"), b"one", &[], false).unwrap_err();
             assert!(!e.full() && e.says(&s).ends_with("isn't connected."), "{}", e.says(&s));
@@ -1674,7 +1608,6 @@ mod tests {
         for flip in [
             |s: &mut Settings| s.beautify_image = true,
             |s: &mut Settings| s.add_effects = true,
-            |s: &mut Settings| s.print_image = true,
             |s: &mut Settings| s.run_actions = true,
             |s: &mut Settings| s.copy_folder_path = true,
             |s: &mut Settings| s.analyze_image = true,
@@ -1688,6 +1621,7 @@ mod tests {
             flip(&mut t);
             assert_ne!(Steps::from(&t), base, "each switch reaches its step");
         }
+        assert_eq!(Steps::from(&Settings { print_image: true, ..Default::default() }).print, crate::sys::shows("Print"), "only where it can print");
         let mut st = base.clone();
         assert_eq!(st.rows().len(), 20);
         let quick = quick_tasks();
@@ -1704,9 +1638,9 @@ mod tests {
         assert!(g.pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "grey");
         assert_eq!(image_steps(img.clone(), &Steps::default(), &s), img, "untouched without them");
         // Actions: %input becomes the file, quotes keep spaces together, %windir% is expanded.
-        let a = crate::settings::ExternalAction { name: "x".into(), program: r"%windir%\notepad.exe".into(), args: r#"/a "%input" --b"#.into(), enabled: true, hidden: false };
+        let a = crate::settings::ExternalAction { name: "x".into(), program: if cfg!(windows) { r"%windir%\notepad.exe" } else { "%home%/notepad.exe" }.into(), args: r#"/a "%input" --b"#.into(), enabled: true, hidden: false };
         let (prog, args) = a.command(Path::new(r"C:\My Pictures\shot 1.png"));
-        assert!(prog.to_ascii_lowercase().ends_with(r"windows\notepad.exe"), "{prog}");
+        assert!(prog.ends_with("notepad.exe") && !prog.contains('%'), "{prog}");
         assert_eq!(args, vec!["/a".to_string(), r"C:\My Pictures\shot 1.png".into(), "--b".into()]);
     }
 

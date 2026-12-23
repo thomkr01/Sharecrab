@@ -19,7 +19,7 @@ impl Render for EditorWindow {
         }
         let app = self.app.clone();
         let (page, question) = app.update(cx, |app, cx| (app.editor_page(window, cx), app.leaving_view(cx)));
-        sheet()
+        let page = sheet()
             .id("editor-window")
             .relative()
             .track_focus(&self.focus)
@@ -31,7 +31,8 @@ impl Render for EditorWindow {
                 }
             })
             .child(div().size_full().pl(px(SPACE_L)).pr(px(SPACE_M)).pt(px(SPACE_M)).pb(px(SPACE_S)).child(page))
-            .children(question)
+            .children(question);
+        window::framed(&editor_title(), page, window)
     }
 }
 
@@ -71,7 +72,7 @@ pub(super) fn save_picture(img: &image::RgbaImage, path: &Path, jpeg_quality: u8
 pub(super) fn edited_pictures_are_saved_over() {
     let img = image::RgbaImage::from_pixel(300, 20, image::Rgba([9, 8, 7, 200]));
     let file = |ext: &str| std::env::temp_dir().join(format!("sharecrab-save-{}.{ext}", std::process::id()));
-    for ext in crate::associations::IMAGES {
+    for ext in crate::viewer::IMAGES {
         let p = file(ext);
         std::fs::write(&p, "before").unwrap();
         match saved_as(&p) {
@@ -234,7 +235,7 @@ impl App {
                     close_window(me, cx);
                 }
                 app.update(cx, |app, _| app.editor_window = app.editor.is_some().then_some(me));
-                window.on_window_should_close(cx, move |_, cx| app.update(cx, |app, cx| app.editor_closing(cx)));
+                window::on_closing(window, cx, move |_, cx| app.update(cx, |app, cx| app.editor_closing(cx)));
                 cx.new(|cx| EditorWindow {
                     focus: cx.focus_handle(),
                     _seen: [cx.observe(&owner, |_, _, cx| cx.notify()), cx.on_focus_lost(window, |_: &mut EditorWindow, window, cx| cx.defer_in(window, |view, window, cx| {

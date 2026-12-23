@@ -1,5 +1,6 @@
 //! History: one compact JSON line per item, newest at the end of the file.
 
+use crate::sys::files;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -50,6 +51,9 @@ fn is_zero32(v: &u32) -> bool {
 fn is_zero64(v: &u64) -> bool {
     *v == 0
 }
+
+/// `Item::source` of a saved replay.
+pub const REPLAY: &str = "Replay";
 
 impl Item {
     pub fn file_name(&self) -> String {
@@ -156,7 +160,7 @@ pub fn append_synced(p: &Path, items: &[Item]) -> std::io::Result<()> {
 /// written, and the next line would be glued to that. An end that was left so gets a line of its own.
 /// Another Sharecrab can write too: one at a time.
 fn add_lines(p: &Path, lines: &str, write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
-    let mut f = when_free(|| open_alone(p))?;
+    let mut f = when_free(|| files::open_alone(p))?;
     let end = f.seek(SeekFrom::End(0))?;
     let mut last = [b'\n'];
     if end > 0 {
@@ -171,15 +175,6 @@ fn add_lines(p: &Path, lines: &str, write: impl FnOnce(&mut std::fs::File, &[u8]
     written
 }
 
-/// Open for writing, while others can only read.
-fn open_alone(p: &Path) -> std::io::Result<std::fs::File> {
-    let mut how = std::fs::OpenOptions::new();
-    how.create(true).truncate(false).read(true).write(true);
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::share_mode(&mut how, windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
-    how.open(p)
-}
-
 /// All of a history file new.
 fn write_all_of(p: &Path, text: &str) -> std::io::Result<()> {
     put_when_free(p, || crate::tasks::write_whole(p, text.as_bytes()))
@@ -187,17 +182,17 @@ fn write_all_of(p: &Path, text: &str) -> std::io::Result<()> {
 
 /// `write` puts a new file in the place of `p`.
 fn put_when_free(p: &Path, mut write: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    // Linux puts it there while others write in the old one: it waits for them.
     // (A file in use and one that can't be written fail alike: opening it tells them apart. It's
     // closed again before the next try, or that would fail on it.)
-    when_free(|| write().or_else(|_| open_alone(p).map(drop).and_then(|()| write())))
+    when_free(|| write().or_else(|_| files::open_alone(p).map(drop).and_then(|()| write())))
 }
 
 /// Do this with a history file, up to a second later when another Sharecrab is writing in it.
 fn when_free<T>(mut what: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
-    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
     for _ in 0..50 {
         match what() {
-            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) if crate::sys::files::used(&e) => std::thread::sleep(std::time::Duration::from_millis(20)),
             done => return done,
         }
     }
@@ -399,13 +394,15 @@ mod tests {
         });
         assert_eq!(ids(), [7]);
         // The other one is done just after the first try.
-        let mut tries = 0;
-        put_when_free(&p, || {
-            tries += 1;
-            if tries == 1 { Err(std::io::ErrorKind::PermissionDenied.into()) } else { crate::tasks::write_whole(&p, line(8).as_bytes()) }
-        })
-        .unwrap();
-        assert_eq!((tries, ids()), (2, vec![8]));
+        {
+            let mut tries = 0;
+            put_when_free(&p, || {
+                tries += 1;
+                if tries == 1 { Err(std::io::ErrorKind::PermissionDenied.into()) } else { crate::tasks::write_whole(&p, line(8).as_bytes()) }
+            })
+            .unwrap();
+            assert_eq!((tries, ids()), (2, vec![8]));
+        }
         std::fs::remove_file(p).unwrap();
     }
 

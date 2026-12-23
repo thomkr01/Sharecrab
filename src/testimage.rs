@@ -341,9 +341,7 @@ pub fn difference_picture(original: &RgbaImage, got: &RgbaImage) -> RgbaImage {
 /// The test picture on screen at its exact size, in a borderless window that stays on top and
 /// never takes focus. Closed when dropped.
 pub struct Shown {
-    #[cfg(windows)]
     hwnd: isize,
-    #[cfg(windows)]
     thread: Option<std::thread::JoinHandle<()>>,
     /// Where the picture is on the screen.
     pub at: Rect,
@@ -394,7 +392,6 @@ pub fn show(img: &RgbaImage) -> Option<Shown> {
 
 /// The test window (to capture just it).
 impl Shown {
-    #[cfg(windows)]
     pub fn window(&self) -> isize {
         self.hwnd
     }
@@ -405,11 +402,6 @@ pub fn screen_size() -> (u32, u32) {
     let m = crate::capture::cursor_monitor();
     (m.w.max(1) as u32, m.h.max(1) as u32)
 }
-#[cfg(not(windows))]
-pub fn show(_img: &RgbaImage) -> Option<Shown> {
-    None
-}
-
 #[cfg(windows)]
 unsafe fn window_thread(at: Rect, tx: std::sync::mpsc::Sender<isize>) {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;

@@ -76,7 +76,7 @@ impl Index {
     pub fn new() -> Index {
         // The installed copy and the test build share it, as they share the history.
         // (Tests keep away from the person's own.)
-        let dir = std::env::var_os("LOCALAPPDATA").filter(|_| !cfg!(test)).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Sharecrab");
+        let dir = crate::sys::files::local_folder().filter(|_| !cfg!(test)).unwrap_or_else(|| std::env::temp_dir().join("Sharecrab"));
         let history = crate::history::path();
         Index { file: dir.join("text.jsonl"), away: history.starts_with(std::env::temp_dir()), history }
     }
@@ -400,9 +400,8 @@ fn ids(items: &[Item], paths: &[&Path]) -> HashSet<u64> {
     items.iter().filter(|i| is(i)).map(|i| i.id).collect()
 }
 
-/// Whether upper or lower case and the kind of slash don't matter in a path is up to Windows.
 fn key(path: &str) -> String {
-    if cfg!(windows) { path.replace('/', "\\").to_lowercase() } else { path.to_string() }
+    crate::tasks::one_name(Path::new(path))
 }
 
 fn same(a: &str, b: &str) -> bool {

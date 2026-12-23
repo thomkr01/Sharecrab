@@ -18,6 +18,15 @@ fn encode(steps: &Steps) -> i32 {
         .enumerate()
         .fold(APPROVED, |mask, (i, (_, v))| mask | (i32::from(*v) << i))
 }
+/// End with the answer. An exit code has room for it on Windows only.
+fn approve(code: i32) -> ! {
+    if cfg!(windows) {
+        std::process::exit(code);
+    }
+    println!("{code}");
+    std::process::exit(0);
+}
+
 fn decode(code: i32) -> Option<Steps> {
     if code & !MASK != APPROVED {
         return None;
@@ -90,11 +99,13 @@ pub fn ask(original: &RgbaImage, steps: &Steps, dark: bool) -> io::Result<Option
     let mut child = Command::new(std::env::current_exe()?)
         .arg("--capture-review")
         .stdin(Stdio::piped())
+        .stdout(if cfg!(windows) { Stdio::inherit() } else { Stdio::piped() })
         .spawn()?;
     let result = send(child.stdin.take().unwrap(), original, steps, dark);
-    let status = child.wait()?;
+    let done = child.wait_with_output()?;
     result?;
-    match status.code() {
+    let said = std::str::from_utf8(&done.stdout).ok().and_then(|s| s.trim().parse().ok());
+    match said.or(done.status.code()) {
         Some(0) => Ok(None),
         Some(code) if decode(code).is_some() => Ok(decode(code)),
         _ => Err(io::Error::other("The GPUI preview could not open.")),
@@ -129,17 +140,18 @@ impl Render for Review {
         });
         let answer = cx.listener(|view, go: &bool, window, _| {
             if *go {
-                std::process::exit(encode(&view.steps));
+                approve(encode(&view.steps));
             }
             window.remove_window();
         });
-        sheet().p(px(SPACE_XXL)).child(aftercapture::view(
+        let page = sheet().p(px(SPACE_XXL)).child(aftercapture::view(
             picture.into_any_element(),
             (self.w, self.h),
             &self.steps,
             move |i, w, cx| tick(&i, w, cx),
             move |go, w, cx| answer(&go, w, cx),
-        ))
+        ));
+        crate::sys::window::framed(&super::after_capture_title(), page, window)
     }
 }
 
@@ -162,7 +174,7 @@ pub fn run() {
             window_min_size: Some(size(px(740.), px(430.))),
             ..Default::default()
         };
-        let made = cx.open_window(options, move |window, cx| {
+        let made = cx.open_window(crate::sys::window::for_desktop(options), move |window, cx| {
             crate::ui::style_title_bar(hwnd_of(window), pal().dark);
             window.set_window_title(&super::after_capture_title());
             cx.new(|_| review)

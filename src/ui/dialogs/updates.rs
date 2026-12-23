@@ -61,7 +61,7 @@ impl Render for UpdateWindow {
             return banner.on_mouse_down(MouseButton::Left, move |_, _, _| crate::native::drag_window(hwnd)).into_any_element();
         }
         // (Long notes get the room that's left.)
-        sheet().p(px(18.0)).children(body.map(|b| b.h_full())).into_any_element()
+        window::framed(UPDATE_TITLE, sheet().p(px(18.0)).children(body.map(|b| b.h_full())), window)
     }
 }
 
@@ -106,7 +106,7 @@ impl App {
                 let me = window.window_handle();
                 app.update(cx, |app, _| app.update_window = Some(me));
                 let closing = app.clone();
-                window.on_window_should_close(cx, move |_, cx| {
+                window::on_closing(window, cx, move |_, cx| {
                     closing.update(cx, |app, _| app.update_hidden = true);
                     true
                 });

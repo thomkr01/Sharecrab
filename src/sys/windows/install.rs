@@ -306,7 +306,7 @@ fn close_viewers(of: &[u32]) {
 /// How the viewers that were asked to close are: Some(true), one asks or saves; Some(false), one
 /// stays open; None, none is left.
 fn viewers_leaving(of: &[u32]) -> Option<bool> {
-    let asks = |w: &isize| unsafe { !windows_sys::Win32::UI::WindowsAndMessaging::GetPropW(*w as _, crate::viewer::CLOSES).is_null() };
+    let asks = |w: &isize| unsafe { !windows_sys::Win32::UI::WindowsAndMessaging::GetPropW(*w as _, crate::sys::viewplace::CLOSES).is_null() };
     let open = viewers(of);
     (!open.is_empty()).then(|| open.iter().all(asks))
 }
@@ -602,26 +602,7 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
         let _ = std::fs::remove_dir(parent);
     }
     if remove_data {
-        let d = crate::settings::data_dir();
-        for name in ["settings.json", "history.jsonl", "moving.json"] {
-            let _ = std::fs::remove_file(d.join(name));
-        }
-        for dir in ["Thumbnails", "Backup", "ShareX comparison"] {
-            let _ = std::fs::remove_dir_all(d.join(dir));
-        }
-        let _ = std::fs::remove_file(d.join("Models").join("u2netp.onnx"));
-        let _ = std::fs::remove_dir(d.join("Models"));
-        let logs = d.join("Logs");
-        if let Ok(files) = std::fs::read_dir(&logs) {
-            for file in files.flatten() {
-                let name = file.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("Sharecrab-Log-") && name.ends_with(".txt") {
-                    let _ = std::fs::remove_file(file.path());
-                }
-            }
-        }
-        let _ = std::fs::remove_dir(logs);
+        let d = crate::settings::remove_own_files();
         done.push(format!("Settings and history removed (pictures and recordings kept in {})", d.display()));
     } else {
         done.push(format!("Settings, history, pictures and recordings kept in {}", crate::settings::data_dir().display()));
@@ -781,11 +762,8 @@ pub(crate) mod associations {
     //! Per-user viewer registration. Only Windows Settings changes the user's defaults.
     use crate::autostart::reg;
 
-    pub const IMAGES: &[&str] = &[
-        "png", "apng", "jpg", "jpeg", "jfif", "bmp", "gif", "webp", "tif", "tiff", "ico", "tga", "ppm",
-        "pgm", "pbm", "pam", "pnm", "qoi", "hdr", "exr", "dds", "ff", "svg",
-    ];
-    pub const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "mkv", "3gp", "webm", "wmv", "avi", "mpg", "mpeg", "m2ts"];
+    use crate::viewer::{IMAGES, VIDEOS};
+
     const REGISTERED: &str = r"Software\RegisteredApplications";
     const NAME: &str = "Sharecrab Viewer";
     const CAP: &str = r"Software\Sharecrab\Capabilities";

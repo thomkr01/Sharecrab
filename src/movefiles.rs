@@ -5,15 +5,14 @@
 //! a crash or a power cut `repair` puts that file and its entry right.
 
 use crate::history::Item;
+use crate::sys::files::{self, one_drive, rename, taken, used};
 use crate::tasks::{one_name, InUse};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
-use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_LOCK_VIOLATION, ERROR_NOT_SAME_DEVICE, ERROR_SHARING_VIOLATION};
 
 /// A move didn't end: `repair` is needed.
 pub fn unfinished(data: &Path) -> bool {
@@ -109,7 +108,7 @@ struct UnderWay {
     was: Stamp,
 }
 
-/// A file's size and changed time (as Windows counts it).
+/// A file's size and changed time (100 ns since 1601).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Stamp {
     size: u64,
@@ -118,7 +117,7 @@ struct Stamp {
 
 impl Stamp {
     fn of(m: &std::fs::Metadata) -> Stamp {
-        Stamp { size: m.len(), changed: m.last_write_time() }
+        Stamp { size: m.len(), changed: files::changed(m) }
     }
 
     fn time(&self) -> SystemTime {
@@ -201,7 +200,7 @@ fn way_in(file: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
 
 /// Both are one folder, also through a link.
 pub fn same_place(a: &Path, b: &Path) -> bool {
-    one_name(a).trim_end_matches('\\') == one_name(b).trim_end_matches('\\') || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    one_name(a).trim_end_matches(['\\', '/']) == one_name(b).trim_end_matches(['\\', '/']) || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// The history's files in the old folders, the oldest first and each once. Those in the new folder have
@@ -239,59 +238,6 @@ pub fn look_over(files: &[PathBuf], to: &Path) -> Found {
     Found { files: there.len(), bytes: there.iter().map(|(_, size)| size).sum(), too_little }
 }
 
-fn one_drive(a: &Path, b: &Path) -> bool {
-    let drive = |f: &Path| {
-        let f = f.ancestors().find(|f| f.is_dir())?;
-        let mut out = [0u16; 1024];
-        let told = unsafe { windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW(long(f).ok()?.as_ptr(), out.as_mut_ptr(), out.len() as u32) } != 0;
-        told.then_some(out)
-    };
-    drive(a).is_some_and(|d| drive(b) == Some(d))
-}
-
-/// A path as Windows takes it at any length.
-fn long(path: &Path) -> io::Result<Vec<u16>> {
-    use std::os::windows::ffi::OsStrExt;
-    let path = std::path::absolute(path)?;
-    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    let text = |s: &str| s.encode_utf16().collect::<Vec<_>>();
-    let start = if wide.starts_with(&text(r"\\?\")) || wide.starts_with(&text(r"\\.\")) {
-        Vec::new()
-    } else if wide.starts_with(&text(r"\\")) {
-        text(r"\\?\UNC")
-    } else {
-        text(r"\\?\")
-    };
-    let rest = if start.len() > 4 { &wide[1..] } else { &wide[..] };
-    Ok(start.iter().chain(rest).copied().chain(Some(0)).collect())
-}
-
-/// On the disk before this returns. It never replaces a file and never copies one to another drive.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    rename_with(from, to, 0)
-}
-
-fn rename_with(from: &Path, to: &Path, more: u32) -> io::Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
-    let (from, to) = (long(from)?, long(to)?);
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH | more) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-fn is(e: &io::Error, codes: &[u32]) -> bool {
-    e.raw_os_error().is_some_and(|c| codes.contains(&(c as u32)))
-}
-
-fn taken(e: &io::Error) -> bool {
-    is(e, &[ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS])
-}
-
-fn used(e: &io::Error) -> bool {
-    is(e, &[ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION])
-}
-
 fn full(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
 }
@@ -311,12 +257,12 @@ fn write_record(data: &Path, r: &Record) -> io::Result<()> {
         // (On the disk before the picture's own step is. A virus scanner or a sync program can have the one
         // from before open for a moment.)
         for _ in 0..50 {
-            match rename_with(&new, &file, windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING) {
-                Err(e) if used(&e) || is(&e, &[ERROR_ACCESS_DENIED]) => std::thread::sleep(Duration::from_millis(20)),
+            match files::replace(&new, &file) {
+                Err(e) if files::used_or_refused(&e) => std::thread::sleep(Duration::from_millis(20)),
                 done => return done,
             }
         }
-        rename_with(&new, &file, windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING)
+        files::replace(&new, &file)
     };
     write().inspect_err(|_| _ = std::fs::remove_file(&new))
 }
@@ -412,7 +358,7 @@ fn finish_old(h: &mut dyn Held, data: &Path, u: &UnderWay) -> Step {
         At::Right => std::fs::remove_file(&u.old),
         // (Somebody else deleted it.)
         At::Gone => Ok(()),
-        _ => Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32)),
+        _ => Err(files::in_use()),
     };
     match gone {
         Ok(()) => {
@@ -701,7 +647,7 @@ impl Mover {
             }
             match rename(&u.old, &u.new) {
                 Ok(()) => {}
-                Err(e) if is(&e, &[ERROR_NOT_SAME_DEVICE]) => return Step::OtherDrive,
+                Err(e) if files::on_other_drive(&e) => return Step::OtherDrive,
                 Err(e) if taken(&e) => return Step::Taken,
                 Err(e) if used(&e) => return Step::Busy,
                 Err(_) => return Step::Failed,
@@ -738,7 +684,7 @@ impl Mover {
         };
         let write = |from: &mut std::fs::File| -> Result<(), Copied> {
             crate::tasks::stand_in_full(part).map_err(Refused)?;
-            let mut to = std::fs::OpenOptions::new().write(true).create_new(true).share_mode(0).open(part).map_err(Refused)?;
+            let mut to = files::create_alone(part).map_err(Refused)?;
             let mut piece = vec![0; PIECE];
             loop {
                 if quit() {
@@ -751,10 +697,7 @@ impl Mover {
                 to.write_all(&piece[..n]).map_err(Refused)?;
                 cut();
             }
-            let mut times = std::fs::FileTimes::new().set_modified(was.time());
-            if let Ok(made) = meta.created() {
-                times = times.set_created(made);
-            }
+            let times = files::with_made(std::fs::FileTimes::new().set_modified(was.time()), &meta);
             to.set_times(times).and_then(|()| to.sync_all()).map_err(Refused)
         };
         if let Err(e) = write(&mut from) {
@@ -943,7 +886,7 @@ fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     };
     let mut a = std::fs::File::open(a)?;
     let mut b = match std::fs::File::open(b) {
-        Err(e) if used(&e) || is(&e, &[ERROR_ACCESS_DENIED]) => return Err(e),
+        Err(e) if files::used_or_refused(&e) => return Err(e),
         Err(_) => return Ok(false),
         Ok(b) => b,
     };
@@ -975,6 +918,7 @@ use tests::{cut, step};
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::os::windows::fs::OpenOptionsExt;
 
     thread_local! {
         static AT: RefCell<Option<(usize, Box<dyn FnOnce()>)>> = const { RefCell::new(None) };
@@ -983,7 +927,7 @@ mod tests {
 
     /// The step fails as on a damaged drive, while `BAD` names it.
     pub fn step<T>(name: &str, done: io::Result<T>) -> io::Result<T> {
-        if BAD.get() == name { Err(io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_CRC as i32)) } else { done }
+        if BAD.get() == name { Err(io::Error::from_raw_os_error(if cfg!(windows) { 23 } else { 5 })) } else { done }
     }
 
     /// One step is done: something can happen here.
@@ -1146,7 +1090,8 @@ mod tests {
             let new = w.to.join("2026-11/a (1).png");
             assert_eq!(w.paths(), [new.clone(), new.clone(), w.to.join("2026-12/b.png"), w.to.join("2026-12/c (1)"), elsewhere, w.to.join("2026-11/a.png")]);
             assert_eq!(std::fs::read(&new).unwrap(), b"first");
-            assert_eq!(std::fs::metadata(&new).unwrap().modified().unwrap(), time);
+            // (Kept in steps of 100 ns.)
+            assert!(time.duration_since(std::fs::metadata(&new).unwrap().modified().unwrap()).unwrap() < Duration::from_nanos(100));
             // And back again.
             std::mem::swap(&mut w.from, &mut w.to);
             assert_eq!(counts(&w.mover().run()), (3, 0, 0));
@@ -1565,7 +1510,7 @@ mod tests {
         assert_eq!(counts(&m.run()), (3, 0, 0));
         assert_eq!(w.files(), ["New/link/c.png", "New/m/a (1).png", "New/m/a.png"]);
         assert!(link.is_dir() && !w.from.join("m").exists());
-        std::fs::remove_dir(link).unwrap();
+        if cfg!(windows) { std::fs::remove_dir(link) } else { std::fs::remove_file(link) }.unwrap();
     }
 
     #[test]
@@ -1574,7 +1519,7 @@ mod tests {
         assert_eq!(way(r"C:\Pics\Dec\a.png", "c:/pics/").as_deref(), Some(r"Dec\a.png"));
         assert_eq!(way(r"D:\a.png", r"D:\").as_deref(), Some("a.png"));
         assert_eq!([way(r"C:\Pics2\a.png", r"C:\Pics"), way(r"C:\Pics", r"C:\Pics"), way(r"C:\Pics\..\a.png", r"C:\Pics")], [None, None, None]);
-        assert!(same_place(Path::new("C:/Pics"), Path::new("c:\\pics\\")));
+        assert!(same_place(Path::new("C:/Pics"), Path::new(if cfg!(windows) { "c:\\pics\\" } else { "C:/Pics/" })));
         // Through a link: the same place, or files that have arrived.
         let mut w = World::new(true);
         w.to = w.dir.join("Link");
@@ -1582,7 +1527,7 @@ mod tests {
         w.picture("a.png", b"a");
         assert!(same_place(&w.from, &w.to));
         assert_eq!(counts(&w.mover().run()), (0, 0, 0));
-        std::fs::remove_dir(&w.to).unwrap();
+        if cfg!(windows) { std::fs::remove_dir(&w.to) } else { std::fs::remove_file(&w.to) }.unwrap();
         for copy in [false, true] {
             // The new one inside the old one.
             let mut w = World::new(copy);
@@ -1638,7 +1583,7 @@ mod tests {
     fn many_entries_are_found_fast() {
         let items: Vec<Item> = (0..5000).map(|n| serde_json::from_str(&format!("{{\"id\":{n},\"kind\":\"Image\",\"path\":\"C:/Pics/2026-12/{n}.png\",\"unix\":{}}}", 5000 - n)).unwrap()).collect();
         let since = std::time::Instant::now();
-        let files = lying_in(&items, &[PathBuf::from(r"C:\Pics")], Path::new(r"D:\Pics"));
+        let files = lying_in(&items, &[PathBuf::from(if cfg!(windows) { r"C:\Pics" } else { "C:/Pics" })], Path::new(r"D:\Pics"));
         assert_eq!((files.len(), &files[0]), (5000, &PathBuf::from("C:/Pics/2026-12/4999.png")));
         assert!(since.elapsed() < Duration::from_millis(500), "{:?}", since.elapsed());
     }
