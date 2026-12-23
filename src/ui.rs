@@ -7022,12 +7022,12 @@ mod dialogs {
             let held = w.captures.len() + w.files.len();
             let discard = (held > 0).then(|| {
                 let label = if held == 1 { "Discard".into() } else { format!("Discard all {held}") };
-                btn(label).id("discard").size(120.0, 32.0).click(App::on(cx, |app, _, cx| app.discard_waiting(cx)))
+                btn(label).id("discard").large().click(App::on(cx, |app, _, cx| app.discard_waiting(cx)))
             });
             let buttons = row()
                 .justify_between()
                 .mt(px(12.0))
-                .child(row().gap(px(10.0)).child(btn("Open folder").size(120.0, 32.0).click(move |_, _| tasks::open_path(&folder))).child(btn("Change folder").main().size(140.0, 32.0).click(change)))
+                .child(row().gap(px(10.0)).child(btn("Open folder").large().click(move |_, _| tasks::open_path(&folder))).child(btn("Change folder").main().large().click(change)))
                 .children(discard);
             let title = if w.full { "The drive is full" } else { "Not saved yet" };
             Some(dialog("not-saved", title, 520.0, App::on(cx, |app, _, cx| app.close_waiting(cx)), col().child(text(says)).child(buttons)).into_any_element())
@@ -7167,7 +7167,7 @@ mod dialogs {
             if !skipped.is_empty() {
                 list = list.child(strong("Not brought over:").mt(px(6.0))).children(skipped.iter().map(|k| weak(format!("• {k}"))));
             }
-            let body = col().child(scroll("import-report-list", list).most(360.0)).child(row().justify_center().mt(px(6.0)).child(btn("Done").size(120.0, 30.0).click(App::on(cx, |app, _, _| app.import_report = None))));
+            let body = col().child(scroll("import-report-list", list).most(360.0)).child(row().justify_center().mt(px(6.0)).child(btn("Done").large().click(App::on(cx, |app, _, _| app.import_report = None))));
             Some(dialog("import-report", "Your ShareX setup is here", 480.0, App::on(cx, |app, _, _| app.import_report = None), body).into_any_element())
         }
 
@@ -7242,9 +7242,9 @@ mod dialogs {
             body = if im.running {
                 body.child(row().mt(px(8.0)).child(spinner(window)).child("Bringing it over…"))
             } else {
-                let mut buttons = row().justify_center().mt(px(8.0)).child(btn("Bring it over").main().size(140.0, 30.0).click(App::on(cx, |app, _, _| app.bring_over()))).child(btn("Not now").size(140.0, 30.0).click(App::on(cx, |app, _, _| app.import = None)));
+                let mut buttons = row().justify_center().mt(px(8.0)).child(btn("Bring it over").main().large().click(App::on(cx, |app, _, _| app.bring_over()))).child(btn("Not now").large().click(App::on(cx, |app, _, _| app.import = None)));
                 if im.automatic {
-                    buttons = buttons.child(btn("Don't ask again").size(140.0, 30.0).click(App::on(cx, |app, _, cx| {
+                    buttons = buttons.child(btn("Don't ask again").large().click(App::on(cx, |app, _, cx| {
                         app.edit(cx, |s| s.sharex_import_asked = true);
                         app.import = None;
                     })));
@@ -7653,8 +7653,8 @@ mod dialogs {
             });
             let buttons = row()
                 .mt(px(8.0))
-                .child(btn("Upload").main().size(110.0, 28.0).click(upload))
-                .child(btn("Cancel").size(90.0, 28.0).click(App::on(cx, |app, _, _| app.clip = None)))
+                .child(btn("Upload").main().large().click(upload))
+                .child(btn("Cancel").large().click(App::on(cx, |app, _, _| app.clip = None)))
                 .child(small(format!("to {}", self_dest(&self.shared))));
             Some(dialog("clip", "Upload from the clipboard", 580.0, App::on(cx, |app, _, _| app.clip = None), body.child(buttons)).into_any_element())
         }
@@ -7690,7 +7690,7 @@ mod dialogs {
             let body = col().child(weak(said)).child(field("ocr-text", v.text.clone(), typed).rows(8, 16)).child(
                 row()
                     .mt(px(6.0))
-                    .child(btn("Copy text").main().size(110.0, 28.0).click(copy))
+                    .child(btn("Copy text").main().large().click(copy))
                     .child(dropdown("ocr-link", crate::ocr::SERVICE_LINKS.map(|l| l.0), Some(v.link), pick).width(160.0))
                     .child(btn("Open").click(open)),
             );
