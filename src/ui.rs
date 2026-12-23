@@ -4949,25 +4949,102 @@ mod pages {
         btn(label).choice(on).click(move |w, cx| set((), w, cx))
     }
 
+    /// Something to choose with a picture and a name; the one in use is marked.
+    fn tile(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+        let p = pal();
+        div()
+            .id(id)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .w(px(116.0))
+            .p(px(8.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(if on { p.accent } else { p.sep })
+            .bg(if on { p.hover } else { p.tile })
+            .hover(move |d| d.bg(p.tile_hover))
+            .cursor_pointer()
+    }
+
+    /// The cross on a kept thing's tile, which deletes it.
+    fn cross(id: String, name: &str, delete: impl Fn(&mut Window, &mut Cx) + 'static) -> Stateful<Div> {
+        let p = pal();
+        div()
+            .id(SharedString::from(id))
+            .flex_none()
+            .px(px(3.0))
+            .rounded(px(4.0))
+            .hover(move |d| d.bg(p.button_hover))
+            .tip(format!("Delete \u{201C}{name}\u{201D}"))
+            .child(icon("\u{E711}", 11.0, p.weak))
+            .on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                delete(w, cx);
+            })
+    }
+
+    /// Where a file of this name is in a list of kept files.
+    fn kept_at(list: &[String], name: &str) -> Option<usize> {
+        list.iter().position(|f| serde_json::from_str::<serde_json::Value>(f).is_ok_and(|f| file_name(&f) == name))
+    }
+
+    /// "My theme", or "My theme 2" and so on when that is kept already.
+    fn new_name(list: &[String], base: &str) -> String {
+        (1..).map(|n| if n == 1 { base.to_string() } else { format!("{base} {n}") }).find(|n| kept_at(list, n).is_none()).unwrap_or_default()
+    }
+
+    /// A file into a list, in place of one of the same name. False: the list is full.
+    fn keep_file(list: &mut Vec<String>, file: &serde_json::Value) -> bool {
+        match kept_at(list, &file_name(file)) {
+            Some(n) => list[n] = file.to_string(),
+            None if list.len() >= MOST_KEPT => return false,
+            None => list.push(file.to_string()),
+        }
+        true
+    }
+
+    /// Read a file that somebody made.
+    fn read_file(path: &std::path::Path, what: &str) -> Result<serde_json::Value, String> {
+        use std::io::Read;
+        let mut text = String::new();
+        let n = std::fs::File::open(path).and_then(|f| f.take(512 * 1024 + 1).read_to_string(&mut text)).map_err(|e| e.to_string())?;
+        if n > 512 * 1024 {
+            return Err(format!("A {what} file is at most 512 KB."));
+        }
+        // Notepad may put a mark of UTF-8 first.
+        serde_json::from_str(text.trim_start_matches('\u{FEFF}')).map_err(|_| format!("It isn't a {what} file."))
+    }
+
+    /// Ask where to save a file, and save it there.
+    fn write_file(cx: &mut Context<App>, what: &'static str, file: &serde_json::Value) {
+        let text = serde_json::to_string_pretty(file).unwrap_or_default();
+        let name: String = file_name(file).chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+        ask(
+            cx,
+            move || rfd::FileDialog::new().set_title(format!("Save as a {what} file")).set_file_name(format!("{name}.json")).add_filter(format!("Sharecrab {what}"), &["json"]).save_file(),
+            move |app, f, _| match std::fs::write(&f, &text) {
+                Ok(()) => tasks::show_in_folder(&f),
+                Err(e) => app.toast(format!("Couldn't save the {what} file: {e}"), true),
+            },
+        );
+    }
+
+    /// A square of a colour that opens the colour wheel, with one's recent and favourite colours.
+    fn colour_square(id: String, c: Color32, s: &Settings, cx: &Context<App>, set: impl Fn(Color32, &mut Window, &mut Cx) + 'static) -> impl IntoElement {
+        let load = |v: &[[u8; 4]]| v.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect::<Vec<_>>();
+        let kept = crate::colorpick::Kept { recent: load(&s.editor_recent_colors), favorites: load(&s.editor_favorite_colors) };
+        let keep = App::put(cx, |s, (recent, favorites): (Vec<Color32>, Vec<Color32>)| {
+            let bytes = |v: &[Color32]| v.iter().map(|c| c.to_srgba_unmultiplied()).collect::<Vec<_>>();
+            (s.editor_recent_colors, s.editor_favorite_colors) = (bytes(&recent), bytes(&favorites));
+        });
+        crate::colorpick::swatch(id, c, kept, set, move |r, f, w, cx| keep((r, f), w, cx))
+    }
+
     /// Every colour theme with its logo and name, the one in use marked.
     fn theme_list(s: &Settings, draft: Option<&ThemeDraft>, cx: &Context<App>, window: &Window) -> Div {
         let p = pal();
-        let tile = |id: usize, on: bool| {
-            div()
-                .id(id)
-                .relative()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .w(px(116.0))
-                .p(px(8.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(if on { p.accent } else { p.sep })
-                .bg(if on { p.hover } else { p.tile })
-                .hover(move |d| d.bg(p.tile_hover))
-                .cursor_pointer()
-        };
         // A theme of Sharecrab's is used at once; the custom theme being made is closed.
         let own = themes().iter().enumerate().map(|(i, t)| {
             let id = t.id.clone();
@@ -4986,14 +5063,11 @@ mod pages {
                 return;
             }
             let s = app.shared.settings();
-            let taken = |name: &str| s.saved_themes.iter().any(|f| serde_json::from_str::<serde_json::Value>(f).is_ok_and(|f| theme_name(&f) == name));
-            let name = (1..).map(|n| if n == 1 { "My theme".to_string() } else { format!("My theme {n}") }).find(|n| !taken(n)).unwrap_or_default();
-            app.theme_draft = ThemeDraft::new(with_theme(chosen_theme(), |t| t.to_file(&name)));
+            app.theme_draft = ThemeDraft::new(with_theme(chosen_theme(), |t| t.to_file(&new_name(&s.saved_themes, "My theme"))));
         });
         let open = custom_file(s).filter(|_| is_custom(theme()));
         // The one being made has a tile of its own until a kept one has its name.
-        let kept_name = |name: &str| s.saved_themes.iter().any(|f| serde_json::from_str::<serde_json::Value>(f).is_ok_and(|f| theme_name(&f) == name));
-        let new = draft.is_some_and(|d| !kept_name(&theme_name(&d.file)));
+        let new = draft.is_some_and(|d| kept_at(&s.saved_themes, &file_name(&d.file)).is_none());
         let pen = || div().flex().flex_none().items_center().justify_center().size(px(28.0)).child(icon("\u{E771}", 18.0, p.accent));
         // Custom names are longer: these tiles are wider.
         let custom = tile(themes().len(), new).w(px(176.0)).child(pen()).child(div().min_w_0().truncate().child("New theme"));
@@ -5006,7 +5080,7 @@ mod pages {
             };
             // Marked: the one being made, else the one in use.
             let on = match draft {
-                Some(d) => theme_name(&d.file) == theme_name(&file),
+                Some(d) => file_name(&d.file) == file_name(&file),
                 None => open.as_ref() == Some(&file),
             };
             // A kept theme is used at once, and opens to be changed.
@@ -5021,7 +5095,7 @@ mod pages {
                     s.colour_theme = CUSTOM.into();
                 });
             });
-            let name = theme_name(&file);
+            let name = file_name(&file);
             let delete = App::on(cx, {
                 let name = name.clone();
                 move |app, _, cx| {
@@ -5033,18 +5107,7 @@ mod pages {
                     app.toast(format!("\u{201C}{name}\u{201D} is deleted from your custom themes."), false);
                 }
             });
-            let cross = div()
-                .id(SharedString::from(format!("delete-theme-{n}")))
-                .flex_none()
-                .px(px(3.0))
-                .rounded(px(4.0))
-                .hover(move |d| d.bg(p.button_hover))
-                .tip(format!("Delete \u{201C}{name}\u{201D}"))
-                .child(icon("\u{E711}", 11.0, p.weak))
-                .on_click(move |_, w, cx| {
-                    cx.stop_propagation();
-                    delete(w, cx);
-                });
+            let cross = cross(format!("delete-theme-{n}"), &name, delete);
             reach(tile(themes().len() + 1 + n, on).w(px(176.0)).child(mark).child(div().flex_1().min_w_0().truncate().child(name)).child(cross)).on_click(move |_, w, cx| choose(w, cx))
         });
         col()
@@ -5059,13 +5122,13 @@ mod pages {
         s.saved_themes.iter().any(|t| serde_json::from_str(t).is_ok_and(|t| Theme::as_saved(&t) == *file))
     }
 
-    /// A theme file's name as the list shows it.
-    fn theme_name(file: &serde_json::Value) -> String {
+    /// A file's name as the list shows it.
+    fn file_name(file: &serde_json::Value) -> String {
         Some(file["name"].as_str().unwrap_or_default().trim()).filter(|n| !n.is_empty()).unwrap_or("Custom").to_string()
     }
 
-    /// The most custom themes the list keeps.
-    const SAVED_THEMES: usize = 30;
+    /// The most files of a kind that are kept.
+    const MOST_KEPT: usize = 30;
 
     /// Changes to a custom theme being made are undone and done again in order; changes to one thing
     /// close together are one step, and a theme that can't be read is no change.
@@ -5079,9 +5142,9 @@ mod pages {
         d.change("accent", colour("#445566"), t0 + Duration::from_millis(100));
         d.change("name", |f| f["name"] = "Other".into(), t0 + Duration::from_millis(200));
         d.change("text", |f| f["dark"]["text"] = "nothing".into(), t0 + Duration::from_millis(300));
-        assert_eq!((d.undo.len(), d.file["dark"]["accent"].as_str(), theme_name(&d.file).as_str()), (2, Some("#445566"), "Other"));
+        assert_eq!((d.undo.len(), d.file["dark"]["accent"].as_str(), file_name(&d.file).as_str()), (2, Some("#445566"), "Other"));
         d.step(true);
-        assert_eq!(theme_name(&d.file), "Mine");
+        assert_eq!(file_name(&d.file), "Mine");
         d.step(true);
         assert_eq!(d.file, start);
         d.step(true);
@@ -5193,12 +5256,6 @@ mod pages {
         let file = &draft.file;
         let which = if draft.theme.only.unwrap_or(s.dark_theme) { "dark" } else { "light" };
         let own = draft.theme.look(s.dark_theme);
-        let load = |v: &[[u8; 4]]| v.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect::<Vec<_>>();
-        let kept = crate::colorpick::Kept { recent: load(&s.editor_recent_colors), favorites: load(&s.editor_favorite_colors) };
-        let keep = std::rc::Rc::new(App::put(cx, |s, (recent, favorites): (Vec<Color32>, Vec<Color32>)| {
-            let bytes = |v: &[Color32]| v.iter().map(|c| c.to_srgba_unmultiplied()).collect::<Vec<_>>();
-            (s.editor_recent_colors, s.editor_favorite_colors) = (bytes(&recent), bytes(&favorites));
-        }));
         // One colour: a square of it that opens the colour wheel, what it colours, and its hex or, for
         // text, how well it can be read. `place`: where it is in the file.
         let chip = |label: &str, c: Color32, place: Vec<serde_json::Value>, readable: Option<f32>| {
@@ -5214,7 +5271,6 @@ mod pages {
                 // Solid: a theme has no see-through colours.
                 *at = crate::colorpick::hex(Color32::from_rgb(c.r(), c.g(), c.b())).into();
             });
-            let keep = keep.clone();
             let under = match readable {
                 Some(r) if r < 4.5 => small(format!("\u{26A0} {:.1}:1, hard to read", (r * 10.0).floor() / 10.0)).text_color(p.red),
                 Some(r) => small(format!("{:.1}:1", (r * 10.0).floor() / 10.0)).text_color(p.weak),
@@ -5223,7 +5279,7 @@ mod pages {
             row()
                 .gap(px(10.0))
                 .w(px(172.0))
-                .child(crate::colorpick::swatch(id, c, kept.clone(), set, move |r, f, w, cx| keep((r, f), w, cx)))
+                .child(colour_square(id, c, s, cx, set))
                 .child(col().min_w_0().child(div().truncate().child(label.to_string())).child(under))
         };
         let look = |key: &str, label: &str| {
@@ -5360,16 +5416,7 @@ mod pages {
         let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a theme file").add_filter("Sharecrab theme", &["json"]).pick_file(), |app, f, cx| app.open_theme(&f, cx)));
         let save = App::on(cx, |app, _, cx| {
             let Some(theme) = app.theme_draft.as_ref().map(|d| &d.theme) else { return };
-            let text = serde_json::to_string_pretty(&theme.to_file(&theme.name)).unwrap_or_default();
-            let name: String = theme.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
-            ask(
-                cx,
-                move || rfd::FileDialog::new().set_title("Save as a theme file").set_file_name(format!("{name}.json")).add_filter("Sharecrab theme", &["json"]).save_file(),
-                move |app, f, _| match std::fs::write(&f, &text) {
-                    Ok(()) => tasks::show_in_folder(&f),
-                    Err(e) => app.toast(format!("Couldn't save the theme file: {e}"), true),
-                },
-            );
+            write_file(cx, "theme", &theme.to_file(&theme.name));
         });
         let guide = |_: &mut Window, _: &mut Cx| tasks::open_url(&format!("{}/blob/main/docs/themes.md", env!("CARGO_PKG_REPOSITORY").trim_end_matches('/')));
         row()
@@ -5437,7 +5484,7 @@ mod pages {
                     s.custom_theme = file;
                     s.colour_theme = CUSTOM.into();
                 });
-                let name = self.theme_draft.as_ref().map(|d| theme_name(&d.file)).unwrap_or_default();
+                let name = self.theme_draft.as_ref().map(|d| file_name(&d.file)).unwrap_or_default();
                 self.toast(format!("\u{201C}{name}\u{201D} is saved, and Sharecrab uses it now."), false);
             }
         }
@@ -5447,30 +5494,18 @@ mod pages {
         fn store_draft(&mut self, cx: &mut Context<Self>) -> bool {
             let s = self.shared.settings();
             let Some(file) = self.theme_draft.as_ref().map(|d| d.file.clone()) else { return false };
-            let name = theme_name(&file);
-            let same = |f: &String| serde_json::from_str::<serde_json::Value>(f).is_ok_and(|f| theme_name(&f) == name);
-            if !s.saved_themes.iter().any(same) && s.saved_themes.len() >= SAVED_THEMES {
-                self.toast(format!("The list holds {SAVED_THEMES} custom themes. Delete one first."), true);
+            let mut kept = s.saved_themes.clone();
+            if !keep_file(&mut kept, &file) {
+                self.toast(format!("The list holds {MOST_KEPT} custom themes. Delete one first."), true);
                 return false;
             }
-            self.edit(cx, |s| match s.saved_themes.iter().position(same) {
-                Some(n) => s.saved_themes[n] = file.to_string(),
-                None => s.saved_themes.push(file.to_string()),
-            });
+            self.edit(cx, |s| s.saved_themes = kept);
             true
         }
 
         /// A theme file becomes the custom theme, when it can be read.
         fn open_theme(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
-            use std::io::Read;
-            let mut text = String::new();
-            let theme = std::fs::File::open(path)
-                .and_then(|f| f.take(512 * 1024 + 1).read_to_string(&mut text))
-                .map_err(|e| e.to_string())
-                .and_then(|n| if n > 512 * 1024 { Err("A theme file is at most 512 KB.".to_string()) } else { Ok(()) })
-                // Notepad may put a mark of UTF-8 first.
-                .and_then(|()| serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{FEFF}')).map_err(|_| "It isn't a theme file.".to_string()))
-                .and_then(|f| Theme::parse(&f, true));
+            let theme = read_file(path, "theme").and_then(|f| Theme::parse(&f, true));
             match theme {
                 Ok(theme) => {
                     let file = theme.to_file(&theme.name);
