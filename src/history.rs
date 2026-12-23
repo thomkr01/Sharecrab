@@ -178,9 +178,14 @@ fn open_alone(p: &Path) -> std::io::Result<std::fs::File> {
 
 /// All of a history file new.
 fn write_all_of(p: &Path, text: &str) -> std::io::Result<()> {
-    let write = || crate::tasks::write_whole(p, text.as_bytes());
-    // (A file in use and one that can't be written fail alike: opening it tells them apart.)
-    when_free(|| write().or_else(|_| open_alone(p).and_then(|_| write())))
+    put_when_free(p, || crate::tasks::write_whole(p, text.as_bytes()))
+}
+
+/// `write` puts a new file in the place of `p`.
+fn put_when_free(p: &Path, mut write: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    // (A file in use and one that can't be written fail alike: opening it tells them apart. It's
+    // closed again before the next try, or that would fail on it.)
+    when_free(|| write().or_else(|_| open_alone(p).map(drop).and_then(|()| write())))
 }
 
 /// Do this with a history file, up to a second later when another Sharecrab is writing in it.
@@ -386,6 +391,14 @@ mod tests {
             write_all_of(&p, &line(7)).unwrap();
         });
         assert_eq!(ids(), [7]);
+        // The other one is done just after the first try.
+        let mut tries = 0;
+        put_when_free(&p, || {
+            tries += 1;
+            if tries == 1 { Err(std::io::ErrorKind::PermissionDenied.into()) } else { crate::tasks::write_whole(&p, line(8).as_bytes()) }
+        })
+        .unwrap();
+        assert_eq!((tries, ids()), (2, vec![8]));
         std::fs::remove_file(p).unwrap();
     }
 
