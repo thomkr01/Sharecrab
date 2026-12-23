@@ -431,6 +431,7 @@ fn h265_works(_: Option<()>, _w: u32, _h: u32, _fps: u32, _kbps: u32) -> bool {
 #[cfg(windows)]
 pub(crate) mod mf {
     pub use crate::movie::*;
+    use crate::reading::Reader;
     pub use crate::soundtracks::every_sound;
     /// A picture as it was read, before `Stills::picture` makes pixels of it.
     pub type Still = IMFSample;
@@ -778,13 +779,13 @@ pub(crate) mod mf {
             MFCreateAttributes(&mut attrs, 1).map_err(e)?;
             let attrs = attrs.ok_or("no attributes")?;
             attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
-            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), &attrs).map_err(|x| format!("Couldn't open the video: {x}"))?;
+            let mut reader = Reader::new(MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), &attrs).map_err(|x| format!("Couldn't open the video: {x}"))?);
             let vs = first_pictures(&reader, from)?;
             let native = reader.GetNativeMediaType(vs, 0).map_err(e)?;
             let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(30u64 << 32 | 1);
             let fps = (((rate >> 32) as f64 / (rate & 0xFFFF_FFFF).max(1) as f64).round() as u32).clamp(1, 240);
             // (A picture that is kept for later also keeps what was true for it.)
-            let mut pictures = std::rc::Rc::new(Pictures::ask(&reader, vs, true, crate::marks::of(from).turn).map_err(|x| format!("This video can't be read: {x}"))?);
+            let mut pictures = std::rc::Rc::new(Pictures::ask(&mut reader, vs, true, crate::marks::of(from).turn).map_err(|x| format!("This video can't be read: {x}"))?);
             let all = pictures.size();
             let part = edit.crop.unwrap_or((0, 0, all.0, all.1));
             let (x, y, w, h) = part;
@@ -815,7 +816,7 @@ pub(crate) mod mf {
             };
             let (late, _) = crate::mp4meta::starts_at(from);
             if start > 0 {
-                reader.SetCurrentPosition(&GUID::zeroed(), &position(start + late)).map_err(e)?;
+                reader.jump(start + late).map_err(e)?;
             }
             let frame = 10_000_000 / fps as i64;
             // Where the first picture is in the source, and in what's saved.
@@ -826,7 +827,7 @@ pub(crate) mod mf {
             let mut held: Option<(Vec<u8>, i64)> = None;
             let mut shown: Shown<(IMFSample, std::rc::Rc<Pictures>)> = Shown::new(&parts);
             while open > 0 {
-                let Some((idx, flags, time, sample)) = next_sample(&reader, at)? else { break };
+                let Some((idx, flags, time, sample)) = next_sample(&mut reader, at)? else { break };
                 at = at.max(time);
                 let video = idx == vs;
                 let time = time - if video { late } else { audio.late(idx) };
@@ -865,7 +866,7 @@ pub(crate) mod mf {
                     }
                 }
                 if ended {
-                    let _ = reader.SetStreamSelection(idx, false);
+                    reader.leave(idx);
                     open = open.saturating_sub(1);
                     continue;
                 }
@@ -937,12 +938,10 @@ pub(crate) mod mf {
 
     /// The next sample of any stream: (stream, flags, time, sample). `seen` is how far it was read:
     /// some WebM files end in an error instead of an end, which is then taken as one (None).
-    unsafe fn next_sample(reader: &IMFSourceReader, seen: i64) -> Result<Option<(u32, u32, i64, Option<IMFSample>)>, String> {
-        let (mut idx, mut flags, mut time) = (0u32, 0u32, 0i64);
-        let mut sample: Option<IMFSample> = None;
-        match reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample)) {
-            Ok(()) if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 => Err("Windows couldn't read the video further.".into()),
-            Ok(()) => Ok(Some((idx, flags, time, sample))),
+    unsafe fn next_sample(reader: &mut Reader, seen: i64) -> Result<Option<(u32, u32, i64, Option<IMFSample>)>, String> {
+        match reader.read(MF_SOURCE_READER_ANY_STREAM.0 as u32) {
+            Ok((_, flags, ..)) if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 => Err("Windows couldn't read the video further.".into()),
+            Ok(read) => Ok(Some(read)),
             Err(_) if seen > 0 && reader_length(reader).is_some_and(|all| seen + 5_000_000 >= all) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
@@ -1046,7 +1045,7 @@ pub(crate) mod mf {
         }
 
         /// Ask for pictures as they were decoded.
-        unsafe fn ask(&mut self, reader: &IMFSourceReader, stream: u32) -> Result<Pictures, String> {
+        unsafe fn ask(&mut self, reader: &Reader, stream: u32) -> Result<Pictures, String> {
             let e = |e: windows::core::Error| e.to_string();
             let stored = reader.GetNativeMediaType(stream, 0).map_err(e)?;
             // Windows' converter deinterlaces; the decoder alone doesn't, and doesn't say it either.
@@ -1069,7 +1068,7 @@ pub(crate) mod mf {
 
         /// What the pictures are like, asked again when that changes: some of it Windows only knows
         /// from the first picture.
-        unsafe fn given(&mut self, reader: &IMFSourceReader, stream: u32) -> Result<Pictures, String> {
+        unsafe fn given(&mut self, reader: &Reader, stream: u32) -> Result<Pictures, String> {
             let e = |e: windows::core::Error| e.to_string();
             let stored = reader.GetNativeMediaType(stream, 0).map_err(e)?;
             let cur = reader.GetCurrentMediaType(stream).map_err(e)?;
@@ -1140,14 +1139,14 @@ pub(crate) mod mf {
             } else {
                 attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
             }
-            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(|_| "Windows can't read this kind of video.")?;
+            let mut reader = Reader::new(MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(|_| "Windows can't read this kind of video.")?);
             let vs = first_pictures(&reader, path).map_err(|_| "There is no picture in this file.")?;
             let turn = crate::marks::of(path).turn;
             // (A picture that is kept for later also keeps what was true for it.)
             let mut pictures = std::rc::Rc::new(match &mut card {
                 Some(_) if turn > 0 => return Err("it's turned".into()),
                 Some(card) => card.ask(&reader, vs)?,
-                None => Pictures::ask(&reader, vs, gpu.is_none(), turn).map_err(|_| "Windows has no decoder for this video.")?,
+                None => Pictures::ask(&mut reader, vs, gpu.is_none(), turn).map_err(|_| "Windows has no decoder for this video.")?,
             });
             let picture = |card: &mut Option<&mut CardFrames>, pictures: &Pictures, s: &IMFSample| -> Result<Output, String> {
                 Ok(match card {
@@ -1173,7 +1172,7 @@ pub(crate) mod mf {
             let (late, _) = crate::mp4meta::starts_at(path);
             if start > 0. {
                 // (A file that can't jump is read from its beginning up to there.)
-                let _ = reader.SetCurrentPosition(&GUID::zeroed(), &position((start * 1e7) as i64 + late));
+                let _ = reader.jump((start * 1e7) as i64 + late);
             }
             let mut sounds = std::collections::VecDeque::<(f64, Audio)>::new();
             let mut open = 1 + audio.count();
@@ -1195,7 +1194,7 @@ pub(crate) mod mf {
                         pictures.fitted(&reader, vs, None)
                     }).map_err(e)?.into();
                 }
-                let Some((idx, flags, time, sample)) = next_sample(&reader, seen)? else { break };
+                let Some((idx, flags, time, sample)) = next_sample(&mut reader, seen)? else { break };
                 seen = seen.max(time);
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     let _ = reader.SetStreamSelection(idx, false);
@@ -1680,7 +1679,7 @@ pub(crate) mod mf {
     }
 
     /// A position for the source reader (100 ns units).
-    fn position(t: i64) -> windows::Win32::System::Com::StructuredStorage::PROPVARIANT {
+    pub(crate) fn position(t: i64) -> windows::Win32::System::Com::StructuredStorage::PROPVARIANT {
         let mut pv = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::default();
         unsafe {
             let inner = &mut *pv.Anonymous.Anonymous;
@@ -2002,12 +2001,8 @@ pub(crate) mod mf {
         h264_header(&stored).map(|i| i.matrix)
     }
 
-    /// The part of an H.264 file that says how its pictures are stored.
     unsafe fn h264_header(stored: &IMFMediaType) -> Option<rusty_h264_decoder::StreamInfo> {
-        let mut head = vec![0; stored.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()? as usize];
-        stored.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut head, None).ok()?;
-        let at = head.windows(4).position(|b| b[..3] == [0, 0, 1] && b[3] & 0x1F == 7)?;
-        rusty_h264_decoder::StreamInfo::parse(&head[at + 3..]).ok()
+        crate::reading::h264_says(&crate::reading::h264_head(stored)?)
     }
 
     /// No other frame rate than the file's own pictures. The graphics card's converter makes as many
@@ -2066,7 +2061,12 @@ pub(crate) mod mf {
         /// Ask for pictures in the screen's colours. Windows' converter on the processor (`soft`)
         /// takes every video for limited range, and one of more than 576 rows for BT.709. Where the
         /// file says something else, the pictures are converted here.
-        unsafe fn ask(reader: &IMFSourceReader, stream: u32, soft: bool, turn: u8) -> windows::core::Result<Pictures> {
+        unsafe fn ask(reader: &mut Reader, stream: u32, soft: bool, turn: u8) -> windows::core::Result<Pictures> {
+            if let Some((_, h)) = if soft { reader.decodes_here(stream)? } else { None } {
+                let says = h264_header(&reader.GetNativeMediaType(stream, 0)?);
+                let (matrix, full) = (stored_matrix(reader, stream).unwrap_or(2), says.is_some_and(|s| s.full_range));
+                return Pictures::given(reader, stream, Some(crate::gpu::Yuv::new(matrix, full, h)), turn);
+            }
             let set = |subtype: &GUID, size: Option<u64>| {
                 let want = MFCreateMediaType()?;
                 want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -2080,8 +2080,7 @@ pub(crate) mod mf {
                 let cur = reader.GetCurrentMediaType(stream)?;
                 let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
                 let h = size as u32;
-                // Columns on the left or rows at the top that aren't shown: Windows' converter is not
-                // left to cut them off, the pictures are cut here.
+                // (Columns on the left or rows at the top that aren't shown: they're cut off here.)
                 let (x, y, ..) = shown_area(reader, stream, &cur, (size >> 32) as u32, h);
                 let matrix = stored_matrix(reader, stream).unwrap_or(2);
                 let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
@@ -2111,7 +2110,11 @@ pub(crate) mod mf {
             Pictures::given(reader, stream, None, turn)
         }
 
-        unsafe fn given(reader: &IMFSourceReader, stream: u32, own: Option<crate::gpu::Yuv>, turn: u8) -> windows::core::Result<Pictures> {
+        unsafe fn given(reader: &Reader, stream: u32, own: Option<crate::gpu::Yuv>, turn: u8) -> windows::core::Result<Pictures> {
+            if let Some((w, h)) = reader.size_here() {
+                let area = (0, 0, w, h);
+                return Ok(Pictures { w, h, stride: w as i32, area, own, coded: (w, h), whole: area, want: None, turn });
+            }
             let cur = reader.GetCurrentMediaType(stream)?;
             let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
             let (w, h) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
@@ -2121,7 +2124,7 @@ pub(crate) mod mf {
         }
 
         /// The same after the reader changed them by itself.
-        unsafe fn again(&self, reader: &IMFSourceReader, stream: u32) -> windows::core::Result<Pictures> {
+        unsafe fn again(&self, reader: &Reader, stream: u32) -> windows::core::Result<Pictures> {
             let now = Pictures::given(reader, stream, self.own, self.turn)?;
             // (They're still the size that was asked for: the file's area is in its own size.)
             let kept = self.want.is_some() && (now.w, now.h) == (self.w, self.h);
@@ -2129,7 +2132,7 @@ pub(crate) mod mf {
         }
 
         /// The shown part at `want` pixels, made by the graphics card, or as it is.
-        unsafe fn fitted(&self, reader: &IMFSourceReader, stream: u32, want: Option<(u32, u32)>) -> windows::core::Result<Pictures> {
+        unsafe fn fitted(&self, reader: &Reader, stream: u32, want: Option<(u32, u32)>) -> windows::core::Result<Pictures> {
             let ((cw, ch), (x, y, aw, ah)) = (self.coded, self.whole);
             let part = |v: u32, to: u32, of: u32| (u64::from(v) * u64::from(to) / u64::from(of)) as u32;
             let made = want.map(|s| crate::gpu::turned_size(s, self.turn));
@@ -2264,7 +2267,7 @@ pub(crate) mod mf {
     /// A video's decoder, kept open: its pictures from wherever asked, upright and in the screen's
     /// colours. For the thread that opened it.
     pub struct Stills {
-        reader: IMFSourceReader,
+        reader: Reader,
         /// The one of its streams that is read.
         stream: u32,
         pictures: Pictures,
@@ -2310,9 +2313,9 @@ pub(crate) mod mf {
                 } else {
                     attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
                 }
-                let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(e)?;
+                let mut reader = Reader::new(MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(e)?);
                 let stream = first_pictures(&reader, path)?;
-                let mut pictures = Pictures::ask(&reader, stream, gpu.is_none(), crate::marks::of(path).turn).map_err(e)?;
+                let mut pictures = Pictures::ask(&mut reader, stream, gpu.is_none(), crate::marks::of(path).turn).map_err(e)?;
                 if gpu.is_some() {
                     if let Some(want) = room.smaller(pictures.whole_size()) {
                         pictures = pictures.fitted(&reader, stream, Some(want)).or_else(|_| pictures.fitted(&reader, stream, None)).map_err(e)?;
@@ -2326,7 +2329,7 @@ pub(crate) mod mf {
 
         /// Read on from the key picture at or before `time` (100 ns).
         pub fn jump(&mut self, time: i64) -> Result<(), String> {
-            unsafe { self.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position((time.max(0) + self.late).min(self.length.saturating_sub(10_000).max(0)))).map_err(|e| e.to_string()) }
+            unsafe { self.reader.jump((time.max(0) + self.late).min(self.length.saturating_sub(10_000).max(0))).map_err(|e| e.to_string()) }
         }
 
         /// The next picture and its time, until the video ends.
@@ -2334,10 +2337,7 @@ pub(crate) mod mf {
             let e = |e: windows::core::Error| e.to_string();
             unsafe {
                 loop {
-                    let mut flags = 0u32;
-                    let mut time = 0i64;
-                    let mut sample: Option<IMFSample> = None;
-                    self.reader.ReadSample(self.stream, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(e)?;
+                    let (_, flags, time, sample) = self.reader.read(self.stream).map_err(e)?;
                     if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                         return Ok(None);
                     }

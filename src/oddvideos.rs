@@ -72,12 +72,12 @@ fn stored(file: &Path, more: &[u8]) -> Vec<Track> {
     out.into_iter().map(|t| t.2).collect()
 }
 
-/// An MKV file of these tracks. (Every packet is marked as a key picture.)
+/// An MKV file of these tracks, with 30 pictures a second. (Every packet is marked as a key picture.)
 fn mkv(file: &Path, tracks: &[Track]) {
     let mut all: Vec<(i64, usize, &[u8])> = tracks.iter().enumerate().flat_map(|(n, t)| t.packets.iter().map(move |p| (p.0, n, &p.1[..]))).collect();
     all.sort_by_key(|p| p.0);
     let long = all.last().unwrap().0 as f64 + 33.;
-    let head: Vec<u8> = tracks.iter().enumerate().flat_map(|(n, t)| el(0xAE, &[num(0xD7, n as u64 + 1), num(0x73C5, n as u64 + 1), num(0x9C, 0), t.head.clone()].concat())).collect();
+    let head: Vec<u8> = tracks.iter().enumerate().flat_map(|(n, t)| el(0xAE, &[num(0xD7, n as u64 + 1), num(0x73C5, n as u64 + 1), num(0x9C, 0), num(0x23_E383, 33_333_333), t.head.clone()].concat())).collect();
     let mut body = [el(0x1549_A966, &[num(0x2A_D7B1, 1_000_000), real(0x4489, long), el(0x4D80, b"test"), el(0x5741, b"test")].concat()), el(0x1654_AE6B, &head)].concat();
     for part in all.chunk_by(|a, b| a.0 / 1000 == b.0 / 1000) {
         let start = part[0].0;
@@ -404,4 +404,30 @@ fn every_mark_makes_pictures_upright() {
         std::fs::remove_file(mkv).unwrap();
     }
     [file, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+}
+
+/// Columns on the left and rows at the top that aren't shown: no way to read it shows them or loses
+/// others for them, also from a place in the middle.
+#[test]
+fn hidden_edges_stay_hidden() {
+    let _s = mf::Session::start().unwrap();
+    let file = temp("hidden");
+    exact_pictures(&file, 640, 368, Kind { before: 4, ..PLAIN }, &[Look { colours: &THREE, ..HD }; 12]);
+    let part = file.with_extension("part.mp4");
+    convert::convert(&file, &part, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 0.2, end: 0., fps: 10., sound: true, ffmpeg: None }).unwrap();
+    for (file, count) in [(&file, 12), (&part, 6)] {
+        for (way, pictures) in seen(file) {
+            assert_eq!(pictures.len(), count, "{way}");
+            for p in &pictures {
+                assert_eq!((p.1, p.2), (632, 360), "{way}");
+                for (x, n) in [(2, 0), (500, 1), (997, 2)] {
+                    for y in [3, 996] {
+                        let c = at(p, x, y);
+                        assert!((0..3).all(|i| c[i].abs_diff(THREE[n][i]) < 25), "{way}: {c:?} at {x}, {y}");
+                    }
+                }
+            }
+        }
+        std::fs::remove_file(file).unwrap();
+    }
 }

@@ -614,6 +614,68 @@ pub(crate) mod playback {
         }
     }
 
+    /// Decoded pictures in the order they're shown, each with its time. Some files give times in the
+    /// order of decoding, also when that's another one: a picture gets the earliest time that is left.
+    pub(crate) struct Timed {
+        decoder: Decoder,
+        stamps: VecDeque<f64>,
+        last: f64,
+        decoded: usize,
+    }
+
+    impl Timed {
+        pub(crate) fn new(says: &StreamInfo) -> Timed {
+            Timed { decoder: Decoder::new(says), stamps: VecDeque::new(), last: 0., decoded: 0 }
+        }
+
+        /// The units that come before all pictures.
+        pub(crate) fn head<'a>(&mut self, units: impl Iterator<Item = &'a [u8]>) -> Result<(), String> {
+            units.into_iter().try_for_each(|unit| self.decoder.decode(unit).map(|_| ()))
+        }
+
+        /// Takes the units of the picture at `pts`, and gives those that are ready.
+        pub(crate) fn take<'a>(&mut self, units: impl Iterator<Item = &'a [u8]>, pts: f64) -> Result<Vec<(f64, YuvFrame)>, String> {
+            if self.stamps.len() >= 256 {
+                return Err("Too many packets without a picture".into());
+            }
+            self.stamps.insert(self.stamps.partition_point(|t| *t <= pts), pts);
+            let prior = std::mem::replace(&mut self.last, pts);
+            let mut ready = Vec::new();
+            for unit in units {
+                let made = self.decoder.decode(unit);
+                // Windows may be able to play what can't be decoded here from the beginning on.
+                // Later on, damaged pictures are left out.
+                if let Some(e) = made.as_ref().err().cloned().or_else(|| self.decoder.error()).filter(|_| self.decoded == 0) {
+                    return Err(e);
+                }
+                for frame in made.unwrap_or_default() {
+                    self.decoded += 1;
+                    ready.push((self.stamps.pop_front().unwrap_or(pts), frame));
+                }
+            }
+            // Nothing comes of this packet, or of the one before: its time isn't for another picture.
+            while self.stamps.len() > self.decoder.pending() {
+                let lost = [pts, prior].iter().find_map(|lost| self.stamps.iter().position(|t| t == lost));
+                self.stamps.remove(lost.unwrap_or(self.stamps.len() - 1));
+            }
+            Ok(ready)
+        }
+
+        /// The pictures that are left at the end.
+        pub(crate) fn end(&mut self) -> Result<Vec<(f64, YuvFrame)>, String> {
+            let made = self.decoder.flush();
+            if let Some(e) = self.decoder.error().filter(|_| self.decoded == 0) {
+                return Err(e);
+            }
+            self.decoded += made.len();
+            Ok(made.into_iter().map(|frame| (self.stamps.pop_front().unwrap_or(self.last), frame)).collect())
+        }
+
+        pub(crate) fn recycle(&mut self, frame: YuvFrame) {
+            self.decoder.recycle(frame);
+        }
+    }
+
     fn eight(f: &YuvFrame16) -> YuvFrame {
         let plane = |values: &[u16], bits: u8| {
             let less = bits.saturating_sub(8);
@@ -767,10 +829,8 @@ pub(crate) mod playback {
             .ok_or("Missing AVC configuration")?;
         let (length, first) = config(&extra.data).ok_or("Missing AVC configuration")?;
         let says = StreamInfo::parse(first.first().ok_or("Missing AVC configuration")?).map_err(|e| format!("{e:?}"))?;
-        let mut decoder = Decoder::new(&says);
-        for unit in first {
-            decoder.decode(unit)?;
-        }
+        let mut pictures = Timed::new(&says);
+        pictures.head(first.into_iter())?;
         let colours = Yuv::new(says.matrix, says.full_range, says.height as u32);
         let turn = crate::marks::of(path).turn;
         // Only Windows' reader mixes several sound tracks. (If Windows fails: one is better than none.)
@@ -798,17 +858,17 @@ pub(crate) mod playback {
         let mut count = 0;
         // The last picture before `start`: the one to show when no other comes after it.
         let mut before = None;
-        let mut show = |decoder: &mut Decoder, frame: YuvFrame, pts: f64, sounds: &mut VecDeque<(f64, Audio)>| -> Result<bool, String> {
+        let mut show = |pictures: &mut Timed, frame: YuvFrame, pts: f64, sounds: &mut VecDeque<(f64, Audio)>| -> Result<bool, String> {
             if pts < start {
                 if let Some(old) = before.replace(frame) {
-                    decoder.recycle(old);
+                    pictures.recycle(old);
                 }
                 return Ok(emit(pts, Output::Progress));
             }
             count += 1;
             // Before its sound is given: when it can't be shown, Windows starts over.
             let picture = convert(&frame, colours, turn)?;
-            decoder.recycle(frame);
+            pictures.recycle(frame);
             while sounds.front().is_some_and(|(t, _)| *t <= pts + 0.10) {
                 let (time, block) = sounds.pop_front().unwrap();
                 if !emit(time, Output::Sound(block)) {
@@ -818,11 +878,6 @@ pub(crate) mod playback {
             Ok(emit(pts, picture))
         };
         // The callback for progress also services cancellation while seeking.
-        // Some demuxers supply decode-order times even for B frames. The decoder
-        // already emits display order, so pair it with the earliest outstanding PTS.
-        let mut stamps = VecDeque::<f64>::new();
-        let mut last = 0.;
-        let mut decoded = 0;
         while let Some(packet) = reader.next_packet().map_err(|e| e.to_string())? {
             if packet.track_id == id {
                 keyed = keyed || is_key(&packet.data, length);
@@ -830,29 +885,10 @@ pub(crate) mod playback {
                     continue;
                 }
                 let pts = clock.calc_time_saturating(packet.pts).as_secs_f64();
-                if stamps.len() >= 256 {
-                    return Err("Too many packets without a picture".into());
-                }
-                stamps.insert(stamps.partition_point(|t| *t <= pts), pts);
-                let prior = std::mem::replace(&mut last, pts);
-                for unit in units(&packet.data, length) {
-                    let made = decoder.decode(unit);
-                    // Windows may be able to play what can't be decoded here from the beginning on.
-                    // Later on, damaged pictures are left out.
-                    if let Some(e) = made.as_ref().err().cloned().or_else(|| decoder.error()).filter(|_| decoded == 0) {
-                        return Err(e);
+                for (t, frame) in pictures.take(units(&packet.data, length), pts)? {
+                    if !show(&mut pictures, frame, t, &mut sounds)? {
+                        return Ok(());
                     }
-                    for frame in made.unwrap_or_default() {
-                        decoded += 1;
-                        if !show(&mut decoder, frame, stamps.pop_front().unwrap_or(pts), &mut sounds)? {
-                            return Ok(());
-                        }
-                    }
-                }
-                // Nothing comes of this packet, or of the one before: its time isn't for another picture.
-                while stamps.len() > decoder.pending() {
-                    let lost = [pts, prior].iter().find_map(|lost| stamps.iter().position(|t| t == lost));
-                    stamps.remove(lost.unwrap_or(stamps.len() - 1));
                 }
             } else if let Some((aid, base, dec)) = audio.as_mut() {
                 if packet.track_id != *aid {
@@ -876,17 +912,12 @@ pub(crate) mod playback {
                 }
             }
         }
-        let made = decoder.flush();
-        if let Some(e) = decoder.error().filter(|_| decoded == 0) {
-            return Err(e);
-        }
-        for frame in made {
-            decoded += 1;
-            if !show(&mut decoder, frame, stamps.pop_front().unwrap_or(last), &mut sounds)? {
+        for (t, frame) in pictures.end()? {
+            if !show(&mut pictures, frame, t, &mut sounds)? {
                 return Ok(());
             }
         }
-        if decoded == 0 {
+        if pictures.decoded == 0 {
             return Err("No decodable frames".into());
         }
         if count == 0 {

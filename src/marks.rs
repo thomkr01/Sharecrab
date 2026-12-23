@@ -99,6 +99,20 @@ fn tracks(path: &Path) -> Option<Vec<u8>> {
     None
 }
 
+/// A unit of H.264 without the fillers in it: a 3 after two zeros is only there so that they aren't taken
+/// for the start of the next one.
+#[cfg(windows)]
+pub fn unescaped(unit: &[u8]) -> Vec<u8> {
+    let mut zeros = 0;
+    let mut out = unit.to_vec();
+    out.retain(|&b| {
+        let filler = zeros >= 2 && b == 3;
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        !filler
+    });
+    out
+}
+
 /// Those of an MKV or WebM file. None: it's no such file.
 fn mkv(path: &Path) -> Option<Marks> {
     let tracks = tracks(path)?;

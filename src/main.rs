@@ -132,6 +132,8 @@ mod updates;
 mod movie;
 #[cfg(target_os = "linux")]
 mod mp4file;
+#[cfg(windows)]
+mod reading;
 mod mp4meta;
 mod marks;
 mod upload;
