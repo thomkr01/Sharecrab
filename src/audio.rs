@@ -199,7 +199,7 @@ fn capture(source: Source, track: usize, clock: Arc<RecClock>, volume: f32, stop
 /// another one now. A microphone chosen by name is never replaced by another one. `told`: the
 /// person knows that the microphone is missing (kept by the caller, so it's said once).
 #[cfg(windows)]
-pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chunk>, told: Arc<AtomicBool>) -> AudioRec {
+pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chunk>, told: Arc<AtomicBool>) -> Listening {
     let stop = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
     for (track, (source, volume)) in sources.into_iter().enumerate() {
@@ -231,7 +231,20 @@ pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chun
             threads.push(t);
         }
     }
-    AudioRec { stop, threads }
+    Listening(Some(AudioRec { stop, threads }))
+}
+
+/// Hears nothing more once it's dropped. Windows can take a second to close a device, and a recording
+/// that starts must not wait for it: that's done apart, and Sharecrab's end waits for it.
+pub struct Listening(Option<AudioRec>);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        if let Some(rec) = self.0.take() {
+            rec.stop.store(true, Ordering::SeqCst);
+            crate::tasks::spawn(move || drop(rec));
+        }
+    }
 }
 
 fn without_microphone(why: &str) -> String {
