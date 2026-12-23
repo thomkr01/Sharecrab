@@ -1721,6 +1721,9 @@ pub(crate) mod viewer {
         scrub: Option<Scrub>,
         /// It was asked to close with an edit that isn't saved: that's a question, or it's being saved.
         closes: bool,
+        /// Esc or Cancel was pressed on an edit that isn't saved: the same question is asked, and the
+        /// window stays.
+        quits: bool,
         media: Media,
         /// A picture is being read. One at a time: stepping fast doesn't pile up work.
         loading: bool,
@@ -1748,7 +1751,7 @@ pub(crate) mod viewer {
             // (Until the window is laid out.)
             let (all, k) = (window.viewport_size(), window.scale_factor());
             let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::H264 };
+            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::H264 };
             viewer.load(window, cx);
             viewer
         }
@@ -1941,9 +1944,16 @@ pub(crate) mod viewer {
         fn answer_close(&mut self, choice: usize, window: &mut Window, cx: &mut Context<Self>) {
             window.focus(&self.focus, cx);
             match choice {
-                0 => self.set_closes(false, window),
-                1 => window.remove_window(),
-                _ => self.save_edit(Format::H264, window, cx),
+                0 => {
+                    self.quits = false;
+                    self.set_closes(false, window);
+                }
+                1 if self.closes => window.remove_window(),
+                1 => self.drop_edit(),
+                _ => {
+                    self.quits = false;
+                    self.save_edit(Format::H264, window, cx);
+                }
             }
             cx.notify();
         }
@@ -1987,6 +1997,7 @@ pub(crate) mod viewer {
 
         /// Leave the editor, if it's open.
         fn end_edit(&mut self) {
+            self.quits = false;
             if let Some(mut edit) = self.edit.take() {
                 self.retired.extend(edit.close());
             }
@@ -2230,11 +2241,9 @@ pub(crate) mod viewer {
                 }
                 // (The button itself: its list does the rest.)
                 SAVE_AS => {}
-                _ => {
-                    video.view.levels = None;
-                    video.again();
-                    self.end_edit();
-                }
+                // Cancel (also by Esc) asks first when there's something to lose.
+                _ if edit.list.changed() => self.quits = true,
+                _ => self.drop_edit(),
             }
         }
 
@@ -2269,8 +2278,18 @@ pub(crate) mod viewer {
             window.toggle_fullscreen();
         }
 
+        /// The question about an edit that isn't saved is up: the window or the editor is to go.
         fn asks_to_close(&self) -> bool {
-            self.closes && self.edit.as_ref().is_some_and(|e| e.saving.is_none())
+            (self.closes || self.quits) && self.edit.as_ref().is_some_and(|e| e.saving.is_none())
+        }
+
+        /// Leave the editor without saving: the video plays as it is in the file.
+        fn drop_edit(&mut self) {
+            if let Media::Video(video) = &mut self.media {
+                video.view.levels = None;
+                video.again();
+            }
+            self.end_edit();
         }
 
         fn key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
