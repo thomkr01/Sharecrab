@@ -541,9 +541,15 @@ fn restore_shortcuts(p: &Places) -> Result<(), String> {
 
 // ---------------------------------------------------------------- install
 
+/// Setups that would write the same files beside the installed program take turns, until this is dropped.
+fn turn(p: &Places) -> crate::sys::files::Placing {
+    crate::sys::files::Placing::start(&p.exe())
+}
+
 /// Put the program `from` beside the installed one and try it there, for the swap in `install` and
 /// `update`. The installed one runs on. Done already: nothing happens.
 pub fn prepare(p: &Places, from: &Path) -> Result<(), String> {
+    let _turn = turn(p);
     std::fs::read(from).and_then(|program| Swap::new(&p.exe()).prepare(&program)).map_err(|e| format!("Couldn't copy Sharecrab into {}: {e}", p.dir.display()))
 }
 
@@ -557,6 +563,7 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     if crate::updates::held(&crate::updates::setup_name()) {
         return Err("Sharecrab is being updated right now. Try again in a moment.".into());
     }
+    let _turn = turn(p);
     let new = !same_path(from, &exe);
     // Over an installed copy: an update, said when Sharecrab's window next opens.
     let updating = new && installed_version(p).is_some();
@@ -661,6 +668,7 @@ impl takeover::Place for Taking<'_> {
 
 /// The setup `from` takes the installed Sharecrab's place (see `takeover::update`).
 pub fn update(p: &Places, from: &Path, args: &[&str], up: impl FnOnce()) -> Updated {
+    let _turn = turn(p);
     takeover::update(&Taking { p, exe: p.exe(), from }, from, args, up)
 }
 
