@@ -101,7 +101,7 @@ pub fn call_off(since: Instant) -> bool {
     LEAVING.store(true, Ordering::SeqCst);
     sharecrab_picker::call_off();
     super::menu::call_off();
-    capture::ASKING.load(Ordering::SeqCst) && since.elapsed() > Duration::from_secs(3)
+    capture::ASKING.load(Ordering::SeqCst) > 0 && since.elapsed() > Duration::from_secs(3)
 }
 
 pub fn shutdown() {

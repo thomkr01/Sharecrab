@@ -5,9 +5,13 @@
 use std::{
     os::fd::OwnedFd,
     path::{Path, PathBuf},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use ashpd::{
     Error,
     desktop::{
@@ -19,7 +23,7 @@ use ashpd::{
     },
     zbus,
 };
-use futures_lite::future::block_on;
+use futures_lite::future::{self, block_on};
 
 use super::{film, portal};
 use crate::{NoPicture, Picture, Screen};
@@ -44,7 +48,7 @@ pub fn picture(screens: &[Screen], pointer: bool) -> Result<Vec<Picture>> {
         drawn: pointer,
         told: false,
     };
-    let films = film::cast::films(screens, pointer)?;
+    let films = film::cast::films(screens, pointer, &AtomicBool::new(false))?;
     let picture = |(screen, film): (&Screen, film::cast::Cast)| {
         Ok(Picture {
             screen: screen.clone(),
@@ -72,11 +76,41 @@ pub fn pointed(screens: &[Screen], pointer: bool) -> Result<Option<Picture>> {
 /// Asks for all screens, with the answer from last time if the screens are the
 /// same. The sharing ends when the connection is dropped, and that has to be
 /// after the pictures, so it comes along.
-pub fn share(screens: &[Screen], pointer: CursorMode) -> Result<(Vec<Stream>, Shared)> {
-    block_on(async {
+///
+/// Nobody is asked any more once it is `called_off`: set that before `take_back`.
+pub fn share(
+    screens: &[Screen],
+    pointer: CursorMode,
+    called_off: &AtomicBool,
+) -> Result<(Vec<Stream>, Shared)> {
+    let (question, taken_back) = async_channel::bounded::<()>(1);
+    {
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        ensure!(!called_off.load(Ordering::SeqCst), NoPicture::Refused);
+        open.push(question);
+    }
+    let answer = async {
         let connection = portal::connect().await?;
         portal::unless_gone(&connection, ask(&connection, screens, pointer)).await
-    })
+    };
+    let taken_back = async move {
+        // Nothing is ever sent: it ends when the other side is dropped.
+        let _ = taken_back.recv().await;
+        bail!(NoPicture::Refused)
+    };
+    let answer = block_on(future::or(answer, taken_back));
+    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    open.retain(|open| !open.is_closed());
+    answer
+}
+
+/// The questions that the person has not answered yet.
+static OPEN: Mutex<Vec<async_channel::Sender<()>>> = Mutex::new(Vec::new());
+
+/// Takes back the questions that are open now, as if the person had said no. The desktop closes one
+/// when its connection ends.
+pub fn take_back() {
+    OPEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
 }
 
 async fn ask(

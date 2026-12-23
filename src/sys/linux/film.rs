@@ -44,9 +44,9 @@ fn parts(area: Rect) -> Result<Vec<Part>, Error> {
 }
 
 impl Films {
-    fn open(area: Rect, parts: Vec<Part>, pointer: Pointer) -> Result<Films, Error> {
+    fn open(area: Rect, parts: Vec<Part>, pointer: Pointer, called_off: &AtomicBool) -> Result<Films, Error> {
         let screens: Vec<_> = parts.iter().map(|p| p.screen.clone()).collect();
-        let films = film::open(&screens, pointer)?;
+        let films = super::capture::asking(|| film::open(&screens, pointer, called_off))?;
         let filmed: u64 = parts.iter().map(|p| u64::from(p.from.width) * u64::from(p.from.height)).sum();
         Ok(Films { parts: parts.into_iter().zip(films).collect(), gaps: filmed < area.w as u64 * area.h as u64 })
     }
@@ -60,7 +60,7 @@ impl Films {
             let fits = p.from.x as u32 + p.from.width <= screen.pixels.0 && p.from.y as u32 + p.from.height <= screen.pixels.1;
             fits.then(|| Part { screen: screen.clone(), ..p.clone() })
         };
-        Self::open(area, parts.iter().filter_map(still).collect(), pointer)
+        Self::open(area, parts.iter().filter_map(still).collect(), pointer, &AtomicBool::new(false))
     }
 
     /// When the newest picture was on the screen, if there is a new one.
@@ -96,9 +96,10 @@ impl Films {
 /// Opened by `prepare` for the recording that starts now.
 static READY: Mutex<Option<(Rect, Pointer, Films)>> = Mutex::new(None);
 
-/// Opens the films for a recording before it starts: the desktop can ask the person first.
-pub fn prepare(area: Rect, pointer: Pointer) -> Result<(), Error> {
-    let films = Films::open(area, parts(area)?, pointer)?;
+/// Opens the films for a recording before it starts: the desktop can ask the person first, but not any
+/// more once it was `called_off`.
+pub fn prepare(area: Rect, pointer: Pointer, called_off: &AtomicBool) -> Result<(), Error> {
+    let films = Films::open(area, parts(area)?, pointer, called_off)?;
     ready().replace((area, pointer, films));
     Ok(())
 }
@@ -137,7 +138,7 @@ pub fn capture_loop(
     let pointer = Pointer { drawn: cursor, told: extras.highlight };
     let (mut cam_was, mut ring_was) = (0u64, None);
     let prepared = ready().take().filter(|r| (r.0, r.1) == (area, pointer)).map(|r| r.2);
-    let mut films = prepared.or_else(|| told(parts(area).and_then(|parts| Films::open(area, parts, pointer))));
+    let mut films = prepared.or_else(|| told(parts(area).and_then(|parts| Films::open(area, parts, pointer, &AtomicBool::new(false)))));
     let mut wanted: Vec<Part> = films.iter().flat_map(|f| &f.parts).map(|(part, _)| part.clone()).collect();
     let mut tried = Instant::now();
     // A picture came; the screens' newest one isn't in a frame yet, and is from then.

@@ -2,7 +2,10 @@
 //! changed, so a screen that stands still costs nothing. The way is screen sharing, on
 //! the desktops that share all their screens together (GNOME and KDE).
 
-use std::{sync::OnceLock, time::Instant};
+use std::{
+    sync::{OnceLock, atomic::AtomicBool},
+    time::Instant,
+};
 
 use anyhow::{Context, Result, ensure};
 
@@ -72,13 +75,19 @@ pub fn is_asked_for() -> bool {
     *ASKED_FOR.get_or_init(|| session() == Some(Session::Wayland) && !copy::can())
 }
 
-/// Films these screens, in this order. The first picture can take a moment.
-pub fn open(screens: &[Screen], pointer: Pointer) -> Result<Vec<Box<dyn Film>>> {
+/// Closes the desktop's question about a film. Set its `called_off` first.
+pub fn take_back() {
+    super::cast::take_back();
+}
+
+/// Films these screens, in this order. The first picture can take a moment. Once it is `called_off`,
+/// the person is not asked any more, and it fails.
+pub fn open(screens: &[Screen], pointer: Pointer, called_off: &AtomicBool) -> Result<Vec<Box<dyn Film>>> {
     ensure!(!screens.is_empty(), "no screen to film");
     match session().context(NO_DESKTOP)? {
         // (It always tells the place.)
         Session::X11 => x11::open(screens, pointer.drawn),
-        Session::Wayland if is_asked_for() => cast::open(screens, pointer),
+        Session::Wayland if is_asked_for() => cast::open(screens, pointer, called_off),
         Session::Wayland => copy::open(screens, pointer),
     }
 }

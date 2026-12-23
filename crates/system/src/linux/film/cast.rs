@@ -5,7 +5,10 @@
 use std::{
     mem::offset_of,
     slice,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -37,7 +40,7 @@ use rustix::time::{ClockId, clock_gettime};
 
 use super::{Film, Memory, Order, Pointer, x11};
 use crate::{
-    Picture, Place, Screen,
+    NoPicture, Picture, Place, Screen,
     system::{cast, pixels, wayland},
 };
 
@@ -47,18 +50,23 @@ const LONGEST_WAIT: Duration = Duration::from_secs(3);
 const BESIDE_POINTER: Duration = Duration::from_millis(100);
 
 /// Can wait for the person, the first time and after a change of the screens.
-pub fn open(screens: &[Screen], pointer: Pointer) -> Result<Vec<Box<dyn Film>>> {
+pub fn open(
+    screens: &[Screen],
+    pointer: Pointer,
+    called_off: &AtomicBool,
+) -> Result<Vec<Box<dyn Film>>> {
     let boxed = |film| Box::new(film) as Box<dyn Film>;
-    Ok(films(screens, pointer)?.into_iter().map(boxed).collect())
+    let films = films(screens, pointer, called_off)?;
+    Ok(films.into_iter().map(boxed).collect())
 }
 
-pub fn films(screens: &[Screen], pointer: Pointer) -> Result<Vec<Cast>> {
+pub fn films(screens: &[Screen], pointer: Pointer, called_off: &AtomicBool) -> Result<Vec<Cast>> {
     let mode = if pointer.drawn {
         CursorMode::EMBEDDED
     } else {
         CursorMode::HIDDEN
     };
-    let (shown, running) = start(screens, mode)?;
+    let (shown, running) = start(screens, mode, called_off)?;
     let end = Instant::now() + LONGEST_WAIT;
     for shown in &shown {
         shown.wait(end)?;
@@ -66,11 +74,12 @@ pub fn films(screens: &[Screen], pointer: Pointer) -> Result<Vec<Cast>> {
     // A sharing of its own, as a desktop that tells the pointer beside the pictures sends fewer of them.
     // The film goes on without it.
     let place = || {
-        start(screens, CursorMode::METADATA)
+        start(screens, CursorMode::METADATA, called_off)
             .inspect_err(|error| log::warn!("no place of the pointer: {error:#}"))
             .ok()
     };
     let pointing = pointer.told.then(place).flatten();
+    ensure!(!called_off.load(Ordering::SeqCst), NoPicture::Refused);
     let films = shown.into_iter().enumerate().map(|(index, shown)| {
         Ok(Cast {
             shown,
@@ -88,7 +97,8 @@ pub fn films(screens: &[Screen], pointer: Pointer) -> Result<Vec<Cast>> {
 /// With several screens, GNOME can send the place of the pointer again and again, and put off the
 /// picture each time. Then the screen is shared once more without that place.
 pub fn pointed(screens: &[Screen], pointer: bool) -> Result<Option<Picture>> {
-    let (shown, running) = start(screens, CursorMode::METADATA)?;
+    let asked_for = AtomicBool::new(false);
+    let (shown, running) = start(screens, CursorMode::METADATA, &asked_for)?;
     let end = Instant::now() + LONGEST_WAIT;
     let (screen, shown) = loop {
         let mut both = screens.iter().zip(&shown);
@@ -121,7 +131,7 @@ pub fn pointed(screens: &[Screen], pointer: bool) -> Result<Option<Picture>> {
             drawn: pointer,
             told: false,
         };
-        let films = films(slice::from_ref(screen), pointer)?;
+        let films = films(slice::from_ref(screen), pointer, &asked_for)?;
         films.first().context("no screen")?.picture()?
     };
     Ok(Some(Picture {
@@ -130,9 +140,13 @@ pub fn pointed(screens: &[Screen], pointer: bool) -> Result<Option<Picture>> {
     }))
 }
 
-fn start(screens: &[Screen], pointer: CursorMode) -> Result<(Vec<Arc<Shown>>, Arc<Running>)> {
+fn start(
+    screens: &[Screen],
+    pointer: CursorMode,
+    called_off: &AtomicBool,
+) -> Result<(Vec<Arc<Shown>>, Arc<Running>)> {
     // The answer is kept for all screens together, so all of them are shared.
-    let (streams, shared) = cast::share(&wayland::screens()?, pointer)?;
+    let (streams, shared) = cast::share(&wayland::screens()?, pointer, called_off)?;
     let node = |screen: &Screen| {
         let place = Some((screen.place.x, screen.place.y));
         let found = streams.iter().find(|stream| stream.position() == place);

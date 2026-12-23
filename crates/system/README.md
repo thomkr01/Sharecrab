@@ -26,7 +26,7 @@ Linux.
 | Part | Functions |
 | --- | --- |
 | `screens` | `can()`, `list()`, `picture(pointer)`, `can_follow()`, `part(screen, place)` |
-| `film` | `can()`, `can_point()`, `open(screens, pointer)`, then for each screen `look()`, `read(part, into, stride)` and `pointer()` |
+| `film` | `can()`, `can_point()`, `open(screens, pointer, called_off)`, `take_back()`, then for each screen `look()`, `read(part, into, stride)` and `pointer()` |
 | `behind` | `can()`, `Watch::new(window, around, waker)`, then `next()` |
 | `blur` | `can()` |
 | `sound` | `microphones()`, `listen(to)`, then `rate()` and `next(wait)`; `Speaker::new(rate, channels)`, `write(samples)`, `left()`, `empty()`, `pause(paused)` |

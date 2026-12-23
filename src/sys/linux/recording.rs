@@ -11,7 +11,7 @@ use crate::overlays::recording::State;
 use crate::record::{self, Recording};
 use crate::settings::{Action, Settings};
 use crate::tasks::{self, Event, Shared};
-use sharecrab_linux::film::Pointer;
+use sharecrab_linux::film::{self as films, Pointer};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -32,8 +32,6 @@ struct Now {
     pending: Option<(Planned, Instant)>,
     /// It is starting now, which can take as long as the person needs to answer the desktop.
     starting: bool,
-    /// Called off while it was starting.
-    called_off: bool,
     recording: Option<Recording>,
     /// What it records.
     area: Option<Rect>,
@@ -43,8 +41,10 @@ struct Now {
     tip: String,
 }
 
-static NOW: Mutex<Now> = Mutex::new(Now { pending: None, starting: false, called_off: false, recording: None, area: None, finishing: Vec::new(), tip: String::new() });
+static NOW: Mutex<Now> = Mutex::new(Now { pending: None, starting: false, recording: None, area: None, finishing: Vec::new(), tip: String::new() });
 static RECORDING: AtomicBool = AtomicBool::new(false);
+/// The one that is starting was called off. (Changed only while `NOW` is locked.)
+static CALLED_OFF: AtomicBool = AtomicBool::new(false);
 
 fn now() -> MutexGuard<'static, Now> {
     NOW.lock().unwrap_or_else(|e| e.into_inner())
@@ -109,11 +109,14 @@ pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: N
     let Some(area) = area else { return true };
     let plan = Planned { area, gif, info: front, limit: settings.record_length_secs as u64 };
     match settings.record_delay_secs.min(60) as u64 {
-        0 => start(shared, plan),
+        0 => {
+            now().starting = true;
+            look_after(shared, Some(plan));
+        }
         wait => {
             now().pending = Some((plan, Instant::now() + Duration::from_secs(wait)));
             shared.send(Event::Recording(true));
-            look_after(shared);
+            look_after(shared, None);
         }
     }
     true
@@ -124,17 +127,22 @@ fn start(shared: &Arc<Shared>, Planned { area, gif, info, .. }: Planned) {
     let settings = shared.settings();
     let pointer = Pointer { drawn: settings.record_cursor, told: settings.record_highlight };
     drop(settings);
-    let started = film::prepare(crate::rec_native::recorded_area(area), pointer).map_err(|e| {
-        native::unread(&e);
-        native::why_unread()
-    });
-    let started = started.and_then(|()| record::start(shared, area, gif, info));
+    let started = film::prepare(crate::rec_native::recorded_area(area), pointer, &CALLED_OFF);
+    let started = match started {
+        // (Said already.)
+        _ if CALLED_OFF.load(Ordering::SeqCst) => Err(String::new()),
+        Ok(()) => record::start(shared, area, gif, info),
+        Err(e) => {
+            native::unread(&e);
+            Err(native::why_unread())
+        }
+    };
     if started.is_err() {
         film::forget();
     }
     let mut now = now();
     now.starting = false;
-    if std::mem::take(&mut now.called_off) {
+    if CALLED_OFF.swap(false, Ordering::SeqCst) {
         now.finishing.extend(started.map(|rec| record::abort(shared.clone(), rec)));
         drop(now);
         return over();
@@ -145,7 +153,7 @@ fn start(shared: &Arc<Shared>, Planned { area, gif, info, .. }: Planned) {
             now.area = Some(crate::rec_native::recorded_area(area));
             drop(now);
             shared.send(Event::Recording(true));
-            look_after(shared);
+            tell();
         }
         Err(e) => {
             drop(now);
@@ -161,14 +169,18 @@ fn start(shared: &Arc<Shared>, Planned { area, gif, info, .. }: Planned) {
     }
 }
 
-/// Looks 5 times a second, until the recording is over.
-fn look_after(shared: &Arc<Shared>) {
+/// Looks 5 times a second, until the recording is over. `at_once` starts first, on this thread too: the
+/// desktop can ask the person, and the one that takes the keys has to hear a stop meanwhile.
+fn look_after(shared: &Arc<Shared>, at_once: Option<Planned>) {
     tell();
     if RECORDING.swap(true, Ordering::SeqCst) {
         return;
     }
     let shared = shared.clone();
     std::thread::spawn(move || {
+        if let Some(plan) = at_once {
+            start(&shared, plan);
+        }
         while on() {
             std::thread::sleep(Duration::from_millis(200));
             let (due, ended) = {
@@ -190,7 +202,9 @@ fn look_after(shared: &Arc<Shared>) {
 
 fn over() {
     RECORDING.store(false, Ordering::SeqCst);
-    tell();
+    now().tip.clear();
+    // (Its menu can say that a recording runs while the tip never did: one that did not start.)
+    native::renew_tray();
 }
 
 /// Renews the tip in the tray when it has changed.
@@ -230,10 +244,12 @@ fn stop(shared: &Arc<Shared>) {
 fn end(shared: &Arc<Shared>, how: fn(Arc<Shared>, Recording) -> JoinHandle<()>) {
     let (pending, starting, recording) = {
         let mut now = now();
-        let starting = now.starting && !now.called_off;
-        now.called_off |= starting;
+        let starting = now.starting && !CALLED_OFF.swap(true, Ordering::SeqCst);
         (now.pending.take(), starting, now.recording.take())
     };
+    if starting {
+        films::take_back();
+    }
     if pending.is_some() || starting {
         shared.send(Event::Recording(false));
         shared.send(Event::Status("The recording was called off before it started.".into()));

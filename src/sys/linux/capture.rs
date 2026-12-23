@@ -6,7 +6,7 @@ pub use crate::capture::Rect;
 use image::RgbaImage;
 use sharecrab_linux::{around, screens, windows, Picture, Place, Screen};
 use sharecrab_picker::desk::{self, Area, Desk};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -113,14 +113,14 @@ fn around(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
     })
 }
 
-/// The desktop was asked for its pictures. Its question to the person can stay open for ever.
-pub static ASKING: AtomicBool = AtomicBool::new(false);
+/// How often the desktop is being asked for its pictures. Its question to the person can stay open for ever.
+pub static ASKING: AtomicUsize = AtomicUsize::new(0);
 
 /// Asks the desktop for something that it may ask the person about.
 pub fn asking<T>(what: impl FnOnce() -> T) -> T {
-    ASKING.store(true, Ordering::SeqCst);
+    ASKING.fetch_add(1, Ordering::SeqCst);
     let told = what();
-    ASKING.store(false, Ordering::SeqCst);
+    ASKING.fetch_sub(1, Ordering::SeqCst);
     told
 }
 
