@@ -114,6 +114,12 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
     if let Some((page, first)) = seen.clone().zip(begins()) {
         stitch.look_around(page, first);
     }
+    // What is before and after the area can tell more than the area itself. (Where that can't be seen,
+    // a page that looks the same is at the same place.)
+    let look_around = |stitch: &mut crate::scroll::Stitch| match around().zip(begins()) {
+        Some((page, first)) => stitch.look_around(page, first),
+        None => (!stitch.undecided()).then_some(0),
+    };
     let mut seen_across = None;
     if shift {
         sideways.set(true);
@@ -136,7 +142,8 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
     // The area outlined while it's captured, so it's clear what is being taken.
     let mut outline = Outline::new(S::glide, area, monitor, false);
     let esc = if system.hears_esc() { " Esc keeps what's joined," } else { "" };
-    shared.send(Event::Status(format!("Scrolling capture: scroll for yourself or let Sharecrab scroll; Done or the same hotkey finishes,{esc} Cancel throws it away.")));
+    let how = if system.scrolls() { "scroll for yourself or let Sharecrab scroll" } else { "scroll through the page" };
+    shared.send(Event::Status(format!("Scrolling capture: {how}; Done or the same hotkey finishes,{esc} Cancel throws it away.")));
     let (mut notches, mut still) = (1i32, 0);
     let mut gap = false;
     let mut last_wheel = std::time::Instant::now();
@@ -239,8 +246,7 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
             gap = false;
         }
         if undecided || rests && stitch.wants_around() {
-            // What is before and after the area can tell more than the area itself.
-            match around().zip(begins()).and_then(|(page, first)| stitch.look_around(page, first)) {
+            match look_around(&mut stitch) {
                 Some(dy) => {
                     gap = false;
                     if dy != 0 {
@@ -248,7 +254,7 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
                         travel += dy;
                     }
                 }
-                None => gap |= undecided,
+                None => gap = true,
             }
         }
         if !rests && !undecided {
@@ -272,8 +278,8 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
         if !auto || last_wheel.elapsed().as_millis() < 220 || last_move.elapsed().as_millis() < 100 {
             continue;
         }
-        if gap && stitch.undecided() && last_wheel.elapsed().as_millis() < 600 {
-            // Its surroundings can still tell, as soon as the page rests.
+        if gap && (rests || stitch.undecided()) && last_wheel.elapsed().as_millis() < 600 {
+            // Its surroundings can still tell, as soon as the page rests and nothing in them blinks.
             continue;
         }
         waiting = false;
@@ -304,11 +310,16 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
         for _ in 0..12 {
             pause(25);
             let Some(frame) = grab() else { gap = true; break };
-            if &frame == stitch.last() {
+            let rests = &frame == stitch.last();
+            if stitch.rests_undecided(&frame) || rests && stitch.wants_around() {
+                gap = look_around(&mut stitch).is_none();
+            } else if rests {
                 gap = false;
+            }
+            if rests {
                 quiet += 1;
                 if quiet >= 4 { break; }
-            } else {
+            } else if &frame != stitch.last() {
                 quiet = 0;
                 gap = stitch.join(frame, shift).is_none();
                 sideways.set(stitch.sideways);

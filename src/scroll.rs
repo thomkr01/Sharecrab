@@ -235,6 +235,12 @@ fn fixed(ra: &[Row], rb: &[Row]) -> Option<(usize, usize)> {
     Some((top, bottom))
 }
 
+/// The rows repeat after so many of them, from top to bottom (after one: an even area). Then a page that
+/// moves by them looks as if it stood still.
+fn period(rows: &[Row]) -> Option<usize> {
+    (1..=rows.len() / 2).find(|by| rows.iter().zip(&rows[*by..]).all(|(a, b)| a.parts == b.parts))
+}
+
 /// Signed change in page position. Compare both directions using the same row hashes.
 fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
     let Some((top, bottom)) = fixed(ra, rb) else {
@@ -329,6 +335,8 @@ pub struct Stitch {
     body: std::collections::VecDeque<u8>,
     last: RgbaImage,
     hashes: Vec<Row>,
+    /// After how many rows the last picture repeats.
+    period: Option<usize>,
     position: i32,
     /// The newest picture, if it couldn't be joined, and whether its surroundings were asked too.
     missed: Option<(RgbaImage, bool)>,
@@ -363,9 +371,11 @@ pub fn turned(img: &RgbaImage) -> RgbaImage {
 
 impl Stitch {
     pub fn new(first: RgbaImage) -> Stitch {
+        let hashes = rows(&first);
         Stitch {
             body: first.as_raw().clone().into(),
-            hashes: rows(&first),
+            period: period(&hashes),
+            hashes,
             last: first,
             position: 0,
             missed: None,
@@ -436,26 +446,29 @@ impl Stitch {
         self.undecided() && self.missed.as_ref().is_some_and(|(missed, _)| missed == next)
     }
 
-    /// Nothing in the area shows how far the page goes, until something else comes into it.
-    fn even(&self) -> bool {
-        self.hashes.windows(2).all(|r| r[0].parts == r[1].parts)
-    }
-
     /// Whether a larger picture is of use now, while the page rests: the first one at this place, and
     /// more where the area alone doesn't show if the page moves.
     pub fn wants_around(&self) -> bool {
-        self.even() || self.rest.as_ref().is_none_or(|(_, at)| *at != self.position)
+        self.period.is_some() || self.rest.as_ref().is_none_or(|(_, at)| *at != self.position)
     }
 
     /// `around` is the page at rest with what is before and after the area, which begins at its row
-    /// `first`. Two of them tell the distance where the area alone doesn't. None: they don't either.
+    /// `first`. Two of them tell the distance where the area alone doesn't. None: they don't either, and the
+    /// place isn't known until the page is back where it was.
     pub fn look_around(&mut self, around: RgbaImage, first: u32) -> Option<u32> {
-        if let Some((_, asked)) = &mut self.missed {
-            *asked = true;
-        }
         let (w, h) = self.last.dimensions();
         if around.width() != w || first + h > around.height() {
-            return None;
+            // Of no use: the area alone counts.
+            return match &mut self.missed {
+                Some((_, asked)) => {
+                    *asked = true;
+                    None
+                }
+                None => Some(0),
+            };
+        }
+        if let Some((_, asked)) = &mut self.missed {
+            *asked = true;
         }
         let next = image::imageops::crop_imm(&around, 0, first, w, h).to_image();
         let to = match &self.rest {
@@ -463,18 +476,21 @@ impl Stitch {
             Some((was, at)) if was.dimensions() == around.dimensions() => movement(&rows(was), &rows(&around)).map(|(_, _, dy)| at + dy),
             _ => None,
         };
-        // The same picture is the same place, but for an even area.
-        let to = if next == self.last && !(self.even() && to.is_some()) { self.position } else { to? };
+        // The same picture is the same place, but for an area that repeats itself.
+        let stays = next == self.last;
+        let to = if stays && (self.period.is_none() || self.rest.is_none()) { self.position } else { to? };
         let dy = to - self.position;
         if dy != 0 {
             let hashes = rows(&next);
             let (mut top, mut bottom) = fixed(&self.hashes, &hashes).unwrap_or((0, 0));
-            // An even area of the page that reaches the edge isn't a header or a footer.
-            let goes_on = |i: usize| [&self.hashes, &hashes].iter().any(|rows| rows[i].parts == rows[i + 1].parts);
+            // Rows of the page that go on or repeat up to the edge aren't a header or a footer.
+            let by = [Some(1), self.period, period(&hashes)];
+            let goes_on = |i: usize| by.iter().flatten().any(|by| [&self.hashes, &hashes].iter().any(|rows| i + by < rows.len() && rows[i].parts == rows[i + by].parts));
+            let goes_back = |i: usize| by.iter().flatten().any(|by| [&self.hashes, &hashes].iter().any(|rows| i >= *by && rows[i].parts == rows[i - by].parts));
             while top > 0 && goes_on(top - 1) {
                 top -= 1;
             }
-            while bottom > 0 && goes_on(h as usize - bottom - 1) {
+            while bottom > 0 && goes_back(h as usize - bottom) {
                 bottom -= 1;
             }
             if dy.unsigned_abs() as usize > h as usize - top - bottom {
@@ -506,6 +522,7 @@ impl Stitch {
             self.body
                 .extend(&raw[raw.len() - (bottom + extra as usize) * stride..]);
         }
+        self.period = period(&hashes);
         self.hashes = hashes;
         self.last = next;
         self.shots += 1;
@@ -815,6 +832,34 @@ mod tests {
             }
         }
         assert!(joined > left, "{joined} joined, {left} not");
+    }
+
+    /// An area that is the same after a scroll, as it is even or its lines repeat: what is around it
+    /// tells the distance, and if that doesn't either, the place is lost until the page comes back.
+    #[test]
+    fn a_page_that_looks_the_same_is_asked_for_its_surroundings() {
+        let noise = |x: u32, y: u32| ((x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).wrapping_mul(97) >> 9) as u8;
+        for every in [1, 25, 50] {
+            let page = RgbaImage::from_fn(340, 1500, |x, y| match y {
+                400..1200 => image::Rgba([if y % every == 0 { 200 } else { 250 }, 250, 250, 255]),
+                _ => image::Rgba([noise(x, y), (y % 251) as u8, 90, 255]),
+            });
+            let cut = |at: u32, h: u32| image::imageops::crop_imm(&page, 0, at, 340, h).to_image();
+            // The area begins 150 rows below the top of what is seen.
+            let (area, around) = (|at: u32| cut(at + 150, 200), |at: u32| cut(at, 500));
+            let mut s = Stitch::new(area(300));
+            assert_eq!(s.look_around(around(300), 150), Some(0));
+            assert_eq!(s.join(area(350), false), Some(0), "it looks the same");
+            assert!(s.wants_around());
+            assert_eq!(s.look_around(around(350), 150), Some(50), "rows repeat after {every}");
+            // Now nothing but these lines is around it, or something else.
+            for far in [500, 750] {
+                assert_eq!(s.look_around(around(far), 150), None, "to {far}, rows repeat after {every}");
+            }
+            assert_eq!(s.look_around(around(350), 150), Some(0), "back again");
+            assert_eq!(s.look_around(around(300), 150), Some(50));
+            assert!(s.finish() == cut(450, 250));
+        }
     }
 
     #[test]
