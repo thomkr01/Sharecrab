@@ -1,0 +1,17 @@
+[package]
+name = "sharecrab-picker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+gpui = { version = "=0.3.0", default-features = false }
+image = { version = "0.25.10", default-features = false }
+log = "0.4"
+raw-window-handle = "0.6"
+sharecrab-linux = { path = "../system" }
+uuid = { version = "1", features = ["v5"] }

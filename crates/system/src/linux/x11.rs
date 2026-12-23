@@ -1,0 +1,428 @@
+//! X11: the screen and the keys, asked directly.
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+};
+
+use anyhow::{Context, Result, bail};
+use image::RgbaImage;
+use x11rb::{
+    connection::Connection,
+    protocol::{
+        ErrorKind, Event,
+        randr::ConnectionExt as _,
+        xkb::{self, ConnectionExt as _},
+        xproto::{
+            AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode,
+            ImageFormat, ImageOrder, ModMask, Screen as Root, Window, WindowClass,
+        },
+    },
+    rust_connection::{ReplyError, RustConnection},
+};
+
+use super::front;
+use crate::{Bound, Front, Heard, Key, Listening, Picture, Place, Screen};
+
+fn connect() -> Result<(RustConnection, Root)> {
+    let (connection, number) = x11rb::connect(None)?;
+    let root = connection.setup().roots[number].clone();
+    Ok((connection, root))
+}
+
+pub fn screens() -> Result<Vec<Screen>> {
+    let (connection, root) = connect()?;
+    screens_of(&connection, &root)
+}
+
+/// X11 has one scale for the whole desktop, so a unit is a pixel here.
+fn screens_of(connection: &RustConnection, root: &Root) -> Result<Vec<Screen>> {
+    let monitors = connection
+        .randr_get_monitors(root.root, true)?
+        .reply()?
+        .monitors;
+    let mut screens = Vec::new();
+    for monitor in monitors {
+        let name = connection.get_atom_name(monitor.name)?.reply()?.name;
+        let (width, height) = (monitor.width.into(), monitor.height.into());
+        screens.push(Screen {
+            name: String::from_utf8_lossy(&name).into_owned(),
+            place: Place {
+                x: monitor.x.into(),
+                y: monitor.y.into(),
+                width,
+                height,
+            },
+            pixels: (width, height),
+        });
+    }
+    Ok(screens)
+}
+
+/// Other depths are rare, and `pixels` reads only these.
+pub fn can() -> bool {
+    connect().is_ok_and(|(connection, root)| {
+        matches!(root.root_depth, 24 | 32) && screens_of(&connection, &root).is_ok()
+    })
+}
+
+pub fn picture() -> Result<Vec<Picture>> {
+    let (connection, root) = connect()?;
+    // One moment for all screens: nothing else draws while the server is ours.
+    // That ends with the connection.
+    connection.grab_server()?;
+    let screens = screens_of(&connection, &root)?;
+    if screens.is_empty() {
+        bail!("no screen is on");
+    }
+    let mut pictures = Vec::new();
+    for screen in screens {
+        let image = pixels(&connection, &root, screen.place)?;
+        pictures.push(Picture { screen, image });
+    }
+    Ok(pictures)
+}
+
+fn pixels(connection: &RustConnection, root: &Root, place: Place) -> Result<RgbaImage> {
+    let Place {
+        x,
+        y,
+        width,
+        height,
+    } = place;
+    let (x, y, across, down) = (
+        x.try_into()?,
+        y.try_into()?,
+        width.try_into()?,
+        height.try_into()?,
+    );
+    let image = connection
+        .get_image(
+            ImageFormat::Z_PIXMAP,
+            root.root,
+            x,
+            y,
+            across,
+            down,
+            u32::MAX,
+        )?
+        .reply()?;
+    let setup = connection.setup();
+    let bits = setup
+        .pixmap_formats
+        .iter()
+        .find(|format| format.depth == image.depth);
+    let usual = bits.is_some_and(|format| format.bits_per_pixel == 32)
+        && matches!(image.depth, 24 | 32)
+        && setup.image_byte_order == ImageOrder::LSB_FIRST;
+    if !usual {
+        bail!(
+            "this X11 screen has {} bits of colour, 24 are needed",
+            image.depth
+        );
+    }
+    let mut data = image.data;
+    for pixel in data.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    RgbaImage::from_raw(width, height, data).context("the X11 picture is too short")
+}
+
+/// `CTRL+SHIFT+4` as modifiers and the name of the key.
+fn split(press: &str) -> Result<(ModMask, &str)> {
+    let (before, name) = press.rsplit_once('+').unwrap_or(("", press));
+    let mut modifiers = ModMask::from(0u16);
+    for modifier in before.split('+').filter(|part| !part.is_empty()) {
+        modifiers |= match modifier {
+            "CTRL" => ModMask::CONTROL,
+            "SHIFT" => ModMask::SHIFT,
+            "ALT" => ModMask::M1,
+            "LOGO" => ModMask::M4,
+            _ => bail!("{modifier} is no modifier"),
+        };
+    }
+    Ok((modifiers, name))
+}
+
+/// The number X11 has for a key name.
+fn symbol(name: &str) -> Option<u32> {
+    let mut letters = name.chars();
+    if let (Some(letter), None) = (letters.next(), letters.next()) {
+        return letter
+            .is_ascii_graphic()
+            .then(|| letter.to_ascii_lowercase().into());
+    }
+    if let Some(number) = name
+        .strip_prefix('F')
+        .and_then(|number| number.parse::<u32>().ok())
+    {
+        return (1..=24).contains(&number).then(|| 0xffbd + number);
+    }
+    Some(match name {
+        "Print" => 0xff61,
+        "Pause" => 0xff13,
+        "Scroll_Lock" => 0xff14,
+        "Insert" => 0xff63,
+        "Delete" => 0xffff,
+        "Home" => 0xff50,
+        "End" => 0xff57,
+        "Page_Up" => 0xff55,
+        "Page_Down" => 0xff56,
+        "Left" => 0xff51,
+        "Up" => 0xff52,
+        "Right" => 0xff53,
+        "Down" => 0xff54,
+        "space" => 0x20,
+        "Return" => 0xff0d,
+        "Tab" => 0xff09,
+        "Escape" => 0xff1b,
+        "BackSpace" => 0xff08,
+        _ => return None,
+    })
+}
+
+fn code_of(connection: &RustConnection, name: &str) -> Result<Option<u8>> {
+    let symbol = symbol(name).with_context(|| format!("{name} is no key name"))?;
+    let (first, last) = (
+        connection.setup().min_keycode,
+        connection.setup().max_keycode,
+    );
+    let map = connection
+        .get_keyboard_mapping(first, last - first + 1)?
+        .reply()?;
+    let codes = (first..=last).zip(map.keysyms.chunks_exact(map.keysyms_per_keycode.into()));
+    // Without a modifier first: the key that types a 4, not the one that types it with shift.
+    let codes: Vec<_> = codes.collect();
+    let on_level = |level: usize| {
+        codes
+            .iter()
+            .find(|(_, symbols)| symbols.get(level) == Some(&symbol))
+            .map(|(code, _)| *code)
+    };
+    Ok((0..map.keysyms_per_keycode.into()).find_map(on_level))
+}
+
+/// All modifiers a hotkey can have.
+const ALL: u16 = 0b100_1101;
+
+/// Caps lock and num lock count as modifiers, and hotkeys work with them on.
+fn with_locks(modifiers: ModMask) -> [ModMask; 4] {
+    let (caps, num) = (ModMask::LOCK, ModMask::M2);
+    [
+        modifiers,
+        modifiers | caps,
+        modifiers | num,
+        modifiers | caps | num,
+    ]
+}
+
+struct Grab {
+    code: u8,
+    modifiers: ModMask,
+}
+
+struct Stop {
+    stopped: Arc<AtomicBool>,
+    connection: Arc<RustConnection>,
+    window: Window,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        // Wakes the thread, which waits for the next event.
+        let wake = ClientMessageEvent::new(32, self.window, AtomEnum::NOTICE, [0u32; 5]);
+        let sent = self
+            .connection
+            .send_event(false, self.window, EventMask::NO_EVENT, wake);
+        if sent.is_ok() && self.connection.flush().is_ok() {
+            let _ = self.thread.take().map(JoinHandle::join);
+        }
+    }
+}
+
+pub fn listen(keys: &[Key], heard: impl Fn(Heard) + Send + 'static) -> Result<Listening> {
+    let (connection, root) = connect()?;
+    connection.xkb_use_extension(1, 0)?.reply()?;
+    // While a key is held, X11 repeats press and release. With this it repeats
+    // only the press, so a held key can be told from a new press.
+    let repeat = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
+    let keyboard = xkb::ID::USE_CORE_KBD.into();
+    let none = xkb::BoolCtrl::default();
+    connection
+        .xkb_per_client_flags(keyboard, repeat, repeat, none, none, none)?
+        .reply()?;
+
+    let mut grabs = Vec::new();
+    let mut bound = Vec::new();
+    for key in keys {
+        let (modifiers, name) = split(&key.press)?;
+        let Some(code) = code_of(&connection, name)? else {
+            bound.push(Bound::NoKey);
+            continue;
+        };
+        let mut taken = false;
+        for modifiers in with_locks(modifiers) {
+            let mode = GrabMode::ASYNC;
+            let asked = connection.grab_key(false, root.root, modifiers, code, mode, mode)?;
+            match asked.check() {
+                Ok(()) => {}
+                Err(ReplyError::X11Error(error)) if error.error_kind == ErrorKind::Access => {
+                    taken = true
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if taken {
+            for modifiers in with_locks(modifiers) {
+                connection.ungrab_key(code, root.root, modifiers)?;
+            }
+        } else {
+            grabs.push((Grab { code, modifiers }, key.id.clone()));
+        }
+        bound.push(if taken {
+            Bound::Taken
+        } else {
+            Bound::Works(key.press.clone())
+        });
+    }
+
+    // Only to be woken through.
+    let window = connection.generate_id()?;
+    let aux = CreateWindowAux::new();
+    connection.create_window(
+        0,
+        window,
+        root.root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        0,
+        &aux,
+    )?;
+    connection.flush()?;
+
+    let connection = Arc::new(connection);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let thread = std::thread::Builder::new().name("hotkeys".into()).spawn({
+        let (connection, stopped) = (connection.clone(), stopped.clone());
+        move || {
+            // X11 sends the events of all keys here from the press of a hotkey
+            // until that same key is up.
+            let mut first = None;
+            // The last hotkey, which repeats while it is down.
+            let mut held = None;
+            while let Ok(event) = connection.wait_for_event() {
+                if stopped.load(Ordering::Relaxed) {
+                    return;
+                }
+                match event {
+                    Event::KeyPress(press) if held != Some(press.detail) => {
+                        first.get_or_insert(press.detail);
+                        let state = u16::from(press.state) & ALL;
+                        let hit = grabs.iter().find(|(grab, _)| {
+                            grab.code == press.detail && u16::from(grab.modifiers) == state
+                        });
+                        if let Some((_, id)) = hit {
+                            held = Some(press.detail);
+                            heard(Heard::Pressed(id));
+                        }
+                    }
+                    Event::KeyRelease(release) if first == Some(release.detail) => {
+                        (first, held) = (None, None);
+                    }
+                    Event::KeyRelease(release) if held == Some(release.detail) => held = None,
+                    _ => {}
+                }
+            }
+            heard(Heard::Ended);
+        }
+    })?;
+    let stop = Stop {
+        stopped,
+        connection,
+        window,
+        thread: Some(thread),
+    };
+    Ok(Listening {
+        keys: bound,
+        _until_dropped: Box::new(stop),
+    })
+}
+
+/// The window in front, as the window manager names it.
+pub fn front() -> Result<Front> {
+    let (connection, root) = connect()?;
+    let atom = |name: &str| -> Result<u32> {
+        Ok(connection
+            .intern_atom(false, name.as_bytes())?
+            .reply()?
+            .atom)
+    };
+    let property = |window: Window, name: u32, kind: u32| -> Result<_> {
+        Ok(connection
+            .get_property(false, window, name, kind, 0, 1024)?
+            .reply()?)
+    };
+    let any: u32 = AtomEnum::ANY.into();
+    let number = |window, name| -> Result<Option<u32>> {
+        Ok(property(window, atom(name)?, any)?
+            .value32()
+            .and_then(|mut values| values.next()))
+    };
+    let text = |window, name: u32| -> Result<String> {
+        let value = property(window, name, any)?.value;
+        Ok(String::from_utf8_lossy(&value)
+            .trim_end_matches('\0')
+            .into())
+    };
+    let Some(window) = number(root.root, "_NET_ACTIVE_WINDOW")?.filter(|window| *window != 0)
+    else {
+        return Ok(Front::default());
+    };
+    let mut title = text(window, atom("_NET_WM_NAME")?)?;
+    if title.is_empty() {
+        title = text(window, AtomEnum::WM_NAME.into())?;
+    }
+    // The number of the process means something only for a program on this
+    // computer, and not for one in a box of its own (Flatpak), which counts
+    // its processes by itself.
+    let machine = text(window, AtomEnum::WM_CLIENT_MACHINE.into())?;
+    let here = std::fs::read_to_string("/proc/sys/kernel/hostname")?;
+    let pid = number(window, "_NET_WM_PID")?.filter(|_| machine == here.trim());
+    let program = match pid.and_then(front::program_of) {
+        Some(program) => program,
+        // The first of the two names a window carries for its kind.
+        None => text(window, AtomEnum::WM_CLASS.into())?
+            .split('\0')
+            .next()
+            .unwrap_or_default()
+            .into(),
+    };
+    Ok(Front { program, title })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ModMask, split, symbol};
+
+    #[test]
+    fn a_hotkey_is_read_as_it_is_written() {
+        let (modifiers, name) = split("CTRL+SHIFT+4").unwrap();
+        assert_eq!((modifiers, name), (ModMask::CONTROL | ModMask::SHIFT, "4"));
+        assert_eq!(split("Print").unwrap(), (ModMask::from(0u16), "Print"));
+        assert!(split("HYPER+a").is_err());
+        assert_eq!(symbol("F12"), Some(0xffc9));
+        assert_eq!(symbol("S"), Some(u32::from('s')));
+        assert_eq!(symbol("F0"), None);
+        assert_eq!(symbol("Nonsense"), None);
+    }
+}

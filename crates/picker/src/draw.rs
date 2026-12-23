@@ -1,0 +1,469 @@
+//! One window of the picker, drawn with GPUI. It shows one screen, or on X11 all.
+
+use std::sync::Arc;
+
+use gpui::{
+    App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Entity, FocusHandle,
+    FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Render, RenderImage, ShapedLine, SharedString, TextAlign, TextRun,
+    Window, black, canvas, div, fill, point, prelude::*, px, rgb,
+};
+
+use crate::{
+    desk::{Rect, Spot},
+    look,
+    picking::{Picking, step},
+    scene::{Lens, Scene, pixels, scene},
+};
+
+/// What all windows of the picker share.
+pub struct Shared {
+    pub picking: Picking,
+    pub frames: Vec<Arc<RenderImage>>,
+    pub accent: u32,
+}
+
+impl Shared {
+    fn colour(&self, spot: Spot) -> Option<[u8; 3]> {
+        let spot = self.picking.desk.home(spot)?;
+        let across = self.picking.desk.screens()[spot.screen].pixels.0 as usize;
+        let from = (spot.y as usize * across + spot.x as usize) * 4;
+        let pixel = self.frames[spot.screen].as_bytes(0)?.get(from..from + 3)?;
+        Some([pixel[2], pixel[1], pixel[0]])
+    }
+}
+
+/// A screen in a window.
+#[derive(Clone, Copy)]
+pub struct Part {
+    pub screen: usize,
+    /// Where it begins in the window, in pixels.
+    pub at: (i32, i32),
+}
+
+pub struct Pane {
+    shared: Entity<Shared>,
+    parts: Vec<Part>,
+    shown: Vec<Scene>,
+    focus: FocusHandle,
+}
+
+impl Pane {
+    pub fn new(
+        shared: Entity<Shared>,
+        parts: Vec<Part>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        // A move on one screen does not draw the others anew.
+        cx.observe_in(&shared, window, |pane, _, window, cx| {
+            if pane.scenes(window, cx) != pane.shown {
+                cx.notify();
+            }
+        })
+        .detach();
+        // The window went with its screen. The pictures do not fit any more, and
+        // the last window must not leave a picker that nobody can end.
+        cx.on_release(|pane, cx| cancel(&pane.shared, cx)).detach();
+        Self {
+            shared,
+            parts,
+            shown: Vec::new(),
+            focus,
+        }
+    }
+
+    /// Asks where the pointer is. On X11 nothing tells it before the first move.
+    pub fn find_pointer(&self, window: &Window, cx: &mut App) {
+        let at = window.mouse_position();
+        point_at(&self.shared, &self.parts, at, window, cx, |_, _| {});
+    }
+
+    fn scenes(&self, window: &Window, cx: &App) -> Vec<Scene> {
+        let shared = self.shared.read(cx);
+        let scale = window.scale_factor();
+        let one = |part: &Part| {
+            scene(&shared.picking, part.screen, scale, |spot| {
+                shared.colour(spot)
+            })
+        };
+        self.parts.iter().map(one).collect()
+    }
+}
+
+impl Render for Pane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.shown.is_empty() {
+            // The next frame begins when the desktop has shown the first one.
+            window.on_next_frame(|_, _| log::info!("a window of the picker shows its screen"));
+        }
+        self.shown = self.scenes(window, cx);
+        let (scenes, parts) = (self.shown.clone(), self.parts.clone());
+        let shared = self.shared.clone();
+        let keys = self.shared.clone();
+        div()
+            .size_full()
+            .bg(black())
+            .track_focus(&self.focus)
+            .on_key_down(move |event, _, cx| key(&keys, event, cx))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, cx| {
+                        // Also while a drag is outside the window.
+                        window.set_window_cursor_style(CursorStyle::Crosshair);
+                        for (part, scene) in parts.iter().zip(&scenes) {
+                            let brush = Brush::new(*part, &shared, window, cx);
+                            // An area can go on over the edge of the screen, into the next one.
+                            let bounds = brush.bounds(brush.screen);
+                            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                                brush.scene(scene, window, cx);
+                            });
+                        }
+                        listen(shared, parts, window);
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
+pub fn cancel(shared: &Entity<Shared>, cx: &mut App) {
+    shared.update(cx, |shared, cx| {
+        shared.picking.cancel();
+        cx.notify();
+    });
+}
+
+fn key(shared: &Entity<Shared>, event: &KeyDownEvent, cx: &mut App) {
+    let press = &event.keystroke;
+    shared.update(cx, |shared, cx| {
+        match press.key.as_str() {
+            "escape" => shared.picking.back(),
+            "enter" => shared.picking.take_whole(),
+            key => match step(key, press.modifiers.shift) {
+                Some(by) => shared.picking.arrow(by, press.modifiers.control),
+                None => return,
+            },
+        }
+        cx.notify();
+    });
+}
+
+/// The mouse is at a place in the window. `then` is what it does there.
+fn point_at(
+    shared: &Entity<Shared>,
+    parts: &[Part],
+    at: gpui::Point<Pixels>,
+    window: &Window,
+    cx: &mut App,
+    then: fn(&mut Picking, i32),
+) {
+    let scale = window.scale_factor();
+    // GPUI can turn pixel 7 into units that give 6.9999 here.
+    let pixel = |units: Pixels| (f32::from(units) * scale + 0.01).floor() as i32;
+    // The picking finds out which screen shows it.
+    let first = parts[0];
+    let spot = Spot {
+        screen: first.screen,
+        x: pixel(at.x) - first.at.0,
+        y: pixel(at.y) - first.at.1,
+    };
+    shared.update(cx, |shared, cx| {
+        let slack = pixels(look::CLICK_SLACK, scale);
+        shared.picking.point(spot, slack);
+        then(&mut shared.picking, slack);
+        cx.notify();
+    });
+}
+
+/// The mouse. During a drag its events come to the window where the drag
+/// began, also from other screens.
+fn listen(shared: Entity<Shared>, parts: Vec<Part>, window: &mut Window) {
+    let act = move |at, window: &Window, cx: &mut App, then: fn(&mut Picking, i32)| {
+        point_at(&shared, &parts, at, window, cx, then);
+    };
+    window.on_mouse_event({
+        let act = act.clone();
+        move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                act(event.position, window, cx, |_, _| {});
+            }
+        }
+    });
+    window.on_mouse_event({
+        let act = act.clone();
+        move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                act(event.position, window, cx, |picking, _| picking.press());
+            }
+        }
+    });
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble {
+            return;
+        }
+        match event.button {
+            MouseButton::Left => act(event.position, window, cx, Picking::release),
+            MouseButton::Right => act(event.position, window, cx, |picking, _| picking.back()),
+            _ => {}
+        }
+    });
+}
+
+/// Draws one screen. It counts in the pixels of the picture and turns them into
+/// GPUI's units, so that each comes to lie on one pixel of the screen.
+struct Brush {
+    part: Part,
+    scale: f32,
+    frame: Arc<RenderImage>,
+    screen: Rect,
+    accent: u32,
+    help: Vec<&'static str>,
+    shared: Entity<Shared>,
+}
+
+impl Brush {
+    fn new(part: Part, shared: &Entity<Shared>, window: &Window, cx: &App) -> Self {
+        let state = shared.read(cx);
+        let (width, height) = state.picking.desk.screens()[part.screen].pixels;
+        let mut help = vec![look::HELP_DRAG];
+        if state.picking.can_take_windows() {
+            help.push(look::HELP_WINDOW);
+        }
+        help.extend([look::HELP_KEYS, look::HELP_WHOLE, look::HELP_CANCEL]);
+        Self {
+            part,
+            scale: window.scale_factor(),
+            frame: state.frames[part.screen].clone(),
+            screen: Rect::from_edges(0, 0, width as i32, height as i32),
+            accent: state.accent,
+            help,
+            shared: shared.clone(),
+        }
+    }
+
+    fn pixels(&self, units: f32) -> i32 {
+        pixels(units, self.scale)
+    }
+
+    fn at(&self, x: i32, y: i32) -> gpui::Point<Pixels> {
+        let (left, top) = self.part.at;
+        point(
+            px((x + left) as f32 / self.scale),
+            px((y + top) as f32 / self.scale),
+        )
+    }
+
+    fn bounds(&self, part: Rect) -> Bounds<Pixels> {
+        Bounds::from_corners(
+            self.at(part.x, part.y),
+            self.at(part.right(), part.bottom()),
+        )
+    }
+
+    fn fill(&self, part: Rect, colour: impl Into<gpui::Background>, window: &mut Window) {
+        window.paint_quad(fill(self.bounds(part), colour));
+    }
+
+    /// The part of the screen around `hole`, in four pieces.
+    fn around(&self, hole: Rect, all: Rect, colour: gpui::Hsla, window: &mut Window) {
+        let pieces = [
+            Rect::from_edges(all.x, all.y, all.right(), hole.y),
+            Rect::from_edges(all.x, hole.bottom(), all.right(), all.bottom()),
+            Rect::from_edges(all.x, hole.y, hole.x, hole.bottom()),
+            Rect::from_edges(hole.right(), hole.y, all.right(), hole.bottom()),
+        ];
+        for piece in pieces {
+            if piece.width > 0 && piece.height > 0 {
+                self.fill(piece, colour, window);
+            }
+        }
+    }
+
+    /// A frame of the given thickness inside the edge of `part`.
+    fn frame(&self, part: Rect, thick: i32, colour: u32, window: &mut Window) {
+        let hole = Rect::from_edges(
+            part.x + thick,
+            part.y + thick,
+            (part.right() - thick).max(part.x + thick),
+            (part.bottom() - thick).max(part.y + thick),
+        );
+        self.around(hole, part, rgb(colour).into(), window);
+    }
+
+    fn scene(&self, scene: &Scene, window: &mut Window, cx: &mut App) {
+        let whole = self.bounds(self.screen);
+        let painted = window.paint_image(
+            whole,
+            whole,
+            Corners::default(),
+            self.frame.clone(),
+            0,
+            false,
+        );
+        if let Err(error) = painted {
+            log::error!("the picker cannot draw the screen: {error:#}");
+        }
+        // GPUI draws what overlaps in the order in which it is painted.
+        self.choice(scene, window);
+        if let Some((x, y)) = scene.cross {
+            self.cross(x, y, window);
+        }
+        if let Some(size) = &scene.size {
+            self.label(size.x, size.y, &size.text, window, cx);
+        }
+        if let Some(lens) = &scene.lens {
+            self.lens(lens, window, cx);
+        }
+        if scene.help {
+            self.help(window, cx);
+        }
+    }
+
+    /// The dimmed screen and the chosen area in its frame.
+    fn choice(&self, scene: &Scene, window: &mut Window) {
+        let dim = black().opacity(look::DIM);
+        let Some(chosen) = scene.chosen else {
+            self.fill(self.screen, dim, window);
+            return;
+        };
+        self.around(chosen, self.screen, dim, window);
+        let line = self.pixels(look::FRAME);
+        let outer = Rect::from_edges(
+            chosen.x - line,
+            chosen.y - line,
+            chosen.right() + line,
+            chosen.bottom() + line,
+        );
+        self.frame(outer, 2 * line, self.accent, window);
+    }
+
+    fn cross(&self, x: i32, y: i32, window: &mut Window) {
+        let (dot, thick) = (self.pixels(look::CROSS_DOT), self.pixels(look::CROSS_WIDTH));
+        for left in (0..self.screen.width).step_by(2 * dot as usize) {
+            let part = Rect::from_edges(left, y, left + dot, y + thick);
+            self.fill(part, rgb(look::CROSS), window);
+        }
+        for top in (0..self.screen.height).step_by(2 * dot as usize) {
+            let part = Rect::from_edges(x, top, x + thick, top + dot);
+            self.fill(part, rgb(look::CROSS), window);
+        }
+    }
+
+    fn lens(&self, lens: &Lens, window: &mut Window, cx: &mut App) {
+        let Lens { at, cell, .. } = *lens;
+        let line = self.pixels(look::LENS_LINE);
+        let edge = Rect::from_edges(
+            at.x - line,
+            at.y - line,
+            at.right() + line,
+            at.bottom() + line,
+        );
+        self.fill(edge, rgb(look::LENS_FRAME), window);
+        // What no screen shows is black.
+        self.fill(at, black(), window);
+        let half = look::LENS_PIXELS / 2;
+        for down in 0..look::LENS_PIXELS {
+            for across in 0..look::LENS_PIXELS {
+                let spot = Spot {
+                    x: lens.spot.x + across - half,
+                    y: lens.spot.y + down - half,
+                    ..lens.spot
+                };
+                let Some([red, green, blue]) = self.shared.read(cx).colour(spot) else {
+                    continue;
+                };
+                let (x, y) = (at.x + across * cell, at.y + down * cell);
+                let colour = u32::from_be_bytes([0, red, green, blue]);
+                self.fill(
+                    Rect::from_edges(x, y, x + cell, y + cell),
+                    rgb(colour),
+                    window,
+                );
+            }
+        }
+        for i in 1..look::LENS_PIXELS {
+            let (x, y) = (at.x + i * cell, at.y + i * cell);
+            let grid = rgb(look::LENS_GRID);
+            self.fill(
+                Rect::from_edges(x, at.y, x + line, at.bottom()),
+                grid,
+                window,
+            );
+            self.fill(
+                Rect::from_edges(at.x, y, at.right(), y + line),
+                grid,
+                window,
+            );
+        }
+        let (x, y) = (at.x + half * cell, at.y + half * cell);
+        let middle = Rect::from_edges(x, y, x + cell + line, y + cell + line);
+        self.frame(middle, line, look::LENS_FRAME, window);
+        self.label(lens.note.x, lens.note.y, &lens.note.text, window, cx);
+    }
+
+    /// The help in the middle of the top, in as many lines as it needs.
+    fn help(&self, window: &mut Window, cx: &mut App) {
+        let room = self.screen.width - 2 * self.pixels(look::EDGE);
+        let mut lines: Vec<String> = Vec::new();
+        for part in &self.help {
+            let longer = lines
+                .last()
+                .map(|line| format!("{line}{}{part}", look::HELP_BETWEEN));
+            match longer.filter(|line| self.label_size(&self.shape(line, window)).0 <= room) {
+                Some(longer) => *lines.last_mut().expect("it was made longer") = longer,
+                None => lines.push((*part).to_owned()),
+            }
+        }
+        let mut y = self.pixels(look::HELP_TOP);
+        for line in lines {
+            let (width, height) = self.label_size(&self.shape(&line, window));
+            self.label((self.screen.width - width) / 2, y, &line, window, cx);
+            y += height;
+        }
+    }
+
+    fn shape(&self, text: &str, window: &Window) -> ShapedLine {
+        let mut font = window.text_style().font();
+        font.weight = FontWeight::SEMIBOLD;
+        let run = TextRun {
+            len: text.len(),
+            font,
+            color: rgb(look::LABEL_TEXT).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text = SharedString::from(text.to_owned());
+        window
+            .text_system()
+            .shape_line(text, px(look::TEXT), &[run], None)
+    }
+
+    /// The size of the box around a line of text, in pixels.
+    fn label_size(&self, line: &ShapedLine) -> (i32, i32) {
+        (
+            self.pixels(f32::from(line.width()) + 2. * look::LABEL_PAD_X),
+            self.pixels(look::TEXT_LINE + 2. * look::LABEL_PAD_Y),
+        )
+    }
+
+    /// A line of text in a dark box, moved so that all of it is on the screen.
+    fn label(&self, x: i32, y: i32, text: &str, window: &mut Window, cx: &mut App) {
+        let line = self.shape(text, window);
+        let (width, height) = self.label_size(&line);
+        let x = x.min(self.screen.width - width).max(0);
+        let y = y.min(self.screen.height - height).max(0);
+        let back = Rect::from_edges(x, y, x + width, y + height);
+        self.fill(back, rgb(look::LABEL_BACK), window);
+        let inside = point(px(look::LABEL_PAD_X), px(look::LABEL_PAD_Y));
+        let height = px(look::TEXT_LINE);
+        let at = self.at(x, y) + inside;
+        if let Err(error) = line.paint(at, height, TextAlign::Left, None, window, cx) {
+            log::error!("the picker cannot draw its text: {error:#}");
+        }
+    }
+}

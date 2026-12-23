@@ -1,0 +1,47 @@
+//! Linux. Every Wayland desktop through the desktop portals, everything else
+//! through X11. The choice is made here, once for each group.
+
+pub mod autostart;
+pub mod clipboard;
+pub mod folders;
+pub mod front;
+pub mod install;
+pub mod instance;
+pub mod keys;
+pub mod notices;
+pub mod open;
+pub mod screens;
+pub mod secrets;
+pub mod trash;
+pub mod tray;
+pub mod windows;
+
+mod cast;
+mod copy;
+mod desktop;
+mod pixels;
+mod portal;
+mod wayland;
+mod x11;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Session {
+    Wayland,
+    X11,
+}
+
+/// `None` without a desktop, for example in a remote shell.
+fn session() -> Option<Session> {
+    let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    // Wayland desktops set DISPLAY too, for older programs. Those see neither
+    // the keys nor the windows of the desktop, so Wayland goes first.
+    if set("WAYLAND_DISPLAY") {
+        Some(Session::Wayland)
+    } else if set("DISPLAY") {
+        Some(Session::X11)
+    } else {
+        None
+    }
+}
+
+const NO_DESKTOP: &str = "no desktop is running here";

@@ -1,0 +1,120 @@
+# System module
+
+This module does what Sharecrab needs from the system, from pictures of the
+screens to installing itself. It has one folder for each system. Today that is
+Linux.
+
+## Rules that keep the systems apart
+
+1. Shared code never names a system. It calls the parts in the table below and
+   uses the types in `lib.rs`. It has no `cfg` for a system.
+2. Each system has its own folder with the same small set of functions. Only
+   `lib.rs` chooses the folder. One folder never uses another.
+3. A folder that has more than one way makes the choice inside, at run time.
+   On Linux, `session()` in `linux/mod.rs` chooses between Wayland and X11.
+4. Each part says what it can do before the app offers it. `can()` answers
+   `Yes`, `No` or `WhenInstalled`. The app hides or explains what it cannot do.
+5. A function never reports success for a thing that it did not do. If there is
+   no way, it returns an error. There are no empty stand-ins that return `Ok`.
+6. A new system starts with all functions of the set. The compiler finds a
+   missing one, because the shared code uses it.
+7. Each build checks all systems. A change for one system does not go in while
+   another one does not compile or its tests fail.
+
+## The set of functions
+
+| Part | Functions |
+| --- | --- |
+| `screens` | `can()`, `list()`, `picture()` |
+| `keys` | `can()`, `listen(keys, heard)` |
+| `clipboard` | `Clipboard::new()`, `copy(picture)` |
+| `tray` | `can()`, `show(icon, menu, chosen)` |
+| `folders` | `list()` |
+| `autostart` | `can()`, `is_on()`, `set(on, program)` |
+| `secrets` | `can()`, `keep(name, secret)`, `kept(name)`, `forget_all()` |
+| `open` | `open(target)`, `show_in_folder(file)` |
+| `trash` | `can()`, `put(file)` |
+| `notices` | `can()`, `show(title, text, picture, clicked)` |
+| `front` | `can()`, `window()` |
+| `windows` | `can()`, `places()`, `Keyboard::give_to(window)` |
+| `instance` | `claim(name, arguments, heard)` |
+| `install` | `program()`, `is_installed_copy()`, `install(folder)`, `update(package, sha256)`, `uninstall()` |
+
+`picture()`, `listen()`, `keep()`, `kept()` and `forget_all()` can wait for the
+person, because the desktop can ask a question. Do not call them on the thread
+that draws. `notices::show()`, `open()` and `install()` can take some seconds. Keep the values from
+`listen()`, `Clipboard::new()` and `show()` for as long as they must work.
+After `Heard::Ended`, call `listen()` again. The clipboard has no `can()`,
+because `Clipboard::new()` itself fails if there is none.
+
+## How Linux does it
+
+| Part | Wayland | X11 |
+| --- | --- | --- |
+| Pictures | Copy from the compositor, else the desktop portal: `ScreenCast`, else `Screenshot` | `GetImage` |
+| Hotkeys | Desktop portal: `GlobalShortcuts` | `GrabKey` |
+| Clipboard | `data-control`, else Xwayland | X11 selection |
+| Tray | `StatusNotifierItem` | `StatusNotifierItem` |
+| Start with the system | File in `~/.config/autostart` | The same |
+| Secrets | Secret Service (GNOME Keyring, KWallet) | The same |
+| Open, show in folder | `xdg-open`, `FileManager1` | The same |
+| Recycle bin | Desktop portal: `Trash` | The same |
+| Messages | `org.freedesktop.Notifications` | The same |
+| Window in front | `wlr-foreign-toplevel`, KDE's window list | `_NET_ACTIVE_WINDOW` |
+| One copy | Lock file and socket | The same |
+| Window places, keyboard | Not told | Window manager's list, `SetInputFocus` |
+
+## The package
+
+`install` puts the program in `~/.local/bin`, with its `.desktop` file, icon and
+licence texts under `~/.local/share`. The right-click menu of the icon gets
+the line "Uninstall Sharecrab", which starts `sharecrab --uninstall`. The
+program must then ask the person before it calls `uninstall`. `update` checks the SHA-256 sum, starts
+the new program once with `--version`, and only then replaces the old one.
+`uninstall` removes all of that, the cache and the sign-ins. Settings and
+pictures stay. The program must answer `--version` with success.
+
+On KDE, only the installed program gets the list of windows, because KDE reads
+that right from its `.desktop` file.
+
+The desktop portal is the same on all Wayland desktops. The module has no code
+for one desktop only.
+
+Sway and its relatives hand out copies of their screens. That is the quickest way,
+it asks nothing, and each screen comes in its own pixels. `copy.rs` uses the
+standard protocol `ext-image-copy-capture`, or the older `wlr-screencopy` if there
+is no other. The portal of Sway packs each picture into a PNG file first, which
+takes seconds. GNOME and KDE have neither protocol, so the portal does it there.
+
+In the portal, `ScreenCast` comes first. It asks one time for each set of screens, it does not
+flash, and each screen comes in its own pixels. The answer is kept in
+`~/.local/state/sharecrab/screens`. `Screenshot` is for desktops whose portal
+shares only one screen at a time.
+
+The portal knows an app by its `.desktop` file. The file must have the name
+`io.github.thomkr01.Sharecrab.desktop`, and it must be in
+`~/.local/share/applications` or in a system folder. Without it there are no
+hotkeys on Wayland.
+
+## Limits
+
+- Sway has no `GlobalShortcuts`. There `keys::can()` is `No`. The person can
+  bind a key in Sway's own settings to start Sharecrab.
+- GNOME keeps `Print` for itself but reports it as bound. The person must free
+  it in the settings of GNOME.
+- KDE reports Ctrl+Shift with a number as bound, but it does not arrive.
+- With `Screenshot`, which is the last way, a screen is not sharp if its scale is not a whole number, or is smaller
+  than the largest one.
+- GNOME has a tray only with an extension. Ubuntu has it by default.
+- On X11, a hotkey stays on its key when the person changes to another keyboard
+  layout. Call `listen()` again to follow the new layout.
+- X11 pictures need a colour depth of 24 bits.
+- The program needs `libpipewire-0.3.so.0` to start.
+- The recycle bin refuses a file that is read-only and a link. The app then
+  asks before it deletes.
+- GNOME on Wayland tells no program which window is in front. On Sway and
+  others with the wlroots list, the program name comes from the window's own id.
+- A window manager such as Sway starts nothing from the `autostart` folder by
+  itself. There `autostart::can()` is `No`.
+- A desktop without a password store keeps no sign-ins. There is no other place
+  for them.

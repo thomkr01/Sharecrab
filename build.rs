@@ -17,8 +17,10 @@ fn civil(z: i64) -> (i64, u32, u32) {
 /// CREDITS.md must list exactly the libraries of this build, with their licences, or the build stops.
 fn licences() {
     use std::collections::BTreeSet;
+    // One list for both systems. The first build gets the other system's libraries for it (they
+    // aren't compiled).
     let tree = std::process::Command::new(std::env::var("CARGO").unwrap())
-        .args(["tree", "--locked", "--offline", "--target", "x86_64-pc-windows-msvc", "-e", "normal,build", "--prefix", "none", "--no-dedupe", "-f", "{p}|{l}"])
+        .args(["tree", "--locked", "--target", "x86_64-pc-windows-msvc", "--target", "x86_64-unknown-linux-gnu", "-e", "normal,build", "--prefix", "none", "--no-dedupe", "-f", "{p}|{l}"])
         .output()
         .expect("cargo tree couldn't start");
     assert!(tree.status.success(), "cargo tree: {}", String::from_utf8_lossy(&tree.stderr));

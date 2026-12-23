@@ -1,0 +1,175 @@
+//! The windows of other programs: their places, for a click that takes one,
+//! and the keyboard for a window of ours that no window manager looks after.
+//! Only X11 tells and allows that. Wayland desktops keep both to themselves.
+
+use anyhow::{Context, Result, bail};
+use x11rb::{
+    connection::Connection,
+    protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, InputFocus, MapState, Window},
+    rust_connection::RustConnection,
+};
+
+use super::{Session, session};
+use crate::{Can, Place};
+
+/// Smaller ones are helpers that nobody sees.
+const SMALLEST: u32 = 5;
+
+pub fn can() -> Can {
+    match session() {
+        Some(Session::X11) => Can::Yes,
+        _ => Can::No,
+    }
+}
+
+fn only_x11() -> Result<()> {
+    if session() != Some(Session::X11) {
+        bail!("only X11 tells where the windows are");
+    }
+    Ok(())
+}
+
+/// The windows that the person sees, the front one first, with their frames.
+pub fn places() -> Result<Vec<Place>> {
+    only_x11()?;
+    let (connection, screen) = x11rb::connect(None)?;
+    let desk = Desktop {
+        root: connection.setup().roots[screen].root,
+        connection,
+    };
+    let current = desk.numbers(desk.root, "_NET_CURRENT_DESKTOP")?;
+    // From the back to the front. A window manager can also tell the order,
+    // but not each one does that at all times.
+    let layers = desk.connection.query_tree(desk.root)?.reply()?.children;
+    let mut places = Vec::new();
+    for window in desk.numbers(desk.root, "_NET_CLIENT_LIST")? {
+        // A window can close at any moment, and then only it is missing.
+        let place = desk.place(window, current.first().copied());
+        if let (Ok(Some(place)), Ok(frame)) = (place, desk.outermost(window)) {
+            let layer = layers.iter().position(|layer| *layer == frame);
+            places.push((layer, place));
+        }
+    }
+    places.sort_by_key(|(layer, _)| std::cmp::Reverse(*layer));
+    Ok(places.into_iter().map(|(_, place)| place).collect())
+}
+
+struct Desktop {
+    connection: RustConnection,
+    root: Window,
+}
+
+impl Desktop {
+    fn atom(&self, name: &str) -> Result<Atom> {
+        Ok(self
+            .connection
+            .intern_atom(false, name.as_bytes())?
+            .reply()?
+            .atom)
+    }
+
+    /// A property that is a list of numbers, empty if the window has none.
+    fn numbers(&self, window: Window, name: &str) -> Result<Vec<u32>> {
+        let reply = self
+            .connection
+            .get_property(false, window, self.atom(name)?, AtomEnum::ANY, 0, 4096)?
+            .reply()?;
+        Ok(reply.value32().map(Iterator::collect).unwrap_or_default())
+    }
+
+    /// The window that the window manager put around this one.
+    fn outermost(&self, mut window: Window) -> Result<Window> {
+        loop {
+            let parent = self.connection.query_tree(window)?.reply()?.parent;
+            if parent == self.root || parent == x11rb::NONE {
+                return Ok(window);
+            }
+            window = parent;
+        }
+    }
+
+    fn place(&self, window: Window, current: Option<u32>) -> Result<Option<Place>> {
+        const EVERY_WORKSPACE: u32 = u32::MAX;
+        let on = self.numbers(window, "_NET_WM_DESKTOP")?;
+        let elsewhere = on
+            .first()
+            .is_some_and(|on| *on != EVERY_WORKSPACE && current.is_some_and(|here| here != *on));
+        let state = self.numbers(window, "_NET_WM_STATE")?;
+        let kind = self.numbers(window, "_NET_WM_WINDOW_TYPE")?;
+        let shown = self.connection.get_window_attributes(window)?.reply()?;
+        if elsewhere
+            || shown.map_state != MapState::VIEWABLE
+            || state.contains(&self.atom("_NET_WM_STATE_HIDDEN")?)
+            || kind.contains(&self.atom("_NET_WM_WINDOW_TYPE_DESKTOP")?)
+        {
+            return Ok(None);
+        }
+        let size = self.connection.get_geometry(window)?.reply()?;
+        let corner = self
+            .connection
+            .translate_coordinates(window, self.root, 0, 0)?
+            .reply()?;
+        // The title bar and the borders lie outside the window. A shadow that a
+        // program draws itself lies inside it.
+        let frame = sides(&self.numbers(window, "_NET_FRAME_EXTENTS")?);
+        let shadow = sides(&self.numbers(window, "_GTK_FRAME_EXTENTS")?);
+        let [left, right, top, bottom] = std::array::from_fn(|side| frame[side] - shadow[side]);
+        let width = i32::from(size.width) + left + right;
+        let height = i32::from(size.height) + top + bottom;
+        if width < SMALLEST as i32 || height < SMALLEST as i32 {
+            return Ok(None);
+        }
+        Ok(Some(Place {
+            x: i32::from(corner.dst_x) - left,
+            y: i32::from(corner.dst_y) - top,
+            width: width as u32,
+            height: height as u32,
+        }))
+    }
+}
+
+/// Left, right, top and bottom.
+fn sides(numbers: &[u32]) -> [i32; 4] {
+    std::array::from_fn(|side| {
+        numbers
+            .get(side)
+            .and_then(|number| i32::try_from(*number).ok())
+            .unwrap_or(0)
+    })
+}
+
+/// The keyboard belongs to our window until this is dropped. Then the window
+/// that had it before gets it back.
+pub struct Keyboard {
+    connection: RustConnection,
+    before: Window,
+    revert: InputFocus,
+}
+
+impl Keyboard {
+    /// `window` is the X11 number of a window of ours.
+    pub fn give_to(window: u32) -> Result<Self> {
+        only_x11()?;
+        let (connection, _) = x11rb::connect(None)?;
+        let before = connection.get_input_focus()?.reply()?;
+        connection
+            .set_input_focus(InputFocus::POINTER_ROOT, window, x11rb::CURRENT_TIME)?
+            .check()
+            .context("X11 does not give the keyboard to the window")?;
+        Ok(Self {
+            connection,
+            before: before.focus,
+            revert: before.revert_to,
+        })
+    }
+}
+
+impl Drop for Keyboard {
+    fn drop(&mut self) {
+        // If that window is gone, X11 has already chosen another one.
+        let back = self
+            .connection
+            .set_input_focus(self.revert, self.before, x11rb::CURRENT_TIME);
+        let _ = back.map(|back| back.check());
+    }
+}
