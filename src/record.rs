@@ -6,8 +6,7 @@ use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
 use crate::tasks::{Event, Held, NotSaved, Shared};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub struct Recording {
     native: crate::rec_native::NativeRec,
@@ -18,8 +17,8 @@ pub struct Recording {
     exact: Option<PathBuf>,
     /// Stops by itself after this many seconds (0 = not).
     pub limit: u64,
-    /// The drive is almost full (`watch_room`).
-    full: Arc<AtomicBool>,
+    /// Why the drive takes no more (`watch_room`).
+    full: Arc<OnceLock<&'static str>>,
     /// A fullscreen game is recorded.
     pub game: bool,
     /// `NameInfo::window`.
@@ -28,13 +27,22 @@ pub struct Recording {
 
 /// Looks every second if there's still room for a recording. (In a thread of its own: a drive in
 /// the network can take its time.) Ends with the recording.
-fn watch_room(target: &Path) -> Arc<AtomicBool> {
-    let full = Arc::new(AtomicBool::new(false));
-    let (seen, folder) = (Arc::downgrade(&full), target.parent().map(Path::to_path_buf));
+fn watch_room(target: &Path) -> Arc<OnceLock<&'static str>> {
+    let full = Arc::new(OnceLock::new());
+    let (seen, target) = (Arc::downgrade(&full), target.to_path_buf());
     std::thread::spawn(move || {
+        let Some(folder) = target.parent() else { return };
+        // (As much is kept free in the file as on the drive.)
+        let most = crate::sys::files::largest(folder).map_or(u64::MAX, |most| most - crate::tasks::LEAST_ROOM);
         while let Some(full) = seen.upgrade() {
-            if folder.as_deref().is_some_and(crate::tasks::nearly_full) {
-                return full.store(true, Ordering::SeqCst);
+            let why = if crate::tasks::nearly_full(folder) {
+                Some("the drive is almost full")
+            } else {
+                target.metadata().is_ok_and(|m| m.len() > most).then_some("a file on this drive can't be larger than 4 GB")
+            };
+            if let Some(why) = why {
+                let _ = full.set(why);
+                return;
             }
             drop(full);
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -46,7 +54,7 @@ fn watch_room(target: &Path) -> Arc<AtomicBool> {
 impl Recording {
     /// The encoder has stopped by itself, or there's no room for more.
     pub fn ended(&self) -> bool {
-        self.full.load(Ordering::SeqCst) || self.native.ended()
+        self.full.get().is_some() || self.native.ended()
     }
 
     /// Recorded time so far, pauses left out.
@@ -226,7 +234,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
                 None => Event::Failed(says),
             })
         };
-        let mut stopped = rec.full.load(Ordering::SeqCst).then(|| "the drive is almost full".to_string());
+        let mut stopped = rec.full.get().map(|why| why.to_string());
         match rec.native.finish() {
             Ok(crate::rec_native::Done { cut: Some(why), .. }) => {
                 stopped.get_or_insert(why);

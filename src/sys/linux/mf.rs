@@ -8,7 +8,6 @@ use crate::mp4file::{avc_config, video_time, Holds, Mp4};
 use rusty_aac::{audio_specific_config_bytes, AacEncoder, AacEncoderConfig, Error as Aac};
 use std::cell::RefCell;
 use std::fs::File;
-use std::io::BufWriter;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -44,7 +43,7 @@ const SOUND_BITS: u32 = 192_000;
 pub struct Writer(RefCell<Writing>);
 
 struct Writing {
-    file: Mp4<BufWriter<File>>,
+    file: Mp4<File>,
     coder: Box<dyn Coder>,
     size: (u32, u32),
     /// Where the video is now, in the file's time.
@@ -84,7 +83,7 @@ impl Sound {
     }
 
     /// Writes the packets that are ready.
-    fn give(&mut self, track: usize, file: &mut Mp4<BufWriter<File>>) -> Answer<()> {
+    fn give(&mut self, track: usize, file: &mut Mp4<File>) -> Answer<()> {
         loop {
             match self.encoder.next_packet() {
                 Ok(p) => file.add(track, &p.data, p.duration, true).map_err(|e| e.to_string())?,
@@ -103,7 +102,7 @@ impl Writer {
         let file = File::create(path).map_err(|e| format!("Couldn't create the video file: {e}"))?;
         let mut tracks = vec![video(&[], (w, h))];
         tracks.extend(sounds.iter().map(Sound::holds));
-        let file = Mp4::new(BufWriter::with_capacity(1 << 20, file), tracks).map_err(|e| e.to_string())?;
+        let file = Mp4::new(file, tracks).map_err(|e| e.to_string())?;
         Ok(Writer(RefCell::new(Writing { file, coder, size: (w, h), at: 0, sounds })))
     }
 
@@ -146,15 +145,22 @@ impl Writer {
     }
 
     pub fn finish(self) -> Answer<()> {
+        self.end()?.map_or(Ok(()), Err)
+    }
+
+    /// Finishes a recording: when no more could be written, what's before that is saved. Then this says why.
+    pub fn end(self) -> Answer<Option<String>> {
         let mut now = self.0.into_inner();
         for (i, sound) in now.sounds.iter_mut().enumerate() {
             sound.encoder.finish();
-            sound.give(i + 1, &mut now.file)?;
+            // (The file itself knows when it takes no more.)
+            let _ = sound.give(i + 1, &mut now.file);
         }
         let sets = now.coder.sets();
         let config = avc_config(&sets.sequence, &sets.picture).ok_or("there was no picture")?;
         now.file.describe(0, video(&config, now.size));
-        now.file.finish().map(drop).map_err(|e| format!("Couldn't finish the video: {e}"))
+        let (_, short) = now.file.finish().map_err(|e| format!("Couldn't finish the video: {e}"))?;
+        Ok(short.map(|e| e.to_string()))
     }
 }
 

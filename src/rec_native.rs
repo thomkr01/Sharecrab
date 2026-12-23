@@ -276,10 +276,10 @@ type Written = (u64, Option<String>);
 
 /// The end of a recording. One that broke off is still a recording up to there, when its file
 /// could be closed.
-fn written(result: Result<(), String>, closed: Result<(), String>, count: u64) -> Result<Written, String> {
+fn written(result: Result<(), String>, closed: Result<Option<String>, String>, count: u64) -> Result<Written, String> {
     match (result, closed) {
-        (Ok(()), closed) => closed.map(|_| (count, None)),
-        (Err(why), Ok(())) if count > 1 => Ok((count, Some(why))),
+        (Ok(()), closed) => closed.map(|short| (count, short)),
+        (Err(why), Ok(_)) if count > 1 => Ok((count, Some(why))),
         (Err(why), _) => Err(why),
     }
 }
@@ -1562,6 +1562,11 @@ pub(crate) mod mf {
                 }
                 format!("Windows {} encoder", self.name)
             }
+        }
+
+        /// Finishes a recording. (Why it's shorter than it should be, if it is: never told here.)
+        pub fn end(self) -> Result<Option<String>, String> {
+            self.finish().map(|()| None)
         }
 
         pub fn finish(mut self) -> Result<(), String> {
@@ -3267,7 +3272,7 @@ fn record_direct(
             count += 1;
         }
     }
-    written(result, writer.finish(), count)
+    written(result, writer.end(), count)
 }
 
 /// The direct path's pictures: the screen (or a window), webcam, ring and pointer come together on
@@ -3679,7 +3684,7 @@ fn encode_mp4(
             count += 1;
         }
     }
-    written(result, writer.finish(), count)
+    written(result, writer.end(), count)
 }
 
 /// Pictures for a GIF, kept as they come; the GIF is written once its colours are known.

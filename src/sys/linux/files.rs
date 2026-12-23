@@ -124,6 +124,15 @@ pub fn room(folder: &Path) -> Option<u64> {
     Some(drive.f_bavail as u64 * drive.f_frsize as u64)
 }
 
+/// How large a file on the drive of this folder can be, where that is less than a long video needs.
+pub fn largest(folder: &Path) -> Option<u64> {
+    const FAT: u32 = 0x4d44;
+    let folder = name(folder).ok()?;
+    let mut drive: libc::statfs = unsafe { std::mem::zeroed() };
+    told(unsafe { libc::statfs(folder.as_ptr(), &mut drive) }).ok()?;
+    (drive.f_type as u32 == FAT).then_some(u32::MAX.into())
+}
+
 /// Sorts files as a file manager sorts their names: "2" comes before "10".
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub struct ByName(String, String);

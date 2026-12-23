@@ -1,6 +1,7 @@
 //! Writing MP4 files: one H.264 or H.265 track and any number of AAC tracks, with pictures that stay
 //! up unevenly long. What the tracks hold comes last, so nothing is written twice.
 
+use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 
 /// Times in a file, in parts of a second. (100 ns would overflow the 32 bits of older players in 7 minutes.)
@@ -26,7 +27,33 @@ struct Track {
     length: u64,
 }
 
+/// Takes one off a list that counts runs. Its run, if there was one.
+fn one_less<A: Copy>(runs: &mut Vec<A>, count: fn(&mut A) -> &mut u32) -> Option<A> {
+    let run = runs.last_mut()?;
+    let was = *run;
+    *count(run) -= 1;
+    if *count(run) == 0 {
+        runs.pop();
+    }
+    Some(was)
+}
+
 impl Track {
+    /// Leaves out what ends behind this place of the file.
+    fn keep_to(&mut self, end: u64) {
+        while let Some(&(start, count)) = self.runs.last() {
+            let size: u64 = self.sizes[self.sizes.len() - count as usize..].iter().map(|s| u64::from(*s)).sum();
+            if start + size <= end {
+                break;
+            }
+            one_less(&mut self.runs, |r| &mut r.1);
+            self.length -= one_less(&mut self.times, |t| &mut t.0).map_or(0, |t| u64::from(t.1));
+            self.sizes.pop();
+        }
+        let left = self.sizes.len() as u32;
+        self.keys.retain(|k| *k <= left);
+    }
+
     fn clock(&self) -> u32 {
         match self.holds {
             Holds::Video { .. } => CLOCK,
@@ -40,8 +67,28 @@ impl Track {
     }
 }
 
+/// What an MP4 is written to.
+pub trait Output: Write + Seek {
+    /// Nothing is left behind the place it's at.
+    fn cut(&mut self) -> io::Result<()>;
+}
+
+impl Output for File {
+    fn cut(&mut self) -> io::Result<()> {
+        let at = self.stream_position()?;
+        self.set_len(at)
+    }
+}
+
+/// Data is written in pieces of this size.
+const PIECE: usize = 1 << 20;
+
 pub struct Mp4<W> {
     file: W,
+    /// Not written yet.
+    piece: Vec<u8>,
+    /// Why no more could be written.
+    broken: Option<io::Error>,
     at: u64,
     /// Where the data's box begins.
     start: u64,
@@ -86,7 +133,7 @@ pub fn avc_config(sequence: &[Vec<u8>], picture: &[Vec<u8>]) -> Option<Vec<u8>> 
     Some(sized(b"avcC", &[&c]))
 }
 
-impl<W: Write + Seek> Mp4<W> {
+impl<W: Output> Mp4<W> {
     pub fn new(mut file: W, tracks: Vec<Holds>) -> io::Result<Self> {
         let head = sized(b"ftyp", &[b"isom", &512u32.to_be_bytes(), b"isomiso2avc1mp41"]);
         file.write_all(&head)?;
@@ -95,12 +142,15 @@ impl<W: Write + Seek> Mp4<W> {
         file.write_all(b"mdat")?;
         file.write_all(&[0; 8])?;
         let tracks = tracks.into_iter().map(|holds| Track { holds, sizes: Vec::new(), times: Vec::new(), keys: Vec::new(), runs: Vec::new(), length: 0 }).collect();
-        Ok(Mp4 { file, at: head.len() as u64 + 16, start: head.len() as u64, tracks, last: usize::MAX })
+        Ok(Mp4 { file, piece: Vec::with_capacity(PIECE), broken: None, at: head.len() as u64 + 16, start: head.len() as u64, tracks, last: usize::MAX })
     }
 
     /// The next picture or packet of a track, and how long it stays in the track's own time.
     pub fn add(&mut self, track: usize, data: &[u8], stays: u32, key: bool) -> io::Result<()> {
-        self.file.write_all(data)?;
+        if let Some(e) = &self.broken {
+            return Err(io::Error::new(e.kind(), e.to_string()));
+        }
+        self.piece.extend(data);
         let t = &mut self.tracks[track];
         match t.runs.last_mut().filter(|r| self.last == track && r.1 < 64) {
             Some(run) => run.1 += 1,
@@ -117,7 +167,17 @@ impl<W: Write + Seek> Mp4<W> {
         t.length += u64::from(stays);
         self.at += data.len() as u64;
         self.last = track;
-        Ok(())
+        if self.piece.len() >= PIECE { self.write_piece() } else { Ok(()) }
+    }
+
+    fn write_piece(&mut self) -> io::Result<()> {
+        let written = self.file.write_all(&self.piece);
+        if let Err(e) = &written {
+            self.broken = Some(io::Error::new(e.kind(), e.to_string()));
+        } else {
+            self.piece.clear();
+        }
+        written
     }
 
     /// What a track holds, when more is known about it than at first.
@@ -139,18 +199,51 @@ impl<W: Write + Seek> Mp4<W> {
         }
     }
 
-    pub fn finish(mut self) -> io::Result<W> {
-        // (A track without anything in it confuses players.)
-        self.tracks.retain(|t| !t.sizes.is_empty());
-        let long = self.tracks.iter().map(Track::plays).max().unwrap_or(0);
-        let mut moov = vec![movie_head(long, self.tracks.len() as u32 + 1)];
-        moov.extend(self.tracks.iter().enumerate().map(|(i, t)| t.told(i as u32 + 1)));
-        let moov: Vec<&[u8]> = moov.iter().map(Vec::as_slice).collect();
-        self.file.write_all(&sized(b"moov", &moov))?;
+    /// The file, and why it holds less than it was given if no more could be written.
+    pub fn finish(mut self) -> io::Result<(W, Option<io::Error>)> {
+        if self.broken.is_none() && self.write_piece().is_ok() {
+            match self.close() {
+                Ok(()) => return Ok((self.file, None)),
+                Err(e) => self.broken = Some(e),
+            }
+        }
+        // The table goes where the last pictures are: the file goes on to here, and no further.
+        let end = self.file.stream_position()?;
+        let mut table = 0;
+        loop {
+            let kept = end.saturating_sub(table).min(self.at);
+            self.tracks.iter_mut().for_each(|t| t.keep_to(kept));
+            let needs = self.table().len() as u64;
+            if needs <= table {
+                self.at = kept.max(self.start + 16);
+                break;
+            }
+            table = needs;
+        }
+        if self.tracks.iter().all(|t| t.sizes.is_empty()) {
+            return Err(self.broken.unwrap_or_else(|| io::ErrorKind::StorageFull.into()));
+        }
+        self.close()?;
+        Ok((self.file, self.broken))
+    }
+
+    fn close(&mut self) -> io::Result<()> {
+        self.file.seek(SeekFrom::Start(self.at))?;
+        self.file.write_all(&self.table())?;
+        self.file.cut()?;
         self.file.seek(SeekFrom::Start(self.start + 8))?;
         self.file.write_all(&(self.at - self.start).to_be_bytes())?;
-        self.file.flush()?;
-        Ok(self.file)
+        self.file.flush()
+    }
+
+    /// What the tracks hold. (A track without anything in it confuses players.)
+    fn table(&self) -> Vec<u8> {
+        let tracks = || self.tracks.iter().filter(|t| !t.sizes.is_empty());
+        let long = tracks().map(Track::plays).max().unwrap_or(0);
+        let mut moov = vec![movie_head(long, tracks().count() as u32 + 1)];
+        moov.extend(tracks().enumerate().map(|(i, t)| t.told(i as u32 + 1)));
+        let moov: Vec<&[u8]> = moov.iter().map(Vec::as_slice).collect();
+        sized(b"moov", &moov)
     }
 }
 
@@ -246,6 +339,67 @@ mod tests {
     use super::*;
     use crate::mp4meta::{boxes, inside};
 
+    /// A file on a drive that takes so many bytes.
+    struct Drive(io::Cursor<Vec<u8>>, usize);
+
+    impl Write for Drive {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            let room = self.1.saturating_sub(self.0.position() as usize).min(data.len());
+            if room == 0 && !data.is_empty() {
+                return Err(io::ErrorKind::QuotaExceeded.into());
+            }
+            self.0.write(&data[..room])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Seek for Drive {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    impl Output for Drive {
+        fn cut(&mut self) -> io::Result<()> {
+            let at = self.0.position() as usize;
+            self.0.get_mut().truncate(at);
+            Ok(())
+        }
+    }
+
+    /// Whether it's full while pictures come or only at the end.
+    #[test]
+    fn a_full_drive_keeps_what_fits() {
+        for room in [1_500_000, 2_990_000] {
+            let video = Holds::Video { coded: b"avc1", config: avc_config(&[vec![0x67, 77, 0, 42, 9]], &[vec![0x68, 1]]).unwrap(), size: (640, 360) };
+            let sound = Holds::Aac { config: vec![0x11, 0x90], rate: 48_000, channels: 2, bits: 192_000 };
+            let mut mp4 = Mp4::new(Drive(io::Cursor::new(Vec::new()), room), vec![video, sound]).unwrap();
+            let mut full = false;
+            for i in 0..299u32 {
+                full |= mp4.add(0, &[i as u8; 9000], 3000, i % 60 == 0).is_err() || mp4.add(1, &[i as u8; 1000], 1600, true).is_err();
+            }
+            assert_eq!(full, room == 1_500_000);
+            let (file, why) = mp4.finish().unwrap();
+            assert_eq!(why.unwrap().kind(), io::ErrorKind::QuotaExceeded);
+            let file = file.0.into_inner();
+            assert!(file.len() <= room);
+            assert_eq!(boxes(&file).map(|b| b.0.to_vec()).collect::<Vec<_>>(), [b"ftyp", b"mdat", b"moov"]);
+            let moov = inside(&file, b"moov").unwrap();
+            for (track, size) in boxes(moov).filter(|b| b.0 == b"trak").zip([9000, 1000]) {
+                let table = ["mdia", "minf", "stbl"].iter().fold(track.1, |d, k| inside(d, k.as_bytes().try_into().unwrap()).unwrap());
+                let (places, sizes, times) = (inside(table, b"co64").unwrap(), inside(table, b"stsz").unwrap(), inside(table, b"stts").unwrap());
+                let count = number(places, 4) as usize;
+                assert!((140..299).contains(&count), "{count}");
+                assert_eq!((number(sizes, 8) as usize, number(times, 8) as usize), (count, count));
+                let last = u64::from_be_bytes(places[count * 8..][..8].try_into().unwrap()) as usize;
+                assert!(file[last..last + size].iter().all(|b| *b == (count - 1) as u8));
+            }
+        }
+    }
+
     fn number(d: &[u8], at: usize) -> u32 {
         u32::from_be_bytes(d[at..at + 4].try_into().unwrap())
     }
@@ -254,14 +408,14 @@ mod tests {
     fn a_file_tells_where_everything_is() {
         let video = Holds::Video { coded: b"avc1", config: avc_config(&[vec![0x67, 77, 0, 42, 9]], &[vec![0x68, 1]]).unwrap(), size: (640, 360) };
         let sound = Holds::Aac { config: vec![0x11, 0x90], rate: 48_000, channels: 2, bits: 192_000 };
-        let mut mp4 = Mp4::new(io::Cursor::new(Vec::new()), vec![video, sound]).unwrap();
+        let mut mp4 = Mp4::new(Drive(io::Cursor::new(Vec::new()), usize::MAX), vec![video, sound]).unwrap();
         mp4.add(0, b"key", 3000, true).unwrap();
         mp4.add(0, b"next", 3000, false).unwrap();
         mp4.add(1, b"tone", 1024, true).unwrap();
         mp4.add(1, b"tones", 1024, true).unwrap();
         mp4.add(0, b"last", 3000, false).unwrap();
         mp4.longer(0, 90_000);
-        let file = mp4.finish().unwrap().into_inner();
+        let file = mp4.finish().unwrap().0.0.into_inner();
         let all: Vec<_> = boxes(&file).map(|b| (b.0.to_vec(), b.1.len())).collect();
         assert_eq!(all.iter().map(|b| &b.0[..]).collect::<Vec<_>>(), [b"ftyp", b"mdat", b"moov"]);
         assert_eq!(all[1].1, 20);

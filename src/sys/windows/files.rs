@@ -6,15 +6,26 @@ use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_LOCK_VIOLATION, ERROR_NOT_SAME_DEVICE, ERROR_SHARING_VIOLATION};
 
+/// The drive a file is on, or will be.
+fn drive(f: &Path) -> Option<[u16; 1024]> {
+    let f = f.ancestors().find(|f| f.is_dir())?;
+    let mut out = [0u16; 1024];
+    let told = unsafe { windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW(long(f).ok()?.as_ptr(), out.as_mut_ptr(), out.len() as u32) } != 0;
+    told.then_some(out)
+}
+
 /// Both lie on one drive.
 pub fn one_drive(a: &Path, b: &Path) -> bool {
-    let drive = |f: &Path| {
-        let f = f.ancestors().find(|f| f.is_dir())?;
-        let mut out = [0u16; 1024];
-        let told = unsafe { windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW(long(f).ok()?.as_ptr(), out.as_mut_ptr(), out.len() as u32) } != 0;
-        told.then_some(out)
-    };
     drive(a).is_some_and(|d| drive(b) == Some(d))
+}
+
+/// How large a file on the drive of this folder can be, where that is less than a long video needs.
+pub fn largest(folder: &Path) -> Option<u64> {
+    use std::ptr::null_mut;
+    let (drive, mut kind) = (drive(folder)?, [0u16; 32]);
+    let told = unsafe { windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW(drive.as_ptr(), null_mut(), 0, null_mut(), null_mut(), null_mut(), kind.as_mut_ptr(), kind.len() as u32) } != 0;
+    // (Its older kinds take less, but aren't used on drives that hold a long video.)
+    (told && String::from_utf16_lossy(&kind).starts_with("FAT")).then_some(u32::MAX.into())
 }
 
 /// A path as Windows takes it at any length.
