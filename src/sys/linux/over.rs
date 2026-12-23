@@ -5,6 +5,8 @@
 //! The desktop counts in units: pixels on X11, the pixels of a screen at 100 % for layers.
 
 use super::window::for_desktop;
+use crate::capture::Rect;
+use gpui::layer_shell::KeyboardInteractivity;
 use gpui::{point, px, App, AsyncApp, Bounds, DisplayId, Pixels, Point, Render, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions};
 use sharecrab_linux::{screens, windows, Above, Can, Screen};
 use sharecrab_picker::Pointed;
@@ -34,6 +36,13 @@ pub enum Spot {
     Down(fn(&Screen, f32) -> f32),
 }
 
+/// Whether a click gives a window the keyboard. On X11 a window has to ask for it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Keys {
+    Never,
+    WithAClick,
+}
+
 /// A screen and GPUI's name for it.
 struct On {
     screen: Screen,
@@ -52,7 +61,7 @@ fn holds(screen: &Screen, (x, y): (i32, i32)) -> bool {
 }
 
 /// How many of the desktop's units one of the window's is.
-fn units(window: &Window) -> f32 {
+pub fn units(window: &Window) -> f32 {
     if on_x11() { window.scale_factor() } else { 1.0 }
 }
 
@@ -105,6 +114,16 @@ pub fn place_of(window: &Window, cx: &App) -> Option<(i32, i32)> {
     Some((from.0 + (f32::from(at.x) * k).round() as i32, from.1 + (f32::from(at.y) * k).round() as i32))
 }
 
+/// An area of the screen with this name, `on` the plane of the captures, in the desktop's units.
+pub fn area_on(name: &str, on: Rect, area: Rect) -> Option<Rect> {
+    let all = if on_x11() { windows::screens() } else { screens::list() };
+    let place = all.ok()?.into_iter().find(|s| s.name == name)?.place;
+    let across = |x: i32| place.x + ((x - on.x) as f32 * place.width as f32 / on.w as f32).round() as i32;
+    let down = |y: i32| place.y + ((y - on.y) as f32 * place.height as f32 / on.h as f32).round() as i32;
+    let (x, y) = (across(area.x), down(area.y));
+    Some(Rect { x, y, w: across(area.x + area.w) - x, h: down(area.y + area.h) - y })
+}
+
 /// Where the pointer was in the area picker, the last time.
 static POINTED: Mutex<Option<Pointed>> = Mutex::new(None);
 
@@ -129,7 +148,7 @@ pub fn last_pointed() -> Option<(i32, i32)> {
 /// Opens such a window. The desktop chooses the screen for one without a place, and tells it only once
 /// there is something to show: until then the window is small and see-through. `size` gets how many
 /// pixels of the screen one of the window's is.
-pub async fn open<V: Render>(title: &'static str, spot: Spot, size: impl FnOnce(f32) -> Size<Pixels>, cx: &mut AsyncApp, made: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V> + 'static) -> gpui::Result<WindowHandle<V>> {
+pub async fn open<V: Render>(title: &'static str, spot: Spot, keys: Keys, size: impl FnOnce(f32) -> Size<Pixels>, cx: &mut AsyncApp, made: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V> + 'static) -> gpui::Result<WindowHandle<V>> {
     let known = cx.update(|cx| match spot {
         Spot::At(at) => screens(cx).into_iter().find(|on| holds(&on.screen, at)),
         Spot::Down(_) => None,
@@ -143,7 +162,11 @@ pub async fn open<V: Render>(title: &'static str, spot: Spot, size: impl FnOnce(
         display_id: known.as_ref().and_then(|on| on.display),
         ..Default::default()
     };
-    let window = cx.open_window(for_desktop(options), made).await?;
+    let mut options = for_desktop(options);
+    if let (WindowKind::LayerShell(layer), Keys::Never) = (&mut options.kind, keys) {
+        layer.keyboard_interactivity = KeyboardInteractivity::None;
+    }
+    let window = cx.open_window(options, made).await?;
     let known = known.map(|on| on.screen);
     let near = match spot {
         Spot::At(at) => Some(at),

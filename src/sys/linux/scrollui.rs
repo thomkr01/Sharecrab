@@ -220,7 +220,7 @@ const GAP: i32 = 8;
 
 /// Where the bar goes on these screens, the area's first, each with the bar's size there: under the
 /// area, else above it or beside it, else at the bottom of another screen. Never over the area.
-fn beside(area: Rect, screens: &[(Rect, (i32, i32))]) -> Option<(usize, Rect)> {
+pub(super) fn beside(area: Rect, screens: &[(Rect, (i32, i32))]) -> Option<(usize, Rect)> {
     let kept = Rect { x: area.x - EDGE, y: area.y - EDGE, w: area.w + 2 * EDGE, h: area.h + 2 * EDGE };
     screens.iter().enumerate().find_map(|(i, &(on, (w, h)))| {
         let x = (area.x + (area.w - w) / 2).min(on.x + on.w - w).max(on.x);

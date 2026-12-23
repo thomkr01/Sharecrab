@@ -481,7 +481,12 @@ fn renew(shared: &Arc<Shared>, icon: &Option<tray::Shown>) {
 }
 
 /// The tray icon and its tip as they are now, also after another theme was chosen.
+pub fn wants_recording_bar() -> bool {
+    SHARED.get().is_some_and(|s| s.settings().record_bar)
+}
+
 pub fn renew_tray() {
+    super::recbar::follow();
     ask(Ask::Tray);
 }
 

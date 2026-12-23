@@ -22,6 +22,7 @@ pub mod over;
 pub mod pc;
 pub mod photos;
 pub mod ping;
+pub mod recbar;
 pub mod recording;
 pub mod rulerbar;
 pub mod scrollui;
@@ -99,7 +100,6 @@ pub fn look_for_hotkeys() -> u8 {
 const LEFT_OUT: &[&str] = &[
     // Not made yet for recordings.
     "HDR screens",
-    "Recording bar",
     "Replay",
     "Webcam",
     "Webcam in recordings",
@@ -136,6 +136,7 @@ pub fn shows(name: &str) -> bool {
         "Pin to screen" => offers(Action::PinRegion),
         "Scrolling capture" => offers(Action::ScrollingCapture),
         "Actions toolbar" | "Buttons on the toolbar" => offers(Action::ActionsToolbar),
+        "Recording bar" => over::can(),
         "Borderless windows" => offers(Action::BorderlessPicker),
         "Show the quick task menu (choose each time)" => over::can(),
         _ => !LEFT_OUT.contains(&name),

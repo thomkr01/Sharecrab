@@ -1,5 +1,5 @@
-//! What the small windows over all others have in common on every system: the actions toolbar and the
-//! ruler bar. Each system draws them itself.
+//! What the small windows over all others have in common on every system: the actions toolbar, the
+//! ruler bar and the recording bar. Each system draws them itself.
 
 use crate::settings::Action;
 
@@ -52,5 +52,71 @@ pub fn mark(at: i32) -> f32 {
         a if a % 50 == 0 => 16.0,
         a if a % 10 == 0 => 10.0,
         _ => 5.0,
+    }
+}
+
+// ------------------------------------------------------------- recording bar
+
+/// The time, pause, stop and throw away.
+pub mod recording {
+    /// What the bar shows.
+    #[derive(Clone, Copy, Debug, PartialEq, Default)]
+    pub struct State {
+        /// Seconds recorded, or until it starts.
+        pub secs: u64,
+        pub paused: bool,
+        pub counting_down: bool,
+        /// Recording stops by itself after this many seconds (0 = not).
+        pub limit: u64,
+        /// A microphone is open.
+        pub mic: bool,
+    }
+
+    /// Sizes at 100 %.
+    pub const H: i32 = 36;
+    /// The dot, and the time from `TEXT_X`.
+    pub const TEXT_W: i32 = 118;
+    pub const TEXT_X: i32 = 28;
+    pub const TEXT_SIZE: i32 = 13;
+    /// The microphone, right after the time.
+    pub const MIC_W: i32 = 18;
+    pub const BUTTON: i32 = 36;
+
+    pub const BACK: [u8; 3] = [0x26, 0x26, 0x28];
+    pub const TEXT: [u8; 3] = [0xEE, 0xEE, 0xEE];
+    /// A button that does nothing now.
+    pub const OFF: [u8; 3] = [0x60, 0x60, 0x60];
+    pub const RED: [u8; 3] = [0xE5, 0x40, 0x40];
+    pub const AMBER: [u8; 3] = [0xF0, 0xB0, 0x30];
+
+    /// The bin asks again. After this many seconds it has forgotten that.
+    pub const SURE_FOR: u64 = 4;
+
+    pub fn text(s: &State, sure: bool) -> String {
+        let t = |n: u64| if n >= 3600 { format!("{}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60) } else { format!("{:02}:{:02}", n / 60, n % 60) };
+        if sure {
+            "Throw away?".into()
+        } else if s.counting_down {
+            format!("Starts in {}", s.secs.max(1))
+        } else if s.limit > 0 {
+            format!("{} / {}", t(s.secs), t(s.limit))
+        } else {
+            t(s.secs)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn bar_texts() {
+            let s = State { secs: 75, ..Default::default() };
+            assert_eq!(text(&s, false), "01:15");
+            assert_eq!(text(&State { secs: 3725, ..s }, false), "1:02:05");
+            assert_eq!(text(&State { limit: 90, ..s }, false), "01:15 / 01:30");
+            assert_eq!(text(&State { secs: 3, counting_down: true, ..s }, false), "Starts in 3");
+            assert_eq!(text(&s, true), "Throw away?");
+        }
     }
 }

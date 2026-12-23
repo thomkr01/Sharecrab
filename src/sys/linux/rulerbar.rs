@@ -4,7 +4,7 @@
 //! Ctrl+C copies the distance, Esc or the menu closes it. Wayland tells where the pointer is only
 //! while it is over the bar.
 
-use super::over::{self, Spot};
+use super::over::{self, Keys, Spot};
 use super::window::{hwnd_of, later, take_keys};
 use crate::icons::geo::{pos2, vec2, Color32, Pos2, Rect};
 use crate::icons::{screen_accent, At, Brush};
@@ -40,7 +40,7 @@ pub fn toggle_ruler() {
     }
     later(|cx| {
         cx.spawn(async move |cx| {
-            let opened = over::open("Sharecrab ruler", Spot::Down(|s, _| s.place.height as f32 / 3.0), |k| gpui::size(px(LEN.load(Ordering::SeqCst) as f32 / k), px(THICK)), cx, |window, cx| {
+            let opened = over::open("Sharecrab ruler", Spot::Down(|s, _| s.place.height as f32 / 3.0), Keys::WithAClick, |k| gpui::size(px(LEN.load(Ordering::SeqCst) as f32 / k), px(THICK)), cx, |window, cx| {
                 let focus = cx.focus_handle();
                 window.focus(&focus, cx);
                 cx.new(|cx| Ruler::new(focus, window, cx))

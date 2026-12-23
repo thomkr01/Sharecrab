@@ -7,6 +7,7 @@ use super::{film, native};
 use crate::actions::{self, Pick, Picked};
 use crate::capture::Rect;
 use crate::naming::NameInfo;
+use crate::overlays::recording::State;
 use crate::record::{self, Recording};
 use crate::settings::{Action, Settings};
 use crate::tasks::{self, Event, Shared};
@@ -32,13 +33,15 @@ struct Now {
     /// Called off while it was starting.
     called_off: bool,
     recording: Option<Recording>,
+    /// What it records.
+    area: Option<Rect>,
     /// Still being written after they were stopped: Sharecrab waits for them at its end.
     finishing: Vec<JoinHandle<()>>,
     /// The recording in the tray icon's tip.
     tip: String,
 }
 
-static NOW: Mutex<Now> = Mutex::new(Now { pending: None, starting: false, called_off: false, recording: None, finishing: Vec::new(), tip: String::new() });
+static NOW: Mutex<Now> = Mutex::new(Now { pending: None, starting: false, called_off: false, recording: None, area: None, finishing: Vec::new(), tip: String::new() });
 static RECORDING: AtomicBool = AtomicBool::new(false);
 
 fn now() -> MutexGuard<'static, Now> {
@@ -52,6 +55,17 @@ pub fn on() -> bool {
 
 pub fn paused() -> bool {
     now().recording.as_ref().is_some_and(Recording::paused)
+}
+
+/// The recorded area and what the bar says about it. None: nothing runs or counts down.
+pub fn state() -> Option<(Rect, State)> {
+    let now = now();
+    if let Some((plan, at)) = &now.pending {
+        let left = at.saturating_duration_since(Instant::now());
+        return Some((crate::rec_native::recorded_area(plan.area), State { secs: left.as_secs_f64().ceil() as u64, counting_down: true, ..Default::default() }));
+    }
+    let r = now.recording.as_ref()?;
+    Some((now.area?, State { secs: r.elapsed().as_secs(), paused: r.paused(), counting_down: false, limit: r.limit, mic: r.microphone() }))
 }
 
 pub fn tip() -> String {
@@ -124,6 +138,7 @@ fn start(shared: &Arc<Shared>, Planned { area, gif, window, info }: Planned) {
     match started {
         Ok(rec) => {
             now.recording = Some(rec);
+            now.area = Some(crate::rec_native::recorded_area(area));
             drop(now);
             shared.send(Event::Recording(true));
             look_after(shared);

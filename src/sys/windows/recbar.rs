@@ -3,6 +3,8 @@
 //! fullscreen games. It can be dragged anywhere.
 
 use crate::capture::{self, Rect};
+pub use crate::overlays::recording::State;
+use crate::overlays::recording::{text, AMBER, BACK, BUTTON, H, MIC_W, OFF, RED, SURE_FOR, TEXT, TEXT_SIZE, TEXT_W, TEXT_X};
 use crate::settings::Action;
 use std::cell::Cell;
 use std::ptr::{null, null_mut};
@@ -11,19 +13,6 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-
-/// What the bar shows.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct State {
-    /// Seconds recorded, or until it starts.
-    pub secs: u64,
-    pub paused: bool,
-    pub counting_down: bool,
-    /// Recording stops by itself after this many seconds (0 = not).
-    pub limit: u64,
-    /// A microphone is open.
-    pub mic: bool,
-}
 
 static BAR: AtomicIsize = AtomicIsize::new(0);
 
@@ -34,29 +23,8 @@ thread_local! {
 }
 
 const CLASS: &str = "SharecrabRecordingBar";
-/// Sizes at 100 %.
-const H: i32 = 36;
-const TEXT_W: i32 = 118;
-/// The microphone, right after the time.
-const MIC_W: i32 = 18;
-const BUTTON: i32 = 36;
-
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-/// The bar's text.
-pub fn text(s: &State, sure: bool) -> String {
-    let t = |n: u64| if n >= 3600 { format!("{}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60) } else { format!("{:02}:{:02}", n / 60, n % 60) };
-    if sure {
-        "Throw away?".into()
-    } else if s.counting_down {
-        format!("Starts in {}", s.secs.max(1))
-    } else if s.limit > 0 {
-        format!("{} / {}", t(s.secs), t(s.limit))
-    } else {
-        t(s.secs)
-    }
 }
 
 /// How wide the part before the buttons is.
@@ -182,7 +150,7 @@ pub unsafe fn hide() {
 pub unsafe fn update(state: State) {
     let h = BAR.load(Ordering::SeqCst) as HWND;
     let old_sure = sure();
-    if old_sure && SURE.with(|s| s.get()).is_some_and(|t| t.elapsed().as_secs() >= 4) {
+    if old_sure && SURE.with(|s| s.get()).is_some_and(|t| t.elapsed().as_secs() >= SURE_FOR) {
         SURE.with(|s| s.set(None));
     }
     let before = STATE.with(|s| s.replace(state));
@@ -249,7 +217,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 }
 
 unsafe fn paint(dc: HDC, r: RECT, k: f32) {
-    let rgb = |r: u32, g: u32, b: u32| r | (g << 8) | (b << 16);
+    let rgb = |[r, g, b]: [u8; 3]| u32::from_le_bytes([r, g, b, 0]);
     let fill = |r: RECT, c: u32| {
         let b = CreateSolidBrush(c);
         FillRect(dc, &r, b);
@@ -257,7 +225,7 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
     };
     let s = STATE.with(|s| s.get());
     let sure = sure();
-    fill(r, rgb(0x26, 0x26, 0x28));
+    fill(r, rgb(BACK));
     let px = |v: f32| (v * k).round() as i32;
     let mid = r.bottom / 2;
     let circle = |cx: i32, rad: i32, c: u32| {
@@ -268,12 +236,12 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
         SelectObject(dc, op);
         DeleteObject(b as _);
     };
-    circle(px(16.0), px(5.0), if s.paused || s.counting_down { rgb(0xF0, 0xB0, 0x30) } else { rgb(0xE5, 0x40, 0x40) });
-    let white = rgb(0xEE, 0xEE, 0xEE);
+    circle(px(16.0), px(5.0), if s.paused || s.counting_down { rgb(AMBER) } else { rgb(RED) });
+    let white = rgb(TEXT);
     SetBkMode(dc, TRANSPARENT as _);
     SetTextColor(dc, white);
     let write = |t: &str, face: &str, weight: i32, from: i32, to: i32| {
-        let font = CreateFontW(-px(13.0), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
+        let font = CreateFontW(-px(TEXT_SIZE as f32), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
         let of = SelectObject(dc, font as _);
         let t: Vec<u16> = t.encode_utf16().collect();
         let mut tr = RECT { left: px(from as f32), top: 0, right: px(to as f32), bottom: r.bottom };
@@ -281,7 +249,7 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
         SelectObject(dc, of);
         DeleteObject(font as _);
     };
-    write(&text(&s, sure), "Segoe UI", 600, 28, TEXT_W);
+    write(&text(&s, sure), "Segoe UI", 600, TEXT_X, TEXT_W);
     if s.mic {
         write("\u{E720}", "Segoe MDL2 Assets", 400, TEXT_W, TEXT_W + MIC_W);
     }
@@ -295,7 +263,7 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
         DeleteObject(b as _);
     };
     // Pause or go on.
-    let c = if !s.counting_down { white } else { rgb(0x60, 0x60, 0x60) };
+    let c = if !s.counting_down { white } else { rgb(OFF) };
     let (x, e) = (at(0), px(6.0));
     if s.paused {
         poly(&[POINT { x: x - px(5.0), y: mid - e }, POINT { x: x + px(7.0), y: mid }, POINT { x: x - px(5.0), y: mid + e }], c);
@@ -305,9 +273,9 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
     }
     // Stop.
     let x = at(1);
-    fill(RECT { left: x - px(5.0), top: mid - px(5.0), right: x + px(5.0), bottom: mid + px(5.0) }, rgb(0xE5, 0x40, 0x40));
+    fill(RECT { left: x - px(5.0), top: mid - px(5.0), right: x + px(5.0), bottom: mid + px(5.0) }, rgb(RED));
     // Throw away.
-    let (x, c, d, w) = (at(2), if sure { rgb(0xF0, 0xB0, 0x30) } else { white }, px(5.0), px(1.2).max(1));
+    let (x, c, d, w) = (at(2), if sure { rgb(AMBER) } else { white }, px(5.0), px(1.2).max(1));
     for (a, b) in [(-1, 1), (1, 1)] {
         let (x1, y1, x2, y2) = (x + a * -d, mid - d, x + a * d, mid + b * d);
         poly(&[POINT { x: x1 - w, y: y1 }, POINT { x: x1 + w, y: y1 }, POINT { x: x2 + w, y: y2 }, POINT { x: x2 - w, y: y2 }], c);
@@ -317,16 +285,6 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bar_texts() {
-        let s = State { secs: 75, ..Default::default() };
-        assert_eq!(text(&s, false), "01:15");
-        assert_eq!(text(&State { secs: 3725, ..s }, false), "1:02:05");
-        assert_eq!(text(&State { limit: 90, ..s }, false), "01:15 / 01:30");
-        assert_eq!(text(&State { secs: 3, counting_down: true, ..s }, false), "Starts in 3");
-        assert_eq!(text(&s, true), "Throw away?");
-    }
 
     #[test]
     fn bar_stays_on_the_monitor() {
