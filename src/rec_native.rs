@@ -484,6 +484,41 @@ pub(crate) mod mf {
         /// The graphics card handed to Windows' video pipeline (kept alive with it).
         _gpu: Option<IMFDXGIDeviceManager>,
         _trim: Option<Trim>,
+        /// `finish` was called: nothing is left to wait for.
+        finished: bool,
+    }
+
+    /// How long letting go of a writer waits for its encoder.
+    const LAST_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Every way out of a video that isn't `finish` (replay switched off, a fault) ends
+    /// here. A writer released while its encoder still works is called into after it's gone, which
+    /// ends the program (seen with NVIDIA's encoder), so it's finished first.
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            if self.finished {
+                return;
+            }
+            struct Last(IMFSinkWriter);
+            // (Media Foundation's objects are used from any thread of its apartment, which the
+            // thread below joins.)
+            unsafe impl Send for Last {}
+            let last = Last(self.writer.clone());
+            let (done, wait) = std::sync::mpsc::channel();
+            // On a thread of its own, which holds the writer as long as a stuck driver takes: the
+            // caller goes on, and nothing is released under the encoder.
+            let spawned = std::thread::Builder::new().name("video-end".into()).spawn(move || {
+                let last = last;
+                let _session = Session::start();
+                // (Fails when no picture was written: then there's nothing to wait for.)
+                unsafe { _ = last.0.Finalize() };
+                drop(last);
+                let _ = done.send(());
+            });
+            if spawned.is_ok() {
+                let _ = wait.recv_timeout(LAST_WAIT);
+            }
+        }
     }
 
     /// Give the graphics driver's spare memory back when this is dropped: after the last encoder it
@@ -1503,7 +1538,7 @@ pub(crate) mod mf {
                 }
                 writer.BeginWriting().map_err(|e| e.to_string())?;
                 let feeder = gpu.as_ref().and_then(|(d, _)| Feeder::new(d, w, h)).map(std::cell::RefCell::new);
-                Ok(Writer { writer, stream, w, h, audio, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim })
+                Ok(Writer { writer, stream, w, h, audio, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim, finished: false })
             }
         }
 
@@ -1580,7 +1615,8 @@ pub(crate) mod mf {
             }
         }
 
-        pub fn finish(self) -> Result<(), String> {
+        pub fn finish(mut self) -> Result<(), String> {
+            self.finished = true;
             unsafe { self.writer.Finalize().map_err(|e| format!("Couldn't finish the video: {e}")) }
         }
     }
@@ -3489,6 +3525,27 @@ mod tests {
             .unwrap();
             assert_eq!(n, 24, "{ext}");
         }
+    }
+
+    /// A writer that's let go of without `finish`, as when replay is switched off, is finished all
+    /// the same: its encoder is done with it, and the file is whole.
+    #[test]
+    fn a_writer_let_go_is_finished_first() {
+        let _s = mf::Session::start().unwrap();
+        let out = std::env::temp_dir().join(format!("sharecrab-let-go-{}.mp4", crate::naming::random_u64()));
+        let (w, h) = (640u32, 360u32);
+        let wr = mf::Writer::new(&out, w, h, 30, 2000, 0).unwrap();
+        let picture = vec![128u8; (w * h * 4) as usize];
+        for i in 0..10 {
+            wr.write(&picture, i * 333_333, 333_333).unwrap();
+        }
+        drop(wr);
+        let mut pictures = 0;
+        let read = mf::decode(&out, |_, _, _, _| {
+            pictures += 1;
+        });
+        let _ = std::fs::remove_file(&out);
+        assert!(read.is_ok() && pictures == 10, "{pictures} pictures, {:?}", read.err());
     }
 
     /// Encode a known pattern with the Windows encoder, decode it, and check it's the right way up.
