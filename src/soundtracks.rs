@@ -14,7 +14,7 @@ struct Track {
     float: bool,
     /// How far into the track the file starts to play (100 ns).
     late: i64,
-    /// Where its next samples go (48 kHz frames): after those before, once it has begun.
+    /// Where its next samples go (48 kHz frames): after those before, once it has begun, or after a gap.
     next: Option<u64>,
 }
 
@@ -36,7 +36,15 @@ pub unsafe fn in_file_order(reader: &IMFSourceReader, mp4: bool) -> Vec<u32> {
 }
 
 #[derive(Default)]
-pub struct Tracks(Vec<Track>);
+pub struct Tracks {
+    all: Vec<Track>,
+    /// Where the file ends (48 kHz frames): no sound comes later, whatever a damaged file says.
+    end: u64,
+}
+
+/// Samples this much (48 kHz frames) after the end of those before come after a gap in the track.
+/// Anything less is how times are rounded.
+const GAP: u64 = RATE as u64 / 20;
 
 impl Tracks {
     /// Every sound track of `reader` (of the file at `path`) that Windows can read, in the file's
@@ -49,23 +57,26 @@ impl Tracks {
                 tracks.push(Track { stream, converter, float, late: late.get(nth).copied().unwrap_or(0), next: None });
             }
         }
-        Tracks(tracks)
+        // (Some files don't say how long they are.)
+        let long = mf::reader_length(reader).filter(|l| *l > 0).map_or(24 * 3600, |l| l / 10_000_000 + 1);
+        Tracks { all: tracks, end: long.min(100 * 3600) as u64 * RATE as u64 }
     }
 
     pub fn count(&self) -> usize {
-        self.0.len()
+        self.all.len()
     }
 
     pub fn late(&self, stream: u32) -> i64 {
-        self.0.iter().find(|t| t.stream == stream).map_or(0, |t| t.late)
+        self.all.iter().find(|t| t.stream == stream).map_or(0, |t| t.late)
     }
 
     /// The samples of `stream` at `time` (100 ns from where the caller counts): which track, where
     /// they go (48 kHz frames) and the 48 kHz stereo samples.
     pub unsafe fn read(&mut self, stream: u32, sample: &IMFSample, time: i64) -> Result<Option<(usize, u64, Vec<i16>)>, String> {
-        let Some((n, track)) = self.0.iter_mut().enumerate().find(|t| t.1.stream == stream) else { return Ok(None) };
+        let Some((n, track)) = self.all.iter_mut().enumerate().find(|t| t.1.stream == stream) else { return Ok(None) };
         let samples = track.converter.run(&mf::sound_floats(sample, track.float)?);
-        let start = *track.next.get_or_insert((time.max(0) as u128 * RATE as u128 / 10_000_000) as u64);
+        let place = (time.max(0) as u128 * RATE as u128 / 10_000_000) as u64;
+        let start = track.next.filter(|next| place <= next + GAP || place > self.end).unwrap_or(place.min(self.end));
         track.next = Some(start + samples.len() as u64 / 2);
         Ok(Some((n, start, samples)))
     }

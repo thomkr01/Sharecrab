@@ -290,7 +290,7 @@ pub struct Mixer {
 }
 
 impl Mixer {
-    const WAIT: u64 = RATE as u64 / 5;
+    pub const WAIT: u64 = RATE as u64 / 5;
 
     pub fn new(tracks: usize) -> Mixer {
         Mixer::starting(tracks, 0)
@@ -304,6 +304,11 @@ impl Mixer {
     /// The frame the next taken sound begins at.
     pub fn at(&self) -> u64 {
         self.at
+    }
+
+    /// Whether sound at frame `start` is so far on that the silence before it needs much memory.
+    pub fn far_from(&self, start: u64) -> bool {
+        self.at + 10 * u64::from(RATE) < start
     }
 
     /// Everything that's still held, at the end.

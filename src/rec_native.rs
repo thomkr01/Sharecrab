@@ -719,21 +719,32 @@ pub(crate) mod mf {
 
     /// Where `transcode` puts pictures and sound (times in 100 ns).
     enum Sink {
-        Windows(Writer),
+        /// With how far each sound track is written (48 kHz frames).
+        Windows(Writer, Vec<u64>),
         WebM { movie: rusty_webm::Movie<std::io::BufWriter<std::fs::File>>, w: usize, h: usize },
     }
 
     impl Sink {
         fn write(&mut self, px: &[u8], time: i64, duration: i64) -> Result<(), String> {
             match self {
-                Sink::Windows(to) => to.write(px, time, duration),
+                Sink::Windows(to, _) => to.write(px, time, duration),
                 Sink::WebM { movie, w, h } => movie.picture(&crate::gpu::to_nv12(px, *w, *h), time.max(0) as u64 * 100).map_err(|e| e.to_string()),
             }
         }
 
         fn write_audio(&mut self, track: usize, start: u64, pcm: &[i16]) -> Result<(), String> {
             match self {
-                Sink::Windows(to) => to.write_audio(track, start, pcm),
+                // (Silence where the video has no sound: not every encoder keeps a hole.)
+                Sink::Windows(to, ends) => {
+                    let end = &mut ends[track];
+                    while *end < start {
+                        let n = (start - *end).min(crate::audio::RATE.into());
+                        to.write_audio(track, *end, &vec![0; n as usize * 2])?;
+                        *end += n;
+                    }
+                    *end = (*end).max(start + pcm.len() as u64 / 2);
+                    to.write_audio(track, start, pcm)
+                }
                 Sink::WebM { .. } if pcm.is_empty() => Ok(()),
                 Sink::WebM { movie, .. } => movie.sound(start, pcm).map_err(|e| e.to_string()),
             }
@@ -741,14 +752,14 @@ pub(crate) mod mf {
 
         fn encoder_name(&self) -> String {
             match self {
-                Sink::Windows(to) => to.encoder_name(),
+                Sink::Windows(to, _) => to.encoder_name(),
                 Sink::WebM { .. } => "Sharecrab's own (VP9)".into(),
             }
         }
 
         fn finish(self, end: i64) -> Result<(), String> {
             match self {
-                Sink::Windows(to) => to.finish(),
+                Sink::Windows(to, _) => to.finish(),
                 Sink::WebM { movie, .. } => movie.finish(end.max(0) as u64 * 100).and_then(|mut file| std::io::Write::flush(&mut file)).map_err(|e| e.to_string()),
             }
         }
@@ -798,7 +809,8 @@ pub(crate) mod mf {
                 Kind::Windows(codec, bpp) => {
                     kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
                     let setup = Setup { codec, tuned: true, ..OURS };
-                    Sink::Windows(if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup)? } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup)? })
+                    let to = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup)? } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup)? };
+                    Sink::Windows(to, vec![0; tracks])
                 }
                 Kind::WebM(quality) => {
                     let file = std::io::BufWriter::new(std::fs::File::create(to).map_err(|e| e.to_string())?);
@@ -862,6 +874,10 @@ pub(crate) mod mf {
                     let Some((track, first, out)) = audio.read(idx, &s, time - b)? else { continue };
                     let mut put = |start: u64, pcm: &[i16]| match &mut mix {
                         Some(mix) => {
+                            while mix.far_from(start) {
+                                let from = mix.at();
+                                writer.write_audio(0, from, &mix.take(from + u64::from(crate::audio::RATE) + crate::audio::Mixer::WAIT))?;
+                            }
                             mix.add(crate::audio::Chunk { track, start, samples: pcm.to_vec() });
                             let from = mix.at();
                             writer.write_audio(0, from, &mix.take(start + pcm.len() as u64 / 2))
@@ -1235,6 +1251,11 @@ pub(crate) mod mf {
                         }
                         let mix = mix.get_or_insert_with(|| crate::audio::Mixer::starting(audio.count(), first));
                         let now = first + samples.len() as u64 / 2;
+                        // (Nothing is played before the next sound's time.)
+                        if mix.far_from(first) {
+                            sounds.extend(mixed(mix, u64::MAX));
+                            *mix = crate::audio::Mixer::starting(audio.count(), first);
+                        }
                         mix.add(crate::audio::Chunk { track, start: first, samples });
                         sounds.extend(mixed(mix, now));
                     }
@@ -1836,7 +1857,7 @@ pub(crate) mod mf {
         }
     }
 
-    unsafe fn reader_length(reader: &IMFSourceReader) -> Option<i64> {
+    pub(crate) unsafe fn reader_length(reader: &IMFSourceReader) -> Option<i64> {
         let pv = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION).ok()?;
         Some(pv.Anonymous.Anonymous.Anonymous.uhVal as i64)
     }
