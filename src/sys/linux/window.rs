@@ -5,6 +5,7 @@
 use crate::capture::Rect;
 use crate::icons::{icon, pal, text};
 use gpui::{div, prelude::*, px, AnyElement, AnyWindowHandle, App, AsyncApp, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window, WindowBounds, WindowDecorations, WindowOptions};
+use raw_window_handle::RawWindowHandle;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -330,9 +331,13 @@ pub fn drag_pin(hwnd: isize) {
     });
 }
 
-/// There is no menu that can be bigger than its window.
-pub fn pin_menu(_: isize) -> i32 {
-    0
+/// A pinned picture and its menu are windows that the window manager does not look after, so it
+/// gives them no keys: this does.
+pub fn take_keys(window: &Window) {
+    let Ok(RawWindowHandle::Xcb(handle)) = raw_window_handle::HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) else { return };
+    if let Err(e) = sharecrab_linux::windows::focus(handle.window.get()) {
+        crate::applog::line(&format!("Error: no keys for the pinned picture: {e:#}"));
+    }
 }
 
 /// The window system, for GPUI.

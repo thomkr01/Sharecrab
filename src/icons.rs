@@ -3586,6 +3586,9 @@ impl Mi {
     }
 }
 
+/// A line's height. A menu shows at least four of them, also in a window of its own that is no larger.
+pub const MENU_LINE: f32 = 26.0;
+
 #[derive(IntoElement)]
 pub struct Menu(pub Vec<Mi>);
 
@@ -3602,13 +3605,13 @@ impl RenderOnce for Menu {
         let mut c = div().id("menu").flex().flex_col().min_w(px(150.0));
         if !has_sub {
             let h = window.use_keyed_state("menu-kept", cx, |_, _| ScrollHandle::new()).read(cx).clone();
-            c = shows(c, &h).max_h(window.viewport_size().height - px(40.0)).overflow_y_scroll().track_scroll(&h);
+            c = shows(c, &h).max_h((window.viewport_size().height - px(40.0)).max(px(4.0 * MENU_LINE))).overflow_y_scroll().track_scroll(&h);
         }
         let last = (self.0.len().max(2) - 1) as f32;
         let line = |k: usize, label: &str, on: Option<bool>, off: bool, more: bool| {
             let (i, t) = lead(label);
             let col = if off { p.text.gamma_multiply(0.4) } else { p.text };
-            let mut r = row().id(k).relative().flex_none().h(px(26.0)).px(px(8.0)).rounded(px(4.0)).text_color(col).whitespace_nowrap();
+            let mut r = row().id(k).relative().flex_none().h(px(MENU_LINE)).px(px(8.0)).rounded(px(4.0)).text_color(col).whitespace_nowrap();
             if ticks {
                 r = r.child(div().flex_none().w(px(14.0)).children((on == Some(true)).then(|| icon("✔", 12.0, p.accent))));
             }

@@ -176,15 +176,18 @@ pub fn drag_pin(hwnd: isize) {
     }
 }
 
+/// Windows gives a pinned picture the keys when it's clicked.
+pub fn take_keys(_: &Window) {}
+
 /// A pinned picture's menu: one of Windows' own, as it can be bigger than the window. Returns which
 /// was chosen, from 1 (0: none). It waits for the answer, so never call it while the app is in use.
-pub fn pin_menu(hwnd: isize) -> i32 {
+pub fn pin_menu(hwnd: isize, lines: &[&str]) -> i32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, TrackPopupMenu, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON};
     let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
     unsafe {
         crate::native::match_windows_menu_theme();
         let menu = CreatePopupMenu();
-        for (i, s) in ["Copy", "Save as…", "Actual size", "Close"].into_iter().enumerate() {
+        for (i, s) in lines.iter().enumerate() {
             let s: Vec<u16> = s.encode_utf16().chain([0]).collect();
             AppendMenuW(menu, MF_STRING, i + 1, s.as_ptr());
         }

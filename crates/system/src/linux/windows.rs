@@ -187,6 +187,17 @@ fn sides(numbers: &[u32]) -> [i32; 4] {
     })
 }
 
+/// The keyboard goes to this window of ours until the person gives it to another. Without this, a
+/// window that the window manager does not look after gets no keys.
+pub fn focus(window: u32) -> Result<()> {
+    only_x11()?;
+    let (connection, _) = x11rb::connect(None)?;
+    connection
+        .set_input_focus(InputFocus::POINTER_ROOT, window, x11rb::CURRENT_TIME)?
+        .check()
+        .context("X11 does not give the keyboard to the window")
+}
+
 /// The keyboard belongs to our window until this is dropped. Then the window
 /// that had it before gets it back.
 pub struct Keyboard {

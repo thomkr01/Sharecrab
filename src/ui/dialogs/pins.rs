@@ -4,6 +4,8 @@ use super::*;
 
 // ------------------------------------------------------------- a picture pinned to the screen
 
+const MENU: [&str; 4] = ["Copy", "Save as…", "Actual size", "Close"];
+
 pub(super) struct Pin {
     pub(super) app: WeakEntity<App>,
     pub(super) img: Arc<image::RgbaImage>,
@@ -34,27 +36,124 @@ impl Pin {
         cx.notify();
     }
 
-    pub(super) fn menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// What was chosen in the menu, from 1 (0: nothing).
+    fn chose(&mut self, picked: i32, window: &mut Window, cx: &mut Context<Self>) {
+        match picked {
+            1 => {
+                let _ = tasks::copy_image(&self.img);
+            }
+            2 => {
+                let img = self.img.clone();
+                let _ = self.app.update(cx, |app, cx| app.save_as(img, "pinned.png", cx));
+            }
+            3 => {
+                self.scale = 1.0;
+                self.resize(cx);
+            }
+            4 => window.remove_window(),
+            _ => {}
+        }
+    }
+
+    /// Windows' own menu.
+    #[cfg(windows)]
+    fn menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hwnd = self.hwnd;
         cx.spawn_in(window, async move |this, cx| {
-            let picked = window::pin_menu(hwnd);
-            let _ = this.update_in(cx, |pin, window, cx| match picked {
-                1 => {
-                    let _ = tasks::copy_image(&pin.img);
-                }
-                2 => {
-                    let img = pin.img.clone();
-                    let _ = pin.app.update(cx, |app, cx| app.save_as(img, "pinned.png", cx));
-                }
-                3 => {
-                    pin.scale = 1.0;
-                    pin.resize(cx);
-                }
-                4 => window.remove_window(),
-                _ => {}
-            });
+            let picked = window::pin_menu(hwnd, &MENU);
+            let _ = this.update_in(cx, |pin, window, cx| pin.chose(picked, window, cx));
         })
         .detach();
+    }
+
+    /// A menu of our own, in a window at the pointer: it can be bigger than the picture.
+    #[cfg(not(windows))]
+    fn menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = window.bounds().origin + window.mouse_position();
+        pinmenu::open(cx.entity().downgrade(), window.window_handle(), at, window.scale_factor(), cx);
+    }
+}
+
+#[cfg(not(windows))]
+mod pinmenu {
+    use super::*;
+
+    /// The lines, with the space and the edge around them.
+    const SIZE: (f32, f32) = (170.0, MENU.len() as f32 * MENU_LINE + 2.0 * (SPACE + 1.0));
+    const SPACE: f32 = 6.0;
+
+    struct PinMenu {
+        pin: WeakEntity<Pin>,
+        over: AnyWindowHandle,
+        focus: FocusHandle,
+    }
+
+    pub(super) fn open(pin: WeakEntity<Pin>, over: AnyWindowHandle, at: Point<Pixels>, scale: f32, cx: &mut Context<Pin>) {
+        // The screen is told in its own pixels, the places of windows are not.
+        let screen = window::screen_of(0);
+        cx.spawn(async move |_, cx| {
+            let opened = cx.update(move |cx| {
+                let size = gpui::size(px(SIZE.0), px(SIZE.1));
+                // On the screen, also when the pointer is near its right or lower edge.
+                let at = gpui::point(at.x.min(px((screen.x + screen.w) as f32 / scale) - size.width), at.y.min(px((screen.y + screen.h) as f32 / scale) - size.height));
+                let options = WindowOptions { titlebar: None, kind: WindowKind::PopUp, window_bounds: Some(WindowBounds::Windowed(Bounds::new(at, size))), is_resizable: false, is_minimizable: false, ..Default::default() };
+                cx.open_window(window::for_desktop(options), move |window, cx| {
+                    window::take_keys(window);
+                    cx.new(move |cx| {
+                        let focus = cx.focus_handle();
+                        window.focus(&focus, cx);
+                        // A click anywhere else takes the keys, and the menu goes. (Not before it had
+                        // them: X11 can report them as lost while they are still on their way.)
+                        let mut had_keys = false;
+                        cx.observe_window_activation(window, move |_, window, _| {
+                            if window.is_window_active() {
+                                had_keys = true;
+                            } else if had_keys {
+                                window.remove_window();
+                            }
+                        })
+                        .detach();
+                        PinMenu { pin, over, focus }
+                    })
+                })
+            });
+            if let Err(e) = opened.await {
+                crate::applog::line(&format!("Error: the pinned picture's menu couldn't be opened: {e}"));
+            }
+        })
+        .detach();
+    }
+
+    /// Closes the menu and tells the picture what was chosen.
+    fn done(pin: &WeakEntity<Pin>, over: AnyWindowHandle, picked: i32, menu: &mut Window, cx: &mut gpui::App) {
+        menu.remove_window();
+        let pin = pin.clone();
+        let _ = over.update(cx, |_, window, cx| {
+            window::take_keys(window);
+            let _ = pin.update(cx, |pin, cx| pin.chose(picked, window, cx));
+        });
+    }
+
+    impl Render for PinMenu {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let over = self.over;
+            let lines = MENU.iter().zip(1..).map(|(label, picked)| {
+                let pin = self.pin.clone();
+                mi(*label, move |menu, cx| done(&pin, over, picked, menu, cx))
+            });
+            let pin = self.pin.clone();
+            sheet()
+                .p(px(SPACE))
+                .border_1()
+                .border_color(pal().sep)
+                .track_focus(&self.focus)
+                .on_key_down(move |e, menu, cx| {
+                    if e.keystroke.key == "escape" {
+                        done(&pin, over, 0, menu, cx);
+                    }
+                })
+                .child(Menu(lines.collect()))
+        }
     }
 }
 
@@ -76,7 +175,10 @@ impl Render for Pin {
                     window.remove_window();
                 }
             })
-            .on_mouse_down(MouseButton::Left, cx.listener(|pin, e: &gpui::MouseDownEvent, _, _| pin.held = Some(e.position)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|pin, e: &gpui::MouseDownEvent, window, _| {
+                window::take_keys(window);
+                pin.held = Some(e.position);
+            }))
             .on_mouse_move(cx.listener(|pin, e: &gpui::MouseMoveEvent, _, _| {
                 let Some(from) = pin.held.filter(|_| e.pressed_button == Some(MouseButton::Left)) else { return };
                 if Pos2::from(from).distance(e.position.into()) > 4.0 {
