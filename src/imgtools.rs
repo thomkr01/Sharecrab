@@ -844,7 +844,7 @@ pub(crate) mod viewer {
     use crate::associations::{IMAGES, VIDEOS};
     use crate::icons::{geo::Color32, icon, lit, pal, text_font, Fitted, Room, Tipped, BODY};
     use gpui::{
-        div, img, prelude::*, px, rgb, size, App, Bounds, Context, ObjectFit, RenderImage,
+        div, img, prelude::*, px, rgb, size, surface, App, Bounds, Context, D3D11Surface, ObjectFit, RenderImage,
         StyledImage, Window, WindowBounds, WindowOptions,
     };
     use super::{on_screen, profile, LIMIT};
@@ -1123,7 +1123,7 @@ pub(crate) mod viewer {
     }
 
     const BAR: f32 = 60.;
-    use crate::playback::{Audio, Output};
+    use crate::playback::{is_gone, Audio, Card, Output, View};
     use crate::speaker::Speaker;
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
@@ -1131,10 +1131,49 @@ pub(crate) mod viewer {
 
     /// `Output` with its pictures ready to be drawn.
     enum Part {
-        Picture(Fitted),
+        Picture(Shown),
         Sound(Audio),
         SilentTrack,
         Progress,
+    }
+
+    /// A picture of a video.
+    enum Shown {
+        /// With its size in the file: it can have been made smaller for the window.
+        Memory(Fitted, (u32, u32)),
+        /// It never leaves the graphics card, which also makes it the right size.
+        Card(Arc<D3D11Surface>),
+    }
+
+    impl Shown {
+        /// Its size in the file.
+        fn size(&self) -> (u32, u32) {
+            match self {
+                Shown::Memory(_, whole) => *whole,
+                Shown::Card(p) => (p.visible().size.width.0 as u32, p.visible().size.height.0 as u32),
+            }
+        }
+
+        /// What has to be taken off the graphics card afterwards.
+        fn uploaded(&self) -> Option<Arc<RenderImage>> {
+            match self {
+                Shown::Memory(p, _) => Some(p.drawn().clone()),
+                Shown::Card(_) => None,
+            }
+        }
+
+        /// It was made for a smaller window than there is now.
+        fn too_small(&self, room: &Room) -> bool {
+            match self {
+                Shown::Memory(p, whole) => p.size().0 < room.smaller(*whole).unwrap_or(*whole).0,
+                Shown::Card(_) => false,
+            }
+        }
+    }
+
+    /// The graphics card that draws the window: the pictures of large video stay on it.
+    fn card(window: &Window) -> Option<Card> {
+        crate::playback::shared(window.d3d11_device()?)
     }
 
     type Message = Result<(f64, Part), String>;
@@ -1149,11 +1188,12 @@ pub(crate) mod viewer {
                 Err(e) => Err(e),
                 Ok((pts, output)) => {
                     let part = match output {
-                        Output::Picture { width, height, bgra } => {
+                        Output::Picture { width, height, bgra, whole } => {
                             let Some(pixels) = image::RgbaImage::from_raw(width, height, bgra) else { continue };
                             let full = crate::icons::frames_to_show(vec![Frame::new(pixels)]);
-                            Part::Picture(if slow.load(Relaxed) { Fitted::plain(full) } else { Fitted::by(&mut tool, full, room) })
+                            Part::Picture(Shown::Memory(if slow.load(Relaxed) { Fitted::plain(full) } else { Fitted::by(&mut tool, full, room) }, whole))
                         }
+                        Output::Card(p) => Part::Picture(Shown::Card(p)),
                         Output::Sound(a) => Part::Sound(a),
                         Output::SilentTrack => Part::SilentTrack,
                         Output::Progress => Part::Progress,
@@ -1195,6 +1235,7 @@ pub(crate) mod viewer {
                         width,
                         height,
                         bgra: pixels.into_raw(),
+                        whole: (width, height),
                     },
                 ) {
                     return Ok(());
@@ -1229,8 +1270,14 @@ pub(crate) mod viewer {
         path: PathBuf,
         rx: Receiver<Message>,
         pending: Option<(f64, Part)>,
-        frame: Option<Fitted>,
-        room: Room,
+        frame: Option<Shown>,
+        /// The time of that picture.
+        at: f64,
+        view: View,
+        /// The window was hidden, and nothing is decoded until it's back.
+        resting: bool,
+        /// The window's size when a larger picture was asked for: once is enough, it can fail.
+        tried: (u32, u32),
         /// It fell behind: its pictures are drawn as they are from now on, which is less work.
         slow: Arc<AtomicBool>,
         /// So many pictures in a row were shown too late.
@@ -1253,20 +1300,24 @@ pub(crate) mod viewer {
     }
 
     impl Video {
-        fn open(path: PathBuf, offset: f64, room: &Room, slow: Arc<AtomicBool>) -> Self {
+        fn open(path: PathBuf, offset: f64, room: &Room, slow: Arc<AtomicBool>, card: Option<Card>) -> Self {
             // Backpressure caps the number of full-size decoded frames. Replacing
             // the receiver on seek/close also cancels its decoder.
             let (tx, made) = sync_channel(1);
-            let (ready, rx) = sync_channel(5);
-            let (solid, place, keeps) = (!is_gif(&path), room.clone(), slow.clone());
+            let gif = is_gif(&path);
+            let view = View::new(card.filter(|_| !gif), room.clone());
+            // (Pictures on the graphics card are there at once, and take its memory.)
+            let (ready, rx) = sync_channel(if view.card.is_some() { 3 } else { 5 });
+            let (solid, place, keeps) = (!gif, room.clone(), slow.clone());
             std::thread::spawn(move || prepare(made, ready, solid, &place, &keeps));
             let source = path.clone();
+            let wanted = view.clone();
             std::thread::spawn(move || {
                 let emit = |pts, data| tx.send(Ok((pts, data))).is_ok();
-                let result = if is_gif(&source) {
+                let result = if gif {
                     stream_gif(&source, emit)
                 } else {
-                    crate::playback::play(&source, offset, emit)
+                    crate::playback::play_for(&wanted, &source, offset, emit)
                 };
                 if let Err(e) = result {
                     let _ = tx.send(Err(e));
@@ -1277,7 +1328,10 @@ pub(crate) mod viewer {
                 rx,
                 pending: None,
                 frame: None,
-                room: room.clone(),
+                at: offset,
+                view,
+                resting: false,
+                tried: (0, 0),
                 slow,
                 late: 0,
                 looked: (Instant::now(), false),
@@ -1298,12 +1352,31 @@ pub(crate) mod viewer {
         }
         /// Go to `time` and play from there, or show only its picture. What's shown stays until then.
         fn seek(&mut self, time: f64, play: bool) {
-            let mut next = Self::open(self.path.clone(), time, &self.room, self.slow.clone());
+            let mut next = Self::open(self.path.clone(), time, &self.view.room, self.slow.clone(), self.view.card.clone());
             next.frame = self.frame.take();
             next.muted = self.muted;
             next.length = self.length.clone();
             (next.paused, next.waiting) = (!play, !play);
             *self = next;
+        }
+        /// Make the picture shown anew, and go on as it was. A video that ended stays at its end.
+        fn again(&mut self) {
+            let playing = !self.paused && !self.ended;
+            let end = self.length.get().map_or(f64::MAX, |l| (l - 0.05).max(0.));
+            let at = if playing || self.waiting { self.time().min(end) } else { self.at };
+            let (paused, ended, status) = (self.paused, self.ended, std::mem::take(&mut self.status));
+            self.seek(at, playing);
+            if ended {
+                (self.paused, self.ended, self.status) = (paused, true, status);
+            }
+        }
+        /// The picture that stays was made for a smaller window.
+        fn wants_larger(&self) -> bool {
+            self.tried != self.view.room.get() && self.frame.as_ref().is_some_and(|f| f.too_small(&self.view.room))
+        }
+        /// Its window is hidden: nothing here keeps the graphics card in use any more.
+        fn rest(&mut self) {
+            (self.rx, self.pending, self.view.card, self.resting) = (sync_channel(0).1, None, None, true);
         }
         fn control(&mut self, action: &str) {
             match action {
@@ -1316,8 +1389,12 @@ pub(crate) mod viewer {
                         self.started = None;
                         // Paused before the first picture from here came: it's still shown.
                         self.waiting = self.pictures == 0;
-                    } else if self.pictures > 0 && !waited {
-                        self.started = Some(Instant::now());
+                    } else {
+                        // Its pictures are as small as the window from here on.
+                        self.tried = (0, 0);
+                        if self.pictures > 0 && !waited {
+                            self.started = Some(Instant::now());
+                        }
                     }
                     if let Some(speaker) = &self.speaker {
                         speaker.pause(self.paused);
@@ -1340,10 +1417,11 @@ pub(crate) mod viewer {
                 }
             }
         }
-        fn picture(&mut self, frame: Fitted, window: &mut Window) {
+        fn picture(&mut self, frame: Shown, at: f64, window: &mut Window) {
             self.pictures += 1;
-            if let Some(old) = self.frame.replace(frame) {
-                let _ = window.drop_image(old.drawn().clone());
+            self.at = at;
+            if let Some(old) = self.frame.replace(frame).and_then(|f| f.uploaded()) {
+                let _ = window.drop_image(old);
             }
         }
         /// A picture is shown, so many seconds late.
@@ -1365,10 +1443,29 @@ pub(crate) mod viewer {
             self.looked = (Instant::now(), long);
         }
         fn tick(&mut self, window: &mut Window) {
-            if (self.paused && !self.waiting) || self.ended {
-                return;
+            if let Some(card) = &self.view.card {
+                let now = window.d3d11_device();
+                if now.is_none() || is_gone(card) && now.as_ref() == Some(card) {
+                    // The window gets another one soon.
+                    window.request_animation_frame();
+                    return;
+                }
+                self.resting = now.as_ref() != Some(card);
+            }
+            if std::mem::take(&mut self.resting) {
+                self.looks();
+                self.view.card = card(window);
+                self.again();
+            }
+            if !self.waiting && (self.paused || self.ended) {
+                if !self.wants_larger() {
+                    return;
+                }
+                self.again();
+                self.tried = self.view.room.get();
             }
             self.looks();
+            self.view.is_at(self.time());
             window.request_animation_frame();
             for _ in 0..128 {
                 let (pts, output) = match self.pending.take() {
@@ -1377,6 +1474,18 @@ pub(crate) mod viewer {
                         Ok(Ok(v)) => v,
                         Err(TryRecvError::Empty) => return,
                         end => {
+                            if let (Ok(Err(e)), Some(card)) = (&end, &self.view.card) {
+                                if is_gone(card) {
+                                    return;
+                                }
+                                // The way over the graphics card failed on the way: it goes on without.
+                                if self.pictures > 0 {
+                                    crate::applog::line(&format!("Video not kept on the graphics card any more: {e}"));
+                                    self.view.card = None;
+                                    self.again();
+                                    return;
+                                }
+                            }
                             self.offset = self.time();
                             self.started = None;
                             self.ended = true;
@@ -1391,7 +1500,9 @@ pub(crate) mod viewer {
                     },
                 };
                 if matches!(output, Part::Progress) {
-                    self.status = format!("Seeking… {:.1}s", pts);
+                    if !self.ended {
+                        self.status = format!("Seeking… {:.1}s", pts);
+                    }
                     continue;
                 }
                 if matches!(output, Part::SilentTrack) {
@@ -1400,9 +1511,13 @@ pub(crate) mod viewer {
                 }
                 if self.waiting {
                     if let Part::Picture(frame) = output {
-                        self.picture(frame, window);
+                        self.picture(frame, pts, window);
                         self.waiting = false;
-                        self.status.clear();
+                        if self.ended {
+                            self.rx = sync_channel(0).1;
+                        } else {
+                            self.status.clear();
+                        }
                         return;
                     }
                     continue;
@@ -1425,7 +1540,7 @@ pub(crate) mod viewer {
                 match output {
                     Part::Picture(frame) => {
                         self.keep_pace(self.time() - pts);
-                        self.picture(frame, window);
+                        self.picture(frame, pts, window);
                     }
                     Part::Sound(audio) if !self.muted => {
                         if self.speaker.is_none() {
@@ -1663,7 +1778,7 @@ pub(crate) mod viewer {
             let media = if !path.is_file() {
                 Media::Note("This file was moved or deleted".into())
             } else if plays(&path) {
-                let video = Video::open(path.clone(), 0., &self.room, Arc::default());
+                let video = Video::open(path.clone(), 0., &self.room, Arc::default(), card(window));
                 if !is_gif(&path) {
                     let length = video.length.clone();
                     std::thread::spawn(move || seconds(&path).map(|t| length.set(t)));
@@ -1704,7 +1819,7 @@ pub(crate) mod viewer {
         fn show(&mut self, media: Media) {
             match std::mem::replace(&mut self.media, media) {
                 Media::Picture(old) => self.retired.push(old.drawn().clone()),
-                Media::Video(old) => self.retired.extend(old.frame.map(|f| f.drawn().clone())),
+                Media::Video(old) => self.retired.extend(old.frame.and_then(|f| f.uploaded())),
                 Media::Note(_) => {}
             }
         }
@@ -1713,7 +1828,10 @@ pub(crate) mod viewer {
         fn shown(&mut self) -> Option<&mut Fitted> {
             match &mut self.media {
                 Media::Picture(p) => Some(p),
-                Media::Video(v) if v.paused || v.ended => v.frame.as_mut(),
+                Media::Video(v) if v.paused || v.ended => match &mut v.frame {
+                    Some(Shown::Memory(p, _)) => Some(p),
+                    _ => None,
+                },
                 _ => None,
             }
         }
@@ -1789,6 +1907,9 @@ pub(crate) mod viewer {
             let Some(edit) = self.edit.as_ref().filter(|e| !self.leaving && (e.saving.is_some() || e.changed())) else { return true };
             // One that's being saved is finished without its window, which comes back when that fails.
             if edit.saving.is_some() {
+                if let Media::Video(video) = &mut self.media {
+                    video.rest();
+                }
                 self.set_closes(true, window);
                 unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(crate::ui::hwnd_of(window) as _, 0) };
                 return false;
@@ -1887,7 +2008,7 @@ pub(crate) mod viewer {
 
         fn save_edit(&mut self, ext: &str, window: &mut Window, cx: &mut Context<Self>) {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
-            let Some((width, height)) = video.frame.as_ref().map(Fitted::size) else { return };
+            let Some((width, height)) = video.frame.as_ref().map(Shown::size) else { return };
             if !video.paused && !video.ended {
                 video.control("Play / pause");
             }
@@ -2191,11 +2312,10 @@ pub(crate) mod viewer {
                 Media::Video(video) => {
                     video.tick(window);
                     if let Some(frame) = &video.frame {
-                        stage = stage.child(
-                            img(frame.drawn().clone())
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
-                        );
+                        stage = stage.child(match frame {
+                            Shown::Memory(p, _) => img(p.drawn().clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                            Shown::Card(p) => surface(p.clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                        });
                     } else {
                         stage = stage.child(div().p_6().child(video.status.clone()));
                     }
@@ -2267,7 +2387,7 @@ pub(crate) mod viewer {
                 right.push(Tool::new("Open file location", "\u{E8B7}", "Open file location"));
             }
             let video = match &self.media {
-                Media::Video(video) => Some((video.time(), video.frame.as_ref().map(Fitted::size))),
+                Media::Video(video) => Some((video.time(), video.frame.as_ref().map(Shown::size))),
                 _ => None,
             };
             let (mut line, mut crop) = (None, None);
@@ -2548,14 +2668,14 @@ pub(crate) mod viewer {
     #[test]
     fn a_late_video_gets_no_copies() {
         let room = Room::of(20.0, 20.0);
-        let mut v = Video::open("none.gif".into(), 5., &room, Arc::default());
+        let mut v = Video::open("none.gif".into(), 5., &room, Arc::default(), None);
         let copies = |v: &Video| {
             let (tx, made) = sync_channel(3);
-            (0..3).for_each(|n| tx.send(Ok((n as f64, Output::Picture { width: 40, height: 20, bgra: vec![255; 3200] }))).unwrap());
+            (0..3).for_each(|n| tx.send(Ok((n as f64, Output::Picture { width: 40, height: 20, bgra: vec![255; 3200], whole: (40, 20) }))).unwrap());
             drop(tx);
             let (ready, rx) = sync_channel(3);
             prepare(made, ready, true, &room, &v.slow);
-            rx.iter().filter(|m| matches!(m, Ok((_, Part::Picture(p))) if p.fits(&room))).count()
+            rx.iter().filter(|m| matches!(m, Ok((_, Part::Picture(Shown::Memory(p, _)))) if p.fits(&room))).count()
         };
         (0..9).for_each(|_| v.keep_pace(0.3));
         v.keep_pace(0.);
@@ -2569,10 +2689,94 @@ pub(crate) mod viewer {
         assert_eq!((copies(&v), v.offset, v.late), (0, 1., 0));
     }
 
+    /// Its picture is made anew, such as with another graphics card: everything else stays as it was.
+    #[test]
+    fn a_video_keeps_its_place() {
+        let ago = |s: f64| Instant::now() - std::time::Duration::from_secs_f64(s);
+        let new = || {
+            let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default(), None);
+            v.length.set(9.).unwrap();
+            v.at = 6.;
+            v
+        };
+        // It plays: on from now, but not past the end.
+        for (since, at) in [(2., 7.), (8., 8.95)] {
+            let mut v = new();
+            v.started = Some(ago(since));
+            v.again();
+            assert!((v.offset - at).abs() < 0.05 && !v.paused && !v.ended && !v.waiting);
+        }
+        // Paused: the picture that is shown.
+        let mut v = new();
+        v.paused = true;
+        v.again();
+        assert_eq!((v.offset, v.paused, v.waiting), (6., true, true));
+        // The window is hidden before that picture came.
+        v.rest();
+        v.again();
+        assert_eq!((v.offset, v.paused, v.waiting), (6., true, true));
+        // At its end: that's where it stays, and Play starts over.
+        let mut v = new();
+        (v.ended, v.status) = (true, "Finished".into());
+        v.again();
+        assert_eq!((v.offset, v.paused, v.ended, v.waiting, v.status.as_str()), (6., false, true, true, "Finished"));
+        v.control("Play / pause");
+        assert_eq!((v.offset, v.paused, v.ended, v.waiting), (0., false, false, false));
+    }
+
+    /// A larger window gets a larger picture, but it's asked for only once: the file can be gone.
+    #[test]
+    fn a_larger_picture_is_asked_for_once() {
+        let room = Room::of(100., 100.);
+        let mut v = Video::open("none.gif".into(), 0., &room, Arc::default(), None);
+        let small = crate::icons::frames_to_show(vec![image::Frame::new(image::RgbaImage::new(100, 50))]);
+        v.frame = Some(Shown::Memory(Fitted::plain(small), (400, 200)));
+        assert!(!v.wants_larger());
+        room.set(200., 200.);
+        assert!(v.wants_larger());
+        v.tried = room.get();
+        assert!(!v.wants_larger());
+        room.set(300., 300.);
+        assert!(v.wants_larger());
+        // Played for a while in a small window, it's asked for again.
+        v.tried = room.get();
+        (v.paused, v.pictures) = (true, 1);
+        v.control("Play / pause");
+        v.control("Play / pause");
+        assert!(v.paused && v.wants_larger());
+    }
+
+    /// Nothing of a video keeps the graphics card in use after its window was hidden.
+    #[test]
+    fn a_hidden_video_lets_go_of_the_graphics_card() {
+        use windows::core::Interface;
+        let _s = crate::rec_native::mf::Session::start().unwrap();
+        let file = std::env::temp_dir().join(format!("sharecrab-rest-{}.mp4", crate::naming::random_u64()));
+        crate::rec_native::encode_still(&image::RgbaImage::from_pixel(1920, 1080, image::Rgba([30, 200, 20, 255])), &file, 3.0, 30, 4000).unwrap();
+        let card = crate::rec_native::mf::shared_device().unwrap();
+        let users = || unsafe {
+            let raw = card.as_raw();
+            (card.vtable().base__.AddRef)(raw);
+            (card.vtable().base__.Release)(raw)
+        };
+        let alone = users();
+        let mut v = Video::open(file.clone(), 0., &Room::default(), Arc::default(), Some(card.clone()));
+        let first = v.rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().unwrap();
+        assert!(matches!(first.1, Part::Picture(Shown::Card(_))) && users() > alone);
+        drop(first);
+        v.rest();
+        let since = Instant::now();
+        while users() > alone && since.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(users(), alone);
+    }
+
     /// While its window is minimized, a video's clock stands still.
     #[test]
     fn a_video_waits_while_nobody_looks() {
-        let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default());
+        let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default(), None);
         let ago = |s: f64| Instant::now() - std::time::Duration::from_secs_f64(s);
         (v.started, v.looked) = (Some(ago(9.)), (ago(8.), false));
         v.looks();

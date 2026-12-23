@@ -1459,13 +1459,13 @@ impl Room {
         room
     }
 
-    fn get(&self) -> (u32, u32) {
+    pub fn get(&self) -> (u32, u32) {
         let v = self.0.load(std::sync::atomic::Ordering::Relaxed);
         ((v >> 32) as u32, v as u32)
     }
 
     /// Whether it's another size now.
-    fn set(&self, w: f32, h: f32) -> bool {
+    pub fn set(&self, w: f32, h: f32) -> bool {
         let v = (w.round().max(0.0) as u64) << 32 | h.round().max(0.0) as u64;
         self.0.swap(v, std::sync::atomic::Ordering::Relaxed) != v
     }
@@ -1483,7 +1483,7 @@ impl Room {
     }
 
     /// A picture's size here when it's too large for it.
-    fn smaller(&self, (w, h): (u32, u32)) -> Option<(u32, u32)> {
+    pub fn smaller(&self, (w, h): (u32, u32)) -> Option<(u32, u32)> {
         let (rw, rh) = self.get();
         if rw == 0 || rh == 0 || (w <= rw && h <= rh) {
             return None;

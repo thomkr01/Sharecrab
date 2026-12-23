@@ -1258,7 +1258,7 @@ mod tests {
         let made = mf::remux_from(&raw, &out, begin, &sound).unwrap();
         assert!((made - length).abs() < 100_000, "{made} for {length}");
         let (mut greys, mut heard) = (Vec::new(), 0);
-        mf::play(&out, 0.0, |t, o| {
+        mf::play_for(&Default::default(), &out, 0.0, |t, o| {
             match o {
                 crate::playback::Output::Picture { bgra, .. } => greys.push((t, bgra[4000])),
                 crate::playback::Output::Sound(a) => heard += a.samples.len() / 2,
@@ -1622,7 +1622,7 @@ mod tests {
         // How loud it is between the tones (0.3 s to 0.8 s of each second).
         let _session = mf::Session::start().unwrap();
         let mut hum = [0i32; 6];
-        mf::play(&clip, 0.0, |t, o| {
+        mf::play_for(&Default::default(), &clip, 0.0, |t, o| {
             if let crate::playback::Output::Sound(a) = o {
                 for (i, v) in a.samples.chunks(2).enumerate() {
                     let at = t + i as f64 / f64::from(RATE);
@@ -1759,7 +1759,7 @@ mod tests {
         let _session = mf::Session::start().unwrap();
         s.length = mf::duration(clip).unwrap() as f64 / 1e7;
         let (mut lit, mut quiet) = (false, 0usize);
-        mf::play(clip, 0.0, |t, o| {
+        mf::play_for(&Default::default(), clip, 0.0, |t, o| {
             match o {
                 crate::playback::Output::Picture { width, bgra, .. } => {
                     s.pictures += 1;

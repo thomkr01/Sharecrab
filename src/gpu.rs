@@ -159,6 +159,13 @@ impl Yuv {
         Yuv { low, y: f(ys), rv: f(r * cs), gu: f(b * kb / (1.0 - kr - kb) * cs), gv: f(r * kr / (1.0 - kr - kb) * cs), bu: f(b * cs) }
     }
 
+    /// The same for a shader: red, green and blue are the rows times (y, u, v, 1), all from 0 to 1.
+    pub fn matrix(&self) -> [[f32; 4]; 3] {
+        let f = |v: i32| v as f32 / 16384.0;
+        let (low, mid) = (self.low as f32 / 255.0, 128.0 / 255.0);
+        [(0, self.rv), (-self.gu, -self.gv), (self.bu, 0)].map(|(u, v)| [f(self.y), f(u), f(v), -low * f(self.y) - mid * (f(u) + f(v))])
+    }
+
     /// One row as B,G,R,X: `y` has a value for each pixel, `u` and `v` one for each two.
     pub fn row(&self, y: &[u8], u: &[u8], v: &[u8], out: &mut [u8]) {
         #[cfg(target_arch = "x86_64")]

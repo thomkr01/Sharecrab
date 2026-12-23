@@ -767,30 +767,136 @@ pub(crate) mod mf {
         Ok(floats)
     }
 
-    /// Play a video with Windows' decoders, from `start` seconds, as `playback::play` does: on the
-    /// graphics card when possible, without it otherwise.
-    pub fn play(path: &std::path::Path, start: f64, mut emit: impl FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
+    /// Play a video with Windows' decoders, from `start` seconds, as `playback::play_for` does: on the
+    /// graphics card when possible, without it otherwise. The pictures stay on `view`'s card when they can.
+    pub fn play_for(view: &crate::playback::View, path: &std::path::Path, start: f64, mut emit: impl FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
+        use crate::playback::Output;
         let _s = Session::start()?;
+        let shown = std::cell::Cell::new(false);
+        let mut emit = |t: f64, out: Output| {
+            shown.set(shown.get() || matches!(out, Output::Picture { .. } | Output::Card(_)));
+            emit(t, out)
+        };
+        if let Some(mut frames) = view.card.as_ref().and_then(CardFrames::new) {
+            let done = manager_for(&frames.device).and_then(|gpu| play_with(view, path, start, Some(&gpu), Some(&mut frames), &mut emit));
+            if done.is_ok() || shown.get() {
+                return done;
+            }
+            crate::applog::line(&format!("Video not kept on the graphics card: {}", done.unwrap_err()));
+        }
         if let Some((_device, gpu)) = gpu_manager() {
-            let mut shown = false;
-            let done = play_with(path, start, Some(&gpu), &mut |t, out| {
-                shown |= matches!(out, crate::playback::Output::Picture { .. });
-                emit(t, out)
-            });
-            if done.is_ok() || shown {
+            let done = play_with(view, path, start, Some(&gpu), None, &mut emit);
+            if done.is_ok() || shown.get() {
                 return done;
             }
         }
-        play_with(path, start, None, &mut emit)
+        play_with(view, path, start, None, None, &mut emit)
+    }
+
+    /// Pictures on their way to the window, on the graphics card that draws it.
+    struct CardFrames {
+        device: crate::playback::Card,
+        /// With who shows it: once nobody does, the next picture goes there.
+        used: Vec<(windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, std::sync::Weak<gpui::D3D11Surface>)>,
+        colours: [[f32; 4]; 3],
+    }
+
+    impl CardFrames {
+        /// `None` when shaders can't read decoded pictures on this card. The window draws with the
+        /// device meanwhile, so it must have `ID3D11Multithread` protection.
+        fn new(device: &crate::playback::Card) -> Option<CardFrames> {
+            use windows::Win32::Graphics::Direct3D11::*;
+            use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
+            let need = (D3D11_FORMAT_SUPPORT_TEXTURE2D.0 | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE.0 | D3D11_FORMAT_SUPPORT_DECODER_OUTPUT.0) as u32;
+            unsafe { device.CheckFormatSupport(DXGI_FORMAT_NV12) }.ok().filter(|has| has & need == need)?;
+            Some(CardFrames { device: device.clone(), used: Vec::new(), colours: Default::default() })
+        }
+
+        /// Ask for pictures as they were decoded.
+        unsafe fn ask(&mut self, reader: &IMFSourceReader, stream: u32) -> Result<Pictures, String> {
+            let e = |e: windows::core::Error| e.to_string();
+            let stored = reader.GetNativeMediaType(stream, 0).map_err(e)?;
+            if stored.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0) != 0 {
+                return Err("it's turned".into());
+            }
+            // Windows' converter deinterlaces; the decoder alone doesn't, and doesn't say it either.
+            let kind = stored.GetGUID(&MF_MT_SUBTYPE).map_err(e)?;
+            let whole = if [MFVideoFormat_H264, MFVideoFormat_H264_ES].contains(&kind) {
+                h264_header(&stored).is_some_and(|i| !i.interlaced)
+            } else {
+                [MFVideoFormat_HEVC, MFVideoFormat_HEVC_ES, MFVideoFormat_VP80, MFVideoFormat_VP90, MFVideoFormat_AV1].contains(&kind)
+            };
+            if !whole {
+                return Err("it may be interlaced".into());
+            }
+            let want = MFCreateMediaType().map_err(e)?;
+            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(e)?;
+            want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).map_err(e)?;
+            reader.SetCurrentMediaType(stream, None, &want).map_err(e)?;
+            every_picture(reader, stream);
+            self.given(reader, stream)
+        }
+
+        /// What the pictures are like, asked again when that changes: some of it Windows only knows
+        /// from the first picture.
+        unsafe fn given(&mut self, reader: &IMFSourceReader, stream: u32) -> Result<Pictures, String> {
+            let e = |e: windows::core::Error| e.to_string();
+            let stored = reader.GetNativeMediaType(stream, 0).map_err(e)?;
+            let cur = reader.GetCurrentMediaType(stream).map_err(e)?;
+            let hdr = [MFVideoTransFunc_2084, MFVideoTransFunc_HLG].map(|f| f.0 as u32);
+            if [&stored, &cur].iter().any(|t| t.GetUINT32(&MF_MT_TRANSFER_FUNCTION).is_ok_and(|f| hdr.contains(&f))) {
+                return Err("it's HDR".into());
+            }
+            let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
+            let pictures = Pictures::given(reader, stream, None).map_err(e)?;
+            self.colours = crate::gpu::Yuv::new(stored_matrix(reader, stream).unwrap_or(2), full, pictures.h).matrix();
+            Ok(pictures)
+        }
+
+        /// The decoder needs its texture back, so the picture gets one of its own.
+        unsafe fn copy(&mut self, sample: &IMFSample, area: (u32, u32, u32, u32)) -> windows::core::Result<std::sync::Arc<gpui::D3D11Surface>> {
+            use windows::core::Interface;
+            use windows::Win32::Graphics::Direct3D11::*;
+            let buf: IMFDXGIBuffer = sample.GetBufferByIndex(0)?.cast()?;
+            let mut from: Option<ID3D11Texture2D> = None;
+            buf.GetResource(&ID3D11Texture2D::IID, &mut from as *mut _ as *mut *mut std::ffi::c_void)?;
+            let from = from.ok_or(MF_E_INVALIDMEDIATYPE)?;
+            let mut like = D3D11_TEXTURE2D_DESC::default();
+            from.GetDesc(&mut like);
+            let same = |t: &ID3D11Texture2D| {
+                let mut d = D3D11_TEXTURE2D_DESC::default();
+                t.GetDesc(&mut d);
+                (d.Width, d.Height) == (like.Width, like.Height)
+            };
+            self.used.retain(|(t, _)| same(t));
+            let free = self.used.iter().position(|(_, by)| by.strong_count() == 0);
+            let at = match free {
+                Some(at) => at,
+                None => {
+                    let desc = D3D11_TEXTURE2D_DESC { MipLevels: 1, ArraySize: 1, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, CPUAccessFlags: 0, MiscFlags: 0, ..like };
+                    let mut made = None;
+                    self.device.CreateTexture2D(&desc, None, Some(&mut made))?;
+                    self.used.push((made.ok_or(MF_E_INVALIDMEDIATYPE)?, Default::default()));
+                    self.used.len() - 1
+                }
+            };
+            let to = self.used[at].0.clone();
+            self.device.GetImmediateContext()?.CopySubresourceRegion(&to, 0, 0, 0, 0, &from, buf.GetSubresourceIndex()?, None);
+            let (x, y, w, h) = area;
+            let area = gpui::Bounds::new(gpui::point((x as i32).into(), (y as i32).into()), gpui::size((w as i32).into(), (h as i32).into()));
+            let made = std::sync::Arc::new(gpui::D3D11Surface::new(to, area, self.colours));
+            self.used[at].1 = std::sync::Arc::downgrade(&made);
+            Ok(made)
+        }
     }
 
     /// `play` as it is on a PC without a usable graphics card.
     #[cfg(test)]
     pub fn play_soft(path: &std::path::Path, mut emit: impl FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
-        play_with(path, 0., None, &mut emit)
+        play_with(&Default::default(), path, 0., None, None, &mut emit)
     }
 
-    fn play_with(path: &std::path::Path, start: f64, gpu: Option<&IMFDXGIDeviceManager>, emit: &mut dyn FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
+    fn play_with(view: &crate::playback::View, path: &std::path::Path, start: f64, gpu: Option<&IMFDXGIDeviceManager>, mut card: Option<&mut CardFrames>, emit: &mut dyn FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
         use crate::playback::{Audio, Output};
         let e = |e: windows::core::Error| e.to_string();
         unsafe {
@@ -810,7 +916,21 @@ pub(crate) mod mf {
             let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
             reader.SetStreamSelection(vs, true).map_err(|_| "There is no picture in this file.")?;
             let vidx = reader_index(&reader, MFMediaType_Video);
-            let mut pictures = Pictures::ask(&reader, vs, gpu.is_none()).map_err(|_| "Windows has no decoder for this video.")?;
+            // (A picture that is kept for later also keeps what was true for it.)
+            let mut pictures = std::rc::Rc::new(match &mut card {
+                Some(card) => card.ask(&reader, vs)?,
+                None => Pictures::ask(&reader, vs, gpu.is_none()).map_err(|_| "Windows has no decoder for this video.")?,
+            });
+            let picture = |card: &mut Option<&mut CardFrames>, pictures: &Pictures, s: &IMFSample| -> Result<Output, String> {
+                Ok(match card {
+                    Some(card) => Output::Card(card.copy(s, pictures.area).map_err(|e| e.to_string())?),
+                    None => Output::Picture { width: pictures.area.2, height: pictures.area.3, bgra: pictures.bgrx(s)?, whole: (pictures.whole.2, pictures.whole.3) },
+                })
+            };
+            // The graphics card makes them the size they're shown at, so less is copied back from it.
+            let mut shrinks = gpu.is_some() && card.is_none();
+            // Another size on the way costs a picture or two, so not while the window is still changing.
+            let mut wanted = (None, std::time::Instant::now());
             let has_sound = reader.GetNativeMediaType(au, 0).is_ok();
             let mut audio = sound_reader(&reader, au);
             if has_sound && audio.is_none() && !emit(start, Output::SilentTrack) {
@@ -826,8 +946,21 @@ pub(crate) mod mf {
             let mut shown = false;
             // The last picture before `start`: the one to show when no other comes after it.
             let mut before = None;
+            // Pictures that are late already aren't fetched, but never more than three in a row. The
+            // last one is, since a video ends on it.
+            let (mut skipped, mut last) = (0, None);
             let mut seen = 0i64;
             while open > 0 {
+                let want = view.room.smaller((pictures.whole.2, pictures.whole.3));
+                if want != wanted.0 {
+                    wanted = (want, std::time::Instant::now());
+                }
+                if shrinks && want != pictures.want && (!shown || wanted.1.elapsed().as_millis() > 200) {
+                    pictures = pictures.fitted(&reader, vs, want).or_else(|_| {
+                        shrinks = false;
+                        pictures.fitted(&reader, vs, None)
+                    }).map_err(e)?.into();
+                }
                 let Some((idx, flags, time, sample)) = next_sample(&reader, seen)? else { break };
                 seen = seen.max(time);
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
@@ -836,27 +969,41 @@ pub(crate) mod mf {
                     continue;
                 }
                 if idx == vidx && flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
-                    pictures = Pictures::given(&reader, vs, pictures.own).map_err(e)?;
+                    pictures = match &mut card {
+                        Some(card) => card.given(&reader, vs)?,
+                        None => pictures.again(&reader, vs).map_err(e)?,
+                    }.into();
                 }
                 let Some(s) = sample else { continue };
                 let t = (time - if idx == vidx { late } else { sound_late }) as f64 / 1e7;
                 if idx == vidx {
                     // (Times are rounded: a picture within 1 ms of the start counts as on it.)
                     if t + 0.001 < start {
-                        before = Some(s);
+                        before = Some((s, pictures.clone()));
                         if !emit(t, Output::Progress) {
                             return Ok(());
                         }
                         continue;
                     }
-                    while sounds.front().is_some_and(|(at, _)| *at <= t + 0.10) {
+                    if !shown && card.is_some() && s.GetUINT32(&MFSampleExtension_Interlaced) == Ok(1) {
+                        return Err("it's interlaced".into());
+                    }
+                    let skips = skipped < 3 && view.is_late(t);
+                    // Before its sound is given: when it can't be made, another way starts over.
+                    let out = if skips { None } else { Some(picture(&mut card, &pictures, &s)?) };
+                    while (shown || out.is_some()) && sounds.front().is_some_and(|(at, _)| *at <= t + 0.10) {
                         let Some((at, block)) = sounds.pop_front() else { break };
                         if !emit(at, Output::Sound(block)) {
                             return Ok(());
                         }
                     }
-                    shown = true;
-                    if !emit(t, Output::Picture { width: pictures.area.2, height: pictures.area.3, bgra: pictures.bgrx(&s)? }) {
+                    let Some(out) = out else {
+                        skipped += 1;
+                        last = Some((t, (s, pictures.clone())));
+                        continue;
+                    };
+                    (skipped, last, shown) = (0, None, true);
+                    if !emit(t, out) {
                         return Ok(());
                     }
                 } else if let Some((conv, float)) = audio.as_mut() {
@@ -866,9 +1013,11 @@ pub(crate) mod mf {
                     }
                 }
             }
-            if !shown {
-                let s = before.ok_or("Past the end of the video")?;
-                if !emit(start, Output::Picture { width: pictures.area.2, height: pictures.area.3, bgra: pictures.bgrx(&s)? }) {
+            if !shown && last.is_none() {
+                last = Some((start, before.ok_or("Past the end of the video")?));
+            }
+            if let Some((t, (s, pictures))) = last {
+                if !emit(t, picture(&mut card, &pictures, &s)?) {
                     return Ok(());
                 }
             }
@@ -896,6 +1045,13 @@ pub(crate) mod mf {
     /// A graphics-card device for the video pipeline, so Windows converts the frames' colours
     /// (RGB to the encoder's NV12) on the graphics card instead of the processor.
     pub fn gpu_manager() -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, IMFDXGIDeviceManager)> {
+        let device = shared_device()?;
+        let mgr = manager_for(&device).ok()?;
+        Some((device, mgr))
+    }
+
+    /// A graphics-card device that several threads can use.
+    pub fn shared_device() -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Device> {
         use windows::core::Interface;
         use windows::Win32::Foundation::HMODULE;
         use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
@@ -908,8 +1064,7 @@ pub(crate) mod mf {
             if let Ok(mt) = device.cast::<ID3D11Multithread>() {
                 let _ = mt.SetMultithreadProtected(true);
             }
-            let mgr = manager_for(&device).ok()?;
-            Some((device, mgr))
+            Some(device)
         }
     }
 
@@ -1181,20 +1336,33 @@ pub(crate) mod mf {
 
     /// A decoded or camera sample's picture as top-down B,G,R,X rows without padding.
     pub fn pixels(sample: &IMFSample, w: u32, h: u32, stride: i32) -> Result<Vec<u8>, String> {
+        use windows::core::Interface;
         unsafe {
             // Decoders pad their rows (to 16 pixels and more): read the picture through its
             // 2-D buffer, which gives the real row length, when it has one.
             let row = (w * 4) as usize;
             let first = sample.GetBufferByIndex(0).map_err(|e| e.to_string())?;
             let two_d = {
-                use windows::core::Interface;
                 first.cast::<IMF2DBuffer>().ok()
             };
             let (ptr, pitch, len, locked_2d) = match &two_d {
                 Some(b2) => {
                     let mut p0: *mut u8 = std::ptr::null_mut();
                     let mut pitch = 0i32;
-                    b2.Lock2D(&mut p0, &mut pitch).map_err(|e| e.to_string())?;
+                    match b2.cast::<IMF2DBuffer2>() {
+                        Ok(b3) => {
+                            let (mut start, mut len) = (std::ptr::null_mut(), 0u32);
+                            b3.Lock2DSize(MF2DBuffer_LockFlags_Read, &mut p0, &mut pitch, &mut start, &mut len).map_err(|e| e.to_string())?;
+                            // The first and the last row have to be in it.
+                            let (all, top) = (start as i64..=start as i64 + i64::from(len), p0 as i64);
+                            let end = top + (i64::from(h) - 1) * i64::from(pitch);
+                            if ![top, top + row as i64, end, end + row as i64].iter().all(|at| all.contains(at)) {
+                                let _ = b2.Unlock2D();
+                                return Err("The picture is smaller than it should be.".into());
+                            }
+                        }
+                        Err(_) => b2.Lock2D(&mut p0, &mut pitch).map_err(|e| e.to_string())?,
+                    }
                     // Lock2D gives the top row and a negative pitch for bottom-up pictures.
                     (p0 as *const u8, pitch as isize, 0usize, true)
                 }
@@ -1374,11 +1542,16 @@ pub(crate) mod mf {
             Ok(4 | 5) => return Some(9),
             _ => {}
         }
-        // Windows doesn't say it for H.264, but hands over the part of the file that does.
+        // Windows doesn't say it for H.264.
+        h264_header(&stored).map(|i| i.matrix)
+    }
+
+    /// The part of an H.264 file that says how its pictures are stored.
+    unsafe fn h264_header(stored: &IMFMediaType) -> Option<rusty_h264_decoder::StreamInfo> {
         let mut head = vec![0; stored.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()? as usize];
         stored.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut head, None).ok()?;
         let at = head.windows(4).position(|b| b[..3] == [0, 0, 1] && b[3] & 0x1F == 7)?;
-        rusty_h264_decoder::StreamInfo::parse(&head[at + 3..]).ok().map(|i| i.matrix)
+        rusty_h264_decoder::StreamInfo::parse(&head[at + 3..]).ok()
     }
 
     /// No other frame rate than the file's own pictures. The graphics card's converter makes as many
@@ -1406,6 +1579,11 @@ pub(crate) mod mf {
         area: (u32, u32, u32, u32),
         /// They come as they were stored (NV12), and get the screen's colours here.
         own: Option<crate::gpu::Yuv>,
+        /// `w`, `h` and `area` when Windows doesn't make them smaller.
+        coded: (u32, u32),
+        whole: (u32, u32, u32, u32),
+        /// The size Windows was asked to make them.
+        want: Option<(u32, u32)>,
     }
 
     impl Pictures {
@@ -1439,7 +1617,36 @@ pub(crate) mod mf {
             let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
             let (w, h) = ((size >> 32) as u32, (size & 0xFFFF_FFFF) as u32);
             let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or(w as i32 * 4);
-            Ok(Pictures { w, h, stride, area: shown_area(reader, stream, &cur, w, h), own })
+            let area = shown_area(reader, stream, &cur, w, h);
+            Ok(Pictures { w, h, stride, area, own, coded: (w, h), whole: area, want: None })
+        }
+
+        /// The same after the reader changed them by itself.
+        unsafe fn again(&self, reader: &IMFSourceReader, stream: u32) -> windows::core::Result<Pictures> {
+            let now = Pictures::given(reader, stream, self.own)?;
+            // (They're still the size that was asked for: the file's area is in its own size.)
+            let kept = self.want.is_some() && (now.w, now.h) == (self.w, self.h);
+            Ok(if kept { Pictures { area: self.area, coded: self.coded, whole: self.whole, want: self.want, ..now } } else { now })
+        }
+
+        /// The shown part at `want` pixels, made by the graphics card, or as it is.
+        unsafe fn fitted(&self, reader: &IMFSourceReader, stream: u32, want: Option<(u32, u32)>) -> windows::core::Result<Pictures> {
+            let ((cw, ch), (x, y, aw, ah)) = (self.coded, self.whole);
+            let part = |v: u32, to: u32, of: u32| (u64::from(v) * u64::from(to) / u64::from(of)) as u32;
+            // What's cut off afterwards gets smaller too.
+            let (w, h) = want.map_or((cw, ch), |(w, h)| (w + part(cw - aw, w, aw), h + part(ch - ah, h, ah)));
+            let kind = MFCreateMediaType()?;
+            kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            kind.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            kind.SetUINT64(&MF_MT_FRAME_SIZE, u64::from(w) << 32 | u64::from(h))?;
+            reader.SetCurrentMediaType(stream, None, &kind)?;
+            every_picture(reader, stream);
+            let now = Pictures::given(reader, stream, None)?;
+            if (now.w, now.h) != (w, h) {
+                return Err(MF_E_INVALIDMEDIATYPE.into());
+            }
+            let area = want.map_or(self.whole, |(w, h)| (part(x, w, aw), part(y, h, ah), w, h));
+            Ok(Pictures { area, coded: self.coded, whole: self.whole, want, ..now })
         }
 
         /// The part of a picture that is shown, as solid B,G,R,X.
@@ -2950,7 +3157,7 @@ mod tests {
     fn windows_gives_every_picture() {
         for ext in ["mp4", "mkv"] {
             let mut n = 0;
-            mf::play(&PathBuf::from(format!("tests/media/b-frames.{ext}")), 0., |_, out| {
+            mf::play_for(&Default::default(), &PathBuf::from(format!("tests/media/b-frames.{ext}")), 0., |_, out| {
                 n += u32::from(matches!(out, crate::playback::Output::Picture { .. }));
                 true
             })

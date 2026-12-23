@@ -233,7 +233,7 @@ mod tests {
         let (mut times, mut samples) = (Vec::new(), 0);
         playback::play(&wmv, 1.0, |t, out| {
             match out {
-                playback::Output::Picture { width, height, bgra } => {
+                playback::Output::Picture { width, height, bgra, .. } => {
                     assert_eq!((width, height, bgra.len()), (320, 240, 320 * 240 * 4));
                     times.push(t);
                 }
@@ -298,14 +298,57 @@ pub(crate) mod playback {
         units::{TimeBase, Timestamp},
     };
 
+    pub type Card = windows::Win32::Graphics::Direct3D11::ID3D11Device;
+
+    /// Makes a graphics card ready to decode while a window draws with it.
+    pub fn shared(card: Card) -> Option<Card> {
+        use windows::{core::Interface, Win32::Graphics::Direct3D11::ID3D11Multithread};
+        let _ = unsafe { card.cast::<ID3D11Multithread>().ok()?.SetMultithreadProtected(true) };
+        Some(card)
+    }
+
+    /// Its driver was updated or started over.
+    pub fn is_gone(card: &Card) -> bool {
+        unsafe { card.GetDeviceRemovedReason() }.is_err()
+    }
+
     pub struct Audio {
         pub samples: Vec<i16>,
         pub channels: u16,
         pub rate: u32,
     }
 
+    /// What whoever shows a video says about it to the threads that make its pictures.
+    #[derive(Clone, Default)]
+    pub struct View {
+        /// The graphics card that draws the window: the pictures of large video stay on it.
+        pub card: Option<Card>,
+        /// How large the pictures are shown.
+        pub room: crate::icons::Room,
+        /// The time of the video now, in seconds (`f64` bits).
+        clock: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl View {
+        pub fn new(card: Option<Card>, room: crate::icons::Room) -> View {
+            View { card, room, clock: Default::default() }
+        }
+
+        pub fn is_at(&self, now: f64) {
+            self.clock.store(now.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        }
+
+        /// Whether the time for a picture has gone.
+        pub fn is_late(&self, t: f64) -> bool {
+            t + 0.05 < f64::from_bits(self.clock.load(std::sync::atomic::Ordering::Relaxed))
+        }
+    }
+
     pub enum Output {
-        Picture { width: u32, height: u32, bgra: Vec<u8> },
+        /// `whole` is its size in the file, when it was made smaller.
+        Picture { width: u32, height: u32, bgra: Vec<u8>, whole: (u32, u32) },
+        /// A picture that stays on the graphics card.
+        Card(std::sync::Arc<gpui::D3D11Surface>),
         Sound(Audio),
         SilentTrack,
         Progress,
@@ -323,7 +366,7 @@ pub(crate) mod playback {
             colours.row(y, &frame.u[c..c + w / 2], &frame.v[c..c + w / 2], out);
         }
         let (width, height) = (w as u32, h as u32);
-        Ok(Output::Picture { width, height, bgra })
+        Ok(Output::Picture { width, height, bgra, whole: (width, height) })
     }
 
     /// Pictures of 8 bits a colour are decoded on several threads. The few files with more bits are
@@ -492,10 +535,15 @@ pub(crate) mod playback {
 
     /// Play with the decoder here, or with Windows' own for what it can't read and for large
     /// video. Stops when the receiver is dropped or replaced.
-    pub fn play(path: &Path, start: f64, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
+    pub fn play(path: &Path, start: f64, emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
+        play_for(&View::default(), path, start, emit)
+    }
+
+    /// `play`, with the pictures of large video as `view` wants them.
+    pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
         let shown = std::cell::Cell::new(false);
         let mut emit = |t, out| {
-            shown.set(shown.get() || matches!(out, Output::Picture { .. }));
+            shown.set(shown.get() || matches!(out, Output::Picture { .. } | Output::Card(_)));
             emit(t, out)
         };
         let here = play_here(path, start, LARGE, &mut emit);
@@ -503,7 +551,7 @@ pub(crate) mod playback {
         if here.is_ok() || shown.get() {
             return here;
         }
-        let windows = crate::rec_native::mf::play(path, start, &mut emit);
+        let windows = crate::rec_native::mf::play_for(view, path, start, &mut emit);
         if windows.is_err() && large && !shown.get() {
             // (Unless nobody waits for it any more.)
             return if emit(start, Output::Progress) { play_here(path, start, u32::MAX, emit) } else { Ok(()) };
@@ -694,7 +742,7 @@ pub(crate) mod playback {
                     }
                     true
                 };
-                let done = if windows { crate::rec_native::mf::play(&file, 2.9, emit) } else { play_here(&file, 2.9, u32::MAX, emit) };
+                let done = if windows { crate::rec_native::mf::play_for(&View::default(), &file, 2.9, emit) } else { play_here(&file, 2.9, u32::MAX, emit) };
                 assert_eq!((done, times), (Ok(()), vec![2.9]), "with Windows' decoder: {windows}");
             }
             let _ = std::fs::remove_file(&file);
@@ -719,7 +767,7 @@ pub(crate) mod playback {
             for start in [0., 0.5] {
                 let (mut here, mut windows) = (Vec::new(), Vec::new());
                 let keep = |all: &mut Vec<_>, t, out| {
-                    if let Output::Picture { width, height, bgra } = out {
+                    if let Output::Picture { width, height, bgra, .. } = out {
                         assert_eq!((width, height), (w, h));
                         all.push((t, bgra.chunks_exact(4).step_by(9973).map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>()));
                     }
@@ -933,6 +981,37 @@ pub(crate) mod playback {
             }
         }
 
+        /// A picture on the graphics card as B,G,R,X, with the colours its shader is told to use.
+        fn from_card(p: &gpui::D3D11Surface) -> (u32, Vec<u8>) {
+            use windows::Win32::Graphics::Direct3D11::*;
+            unsafe {
+                let tex = p.texture().unwrap();
+                let device = tex.GetDevice().unwrap();
+                let mut d = D3D11_TEXTURE2D_DESC::default();
+                tex.GetDesc(&mut d);
+                let desc = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, ..d };
+                let mut copy = None;
+                device.CreateTexture2D(&desc, None, Some(&mut copy)).unwrap();
+                let (copy, ctx) = (copy.unwrap(), device.GetImmediateContext().unwrap());
+                ctx.CopyResource(&copy, &tex);
+                let mut at = D3D11_MAPPED_SUBRESOURCE::default();
+                ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut at)).unwrap();
+                let (pitch, rows) = (at.RowPitch as usize, d.Height as usize);
+                let data = std::slice::from_raw_parts(at.pData as *const u8, pitch * rows * 3 / 2);
+                let area = p.visible();
+                let [x0, y0, w, h] = [area.origin.x.0, area.origin.y.0, area.size.width.0, area.size.height.0].map(|v| v as usize);
+                let mut out = Vec::new();
+                for (y, x) in (y0..y0 + h).flat_map(|y| (x0..x0 + w).map(move |x| (y, x))) {
+                    let c = pitch * (rows + y / 2) + x / 2 * 2;
+                    let yuv = [data[y * pitch + x], data[c], data[c + 1]].map(|v| v as f32 / 255.);
+                    let [r, g, b] = p.color_matrix().map(|m| ((m[0] * yuv[0] + m[1] * yuv[1] + m[2] * yuv[2] + m[3]) * 255.).round() as u8);
+                    out.extend([b, g, r, 255]);
+                }
+                ctx.Unmap(&copy, 0);
+                (w as u32, out)
+            }
+        }
+
         /// Every way a video is read shows the colours the file means: small and large pictures,
         /// each colour standard, limited and full range.
         #[test]
@@ -943,6 +1022,7 @@ pub(crate) mod playback {
             let (hd, sd) = ((0.2126, 0.0722), (0.299, 0.114));
             let file = std::env::temp_dir().join(format!("sharecrab-tags-{}.mp4", crate::naming::random_u64()));
             let mut wrong = Vec::new();
+            let view = View { card: mf::shared_device(), ..Default::default() };
             for (w, h) in [(320u32, 240u32), (1024, 576), (1024, 592), (1280, 720)] {
                 // (A file that doesn't say: the old standard up to 576 rows, as players take it.)
                 for (matrix, k) in [(1, hd), (6, sd), (2, if h <= 576 { sd } else { hd })] {
@@ -961,14 +1041,21 @@ pub(crate) mod playback {
                             }
                         };
                         let mut one = |how: &str, out| {
-                            if let Output::Picture { width, bgra, .. } = out {
-                                check(how, width, &bgra, true);
-                                return false;
-                            }
-                            true
+                            let (width, bgra) = match out {
+                                Output::Picture { width, bgra, .. } => (width, bgra),
+                                Output::Card(p) => from_card(&p),
+                                _ => return true,
+                            };
+                            check(how, width, &bgra, true);
+                            false
                         };
                         play_here(&file, 0., u32::MAX, |_, out| one("the decoder here", out)).unwrap();
-                        mf::play(&file, 0., |_, out| one("Windows", out)).unwrap();
+                        mf::play_for(&View::default(), &file, 0., |_, out| one("Windows", out)).unwrap();
+                        mf::play_for(&view, &file, 0., |_, out| {
+                            assert!(!matches!(out, Output::Picture { .. }), "not kept on the graphics card");
+                            one("Windows on the window's graphics card", out)
+                        })
+                        .unwrap();
                         mf::play_soft(&file, |_, out| one("Windows without the graphics card", out)).unwrap();
                         mf::decode_from(&file, 0, |px, width, _, _| {
                             check("Windows for tools", width, &px, false);
@@ -993,10 +1080,123 @@ pub(crate) mod playback {
         fn off(out: &Output, colour: [u8; 3]) -> Option<((u32, u32), u8)> {
             let (w, px) = match out {
                 Output::Picture { width, bgra, .. } => (*width, bgra.clone()),
+                Output::Card(p) => from_card(p),
                 _ => return None,
             };
             let worst = px.chunks_exact(4).flat_map(|p| (0..3).map(|c| p[2 - c].abs_diff(colour[c]))).max()?;
             Some(((w, px.len() as u32 / 4 / w), worst))
+        }
+
+        /// A graphics card that can't decode: the pictures come through memory.
+        #[test]
+        fn a_card_that_cannot_decode_is_left_out() {
+            use crate::rec_native::mf;
+            use windows::Win32::{Foundation::HMODULE, Graphics::Direct3D::D3D_DRIVER_TYPE_WARP, Graphics::Direct3D11::*};
+            let _s = mf::Session::start().unwrap();
+            let file = temp("warp");
+            exact_pictures(&file, 1280, 720, PLAIN, &[HD; 3]);
+            let mut view = View::default();
+            unsafe { D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut view.card), None, None) }.unwrap();
+            let mut pictures = 0;
+            let played = mf::play_for(&view, &file, 0., |_, out| {
+                assert!(!matches!(out, Output::Card(_)));
+                pictures += u32::from(matches!(out, Output::Picture { .. }));
+                true
+            });
+            let _ = std::fs::remove_file(&file);
+            assert_eq!((played, pictures), (Ok(()), 3));
+        }
+
+        /// The decoder alone doesn't deinterlace, so such a video goes through Windows' converter. That's
+        /// only known at its first picture, and no sound is given before it: it would play twice.
+        #[test]
+        fn an_interlaced_video_starts_once() {
+            use crate::rec_native::mf;
+            let _s = mf::Session::start().unwrap();
+            let file = temp("fields");
+            exact_pictures(&file, 1280, 736, Kind { fields: true, sound: true, ..PLAIN }, &[HD; 12]);
+            let view = View { card: mf::shared_device(), ..Default::default() };
+            let (mut pictures, mut sounds) = (Vec::new(), Vec::new());
+            let played = mf::play_for(&view, &file, 0., |t, out| {
+                match &out {
+                    Output::Card(_) => panic!("not deinterlaced"),
+                    Output::Sound(_) => sounds.push(t),
+                    Output::Picture { .. } => pictures.push((t, off(&out, RED[0]).unwrap())),
+                    _ => {}
+                }
+                true
+            });
+            let mut here = 0;
+            let ours = play_here(&file, 0., u32::MAX, |_, out| {
+                here += u32::from(off(&out, RED[0]).is_some_and(|o| o.1 <= 3));
+                true
+            });
+            let _ = std::fs::remove_file(&file);
+            assert_eq!((played, ours, here), (Ok(()), Ok(()), 12));
+            assert!(pictures.len() >= 11 && pictures.iter().all(|(_, o)| o.1 <= 3), "{pictures:?}");
+            assert!(pictures.windows(2).all(|p| p[1].0 > p[0].0), "{pictures:?}");
+            assert!(sounds.len() > 5 && sounds.windows(2).all(|s| s[1] > s[0]), "{sounds:?}");
+        }
+
+        /// The graphics card makes pictures the size they're shown, also when that changes, and with
+        /// rows that aren't shown. No edge gets another colour.
+        #[test]
+        fn pictures_come_as_large_as_the_window() {
+            use crate::{icons::Room, rec_native::mf};
+            let _s = mf::Session::start().unwrap();
+            let file = temp("room");
+            for hidden in [0, 4] {
+                exact_pictures(&file, 1280, 736, Kind { hidden, ..PLAIN }, &[HD; 34]);
+                let whole = (1280, 736 - 2 * hidden);
+                let view = View::new(None, Room::of(801., 700.));
+                let mut sizes = Vec::new();
+                mf::play_for(&view, &file, 0., |_, out| {
+                    if let Output::Picture { whole: says, .. } = &out {
+                        let (size, worst) = off(&out, RED[0]).unwrap();
+                        assert!(*says == whole && worst <= 3, "{says:?} {size:?} is off by {worst}");
+                        sizes.push(size);
+                        match sizes.len() {
+                            8 => view.room.set(1111., 1000.),
+                            // (Not for long enough.)
+                            18 => view.room.set(500., 500.),
+                            20 => view.room.set(3000., 3000.),
+                            _ => false,
+                        };
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                    }
+                    true
+                })
+                .unwrap();
+                let fit = |w, h| Room::of(w, h).smaller(whole).unwrap();
+                // (Two changes, which can cost two pictures each.)
+                assert!(sizes.len() >= 30, "{sizes:?}");
+                sizes.dedup();
+                assert_eq!(sizes, [fit(801., 700.), fit(1111., 1000.), whole]);
+            }
+            let _ = std::fs::remove_file(&file);
+        }
+
+        /// A picture that was kept for the end of the video is read as it was made, also when the window
+        /// has another size by then.
+        #[test]
+        fn a_kept_picture_keeps_its_size() {
+            use crate::{icons::Room, rec_native::mf};
+            let _s = mf::Session::start().unwrap();
+            let file = temp("kept");
+            exact_pictures(&file, 1280, 736, PLAIN, &[HD; 60]);
+            let view = View::new(None, Room::of(400., 400.));
+            let mut seen = Vec::new();
+            mf::play_for(&view, &file, 1.99, |t, out| {
+                seen.extend(off(&out, RED[0]));
+                if t > 1.95 {
+                    view.room.set(3000., 3000.);
+                }
+                true
+            })
+            .unwrap();
+            assert_eq!(seen.len(), 1);
+            assert!(seen[0].0 .0 <= 400 && seen[0].1 <= 3, "{seen:?}");
+            let _ = std::fs::remove_file(&file);
         }
 
         /// What can't be decoded here goes to Windows, not grey pictures on the screen. One damaged
@@ -1074,6 +1274,31 @@ pub(crate) mod playback {
             let _ = std::fs::remove_file(&file);
         }
 
+        /// Of pictures that are late three in four are left out, but never the last one.
+        #[test]
+        fn late_pictures_are_skipped() {
+            use crate::rec_native::mf;
+            let _s = mf::Session::start().unwrap();
+            let file = temp("late");
+            exact_pictures(&file, 320, 240, PLAIN, &[HD; 11]);
+            for card in [None, mf::shared_device()] {
+                let view = View { card, ..Default::default() };
+                let shown = |now: f64| {
+                    view.is_at(now);
+                    let mut shown = Vec::new();
+                    mf::play_for(&view, &file, 0., |t, out| {
+                        shown.extend(off(&out, RED[0]).map(|_| (t * 30.).round() as u32));
+                        true
+                    })
+                    .unwrap();
+                    shown
+                };
+                assert_eq!(shown(0.), Vec::from_iter(0..11));
+                assert_eq!(shown(99.), [3, 7, 10]);
+            }
+            let _ = std::fs::remove_file(&file);
+        }
+
         /// Files with 10 bits a colour, which Windows can't read.
         #[test]
         fn ten_bit_video_plays() {
@@ -1115,7 +1340,7 @@ pub(crate) mod playback {
                 let mut samples = 0;
                 play(Path::new(&path), 0., |time, output| {
                     match output {
-                        Output::Picture { width, height, bgra } => {
+                        Output::Picture { width, height, bgra, .. } => {
                             assert_eq!((width, height), (160, 96));
                             assert_eq!(bgra.len(), 160 * 96 * 4);
                             assert!(bgra.chunks_exact(4).all(|p| p[3] == 255));
