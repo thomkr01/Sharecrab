@@ -31,20 +31,19 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{self as layer, Anchor, ZwlrLayerSurfaceV1 as LayerSurface},
 };
 use x11rb::{
-    COPY_DEPTH_FROM_PARENT,
     connection::Connection as _,
     protocol::{
         shape::{self, ConnectionExt as _},
         xproto::{
-            ClipOrdering, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, Rectangle,
+            ClipOrdering, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux,
             StackMode, Window, WindowClass,
         },
     },
     rust_connection::RustConnection,
 };
 
-use super::{NO_DESKTOP, Session, session, wayland, x11};
-use crate::{Can, Place, Screen};
+use super::{wayland, windows, x11};
+use crate::{Above, Can, Place, Screen};
 
 /// The outermost line of the frame.
 const LINE: i32 = 1;
@@ -52,13 +51,9 @@ const LINE: i32 = 1;
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
 pub fn can() -> Can {
-    let can = match session() {
-        Some(Session::X11) => {
-            x11::connect().is_ok_and(|(connection, _)| shapes(&connection).is_ok())
-        }
-        Some(Session::Wayland) => {
-            wayland::has(&[Layers::interface().name, WpViewporter::interface().name])
-        }
+    let can = match windows::above() {
+        Some(Above::X11) => x11::connect().is_ok_and(|(connection, _)| shapes(&connection).is_ok()),
+        Some(Above::Layer) => wayland::has(&[WpViewporter::interface().name]),
         None => false,
     };
     if can { Can::Yes } else { Can::No }
@@ -78,46 +73,58 @@ pub struct Outline {
 }
 
 enum Way {
-    X11(Box<RustConnection>, Window),
+    /// The four sides of the line, and of the rest.
+    X11(Box<RustConnection>, [[Window; 4]; 2]),
     Wayland(Box<Layered>),
 }
 
 impl Outline {
-    /// For parts of this screen. The colours are 0xRRGGBB: the outermost line, and the rest.
+    /// For parts of this screen, which is one of `windows::screens()` where windows above all others
+    /// belong to an X server. The colours are 0xRRGGBB: the outermost line, and the rest.
     pub fn new(screen: Screen, [line, rest]: [u32; 2], thick: i32) -> Result<Self> {
         ensure!(thick > LINE, "the frame is too thin");
-        let way = match session().context(NO_DESKTOP)? {
-            Session::X11 => {
+        let way = match windows::above().context("no window can lie above all others here")? {
+            Above::X11 => {
                 let (connection, root) = x11::connect()?;
                 shapes(&connection)?;
-                let window = connection.generate_id()?;
-                // X11 draws both colours by itself.
-                let look = CreateWindowAux::new()
-                    .override_redirect(1)
-                    .border_pixel(line)
-                    .background_pixel(rest);
+                // In a depth with transparency: the desktop can draw a shadow around other windows,
+                // over the part.
+                let clear = root.allowed_depths.iter().find(|depth| depth.depth == 32);
+                let (depth, visual) = clear
+                    .and_then(|depth| Some((32, depth.visuals.first()?.visual_id)))
+                    .unwrap_or((root.root_depth, root.root_visual));
+                let colours = connection.generate_id()?;
                 connection
-                    .create_window(
-                        COPY_DEPTH_FROM_PARENT,
-                        window,
-                        root.root,
-                        0,
-                        0,
-                        1,
-                        1,
-                        LINE as u16,
-                        WindowClass::INPUT_OUTPUT,
-                        root.root_visual,
-                        &look,
-                    )?
+                    .create_colormap(ColormapAlloc::NONE, colours, root.root, visual)?
                     .check()?;
-                let (set, order) = (shape::SO::SET, ClipOrdering::UNSORTED);
-                connection
-                    .shape_rectangles(set, shape::SK::INPUT, order, window, 0, 0, &[])?
-                    .check()?;
-                Way::X11(Box::new(connection), window)
+                let side = |colour| -> Result<Window> {
+                    let window = connection.generate_id()?;
+                    // X11 draws the colour by itself. (Not a border: GNOME puts a window with one
+                    // at the wrong place.)
+                    let look = CreateWindowAux::new()
+                        .override_redirect(1)
+                        .background_pixel(0xff00_0000 | colour)
+                        .border_pixel(0)
+                        .colormap(colours);
+                    let class = WindowClass::INPUT_OUTPUT;
+                    connection
+                        .create_window(
+                            depth, window, root.root, 0, 0, 1, 1, 0, class, visual, &look,
+                        )?
+                        .check()?;
+                    let (set, order) = (shape::SO::SET, ClipOrdering::UNSORTED);
+                    connection
+                        .shape_rectangles(set, shape::SK::INPUT, order, window, 0, 0, &[])?
+                        .check()?;
+                    Ok(window)
+                };
+                let four = |colour| -> Result<[Window; 4]> {
+                    Ok([side(colour)?, side(colour)?, side(colour)?, side(colour)?])
+                };
+                let sides = [four(line)?, four(rest)?];
+                Way::X11(Box::new(connection), sides)
             }
-            Session::Wayland => Way::Wayland(Box::new(Layered::new(&screen, [line, rest])?)),
+            Above::Layer => Way::Wayland(Box::new(Layered::new(&screen, [line, rest])?)),
         };
         Ok(Self {
             screen,
@@ -130,42 +137,38 @@ impl Outline {
     pub fn show(&mut self, part: Place) -> Result<()> {
         ensure!(part.width > 0 && part.height > 0, "there is nothing in it");
         match &mut self.way {
-            Way::X11(connection, window) => {
-                show_on_x11(connection, *window, part.beside(&self.screen), self.rest)
+            Way::X11(connection, windows) => {
+                show_on_x11(connection, windows, part.beside(&self.screen), self.rest)
             }
             Way::Wayland(layered) => layered.show(units(part, self.screen.scale()), self.rest),
         }
     }
 }
 
-/// The frame is one window with a hole in it.
-fn show_on_x11(connection: &RustConnection, window: Window, part: Place, rest: i32) -> Result<()> {
+/// Each side is a window of its own. One window with a hole would be simpler, but GNOME can move it
+/// before it knows the new hole, and then the frame is over the part.
+fn show_on_x11(
+    connection: &RustConnection,
+    [line, rest_of_it]: &[[Window; 4]; 2],
+    part: Place,
+    rest: i32,
+) -> Result<()> {
     let inner = wider(part, rest);
-    let seen: Vec<_> = sides(wider(inner, LINE), part)
+    let places = sides(wider(inner, LINE), inner)
         .into_iter()
-        .map(|side| -> Result<_> {
-            // Counted from inside the border.
-            Ok(Rectangle {
-                x: (side.x - inner.x).try_into()?,
-                y: (side.y - inner.y).try_into()?,
-                width: side.width.try_into()?,
-                height: side.height.try_into()?,
-            })
-        })
-        .collect::<Result<_>>()?;
-    // X11 counts the place of a window from its border, and its size without it.
-    let place = ConfigureWindowAux::new()
-        .x(inner.x - LINE)
-        .y(inner.y - LINE)
-        .width(inner.width)
-        .height(inner.height)
-        .stack_mode(StackMode::ABOVE);
-    // Both at once: nobody sees or copies the screen between them.
+        .chain(sides(inner, part));
+    // All at once: nobody sees or copies the screen between them.
     connection.grab_server()?;
-    let (set, order) = (shape::SO::SET, ClipOrdering::UNSORTED);
-    connection.shape_rectangles(set, shape::SK::BOUNDING, order, window, 0, 0, &seen)?;
-    connection.configure_window(window, &place)?;
-    connection.map_window(window)?;
+    for (window, place) in line.iter().chain(rest_of_it).zip(places) {
+        let place = ConfigureWindowAux::new()
+            .x(place.x)
+            .y(place.y)
+            .width(place.width)
+            .height(place.height)
+            .stack_mode(StackMode::ABOVE);
+        connection.configure_window(*window, &place)?;
+        connection.map_window(*window)?;
+    }
     connection.ungrab_server()?.check()?;
     Ok(())
 }

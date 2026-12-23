@@ -2,15 +2,15 @@
 //! keeps a window out of the pictures, so the bar and the outline stay beside the area.
 
 use super::capture::{self, Plane};
-use super::{window, words};
+use super::{over, window, words};
 use crate::capture::Rect;
 use crate::icons;
 use crate::scrollcap::{self, bar, Command, Start, EDGE, EDGE_LINE, NOTCH};
 use crate::tasks::{Event, Shared};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
-use gpui::{div, prelude::*, px, App, AsyncApp, Bounds, Context, Entity, Pixels, Rgba, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions};
+use gpui::{div, prelude::*, px, AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, Pixels, Rgba, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions};
 use image::RgbaImage;
-use sharecrab_linux::{film, notices, outline, screens, wheel, Can, Place, Screen};
+use sharecrab_linux::{film, notices, outline, screens, wheel, windows, Can, Place, Screen};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -214,12 +214,16 @@ impl scrollcap::System for Scrolling<'_> {
         let screens: Vec<_> = self.plane.screens().map(|(screen, on)| (screen.clone(), on)).collect();
         let (tell, told) = channel();
         let scrolls = self.wheel.is_some();
-        // (The bar and the outline need the same of the desktop: windows that stay in front, at a place.)
-        let place = outline::can() == Can::Yes;
         window::later(move |cx| {
+            BAR_WANTED.set(true);
             // (Nothing told, as nothing opened: there is no bar.)
-            if let Some(place) = place.then(|| place_bar(area, &screens, cx)).flatten() {
-                open_bar(place, bar::status(auto, area.h as u32, 1, false), auto, scrolls, tell, cx);
+            let shown = Bar { text: bar::status(auto, area.h as u32, 1, false), auto, scrolls };
+            if over::on_x11() && !over::knows_pointer() {
+                open_bar(None, Some((area, screens)), shown, tell, cx);
+            } else if let Some(place) = over::can().then(|| place_bar(area, &screens, cx)).flatten() {
+                // The first one can take long to open, and the page is scrolled already.
+                let _ = tell.send(true);
+                open_bar(Some(place), None, shown, tell, cx);
             }
         });
         let shown = told.recv().unwrap_or(false);
@@ -251,6 +255,7 @@ impl scrollcap::System for Scrolling<'_> {
 
     fn hide_bar(&self) {
         window::later(|cx| {
+            BAR_WANTED.set(false);
             if let Some((window, _)) = BAR.take() {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
             }
@@ -268,13 +273,53 @@ impl scrollcap::System for Scrolling<'_> {
     }
 }
 
+/// A screen as the windows above all others see it. They can belong to an X server that counts its pixels
+/// differently, on a desktop that keeps to Wayland otherwise.
+struct There {
+    screen: Screen,
+    /// The same screen on the plane.
+    on: Rect,
+}
+
+impl There {
+    fn of(screen: &Screen, on: Rect) -> Option<There> {
+        let another = over::on_x11() && !over::knows_pointer();
+        let screen = if another { windows::screens().ok()?.into_iter().find(|s| s.name == screen.name)? } else { screen.clone() };
+        Some(There { screen, on })
+    }
+
+    /// An area of the plane, counted from the corner of the screen. None of its pixels is left out.
+    fn part(&self, r: Rect) -> Place {
+        let edges = |from: i32, length: i32, ours: i32, theirs: u32| {
+            let at = |edge: i32| edge as f64 * theirs as f64 / ours.max(1) as f64;
+            let (first, end) = (at(from).floor() as i32, at(from + length).ceil() as i32);
+            (first, (end - first).max(0) as u32)
+        };
+        let (x, width) = edges(r.x - self.on.x, r.w, self.on.w, self.screen.pixels.0);
+        let (y, height) = edges(r.y - self.on.y, r.h, self.on.h, self.screen.pixels.1);
+        Place { x, y, width, height }
+    }
+
+    fn rect(&self) -> Rect {
+        let place = &self.screen.place;
+        Rect { x: place.x, y: place.y, w: self.screen.pixels.0 as i32, h: self.screen.pixels.1 as i32 }
+    }
+
+    /// The same area on the X server's desktop.
+    fn area(&self, r: Rect) -> Rect {
+        let part = self.part(r);
+        Rect { x: self.screen.place.x + part.x, y: self.screen.place.y + part.y, w: part.width as i32, h: part.height as i32 }
+    }
+}
+
 /// Moves the outline to where `goal` is, until `stop`.
 fn glide(area: Rect, goal: &Mutex<Rect>, stop: &AtomicBool) -> Result<(), sharecrab_linux::Error> {
     let Some(plane) = Plane::now() else { return Ok(()) };
     let Some((screen, on)) = plane.screen_of(area) else { return Ok(()) };
+    let Some(there) = There::of(screen, on) else { return Ok(()) };
     let accent = icons::screen_accent();
     let colour = |[r, g, b]: [u8; 3]| u32::from_be_bytes([0, r, g, b]);
-    let mut frame = outline::Outline::new(screen.clone(), [colour(EDGE_LINE), colour([accent.r(), accent.g(), accent.b()])], EDGE)?;
+    let mut frame = outline::Outline::new(there.screen.clone(), [colour(EDGE_LINE), colour([accent.r(), accent.g(), accent.b()])], EDGE)?;
     let edges = |r: Rect| [r.x, r.y, r.x + r.w, r.y + r.h].map(|edge| edge as f32);
     let mut at = edges(area);
     let mut drawn = None;
@@ -287,7 +332,7 @@ fn glide(area: Rect, goal: &Mutex<Rect>, stop: &AtomicBool) -> Result<(), sharec
         let [x, y, right, bottom] = at.map(|edge| edge.round() as i32);
         let now = Rect { x, y, w: right - x, h: bottom - y };
         if drawn != Some(now) {
-            frame.show(on_screen(now, on))?;
+            frame.show(there.part(now))?;
             drawn = Some(now);
         }
         std::thread::sleep(Duration::from_millis(8));
@@ -333,8 +378,12 @@ fn text_width(cx: &App) -> i32 {
     bar::TEXT_W.max(text + bar::TEXT_GAP.0 + bar::TEXT_GAP.1)
 }
 
+fn bar_size(cx: &mut AsyncApp) -> (i32, i32) {
+    (cx.update(|cx| text_width(cx)) + bar::BUTTONS.iter().sum::<i32>(), bar::H)
+}
+
 fn place_bar(area: Rect, screens: &[(Screen, Rect)], cx: &mut AsyncApp) -> Option<BarPlace> {
-    let (width, height) = (cx.update(|cx| text_width(cx)) + bar::BUTTONS.iter().sum::<i32>(), bar::H);
+    let (width, height) = bar_size(cx);
     let x11 = cx.update(|cx| sharecrab_picker::on_x11(cx));
     let mut screens: Vec<_> = screens.iter().collect();
     let (x, y) = middle(area);
@@ -381,6 +430,8 @@ fn place_bar(area: Rect, screens: &[(Screen, Rect)], cx: &mut AsyncApp) -> Optio
 
 thread_local! {
     static BAR: RefCell<Option<(WindowHandle<Bar>, Entity<Bar>)>> = const { RefCell::new(None) };
+    /// Else the capture ended before its bar was open.
+    static BAR_WANTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct Bar {
@@ -390,12 +441,23 @@ struct Bar {
     scrolls: bool,
 }
 
-fn open_bar((kind, bounds, display_id): BarPlace, text: String, auto: bool, scrolls: bool, tell: Sender<bool>, cx: &mut AsyncApp) {
-    let options = WindowOptions { titlebar: None, kind, window_bounds: Some(WindowBounds::Windowed(bounds)), display_id, is_resizable: false, is_minimizable: false, ..Default::default() };
+/// With no place, the bar gets its place on the `screens` of the X server once it's open: only the window
+/// tells how large it is there.
+fn open_bar(place: Option<BarPlace>, screens: Option<(Rect, Vec<(Screen, Rect)>)>, bar: Bar, tell: Sender<bool>, cx: &mut AsyncApp) {
+    let (kind, bounds, display_id) = place.map_or((WindowKind::PopUp, None, None), |(kind, bounds, display)| (kind, Some(WindowBounds::Windowed(bounds)), display));
+    let options = WindowOptions { titlebar: None, kind, window_bounds: bounds, display_id, is_resizable: false, is_minimizable: false, ..Default::default() };
     let options = WindowOptions { focus: false, ..window::for_desktop(options) };
-    let opened = cx.update(|cx| cx.open_window(options, move |_, cx| cx.new(|_| Bar { text, auto, scrolls })));
+    let opened = cx.update(|cx| cx.open_window(options, move |_, cx| cx.new(|_| bar)));
     cx.spawn(async move |cx| match opened.await {
         Ok(window) => {
+            let fits = match screens {
+                Some((area, screens)) => put_beside(window.into(), area, &screens, cx).await,
+                None => true,
+            };
+            if !fits || !BAR_WANTED.get() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+                return;
+            }
             if let Ok(shown) = window.update(cx, |_, _, cx| cx.entity()) {
                 BAR.set(Some((window, shown)));
                 let _ = tell.send(true);
@@ -404,6 +466,22 @@ fn open_bar((kind, bounds, display_id): BarPlace, text: String, auto: bool, scro
         Err(e) => crate::applog::line(&format!("Error: the bar of the scrolling capture couldn't be opened: {e}")),
     })
     .detach();
+}
+
+/// False: there is no room for it.
+async fn put_beside(window: AnyWindowHandle, area: Rect, screens: &[(Screen, Rect)], cx: &mut AsyncApp) -> bool {
+    let Ok(k) = window.update(cx, |_, window, _| window.scale_factor()) else { return false };
+    let mut screens: Vec<_> = screens.iter().filter_map(|(screen, on)| There::of(screen, *on)).collect();
+    let (x, y) = middle(area);
+    screens.sort_by_key(|there| !there.on.contains(x, y));
+    let Some(area) = screens.first().map(|there| there.area(area)) else { return false };
+    let (width, height) = bar_size(cx);
+    let pixels = |units: i32| (units as f32 * k).ceil() as i32;
+    let sized: Vec<_> = screens.iter().map(|there| (there.rect(), (pixels(width), pixels(height)))).collect();
+    let Some((_, place)) = beside(area, &sized) else { return false };
+    let size = gpui::size(px(width as f32), px(height as f32));
+    over::put(window, Some((place.x, place.y)), move |_| size, cx, move |_, _, _| (place.x as f32, place.y as f32)).await;
+    true
 }
 
 impl Render for Bar {
