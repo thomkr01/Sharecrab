@@ -423,6 +423,7 @@ impl App {
             height: 0,
             bytes: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
             window: String::new(),
+            more: Default::default(),
         };
         history::append(&item);
         self.items.insert(0, item.clone());

@@ -1013,7 +1013,7 @@ mod tests {
         }
 
         fn entry(&mut self, path: &Path) {
-            let item = Item { id: self.next, kind: crate::history::Kind::Image, path: path.to_string_lossy().into_owned(), time: String::new(), unix: self.next, url: String::new(), source: String::new(), width: 0, height: 0, bytes: 0, uploads: Vec::new(), window: String::new() };
+            let item = Item { id: self.next, kind: crate::history::Kind::Image, path: path.to_string_lossy().into_owned(), time: String::new(), unix: self.next, url: String::new(), source: String::new(), width: 0, height: 0, bytes: 0, uploads: Vec::new(), window: String::new(), more: Default::default() };
             self.next += 1;
             crate::history::append_synced(&self.data.join("history.jsonl"), std::slice::from_ref(&item)).unwrap();
             self.held().items.push(item);

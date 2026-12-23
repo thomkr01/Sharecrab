@@ -497,6 +497,7 @@ pub struct Settings {
     pub replay_hotkey_added: bool,
     /// Only in the file: where replay's action stands in `hotkeys` and `toolbar_actions`. A Sharecrab
     /// from before replay reads nothing of settings with an action it doesn't know.
+    #[serde(deserialize_with = "known")]
     pub replay_rows: Vec<(usize, Hotkey)>,
     pub replay_buttons: Vec<usize>,
     /// Stats page: diagrams shown first (in this order), not shown, and columns (0 = as many as fit).
@@ -516,6 +517,7 @@ pub struct Settings {
     pub litterbox_time: String,
     pub uploader: Uploader,
     /// Every custom uploader brought over or imported; `uploader` is the one in use.
+    #[serde(deserialize_with = "known")]
     pub custom_uploaders: Vec<Uploader>,
     pub vgyme_user_key: String,
     /// The person's own registered apps for the sign-in services (keys, not passwords; the
@@ -621,6 +623,7 @@ pub struct Settings {
     pub effect: usize,
     pub effect_strength: f32,
     /// Other programs run on each capture.
+    #[serde(deserialize_with = "known")]
     pub actions: Vec<ExternalAction>,
     /// After upload: the after-upload window and sharing the link.
     pub after_upload_window: bool,
@@ -1196,7 +1199,13 @@ impl Settings {
 
     /// The settings as a file holds them: a settings file, or the one in a backup.
     pub fn parse(text: &str) -> serde_json::Result<Settings> {
-        serde_json::from_str::<Settings>(text).map(Settings::from_file)
+        let (mut s, unknown) = crate::newer::read::<Settings>(text)?;
+        // Uploads go to a service of a later version: never to a public one instead. (Without an
+        // uploader of one's own, that says it isn't set up.)
+        if unknown.iter().any(|name| name == "service") {
+            s.service = Service::Custom;
+        }
+        Ok(s.from_file())
     }
 
     /// The settings in a file and its text. If the file is missing or damaged, the
@@ -1402,19 +1411,40 @@ impl Settings {
         self
     }
 
+    /// The new text of the settings file, with what a newer Sharecrab left in it.
+    fn file_text(&self, path: &Path) -> serde_json::Result<String> {
+        use crate::newer::{keep, reads, value};
+        let mut new = value(&self.clone().for_file())?;
+        if let Some((was, text)) = Self::read(path) {
+            new = keep(
+                &serde_json::from_str(&text)?,
+                &value(&was.for_file())?,
+                new,
+                &[
+                    ("hotkeys", reads::<Hotkey>),
+                    ("replay_rows", reads::<(usize, Hotkey)>),
+                    ("toolbar_actions", reads::<Action>),
+                    ("custom_uploaders", reads::<Uploader>),
+                    ("actions", reads::<ExternalAction>),
+                ],
+            );
+        }
+        serde_json::to_string_pretty(&new)
+    }
+
     /// Whether the file holds them now.
     fn write(&self, path: &Path) -> bool {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let Ok(text) = serde_json::to_string_pretty(&self.clone().for_file()) else { return false };
+        let Ok(text) = self.file_text(path) else { return false };
         let old = std::fs::read_to_string(path).unwrap_or_default();
         if old == text {
             return true; // nothing changed
         }
         // Keep the previous copy (and a weekly one) in Backup\. A damaged one
         // would take the place of the last good copy.
-        if serde_json::from_str::<Settings>(&old).is_ok() {
+        if Settings::parse(&old).is_ok() {
             crate::backup::before_save(path, self.backup_cleanup.then_some(self.backup_keep as usize));
         }
         crate::backup::check(path, crate::tasks::write_whole(path, text.as_bytes()))
@@ -1620,6 +1650,60 @@ mod tests {
         file["toolbar_actions"].as_array_mut().unwrap().insert(0, "FromLater".into());
         let back: Settings = serde_json::from_str(&file.to_string()).unwrap();
         assert_eq!((back.jpeg_quality, &back.hotkeys, &back.toolbar_actions), (61, &s.hotkeys, &s.toolbar_actions));
+    }
+
+    /// This version saves over the settings of a newer one: only what was changed here is new.
+    #[test]
+    fn what_a_newer_version_wrote_stays() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-newer-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let own = Settings { upload_image: true, ocr_scale: 1.7, custom_uploaders: vec![Uploader::default()], ..Default::default() };
+        assert!(own.write(&path));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, serde_json::to_string_pretty(&own.clone().for_file()).unwrap(), "nothing new: written as ever");
+        let mut newer: serde_json::Value = serde_json::from_str(&text).unwrap();
+        newer["tomorrow"] = serde_json::json!({ "on": true, "many": [1, 2] });
+        newer["service"] = "FromLater".into();
+        newer["image_format"] = "FromLater".into();
+        newer["uploader"]["retries"] = 3.into();
+        newer["custom_uploaders"][0]["retries"] = 4.into();
+        newer["custom_uploaders"].as_array_mut().unwrap().push(serde_json::json!({ "name": "later", "headers": 1 }));
+        newer["replay_rows"] = serde_json::json!([[2, { "action": "SaveReplay", "ctrl": true, "alt": false, "shift": false, "win": false, "key": 121, "mouse": true }]]);
+        newer["hotkeys"][0]["mouse"] = true.into();
+        newer["hotkeys"][1]["action"] = "FromLater".into();
+        std::fs::write(&path, serde_json::to_string_pretty(&newer).unwrap()).unwrap();
+
+        let mut s = Settings::read(&path).unwrap().0;
+        assert_eq!((s.service, s.image_format, s.upload_image, s.ocr_scale), (Service::Custom, ImageFormat::Png, true, 1.7));
+        assert_eq!((s.hotkeys.len(), s.custom_uploaders.len()), (own.hotkeys.len(), 1), "replay's is there, one is not known");
+        assert!(s.write(&path));
+        let there = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(there(), newer, "nothing was changed");
+
+        s.jpeg_quality = 61;
+        s.uploader.name = "mine".into();
+        s.hotkeys[0].key = 0x41;
+        assert!(s.write(&path));
+        newer["jpeg_quality"] = 61.into();
+        newer["uploader"]["name"] = "mine".into();
+        newer["hotkeys"][0]["key"] = 0x41.into();
+        assert_eq!(there(), newer, "only this was changed");
+        s.hotkeys.remove(1);
+        assert!(s.write(&path));
+        newer["hotkeys"].as_array_mut().unwrap().remove(2);
+        newer["replay_rows"][0][0] = 1.into();
+        assert_eq!(there(), newer, "replay's hotkey is in another row");
+        // A choice made here takes the place of the one that isn't known.
+        s.service = Service::Imgur;
+        assert!(s.write(&path));
+        newer["service"] = "Imgur".into();
+        assert_eq!(there(), newer);
+        // The copy in Backup is a good one too.
+        std::fs::write(&path, "").unwrap();
+        assert!(s.write(&path));
+        assert_eq!(there(), newer);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Settings and ShareX files that name an encoder of ffmpeg's: the nearest kind there is now.

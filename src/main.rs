@@ -96,6 +96,7 @@ mod keptedits;
 mod movefiles;
 mod naming;
 mod netmon;
+mod newer;
 mod photos;
 mod nav;
 mod ocr;

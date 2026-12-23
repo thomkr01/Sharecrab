@@ -13,7 +13,7 @@ repository = "https://github.com/thomkr01/Sharecrab"
 fast_image_resize = { version = "6.2.0", features = ["only_u8x4"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff", "tga", "pnm", "qoi", "hdr", "dds", "ff", "exr"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 ureq = "3"
 rfd = "0.15"

@@ -198,6 +198,7 @@ fn made(path: &Path, kind: Kind, source: &str, (width, height): (u32, u32), wind
         height,
         bytes: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
         window,
+        more: Default::default(),
     }
 }
 

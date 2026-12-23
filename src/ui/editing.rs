@@ -639,6 +639,7 @@ impl App {
             height: img.height(),
             bytes: bytes.len() as u64,
             window: info.window(),
+            more: Default::default(),
         };
         history::append(&item);
         self.keep_window(&item);

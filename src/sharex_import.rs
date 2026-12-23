@@ -899,6 +899,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                     height: 0,
                     bytes: len,
                     window: String::new(),
+                    more: Default::default(),
                 });
                 added += 1;
             }
@@ -1128,6 +1129,7 @@ fn read_history(db: &[u8]) -> Result<Vec<Item>, String> {
                 height: 0,
                 bytes,
                 window: String::new(),
+                more: Default::default(),
             });
         }
         Ok(out)
@@ -1310,6 +1312,7 @@ mod tests {
         let item = |id: u64, path: &str, url: &str| Item {
             id, kind: Kind::Image, path: path.into(), time: String::new(), unix: id, url: url.into(),
             uploads: Vec::new(), source: String::new(), width: 0, height: 0, bytes: 0, window: String::new(),
+            more: Default::default(),
         };
         let from = (Settings::default(), vec![item(3, "c", ""), item(2, "b", ""), item(1, "a", "")]);
         let mut out = Outcome {

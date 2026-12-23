@@ -129,6 +129,7 @@ impl App {
                     height: 0,
                     bytes: std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0),
                     window: String::new(),
+                    more: Default::default(),
                 };
                 shared.send(Event::Captured(item.clone()));
                 tasks::start_upload(shared, item);

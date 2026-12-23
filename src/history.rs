@@ -56,6 +56,9 @@ pub struct Item {
     /// written here: the history goes into backups.
     #[serde(skip)]
     pub window: String,
+    /// What a newer Sharecrab wrote that this one doesn't know. It stays in the line.
+    #[serde(flatten)]
+    pub more: serde_json::Map<String, serde_json::Value>,
 }
 
 fn is_zero32(v: &u32) -> bool {
@@ -136,7 +139,7 @@ pub fn load() -> Vec<Item> {
     let items = parse(&text);
     // A file written before lines were kept small: write it again in the small form once.
     // Later lines replace earlier ones; tidy the file when many have piled up.
-    if text.lines().count() > items.len() + 50 && !items.is_empty() || text.contains("\"time\":") && !items.is_empty() {
+    if text.lines().count() > items.len() + unread(&text).len() + 50 && !items.is_empty() || text.contains("\"time\":") && !items.is_empty() {
         change(|_| {});
     }
     items
@@ -163,6 +166,26 @@ pub fn parse(text: &str) -> Vec<Item> {
         }
     }
     items
+}
+
+/// The newest lines of the items that this version can't read, such as those of a kind that only a newer
+/// one has: id, time and line. (A damaged line isn't one.)
+fn unread(text: &str) -> Vec<(u64, u64, &str)> {
+    #[derive(Deserialize)]
+    struct Any {
+        id: u64,
+        #[serde(default)]
+        unix: u64,
+    }
+    let mut lines: Vec<(u64, u64, &str)> = Vec::new();
+    for line in text.lines() {
+        let Ok(any) = serde_json::from_str::<Any>(line) else { continue };
+        lines.retain(|l| l.0 != any.id);
+        if serde_json::from_str::<Item>(line).is_err() {
+            lines.push((any.id, any.unix, line));
+        }
+    }
+    lines
 }
 
 /// What is done to a history file.
@@ -334,17 +357,16 @@ fn change_file(p: &Path, edit: impl FnOnce(&mut Vec<Item>)) -> std::io::Result<(
     }
     let _turn = turn(p)?;
     // (One that can't be read stays as it is.)
-    let mut items = parse(&read(p)?);
+    let old = read(p)?;
+    let mut items = parse(&old);
+    let mut gone: std::collections::HashSet<u64> = items.iter().map(|i| i.id).collect();
     edit(&mut items);
+    items.iter().for_each(|i| _ = gone.remove(&i.id));
+    let mut lines: Vec<(u64, String)> = items.iter().filter_map(|i| Some((i.unix, serde_json::to_string(i).ok()?))).collect();
+    lines.extend(unread(&old).into_iter().filter(|l| !gone.contains(&l.0)).map(|(_, unix, line)| (unix, line.to_string())));
     // Oldest first, as lines are added.
-    items.sort_by_key(|i| i.unix);
-    let mut text = String::new();
-    for item in &items {
-        if let Ok(line) = serde_json::to_string(item) {
-            text += &line;
-            text.push('\n');
-        }
-    }
+    lines.sort_by_key(|l| l.0);
+    let text: String = lines.into_iter().map(|(_, line)| line + "\n").collect();
     write_all_of(p, &text)
 }
 
@@ -419,6 +441,7 @@ pub fn import_previous() -> Vec<Item> {
                 height: 0,
                 bytes: len,
                 window: String::new(),
+                more: Default::default(),
             })
         })
         .collect();
@@ -654,6 +677,28 @@ mod tests {
         ids.sort();
         assert_eq!(ids, (100..140).chain(200..240).collect::<Vec<u64>>());
         std::fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn what_a_newer_version_wrote_stays() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-history-newer-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("history.jsonl");
+        let known = |more: &str| format!(r#"{{"id":1,"kind":"Image","path":"a.png","unix":5{more}}}"#);
+        let (old, new) = (r#"{"id":2,"kind":"Sound","path":"b.old","unix":6}"#, r#"{"id":2,"kind":"Sound","path":"b.wav","unix":6,"length":3}"#);
+        let last = r#"{"id":3,"kind":"Image","path":"c.png","unix":7}"#;
+        std::fs::write(&p, [&known(r#","stars":[4]"#), old, "{\"id\":9,\"ki", new, last, ""].join("\n")).unwrap();
+        assert_eq!(parse(&std::fs::read_to_string(&p).unwrap()).len(), 2);
+        change_file(&p, |items| items[0].url = "https://x.test/1".into()).unwrap();
+        let expected = [&known(r#","url":"https://x.test/1","stars":[4]"#), new, last, ""].join("\n");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), expected);
+        // An item goes with its newest line, which can't be read here.
+        std::fs::write(&p, [last, r#"{"id":3,"kind":"Image","path":"c.png","unix":7,"url":[1]}"#, ""].join("\n")).unwrap();
+        change_file(&p, |items| items.clear()).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "");
+        // The newer one took it from the history.
+        assert!(unread(&format!("{new}\n{}", r#"{"id":2,"kind":"Image","path":"","unix":6}"#)).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

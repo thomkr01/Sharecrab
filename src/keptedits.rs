@@ -47,6 +47,13 @@ fn write(file: &Path, kept: &Kept) -> std::io::Result<()> {
     crate::tasks::write_whole(file, &serde_json::to_vec(kept)?)
 }
 
+/// (Only that is written new: a newer Sharecrab can have kept more in it.)
+fn tell(file: &Path) -> std::io::Result<()> {
+    let mut kept: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
+    kept["told"] = true.into();
+    crate::tasks::write_whole(file, &serde_json::to_vec(&kept)?)
+}
+
 pub fn keep(data: &Path, video: &Path, cuts: &State) {
     take(data, video);
     let made = || {
@@ -76,9 +83,8 @@ pub fn news(data: &Path) -> Vec<String> {
         }
         fits == Some(true) && !k.told
     });
-    new.map(|(file, mut k)| {
-        k.told = true;
-        let _ = write(&file, &k);
+    new.map(|(file, k)| {
+        let _ = tell(&file);
         // (With its folder: the log leaves the name out then.)
         format!("Your edit of {} wasn't saved, but its cuts are kept. Open the video and choose Edit video to go on.", k.video.display())
     })
