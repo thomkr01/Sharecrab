@@ -122,16 +122,14 @@ const LEFT_OUT: &[&str] = &[
     "Window inspector",
     // The desktop chooses what opens a file.
     "Use the built-in viewer",
-    // An update is a new package.
-    "Take test versions too",
-    "Updates",
-    "When an update is found",
 ];
 
 /// Whether a setting, a step or a tool with this name works here.
 pub fn shows(name: &str) -> bool {
     match name {
         words::STARTS => autostart::can(),
+        // A distribution brings the updates of the copy that it packed.
+        "Take test versions too" | "Updates" | "When an update is found" => !install::is_packed(),
         "Pin to screen" => offers(Action::PinRegion),
         "Scrolling capture" => offers(Action::ScrollingCapture),
         "Actions toolbar" | "Buttons on the toolbar" => offers(Action::ActionsToolbar),

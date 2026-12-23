@@ -1081,14 +1081,11 @@ unsafe fn notify_as(icon: u32, title: &str, text: &str) {
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
-type Colour = (u8, u8, u8);
-/// The tray icon's dots: replay keeps what's on the screen; an update waits.
-const RED: Colour = (0xE5, 0x40, 0x40);
-const AMBER: Colour = (0xFF, 0xA8, 0x00);
+use crate::icons::{add_dot, Dot, AMBER, RED};
 
 /// The logo in the theme's colours as a Windows icon, each made once; `dot`: with one in this colour.
-fn logo_icon(size: u32, dot: Option<Colour>) -> HICON {
-    static MADE: std::sync::Mutex<Vec<((usize, u32, Option<Colour>), isize)>> = std::sync::Mutex::new(Vec::new());
+fn logo_icon(size: u32, dot: Option<Dot>) -> HICON {
+    static MADE: std::sync::Mutex<Vec<((usize, u32, Option<Dot>), isize)>> = std::sync::Mutex::new(Vec::new());
     let key = (crate::icons::theme(), size, dot);
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, icon)) = made.iter().find(|(k, _)| *k == key) {
@@ -1119,7 +1116,7 @@ fn tray_icon() -> HICON {
     logo_icon(size, dot(REPLAY_KEEPS.load(Ordering::SeqCst), UPDATE_BADGE.load(Ordering::SeqCst)))
 }
 
-fn dot(replay: bool, update: bool) -> Option<Colour> {
+fn dot(replay: bool, update: bool) -> Option<Dot> {
     if replay { Some(RED) } else { update.then_some(AMBER) }
 }
 
@@ -2453,29 +2450,6 @@ pub fn update_notice(version: &str, ready: bool, say: bool) {
     }
     UPDATE_BADGE.store(true, Ordering::SeqCst);
     set_tray_tip(UPDATE_TIP, format!("update {version} {}", if ready { "ready" } else { "available" }));
-}
-
-/// A dot in the lower right corner of an icon.
-fn add_dot(px: &mut [u8], size: u32, colour: Colour) {
-    let s = size as f32;
-    let (cx, cy, r) = (s * 0.76, s * 0.76, s * 0.25);
-    for y in 0..size {
-        for x in 0..size {
-            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-            let i = ((y * size + x) * 4) as usize;
-            // A dark ring keeps the dot apart from the icon, then the dot itself.
-            let ring = (r + 1.0 - d).clamp(0.0, 1.0);
-            let dot = (r - 0.5 - d).clamp(0.0, 1.0);
-            if ring > 0.0 {
-                let (cr, cg, cb) = if dot > 0.0 { colour } else { (0x20, 0x20, 0x20) };
-                let a = ring.max(dot);
-                px[i] = cr;
-                px[i + 1] = cg;
-                px[i + 2] = cb;
-                px[i + 3] = (px[i + 3] as f32).max(a * 255.0) as u8;
-            }
-        }
-    }
 }
 
 /// A plain tray message.

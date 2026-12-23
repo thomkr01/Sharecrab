@@ -37,7 +37,7 @@ impl App {
             crate::updates::only_setup(crate::updates::ANSWERS);
         })
         .detach();
-        self.begin(cx);
+        self.begin(false, cx);
         if self.shot.is_some() {
             self.take_picture(window, cx);
         }
@@ -412,7 +412,8 @@ impl App {
     }
 
     /// Once the window is there: events come in as they're sent, and what waited from the start.
-    pub(super) fn begin(&mut self, cx: &mut Context<Self>) {
+    /// `opening`: the window comes after this, and has the question about an update in it.
+    pub(super) fn begin(&mut self, opening: bool, cx: &mut Context<Self>) {
         cx.on_app_quit(|app, cx| {
             app.cut_off(cx);
             async {}
@@ -440,7 +441,7 @@ impl App {
         })
         .detach();
         // A fresh start with a downloaded update waiting: the update window says so.
-        if self.update_ready.is_some() && !self.updates_itself() {
+        if self.update_ready.is_some() && !self.updates_itself() && !opening {
             self.show_update_window(cx);
         }
         self.shared.wake.wake();

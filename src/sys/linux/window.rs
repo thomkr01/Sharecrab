@@ -82,6 +82,10 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
                 }
                 Err(e) => {
                     crate::applog::line(&format!("Error: the window couldn't be opened: {e}"));
+                    // An update that watches this start puts the version from before back.
+                    if std::env::args().any(|a| a == "--after-update") {
+                        std::process::exit(1);
+                    }
                     cx.update(|cx| cx.quit());
                 }
             }

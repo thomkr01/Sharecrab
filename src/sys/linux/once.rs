@@ -3,6 +3,7 @@
 use sharecrab_linux::instance;
 use std::fs::File;
 use std::sync::Mutex;
+use std::time::Duration;
 
 static HELD: Mutex<Vec<(String, File)>> = Mutex::new(Vec::new());
 
@@ -12,15 +13,19 @@ pub fn only_setup(name: &str) -> bool {
     if held.iter().any(|(n, _)| n == name) {
         return false;
     }
-    match instance::keep_out(name) {
-        Ok(Some(lock)) => {
-            held.push((name.to_string(), lock));
-            true
+    // (Another program that only looks (`held`) has it for a moment.)
+    for _ in 0..10 {
+        match instance::keep_out(name) {
+            Ok(Some(lock)) => {
+                held.push((name.to_string(), lock));
+                return true;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            // (No folder for running programs: nobody else can hold it.)
+            Err(_) => return true,
         }
-        Ok(None) => false,
-        // (No folder for running programs: nobody else can hold it.)
-        Err(_) => true,
     }
+    false
 }
 
 /// Some program holds this name (`only_setup`).

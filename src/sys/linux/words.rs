@@ -17,5 +17,7 @@ pub const KEYS_KEPT: &str = "Kept in the desktop's password store, never in a fi
 pub const OWN_LANGUAGE: &str = "Like en, de, fr or ja; empty reads in the system's own language.";
 pub const SYSTEM: &str = "Linux";
 pub const PIN_TIP: &str = "Drag to move · scroll to zoom · double-click or Esc to close";
+pub const UPDATE_NOTIFIES: &str = "A notification of the desktop.";
+pub const UPDATES_UNSEEN: &str = "Installs unseen, while its window is closed. Tells you when you next open Sharecrab.";
 pub const NO_HOTKEYS: &str = "This desktop gives programs no hotkeys. In its own keyboard settings, bind keys to these commands.";
 pub const HOTKEYS_WHEN_INSTALLED: &str = "This desktop gives hotkeys only to an installed Sharecrab, and this copy isn't installed. Install it, or bind keys to these commands in the desktop's keyboard settings, with the full path of this copy.";

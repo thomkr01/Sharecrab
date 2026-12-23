@@ -15,6 +15,11 @@ use sharecrab_swap::Swap;
 use super::{autostart, desktop, folders, secrets};
 use crate::NoStore;
 
+/// A distribution that packs Sharecrab adds an empty file with this name, seen from
+/// the folder of the program: `/usr/share/sharecrab/packed` for `/usr/bin/sharecrab`.
+/// It brings the updates itself then.
+const PACKED: &str = "../share/sharecrab/packed";
+
 /// The files of an unpacked package.
 const PROGRAM: &str = "sharecrab";
 const ICON: &str = "sharecrab.svg";
@@ -51,27 +56,65 @@ pub fn is_installed_copy() -> bool {
     matches!((here, there), (Ok(here), Ok(there)) if here == there)
 }
 
+/// Whether a distribution looks after this copy, and brings its updates.
+pub fn is_packed() -> bool {
+    // The real place of the program: `/bin` can be another name for `/usr/bin`.
+    let program = std::env::current_exe().and_then(fs::canonicalize);
+    program.is_ok_and(|program| packed_beside(&program))
+}
+
+fn packed_beside(program: &Path) -> bool {
+    program
+        .parent()
+        .is_some_and(|folder| folder.join(PACKED).exists())
+}
+
 /// Installs the unpacked package in `folder`, over an older one if there is
-/// one. Nothing changes until the new program has started once, and it goes in
-/// last: after a failure the old one is still there.
+/// one. Nothing changes until the new program has started once, and after a
+/// failure the old one is back.
 pub fn install(folder: &Path) -> Result<()> {
+    prepare(folder)?;
+    put_in(folder)?;
+    let swap = Swap::new(&program()?);
+    if let Err(error) = settle() {
+        if swap.unfinished() {
+            swap.put_back()?;
+        }
+        return Err(error);
+    }
+    Ok(swap.finish()?)
+}
+
+/// Writes the program of the unpacked package in `folder` beside the installed
+/// one and starts it there once. A program that lacks a library of this system
+/// must not replace one that runs.
+pub fn prepare(folder: &Path) -> Result<()> {
+    Swap::new(&program()?)
+        .prepare(&read(folder, PROGRAM)?)
+        .context("the new program does not work here")
+}
+
+/// Puts the prepared program in its place, with the icon and the texts of the
+/// package. The old one stays beside it until the `Swap` is finished.
+pub fn put_in(folder: &Path) -> Result<()> {
     let places = places()?;
-    let read = |name: &str| {
-        fs::read(folder.join(name)).with_context(|| format!("the package holds no {name}"))
-    };
-    let program = read(PROGRAM)?;
-    let icon = read(ICON)?;
-    let texts = TEXTS.map(|name| read(name).map(|text| (name, text)));
+    let icon = read(folder, ICON)?;
+    let texts = TEXTS.map(|name| read(folder, name).map(|text| (name, text)));
     let texts = texts.into_iter().collect::<Result<Vec<_>>>()?;
-    // Written, on the disk and started once under another name: a program that
-    // lacks a library of this system must not replace one that runs.
-    let swap = Swap::new(&places.program);
-    swap.prepare(&program)
-        .context("the new program does not work here")?;
     desktop::write(&places.icon, &icon)?;
     for (name, text) in texts {
         desktop::write(&places.texts.join(name), &text)?;
     }
+    Ok(Swap::new(&places.program).put_in()?)
+}
+
+fn read(folder: &Path, name: &str) -> Result<Vec<u8>> {
+    fs::read(folder.join(name)).with_context(|| format!("the package holds no {name}"))
+}
+
+/// Tells the desktop about the installed program, in the words of this version.
+pub fn settle() -> Result<()> {
+    let places = places()?;
     let exec = desktop::exec(&places.program, &[])?;
     // The lines that the desktop adds to the right-click menu of the icon.
     let quit = desktop::exec(&places.program, &["--quit"])?;
@@ -97,14 +140,13 @@ pub fn install(folder: &Path) -> Result<()> {
          Exec={uninstall}\n",
         crate::APP_ID
     );
-    desktop::write(&places.entry, entry.as_bytes())?;
-    swap.put_in()?;
-    Ok(swap.finish()?)
+    desktop::write(&places.entry, entry.as_bytes())
 }
 
-/// Installs a downloaded package after its checksum was found right.
+/// Unpacks a downloaded package after its checksum was found right, and returns
+/// the folder with its files. The folder of an earlier one goes.
 /// `sha256` is the text of the `.sha256` file: the sum, then perhaps a name.
-pub fn update(package: &Path, sha256: &str) -> Result<()> {
+pub fn unpack(package: &Path, sha256: &str) -> Result<PathBuf> {
     let wanted = sha256.split_whitespace().next().unwrap_or_default();
     let bytes = fs::read(package)?;
     let found: String = Sha256::digest(&bytes)
@@ -116,20 +158,27 @@ pub fn update(package: &Path, sha256: &str) -> Result<()> {
     }
     // Unpacked from the bytes that were checked, into a folder that only this
     // person can change.
-    let unpacked = folders::list()?.cache.join("update");
+    let unpacked = unpacked()?;
     remove_folder(&unpacked)?;
     fs::create_dir_all(&unpacked)?;
     fs::set_permissions(&unpacked, fs::Permissions::from_mode(0o700))?;
     // `unpack` leaves out every name that leads out of the folder.
     tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice())).unpack(&unpacked)?;
-    let folder = fs::read_dir(&unpacked)?
+    fs::read_dir(&unpacked)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .find(|path| path.join(PROGRAM).is_file())
-        .context("the download is not a package of Sharecrab")?;
-    let installed = install(&folder);
-    remove_folder(&unpacked)?;
-    installed
+        .context("the download is not a package of Sharecrab")
+}
+
+/// Where [`unpack`] puts a package.
+fn unpacked() -> Result<PathBuf> {
+    Ok(folders::list()?.cache.join("update"))
+}
+
+/// Removes what [`unpack`] made. A program that still runs from there goes on.
+pub fn remove_unpacked() -> Result<()> {
+    remove_folder(&unpacked()?)
 }
 
 /// Takes away what [`install`] and the program added. Settings, history and
@@ -164,5 +213,22 @@ fn ignore_missing(done: io::Result<()>) -> Result<()> {
     match done {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::packed_beside;
+
+    #[test]
+    fn a_distribution_marks_its_program() {
+        let system = std::env::temp_dir().join(format!("sharecrab-packed-{}", std::process::id()));
+        std::fs::create_dir_all(system.join("bin")).unwrap();
+        let program = system.join("bin/sharecrab");
+        assert!(!packed_beside(&program));
+        std::fs::create_dir_all(system.join("share/sharecrab")).unwrap();
+        std::fs::write(system.join("share/sharecrab/packed"), "").unwrap();
+        assert!(packed_beside(&program));
+        std::fs::remove_dir_all(system).unwrap();
     }
 }

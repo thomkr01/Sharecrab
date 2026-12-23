@@ -1,11 +1,12 @@
 //! The installed program, and leaving again.
 
-pub use sharecrab_linux::install::is_installed_copy;
+pub use sharecrab_linux::install::{is_installed_copy, is_packed};
 use crate::icons::{ask_buttons, ask_head, check, col, row, set_colours, set_gradients, set_theme};
 use crate::sys::window;
 use gpui::{prelude::*, px, size, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowOptions};
+use crate::takeover::{self, Updated};
 use sharecrab_linux::install as system;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Puts the unpacked package in its place (install.sh).
 pub fn install(folder: &Path) -> Result<(), String> {
@@ -116,8 +117,91 @@ impl Render for Leaving {
 }
 
 /// Videos other copies play hold nothing here: a running program's file can be replaced.
+pub fn held_by_videos() -> bool {
+    false
+}
+
 pub fn close_videos() -> bool {
     true
+}
+
+// ---------------------------------------------------------------- update
+
+/// How the package of a release is named: before its version and after it.
+pub const SETUP: (&str, &str) = ("sharecrab-", SETUP_ENDS[0]);
+/// The ends of its name on a release, in small letters, the best one first.
+pub const SETUP_ENDS: [&str; 1] = [if cfg!(target_arch = "aarch64") { "-linux-aarch64.tar.gz" } else { "-linux-x86_64.tar.gz" }];
+/// What every package begins with (gzip).
+pub const SETUP_STARTS: &[u8] = &[0x1f, 0x8b];
+pub const NO_SETUP: &str = "the download isn't a package for Linux";
+/// The program is packed in it: the fingerprint of the package isn't the program's.
+pub const PACKED: bool = true;
+
+/// Unpacks a downloaded package, and starts the program in it.
+pub fn starts(package: &Path) -> Result<std::process::Command, String> {
+    // (The fingerprint was saved with it: `updates::download`.)
+    let sum = std::fs::read_to_string(format!("{}.sha256", package.display())).map_err(|e| e.to_string())?;
+    let folder = system::unpack(package, &sum).map_err(|e| format!("{e:#}"))?;
+    Ok(std::process::Command::new(folder.join("sharecrab")))
+}
+
+/// The installed Sharecrab, and the unpacked package that takes its place.
+struct Taking {
+    exe: PathBuf,
+    folder: PathBuf,
+}
+
+impl takeover::Place for Taking {
+    fn exe(&self) -> &Path {
+        &self.exe
+    }
+    fn prepare(&self) -> Result<(), String> {
+        system::prepare(&self.folder).map_err(|e| format!("Couldn't copy Sharecrab into its folder: {e:#}"))
+    }
+    fn close(&self) -> Result<(), String> {
+        if crate::native::end_running() { Ok(()) } else { Err("Sharecrab is still busy.".into()) }
+    }
+    fn put_in(&self) -> Result<(), String> {
+        system::put_in(&self.folder).map_err(|e| format!("Couldn't put the new Sharecrab in its place: {e:#}"))
+    }
+    fn runs(&self) -> bool {
+        crate::native::installed_runs()
+    }
+    fn settle(&self) -> Result<(), String> {
+        system::settle().map_err(|e| format!("The desktop couldn't be told about the new Sharecrab: {e:#}"))
+    }
+}
+
+/// The unpacked package that this program came with.
+fn package() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+}
+
+/// The program of a downloaded package puts itself beside the installed one.
+pub fn prepare() -> Result<(), String> {
+    system::prepare(&package().ok_or("The package is gone.")?).map_err(|e| format!("{e:#}"))
+}
+
+/// The program of a downloaded package takes the installed one's place (see `takeover::update`).
+pub fn update(args: &[&str]) -> Result<(), String> {
+    let folder = package().ok_or("The package is gone.")?;
+    let exe = system::program().map_err(|e| format!("{e:#}"))?;
+    // (Its name without the version is the folder's in the package.)
+    let from = PathBuf::from(format!("{}.tar.gz", folder.display()));
+    let done = takeover::update(&Taking { exe, folder }, &from, args, || {});
+    takeover::log(&from, &done);
+    let _ = system::remove_unpacked();
+    match done {
+        Updated::Runs => Ok(()),
+        Updated::PutBack(e) | Updated::Not(e) => Err(e),
+    }
+}
+
+/// An update that was stopped after its swap is brought to its end.
+pub fn finish_update() {
+    if let Ok(exe) = system::program() {
+        takeover::finish(&Taking { exe, folder: PathBuf::new() });
+    }
 }
 
 pub mod associations {

@@ -399,6 +399,37 @@ pub fn logo_rgba(theme: usize, size: u32) -> image::RgbaImage {
     with_theme(theme, |t| t.logo_rgba(size))
 }
 
+/// The colour of a dot on the tray icon.
+pub type Dot = (u8, u8, u8);
+/// Replay keeps what's on the screen.
+#[cfg(windows)]
+pub const RED: Dot = (0xE5, 0x40, 0x40);
+/// An update waits.
+pub const AMBER: Dot = (0xFF, 0xA8, 0x00);
+
+/// A dot in the lower right corner of an icon.
+pub fn add_dot(px: &mut [u8], size: u32, colour: Dot) {
+    let s = size as f32;
+    let (cx, cy, r) = (s * 0.76, s * 0.76, s * 0.25);
+    for y in 0..size {
+        for x in 0..size {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            let i = ((y * size + x) * 4) as usize;
+            // A dark ring keeps the dot apart from the icon, then the dot itself.
+            let ring = (r + 1.0 - d).clamp(0.0, 1.0);
+            let dot = (r - 0.5 - d).clamp(0.0, 1.0);
+            if ring > 0.0 {
+                let (cr, cg, cb) = if dot > 0.0 { colour } else { (0x20, 0x20, 0x20) };
+                let a = ring.max(dot);
+                px[i] = cr;
+                px[i + 1] = cg;
+                px[i + 2] = cb;
+                px[i + 3] = (px[i + 3] as f32).max(a * 255.0) as u8;
+            }
+        }
+    }
+}
+
 /// An own logo from an SVG drawing or a picture file: square, `OWN_LOGO` wide, as a PNG in base64.
 /// A drawing may not load other files.
 pub fn own_logo(bytes: &[u8], drawing: bool) -> Result<String, String> {

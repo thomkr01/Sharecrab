@@ -1,0 +1,137 @@
+//! A new version takes the place of the one that runs. The new version does it, and watches itself:
+//! if it doesn't work, the version from before is put back.
+
+use sharecrab_swap::Swap;
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
+
+/// What became of an update.
+pub enum Updated {
+    /// The new version runs.
+    Runs,
+    /// The new version didn't start or couldn't be put in: the one from before runs again.
+    PutBack(String),
+    /// Nothing was changed.
+    Not(String),
+}
+
+/// How long a new version may take until its window (or its tray icon) is there.
+const COMES_UP: Duration = Duration::from_secs(60);
+/// How long it's watched after that at least, before the old one is deleted.
+const STAYS_UP: Duration = Duration::from_secs(3);
+/// And how long until its window answers.
+const ANSWERS: Duration = Duration::from_secs(30);
+
+/// What each system does in its own way.
+pub trait Place {
+    /// The installed program.
+    fn exe(&self) -> &Path;
+    /// The new program beside the old one, tried once.
+    fn prepare(&self) -> Result<(), String>;
+    /// Close the installed program.
+    fn close(&self) -> Result<(), String>;
+    /// The prepared program becomes the installed one.
+    fn put_in(&self) -> Result<(), String>;
+    /// An installed Sharecrab runs.
+    fn runs(&self) -> bool;
+    /// The new version works: what tells the system about it is written.
+    fn settle(&self) -> Result<(), String>;
+}
+
+/// Close the installed Sharecrab, put the program from the setup `from` in its place and start it with
+/// `args`. If it doesn't come up, the old one is put back and started. `up`: the new one is there.
+pub fn update(p: &impl Place, from: &Path, args: &[&str], up: impl FnOnce()) -> Updated {
+    let exe = p.exe();
+    if let Err(e) = p.prepare() {
+        return Updated::Not(e);
+    }
+    let start = || Command::new(exe).arg("--after-update").args(args).current_dir(exe.parent().unwrap_or(Path::new("."))).spawn();
+    if let Err(e) = p.close() {
+        // (Closed already, when only a viewer stays open. Else the one that runs stays.)
+        let _ = start();
+        return Updated::Not(e);
+    }
+    let kept = crate::updates::Kept::now();
+    let swap = Swap::new(exe);
+    let runs = p.put_in().and_then(|()| {
+        crate::updates::note_installed(from);
+        let mut new = start().map_err(|e| format!("The new Sharecrab didn't start: {e}"))?;
+        comes_up(&mut new, p).inspect_err(|_| {
+            let _ = new.kill();
+            let _ = new.wait();
+        })?;
+        up();
+        stays_up(&mut new).inspect_err(|_| {
+            let _ = new.kill();
+            let _ = new.wait();
+        })
+    });
+    if let Err(e) = runs {
+        kept.put_back(from);
+        match if swap.unfinished() { swap.put_back() } else { Ok(()) } {
+            Ok(()) => drop(swap.finish()),
+            // (It stays beside the new one.)
+            Err(e) => crate::applog::line(&format!("Error: the Sharecrab from before couldn't be put back: {e}")),
+        }
+        let _ = start();
+        return Updated::PutBack(e);
+    }
+    if let Err(e) = p.settle() {
+        crate::applog::line(&format!("Error: {e}"));
+    }
+    let _ = swap.finish();
+    Updated::Runs
+}
+
+/// Writes into the log what became of the update from the setup `from`.
+pub fn log(from: &Path, done: &Updated) {
+    let version = crate::updates::release_of_setup(from).unwrap_or_else(|| crate::VERSION.into());
+    crate::applog::line(&match done {
+        Updated::Runs => format!("Updated to {version}."),
+        Updated::PutBack(e) => format!("Error: the update to {version} failed, the version from before is back: {e}"),
+        Updated::Not(e) => format!("Error: the update to {version} failed, nothing was changed: {e}"),
+    });
+}
+
+/// An update that was stopped after its swap (the power went) is brought to its end.
+pub fn finish(p: &impl Place) {
+    let swap = Swap::new(p.exe());
+    if swap.unfinished() && p.settle().is_ok() {
+        let _ = swap.finish();
+    }
+}
+
+/// Waits until the new Sharecrab says that it's up.
+fn comes_up(new: &mut Child, p: &impl Place) -> Result<(), String> {
+    let since = Instant::now();
+    while since.elapsed() < COMES_UP {
+        if crate::updates::held(crate::updates::UP) {
+            return Ok(());
+        }
+        if let Ok(Some(status)) = new.try_wait() {
+            // (One that was opened by hand in the same moment is the one that stays.)
+            return if status.success() && p.runs() { Ok(()) } else { Err(stopped("at its start", status)) };
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err("The new Sharecrab didn't open".into())
+}
+
+/// Waits until the new Sharecrab's window has answered for a while. Closed by hand is fine too.
+fn stays_up(new: &mut Child) -> Result<(), String> {
+    let since = Instant::now();
+    while since.elapsed() < ANSWERS {
+        match new.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(stopped("right after its start", status)),
+            _ if since.elapsed() >= STAYS_UP && crate::updates::held(crate::updates::ANSWERS) => return Ok(()),
+            _ => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    Err("The new Sharecrab's window doesn't answer".into())
+}
+
+fn stopped(when: &str, status: ExitStatus) -> String {
+    format!("The new Sharecrab stopped {when} ({status})")
+}

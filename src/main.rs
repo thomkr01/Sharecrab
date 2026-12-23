@@ -116,6 +116,7 @@ mod stepnumbers;
 mod style;
 mod sys;
 mod sharex_import;
+mod takeover;
 mod tasks;
 mod testimage;
 mod textindex;
@@ -405,7 +406,7 @@ fn main() -> Ended {
     Ok(())
 }
 
-/// `--install <unpacked package>`, `--uninstall [--yes]` and `--quit`. None: start normally.
+/// `--install <unpacked package>`, `--uninstall [--yes]`, `--quit`, and what an update runs. None: start normally.
 #[cfg(target_os = "linux")]
 fn install_or_uninstall(args: &[String]) -> Option<Ended> {
     let has = |a: &str| args.iter().any(|x| x == a);
@@ -414,6 +415,17 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
     }
     if let Some(folder) = args.iter().position(|a| a == "--install").and_then(|i| args.get(i + 1)) {
         return Some(install::install(folder.as_ref()));
+    }
+    // The program of a downloaded update, still in its unpacked package.
+    if has("--prepare") && !install::is_installed_copy() {
+        return Some(install::prepare());
+    }
+    if has("--update") && !install::is_installed_copy() {
+        if !updates::only_setup(&updates::setup_name()) {
+            return Some(Ok(()));
+        }
+        applog::set_enabled(!settings::Settings::load().disable_logging);
+        return Some(install::update(if has("--tray") { &["--tray"] } else { &[] }));
     }
     has("--uninstall").then(|| install::uninstall(has("--yes")))
 }
@@ -429,7 +441,7 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
         Some("installer" | "installing" | "installed" | "setup-flow") if shot.is_some() => install::Mode::Install,
         Some("uninstaller" | "uninstall-blocked" | "uninstalled") if shot.is_some() => install::Mode::Uninstall,
         Some("update-installing") if shot.is_some() => {
-            setup::run_update("0.4.3".into(), |_| install::Updated::Runs, shot);
+            setup::run_update("0.4.3".into(), |_| takeover::Updated::Runs, shot);
             return Some(Ok(()));
         }
         _ if has("--uninstall") => {
@@ -488,15 +500,10 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
 
 /// The downloaded update `me` takes the installed Sharecrab's place.
 #[cfg(windows)]
-fn update_from(me: &std::path::Path, args: &[&str], up: impl FnOnce()) -> install::Updated {
+fn update_from(me: &std::path::Path, args: &[&str], up: impl FnOnce()) -> takeover::Updated {
     applog::set_enabled(!settings::Settings::load().disable_logging);
-    let version = updates::release_of_setup(me).unwrap_or_else(|| crate::VERSION.into());
     let done = install::update(&install::Places::standard(), me, args, up);
-    applog::line(&match &done {
-        install::Updated::Runs => format!("Updated to {version}."),
-        install::Updated::PutBack(e) => format!("Error: the update to {version} failed, the version from before is back: {e}"),
-        install::Updated::Not(e) => format!("Error: the update to {version} failed, nothing was changed: {e}"),
-    });
+    takeover::log(me, &done);
     done
 }
 

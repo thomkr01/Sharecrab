@@ -27,6 +27,11 @@ pub fn working_folder() -> PathBuf {
     made().unwrap_or_else(|_| std::env::temp_dir())
 }
 
+/// What the program keeps beside its settings.
+pub fn program_folder() -> PathBuf {
+    local_folder().unwrap_or_else(std::env::temp_dir)
+}
+
 /// Where captures go unless the person chooses another folder.
 pub fn pictures_folder() -> Option<PathBuf> {
     sharecrab_linux::folders::list().ok().map(|f| f.pictures)

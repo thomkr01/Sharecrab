@@ -187,6 +187,11 @@ pub fn recycle(path: &Path, owner: isize) -> bool {
     }
 }
 
+/// What the program keeps beside its settings: %LOCALAPPDATA%\Sharecrab.
+pub fn program_folder() -> std::path::PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join(crate::APP_NAME)
+}
+
 /// What belongs to this computer only and can be made again.
 pub fn local_folder() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Sharecrab"))

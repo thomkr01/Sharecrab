@@ -140,6 +140,11 @@ pub fn edit_in_running(_: &Path) -> bool {
     HANDED_OVER.load(Ordering::SeqCst)
 }
 
+/// The installed Sharecrab runs.
+pub fn installed_runs() -> bool {
+    held(NAMES[1])
+}
+
 /// Ask the other copy to end, and wait a while for that: it still saves its settings, or what it says
 /// it finishes first. Whether it's gone.
 pub fn end_running() -> bool {
@@ -480,7 +485,12 @@ pub fn renew_tray() {
 }
 
 fn tray_icon() -> RgbaImage {
-    crate::icons::logo_rgba(crate::icons::theme(), 48)
+    const SIDE: u32 = 48;
+    let mut logo = crate::icons::logo_rgba(crate::icons::theme(), SIDE);
+    if !lock(&UPDATE_TIP).is_empty() {
+        crate::icons::add_dot(&mut logo, SIDE, crate::icons::AMBER);
+    }
+    logo
 }
 
 fn tray_tip() -> String {
@@ -559,7 +569,12 @@ pub fn update_notice(version: &str, ready: bool, say: bool) {
     *lock(&UPDATE_TIP) = format!("update {version} {}", if ready { "ready" } else { "available" });
     renew_tray();
     if say {
-        notice(format!("A new {}: {version}", crate::APP_NAME), "Click to see it.".into(), None, || {
+        let (title, text) = if ready {
+            (format!("{} {version} is downloaded", crate::APP_NAME), "Click to install it when it suits you.")
+        } else {
+            (format!("A new {}: {version}", crate::APP_NAME), "Click to see it, then Download and install.")
+        };
+        notice(title, text.into(), None, || {
             if let Some(shared) = SHARED.get() {
                 shared.send(Event::OpenAbout);
             }
@@ -611,6 +626,7 @@ pub fn show_main() {
     window::raise_window(MAIN);
     if let Some(shared) = SHARED.get() {
         shared.send(Event::ShowWindow);
+        crate::updates::check_now();
     }
 }
 

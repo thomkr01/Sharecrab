@@ -17,3 +17,5 @@ pub const KEYS_KEPT: &str = "Kept in Windows' Credential Manager, never in a fil
 pub const OWN_LANGUAGE: &str = "Like en, de, fr or ja; empty reads in Windows' own language.";
 pub const SYSTEM: &str = "Windows";
 pub const PIN_TIP: &str = "Drag to move · scroll to zoom · double-click or Esc to close";
+pub const UPDATE_NOTIFIES: &str = "A Windows notification.";
+pub const UPDATES_UNSEEN: &str = "Installs unseen. Never during a recording. Tells you when you next open Sharecrab or start Windows.";

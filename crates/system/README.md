@@ -42,7 +42,7 @@ Linux.
 | `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |
 | `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `pressed()`, `Keyboard::give_to(window)` |
 | `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |
-| `install` | `program()`, `is_installed_copy()`, `install(folder)`, `update(package, sha256)`, `uninstall()` |
+| `install` | `program()`, `is_installed_copy()`, `is_packed()`, `install(folder)`, `prepare(folder)`, `put_in(folder)`, `settle()`, `unpack(package, sha256)`, `remove_unpacked()`, `uninstall()` |
 
 `picture()`, `listen()`, `keep()`, `kept()` and `forget_all()` can wait for the
 person, because the desktop can ask a question. Do not call them on the thread
@@ -80,10 +80,18 @@ because `Clipboard::new()` itself fails if there is none.
 `install` puts the program in `~/.local/bin`, with its `.desktop` file, icon and
 licence texts under `~/.local/share`. The right-click menu of the icon gets
 the line "Uninstall Sharecrab", which starts `sharecrab --uninstall`. The
-program must then ask the person before it calls `uninstall`. `update` checks the SHA-256 sum, starts
-the new program once with `--version`, and only then replaces the old one.
+program must then ask the person before it calls `uninstall`.
+`install` does three steps. `prepare` puts the new program beside the old one and
+starts it there once with `--version`. `put_in` swaps the two. `settle` writes the
+`.desktop` file. An update does the same steps one by one, so that the old program
+can come back between them. `unpack` checks the SHA-256 sum of a downloaded package
+first.
 `uninstall` removes all of that, the cache and the sign-ins. Settings and
 pictures stay. The program must answer `--version` with success.
+
+A distribution can pack Sharecrab too, and then brings its updates itself. It adds
+the empty file `/usr/share/sharecrab/packed` for a program in `/usr/bin`. With that
+file, `is_packed` is true and Sharecrab does not look for updates.
 
 On KDE, only the installed program gets the list of windows, because KDE reads
 that right from its `.desktop` file.

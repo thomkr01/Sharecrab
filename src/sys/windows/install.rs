@@ -12,9 +12,9 @@
 //! sign-ins kept in Credential Manager are forgotten, shortcuts and the Apps entry go. Pictures
 //! and recordings are never deleted; settings and history only when asked.
 
+use crate::takeover::{self, Updated};
 use sharecrab_swap::Swap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Sharecrab";
 /// Sharecrab's own notes in the registry (what Print Screen was before, ...).
@@ -557,105 +557,63 @@ fn list(p: &Places, desktop: bool) -> Result<(), String> {
 
 // ---------------------------------------------------------------- update
 
-/// What became of an update.
-pub enum Updated {
-    /// The new version runs.
-    Runs,
-    /// The new version didn't start or couldn't be put in: the one from before runs again.
-    PutBack(String),
-    /// Nothing was changed.
-    Not(String),
+/// The installed Sharecrab, and the setup `from` that takes its place.
+struct Taking<'a> {
+    p: &'a Places,
+    exe: PathBuf,
+    from: &'a Path,
 }
 
-/// How long a new version may take until its window (or its tray icon) is there.
-const COMES_UP: Duration = Duration::from_secs(60);
-/// How long it's watched after that at least, before the old one is deleted.
-const STAYS_UP: Duration = Duration::from_secs(3);
-/// And how long until its window answers.
-const ANSWERS: Duration = Duration::from_secs(30);
+impl takeover::Place for Taking<'_> {
+    fn exe(&self) -> &Path {
+        &self.exe
+    }
+    fn prepare(&self) -> Result<(), String> {
+        prepare(self.p, self.from)
+    }
+    fn close(&self) -> Result<(), String> {
+        close_running(Some(&self.exe))
+    }
+    fn put_in(&self) -> Result<(), String> {
+        put_in(self.p)
+    }
+    fn runs(&self) -> bool {
+        !copies_of(&self.exe).is_empty()
+    }
+    fn settle(&self) -> Result<(), String> {
+        list(self.p, self.p.desktop.exists())
+    }
+}
 
-/// Close the installed Sharecrab, put the program `from` in its place and start it with `args`. If it
-/// doesn't come up, the old one is put back and started. `up`: the new one is there.
+/// The setup `from` takes the installed Sharecrab's place (see `takeover::update`).
 pub fn update(p: &Places, from: &Path, args: &[&str], up: impl FnOnce()) -> Updated {
-    let exe = p.exe();
-    if let Err(e) = prepare(p, from) {
-        return Updated::Not(e);
-    }
-    let start = || std::process::Command::new(&exe).arg("--after-update").args(args).current_dir(&p.dir).spawn();
-    if let Err(e) = close_running(Some(&exe)) {
-        // (Closed already, when only a viewer stays open. Else the one that runs stays.)
-        let _ = start();
-        return Updated::Not(e);
-    }
-    let kept = crate::updates::Kept::now();
-    let swap = Swap::new(&exe);
-    let runs = put_in(p).and_then(|()| {
-        crate::updates::note_installed(from);
-        let mut new = start().map_err(|e| format!("The new Sharecrab didn't start: {e}"))?;
-        comes_up(&mut new, &exe).inspect_err(|_| {
-            let _ = new.kill();
-            let _ = new.wait();
-        })?;
-        up();
-        stays_up(&mut new).inspect_err(|_| {
-            let _ = new.kill();
-            let _ = new.wait();
-        })
-    });
-    if let Err(e) = runs {
-        kept.put_back(from);
-        match if swap.unfinished() { swap.put_back() } else { Ok(()) } {
-            Ok(()) => drop(swap.finish()),
-            // (It stays beside the new one.)
-            Err(e) => crate::applog::line(&format!("Error: the Sharecrab from before couldn't be put back: {e}")),
-        }
-        let _ = start();
-        return Updated::PutBack(e);
-    }
-    if let Err(e) = list(p, p.desktop.exists()) {
-        crate::applog::line(&format!("Error: {e}"));
-    }
-    let _ = swap.finish();
-    Updated::Runs
+    takeover::update(&Taking { p, exe: p.exe(), from }, from, args, up)
 }
 
-/// Waits until the new Sharecrab says that it's up.
-fn comes_up(new: &mut std::process::Child, exe: &Path) -> Result<(), String> {
-    let since = std::time::Instant::now();
-    while since.elapsed() < COMES_UP {
-        if crate::updates::held(crate::updates::UP) {
-            return Ok(());
-        }
-        if let Ok(Some(status)) = new.try_wait() {
-            // (One that was opened by hand in the same moment is the one that stays.)
-            return if status.success() && !copies_of(exe).is_empty() { Ok(()) } else { Err(format!("The new Sharecrab stopped at its start ({status})")) };
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    Err("The new Sharecrab didn't open".into())
-}
-
-/// Waits until the new Sharecrab's window has answered for a while. Closed by hand is fine too.
-fn stays_up(new: &mut std::process::Child) -> Result<(), String> {
-    let since = std::time::Instant::now();
-    while since.elapsed() < ANSWERS {
-        match new.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("The new Sharecrab stopped right after its start ({status})")),
-            _ if since.elapsed() >= STAYS_UP && crate::updates::held(crate::updates::ANSWERS) => return Ok(()),
-            _ => std::thread::sleep(Duration::from_millis(100)),
-        }
-    }
-    Err("The new Sharecrab's window doesn't answer".into())
-}
-
-/// An update that was stopped after its swap (the power went) is brought to its end.
+/// An update that was stopped after its swap is brought to its end.
 pub fn finish_update() {
     let p = Places::standard();
-    let swap = Swap::new(&p.exe());
-    if swap.unfinished() && list(&p, p.desktop.exists()).is_ok() {
-        let _ = swap.finish();
-    }
+    takeover::finish(&Taking { p: &p, exe: p.exe(), from: Path::new("") });
+}
+
+/// How the setup of a release is named: before its version and after it.
+pub const SETUP: (&str, &str) = ("Sharecrab-Setup-", ".exe");
+/// The ends of its name on a release, in small letters, the best one first.
+pub const SETUP_ENDS: [&str; 2] = [if cfg!(target_arch = "aarch64") { "setup-arm64.exe" } else { "setup-x64.exe" }, "setup.exe"];
+/// What every setup begins with.
+pub const SETUP_STARTS: &[u8] = b"MZ";
+pub const NO_SETUP: &str = "the download isn't a Windows program";
+/// The setup is the program itself: the same fingerprint.
+pub const PACKED: bool = false;
+
+/// Starts a downloaded setup.
+pub fn starts(setup: &Path) -> Result<std::process::Command, String> {
+    Ok(std::process::Command::new(setup))
+}
+
+/// An open video stops the update: its program can't be replaced.
+pub fn held_by_videos() -> bool {
+    crate::updates::held(crate::viewer::OPEN)
 }
 
 // ---------------------------------------------------------------- uninstall

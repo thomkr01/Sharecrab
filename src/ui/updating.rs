@@ -8,9 +8,9 @@ pub const UPDATE_TITLE: &str = if cfg!(debug_assertions) { "DevSharecrab update"
 /// What each choice of "When an update is found" does (settings::UPDATE_WHEN), said under it.
 pub(super) const UPDATE_WHEN_TEXT: [&str; 4] = [
     "Only a dot on the tray icon.",
-    "A Windows notification.",
+    crate::sys::words::UPDATE_NOTIFIES,
     "Downloads, then tells you. You choose when to install.",
-    "Installs unseen. Never during a recording. Tells you when you next open Sharecrab or start Windows.",
+    crate::sys::words::UPDATES_UNSEEN,
 ];
 
 impl App {
@@ -51,23 +51,37 @@ impl App {
         if busy {
             return;
         }
-        // The setup replaces this copy and starts the new one in the tray.
-        if let Some(mut setup) = crate::updates::apply_pending(true) {
-            crate::applog::line(&format!("Updating by itself to {v}"));
-            // Still here when the setup has ended: it couldn't install. Not tried again by itself.
-            let shared = self.shared.clone();
-            std::thread::spawn(move || {
-                let _ = setup.wait();
+        // The setup replaces this copy and starts the new one in the tray. (In the background: a package
+        // is unpacked first.)
+        let start = || {
+            let setup = crate::updates::apply_pending(true);
+            let couldnt = setup.is_none() && crate::updates::pending().is_some();
+            Some((setup, couldnt))
+        };
+        in_background(cx, start, move |app, (setup, couldnt), _| {
+            // Not tried again by itself.
+            let failed = |shared: &tasks::Shared, v: String| {
                 if let Ok(mut s) = shared.settings.lock() {
                     s.update_failed = Some(v);
                     s.save();
                 }
-                crate::updates::stopped();
-            });
-        } else {
-            self.update_ready = None;
-            self.update = None;
-        }
+            };
+            if let Some(mut setup) = setup {
+                crate::applog::line(&format!("Updating by itself to {v}"));
+                // Still here when the setup has ended: it couldn't install.
+                let shared = app.shared.clone();
+                std::thread::spawn(move || {
+                    let _ = setup.wait();
+                    failed(&shared, v);
+                    crate::updates::stopped();
+                });
+            } else if couldnt {
+                failed(&app.shared, v);
+            } else {
+                app.update_ready = None;
+                app.update = None;
+            }
+        });
     }
 
     /// A recording, a capture, an upload or a file being saved.
@@ -100,7 +114,7 @@ impl App {
     /// Install the new version: the downloaded one, or download it first. Sharecrab restarts with it,
     /// where its window is now.
     pub(super) fn install_update(&mut self, cx: &mut Context<Self>) {
-        if crate::updates::held(crate::viewer::OPEN) {
+        if crate::install::held_by_videos() {
             // The update would stop an open video: it's closed first, and asks if an edit isn't saved.
             if !std::mem::replace(&mut self.closing_videos, true) {
                 in_background(cx, || Some(crate::install::close_videos()), |app, closed, cx| {
@@ -153,10 +167,14 @@ impl App {
                 self.toast("The test build doesn't update: the setup would change the installed Sharecrab.", false);
             } else {
                 // Not the installed copy (one run from elsewhere): its setup opens.
+                #[cfg(windows)]
                 std::thread::spawn(move || match crate::updates::download_and_run(&r) {
                     Ok(()) => shared.send(tasks::Event::Status("The new version's setup is open.".into())),
                     Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
                 });
+                // (Its package holds its own way to install it.)
+                #[cfg(not(windows))]
+                tasks::open_url(&r.page);
             }
             return;
         }

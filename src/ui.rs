@@ -337,8 +337,21 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
     if let Opens::At(_, Some(page)) = &opens {
         app.update(cx, |app, _| app.open_named(page));
     }
-    app.update(cx, |app, cx| app.begin(cx));
-    if matches!(opens, Opens::Hidden) {
+    let hidden = matches!(opens, Opens::Hidden);
+    app.update(cx, |app, cx| app.begin(!hidden, cx));
+    if std::env::args().any(|a| a == "--after-update") {
+        // The update waits for this, and then that the window's loop has run for a second.
+        cx.spawn(async move |cx| {
+            while !hidden && !visible(window::MAIN) {
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+            }
+            crate::updates::only_setup(crate::updates::UP);
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            crate::updates::only_setup(crate::updates::ANSWERS);
+        })
+        .detach();
+    }
+    if hidden {
         window::ask_for_hotkeys();
     } else {
         raise_window(window::MAIN);

@@ -2,7 +2,8 @@
 //! ask GitHub's public API for the project's releases (api.github.com/repos/<owner>/<repo>/releases)
 //! and offer the most recently published one (pre-releases are test versions, only taken with "Take
 //! test versions too") when it isn't this program: its Sharecrab-Setup.exe fingerprint differs from
-//! this program's own and it was published after this program was built. Only that request is made: GitHub sees an ordinary visit from this
+//! this program's own and it was published after this program was built. (Linux: its package, see
+//! `install::SETUP`. Each system only sees its own file of a release.) Only that request is made: GitHub sees an ordinary visit from this
 //! PC with "Sharecrab/<version>" as the program name, nothing else is sent. Downloading happens only
 //! when the person says so, or by itself with "Download updates automatically" on: the setup is downloaded in the background and checked against the release's SHA-256.
 //! It's installed only when the person chooses Install now (settings and pictures stay).
@@ -69,10 +70,20 @@ pub fn whats_new(md: &str) -> WhatsNew {
     w
 }
 
+/// `r` is this very program. (A package's fingerprint isn't its program's: there the version says it.)
+fn is_this_one(r: &Release, own_sha: &str) -> bool {
+    r.sha256.as_deref() == Some(own_sha) || is_this_version(&r.version)
+}
+
+/// Where only the version says it: the one this program was built as, or the release it came from.
+fn is_this_version(v: &str) -> bool {
+    crate::install::PACKED && (v == crate::VERSION.trim_start_matches(['v', 'V']) || v == shown_version())
+}
+
 /// `r` is a newer Sharecrab than this one: it isn't this very program (by fingerprint) and was
 /// published after this program was built.
 pub fn is_newer(r: &Release, own_sha: &str, built_at: &str) -> bool {
-    if r.sha256.as_deref().is_some_and(|s| s == own_sha) {
+    if is_this_one(r, own_sha) {
         return false;
     }
     r.published.as_str() > built_at
@@ -160,12 +171,11 @@ pub fn newer(a: &str, b: &str) -> bool {
 }
 
 /// The setup for this PC (and its .sha256) among a release's files: (lower-case name, address).
-/// The one for its processor ("setup-x64.exe", "setup-arm64.exe"), else the
-/// plain "setup.exe". Adapted from ShareX (GitHubUpdateChecker), changed for Rust.
+/// The first of `install::SETUP_ENDS` that there is. Adapted from ShareX (GitHubUpdateChecker),
+/// changed for Rust.
 fn pick_setup(assets: &[(String, String)]) -> (Option<String>, Option<String>) {
-    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
     let pick = |end: &str| assets.iter().find(|(n, _)| n.ends_with(end)).map(|(_, u)| u.clone());
-    let setup = pick(&format!("setup-{arch}.exe")).or_else(|| pick("setup.exe"));
+    let setup = crate::install::SETUP_ENDS.iter().find_map(|end| pick(end));
     let checksum = setup.as_ref().and_then(|u| {
         let name = u.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
         pick(&format!("{name}.sha256"))
@@ -404,21 +414,25 @@ fn from_pages(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Relea
         if prerelease && !pre {
             continue;
         }
-        let files = get_text(agent, &format!("https://github.com/{repo}/releases/expanded_assets/{tag}")).unwrap_or_default();
-        let (setup, checksum) = pick_setup(&page_assets(&files, repo, &tag));
+        let files = get_text(agent, &format!("https://github.com/{repo}/releases/expanded_assets/{tag}"));
+        let (setup, checksum) = pick_setup(&page_assets(files.as_deref().unwrap_or_default(), repo, &tag));
+        // Made for another system only.
+        if setup.is_none() && files.is_ok() {
+            continue;
+        }
         return Ok(Some(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), page: page_url, setup, checksum, notes, prerelease, published: when, sha256: None }));
     }
     Ok(None)
 }
 
-/// The most recently published release of a list: drafts left out, pre-releases (test versions)
-/// only when `pre`.
+/// The most recently published release of a list that has a file for this system: drafts left out,
+/// pre-releases (test versions) only when `pre`.
 fn newest_of(list: &serde_json::Value, pre: bool) -> Option<Release> {
     list.as_array()?
         .iter()
         .filter(|r| !r["draft"].as_bool().unwrap_or(false))
         .filter_map(release_from)
-        .filter(|r| pre || !r.prerelease)
+        .filter(|r| r.setup.is_some() && (pre || !r.prerelease))
         .reduce(|best, r| if r.published > best.published { r } else { best })
 }
 
@@ -428,7 +442,7 @@ pub fn check(s: &crate::settings::Settings) -> Result<Found, String> {
     let own = own_sha256();
     Ok(match latest(&repo, s.check_prerelease)? {
         Some(r) if is_newer(&r, own, BUILT_AT) => Found::Newer(r),
-        Some(r) => Found::UpToDate { this_one: r.sha256.as_deref() == Some(own), newest: r.version },
+        Some(r) => Found::UpToDate { this_one: is_this_one(&r, own), newest: r.version },
         None => {
             let t = if s.check_prerelease { None } else { latest(&repo, true)? };
             Found::NoRelease { newer_test: t.filter(|r| is_newer(r, own, BUILT_AT)).map(|r| r.version) }
@@ -461,7 +475,7 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
             if background && (s.auto_download_update || s.auto_install_update) && can_self_update() && r.setup.is_some() {
                 // Already downloaded and checked this run: nothing to read or download again.
                 static READY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-                if READY.lock().ok().is_some_and(|v| v.as_deref() == Some(r.version.as_str())) && folder().join(format!("Sharecrab-Setup-{}.exe", r.version)).is_file() {
+                if READY.lock().ok().is_some_and(|v| v.as_deref() == Some(r.version.as_str())) && folder().join(setup_file(&r.version)).is_file() {
                     shared.send(Event::UpdateReady(Box::new(r)));
                     return;
                 }
@@ -507,7 +521,6 @@ pub fn opened() {
 }
 
 /// Check now instead of at the next hour: the window was opened.
-#[cfg(windows)]
 pub fn check_now() {
     if let Some(t) = CHECKER.get() {
         t.unpark();
@@ -552,10 +565,8 @@ pub fn start(shared: std::sync::Arc<crate::tasks::Shared>, shown: bool) {
 }
 
 /// Held by a Sharecrab that an update started, once its window or its tray icon is there.
-#[cfg(windows)]
 pub const UP: &str = "SharecrabUp";
 /// And this one once its window has run for a second.
-#[cfg(windows)]
 pub const ANSWERS: &str = "SharecrabAnswers";
 
 /// The update runs: its setup holds this name.
@@ -564,13 +575,11 @@ pub fn setup_name() -> String {
 }
 
 /// What the new version says before it's known to run, kept for the version from before.
-#[cfg(windows)]
 pub struct Kept {
     settings: Option<Vec<u8>>,
     release: Option<Vec<u8>>,
 }
 
-#[cfg(windows)]
 impl Kept {
     pub fn now() -> Kept {
         Kept { settings: std::fs::read(settings_file()).ok(), release: std::fs::read(release_file()).ok() }
@@ -591,14 +600,12 @@ impl Kept {
     }
 }
 
-#[cfg(windows)]
 fn settings_file() -> PathBuf {
     crate::settings::data_dir().join("settings.json")
 }
 
 /// The program from the setup `from` is the installed one now: which release it is, and what's new,
 /// said when its window opens.
-#[cfg(windows)]
 pub fn note_installed(from: &Path) {
     let tag = release_of_setup(from);
     if let Some(tag) = &tag {
@@ -624,11 +631,8 @@ pub fn tidy() {
                     let _ = std::fs::remove_file(f);
                 }
                 // (The version from before is deleted only once this one has run for a while.)
-                #[cfg(windows)]
-                {
-                    std::thread::sleep(Duration::from_secs(10));
-                    crate::install::finish_update();
-                }
+                std::thread::sleep(Duration::from_secs(10));
+                crate::install::finish_update();
                 return;
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -638,11 +642,11 @@ pub fn tidy() {
 
 /// A setup without its fingerprint: nothing installs it.
 fn is_left(f: &Path) -> bool {
-    f.extension().is_some_and(|e| e == "exe") && !PathBuf::from(format!("{}.sha256", f.display())).exists()
+    f.to_string_lossy().ends_with(crate::install::SETUP.1) && !PathBuf::from(format!("{}.sha256", f.display())).exists()
 }
 
 /// Which GitHub release this program is, once known: "<sha256> <tag>" in
-/// %LOCALAPPDATA%\Sharecrab\release.txt, written when an update installs (its file is named after
+/// release.txt beside `folder`, written when an update installs (its file is named after
 /// the tag) or when a check finds the newest release is this very program.
 fn release_file() -> PathBuf {
     folder().parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir).join("release.txt")
@@ -670,19 +674,25 @@ pub fn shown_version() -> String {
 }
 
 /// The release a setup file is, from its name ("Sharecrab-Setup-0.1-beta3.exe" → "0.1-beta3").
-#[cfg(any(windows, test))]
 pub fn release_of_setup(p: &Path) -> Option<String> {
     version_of(&p.file_name()?.to_string_lossy())
 }
 
-/// Where downloaded updates wait for Install now: %LOCALAPPDATA%\Sharecrab\Updates.
+/// Where downloaded updates wait for Install now.
 pub fn folder() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(crate::APP_NAME).join("Updates")
+    crate::sys::files::program_folder().join("Updates")
+}
+
+/// The name of a version's downloaded setup: "0.1-beta2" → "Sharecrab-Setup-0.1-beta2.exe".
+fn setup_file(version: &str) -> String {
+    let (start, end) = crate::install::SETUP;
+    format!("{start}{version}{end}")
 }
 
 /// "Sharecrab-Setup-0.1-beta2.exe" → "0.1-beta2".
 fn version_of(name: &str) -> Option<String> {
-    let v = name.strip_prefix("Sharecrab-Setup-")?.strip_suffix(".exe")?;
+    let (start, end) = crate::install::SETUP;
+    let v = name.strip_prefix(start)?.strip_suffix(end)?;
     (!v.is_empty()).then(|| v.to_string())
 }
 
@@ -701,7 +711,7 @@ pub fn pending_in(dir: &Path, own_sha: &str) -> Option<(String, PathBuf)> {
             let _ = std::fs::remove_file(&f);
             continue;
         }
-        if got.as_deref() == Some(own_sha) {
+        if got.as_deref() == Some(own_sha) || is_this_version(&v) {
             continue;
         }
         let when = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
@@ -770,12 +780,15 @@ pub fn stopped() {
 /// Have the downloaded setup put its program beside this one and try it, so that the update itself is
 /// only a swap. Not done: the update does it.
 pub fn prepare(setup: &Path) {
-    let mut cmd = std::process::Command::new(setup);
+    let _one = PREPARING.lock();
+    let mut cmd = match crate::install::starts(setup) {
+        Ok(cmd) => cmd,
+        Err(e) => return crate::applog::line(&format!("Error: the update can't be opened: {e}")),
+    };
     cmd.arg("--prepare");
     // Nobody waits for it.
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, windows_sys::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS);
-    let _one = PREPARING.lock();
     let ready = cmd.status().is_ok_and(|s| s.success());
     crate::applog::line(if ready { "The update is ready beside this version" } else { "The update isn't ready beside this version yet" });
 }
@@ -801,15 +814,19 @@ pub fn apply_pending(silent: bool) -> Option<std::process::Child> {
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return None;
     }
-    let mut cmd = std::process::Command::new(&f);
-    cmd.arg("--update");
-    if silent {
-        cmd.arg("--tray");
-    }
-    let setup = cmd.spawn().ok();
-    STARTED.store(setup.is_some(), std::sync::atomic::Ordering::SeqCst);
-    crate::applog::line(&format!("Update {v}: {}", if setup.is_some() { "installing" } else { "couldn't start its setup" }));
-    setup
+    let setup = crate::install::starts(&f).and_then(|mut cmd| {
+        cmd.arg("--update");
+        if silent {
+            cmd.arg("--tray");
+        }
+        cmd.spawn().map_err(|e| e.to_string())
+    });
+    STARTED.store(setup.is_ok(), std::sync::atomic::Ordering::SeqCst);
+    crate::applog::line(&match &setup {
+        Ok(_) => format!("Update {v}: installing"),
+        Err(e) => format!("Update {v}: couldn't start its setup: {e}"),
+    });
+    setup.ok()
 }
 
 /// The fingerprint in a .sha256 file: the first 64 hex digits ("HASH" or "HASH  name"), small letters.
@@ -864,6 +881,7 @@ impl Drop for Downloading {
 }
 
 /// Download the release's setup into the temp folder and start it (it shows its install window).
+#[cfg(windows)]
 pub fn download_and_run(r: &Release) -> Result<(), String> {
     let to = download(r, &std::env::temp_dir())?;
     std::process::Command::new(&to).spawn().map_err(|e| e.to_string())?;
@@ -871,15 +889,15 @@ pub fn download_and_run(r: &Release) -> Result<(), String> {
     Ok(())
 }
 
-/// Download the release's setup into `dir` as Sharecrab-Setup-<version>.exe, checked against the
+/// Download the release's setup into `dir` (`setup_file`), checked against the
 /// release's SHA-256, with that fingerprint saved beside it. Already there and intact: kept.
 pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
     // One at a time: "Install now" during the download in the background waits for that one.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock();
-    let url = r.setup.as_ref().ok_or("this release has no Sharecrab-Setup.exe")?;
-    let to = dir.join(format!("Sharecrab-Setup-{}.exe", r.version));
-    let sum_file = dir.join(format!("Sharecrab-Setup-{}.exe.sha256", r.version));
+    let url = r.setup.as_ref().ok_or("this release has no file for this system")?;
+    let name = setup_file(&r.version);
+    let (to, sum_file) = (dir.join(&name), dir.join(format!("{name}.sha256")));
     if let (Ok(b), Some(want)) = (std::fs::read(&to), std::fs::read_to_string(&sum_file).ok().and_then(|t| expected_sha256(&t))) {
         if sha256_hex(&b) == want {
             drop_others(dir, &r.version);
@@ -905,21 +923,20 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
             DOWNLOAD_DONE.store(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
         }
     }
-    if bytes.len() < 4096 || &bytes[..2] != b"MZ" {
-        return Err("the download isn't a Windows program".into());
+    if bytes.len() < 4096 || !bytes.starts_with(crate::install::SETUP_STARTS) {
+        return Err(crate::install::NO_SETUP.into());
     }
     // The release's fingerprint must match: a damaged or swapped file is never started.
-    if let Some(sum_url) = &r.checksum {
-        let mut s = agent.get(sum_url).header("User-Agent", &format!("Sharecrab/{}", crate::VERSION)).call().map_err(|e| e.to_string())?;
-        let text = s.body_mut().read_to_string().map_err(|e| e.to_string())?;
-        let want = expected_sha256(&text).ok_or("the release's .sha256 file can't be read")?;
-        let got = sha256_hex(&bytes);
-        if got != want {
-            crate::applog::line(&format!("Update {} refused: SHA-256 {got}, the release says {want}", r.version));
-            return Err(format!("the download doesn't match the release's SHA-256 fingerprint (got {got}, expected {want}); nothing was started"));
-        }
-        crate::applog::line(&format!("Update {} SHA-256 checked: {got}", r.version));
+    let sum_url = r.checksum.as_ref().ok_or("this release has no SHA-256 fingerprint")?;
+    let mut s = agent.get(sum_url).header("User-Agent", &format!("Sharecrab/{}", crate::VERSION)).call().map_err(|e| e.to_string())?;
+    let text = s.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    let want = expected_sha256(&text).ok_or("the release's .sha256 file can't be read")?;
+    let got = sha256_hex(&bytes);
+    if got != want {
+        crate::applog::line(&format!("Update {} refused: SHA-256 {got}, the release says {want}", r.version));
+        return Err(format!("the download doesn't match the release's SHA-256 fingerprint (got {got}, expected {want}); nothing was started"));
     }
+    crate::applog::line(&format!("Update {} SHA-256 checked: {got}", r.version));
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     std::fs::write(&to, &bytes).map_err(|e| e.to_string())?;
     std::fs::write(&sum_file, sha256_hex(&bytes)).map_err(|e| e.to_string())?;
@@ -930,6 +947,21 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This system's file of a release, then the other one's.
+    const FILES: [&str; 2] = if cfg!(windows) { ["Sharecrab-Setup.exe", "sharecrab-0.5.0-linux-x86_64.tar.gz"] } else { ["sharecrab-0.5.0-linux-x86_64.tar.gz", "Sharecrab-Setup.exe"] };
+
+    /// A release holds the files of all systems, and may lack the one for this system.
+    #[test]
+    fn each_system_takes_only_its_own_file() {
+        let assets = |files: &[&str]| files.iter().flat_map(|f| [f.to_string(), format!("{f}.sha256")]).map(|f| (f.to_ascii_lowercase(), format!("https://e/{f}"))).collect::<Vec<_>>();
+        let [own, other] = FILES;
+        let right = (Some(format!("https://e/{own}")), Some(format!("https://e/{own}.sha256")));
+        assert_eq!(pick_setup(&assets(&[own, other])), right);
+        assert_eq!(pick_setup(&assets(&[other, own])), right);
+        assert_eq!(pick_setup(&assets(&[other])), (None, None));
+        assert_eq!(version_of(other), None);
+    }
 
     /// The publisher's notes (Format-Notes in Build-and-Publish.cmd) become one card per change.
     #[test]
@@ -969,13 +1001,14 @@ mod tests {
         let list = serde_json::json!([
             {"tag_name": "v0.1-beta1", "prerelease": true, "draft": false, "html_url": "x", "body": "", "published_at": "2026-12-02T15:57:16Z", "assets": []},
             {"tag_name": "v0.1-beta2", "prerelease": true, "draft": false, "html_url": "x", "body": "", "published_at": "2026-12-02T20:38:58Z", "assets": [
-                {"name": "Sharecrab-Setup.exe", "browser_download_url": "https://e/v0.1-beta2/Sharecrab-Setup.exe"},
-                {"name": "Sharecrab-Setup.exe.sha256", "browser_download_url": "https://e/v0.1-beta2/Sharecrab-Setup.exe.sha256"}]},
+                {"name": FILES[0], "browser_download_url": format!("https://e/v0.1-beta2/{}", FILES[0])},
+                {"name": format!("{}.sha256", FILES[0]), "browser_download_url": format!("https://e/v0.1-beta2/{}.sha256", FILES[0])}]},
+            {"tag_name": "v0.2-beta1", "prerelease": true, "draft": false, "html_url": "x", "body": "", "published_at": "2026-12-05T00:00:00Z", "assets": [{"name": FILES[1], "browser_download_url": "https://e/other"}]},
             {"tag_name": "v9.0.0", "prerelease": false, "draft": true, "html_url": "x", "body": "", "published_at": "2027-01-01T00:00:00Z", "assets": []}
         ]);
         assert_eq!(newest_of(&list, false), None, "no release, drafts don't count");
         let r = newest_of(&list, true).unwrap();
-        assert_eq!(r.version, "0.1-beta2", "the most recent one");
+        assert_eq!(r.version, "0.1-beta2", "the most recent one for this system");
         assert!(r.checksum.is_some_and(|c| c.ends_with(".sha256")));
     }
 
@@ -1042,17 +1075,50 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sharecrab-upd-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(&d).unwrap();
         let put = |v: &str, body: &[u8], sum: &str| {
-            std::fs::write(d.join(format!("Sharecrab-Setup-{v}.exe")), body).unwrap();
-            std::fs::write(d.join(format!("Sharecrab-Setup-{v}.exe.sha256")), sum).unwrap();
+            std::fs::write(d.join(setup_file(v)), body).unwrap();
+            std::fs::write(d.join(format!("{}.sha256", setup_file(v))), sum).unwrap();
         };
         let me = b"MZ this program";
         put("0.1-beta2", me, &sha256_hex(me));
         assert_eq!(pending_in(&d, &sha256_hex(me)), None, "already this program");
         put("0.1-beta3", b"MZ other", "0000000000000000000000000000000000000000000000000000000000000000");
         assert_eq!(pending_in(&d, &sha256_hex(me)), None, "fingerprint doesn't match");
-        assert!(!d.join("Sharecrab-Setup-0.1-beta3.exe").exists(), "a changed file is thrown away");
+        assert!(!d.join(setup_file("0.1-beta3")).exists(), "a changed file is thrown away");
         put("0.1-beta4", b"MZ newer", &sha256_hex(b"MZ newer"));
         assert_eq!(pending_in(&d, &sha256_hex(me)).map(|(v, _)| v).as_deref(), Some("0.1-beta4"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What comes from the internet is kept only when its fingerprint is the release's, and only when
+    /// it is a file for this system.
+    #[test]
+    fn a_download_is_checked() {
+        use std::io::{Read, Write};
+        let good = [crate::install::SETUP_STARTS, &[7; 5000]].concat();
+        let files = [("/good", good.clone()), ("/other", vec![7; 5000]), ("/sum", sha256_hex(&good).into_bytes()), ("/wrong", "0".repeat(64).into_bytes())];
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut asked in server.incoming().flatten() {
+                let mut text = [0; 2048];
+                let n = asked.read(&mut text).unwrap_or(0);
+                let path = String::from_utf8_lossy(&text[..n]).split(' ').nth(1).unwrap_or_default().to_string();
+                let body = files.iter().find(|f| f.0 == path).map(|f| f.1.clone()).unwrap_or_default();
+                let _ = asked.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = asked.write_all(&body);
+            }
+        });
+        let d = std::env::temp_dir().join(format!("sharecrab-upd-{}", crate::naming::random_u64()));
+        let get = |file: &str, sum: &str| {
+            let (setup, checksum) = (Some(format!("{at}{file}")), (!sum.is_empty()).then(|| format!("{at}{sum}")));
+            download(&Release { version: "9.0".into(), page: String::new(), setup, checksum, notes: String::new(), prerelease: false, published: String::new(), sha256: None }, &d)
+        };
+        assert!(get("/other", "/sum").unwrap_err().contains("isn't"));
+        assert!(get("/good", "/wrong").unwrap_err().contains("fingerprint"));
+        assert!(get("/good", "").unwrap_err().contains("no SHA-256"));
+        assert_eq!(pending_in(&d, ""), None);
+        assert_eq!(get("/good", "/sum").unwrap(), d.join(setup_file("9.0")));
+        assert_eq!(pending_in(&d, "").map(|(v, _)| v).as_deref(), Some("9.0"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1094,7 +1160,7 @@ mod tests {
     fn release_notes_name_this_program() {
         assert_eq!(release_in("ABC 0.1-beta3\r\n", "abc").as_deref(), Some("0.1-beta3"));
         assert_eq!(release_in("abc 0.1-beta3", "def"), None, "another program");
-        assert_eq!(release_of_setup(Path::new("x/Sharecrab-Setup-0.1-beta3.exe")).as_deref(), Some("0.1-beta3"));
+        assert_eq!(release_of_setup(&Path::new("x").join(setup_file("0.1-beta3"))).as_deref(), Some("0.1-beta3"));
         assert_eq!(release_of_setup(Path::new("x/Sharecrab-Setup.exe")), None);
     }
 
@@ -1118,10 +1184,11 @@ SHA256: B06F&lt;/p&gt;</content></entry><entry>
         let made = html_text("&lt;ol&gt;\n&lt;li&gt;One\n&lt;ul&gt;\n&lt;li&gt;In it&lt;/li&gt;\n&lt;/ul&gt;\n&lt;/li&gt;\n&lt;li&gt;\n&lt;p&gt;Two&lt;/p&gt;\n&lt;/li&gt;\n&lt;/ol&gt;\n&lt;pre&gt;&lt;code&gt;a **b**\n  c&lt;/code&gt;&lt;/pre&gt;");
         let lines: Vec<&str> = made.lines().filter(|l| !l.is_empty()).collect();
         assert_eq!(lines, ["1. One", "  - In it", "2. Two", "```", "a **b**", "  c", "```"]);
-        let html = r#"<a href="/thomkr01/Sharecrab/releases/download/v0.1-beta4/Sharecrab-Setup.exe" rel="nofollow"><a href="/thomkr01/Sharecrab/releases/download/v0.1-beta4/Sharecrab-Setup.exe.sha256">"#;
-        let (setup, sum) = pick_setup(&page_assets(html, "thomkr01/Sharecrab", "v0.1-beta4"));
-        assert_eq!(setup.as_deref(), Some("https://github.com/thomkr01/Sharecrab/releases/download/v0.1-beta4/Sharecrab-Setup.exe"));
-        assert!(sum.is_some_and(|s| s.ends_with(".exe.sha256")));
+        let at = format!("/thomkr01/Sharecrab/releases/download/v0.1-beta4/{}", FILES[0]);
+        let html = format!(r#"<a href="{at}" rel="nofollow"><a href="{at}.sha256">"#);
+        let (setup, sum) = pick_setup(&page_assets(&html, "thomkr01/Sharecrab", "v0.1-beta4"));
+        assert_eq!(setup.as_deref(), Some(format!("https://github.com{at}").as_str()));
+        assert!(sum.is_some_and(|s| s.ends_with(&format!("{}.sha256", FILES[0]))));
     }
 
     /// The real pages of the project (github.com, not the rate-limited API).
