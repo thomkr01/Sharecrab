@@ -777,7 +777,6 @@ mod tests {
     }
 }
 
-#[cfg(windows)]
 pub(crate) mod associations {
     //! Per-user viewer registration. Only Windows Settings changes the user's defaults.
     use crate::autostart::reg;
@@ -1047,7 +1046,6 @@ pub(crate) mod associations {
     }
 }
 
-#[cfg(windows)]
 pub(crate) mod setup {
     //! Interactive setup. Silent updates continue to use the same installation routines.
     use crate::{

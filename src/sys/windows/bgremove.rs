@@ -28,7 +28,6 @@ pub fn download_small() -> Result<std::path::PathBuf, String> {
 }
 
 /// The picture with its background made see-through; `gpu` false runs on the processor only.
-#[cfg(windows)]
 pub fn remove(img: &RgbaImage, model: &Path, gpu: bool) -> Result<RgbaImage, String> {
     use windows::core::{Interface, HSTRING};
     use windows::AI::MachineLearning::*;
@@ -85,7 +84,7 @@ pub fn remove(img: &RgbaImage, model: &Path, gpu: bool) -> Result<RgbaImage, Str
     Ok(out)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     /// With the small model (fetched for the tests into target\models): a bright square on a plain
     /// background keeps the square and drops the background.

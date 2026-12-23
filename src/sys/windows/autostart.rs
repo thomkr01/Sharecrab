@@ -9,7 +9,6 @@ const NAME: &str = crate::APP_NAME;
 /// The installed Sharecrab's entry (the installer and uninstaller always mean that one).
 const INSTALLED: &str = "Sharecrab";
 
-#[cfg(windows)]
 pub(crate) mod reg {
     use windows_sys::Win32::System::Registry::*;
 
@@ -89,25 +88,21 @@ pub fn command() -> String {
 }
 
 /// Listed and switched on (Task Manager's switch included).
-#[cfg(windows)]
 pub fn is_enabled() -> bool {
     enabled_as(NAME)
 }
 
 /// The installed Sharecrab starts with Windows.
-#[cfg(windows)]
 pub fn installed_is_enabled() -> bool {
     enabled_as(INSTALLED)
 }
 
-#[cfg(windows)]
 fn enabled_as(name: &str) -> bool {
     reg::get_string(RUN, name).is_some() && reg::get_binary(APPROVED, name).map(|b| b.first().map(|x| x % 2 == 0).unwrap_or(true)).unwrap_or(true)
 }
 
 /// An upgrade keeps the original baseline. Never restore a stale path to an
 /// older Sharecrab executable after that executable has been removed.
-#[cfg(windows)]
 fn remember_startup(name: &str) -> bool {
     use crate::install::OWN_KEY;
     if name != INSTALLED || reg::get_dword(OWN_KEY, "StartupNoted") == Some(1) {
@@ -129,7 +124,6 @@ fn remember_startup(name: &str) -> bool {
 
 /// Switch starting with Windows on or off. Off keeps Sharecrab in Task Manager's list, shown
 /// as Disabled, exactly like switching it off there.
-#[cfg(windows)]
 pub fn set_enabled(on: bool) {
     if !remember_startup(NAME) { return; }
     reg::set_string(RUN, NAME, &command());
@@ -147,7 +141,6 @@ pub fn set_enabled(on: bool) {
 }
 
 /// Put `exe` in the startup list, on or off (the installer, for the installed copy).
-#[cfg(windows)]
 pub fn set_enabled_for(exe: &std::path::Path, on: bool) {
     if !remember_startup(INSTALLED) { return; }
     reg::set_string(RUN, INSTALLED, &format!("\"{}\" --minimized", exe.display()));
@@ -157,7 +150,6 @@ pub fn set_enabled_for(exe: &std::path::Path, on: bool) {
 }
 
 /// Take the installed Sharecrab out of the startup list (the uninstaller).
-#[cfg(windows)]
 pub fn remove_installed() -> bool {
     use crate::install::OWN_KEY;
     let previous = reg::get_string(OWN_KEY, "RunBefore");
@@ -175,7 +167,6 @@ pub fn remove_installed() -> bool {
 
 /// At every start: the first time, add Sharecrab to the startup list (switched on); later,
 /// keep the program path current if it was moved, without touching the on/off switch.
-#[cfg(windows)]
 pub fn ensure_listed(first_time: bool) {
     match reg::get_string(RUN, NAME) {
         None if first_time => set_enabled(true),
@@ -187,15 +178,9 @@ pub fn ensure_listed(first_time: bool) {
 }
 
 /// Windows' "Choose your app mode" is Dark (Settings > Personalization > Colors).
-#[cfg(windows)]
 pub fn windows_apps_dark() -> bool {
     reg::get_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme") == Some(0)
 }
-#[cfg(not(windows))]
-pub fn windows_apps_dark() -> bool {
-    false
-}
-
 /// Windows 11's switch "Use the Print screen key to open screen capture" (Accessibility >
 /// Keyboard): HKCU\Control Panel\Keyboard, PrintScreenKeyForSnippingEnabled. Missing or 1 means
 /// the Snipping Tool takes the key; 0 leaves it to other programs. Per user, no admin needed.
@@ -203,14 +188,12 @@ const KEYBOARD: &str = r"Control Panel\Keyboard";
 const SNIPPING: &str = "PrintScreenKeyForSnippingEnabled";
 
 /// Print Screen is left to programs like Sharecrab (the Snipping Tool doesn't take it).
-#[cfg(windows)]
 pub fn print_screen_is_free() -> bool {
     reg::get_dword(KEYBOARD, SNIPPING) == Some(0)
 }
 
 /// Give Print Screen to Sharecrab (`free`) or back to the Snipping Tool, exactly as the switch
 /// in Windows Settings does, and tell running programs the keyboard settings changed.
-#[cfg(windows)]
 pub fn set_print_screen_free(free: bool) -> bool {
     // The first time Sharecrab takes the key: note how it was, to give it back as it was.
     if reg::get_dword(crate::install::OWN_KEY, "PrintScreenNoted").is_none() {
@@ -231,7 +214,6 @@ pub fn set_print_screen_free(free: bool) -> bool {
 }
 
 /// Restore only when a previous state was recorded.
-#[cfg(windows)]
 pub fn give_print_screen_back() -> bool {
     if reg::get_dword(crate::install::OWN_KEY, "PrintScreenNoted") != Some(1) { return true; }
     let before = reg::get_dword(crate::install::OWN_KEY, "PrintScreenBefore");
@@ -249,21 +231,3 @@ pub fn give_print_screen_back() -> bool {
     }
     reg::get_dword(KEYBOARD, SNIPPING) == before
 }
-
-#[cfg(not(windows))]
-pub fn print_screen_is_free() -> bool {
-    true
-}
-#[cfg(not(windows))]
-pub fn set_print_screen_free(_free: bool) -> bool {
-    true
-}
-
-#[cfg(not(windows))]
-pub fn is_enabled() -> bool {
-    false
-}
-#[cfg(not(windows))]
-pub fn set_enabled(_on: bool) {}
-#[cfg(not(windows))]
-pub fn ensure_listed(_first_time: bool) {}

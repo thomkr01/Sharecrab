@@ -4,10 +4,7 @@
 mod analyze;
 mod audio;
 mod applog;
-mod autostart;
 mod backup;
-#[cfg(windows)]
-mod bgremove;
 mod capture;
 mod cloud;
 mod clock;
@@ -19,6 +16,9 @@ mod compare;
 mod cutlist;
 mod editor;
 use editor::photo_edit;
+/// The parts that each system has its own of.
+#[cfg(windows)]
+use sys::{autostart, bgremove, dragout, inspect, install, livepick, mechcheck, native, opener, recbar, rulerbar, screens, scrollui, toast};
 #[cfg(windows)]
 use imgtools::viewer;
 #[cfg(windows)]
@@ -83,8 +83,6 @@ use vidtools::playback;
 use audio::speaker;
 #[cfg(windows)]
 use install::associations;
-#[cfg(windows)]
-mod dragout;
 mod extras;
 #[cfg(windows)]
 mod frames;
@@ -95,38 +93,18 @@ mod gpu;
 mod history;
 mod icons;
 mod imgtools;
-#[cfg(windows)]
-mod install;
-#[cfg(windows)]
-mod inspect;
 mod jpegcodes;
-#[cfg(windows)]
-mod native;
-#[cfg(windows)]
-mod livepick;
-#[cfg(windows)]
-mod mechcheck;
 #[cfg(windows)]
 mod movefiles;
 mod naming;
 mod netmon;
 mod nav;
 mod ocr;
-#[cfg(windows)]
-mod opener;
 mod rec_native;
 #[cfg(windows)]
 mod replay;
-#[cfg(windows)]
-mod recbar;
 mod record;
-#[cfg(windows)]
-mod rulerbar;
 mod scroll;
-#[cfg(windows)]
-mod scrollui;
-#[cfg(windows)]
-mod screens;
 mod setsearch;
 mod settings;
 mod sqlite_read;
@@ -139,6 +117,7 @@ mod stats;
 mod stats_filter;
 mod stepnumbers;
 mod style;
+mod sys;
 mod sharex_import;
 mod tasks;
 mod testimage;
@@ -151,8 +130,6 @@ mod toolpage;
 mod ui;
 mod updates;
 mod mp4meta;
-#[cfg(windows)]
-mod toast;
 mod upload;
 mod videothumb;
 #[cfg(windows)]
