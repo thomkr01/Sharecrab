@@ -14,4 +14,5 @@ pub mod recbar;
 pub mod rulerbar;
 pub mod screens;
 pub mod scrollui;
+pub mod secrets;
 pub mod toast;
