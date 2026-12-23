@@ -135,6 +135,7 @@ mod tasks;
 mod testimage;
 mod textindex;
 mod textread;
+mod textsearch;
 mod thumbs;
 mod timeline;
 mod toolpage;

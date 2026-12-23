@@ -2,7 +2,7 @@
 //! built, what matches it, the list of results and the mark on the one opened.
 
 use crate::icons::*;
-use crate::textindex::simple;
+use crate::textsearch::simple;
 use gpui::{canvas, div, point, prelude::*, px, Div, ScrollHandle};
 use std::cell::{Cell, RefCell};
 

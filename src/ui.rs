@@ -1,7 +1,8 @@
 //! The main window: menu on the left, recent captures on the right, settings windows.
 
 use crate::history::{self, Item, Kind};
-use crate::textindex::{Index, Search};
+use crate::textindex::Index;
+use crate::textsearch::Search;
 pub use crate::icons::Palette;
 use crate::icons::{geo::*, *};
 use crate::movefiles::{self, Repaired};
