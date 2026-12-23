@@ -59,8 +59,29 @@ pub fn open(path: &Path) -> Result<RgbaImage, String> {
 }
 
 /// The endings of the pictures that Sharecrab takes in, beside GIFs.
-pub const PICTURES: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp"];
-pub const PICTURES_AND_GIFS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif"];
+pub const PICTURES: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "bmp",
+    #[cfg(windows)] "heic",
+    #[cfg(windows)] "heif",
+];
+pub const PICTURES_AND_GIFS: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "bmp", "gif",
+    #[cfg(windows)] "heic",
+    #[cfg(windows)] "heif",
+];
+
+/// Whether a file is an iPhone photo, whatever its name says.
+pub(crate) fn is_photo(path: &Path) -> bool {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(64).read_to_end(&mut start)).is_ok() && crate::sys::photos::is_photo(&start)
+}
+
+/// An iPhone photo as `open` gives it.
+fn photo(path: &Path) -> Result<RgbaImage, String> {
+    let (img, colours) = crate::sys::photos::read(path, LIMIT)?;
+    Ok(if matches!(img, DynamicImage::ImageRgba32F(_)) { from_light(img) } else { on_screen(img, colours.as_ref()) })
+}
 
 /// `open`, in this program and for the kinds the picture library knows.
 fn read(path: &Path) -> Result<RgbaImage, String> {
@@ -866,6 +887,8 @@ pub(crate) mod viewer {
     pub const IMAGES: &[&str] = &[
         "png", "apng", "jpg", "jpeg", "jfif", "bmp", "gif", "webp", "tif", "tiff", "ico", "tga", "ppm",
         "pgm", "pbm", "pam", "pnm", "qoi", "hdr", "exr", "dds", "ff", "svg",
+        #[cfg(windows)] "heic",
+        #[cfg(windows)] "heif",
     ];
     pub const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "mkv", "3gp", "webm", "wmv", "avi", "mpg", "mpeg", "m2ts"];
 
@@ -988,6 +1011,9 @@ pub(crate) mod viewer {
                 .map(BufReader::new)
                 .map_err(|e| e.to_string())
         };
+        if super::is_photo(path) {
+            return Ok(vec![Frame::new(super::photo(path)?)]);
+        }
         match extension(path).as_str() {
             "svg" => {
                 let mut options = resvg::usvg::Options::default();
@@ -2523,7 +2549,8 @@ pub(crate) mod viewer {
                         right.push(Tool::new("Edit photo", "\u{E70F}", "").word("Edit photo"));
                     }
                 }
-                Media::Note(text) => stage = stage.child(div().p_6().child(text.clone())),
+                // (Narrow enough for the arrows at the sides.)
+                Media::Note(text) => stage = stage.child(div().p_6().max_w(px(480.)).text_center().child(text.clone())),
             }
             if !editing {
                 right.push(Tool::new("Full screen", if window.is_fullscreen() { "\u{E73F}" } else { "\u{E740}" }, "Full screen (F11)"));

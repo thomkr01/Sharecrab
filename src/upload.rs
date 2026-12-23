@@ -336,6 +336,7 @@ fn post_file(u: &Uploader, path: &Path) -> Result<String, Failure> {
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",
+        Some("heic" | "heif") => "image/heic",
         Some("mp4") => "video/mp4",
         Some("txt") => "text/plain",
         _ => "application/octet-stream",

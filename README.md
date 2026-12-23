@@ -95,6 +95,9 @@ The GPUI viewer uses Rust decoders and needs no separate VLC or FFmpeg installat
 - Pictures include JPEG, PNG, APNG, GIF, WebP, BMP, TIFF, ICO, SVG, TGA, PNM, QOI,
   OpenEXR, HDR, DDS and farbfeld. SVG external files are disabled. Large images and
   animations have memory limits. GIFs stream through a bounded frame queue.
+- iPhone photos (HEIC): on Windows, Sharecrab uses the decoder that Windows has. It needs **HEIF Image
+  Extension** (free) and **HEVC Video Extensions** (about one dollar) from the Microsoft Store. Sharecrab
+  tells you which one is missing. The converter saves these photos as PNG, JPEG, WebP, BMP or GIF.
 - Video files: MP4, M4V, MOV, MKV, 3GP, WebM, WMV, AVI, MPG, MPEG and M2TS. Sharecrab decodes
   H.264 up to 1280 x 720 in MP4 and Matroska files. For larger H.264 and for other video, such as
   HEVC, VP9, AV1 and WMV, it uses the decoders that Windows has. Some of these are free extensions in the Microsoft Store.

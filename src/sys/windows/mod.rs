@@ -15,6 +15,7 @@ pub mod native;
 pub mod once;
 pub mod opener;
 pub mod pc;
+pub mod photos;
 pub mod ping;
 pub mod recbar;
 pub mod rulerbar;

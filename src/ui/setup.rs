@@ -64,6 +64,7 @@ impl App {
             if window.is_window_active() {
                 app.look_for_files(cx);
                 app.tidy_thumbs(cx);
+                app.thumbs.try_photos_again();
             }
         })
         .detach();

@@ -264,6 +264,9 @@ struct Picture {
 
 impl Picture {
     fn open(path: &Path) -> Result<Picture, String> {
+        if crate::imgtools::is_photo(path) {
+            return crate::imgtools::open(path).map(|i| Picture::from(i.into()));
+        }
         let img = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?.decode().map_err(|e| e.to_string())?;
         Ok(Picture::from(img))
     }

@@ -10,7 +10,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub enum Thumb {
     Ready(Pic),
-    Failed,
+    /// Why there is none.
+    Failed(String),
 }
 
 pub struct Thumbs {
@@ -29,7 +30,7 @@ pub struct Thumbs {
 }
 
 /// A small picture as a thread made it.
-type Made = ((u32, String), Option<(Pic, Option<Facts>)>);
+type Made = ((u32, String), Result<(Pic, Option<Facts>), String>);
 
 /// The usual size of the small pictures, and the bigger ones kept for sharp gallery pictures.
 const MAX_SIDE: u32 = 420;
@@ -41,20 +42,20 @@ const MAX_ON_DISK: usize = 3000;
 
 /// The small picture for a file: from the disk cache when it's there and the file hasn't
 /// changed since, otherwise made from the file and stored.
-fn make(path: &str, side: u32) -> Option<image::RgbaImage> {
+fn make(path: &str, side: u32) -> Result<image::RgbaImage, String> {
     let cached = cache_file(path, side);
     let video = videothumb::is_video(path.as_ref());
     if let Some(c) = &cached {
         // (A video's counts only with its facts.)
         if let Some(i) = (!video || kept_facts(c).is_some()).then(|| image::open(c).ok()).flatten() {
-            return Some(i.to_rgba8());
+            return Ok(i.to_rgba8());
         }
     }
     let (full, facts) = if video {
-        let (picture, facts) = videothumb::read(path.as_ref())?;
+        let (picture, facts) = videothumb::read(path.as_ref()).ok_or("This video can't be read")?;
         (image::DynamicImage::from(picture), Some(facts))
     } else {
-        (image::DynamicImage::from(crate::imgtools::open(std::path::Path::new(path)).ok()?), None)
+        (image::DynamicImage::from(crate::imgtools::open(std::path::Path::new(path))?), None)
     };
     // Never bigger than the picture itself; shrunk with a good filter.
     let t = if full.width() <= side && full.height() <= side { full } else { full.resize(side, side, image::imageops::FilterType::Lanczos3) }.into_rgba8();
@@ -69,7 +70,7 @@ fn make(path: &str, side: u32) -> Option<image::RgbaImage> {
             remove_kept(&c);
         }
     }
-    Some(t)
+    Ok(t)
 }
 
 /// The facts kept beside a video's small picture.
@@ -218,14 +219,14 @@ impl Thumbs {
                 continue;
             }
             let t = match img {
-                Some((pic, facts)) => {
+                Ok((pic, facts)) => {
                     if let Some(facts) = facts {
                         self.facts.insert(key.1.clone(), facts);
                     }
                     self.pixels += pixels(&pic);
                     Thumb::Ready(pic)
                 }
-                None => Thumb::Failed,
+                Err(why) => Thumb::Failed(why),
             };
             self.map.insert(key.clone(), t);
             self.order.push_back(key);
@@ -264,6 +265,13 @@ impl Thumbs {
         }
         self.order.clear();
         self.pixels = 0;
+    }
+
+    /// The person may have installed what was missing for these.
+    pub fn try_photos_again(&mut self) {
+        let again = |t: &Thumb| matches!(t, Thumb::Failed(why) if crate::sys::photos::needs_a_part(why));
+        self.map.retain(|_, t| !again(t));
+        self.order.retain(|key| self.map.contains_key(key));
     }
 
     pub fn forget(&mut self, path: &str, cx: &mut gpui::App) {

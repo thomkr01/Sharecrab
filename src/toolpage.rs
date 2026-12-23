@@ -1031,11 +1031,14 @@ fn open(p: &Path) -> Result<RgbaImage, String> {
     it::open(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-/// The file's own kind where it can be written, else PNG.
+/// The file's own kind where it can be written. iPhone photos become JPEG: as PNG they'd be many
+/// times larger. Everything else becomes PNG.
 fn same_kind(p: &Path) -> String {
     let e = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if ["png", "jpg", "jpeg", "webp", "bmp"].contains(&e.as_str()) {
         e
+    } else if ["heic", "heif"].contains(&e.as_str()) {
+        "jpg".into()
     } else {
         "png".into()
     }

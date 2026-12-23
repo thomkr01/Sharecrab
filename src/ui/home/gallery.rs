@@ -149,12 +149,16 @@ impl App {
         let p = pal();
         let (pic_w, pic_h) = (w - 6.0, h - 29.0);
         let missing = self.gone.contains(&it.path);
-        let mut shown = None;
+        let (mut shown, mut needs_a_part) = (None, false);
         if matches!(it.kind, Kind::Image | Kind::Video) && !missing {
-            if let Some(Thumb::Ready(pic)) = self.thumbs.get(&it.path, pic_w.max(pic_h) * window.scale_factor()) {
-                let [iw, ih] = pic.size.map(|v| v as f32);
-                let k = (pic_w / iw).min(pic_h / ih);
-                shown = Some(pic.sized(iw * k, ih * k));
+            match self.thumbs.get(&it.path, pic_w.max(pic_h) * window.scale_factor()) {
+                Some(Thumb::Ready(pic)) => {
+                    let [iw, ih] = pic.size.map(|v| v as f32);
+                    let k = (pic_w / iw).min(pic_h / ih);
+                    shown = Some(pic.sized(iw * k, ih * k));
+                }
+                Some(Thumb::Failed(why)) => needs_a_part = crate::sys::photos::needs_a_part(why),
+                None => {}
             }
         }
         let inside = div().relative().w(px(pic_w)).h(px(pic_h)).flex().flex_col().items_center().justify_center();
@@ -166,6 +170,8 @@ impl App {
                     Kind::Video => ("▶", "Video"),
                     Kind::Gif => ("\u{E8B2}", "GIF"),
                     Kind::File => ("\u{E8A5}", "File"),
+                    // (The viewer says which.)
+                    Kind::Image if needs_a_part => ("⚠", "Needs a part of Windows"),
                     Kind::Image => ("…", ""),
                 };
                 let says = weak(says).text_size(px(NOTE_SIZE)).h(px(15.0)).line_height(px(15.0));

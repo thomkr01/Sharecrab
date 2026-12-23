@@ -20,6 +20,7 @@ pub mod once;
 pub mod opener;
 pub mod over;
 pub mod pc;
+pub mod photos;
 pub mod ping;
 pub mod recording;
 pub mod rulerbar;

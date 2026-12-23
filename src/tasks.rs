@@ -1259,6 +1259,7 @@ pub fn link_file_name(link: &str, content_type: &str) -> String {
         "image/jpeg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
+        "image/heic" | "image/heif" => "heic",
         "video/mp4" => "mp4",
         "text/plain" => "txt",
         "text/html" => "html",
