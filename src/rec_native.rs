@@ -806,7 +806,7 @@ pub(crate) mod mf {
             MFCreateAttributes(&mut attrs, 1).map_err(e)?;
             let attrs = attrs.ok_or("no attributes")?;
             attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
-            let mut reader = Reader::new(MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), &attrs).map_err(|x| format!("Couldn't open the video: {x}"))?);
+            let mut reader = Reader::open(from, &attrs).map_err(|x| format!("Couldn't open the video: {x}"))?;
             let vs = first_pictures(&reader, from)?;
             let native = reader.GetNativeMediaType(vs, 0).map_err(e)?;
             let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(30u64 << 32 | 1);
@@ -1166,7 +1166,7 @@ pub(crate) mod mf {
             } else {
                 attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
             }
-            let mut reader = Reader::new(MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(|_| "Windows can't read this kind of video.")?);
+            let mut reader = Reader::open(path, &attrs).map_err(|_| "Windows can't read this kind of video.")?;
             let vs = first_pictures(&reader, path).map_err(|_| "There is no picture in this file.")?;
             let marks = crate::marks::of(path);
             // (A picture that is kept for later also keeps what was true for it.)
@@ -2339,7 +2339,7 @@ pub(crate) mod mf {
                 } else {
                     attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
                 }
-                let mut reader = Reader::new(MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(e)?);
+                let mut reader = Reader::open(path, &attrs).map_err(e)?;
                 let stream = first_pictures(&reader, path)?;
                 let mut pictures = Pictures::ask(&mut reader, stream, gpu.is_none(), crate::marks::of(path)).map_err(e)?;
                 if gpu.is_some() {

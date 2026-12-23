@@ -2,11 +2,13 @@
 
 use crate::playback::Timed;
 use std::collections::VecDeque;
-use windows::core::Result;
+use std::path::{Path, PathBuf};
+use windows::core::{Result, HSTRING};
 use windows::Win32::Media::MediaFoundation::*;
 
 pub struct Reader {
     reader: IMFSourceReader,
+    path: PathBuf,
     own: Option<Own>,
 }
 
@@ -101,8 +103,10 @@ impl Own {
 }
 
 impl Reader {
-    pub fn new(reader: IMFSourceReader) -> Reader {
-        Reader { reader, own: None }
+    /// Opens the video at `path`.
+    pub unsafe fn open(path: &Path, attrs: &IMFAttributes) -> Result<Reader> {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), attrs)?;
+        Ok(Reader { reader, path: path.into(), own: None })
     }
 
     /// Without the graphics card, Windows' decoder leaves columns on the right and rows at the bottom
@@ -114,20 +118,24 @@ impl Reader {
             return Ok(None);
         }
         let Some(head) = h264_head(&stored).filter(|head| starts_inside(head)) else { return Ok(None) };
-        self.reader.SetCurrentMediaType(stream, None, &stored)?;
         // (What can't be decoded here is left to Windows.)
-        let own = if self.starts(stream, &head)? { Own::new(stream, head).ok() } else { None };
-        self.start(0)?;
-        self.own = own;
+        if self.starts(stream, &head)? {
+            self.reader.SetCurrentMediaType(stream, None, &stored)?;
+            self.own = Own::new(stream, head).ok();
+        }
         Ok(self.size_here())
     }
 
     /// Whether the first picture can be decoded here.
     unsafe fn starts(&self, stream: u32, head: &[u8]) -> Result<bool> {
         let Ok(mut own) = Own::new(stream, head.to_vec()) else { return Ok(false) };
+        // (Windows can't go back to the beginning of an MKV without an index, so another one reads it.)
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(self.path.as_os_str()), None)?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        reader.SetStreamSelection(stream, true)?;
         loop {
             let (mut flags, mut sample) = (0, None);
-            self.reader.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+            reader.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))?;
             let data = sample.as_ref().map(|s| bytes(s)).transpose()?.unwrap_or_default();
             let over = flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0) as u32 != 0;
             let made = if over { own.pictures.end() } else { own.pictures.take(units(&data).filter(|u| !u.is_empty()), 0.) };

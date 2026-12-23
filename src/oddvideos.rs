@@ -511,7 +511,8 @@ fn hidden_edges_stay_hidden() {
     exact_pictures(&file, 640, 368, Kind { before: 4, ..PLAIN }, &[Look { colours: &THREE, ..HD }; 12]);
     let part = file.with_extension("part.mp4");
     convert::convert(&file, &part, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 0.2, end: 0., fps: 10., sound: true, ffmpeg: None }).unwrap();
-    for (file, count) in [(&file, 12), (&part, 6)] {
+    let mkv = as_mkv(&file, &[]);
+    for (file, count) in [(&file, 12), (&part, 6), (&mkv, 12)] {
         for (way, pictures) in seen(file) {
             assert_eq!(pictures.len(), count, "{way}");
             for p in &pictures {
