@@ -386,13 +386,15 @@ mod tests {
         std::thread::scope(|s| (0..4).for_each(|t| _ = s.spawn({ let p = &p; move || (1..=25).for_each(|n| add_lines(p, &line(t * 100 + n), all).unwrap()) })));
         assert_eq!(ids().len(), 100);
         // The whole file is written once the one that adds a line is done.
-        let slow = |f: &mut std::fs::File, b: &[u8]| {
+        let (holds, held) = std::sync::mpsc::channel();
+        let slow = move |f: &mut std::fs::File, b: &[u8]| {
+            holds.send(()).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(200));
             f.write_all(b)
         };
         std::thread::scope(|s| {
             s.spawn(|| add_lines(&p, &line(1000), slow).unwrap());
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            held.recv().unwrap();
             write_all_of(&p, &line(7)).unwrap();
         });
         assert_eq!(ids(), [7]);
