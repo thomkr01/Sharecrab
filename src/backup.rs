@@ -136,7 +136,7 @@ pub fn read(from: &Path) -> Result<Option<Restored>, String> {
         return Ok(None);
     }
     let settings = match settings_text {
-        Some(t) => Some(serde_json::from_str(&t).map_err(|e| format!("the settings in it can't be read: {e}"))?),
+        Some(t) => Some(crate::settings::Settings::parse(&t).map_err(|e| format!("the settings in it can't be read: {e}"))?),
         None => None,
     };
     let history = history_text

@@ -1110,10 +1110,15 @@ impl Settings {
         data_dir().join("settings.json")
     }
 
+    /// The settings as a file holds them: a settings file, or the one in a backup.
+    pub fn parse(text: &str) -> serde_json::Result<Settings> {
+        serde_json::from_str::<Settings>(text).map(Settings::from_file)
+    }
+
     /// The settings in a file and its text. If the file is missing or damaged, the
     /// last good copy.
     fn read(path: &Path) -> Option<(Settings, String)> {
-        let parsed = |t: String| serde_json::from_str::<Settings>(&t).ok().map(|s| (s.from_file(), t));
+        let parsed = |t: String| Settings::parse(&t).ok().map(|s| (s, t));
         std::fs::read_to_string(path).ok().and_then(parsed).or_else(|| crate::backup::last_good(path).and_then(parsed))
     }
 
@@ -1558,6 +1563,28 @@ mod tests {
             assert_eq!(s.name_pattern, "%ra{10}");
         }
         assert!(!Settings::default().name_the_program());
+    }
+
+    #[test]
+    fn a_backup_keeps_the_replay_key_and_button() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("sharecrab-replay-backup-test-{}", crate::naming::random_u64()));
+        let (file, zipped) = (dir.join("settings.json"), dir.join("backup.zip"));
+        let mut s = Settings { hotkeys: default_hotkeys(), ..Default::default() };
+        s.hotkeys.insert(2, replay_hotkey());
+        s.toolbar_actions.insert(1, Action::SaveReplay);
+        assert!(s.write(&file));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zipped).unwrap());
+        zip.start_file("settings.json", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(&std::fs::read(&file).unwrap()).unwrap();
+        zip.finish().unwrap();
+        // Opened, then saved as the settings and read at the next start.
+        let mut restored = crate::backup::read(&zipped).unwrap().unwrap().settings.unwrap();
+        restored.keep_from(&Settings::default());
+        assert!(restored.write(&file));
+        let (again, _) = Settings::read(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((again.hotkeys, again.toolbar_actions), (s.hotkeys, s.toolbar_actions));
     }
 
     #[test]
