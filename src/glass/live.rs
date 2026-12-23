@@ -318,7 +318,7 @@ mod tests {
             }
             assert!(drawing.has_screen());
             for size in [300, 700, 1500, 200] {
-                drawing.draw(RECT { left: -20, top: 10, right: size - 20, bottom: 210 }, size == 700, &Look { blur: 3.0, panes: vec![Pane::default(); 2] }).expect("drawn");
+                drawing.draw(RECT { left: -20, top: 10, right: size - 20, bottom: 210 }, size == 700, &Look { blur: 3.0, clearer: 1.0, panes: vec![Pane::default(); 2] }).expect("drawn");
             }
             drop((film, drawing));
             let _ = DestroyWindow(hwnd);

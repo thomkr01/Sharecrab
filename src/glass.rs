@@ -36,7 +36,18 @@ pub enum State {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Look {
     pub blur: f32,
+    /// The same for the clearer picture, which has the details.
+    pub clearer: f32,
     pub panes: Vec<Pane>,
+}
+
+/// The least blur of the soft picture: it is always halved once.
+const LEAST: f32 = 0.01;
+
+/// The blur of a clearer picture that is halved once, with its reads as far apart as for the soft one.
+pub fn halved_once(blur: f32) -> f32 {
+    let blur = blur.max(LEAST);
+    blur - blur.ceil() + 1.0
 }
 
 /// One pane of glass (glass.hlsl). Lengths are in pixels.
@@ -64,7 +75,22 @@ pub struct Pane {
     pub grain: f32,
     /// How far the light of the rim reaches into the pane.
     pub glow: f32,
-    pub _room: f32,
+    /// Whether that light goes towards white (0) or is added to the colours (1).
+    pub adds: f32,
+    /// A fixed way from dark to bright instead of the brightness: over black, over white, its curve,
+    /// and how much of this there is.
+    pub range: [f32; 4],
+    /// Details that go with the glass and against it, which way that is, and how the saturation
+    /// changes from dark to bright.
+    pub detail: [f32; 4],
+    /// The dark line outside: at the sides, at the lit faces, its width; and the colour from beside the glass on the rim.
+    pub outline: [f32; 4],
+    /// How square the corners are, how far only the faces towards the light are lit, and its angle.
+    pub square: f32,
+    pub faces: f32,
+    pub angle: f32,
+    /// The most light behind white text (0: any).
+    pub limit: f32,
 }
 
 impl Pane {
@@ -82,16 +108,25 @@ impl Pane {
     pub fn over(&self, c: [f32; 3]) -> [f32; 3] {
         let light = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let grey = light(c);
+        let [black, white, curve, ranged] = self.range;
+        let level = black + (white - black) * grey * (1.0 + (curve - 1.0) * grey);
+        let toned = c.map(|v| (level + (v - grey) * (self.saturation + self.detail[3] * grey)).clamp(0.0, 1.0));
         let c = c.map(|v| (grey + (v - grey) * self.saturation).clamp(0.0, 1.0));
         let (is, wanted) = (light(c), light(self.tint));
         let far = c.map(|v| v - is);
         // As much of the colour as this brightness has room for.
         let part = far.iter().map(|f| if *f < 0.0 { wanted / -f } else { (1.0 - wanted) / f.max(1e-4) }).fold(1.0, f32::min);
-        std::array::from_fn(|i| {
+        let c: [f32; 3] = std::array::from_fn(|i| {
             let (plain, even) = (c[i] * self.brightness, (wanted + far[i] * part).min(self.brightness));
             let c = plain + (even - plain) * self.even;
+            let c = c + (toned[i] - c) * ranged;
             c + (self.tint[i] - c) * self.cover
-        })
+        });
+        if self.limit <= 0.0 {
+            return c;
+        }
+        let part = (self.limit / light(c.map(|v| v * v)).max(1e-4)).min(1.0).sqrt();
+        c.map(|v| v * part)
     }
 }
 

@@ -57,6 +57,7 @@ impl GlassSamples {
         // As the window, but smaller: so are the blur and the edges.
         let k = w / 520.0;
         dress.look.blur = (dress.look.blur + k.log2()).max(0.0);
+        dress.look.clearer = glass::halved_once(dress.look.blur);
         for p in &mut dress.look.panes {
             (p.corners, p.edge, p.glow, p.bend) = (p.corners * k * 1.6, (p.edge * k * 1.6).max(1.0), p.glow * k * 1.6, p.bend * k * 1.6);
             for at in &mut p.area[..] {

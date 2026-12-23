@@ -1,7 +1,7 @@
 //! Draws the glass: what is behind the window made soft, then the panes (glass.hlsl), into a layer
 //! that lies between the desktop and what GPUI draws.
 
-use super::{Look, Pane};
+use super::{Look, Pane, LEAST};
 use std::sync::OnceLock;
 use windows::core::{s, Interface, Result};
 use windows::Win32::Foundation::{E_FAIL, HANDLE, HWND, RECT};
@@ -43,9 +43,16 @@ struct Sheet {
 /// What depends on the window's size and the blur.
 struct Fitted {
     size: (u32, u32),
+    /// What lies behind at half the size, before it is made soft.
+    behind: Sheet,
+    soft: Soft,
+    clearer: Soft,
+}
+
+/// The sheets on which a picture is made soft: halved again and again, and back.
+struct Soft {
     small: Vec<Sheet>,
-    soft: Vec<Sheet>,
-    near: Sheet,
+    back: Vec<Sheet>,
 }
 
 /// A graphics device with the glass's shaders.
@@ -173,6 +180,34 @@ impl Brush {
     }
 }
 
+/// How often a picture is halved for a blur, and how far apart the reads lie: each time it is
+/// halved, the blur is twice as wide, and the reads' distance does the rest.
+fn halved(blur: f32) -> (usize, f32) {
+    let halves = if blur > 0.0 { (blur.ceil() as usize).min(5) } else { 0 };
+    (halves, (blur - halves as f32).clamp(-1.0, 0.0).exp2())
+}
+
+impl Soft {
+    fn new(b: &Brush, halves: usize, part: impl Fn(usize) -> (u32, u32)) -> Result<Soft> {
+        let sheets = |r: std::ops::Range<usize>| r.map(|i| b.sheet(part(i))).collect::<Result<Vec<_>>>();
+        Ok(Soft { small: sheets(1..halves + 1)?, back: sheets(0..halves)? })
+    }
+
+    /// The picture made soft; with no halving, as it is.
+    fn made<'a>(&'a self, b: &Brush, from: &'a Sheet, spread: f32) -> &'a Sheet {
+        let mut last = from;
+        for to in &self.small {
+            b.between(1, last, to, spread);
+            last = to;
+        }
+        for to in self.back.iter().rev() {
+            b.between(2, last, to, spread);
+            last = to;
+        }
+        last
+    }
+}
+
 impl Canvas {
     /// Keep a new picture of the screen.
     fn keep(&mut self, picture: &ID3D11Texture2D) -> Result<()> {
@@ -191,16 +226,12 @@ impl Canvas {
 
     /// The glass over the part of the screen at `x` and `y`. `goes_on`: the window is on another screen too.
     fn paint(&mut self, (x, y): (i32, i32), goes_on: bool, size: (u32, u32), look: &Look, to: &ID3D11RenderTargetView) -> Result<()> {
-        // Each time the picture is halved, the blur is twice as wide; the reads' distance does the rest.
-        let halves = (look.blur.ceil() as usize).clamp(1, 5);
-        let spread = (look.blur - halves as f32).clamp(-1.0, 0.0).exp2();
+        let ((halves, spread), (few, near)) = (halved(look.blur.max(LEAST)), halved(look.clearer));
         let b = &self.brush;
-        if self.fitted.as_ref().is_none_or(|f| f.size != size || f.soft.len() != halves) {
+        if self.fitted.as_ref().is_none_or(|f| f.size != size || f.soft.back.len() != halves || f.clearer.back.len() != few) {
             self.fitted = None;
             let part = |i: usize| ((size.0 + 2 * AROUND as u32).div_ceil(2 << i), (size.1 + 2 * AROUND as u32).div_ceil(2 << i));
-            let small = (0..=halves).map(|i| b.sheet(part(i))).collect::<Result<Vec<_>>>()?;
-            let soft = (0..halves).map(|i| b.sheet(part(i))).collect::<Result<Vec<_>>>()?;
-            self.fitted = Some(Fitted { size, small, soft, near: b.sheet(part(0))? });
+            self.fitted = Some(Fitted { size, behind: b.sheet(part(0))?, soft: Soft::new(b, halves, part)?, clearer: Soft::new(b, few, part)? });
         }
         let (Some(screen), Some(f)) = (&self.screen, &self.fitted) else { return Ok(()) };
         // From the kept picture, which is half as large as the screen.
@@ -211,20 +242,14 @@ impl Canvas {
         let (right, bottom) = ((x as f32 + size.0 as f32) / 2.0, (y as f32 + size.1 as f32) / 2.0);
         // (The edges of a maximised window can lie a few pixels outside.)
         let known = [if goes_on && x < -24 { 0.0 } else { f32::MIN }, if goes_on && y < -24 { 0.0 } else { f32::MIN }, if goes_on && right > sw + 12.0 { sw } else { f32::MAX }, if goes_on && bottom > sh + 12.0 { sh } else { f32::MAX }];
-        b.pass(0, &[&screen.read], &f.small[0].write, f.small[0].size, Told { frame: [0.0, 0.0, sw, sh], step: [from[0], from[1], 1.0, 0.0], ..Told::knows(known) });
-        for i in 0..halves {
-            b.between(1, &f.small[i], &f.small[i + 1], spread);
-        }
-        b.between(2, &f.small[1], &f.near, spread);
-        for i in (0..halves).rev() {
-            b.between(2, f.soft.get(i + 1).unwrap_or(&f.small[i + 1]), &f.soft[i], spread);
-        }
+        b.pass(0, &[&screen.read], &f.behind.write, f.behind.size, Told { frame: [0.0, 0.0, sw, sh], step: [from[0], from[1], 1.0, 0.0], ..Told::knows(known) });
+        let (soft, clearer) = (f.soft.made(b, &f.behind, spread), f.clearer.made(b, &f.behind, near));
         let (w, h) = (size.0 as f32, size.1 as f32);
         let mut told = Told { frame: [w, h, w + 2.0 * AROUND, h + 2.0 * AROUND], step: [0.0, 0.0, AROUND, look.panes.len().min(PANES) as f32], ..Default::default() };
         for (to, p) in told.panes.iter_mut().zip(&look.panes) {
             *to = p.within(w, h);
         }
-        b.pass(3, &[&f.soft[0].read, &f.near.read], to, size, told);
+        b.pass(3, &[&soft.read, &clearer.read], to, size, told);
         unsafe { b.ctx.OMSetRenderTargets(None, None) };
         Ok(())
     }
@@ -350,6 +375,7 @@ impl Sample {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Glass;
     use super::*;
 
     #[test]
@@ -359,7 +385,7 @@ mod tests {
         let mut sample = Sample::new(&behind).unwrap();
         let mut at = |blur, cover| {
             let pane = Pane { tint: [1.0, 0.0, 0.0], cover, brightness: 0.5, saturation: 1.0, edge: 1.0, ..Default::default() };
-            sample.picture(&Look { blur, panes: vec![pane] }, (400, 200)).unwrap()
+            sample.picture(&Look { blur, panes: vec![pane], ..Default::default() }, (400, 200)).unwrap()
         };
         let near = |a: &image::Rgba<u8>, b: [i32; 3]| (0..3).all(|i| (a[i] as i32 - b[i]).abs() <= 2);
         let clear = at(1.0, 0.0);
@@ -371,22 +397,33 @@ mod tests {
         assert!(near(at(1.0, 0.5).get_pixel(60, 100), [128, 0, 0]) && near(at(3.0, 1.0).get_pixel(200, 100), [255, 0, 0]));
         // A window that goes on beyond the screen: its picture up to the edge, then only the tint.
         let pane = Pane { tint: [0.0, 0.0, 1.0], cover: 0.2, brightness: 0.5, saturation: 1.0, edge: 1.0, ..Default::default() };
-        let mut to = |w| sample.picture(&Look { blur: 3.0, panes: vec![pane] }, (w, 200)).unwrap();
+        let mut to = |w| sample.picture(&Look { blur: 3.0, panes: vec![pane], ..Default::default() }, (w, 200)).unwrap();
         let (ends, goes_on) = (to(400), to(700));
         assert!(near(ends.get_pixel(395, 100), [102, 102, 153]) && near(goes_on.get_pixel(300, 100), [102, 102, 153]));
         assert!(near(goes_on.get_pixel(600, 100), [0, 0, 255]) && near(goes_on.get_pixel(690, 5), [0, 0, 255]));
         // The brightness of the tint, but the colour behind: as the sums for readable text have it.
         for (c, tint) in [([255u8, 90, 30], [0.1, 0.17, 0.17]), ([20, 30, 200], [0.95, 0.97, 1.0]), ([255, 255, 255], [0.1, 0.17, 0.17]), ([10, 200, 90], [0.5, 0.1, 0.1])] {
-            let mut sample = Sample::new(&image::RgbaImage::from_pixel(200, 100, image::Rgba([c[0], c[1], c[2], 255]))).unwrap();
+            let mut sample = Sample::new(&image::RgbaImage::from_pixel(900, 600, image::Rgba([c[0], c[1], c[2], 255]))).unwrap();
             for even in [0.0, 0.6, 1.0] {
                 let pane = Pane { tint, cover: 0.2, brightness: 0.8, saturation: 1.5, edge: 1.0, even, ..Default::default() };
-                let is = sample.picture(&Look { blur: 1.0, panes: vec![pane] }, (200, 100)).unwrap();
+                let is = sample.picture(&Look { blur: 1.0, panes: vec![pane], ..Default::default() }, (200, 100)).unwrap();
                 let wanted = pane.over(c.map(|v| v as f32 / 255.0)).map(|v| (v * 255.0).round() as i32);
                 assert!(near(is.get_pixel(100, 50), wanted), "{c:?} {even}: {:?}, not {wanted:?}", is.get_pixel(100, 50));
             }
+            // The ready-made glasses too, on both of their panes.
+            for (id, _, g) in super::super::READY {
+                for dark in [true, false] {
+                    let mut look = super::super::dress(&Glass { grain: 0, ..g }, &crate::icons::palette(dark, 0), 214.0, 1.0).look;
+                    let is = sample.picture(&look, (900, 600)).unwrap();
+                    for (pane, at) in look.panes.drain(..).zip([(560, 300), (110, 300)]) {
+                        let wanted = pane.over(c.map(|v| v as f32 / 255.0)).map(|v| (v * 255.0).round() as i32);
+                        assert!(near(is.get_pixel(at.0, at.1), wanted), "{id} {dark} {c:?}: {:?}, not {wanted:?}", is.get_pixel(at.0, at.1));
+                    }
+                }
+            }
             // The grain is fine and stays small.
             let pane = Pane { tint, cover: 0.2, brightness: 0.8, saturation: 1.0, edge: 1.0, grain: 0.05, ..Default::default() };
-            let is = sample.picture(&Look { blur: 1.0, panes: vec![pane] }, (200, 100)).unwrap();
+            let is = sample.picture(&Look { blur: 1.0, panes: vec![pane], ..Default::default() }, (200, 100)).unwrap();
             let reds = || is.pixels().map(|p| p[0]);
             let far = reds().max().unwrap() - reds().min().unwrap();
             assert!((5..=14).contains(&far), "{far}");
