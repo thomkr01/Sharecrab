@@ -6053,7 +6053,7 @@ mod pages {
         if crate::rec_native::mf::H265.ask(move || wake.wake()).is_some_and(|by| by.is_none_or(|name| name.contains("software"))) {
             codec_sub += " Without a graphics card that makes H.265, as on this PC, H.264 gives the better picture.";
         }
-        let codec = row().children([settings::H264, settings::H265].map(|c| pick(cx, c, s.video_codec == c, move |s| s.video_codec = c.into())));
+        let codec = row().children([settings::H264, settings::H265].map(|c| pick(cx, settings::codec_label(c), s.video_codec == c, move |s| s.video_codec = c.into())));
         let browse = App::on(cx, |_, _, cx| {
             ask(cx, || rfd::FileDialog::new().add_filter("ffmpeg", &["exe"]).pick_file(), |app, f, cx| app.edit(cx, |s| s.ffmpeg_path = f.display().to_string()));
         });

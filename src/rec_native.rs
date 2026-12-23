@@ -118,21 +118,43 @@ pub struct Extras {
     pub h265: bool,
 }
 
-/// Whether a recording of this size can be H.265: tried with real pictures, so that no recording
-/// is lost to an encoder that refuses them. (A size that worked isn't tried again.)
+/// Whether a recording like this can be H.265: tried with real pictures on the graphics card it will
+/// use (None: the usual one), so that no recording is lost to an encoder that refuses them. An encoder
+/// that takes too long is a no. (What worked isn't tried again, and one that's stuck isn't joined by
+/// another.) Where H.264 can't be made there's nothing to fall back to, and so nothing to try.
 #[cfg(windows)]
-pub fn h265_works(w: u32, h: u32) -> bool {
-    static WORKED: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
-    let worked = || WORKED.lock().unwrap_or_else(|e| e.into_inner());
-    if worked().contains(&(w, h)) {
+fn h265_works(card: Option<&windows::Win32::Graphics::Direct3D11::ID3D11Device>, w: u32, h: u32, fps: u32, kbps: u32) -> bool {
+    type Tried = (Option<(u32, i32)>, u32, u32, u32, u32);
+    static WORKED: Mutex<Vec<Tried>> = Mutex::new(Vec::new());
+    static TRYING: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+    fn worked() -> std::sync::MutexGuard<'static, Vec<Tried>> {
+        WORKED.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    let card = card.and_then(mf::adapter);
+    let this = (card.as_ref().and_then(mf::adapter_id), w, h, fps, kbps);
+    if mf::too_big_for_h264(w, h) || worked().contains(&this) {
         return true;
     }
-    let works = mf::makes(Extras { h265: true, ..Default::default() }.setup(), w, h).is_some();
-    if works {
-        worked().push((w, h));
+    let (tx, rx) = std::sync::mpsc::channel();
+    {
+        let mut trying = TRYING.lock().unwrap_or_else(|e| e.into_inner());
+        if trying.as_ref().is_some_and(|t| !t.is_finished()) {
+            return false;
+        }
+        *trying = Some(std::thread::spawn(move || {
+            let works = mf::makes(card, Extras { h265: true, ..Default::default() }.setup(), w, h, fps, kbps).is_some();
+            // (A yes that comes too late for this recording is there for the next.)
+            if works {
+                worked().push(this);
+            }
+            let _ = tx.send(works);
+        }));
     }
-    works
+    rx.recv_timeout(Duration::from_secs(3)).unwrap_or(false)
 }
+
+#[cfg(windows)]
+const NO_H265: &str = "no encoder here makes H.265 like this";
 
 impl Extras {
     #[cfg(windows)]
@@ -353,8 +375,10 @@ pub fn start_with(
     let (w, h) = (area.w, area.h);
     // MP4: straight from the graphics card when it can; the processor path otherwise.
     if !gif && std::env::var_os("SHARECRAB_NO_DIRECT").is_none() {
-        if let Ok(rec) = start_direct(area, fps, cursor, game, out.clone(), bitrate_kbps, audio.clone(), extras.clone()) {
-            return Ok(rec);
+        match start_direct(area, fps, cursor, game, out.clone(), bitrate_kbps, audio.clone(), extras.clone()) {
+            // (H.264 from the card is better than H.265 the slow way, and a stuck encoder is waited for once.)
+            Err(e) if e != NO_H265 => {}
+            done => return done,
         }
     }
     let stop = Arc::new(AtomicBool::new(false));
@@ -613,14 +637,42 @@ pub(crate) mod mf {
         }
     }
 
-    /// What makes this kind of video of this size here (as `encoder_name`): a short one is really
-    /// made and opened again, because some encoders refuse only the first picture. None: nothing.
-    pub fn makes(setup: Setup, w: u32, h: u32) -> Option<String> {
-        let out = std::env::temp_dir().join(format!("sharecrab-can-{}.mp4", crate::naming::random_u64()));
+    /// The graphics card a device is on.
+    pub fn adapter(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter> {
+        use windows::core::Interface;
+        unsafe { device.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice>().ok()?.GetAdapter().ok() }
+    }
+
+    pub fn adapter_id(card: &windows::Win32::Graphics::Dxgi::IDXGIAdapter) -> Option<(u32, i32)> {
+        let luid = unsafe { card.GetDesc().ok()?.AdapterLuid };
+        Some((luid.LowPart, luid.HighPart))
+    }
+
+    /// H.264 ends at 4096 pixels a side; bigger recordings are H.265.
+    pub fn too_big_for_h264(w: u32, h: u32) -> bool {
+        w.max(h) > 4096 || w as u64 * h as u64 > 9_437_184
+    }
+
+    /// A name `makes` gives its short video; `clean_working_files` removes one that was left behind.
+    pub const TRIED: (&str, &str) = ("sharecrab-can-", ".mp4");
+
+    /// What makes a video like this here, on this graphics card or else the usual one (as
+    /// `encoder_name`): a short one is really made and opened again, because some encoders refuse only
+    /// the first picture. None: nothing.
+    pub fn makes(card: Option<windows::Win32::Graphics::Dxgi::IDXGIAdapter>, setup: Setup, w: u32, h: u32, fps: u32, kbps: u32) -> Option<String> {
+        let out = std::env::temp_dir().join(format!("{}{}{}", TRIED.0, crate::naming::random_u64(), TRIED.1));
         let make = || -> Result<Option<String>, String> {
             let _s = Session::start()?;
-            let frame = 333_333i64;
-            let wr = Writer::set_up(&out, w, h, 30, 2000, 0, setup)?;
+            let frame = 10_000_000 / fps as i64;
+            let wr = match card {
+                // (A device of its own: a stuck encoder must not hold up the recording's.)
+                Some(card) => {
+                    let device = device_on(Some(&card)).ok_or("the graphics card can't be used")?;
+                    let mgr = manager_for(&device)?;
+                    Writer::with(Target::File(&out), w, h, fps, kbps, Some((device, mgr)), 0, setup)?
+                }
+                None => Writer::set_up(&out, w, h, fps, kbps, 0, setup)?,
+            };
             let name = wr.encoder_name();
             for i in 0..3i64 {
                 wr.write(&[90, (i * 60) as u8, 160, 255].repeat((w * h) as usize), i * frame, frame)?;
@@ -633,36 +685,71 @@ pub(crate) mod mf {
         made
     }
 
-    /// What makes a kind of video on this PC. (Found out once, at the first question.)
+    /// What makes a kind of video on this PC. A yes is found out once. A no is asked again after a
+    /// while: the encoder may only have been busy.
     pub struct Maker {
-        codec: Codec,
-        name: std::sync::OnceLock<Option<String>>,
-        asked: std::sync::atomic::AtomicBool,
+        find: fn() -> Option<String>,
+        known: std::sync::Mutex<Option<(Option<String>, std::time::Instant)>>,
+        asking: std::sync::atomic::AtomicBool,
     }
 
-    pub static H265: Maker = Maker::of(Codec::Hevc);
-    pub static AV1: Maker = Maker::of(Codec::Av1);
+    pub static H265: Maker = Maker::of(|| makes(None, Setup { codec: Codec::Hevc, tuned: true, ..OURS }, 640, 360, 30, 2000));
+    pub static AV1: Maker = Maker::of(|| makes(None, Setup { codec: Codec::Av1, tuned: true, ..OURS }, 640, 360, 30, 2000));
 
     impl Maker {
-        const fn of(codec: Codec) -> Maker {
-            Maker { codec, name: std::sync::OnceLock::new(), asked: std::sync::atomic::AtomicBool::new(false) }
+        const fn of(find: fn() -> Option<String>) -> Maker {
+            Maker { find, known: std::sync::Mutex::new(None), asking: std::sync::atomic::AtomicBool::new(false) }
         }
 
-        pub fn name(&self) -> Option<&str> {
-            self.name.get_or_init(|| makes(Setup { codec: self.codec, tuned: true, ..OURS }, 640, 360)).as_deref()
+        /// The last answer, and whether it still counts.
+        fn last(&self) -> (Option<Option<String>>, bool) {
+            match &*self.known.lock().unwrap_or_else(|e| e.into_inner()) {
+                Some((name, at)) => (Some(name.clone()), name.is_some() || at.elapsed() < std::time::Duration::from_secs(60)),
+                None => (None, false),
+            }
         }
 
-        /// The same without waiting: None while it's being found out. `then` runs once it is.
-        pub fn ask(&'static self, then: impl FnOnce() + Send + 'static) -> Option<Option<&'static str>> {
-            let known = self.name.get().map(|n| n.as_deref());
-            if known.is_none() && !self.asked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        pub fn name(&self) -> Option<String> {
+            if let (Some(name), true) = self.last() {
+                return name;
+            }
+            let name = (self.find)();
+            let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+            // (Another question may have found it meanwhile.)
+            if let Some((Some(found), _)) = &*known {
+                return Some(found.clone());
+            }
+            *known = Some((name.clone(), std::time::Instant::now()));
+            name
+        }
+
+        /// The last answer without waiting: None while the first is being found out. `then` runs when
+        /// there's a new one.
+        pub fn ask(&'static self, then: impl FnOnce() + Send + 'static) -> Option<Option<String>> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let (name, counts) = self.last();
+            if !counts && !self.asking.swap(true, SeqCst) {
                 std::thread::spawn(move || {
                     self.name();
+                    self.asking.store(false, SeqCst);
                     then();
                 });
             }
-            known
+            name
         }
+    }
+
+    #[test]
+    fn a_busy_encoder_is_asked_again_later() {
+        static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        let maker = Maker::of(|| (!BUSY.load(std::sync::atomic::Ordering::SeqCst)).then(|| "card".into()));
+        assert_eq!(maker.name(), None);
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(maker.name(), None, "asked again at once");
+        maker.known.lock().unwrap().as_mut().unwrap().1 = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(61)).unwrap();
+        assert_eq!(maker.name().as_deref(), Some("card"));
+        BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(maker.name().as_deref(), Some("card"), "a yes stays");
     }
 
     /// What `transcode` made.
@@ -1144,13 +1231,19 @@ pub(crate) mod mf {
 
     /// A graphics-card device that several threads can use.
     pub fn shared_device() -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Device> {
+        device_on(None)
+    }
+
+    /// The same on this graphics card.
+    fn device_on(card: Option<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Device> {
         use windows::core::Interface;
         use windows::Win32::Foundation::HMODULE;
-        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+        use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
         use windows::Win32::Graphics::Direct3D11::*;
         unsafe {
             let mut device: Option<ID3D11Device> = None;
-            D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None).ok()?;
+            let kind = if card.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
+            D3D11CreateDevice(card, kind, HMODULE::default(), D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None).ok()?;
             let device = device?;
             // The pipeline uses the device from several threads.
             if let Ok(mt) = device.cast::<ID3D11Multithread>() {
@@ -1315,9 +1408,10 @@ pub(crate) mod mf {
                     }
                 }
                 .map_err(|e| format!("Couldn't create the video file: {e}"))?;
-                // H.264 ends at 4096 pixels a side; bigger recordings are H.265.
-                let big = w.max(h) > 4096 || w as u64 * h as u64 > 9_437_184;
-                let setup = if big && setup.codec == Codec::H264 { Setup { codec: Codec::Hevc, ..setup } } else { setup };
+                // Encoder settings (ICodecAPI values handed over by the sink writer). For the kind that was
+                // asked for: replay's memory is sized for a fixed bitrate, on a very big screen too.
+                let params = encoder_params(setup, fps);
+                let setup = if too_big_for_h264(w, h) && setup.codec == Codec::H264 { Setup { codec: Codec::Hevc, ..setup } } else { setup };
                 let (kind, name, profile) = match setup.codec {
                     Codec::Wmv => (&MFVideoFormat_WMV3, "WMV 9", None),
                     Codec::Hevc => (&MFVideoFormat_HEVC, "H.265", Some(1)),
@@ -1335,8 +1429,6 @@ pub(crate) mod mf {
                 // (BT.601) below 1280 x 720 whatever the file says, which shifted colours.
                 let input = video_type(&MFVideoFormat_NV12, w, h, fps).map_err(|e| e.to_string())?;
                 input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w).map_err(|e| e.to_string())?;
-                // Encoder settings (ICodecAPI values handed over by the sink writer).
-                let params = encoder_params(setup, fps);
                 writer
                     .SetInputMediaType(stream, &input, params.as_ref())
                     // (Not every maker's encoder knows them.)
@@ -2674,6 +2766,9 @@ fn record_direct(
         Err(e) => return fail(e),
     };
     let (w, h) = d.size;
+    if extras.h265 && !h265_works(Some(d.device()), w, h, fps, bitrate_kbps) {
+        return fail(NO_H265.into());
+    }
     let writer = match mf::manager_for(d.device()).and_then(|m| mf::Writer::with(mf::Target::File(out), w, h, fps, bitrate_kbps, Some((d.device().clone(), m)), audio.sources().len(), extras.setup())) {
         Ok(wr) => wr,
         Err(e) => return fail(e),
@@ -3099,6 +3194,10 @@ fn encode_mp4(
             return Err(e);
         }
     };
+    if setup.codec == mf::Codec::Hevc && !h265_works(None, w, h, fps, bitrate_kbps) {
+        let _ = ready.send(Err(NO_H265.into()));
+        return Err(NO_H265.into());
+    }
     let writer = match mf::Writer::set_up(out, w, h, fps, bitrate_kbps, audio.sources().len(), setup) {
         Ok(wr) => wr,
         Err(e) => {
@@ -3314,7 +3413,7 @@ mod tests {
             eprintln!("Windows makes no H.265 here");
             return;
         }
-        assert!(h265_works(640, 360) && !h265_works(16, 16));
+        assert!(h265_works(None, 640, 360, 60, 5000) && !h265_works(None, 16, 16, 60, 5000));
         for (w, h) in [(2u32, 2u32), (16, 16), (64, 40), (130, 34), (160, 64), (200, 120), (322, 242), (854, 480), (1366, 768)] {
             let out = std::env::temp_dir().join(format!("sharecrab-h265-{}.mp4", crate::naming::random_u64()));
             let made = mf::Writer::set_up(&out, w, h, 30, 10_000, 0, Extras { h265: true, ..Default::default() }.setup()).and_then(|wr| {

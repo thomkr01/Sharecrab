@@ -157,12 +157,11 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
         crate::rec_native::start_with(region, fps, s.record_cursor, game, target.clone(), s.bitrate_for(w, h, fps), gif, plan.clone(), extras)
     };
     let wanted = !gif && s.video_codec == crate::settings::H265;
-    let native = match wanted && crate::rec_native::h265_works(w as u32, h as u32) {
-        true => start(true),
-        false => Err(String::new()),
+    let native = match start(wanted) {
+        // H.264 is there on every PC, up to its largest size.
+        Err(_) if wanted && !crate::rec_native::mf::too_big_for_h264(w as u32, h as u32) => start(false).inspect(|_| shared.send(Event::Failed("H.265 couldn't start here, so this recording is H.264.".into()))),
+        started => started,
     }
-    // H.264 is there on every PC.
-    .or_else(|_| start(false).inspect(|_| if wanted { shared.send(Event::Failed("H.265 couldn't start here, so this recording is H.264.".into())) }))
     .map_err(|e| format!("Couldn't start recording: {e}"))?;
     if !gif {
         let with = if sound.is_empty() { String::new() } else { format!(", sound: {}", sound.join(" + ")) };

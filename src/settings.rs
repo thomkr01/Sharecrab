@@ -988,14 +988,20 @@ fn own_folder(documents: &[PathBuf], temp: &Path) -> PathBuf {
 /// `record_mic` value meaning Windows' default microphone.
 pub const DEFAULT_MIC: &str = "Windows default microphone";
 
-/// The kinds of video a recording can be (`Settings::video_codec`).
-pub const H264: &str = "H.264";
-pub const H265: &str = "H.265";
+/// The kinds of video a recording can be (`Settings::video_codec`), under the names that Sharecrab up
+/// to 0.4.7 knows too: it takes any other as one that only ffmpeg makes.
+pub const H264: &str = "libx264";
+pub const H265: &str = "libx265";
+
+/// A kind of video as it's shown.
+pub fn codec_label(codec: &str) -> &'static str {
+    if codec == H265 { "H.265" } else { "H.264" }
+}
 
 /// The kind of video for a setting that names one of ffmpeg's encoders, as Sharecrab's settings did
 /// up to 0.4.7 and ShareX's do.
 pub fn codec_of(name: &str) -> &'static str {
-    if name == H265 || name.contains("265") || name.contains("hevc") { H265 } else { H264 }
+    if name.contains("265") || name.contains("hevc") { H265 } else { H264 }
 }
 
 fn read_codec<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -1462,12 +1468,14 @@ mod tests {
     /// Settings and ShareX files that name an encoder of ffmpeg's: the nearest kind there is now.
     #[test]
     fn older_encoder_names_become_the_nearest_kind() {
-        for (old, new) in [("libx264", H264), ("h264_nvenc", H264), ("libvpx-vp9", H264), ("libvpx", H264), ("libxvid", H264), ("", H264), ("libx265", H265), ("hevc_nvenc", H265), ("hevc_amf", H265), ("hevc_qsv", H265), (H264, H264), (H265, H265)] {
+        for (old, new) in [("libx264", H264), ("h264_nvenc", H264), ("libvpx-vp9", H264), ("libvpx", H264), ("libxvid", H264), ("", H264), ("libx265", H265), ("hevc_nvenc", H265), ("hevc_amf", H265), ("hevc_qsv", H265), (H264, H264), ("H.264", H264), ("H.265", H265), (H265, H265)] {
             assert_eq!(codec_of(old), new, "{old}");
         }
         // Settings with what is gone now still open, with everything else in them.
         let s: Settings = serde_json::from_str(r#"{"video_codec":"libx265","recorder_native":false,"record_crf":20,"record_preset":"slow","gif_stats_mode":"diff","record_fps":60}"#).unwrap();
         assert_eq!((s.video_codec.as_str(), s.record_fps), (H265, 60));
+        // 0.4.7 looks for these words.
+        assert_eq!((H264, H265), ("libx264", "libx265"));
     }
 
     #[test]
