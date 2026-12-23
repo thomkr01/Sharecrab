@@ -5663,7 +5663,8 @@ mod pages {
                     let folder = row()
                         .child(btn("Browse…").click(browse))
                         .children((!s.screenshots_folder.is_empty()).then(|| btn("Default").tip("Use Sharecrab's own folder again").click(own)));
-                    let example = format!("A folder per month or day inside it; now: {}", crate::naming::expand_folder(&s.subfolder_pattern, None));
+                    let now = crate::naming::expand_folder(&s.subfolder_pattern, None);
+                    let example = format!("A folder per month or day inside it; now: {}", if now.is_empty() { "none" } else { &now });
                     div()
                         .child(card("\u{E8B7}", "Screenshots folder", &s.screenshots_root().display().to_string(), folder))
                         .child(card("\u{E8F4}", "Subfolders", &example, field("subfolders", s.subfolder_pattern.clone(), App::put(cx, |s, v| s.subfolder_pattern = v)).width(120.0)))

@@ -162,6 +162,10 @@ fn remove_invalid(s: &str) -> String {
 }
 
 pub fn expand(pattern: &str, info: &NameInfo, counter: u64) -> String {
+    sanitize(&filled(pattern, info, counter))
+}
+
+fn filled(pattern: &str, info: &NameInfo, counter: u64) -> String {
     let (t, unix) = info.at.unwrap_or_else(taken_now);
     let process = sanitize_input(&info.process);
     let title: String = sanitize_input(&info.title).chars().take(MAX_TITLE_LENGTH).collect();
@@ -235,27 +239,29 @@ pub fn expand(pattern: &str, info: &NameInfo, counter: u64) -> String {
             }
         }
     }
-    sanitize(&out)
+    out
 }
 
 /// Make text safe as a file name: invalid characters are removed (SanitizeFileName with ""),
-/// then the name is cut to MAX_NAME_LENGTH characters.
+/// then the name is cut to MAX_NAME_LENGTH characters. A file has to have a name: a random one when
+/// nothing is left.
 pub fn sanitize(s: &str) -> String {
-    let cleaned: String = remove_invalid(s).chars().take(MAX_NAME_LENGTH).collect();
-    let cleaned = cleaned.trim().trim_end_matches('.').to_string();
-    if cleaned.is_empty() {
-        random_from(RANDOM_CHARS, 10)
-    } else {
-        cleaned
-    }
+    let cleaned = cleaned(s);
+    if cleaned.is_empty() { random_from(RANDOM_CHARS, 10) } else { cleaned }
 }
 
-/// Subfolder names may contain `/` to make nested folders. `at`: as in `NameInfo`.
+fn cleaned(s: &str) -> String {
+    let cleaned: String = remove_invalid(s).chars().take(MAX_NAME_LENGTH).collect();
+    cleaned.trim().trim_end_matches('.').to_string()
+}
+
+/// Subfolder names may contain `/` to make nested folders. One that comes to nothing is no folder.
+/// `at`: as in `NameInfo`.
 pub fn expand_folder(pattern: &str, at: Option<Taken>) -> String {
     let info = NameInfo { at, ..Default::default() };
     pattern
         .split(['/', '\\'])
-        .map(|part| expand(part, &info, 0))
+        .map(|part| cleaned(&filled(part, &info, 0)))
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join(std::path::MAIN_SEPARATOR_STR)
@@ -304,6 +310,11 @@ mod tests {
         let at = Some((Stamp { year: 2026, month: 3, day: 9, hour: 23, minute: 59, second: 58, millis: 7 }, 1773100798));
         assert_eq!(expand("%y-%mo-%d %h-%mi-%s %ms %unix", &NameInfo { at, ..Default::default() }, 0), "2026-03-09 23-59-58 007 1773100798");
         assert_eq!(expand_folder("%y/%mo", at), format!("2026{}03", std::path::MAIN_SEPARATOR));
+        // No folder, and not one with a random name.
+        for none in ["", " ", "/", "%pn", "..", "?/*"] {
+            assert_eq!(expand_folder(none, at), "", "{none}");
+        }
+        assert_eq!(expand_folder("%pn/%mo/", at), "03");
         let info = NameInfo { title: "  My Doc: draft?  ".into(), ..Default::default() };
         assert_eq!(expand("%t", &info, 0), "My_Doc_draft");
         let long = NameInfo { title: "x".repeat(80), ..Default::default() };
