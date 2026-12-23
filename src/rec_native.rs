@@ -1730,7 +1730,11 @@ pub(crate) mod mf {
             Ok(4 | 5) => return Some(9),
             _ => {}
         }
-        // Windows doesn't say it for H.264.
+        // Windows doesn't say it for VP9, only the colours that go with it.
+        if stored.GetGUID(&MF_MT_SUBTYPE) == Ok(MFVideoFormat_VP90) {
+            return (stored.GetUINT32(&MF_MT_VIDEO_PRIMARIES) == Ok(MFVideoPrimaries_BT709.0 as u32)).then_some(1);
+        }
+        // Nor for H.264.
         h264_header(&stored).map(|i| i.matrix)
     }
 
@@ -1791,7 +1795,9 @@ pub(crate) mod mf {
                 let matrix = stored_matrix(reader, stream).unwrap_or(2);
                 let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
                 let known = matches!(matrix, 1 | 2) || (h <= 576 && matches!(matrix, 5 | 6));
-                if full || !known {
+                // (Windows doesn't convert VP9 pictures without the graphics card.)
+                let vp9 = reader.GetNativeMediaType(stream, 0)?.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_VP90;
+                if full || !known || vp9 {
                     return Pictures::given(reader, stream, Some(crate::gpu::Yuv::new(matrix, full, h)));
                 }
             }
