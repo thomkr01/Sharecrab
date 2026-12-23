@@ -2,6 +2,7 @@
 //! actions. Actions wait for the person, so they stay off the thread that draws.
 
 use super::capture::{self, Plane};
+use super::scrollui;
 use super::window::{self, MAIN};
 use crate::actions::{self, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
 use crate::capture::Rect;
@@ -48,6 +49,9 @@ fn ask(what: Ask) {
 
 /// Ask the helper thread to run an action. `from_ui` hides the main window first.
 pub fn run(action: Action, from_ui: bool) {
+    if action == Action::ScrollingCapture && scrollui::finish_running() {
+        return;
+    }
     ask(Ask::Run(action, from_ui));
 }
 
@@ -86,8 +90,9 @@ pub fn call_off(since: Instant) -> bool {
 pub fn shutdown() {
     ask(Ask::Quit);
     let since = Instant::now();
-    // The helper thread waits for an area that is still being picked.
+    // The helper thread waits for an area that is still being picked, or a page that scrolls.
     while running() && !call_off(since) && since.elapsed().as_secs() < 180 {
+        scrollui::finish_running();
         std::thread::sleep(Duration::from_millis(10));
     }
     // The desktop gives the hotkeys back.
@@ -168,12 +173,13 @@ fn started_again(args: &[String]) {
 }
 
 /// The words for `--capture`, which a key of the desktop can be bound to.
-const CAPTURES: [(&str, Action); 8] = [
+const CAPTURES: [(&str, Action); 9] = [
     ("region", Action::Region),
     ("screen", Action::Fullscreen),
     ("window", Action::ActiveWindow),
     ("monitor", Action::ActiveMonitor),
     ("last-region", Action::LastRegion),
+    ("scrolling", Action::ScrollingCapture),
     ("text", Action::Ocr),
     ("qr", Action::QrScan),
     ("colour", Action::ColorPicker),
@@ -708,8 +714,15 @@ pub fn own_action(shared: &Arc<Shared>, action: Action, _: bool, _: bool) -> boo
     missing
 }
 
-pub fn own_capture(shared: &Arc<Shared>, action: Action, _: &Settings, _: NameInfo, _: bool) {
+pub fn own_capture(shared: &Arc<Shared>, action: Action, _: &Settings, front: NameInfo, _: bool) {
     match action {
+        Action::ScrollingCapture => {
+            if let Some(Picked { area, picture }) = pick_area(shared, Pick::Scrolling) {
+                if let Some(long) = scrollui::capture(shared, area, picture) {
+                    actions::finish(shared, Some(long), picked_info(area, front), false, "Scrolling capture");
+                }
+            }
+        }
         Action::ColorPicker => {
             let colour = on_frozen_screens(shared, |pictures, accent, mut cx| async move { sharecrab_picker::pick_colour(pictures, accent, &mut cx).await });
             if let Some(Some(colour)) = colour {

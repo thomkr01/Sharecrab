@@ -22,6 +22,10 @@ pub trait System {
     fn wheel(&self, turn: i32, sideways: bool) -> bool;
     fn shift_held(&self) -> bool;
     fn esc_held(&self) -> bool;
+    /// Whether Esc is heard here while the page has the keyboard. If not, it isn't promised.
+    fn hears_esc(&self) -> bool {
+        true
+    }
     fn main_button_held(&self) -> bool;
     /// The hotkey of the scrolling capture was pressed again. Asked in each round.
     fn asked_again(&self) -> bool;
@@ -115,9 +119,15 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
     let mut released_at: Option<std::time::Instant> = None;
     // The bar: progress and buttons, left out of the pictures. Without it, Esc and hotkeys still work.
     let has_bar = system.show_bar(area, auto);
+    if !has_bar && !auto && !system.hears_esc() {
+        // The person would have no way to end it. Sharecrab ends it where the page ends.
+        auto = true;
+        point_at_page(&mut moved_pointer);
+    }
     // The area outlined while it's captured, so it's clear what is being taken.
     let mut outline = Outline::new(S::glide, area, monitor, false);
-    shared.send(Event::Status("Scrolling capture: scroll for yourself or let Sharecrab scroll; Done or the same hotkey finishes, Esc keeps what's joined, Cancel throws it away.".into()));
+    let esc = if system.hears_esc() { " Esc keeps what's joined," } else { "" };
+    shared.send(Event::Status(format!("Scrolling capture: scroll for yourself or let Sharecrab scroll; Done or the same hotkey finishes,{esc} Cancel throws it away.")));
     let (mut notches, mut still) = (1i32, 0);
     let mut gap = false;
     let mut last_wheel = std::time::Instant::now();
@@ -469,6 +479,7 @@ mod tests {
         at: Cell<i32>,
         pointer: Cell<(i32, i32)>,
         has_bar: bool,
+        no_esc: bool,
         /// How far the person scrolls in each round, and after how many rounds they press the hotkey.
         by_hand: i32,
         rounds: Cell<i32>,
@@ -527,6 +538,9 @@ mod tests {
         fn esc_held(&self) -> bool {
             false
         }
+        fn hears_esc(&self) -> bool {
+            !self.no_esc
+        }
         fn main_button_held(&self) -> bool {
             false
         }
@@ -572,6 +586,15 @@ mod tests {
         assert!(system.rows().0 > first);
         assert!(img == page((first, system.rows().1)));
         assert_eq!(system.pointer(), (3, 4), "nobody touched it");
+    }
+
+    /// The person couldn't end it, so it goes by itself although they wanted to scroll.
+    #[test]
+    fn without_bar_and_esc_it_still_ends() {
+        let system = Pretend { no_esc: true, ..Default::default() };
+        let first = system.rows().0;
+        assert!(run(&system, true).unwrap() == page((first, system.rows().1)));
+        assert_eq!(system.rows().1, PAGE - (VIEW.1 - AREA.y - AREA.h));
     }
 
     #[test]

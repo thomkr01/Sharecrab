@@ -22,6 +22,7 @@ use sharecrab_linux::{Picture, Place, Screen, windows as system_windows};
 use desk::Area;
 use draw::Shared;
 use open::Panes;
+pub use open::{display_of, on_x11};
 use picking::{End, Picking};
 
 /// What the person chose.

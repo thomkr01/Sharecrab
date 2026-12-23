@@ -17,6 +17,7 @@ pub mod once;
 pub mod opener;
 pub mod pc;
 pub mod rec_native;
+pub mod scrollui;
 pub mod secrets;
 pub mod toast;
 pub mod viewplace;
@@ -44,7 +45,6 @@ pub fn offers(action: Action) -> bool {
         | Action::RecordGifActiveWindow
         | Action::SaveReplay
         | Action::VideoConverter
-        | Action::ScrollingCapture
         | Action::RegionLive
         | Action::MonitorTest
         | Action::MouseHighlighter
@@ -54,6 +54,7 @@ pub fn offers(action: Action) -> bool {
         | Action::Borderless
         | Action::BorderlessPicker
         | Action::TrayMenu => false,
+        Action::ScrollingCapture => scrollui::can(),
         // Only X11 tells where the windows and the pointer are, and lets a window stay in front.
         Action::ActiveWindow => front::can() != Can::No && windows::can() == Can::Yes,
         Action::ActiveMonitor | Action::PinRegion | Action::PinClipboard | Action::ClosePins => windows::can() == Can::Yes,
@@ -70,9 +71,14 @@ pub fn key_commands() -> Option<KeyCommands> {
     };
     match known {
         SOME => None,
-        WHEN_INSTALLED => Some((words::HOTKEYS_WHEN_INSTALLED, words::KEY_COMMANDS)),
-        _ => Some((words::NO_HOTKEYS, words::KEY_COMMANDS)),
+        WHEN_INSTALLED => Some((words::HOTKEYS_WHEN_INSTALLED, commands())),
+        _ => Some((words::NO_HOTKEYS, commands())),
     }
+}
+
+fn commands() -> &'static [(&'static str, &'static str)] {
+    let all = words::KEY_COMMANDS;
+    if offers(Action::ScrollingCapture) { all } else { &all[..all.len() - 1] }
 }
 
 /// What the desktop said last: asking it takes too long for each frame.
@@ -115,7 +121,6 @@ const LEFT_OUT: &[&str] = &[
     "Never take me out of fullscreen games",
     "Print",
     "Remove the background",
-    "Scrolling capture",
     "Show the quick task menu (choose each time)",
     "Window",
     "Window inspector",
@@ -134,6 +139,7 @@ pub fn shows(name: &str) -> bool {
     match name {
         words::STARTS => autostart::can(),
         "Pin to screen" => offers(Action::PinRegion),
+        "Scrolling capture" => offers(Action::ScrollingCapture),
         _ => !LEFT_OUT.contains(&name),
     }
 }

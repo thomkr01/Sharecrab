@@ -386,12 +386,10 @@ fn choose_theme(id: &str, custom: &str) -> usize {
 }
 
 /// The colours of the small windows and frames over the screen, which are always dark.
-#[cfg(windows)]
 pub fn screen_palette() -> Palette {
     with_theme(theme(), |t| t.shown(true))
 }
 
-#[cfg(windows)]
 pub fn screen_accent() -> Color32 {
     screen_palette().accent
 }

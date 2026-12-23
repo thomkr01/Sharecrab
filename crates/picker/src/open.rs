@@ -124,21 +124,25 @@ fn layer() -> WindowKind {
     })
 }
 
-/// GPUI's display for each screen. The name is the only thing that both know
-/// for sure: some desktops tell GPUI the same place for all displays.
+/// GPUI's display for each screen.
 fn displays(screens: &[Screen], cx: &App) -> Result<Vec<DisplayId>> {
-    let displays = cx.displays();
-    let find = |screen: &Screen| {
-        let name = Uuid::new_v5(&Uuid::NAMESPACE_DNS, screen.name.as_bytes());
-        displays
-            .iter()
-            .find(|display| display.uuid().is_ok_and(|uuid| uuid == name))
-            .map(|display| display.id())
-            .with_context(|| format!("there is no window for the screen {}", screen.name))
-    };
-    let found: Vec<_> = screens.iter().map(find).collect::<Result<_>>()?;
+    let found: Vec<_> = screens
+        .iter()
+        .map(|screen| display_of(screen, cx))
+        .collect::<Result<_>>()?;
     ensure!(!found.is_empty(), "no screen is on");
     Ok(found)
+}
+
+/// GPUI's display for a screen, on Wayland. The name is the only thing that both
+/// know for sure: some desktops tell GPUI the same place for all displays.
+pub fn display_of(screen: &Screen, cx: &App) -> Result<DisplayId> {
+    let name = Uuid::new_v5(&Uuid::NAMESPACE_DNS, screen.name.as_bytes());
+    cx.displays()
+        .iter()
+        .find(|display| display.uuid().is_ok_and(|uuid| uuid == name))
+        .map(|display| display.id())
+        .with_context(|| format!("there is no window for the screen {}", screen.name))
 }
 
 async fn open(

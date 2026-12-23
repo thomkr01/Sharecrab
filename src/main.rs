@@ -106,9 +106,7 @@ mod rec_native;
 mod replay;
 #[cfg(windows)]
 mod record;
-#[cfg(windows)]
 mod scroll;
-#[cfg(windows)]
 mod scrollcap;
 mod setsearch;
 mod settings;

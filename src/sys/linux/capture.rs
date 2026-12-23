@@ -15,14 +15,9 @@ pub struct Plane {
     finest: f64,
 }
 
-fn scale(s: &Screen) -> f64 {
-    // (Sizes are told in whole units, so the plain ratio is a little off.)
-    ((s.pixels.0 as f64 / s.place.width.max(1) as f64) * 120.0).round() / 120.0
-}
-
 impl Plane {
     pub fn new(screens: Vec<Screen>) -> Plane {
-        let finest = screens.iter().map(scale).fold(1.0, f64::max);
+        let finest = screens.iter().map(Screen::scale).fold(1.0, f64::max);
         let at = |units: i32| (units as f64 * finest).round() as i32;
         let rects = screens.iter().map(|s| Rect { x: at(s.place.x), y: at(s.place.y), w: s.pixels.0 as i32, h: s.pixels.1 as i32 }).collect();
         Plane { screens, rects, finest }
@@ -41,6 +36,16 @@ impl Plane {
 
     pub fn whole(&self) -> Rect {
         around(self.rects.iter().copied()).unwrap_or(Rect { x: 0, y: 0, w: 0, h: 0 })
+    }
+
+    /// The screen that the middle of this area is on, and its place on the plane.
+    pub fn screen_of(&self, r: Rect) -> Option<(&Screen, Rect)> {
+        self.screens().find(|(_, on)| on.contains(r.x + r.w / 2, r.y + r.h / 2)).or(self.screens().next())
+    }
+
+    /// Each screen, and its place on the plane.
+    pub fn screens(&self) -> impl Iterator<Item = (&Screen, Rect)> {
+        self.screens.iter().zip(self.rects.iter().copied())
     }
 
     /// An area from the picker.
@@ -70,7 +75,7 @@ impl Plane {
             let p = inside(i, part);
             return Some(image::imageops::crop_imm(&pictures.get(i)?.image, p.x as u32, p.y as u32, p.w as u32, p.h as u32).to_image());
         }
-        let &(base, _) = parts.iter().max_by(|a, b| scale(&self.screens[a.0]).total_cmp(&scale(&self.screens[b.0])))?;
+        let &(base, _) = parts.iter().max_by(|a, b| self.screens[a.0].scale().total_cmp(&self.screens[b.0].scale()))?;
         let desk = Desk::new(self.screens.clone());
         let area = around(parts.iter().map(|&(i, p)| {
             let p = inside(i, p);
@@ -91,7 +96,7 @@ impl Plane {
     }
 }
 
-fn within(r: &Rect, of: &Rect) -> bool {
+pub fn within(r: &Rect, of: &Rect) -> bool {
     r.intersect(of) == Some(*r)
 }
 
@@ -126,7 +131,7 @@ pub fn pictures() -> Option<Vec<Picture>> {
 
 /// Where each screen is, and its scale as dots per inch (96 at 100 %).
 pub fn monitor_list() -> Vec<(Rect, u32)> {
-    Plane::now().map(|p| p.rects.iter().zip(&p.screens).map(|(r, s)| (*r, (scale(s) * 96.0).round() as u32)).collect()).unwrap_or_default()
+    Plane::now().map(|p| p.rects.iter().zip(&p.screens).map(|(r, s)| (*r, (s.scale() * 96.0).round() as u32)).collect()).unwrap_or_default()
 }
 
 pub fn virtual_screen() -> Rect {
