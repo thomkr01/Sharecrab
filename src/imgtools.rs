@@ -7,7 +7,32 @@ use image::{DynamicImage, ImageDecoder, Rgba, RgbaImage};
 use moxcms::ColorProfile;
 use std::path::{Path, PathBuf};
 
-/// `name (what).ext` beside `src`, numbered when it's taken.
+/// A picture of something that was photographed over white and over black: the difference gives how
+/// see-through each pixel is. It's cut to what isn't fully see-through. None: all of it is.
+pub fn see_through(white: &RgbaImage, black: &RgbaImage) -> Option<RgbaImage> {
+    let mut out = RgbaImage::new(white.width(), white.height());
+    for ((o, w), b) in out.pixels_mut().zip(white.pixels()).zip(black.pixels()) {
+        let diff = (0..3).map(|c| w[c] as i32 - b[c] as i32).max().unwrap_or(0).clamp(0, 255);
+        let a = 255 - diff;
+        if a == 0 {
+            continue;
+        }
+        // Over black, a colour c with see-through a shows as c × a.
+        for c in 0..3 {
+            o[c] = ((b[c] as i32 * 255 + a / 2) / a).min(255) as u8;
+        }
+        o[3] = a as u8;
+    }
+    // Only as big as what's not fully see-through.
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for (x, y, p) in out.enumerate_pixels() {
+        if p[3] > 2 {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+    }
+    (x0 <= x1).then(|| imageops::crop_imm(&out, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image())
+}
+
 /// Make the corners outside a rounded window see-through (Windows 11 draws windows with round
 /// corners; the pixels there are whatever was behind the window). Edges are smoothed.
 #[cfg(any(windows, test))]
@@ -36,6 +61,7 @@ pub fn round_corners(img: &mut image::RgbaImage, radius: f32) {
     }
 }
 
+/// `name (what).ext` beside `src`, numbered when it's taken.
 pub fn beside(src: &Path, what: &str, ext: &str) -> PathBuf {
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "picture".into());
     let dir = src.parent().unwrap_or(Path::new("."));
@@ -1039,6 +1065,18 @@ mod colour_tests {
 
 #[cfg(test)]
 mod corner_tests {
+    /// A solid pixel, a shadow and nothing, each over white and over black.
+    #[test]
+    fn what_differs_over_white_and_black_is_see_through() {
+        let row = |px: [[u8; 3]; 3]| image::RgbaImage::from_fn(3, 1, |x, _| image::Rgba([px[x as usize][0], px[x as usize][1], px[x as usize][2], 255]));
+        let white = row([[10, 200, 30], [155, 155, 155], [255; 3]]);
+        let black = row([[10, 200, 30], [0; 3], [0; 3]]);
+        let out = super::see_through(&white, &black).unwrap();
+        assert_eq!(out.dimensions(), (2, 1), "cut to what's there");
+        assert_eq!((out.get_pixel(0, 0).0, out.get_pixel(1, 0).0), ([10, 200, 30, 255], [0, 0, 0, 100]));
+        assert!(super::see_through(&row([[255; 3]; 3]), &row([[0; 3]; 3])).is_none());
+    }
+
     /// Round window corners: the very corner is see-through, the middle and edges' centres aren't.
     #[test]
     fn round_corners_clear_only_the_corners() {

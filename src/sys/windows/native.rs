@@ -1877,27 +1877,7 @@ unsafe fn transparent_window(hwnd: HWND, r: Rect) -> Option<RgbaImage> {
     let white = shot(0x00FF_FFFF)?;
     let black = shot(0)?;
     std::thread::sleep(std::time::Duration::from_millis(30));
-    let mut out = RgbaImage::new(area.w as u32, area.h as u32);
-    for ((o, w), b) in out.pixels_mut().zip(white.pixels()).zip(black.pixels()) {
-        let diff = (0..3).map(|c| w[c] as i32 - b[c] as i32).max().unwrap_or(0).clamp(0, 255);
-        let a = 255 - diff;
-        if a == 0 {
-            continue;
-        }
-        // Over black, a colour c with see-through a shows as c × a.
-        for c in 0..3 {
-            o[c] = ((b[c] as i32 * 255 + a / 2) / a).min(255) as u8;
-        }
-        o[3] = a as u8;
-    }
-    // Only as big as what's not fully see-through.
-    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
-    for (x, y, p) in out.enumerate_pixels() {
-        if p[3] > 2 {
-            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-        }
-    }
-    (x0 <= x1).then(|| image::imageops::crop_imm(&out, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image())
+    crate::imgtools::see_through(&white, &black)
 }
 
 /// What is to be recorded. `game`: a fullscreen game, read through the driver, with no bar over it.

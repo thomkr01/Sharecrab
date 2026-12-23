@@ -13,7 +13,7 @@ use crate::tasks::{self, Event, Shared, Steps};
 use crate::updates::{held, FINISHING, FINISHING_TAKES};
 use gpui::AsyncApp;
 use image::RgbaImage;
-use sharecrab_linux::{front, instance, keys, notices, tray, Bound, Can, Change, Heard, Key, Listening, NoPicture, OtherWindow, Picture};
+use sharecrab_linux::{backdrop, front, instance, keys, notices, tray, Bound, Can, Change, Heard, Key, Listening, NoPicture, OtherWindow, Picture};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -747,9 +747,14 @@ pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
     })
 }
 
-/// A picture of the window in front, as it is on the screen.
+/// A picture of the window in front, as it is on the screen, or see-through with its shadow.
 pub fn window_picture(_: isize, r: Rect, s: &Settings, now: bool) -> Box<dyn FnOnce() -> Option<RgbaImage> + Send> {
     let cursor = s.show_cursor;
+    if s.window_transparent && super::composited() {
+        let both = backdrop::front().inspect_err(|e| crate::applog::line(&format!("Error: no see-through window: {e:#}"))).ok().flatten();
+        let picture = both.and_then(|[white, black]| crate::imgtools::see_through(&white, &black)).or_else(|| screen_picture(r, cursor));
+        return Box::new(move || picture);
+    }
     actions::now_or_later(now, move || screen_picture(r, cursor))
 }
 

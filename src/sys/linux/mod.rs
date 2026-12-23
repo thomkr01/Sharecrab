@@ -38,6 +38,8 @@ pub mod words;
 use super::KeyCommands;
 use crate::settings::Action;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Whether an action works here: one that can't isn't offered anywhere.
 pub fn offers(action: Action) -> bool {
@@ -59,6 +61,21 @@ pub fn offers(action: Action) -> bool {
         Action::TopMost => native::can_change(Change::OnTop),
         Action::Borderless | Action::BorderlessPicker => native::can_change(Change::Borderless),
         _ => true,
+    }
+}
+
+/// Whether X11 has a compositor, which mixes see-through windows with what is behind them. It can start
+/// later than Sharecrab, and asking takes too long for each frame.
+fn composited() -> bool {
+    static ASKED: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    match *asked {
+        Some((at, is)) if at.elapsed() < Duration::from_secs(5) => is,
+        _ => {
+            let is = sharecrab_linux::backdrop::can() == sharecrab_linux::Can::Yes;
+            *asked = Some((Instant::now(), is));
+            is
+        }
     }
 }
 
@@ -112,7 +129,6 @@ const LEFT_OUT: &[&str] = &[
     "Pictures from across a video (sheet)",
     "Convert a video",
     // Not made for Linux.
-    "Capture windows see-through, with their shadow",
     "Play capture sound",
     "Never take me out of fullscreen games",
     "Window",
@@ -132,6 +148,7 @@ pub fn shows(name: &str) -> bool {
         "Show the mouse pointer" => film::can(),
         "Network monitor" => ping::can(),
         "Print" => opener::can_print(),
+        "Capture windows see-through, with their shadow" => composited(),
         "Window inspector" => sharecrab_linux::around::can() == sharecrab_linux::Can::Yes,
         "Pin to screen" => offers(Action::PinRegion),
         "Scrolling capture" => scrollui::scrolls(),

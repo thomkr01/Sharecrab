@@ -81,6 +81,17 @@ pub fn is_offered() -> bool {
     }
 }
 
+/// Whether a compositor mixes see-through windows with what is behind them.
+pub fn is_composited(connection: &RustConnection) -> Result<bool> {
+    // (Nobody has a second X11 screen any more; more monitors are one.)
+    let name = "_NET_WM_CM_S0";
+    let atom = connection
+        .intern_atom(false, name.as_bytes())?
+        .reply()?
+        .atom;
+    Ok(connection.get_selection_owner(atom)?.reply()?.owner != x11rb::NONE)
+}
+
 /// Other depths are rare, and `pixels` reads only these.
 pub fn can() -> bool {
     connect().is_ok_and(|(connection, root)| {
