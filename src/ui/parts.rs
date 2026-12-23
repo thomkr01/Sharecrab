@@ -75,6 +75,11 @@ pub(crate) fn file_line(picture: Div, name: String, details: String, buttons: im
     row().gap(px(CARD_GAP)).child(picture).child(words).child(buttons)
 }
 
+/// A card with an icon and a title over what the caller adds.
+pub(crate) fn panel(i: &str, title: &str, sub: &str, body: impl IntoElement) -> Div {
+    card_box().child(card_head(i, title, sub)).child(div().mt(px(8.0)).pl(px(CARD_INDENT)).child(body))
+}
+
 /// Under the cards: the button that does the work, and what it's about to do.
 pub(crate) fn action_row(button: impl IntoElement, note: Option<String>) -> Div {
     wrap().gap(px(12.0)).child(button).children(note.map(small))

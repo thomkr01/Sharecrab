@@ -2202,7 +2202,7 @@ pub(crate) fn card_switch(id: &'static str, i: &str, title: &str, sub: &str, on:
 
 /// A card whose controls sit under its title (a row of buttons, a list of choices).
 pub(crate) fn card_below(i: &str, title: &str, sub: &str, body: impl IntoElement) -> Div {
-    setsearch::setting(title, sub, card_box().child(card_head(i, title, sub)).child(div().mt(px(8.0)).pl(px(CARD_INDENT)).child(body)))
+    setsearch::setting(title, sub, panel(i, title, sub, body))
 }
 
 /// A card that opens something when clicked (the arrow on the right says so).
@@ -3986,7 +3986,7 @@ pub(crate) mod capture_review {
 mod gallerypick;
 mod parts;
 pub use gallerypick::Picking;
-use parts::{bar_button, page_bar, under_bar, with_length};
+use parts::{bar_button, page_bar, panel, under_bar, with_length};
 pub(crate) use parts::{action_row, file_line, preview};
 
 mod home {
@@ -6289,7 +6289,7 @@ mod pages {
         let keys: Vec<u32> = std::iter::once(0).chain(KEYS.iter().copied()).collect();
         let key_names: Vec<SharedString> = keys.iter().map(|k| if *k == 0 { "None".into() } else { settings::key_name(*k).into() }).collect();
         // Drawn as columns, each as wide as its widest.
-        let mut columns: [Div; 8] = std::array::from_fn(|i| if i < 7 { col().flex_none() } else { col().flex_1().min_w(px(150.0)) });
+        let mut columns: [Div; 8] = std::array::from_fn(|i| if i < 7 { col().flex_none() } else { col().flex_1().min_w(px(100.0)) });
         for (i, (hk, same)) in s.hotkeys.iter().zip(repeats(&s.hotkeys)).enumerate() {
             let action = dropdown(format!("hotkey-action-{i}"), Action::ALL.iter().map(|a| a.label()), Action::ALL.iter().position(|a| *a == hk.action), at(cx, i, |h, k: usize| h.action = Action::ALL[k])).width(200.0);
             let values = keys.clone();
@@ -6314,12 +6314,14 @@ mod pages {
         // A new row starts without keys, so it never clashes with one that already works.
         let add = App::on(cx, |app, _, cx| app.edit(cx, |s| s.hotkeys.push(Hotkey { action: Action::ActiveMonitor, ctrl: false, alt: false, shift: false, win: false, key: 0 })));
         let reset = App::on(cx, |app, _, cx| app.edit(cx, |s| s.hotkeys = settings::default_hotkeys()));
-        div()
+        let rows = div()
             .children(taken)
-            .child(div().flex().gap(px(8.0)).children(columns))
-            .child(row().mt(px(6.0)).child(btn("➕ Add").click(add)).child(btn("Reset to defaults").click(reset)))
+            .child(div().flex().gap(px(6.0)).children(columns))
+            .child(row().mt(px(6.0)).child(btn("➕ Add").click(add)).child(btn("Reset to defaults").click(reset)));
+        div()
+            .child(panel("\u{E765}", "Your hotkeys", "What each key combination does.", rows))
             // The test build changes nothing in Windows.
-            .children((!cfg!(debug_assertions)).then(|| print_screen_card(cx).mt(px(12.0))))
+            .children((!cfg!(debug_assertions)).then(|| print_screen_card(cx)))
             .children(crate::native::adminkeys::possible().then(|| {
                 toggle(
                     cx,
@@ -6330,7 +6332,6 @@ mod pages {
                     s.admin_keys,
                     |s, v| s.admin_keys = v,
                 )
-                .mt(px(12.0))
             }))
     }
 
