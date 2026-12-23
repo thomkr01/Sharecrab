@@ -196,6 +196,12 @@ pub fn expand(pattern: &str, info: &NameInfo, counter: u64) -> String {
                 }
                 out += &f(arg);
                 i += consumed;
+                // No program: what parts it from the rest goes too.
+                if *name == "pn" && process.is_empty() && chars.get(i).is_some_and(|c| ['_', '-', ' '].contains(c)) {
+                    i += 1;
+                } else if *name == "pn" && process.is_empty() && i == chars.len() && out.ends_with(['_', '-', ' ']) {
+                    out.pop();
+                }
                 matched = true;
                 break;
             }
@@ -249,6 +255,12 @@ mod tests {
         let n = expand("%pn_%ra{10}", &info, 0);
         assert!(n.starts_with("firefox_"));
         assert_eq!(n.len(), 18);
+        // Without a program, nothing is left of its place.
+        for apart in ['_', '-', ' '] {
+            assert_eq!(expand(&format!("%pn{apart}%ra{{10}}"), &NameInfo::default(), 0).len(), 10);
+        }
+        assert_eq!(expand("a_%pn", &NameInfo::default(), 0), "a");
+        assert_eq!(expand("a_%pn_b", &NameInfo::default(), 0), "a_b");
         assert_eq!(expand("%y-%mo", &info, 0).len(), 7);
         // One that waited has the time it was taken at.
         let at = Some((Stamp { year: 2026, month: 3, day: 9, hour: 23, minute: 59, second: 58, millis: 7 }, 1773100798));

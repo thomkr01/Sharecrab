@@ -169,7 +169,7 @@ fn measure(name: &str, ctx: &mut Ctx) -> Option<(String, String)> {
         "file name pattern" => {
             let names: Vec<String> = (0..200).map(|_| expand(&s.name_pattern, &NameInfo::default(), 0)).collect();
             let ok = names.iter().all(|n| random_part(n, 10));
-            (if ok { "%ra{10}".into() } else { names[0].clone() }, format!("200 names made with the default settings, all 10 of ShareX's random characters: e.g. {}", names[0]))
+            (if ok { "%ra{10}".into() } else { names[0].clone() }, format!("200 names made with the default settings, without a program all 10 of ShareX's random characters: e.g. {}", names[0]))
         }
         "active window name pattern" => {
             let info = NameInfo { process: "firefox".into(), title: "A page".into(), width: 800, height: 600, ..Default::default() };
@@ -550,7 +550,9 @@ impl Ctx {
     }
 
     fn path_in_temp(&self, info: &crate::naming::NameInfo, window: bool) -> PathBuf {
-        crate::tasks::new_path(&self.settings_in_temp(), info, window, "png")
+        // (Only the window pattern has the program here, to tell which one was used.)
+        let s = Settings { name_pattern: "%ra{10}".into(), ..self.settings_in_temp() };
+        crate::tasks::new_path(&s, info, window, "png")
     }
 
     fn fixed_name_path(&self, info: &crate::naming::NameInfo) -> PathBuf {

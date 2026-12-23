@@ -798,8 +798,8 @@ pub fn run(start_sharex: bool, on_screen: bool, say: &dyn Fn(&str)) -> Report {
         aspect: "File names".into(),
         sharex: "%ra{10} (10 random letters/digits)".into(),
         sharecrab: d.name_pattern.clone(),
-        better: same(d.name_pattern == "%ra{10}"),
-        how: "ShareX's default name pattern from its code, Sharecrab's default".into(),
+        better: same(d.name_pattern == "%pn_%ra{10}"),
+        how: "ShareX's default name pattern from its code, Sharecrab's default (the same with the program in front)".into(),
     });
     if !r.charts.is_empty() {
         let p = dir.join("charts.png");

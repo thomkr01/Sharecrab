@@ -931,7 +931,9 @@ impl App {
                 let left: Vec<String> = app.before_view.drain(..).map(|v| v.item.file_name()).collect();
                 if !left.is_empty() {
                     let what = if let [one] = &left[..] { format!("{one} was") } else { format!("{} files were", left.len()) };
-                    app.say_at_next_start(format!("{what} not uploaded: Sharecrab closed before you answered. Every file is kept."), cx);
+                    // (The log gets no file names.)
+                    crate::applog::line(&format!("Error: closed with {} unanswered upload question{}", left.len(), s_of(left.len())));
+                    app.edit(cx, |s| s.at_next_start.push(format!("{what} not uploaded: Sharecrab closed before you answered. Every file is kept.")));
                 }
                 cx.quit();
             });

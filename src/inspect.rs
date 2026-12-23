@@ -92,8 +92,7 @@ pub fn window(hwnd: HWND) -> String {
             let n = GetClassNameW(w, b.as_mut_ptr(), b.len() as i32).max(0) as usize;
             String::from_utf16_lossy(&b[..n])
         };
-        let mut pid = 0;
-        let thread = GetWindowThreadProcessId(hwnd, &mut pid);
+        let thread = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
         let info = crate::capture::window_info(hwnd as _);
         let mut r: RECT = std::mem::zeroed();
         GetWindowRect(hwnd, &mut r);
@@ -121,7 +120,7 @@ pub fn window(hwnd: HWND) -> String {
         let _ = writeln!(o, "Title:       {}", text(hwnd));
         let _ = writeln!(o, "Class:       {}", class(hwnd));
         let _ = writeln!(o, "Handle:      0x{:X}", hwnd as usize);
-        let _ = writeln!(o, "Program:     {} (process {pid}, thread {thread})", if info.process.is_empty() { "?" } else { &info.process });
+        let _ = writeln!(o, "Program:     {} (process {}, thread {thread})", if info.process.is_empty() { "?" } else { &info.process }, info.pid);
         let _ = writeln!(o, "Place:       {}, {} to {}, {} ({} × {})", r.left, r.top, r.right, r.bottom, r.right - r.left, r.bottom - r.top);
         let _ = writeln!(o, "Inside:      {} × {}", c.right, c.bottom);
         let _ = writeln!(o, "DPI:         {dpi} ({}%)", dpi * 100 / 96);

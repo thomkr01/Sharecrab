@@ -27,6 +27,7 @@ impl Rect {
 #[derive(Clone, Debug, Default)]
 pub struct WindowInfo {
     pub process: String,
+    pub pid: u32,
     pub title: String,
 }
 
@@ -578,6 +579,35 @@ mod win {
             let title = String::from_utf16_lossy(&title[..n.max(0) as usize]);
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, &mut pid);
+            let mut process = program(pid);
+            // The frame around a Store app: the app itself is in it.
+            if process == "ApplicationFrameHost" {
+                let mut found = (pid, 0u32);
+                EnumChildWindows(hwnd, Some(another), &mut found as *mut (u32, u32) as LPARAM);
+                if found.1 != 0 {
+                    pid = found.1;
+                    process = program(pid);
+                }
+            }
+            WindowInfo { process, pid, title }
+        }
+    }
+
+    /// Finds the first window of another process than the one given.
+    unsafe extern "system" fn another(w: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
+        let found = &mut *(lp as *mut (u32, u32));
+        let mut pid = 0;
+        GetWindowThreadProcessId(w, &mut pid);
+        if pid != 0 && pid != found.0 {
+            found.1 = pid;
+            return 0;
+        }
+        1
+    }
+
+    /// A process's program, without its folder and ending.
+    fn program(pid: u32) -> String {
+        unsafe {
             let mut process = String::new();
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if !h.is_null() {
@@ -592,7 +622,7 @@ mod win {
                 }
                 CloseHandle(h);
             }
-            WindowInfo { process, title }
+            process
         }
     }
 

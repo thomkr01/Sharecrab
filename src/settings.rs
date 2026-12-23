@@ -506,6 +506,9 @@ pub struct Settings {
     /// An earlier version moved 10,000 to 6,000 after measuring a still picture only; put back once.
     #[serde(default)]
     pub bitrate_restored: bool,
+    /// The default file name got the program's name: settings saved before that get it once.
+    #[serde(default)]
+    pub program_in_name: bool,
     /// Text reading (OCROptions): language tag, enlargement before reading, one line, auto copy.
     pub ocr_language: String,
     pub ocr_scale: f32,
@@ -749,7 +752,7 @@ impl Default for Settings {
             editor_favorite_colors: Vec::new(),
             screenshots_folder: String::new(),
             subfolder_pattern: "%y-%mo".into(),
-            name_pattern: "%ra{10}".into(),
+            name_pattern: "%pn_%ra{10}".into(),
             name_pattern_window: "%pn_%ra{10}".into(),
             image_format: ImageFormat::Png,
             jpeg_quality: 90,
@@ -840,6 +843,7 @@ impl Default for Settings {
             sharp_gallery: false,
             shrink_png: true,
             bitrate_restored: true,
+            program_in_name: true,
             ocr_language: "en".into(),
             ocr_scale: 2.0,
             ocr_single_line: false,
@@ -1095,11 +1099,24 @@ impl Settings {
             s.lossless_default_applied = true;
             changed = true;
         }
+        changed |= s.name_the_program();
         changed |= s.add_text_hotkey(crate::native::hotkey_free);
         if changed {
             s.save();
         }
         s
+    }
+
+    /// Settings saved before new file names began with the program get that once, unless the pattern
+    /// was changed.
+    fn name_the_program(&mut self) -> bool {
+        if std::mem::replace(&mut self.program_in_name, true) {
+            return false;
+        }
+        if self.name_pattern == "%ra{10}" {
+            self.name_pattern = Settings::default().name_pattern;
+        }
+        true
     }
 
     /// Settings saved before the hotkey for reading text get it once, unless its keys are in use,
@@ -1345,6 +1362,21 @@ mod tests {
         old.add_text_hotkey(|_| false);
         assert!(old.hotkeys.is_empty());
         assert!(default_hotkeys().iter().any(|h| h.action == Action::Ocr) && Settings::default().text_hotkey_added);
+    }
+
+    #[test]
+    fn older_settings_name_the_program_once() {
+        let new = Settings::default().name_pattern;
+        for (before, after) in [("%ra{10}", new.as_str()), ("%y_%ra{10}", "%y_%ra{10}"), ("", "")] {
+            let mut s: Settings = serde_json::from_str(&format!(r#"{{"name_pattern": "{before}"}}"#)).unwrap();
+            assert!(s.name_the_program());
+            assert_eq!(s.name_pattern, after);
+            // Put back by hand, it stays.
+            s.name_pattern = "%ra{10}".into();
+            assert!(!s.name_the_program());
+            assert_eq!(s.name_pattern, "%ra{10}");
+        }
+        assert!(!Settings::default().name_the_program());
     }
 
     #[test]

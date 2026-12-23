@@ -31,7 +31,7 @@ pub fn line(msg: &str) {
         return;
     }
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_millis()).unwrap_or(0);
-    let text = format!("{}.{ms:03} - {}\r\n", crate::naming::now().text(), msg.replace(['\r', '\n'], " "));
+    let text = format!("{}.{ms:03} - {}\r\n", crate::naming::now().text(), without_names(msg).replace(['\r', '\n'], " "));
     let p = path();
     let key = p.display().to_string();
     let Ok(mut g) = FILE.lock() else { return };
@@ -42,6 +42,48 @@ pub fn line(msg: &str) {
     if let Some((_, f)) = g.as_mut() {
         let _ = f.write_all(text.as_bytes());
     }
+}
+
+/// A file's full path becomes its ending, "*.png": the name can hold a program's name or a window's
+/// title. Folders stay, and Sharecrab's source files, which a crash names.
+fn without_names(msg: &str) -> String {
+    let (mut out, mut rest) = (String::new(), msg);
+    while let Some((at, head)) = path_start(rest) {
+        let path = &rest[at..];
+        // Names have spaces too, so it's not clear where one ends: the last ending before a character
+        // that no name can have.
+        let most = path[head..].find(['"', '<', '>', '|', '?', '*', ':', '\n']).map_or(path.len(), |n| n + head);
+        let ending = path[..most].rmatch_indices('.').find_map(|(dot, _)| {
+            let ext = &path[dot + 1..most];
+            let ext = &ext[..ext.find(|c: char| !c.is_alphanumeric()).unwrap_or(ext.len())];
+            let folder = path[dot + 1 + ext.len()..].starts_with(['\\', '/']);
+            (ext.starts_with(char::is_alphabetic) && !folder).then_some((dot, ext))
+        });
+        out += &rest[..at];
+        rest = match ending {
+            Some((dot, ext)) if ext != "rs" => {
+                out += "*.";
+                out += ext;
+                &path[dot + 1 + ext.len()..]
+            }
+            _ => {
+                out += &path[..head];
+                &path[head..]
+            }
+        };
+    }
+    out + rest
+}
+
+/// Where the first full path begins, and how long its beginning is (C:\, or \\ in a network).
+fn path_start(text: &str) -> Option<(usize, usize)> {
+    let b = text.as_bytes();
+    let slash = |i: usize| matches!(b.get(i), Some(b'\\' | b'/'));
+    (0..b.len()).find_map(|i| {
+        let drive = b[i].is_ascii_alphabetic() && b.get(i + 1) == Some(&b':') && slash(i + 2) && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
+        let network = b[i..].starts_with(br"\\");
+        if drive { Some((i, 3)) } else { network.then_some((i, 2)) }
+    })
 }
 
 /// Write down a crash (where and why) before the program ends, so it can be sent along.
@@ -113,7 +155,8 @@ pub fn report(s: &crate::settings::Settings) -> String {
     let _ = writeln!(o);
     let _ = writeln!(o, "Log (last lines)");
     for l in last_lines(300) {
-        let _ = writeln!(o, "  {l}");
+        // (Lines of an earlier version have the names still.)
+        let _ = writeln!(o, "  {}", without_names(&l));
     }
     o
 }
@@ -158,6 +201,24 @@ pub fn windows_version() -> String {
 
 #[cfg(test)]
 mod report_tests {
+    #[test]
+    fn names_of_files_stay_out() {
+        for (line, kept) in [
+            (r"Region saved: C:\Users\me\Pictures\2026-12\firefox_aB3dE5fG7h.png", "Region saved: *.png"),
+            (r"Error: Couldn't save D:\My shots\My bank v1.2 (3).png: Access is denied. (os error 5).", "Error: Couldn't save *.png: Access is denied. (os error 5)."),
+            (r"Command line: C:\Program Files\Sharecrab\Sharecrab.exe --edit D:\a b\word_x.jpg /tray", "Command line: *.exe --edit *.jpg /tray"),
+            (r#""C:\a\Sharecrab.exe" "\\nas\shots\word_x.mp4""#, r#""*.exe" "*.mp4""#),
+            (r"\\?\C:\a\word_x.webp", r"\\?\*.webp"),
+            (r"Personal path: C:\Users\me\Documents\Sharecrab", r"Personal path: C:\Users\me\Documents\Sharecrab"),
+            (r"The drive of D:\my.shots\2026-12 is full. There's no room.", r"The drive of D:\my.shots\2026-12 is full. There's no room."),
+            ("Upload completed: https://files.catbox.moe/abc.png", "Upload completed: https://files.catbox.moe/abc.png"),
+            (r"CRASH in thread 'main' at C:\src\ui.rs:12: no", r"CRASH in thread 'main' at C:\src\ui.rs:12: no"),
+            ("Skjermbilde lagret: C:/bilder/\u{e6}\u{f8}\u{e5}/\u{e5}pen_x.png \u{2026}", "Skjermbilde lagret: *.png \u{2026}"),
+        ] {
+            assert_eq!(super::without_names(line), kept);
+        }
+    }
+
     /// The debug report says what matters and keeps secrets and folders out.
     #[test]
     fn report_keeps_secrets_out() {

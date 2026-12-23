@@ -220,15 +220,15 @@ pub(crate) fn video_args(s: &crate::settings::Settings, gif: bool) -> (Vec<Strin
 }
 
 /// `window`: record only this window; `region` is its frame.
-pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, window: Option<PickedWindow>) -> Result<Recording, String> {
+pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, window: Option<PickedWindow>, info: NameInfo) -> Result<Recording, String> {
     // Else the screen would be recorded where the window was.
     if window.is_some_and(|w| !w.shown()) {
         return Err("The window was closed or minimised before the recording started.".into());
     }
-    start_with(shared, region, gif, false, window)
+    start_with(shared, region, gif, false, window, info)
 }
 
-fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window: Option<PickedWindow>) -> Result<Recording, String> {
+fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window: Option<PickedWindow>, info: NameInfo) -> Result<Recording, String> {
     let s = shared.settings();
     if crate::tasks::nearly_full(&s.screenshots_root()) {
         return Err("There's no room for a recording.".into());
@@ -236,6 +236,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
     // H.264 needs even sizes.
     let w = (region.w / 2 * 2).max(2);
     let h = (region.h / 2 * 2).max(2);
+    let info = NameInfo { width: w as u32, height: h as u32, ..info };
     let fps = if gif { s.gif_fps.max(1) } else { s.record_fps.max(1) };
     let found = find_ffmpeg(&s.ffmpeg_path);
     // Our own recorder does H.264 video with sound (desktop and microphone) and GIFs. ffmpeg is
@@ -243,7 +244,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
     let needs_ffmpeg = !s.recorder_native || (!gif && s.video_codec != "libx264");
     if !needs_ffmpeg || found.is_none() {
         let ext = if gif { "gif" } else { "mp4" };
-        let target = crate::tasks::new_path(&s, &NameInfo { width: w as u32, height: h as u32, ..Default::default() }, false, ext);
+        let target = crate::tasks::new_path(&s, &info, false, ext);
         // GIFs are written directly, no video in between.
         let temp = target.clone();
         let plan = s.audio_plan();
@@ -290,7 +291,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
     }
     let (enc_args, video_ext) = video_args(&s, gif);
     let ext = if gif { "gif" } else { video_ext };
-    let target = crate::tasks::new_path(&s, &NameInfo { width: w as u32, height: h as u32, ..Default::default() }, false, ext);
+    let target = crate::tasks::new_path(&s, &info, false, ext);
     let temp = if gif {
         std::env::temp_dir().join(format!("sharecrab-{}.mp4", naming::random_u64()))
     } else {
@@ -369,8 +370,8 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
 }
 
 /// Record a whole monitor that a fullscreen game is on, without any picker.
-pub fn start_game(shared: &Arc<Shared>, monitor: Rect, gif: bool) -> Result<Recording, String> {
-    start_with(shared, monitor, gif, true, None)
+pub fn start_game(shared: &Arc<Shared>, monitor: Rect, gif: bool, info: NameInfo) -> Result<Recording, String> {
+    start_with(shared, monitor, gif, true, None, info)
 }
 
 /// Stop and throw the recording away.

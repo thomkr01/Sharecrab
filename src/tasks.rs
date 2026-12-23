@@ -1033,6 +1033,7 @@ pub fn after_capture(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, windo
 pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, window_capture: bool, source: &str, st: Steps) -> bool {
     let s = shared.settings();
     let img = image_steps(img, &st, &s);
+    let info = NameInfo { width: img.width(), height: img.height(), ..info };
     if st.analyze {
         start_analysis(shared.clone(), img.clone());
     }

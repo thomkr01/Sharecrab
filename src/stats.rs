@@ -969,7 +969,7 @@ impl View {
         let k = &self.key;
         let look = Look { recs: self.recs.iter().filter(|r| k.filter.keeps(r)).collect(), by_space: k.by_space, span: k.span, range: k.filter.range, today: k.today };
         let copies: Vec<u64> = look.recs.iter().filter(|r| r.copy).map(|r| r.bytes).collect();
-        let mut notes = vec!["Click a part of a diagram to filter by it; the buttons at the top take filters away again.".to_string(), "Sizes are those noted in the history; files moved or deleted since are still counted. A program's name is in the file name when its window was captured.".to_string()];
+        let mut notes = vec!["Click a part of a diagram to filter by it; the buttons at the top take filters away again.".to_string(), "Sizes are those noted in the history; files moved or deleted since are still counted. A program is known when its name is in the file name.".to_string()];
         if !copies.is_empty() {
             notes.insert(0, format!("{} captures are on this PC twice, in different folders; the second copies take {}. They count as one capture each.", copies.len(), human_size(copies.iter().sum())));
         }
