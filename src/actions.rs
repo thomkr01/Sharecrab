@@ -381,7 +381,10 @@ pub fn finish_with(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaIm
     // Windows would pull a fullscreen game out of fullscreen: no menus, windows, editor or pin then.
     let in_game = s.never_leave_fullscreen && crate::gamecap::fullscreen_foreground().is_some();
     let mut steps = tasks::Steps::from(&s);
-    if s.quick_task_menu && !in_game {
+    let menu = s.quick_task_menu && !in_game;
+    // The menu comes once the picture is there: it could be in one that is read from the screen.
+    let picture = if menu { now_or_later(true, picture) } else { Box::new(picture) };
+    if menu {
         match native::quick_task_menu() {
             Some(chosen) => steps = chosen,
             None => return,
