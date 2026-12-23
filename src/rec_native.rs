@@ -613,13 +613,21 @@ pub(crate) mod mf {
     /// (measured on an NVIDIA card); a clip where everything moves stays the same. Fewer key
     /// pictures save more, but only the converter has them: a recording of a still screen gets two
     /// pictures a second, so its key pictures would be too far apart to cut at.
+    ///
+    /// No encoder stores pictures out of order (no B-pictures): with them Windows' writer gives
+    /// wrong times to pictures that stay up unevenly long, as on a still screen. The encoder on the
+    /// processor uses them unasked.
     fn encoder_params(setup: Setup, fps: u32) -> Option<IMFAttributes> {
         let spec = std::env::var("SHARECRAB_ENC").unwrap_or_else(|_| match (setup.codec, setup.tuned) {
             (Codec::H264 | Codec::Hevc, true) => format!("{TUNED},rc=2,gop={}", fps * 2),
-            (Codec::Hevc, false) => "rc=2".into(),
+            (Codec::Hevc, false) => "rc=2,b=0".into(),
             (_, true) => TUNED.into(),
+            (Codec::H264, false) => "b=0".into(),
             _ => String::new(),
         });
+        // (For tests of videos whose pictures are stored out of order.)
+        #[cfg(test)]
+        let spec = if REORDER.get() { "b=2".to_string() } else { spec };
         if spec.is_empty() {
             return None;
         }
@@ -649,9 +657,8 @@ pub(crate) mod mf {
         }
     }
 
-    /// The converter's encoder settings: best quality for the time. No B-pictures: with them
-    /// Windows' writer gives pictures that stay up unevenly long each other's times, and two of them
-    /// were worth 0.05 dB (PARITY.md). A quality-based rate (rc=3) was worse.
+    /// The converter's encoder settings: best quality for the time. (Two B-pictures were worth
+    /// 0.05 dB, PARITY.md: not for wrong times. A quality-based rate, rc=3, was worse.)
     const TUNED: &str = "qvs=100,b=0";
 
     /// The best Windows Media Audio type the encoder offers for 48 kHz stereo.
@@ -1863,8 +1870,33 @@ pub(crate) mod mf {
         }
     }
 
+    #[cfg(test)]
+    thread_local!(static REORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+    /// Pictures that stay up unevenly long keep their own times, also from the encoder on the
+    /// processor (which very small pictures go to).
+    #[test]
+    fn uneven_pictures_keep_their_times() {
+        let _s = Session::start().unwrap();
+        let file = std::env::temp_dir().join(format!("sharecrab-times-{}.mp4", crate::naming::random_u64()));
+        let writer = Writer::new(&file, 64, 64, 30, 500, 0).unwrap();
+        let times = [0i64, 5_000_000, 5_333_333, 5_666_666, 10_666_666, 11_000_000, 16_000_000, 16_333_333, 16_666_666];
+        for (n, t) in times.windows(2).enumerate() {
+            writer.write(&[20 + 20 * n as u8; 64 * 64 * 4], t[0], t[1] - t[0]).unwrap();
+        }
+        writer.finish().unwrap();
+        let mut seen = Vec::new();
+        decode_from(&file, 0, |_, _, _, t| {
+            seen.push(t);
+            true
+        })
+        .unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert!(seen.len() == 8 && seen.iter().zip(times).all(|(a, b)| a.abs_diff(b) < 10_000), "{seen:?}");
+    }
+
     /// A trim without encoding keeps every picture, also where they're stored out of order: by
-    /// Sharecrab's own writer, and by Windows' encoder on the processor as it comes.
+    /// Sharecrab's own writer, and by Windows' encoder on the processor with two B-pictures.
     #[test]
     fn a_trim_keeps_every_picture() {
         let _s = Session::start().unwrap();
@@ -1873,11 +1905,13 @@ pub(crate) mod mf {
         for name in ["own", "software", "keyed"] {
             let (w, h, keyed) = (if name == "own" { 64 } else { 128 }, if name == "own" { 64 } else { 72 }, name == "keyed");
             let file = std::env::temp_dir().join(format!("sharecrab-trim-{name}-{}.mp4", crate::naming::random_u64()));
+            REORDER.set(name != "keyed");
             let writer = match name {
                 "own" => Writer::new(&file, w, h, 30, 500, 1),
                 _ => Writer::with(Target::File(&file), w, h, 30, 2000, None, 1, Setup { tuned: keyed, ..OURS }),
             };
             let writer = writer.unwrap();
+            REORDER.set(false);
             // Sound in every second half second, so that where it starts says whether it's in step.
             for n in 0..90i64 {
                 writer.write(&[shade(n), shade(n), shade(n), 255].repeat((w * h) as usize), n * 333_333, 333_333).unwrap();
