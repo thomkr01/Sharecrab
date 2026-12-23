@@ -116,6 +116,16 @@ pub fn do_action(shared: Arc<Shared>, action: Action, from_ui: bool) {
     }
 }
 
+/// A colour was picked from the screen: it's copied as #RRGGBB and said.
+pub fn picked_colour(shared: &Arc<Shared>, [r, g, b]: [u8; 3]) {
+    let hex = format!("#{r:02X}{g:02X}{b:02X}");
+    let shared = shared.clone();
+    tasks::after_saves(move || {
+        let copied = tasks::copy_text(&hex);
+        shared.send(Event::ColorPicked(hex, copied));
+    });
+}
+
 /// A capture waits out its delay.
 static DELAYED: AtomicBool = AtomicBool::new(false);
 

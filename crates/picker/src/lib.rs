@@ -14,7 +14,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::Result;
 use gpui::{AppContext as _, AsyncApp, ImageFrame, RenderImage};
 use image::RgbaImage;
-use sharecrab_linux::{Picture, Place, windows as system_windows};
+use sharecrab_linux::{Picture, Place, Screen, windows as system_windows};
 
 use desk::Area;
 use draw::Shared;
@@ -42,8 +42,36 @@ pub fn windows(cx: &AsyncApp) -> Vec<Place> {
 /// Shows the pictures of all screens and waits until the person has chosen.
 /// `None` if they called it off. `accent` is the colour of the frame.
 pub async fn pick(
-    mut pictures: Vec<Picture>,
+    pictures: Vec<Picture>,
     windows: Vec<Place>,
+    accent: u32,
+    cx: &mut AsyncApp,
+) -> Result<Option<Picked>> {
+    choose(
+        pictures,
+        move |screens| Picking::new(screens, windows),
+        accent,
+        cx,
+    )
+    .await
+}
+
+/// The same pictures, to take the colour of one pixel from: red, green and blue.
+pub async fn pick_colour(
+    pictures: Vec<Picture>,
+    accent: u32,
+    cx: &mut AsyncApp,
+) -> Result<Option<[u8; 3]>> {
+    let picked = choose(pictures, Picking::one_pixel, accent, cx).await?;
+    Ok(picked.and_then(|picked| {
+        let pixel = picked.image.pixels().next()?;
+        Some([pixel[0], pixel[1], pixel[2]])
+    }))
+}
+
+async fn choose(
+    mut pictures: Vec<Picture>,
+    picking: impl FnOnce(Vec<Screen>) -> Picking,
     accent: u32,
     cx: &mut AsyncApp,
 ) -> Result<Option<Picked>> {
@@ -70,7 +98,7 @@ pub async fn pick(
         .await?;
     let (ended, end) = async_channel::bounded(1);
     let shared = cx.new(|_| Shared {
-        picking: Picking::new(screens, windows),
+        picking: picking(screens),
         frames: frames.clone(),
         accent,
     });

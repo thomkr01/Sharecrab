@@ -50,4 +50,5 @@ pub const HELP_WINDOW: &str = "click a window to take it";
 pub const HELP_KEYS: &str = "arrow keys = one pixel";
 pub const HELP_WHOLE: &str = "Enter = whole screen";
 pub const HELP_CANCEL: &str = "Esc = cancel";
+pub const HELP_COLOUR: &str = "Click or Enter = pick this colour (copied as #RRGGBB)";
 pub const HELP_BETWEEN: &str = "  \u{b7}  ";

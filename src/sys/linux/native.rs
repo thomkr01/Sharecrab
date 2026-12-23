@@ -8,8 +8,9 @@ use crate::capture::Rect;
 use crate::naming::NameInfo;
 use crate::settings::{Action, Hotkey, Settings};
 use crate::tasks::{self, Event, Shared, Steps};
+use gpui::AsyncApp;
 use image::RgbaImage;
-use sharecrab_linux::{front, instance, keys, notices, tray, Bound, Can, Heard, Key, Listening, NoPicture};
+use sharecrab_linux::{front, instance, keys, notices, tray, Bound, Can, Heard, Key, Listening, NoPicture, Picture};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -147,7 +148,7 @@ fn started_again(args: &[String]) {
 }
 
 /// The words for `--capture`, which a key of the desktop can be bound to.
-const CAPTURES: [(&str, Action); 7] = [
+const CAPTURES: [(&str, Action); 8] = [
     ("region", Action::Region),
     ("screen", Action::Fullscreen),
     ("window", Action::ActiveWindow),
@@ -155,6 +156,7 @@ const CAPTURES: [(&str, Action); 7] = [
     ("last-region", Action::LastRegion),
     ("text", Action::Ocr),
     ("qr", Action::QrScan),
+    ("colour", Action::ColorPicker),
 ];
 
 /// `--capture <what>`: a capture without the window.
@@ -583,33 +585,47 @@ pub fn screen_picture(r: Rect, cursor: bool) -> Option<RgbaImage> {
     capture::grab(r, cursor)
 }
 
-/// An area of the frozen screens, picked by the person. None: called off, or the screens can't be read.
-pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
+/// Shows the frozen screens with `picker` and waits for what it gives back. None: the screens can't be
+/// read, or the picker failed; both are said.
+fn on_frozen_screens<T, F>(shared: &Arc<Shared>, picker: impl FnOnce(Vec<Picture>, u32, AsyncApp) -> F + Send + 'static) -> Option<T>
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = Result<T, sharecrab_linux::Error>> + 'static,
+{
     let Some(pictures) = capture::pictures() else {
         shared.send(Event::Failed(why_unread()));
         return None;
     };
-    let plane = Plane::new(pictures.iter().map(|p| p.screen.clone()).collect());
     let (tell, told) = channel();
     let accent = {
         let [r, g, b, _] = crate::icons::pal().accent.to_srgba_unmultiplied();
         u32::from_be_bytes([0, r, g, b])
     };
     window::later(move |cx| {
-        cx.spawn(async move |cx| {
-            let windows = if pick == Pick::Area { Vec::new() } else { sharecrab_picker::windows(cx) };
-            let _ = tell.send(sharecrab_picker::pick(pictures, windows, accent, cx).await);
+        let picking = picker(pictures, accent, cx.clone());
+        cx.spawn(async move |_| {
+            let _ = tell.send(picking.await);
         })
         .detach();
     });
     match told.recv() {
-        Ok(Ok(picked)) => picked.map(|p| Picked { area: plane.rect_of(p.area), picture: p.image }),
+        Ok(Ok(picked)) => Some(picked),
         Ok(Err(e)) => {
             shared.send(Event::Failed(format!("The area picker couldn't open: {e:#}.")));
             None
         }
         Err(_) => None,
     }
+}
+
+/// An area of the frozen screens, picked by the person. None: called off, or the screens can't be read.
+pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
+    let (plane, picked) = on_frozen_screens(shared, move |pictures, accent, mut cx| async move {
+        let plane = Plane::new(pictures.iter().map(|p| p.screen.clone()).collect());
+        let windows = if pick == Pick::Area { Vec::new() } else { sharecrab_picker::windows(&cx) };
+        Ok((plane, sharecrab_picker::pick(pictures, windows, accent, &mut cx).await?))
+    })?;
+    picked.map(|p| Picked { area: plane.rect_of(p.area), picture: p.image })
 }
 
 /// A picture of the window in front, as it is on the screen.
@@ -667,8 +683,16 @@ pub fn own_action(shared: &Arc<Shared>, action: Action, _: bool, _: bool) -> boo
     missing
 }
 
-pub fn own_capture(shared: &Arc<Shared>, _: Action, _: &Settings, _: NameInfo, _: bool) {
-    shared.send(Event::Failed(UNREAD.into()));
+pub fn own_capture(shared: &Arc<Shared>, action: Action, _: &Settings, _: NameInfo, _: bool) {
+    match action {
+        Action::ColorPicker => {
+            let colour = on_frozen_screens(shared, |pictures, accent, mut cx| async move { sharecrab_picker::pick_colour(pictures, accent, &mut cx).await });
+            if let Some(Some(colour)) = colour {
+                actions::picked_colour(shared, colour);
+            }
+        }
+        _ => shared.send(Event::Failed(UNREAD.into())),
+    }
 }
 
 // Recording isn't made yet for Linux.

@@ -45,7 +45,6 @@ pub fn offers(action: Action) -> bool {
         | Action::VideoConverter
         | Action::ScrollingCapture
         | Action::RegionLive
-        | Action::ColorPicker
         | Action::MonitorTest
         | Action::MouseHighlighter
         | Action::ActionsToolbar

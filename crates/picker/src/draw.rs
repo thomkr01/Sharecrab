@@ -229,11 +229,16 @@ impl Brush {
     fn new(part: Part, shared: &Entity<Shared>, window: &Window, cx: &App) -> Self {
         let state = shared.read(cx);
         let (width, height) = state.picking.desk.screens()[part.screen].pixels;
-        let mut help = vec![look::HELP_DRAG];
-        if state.picking.can_take_windows() {
-            help.push(look::HELP_WINDOW);
-        }
-        help.extend([look::HELP_KEYS, look::HELP_WHOLE, look::HELP_CANCEL]);
+        let help = if state.picking.takes_one_pixel() {
+            vec![look::HELP_COLOUR, look::HELP_KEYS, look::HELP_CANCEL]
+        } else {
+            let mut help = vec![look::HELP_DRAG];
+            if state.picking.can_take_windows() {
+                help.push(look::HELP_WINDOW);
+            }
+            help.extend([look::HELP_KEYS, look::HELP_WHOLE, look::HELP_CANCEL]);
+            help
+        };
         Self {
             part,
             scale: window.scale_factor(),

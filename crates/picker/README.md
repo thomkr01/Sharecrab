@@ -9,6 +9,9 @@ It gives back the chosen area and its picture.
 
 `None` means that the person called it off.
 
+`pick_colour` shows the same pictures and gives back the colour of one pixel:
+a click or Enter takes the pixel that the arrow keys or the mouse point at.
+
 ## Its parts
 
 | File | What it does | Knows GPUI | Knows the system |
@@ -51,5 +54,5 @@ does not ask for the name of the desktop.
 
 ## Not in this version
 
-The wheel does not start a scrolling capture, and there is no mode that picks
-only a colour. The place of a click is not given back.
+The wheel does not start a scrolling capture. The place of a click is not given
+back.

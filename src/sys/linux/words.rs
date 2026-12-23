@@ -25,4 +25,5 @@ pub const KEY_COMMANDS: &[(&str, &str)] = &[
     ("sharecrab --capture last-region", "Capture last region"),
     ("sharecrab --capture text", "Capture text (OCR)"),
     ("sharecrab --capture qr", "Scan a QR code"),
+    ("sharecrab --capture colour", "Pick a colour from the screen"),
 ];

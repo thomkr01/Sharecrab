@@ -25,6 +25,8 @@ pub struct Picking {
     mouse: Option<Spot>,
     keyed: Keyed,
     end: Option<End>,
+    /// One pixel is chosen, not an area.
+    one_pixel: bool,
 }
 
 /// What the arrow keys did.
@@ -49,7 +51,31 @@ impl Picking {
             mouse: None,
             keyed: Keyed::default(),
             end: None,
+            one_pixel: false,
         }
+    }
+
+    /// For a colour: a click or Enter takes the pixel that is pointed at.
+    pub fn one_pixel(screens: Vec<Screen>) -> Self {
+        Self {
+            one_pixel: true,
+            ..Self::new(screens, Vec::new())
+        }
+    }
+
+    pub fn takes_one_pixel(&self) -> bool {
+        self.one_pixel
+    }
+
+    fn take_spot(&mut self) {
+        let Some(spot) = self.spot else {
+            return;
+        };
+        let area = Area {
+            screen: spot.screen,
+            part: Rect::from_edges(spot.x, spot.y, spot.x + 1, spot.y + 1),
+        };
+        self.end.get_or_insert(End::Chosen(area));
     }
 
     pub fn spot(&self) -> Option<Spot> {
@@ -143,11 +169,17 @@ impl Picking {
     }
 
     pub fn press(&mut self) {
+        if self.one_pixel {
+            return;
+        }
         self.start = self.spot;
         self.keyed.area = false;
     }
 
     pub fn release(&mut self, slack: i32) {
+        if self.one_pixel {
+            return self.take_spot();
+        }
         // Without a start the drag was called off while the button was down.
         let (Some(start), Some(spot)) = (self.start, self.spot) else {
             return;
@@ -162,7 +194,11 @@ impl Picking {
         self.end.get_or_insert(End::Chosen(area));
     }
 
+    /// Enter.
     pub fn take_whole(&mut self) {
+        if self.one_pixel {
+            return self.take_spot();
+        }
         self.end.get_or_insert(End::Chosen(self.desk.whole()));
     }
 

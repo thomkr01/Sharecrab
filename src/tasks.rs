@@ -73,7 +73,6 @@ pub enum Event {
     /// QR codes read from the screen.
     QrFound(Vec<String>),
     /// A colour picked from the screen (#RRGGBB), and whether it was copied.
-    #[cfg(windows)]
     ColorPicked(String, bool),
     /// A capture or recording that its folder couldn't take.
     NotSaved(Box<NotSaved>),

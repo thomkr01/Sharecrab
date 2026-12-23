@@ -213,7 +213,6 @@ impl App {
                         }
                     }
                 }
-                #[cfg(windows)]
                 Event::ColorPicked(hex, copied) => {
                     self.toast(if copied { format!("Colour {hex} copied") } else { format!("Colour {hex}: couldn't copy it to the clipboard.") }, !copied);
                     crate::native::message(if copied { "Colour copied" } else { "Colour picked" }, &hex);

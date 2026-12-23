@@ -1580,12 +1580,7 @@ pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &crate::setti
                 if let Some((screen, full)) = whole_screen(shared) {
                     if let Some((x, y)) = pick_point(&full, screen) {
                         let p = full.get_pixel((x - screen.x) as u32, (y - screen.y) as u32);
-                        let hex = format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2]);
-                        let shared = shared.clone();
-                        tasks::after_saves(move || {
-                            let copied = tasks::copy_text(&hex);
-                            shared.send(Event::ColorPicked(hex, copied));
-                        });
+                        crate::actions::picked_colour(shared, [p[0], p[1], p[2]]);
                     }
                 }
             }
