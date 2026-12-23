@@ -50,10 +50,10 @@ use std::time::{Duration, Instant};
 
 /// Whether an action works here: one that can't isn't offered anywhere.
 pub fn offers(action: Action) -> bool {
-    use sharecrab_linux::{around, windows, Can, Change};
+    use sharecrab_linux::{around, Can, Change};
     match action {
         Action::RecordVideo | Action::RecordGif | Action::StopRecording | Action::PauseRecording | Action::AbortRecording | Action::RecordCustomRegion | Action::RecordGifCustomRegion => film::can(),
-        Action::RecordActiveWindow | Action::RecordGifActiveWindow => film::can() && windows::can() == Can::Yes,
+        Action::RecordActiveWindow | Action::RecordGifActiveWindow => film::can() && around::can() == Can::Yes,
         // Not made yet for Linux.
         Action::SaveReplay => false,
         Action::ScrollingCapture => scrollui::can(),

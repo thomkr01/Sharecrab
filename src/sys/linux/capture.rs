@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 pub struct Plane {
     screens: Vec<Screen>,
     rects: Vec<Rect>,
-    finest: f64,
 }
 
 impl Plane {
@@ -22,7 +21,7 @@ impl Plane {
         let finest = screens.iter().map(Screen::scale).fold(1.0, f64::max);
         let at = |units: i32| (units as f64 * finest).round() as i32;
         let rects = screens.iter().map(|s| Rect { x: at(s.place.x), y: at(s.place.y), w: s.pixels.0 as i32, h: s.pixels.1 as i32 }).collect();
-        Plane { screens, rects, finest }
+        Plane { screens, rects }
     }
 
     pub fn now() -> Option<Plane> {
@@ -63,10 +62,15 @@ impl Plane {
     }
 
     /// A place in the desktop's own units.
-    pub fn rect_of_place(&self, p: Place) -> Rect {
-        let at = |units: i32| (units as f64 * self.finest).round() as i32;
-        let (x, y) = (at(p.x), at(p.y));
-        Rect { x, y, w: at(p.x + p.width as i32) - x, h: at(p.y + p.height as i32) - y }
+    pub fn rect_of_place(&self, p: Place) -> Option<Rect> {
+        let p = Rect { x: p.x, y: p.y, w: p.width as i32, h: p.height as i32 };
+        around(self.screens().filter_map(|(s, on)| {
+            let shown = p.intersect(&Rect { x: s.place.x, y: s.place.y, w: s.place.width as i32, h: s.place.height as i32 })?;
+            let at = |units: i32| (units as f64 * s.scale()).round() as i32;
+            let (x, y) = (at(shown.x - s.place.x), at(shown.y - s.place.y));
+            let part = Rect { x: on.x + x, y: on.y + y, w: at(shown.x + shown.w - s.place.x) - x, h: at(shown.y + shown.h - s.place.y) - y };
+            part.intersect(&on)
+        }))
     }
 
     /// The picture of an area of the plane.
@@ -185,7 +189,7 @@ pub fn window_rect(w: Window) -> Option<Rect> {
         Window::Raised(place) => place,
     };
     let plane = Plane::now()?;
-    plane.rect_of_place(place).intersect(&plane.whole())
+    plane.rect_of_place(place)
 }
 
 /// The windows of the last list, each with what the desktop knows it by.
@@ -252,5 +256,14 @@ mod tests {
         assert_eq!(r, Rect { x: -2, y: 0, w: 4, h: 4 });
         let img = plane.cut(vec![shown(&screens[0], 10), shown(&screens[1], 20)], r).unwrap();
         assert_eq!((0..4).map(|x| img.get_pixel(x, 1).0[0]).collect::<Vec<_>>(), [12, 13, 20, 21]);
+    }
+
+    #[test]
+    fn a_window_has_the_scale_of_its_screen() {
+        let plane = Plane::new(vec![screen(0, 4, (4, 4)), screen(4, 4, (8, 8))]);
+        let place = |x, width| plane.rect_of_place(Place { x, y: 1, width, height: 2 });
+        assert_eq!(place(1, 2), Some(Rect { x: 1, y: 1, w: 2, h: 2 }));
+        assert_eq!(place(5, 2), Some(Rect { x: 10, y: 2, w: 4, h: 4 }));
+        assert_eq!(place(9, 2), None);
     }
 }
