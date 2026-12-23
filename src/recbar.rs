@@ -22,12 +22,14 @@ pub struct State {
     pub counting_down: bool,
     /// Recording stops by itself after this many seconds (0 = not).
     pub limit: u64,
+    /// A microphone is open.
+    pub mic: bool,
 }
 
 static BAR: AtomicIsize = AtomicIsize::new(0);
 
 thread_local! {
-    static STATE: Cell<State> = const { Cell::new(State { secs: 0, paused: false, can_pause: false, counting_down: false, limit: 0 }) };
+    static STATE: Cell<State> = const { Cell::new(State { secs: 0, paused: false, can_pause: false, counting_down: false, limit: 0, mic: false }) };
     /// The bin was pressed once (when): pressing it again throws the recording away.
     static SURE: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
 }
@@ -36,6 +38,8 @@ const CLASS: &str = "SharecrabRecordingBar";
 /// Sizes at 100 %.
 const H: i32 = 36;
 const TEXT_W: i32 = 118;
+/// The microphone, right after the time.
+const MIC_W: i32 = 18;
 const BUTTON: i32 = 36;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -54,6 +58,11 @@ pub fn text(s: &State, sure: bool) -> String {
     } else {
         t(s.secs)
     }
+}
+
+/// How wide the part before the buttons is.
+fn left(s: &State) -> i32 {
+    TEXT_W + if s.mic { MIC_W } else { 0 }
 }
 
 /// Where the bar goes: under the recorded area, else above it, else inside at the top; always on
@@ -128,20 +137,38 @@ unsafe fn create(area: Rect, state: State) {
     }
     let round: u32 = 2; // DWMWCP_ROUND
     windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, 33, &round as *const u32 as _, 4);
-    let k = scale(hwnd);
-    let (w, h) = (((TEXT_W + BUTTON * 3) as f32 * k) as i32, (H as f32 * k) as i32);
-    let mon = MonitorFromPoint(POINT { x: area.x + area.w / 2, y: area.y + area.h / 2 }, MONITOR_DEFAULTTONEAREST);
-    let mut mi: MONITORINFO = std::mem::zeroed();
-    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    let monitor = if GetMonitorInfoW(mon, &mut mi) != 0 {
-        let r = mi.rcWork;
-        Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }
-    } else {
-        capture::virtual_screen()
-    };
-    let (x, y) = place(area, monitor, w, h);
+    let (w, h) = size(hwnd, &state);
+    let (x, y) = place(area, work_area(area), w, h);
     SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
     BAR.store(hwnd as isize, Ordering::SeqCst);
+}
+
+unsafe fn size(hwnd: HWND, state: &State) -> (i32, i32) {
+    let k = scale(hwnd);
+    (((left(state) + BUTTON * 3) as f32 * k) as i32, (H as f32 * k) as i32)
+}
+
+/// The monitor under the middle of `r`, without the taskbar.
+unsafe fn work_area(r: Rect) -> Rect {
+    let mon = MonitorFromPoint(POINT { x: r.x + r.w / 2, y: r.y + r.h / 2 }, MONITOR_DEFAULTTONEAREST);
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(mon, &mut mi) == 0 {
+        return capture::virtual_screen();
+    }
+    let r = mi.rcWork;
+    Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }
+}
+
+/// Wider or narrower to the left: the buttons stay under the pointer.
+unsafe fn resize(hwnd: HWND, state: &State) {
+    let mut r: RECT = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut r);
+    let (w, h) = size(hwnd, state);
+    let monitor = work_area(Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top });
+    // (Unless it would go off the screen.)
+    let x = if r.left >= monitor.x { (r.right - w).max(monitor.x) } else { r.right - w };
+    SetWindowPos(hwnd, HWND_TOPMOST, x, r.top, w, h, SWP_NOACTIVATE);
 }
 
 pub unsafe fn hide() {
@@ -159,10 +186,12 @@ pub unsafe fn update(state: State) {
     if old_sure && SURE.with(|s| s.get()).is_some_and(|t| t.elapsed().as_secs() >= 4) {
         SURE.with(|s| s.set(None));
     }
-    if STATE.with(|s| s.replace(state)) != state || sure() != old_sure {
-        if !h.is_null() {
-            InvalidateRect(h, null(), 0);
+    let before = STATE.with(|s| s.replace(state));
+    if (before != state || sure() != old_sure) && !h.is_null() {
+        if before.mic != state.mic {
+            resize(h, &state);
         }
+        InvalidateRect(h, null(), 0);
     }
 }
 
@@ -178,12 +207,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             // The time part drags the bar.
             let mut p = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             ScreenToClient(hwnd, &mut p);
-            if (p.x as f32) < TEXT_W as f32 * scale(hwnd) { HTCAPTION as LRESULT } else { HTCLIENT as LRESULT }
+            if (p.x as f32) < STATE.with(|s| left(&s.get())) as f32 * scale(hwnd) { HTCAPTION as LRESULT } else { HTCLIENT as LRESULT }
         }
         WM_LBUTTONUP => {
             let x = (lp & 0xFFFF) as i16 as f32 / scale(hwnd);
             let s = STATE.with(|s| s.get());
-            match ((x - TEXT_W as f32) / BUTTON as f32).floor() as i32 {
+            match ((x - left(&s) as f32) / BUTTON as f32).floor() as i32 {
                 0 if s.can_pause && !s.counting_down => crate::native::run(Action::PauseRecording, false),
                 1 => crate::native::run(Action::StopRecording, false),
                 2 => {
@@ -241,17 +270,23 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
         DeleteObject(b as _);
     };
     circle(px(16.0), px(5.0), if s.paused || s.counting_down { rgb(0xF0, 0xB0, 0x30) } else { rgb(0xE5, 0x40, 0x40) });
-    let font = CreateFontW(-px(13.0), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
-    let of = SelectObject(dc, font as _);
-    SetBkMode(dc, TRANSPARENT as _);
-    SetTextColor(dc, rgb(0xEE, 0xEE, 0xEE));
-    let t: Vec<u16> = text(&s, sure).encode_utf16().collect();
-    let mut tr = RECT { left: px(28.0), top: 0, right: px(TEXT_W as f32), bottom: r.bottom };
-    DrawTextW(dc, t.as_ptr(), t.len() as i32, &mut tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(dc, of);
-    DeleteObject(font as _);
     let white = rgb(0xEE, 0xEE, 0xEE);
-    let at = |i: i32| px((TEXT_W + BUTTON * i + BUTTON / 2) as f32);
+    SetBkMode(dc, TRANSPARENT as _);
+    SetTextColor(dc, white);
+    let write = |t: &str, face: &str, weight: i32, from: i32, to: i32| {
+        let font = CreateFontW(-px(13.0), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(face).as_ptr());
+        let of = SelectObject(dc, font as _);
+        let t: Vec<u16> = t.encode_utf16().collect();
+        let mut tr = RECT { left: px(from as f32), top: 0, right: px(to as f32), bottom: r.bottom };
+        DrawTextW(dc, t.as_ptr(), t.len() as i32, &mut tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, of);
+        DeleteObject(font as _);
+    };
+    write(&text(&s, sure), "Segoe UI", 600, 28, TEXT_W);
+    if s.mic {
+        write("\u{E720}", "Segoe MDL2 Assets", 400, TEXT_W, TEXT_W + MIC_W);
+    }
+    let at = |i: i32| px((left(&s) + BUTTON * i + BUTTON / 2) as f32);
     let poly = |pts: &[POINT], c: u32| {
         let (b, p) = (CreateSolidBrush(c), GetStockObject(NULL_PEN));
         let (ob, op) = (SelectObject(dc, b as _), SelectObject(dc, p));
@@ -307,9 +342,58 @@ mod tests {
         }
     }
 
+    /// One bar at a time.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The microphone comes and goes beside the time; the buttons stay where they are.
+    #[test]
+    fn an_open_microphone_shows() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            create(Rect { x: 400, y: 200, w: 300, h: 100 }, State::default());
+            let h = BAR.load(Ordering::SeqCst) as HWND;
+            let place = || {
+                let mut r: RECT = std::mem::zeroed();
+                GetWindowRect(h, &mut r);
+                (r.left, r.top, r.right, r.bottom)
+            };
+            let picture = || {
+                let (l, t, r, b) = place();
+                let (w, tall) = (r - l, b - t);
+                let screen = GetDC(null_mut());
+                let dc = CreateCompatibleDC(screen);
+                let bmp = CreateCompatibleBitmap(screen, w, tall);
+                let old = SelectObject(dc, bmp as _);
+                paint(dc, RECT { left: 0, top: 0, right: w, bottom: tall }, scale(h));
+                let px: Vec<u32> = (0..tall).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| GetPixel(dc, x, y)).collect();
+                SelectObject(dc, old);
+                DeleteObject(bmp as _);
+                DeleteDC(dc);
+                ReleaseDC(null_mut(), screen);
+                (w as usize, px)
+            };
+            let (was, (w, plain)) = (place(), picture());
+            update(State { mic: true, ..Default::default() });
+            let (now, (wider, with)) = (place(), picture());
+            let more = wider - w;
+            assert_eq!((now.0, now.1, now.2, now.3), (was.0 - more as i32, was.1, was.2, was.3));
+            assert_eq!(more, (MIC_W as f32 * scale(h)).round() as usize);
+            // Something is drawn in the new part, and the rest is the same.
+            let time = (TEXT_W as f32 * scale(h)) as usize;
+            let part = |px: &[u32], w: usize, from: usize, to: usize| px.chunks(w).flat_map(|r| r[from..to].to_vec()).collect::<Vec<_>>();
+            assert!(part(&with, wider, time, time + more).iter().any(|p| *p != with[0]));
+            assert_eq!(part(&with, wider, 0, time), part(&plain, w, 0, time));
+            assert_eq!(part(&with, wider, time + more, wider), part(&plain, w, time, w));
+            update(State::default());
+            assert_eq!(place(), was);
+            hide();
+        }
+    }
+
     /// Windows keeps the bar out of captures (the bar is made but not shown here).
     #[test]
     fn bar_is_left_out_of_captures() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             create(Rect { x: 0, y: 0, w: 100, h: 100 }, State::default());
             let h = BAR.load(Ordering::SeqCst) as HWND;

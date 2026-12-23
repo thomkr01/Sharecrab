@@ -340,7 +340,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
     HOST_HWND.store(hwnd as isize, Ordering::SeqCst);
     match_windows_menu_theme();
     TASKBAR_CREATED.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), Ordering::SeqCst);
-    add_tray(hwnd, crate::APP_NAME);
+    add_tray(hwnd);
     start_key_watch();
     crate::trace("tray icon added");
     register_hotkeys(hwnd);
@@ -485,10 +485,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     // again: after Explorer restarts, or when a tray of its own starts.
     let created = TASKBAR_CREATED.load(Ordering::SeqCst);
     if created != 0 && msg == created {
-        add_tray(hwnd, crate::APP_NAME);
-        if UPDATE_BADGE.load(Ordering::SeqCst) {
-            set_badge(true, &format!("{} \u{2014} update ready", crate::APP_NAME));
-        }
+        add_tray(hwnd);
         crate::applog::line("Tray icon added again (the taskbar asked)");
         return 0;
     }
@@ -953,21 +950,34 @@ fn copy_wide(dst: &mut [u16], s: &str) {
 /// The message the taskbar sends when tray icons must be added again ("TaskbarCreated").
 static TASKBAR_CREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-unsafe fn add_tray(hwnd: HWND, tip: &str) {
+unsafe fn add_tray(hwnd: HWND) {
     let mut nid = tray_data(hwnd);
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
     nid.hIcon = tray_icon();
-    copy_wide(&mut nid.szTip, tip);
+    copy_wide(&mut nid.szTip, &tray_tip());
     Shell_NotifyIconW(NIM_ADD, &nid);
 }
 
-unsafe fn set_tray_tip(tip: &str) {
-    let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
-    let mut nid = tray_data(h);
-    nid.uFlags = NIF_TIP;
-    copy_wide(&mut nid.szTip, tip);
-    Shell_NotifyIconW(NIM_MODIFY, &nid);
+/// What the tray icon's tip tells about: the recording, and a waiting update. Empty: nothing.
+static TIPS: std::sync::Mutex<[String; 2]> = std::sync::Mutex::new([const { String::new() }; 2]);
+const RECORDING_TIP: usize = 0;
+const UPDATE_TIP: usize = 1;
+
+fn tray_tip() -> String {
+    let tips = TIPS.lock().unwrap_or_else(|e| e.into_inner());
+    tips.iter().find(|t| !t.is_empty()).map_or(crate::APP_NAME.into(), |t| format!("{} \u{2014} {t}", crate::APP_NAME))
+}
+
+fn set_tray_tip(which: usize, says: String) {
+    {
+        let mut tips = TIPS.lock().unwrap_or_else(|e| e.into_inner());
+        if tips[which] == says {
+            return;
+        }
+        tips[which] = says;
+    }
+    renew_tray();
 }
 
 unsafe fn remove_tray(hwnd: HWND) {
@@ -1035,16 +1045,17 @@ pub fn show_logo(hwnd: isize) {
     }
 }
 
-/// The tray icon in the theme's colours, after another theme was chosen.
-pub fn retheme_tray() {
+/// The tray icon and its tip as they are now, also after another theme was chosen.
+pub fn renew_tray() {
     let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
     if h.is_null() {
         return;
     }
     unsafe {
         let mut nid = tray_data(h);
-        nid.uFlags = NIF_ICON;
+        nid.uFlags = NIF_ICON | NIF_TIP;
         nid.hIcon = tray_icon();
+        copy_wide(&mut nid.szTip, &tray_tip());
         Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
@@ -2246,7 +2257,7 @@ unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
                     host.recording = Some(rec);
                 }
             });
-            set_tray_tip(&format!("{} \u{2014} {}", crate::APP_NAME, if game { "recording the game (press the hotkey again to stop)" } else { "recording (click tray menu to stop)" }));
+            tell_recording();
             shared.send(Event::Recording(true));
             recording_begins(&shared.settings(), area, game);
         }
@@ -2283,7 +2294,29 @@ unsafe fn recording_over() {
     RECORDING.store(false, Ordering::SeqCst);
     KillTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, REC_TIMER);
     crate::recbar::hide();
-    set_tray_tip(crate::APP_NAME);
+    tell_recording();
+}
+
+/// The recording in the tray icon's tip.
+fn tell_recording() {
+    let now = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.recording.as_ref().map(|r| (r.paused(), r.game, r.microphone()))));
+    set_tray_tip(RECORDING_TIP, now.map(|(paused, game, mic)| recording_tip(paused, game, mic)).unwrap_or_default());
+}
+
+fn recording_tip(paused: bool, game: bool, mic: bool) -> String {
+    let what = match (paused, game) {
+        (true, _) => "recording paused",
+        (false, true) => "recording the game",
+        (false, false) => "recording",
+    };
+    // (It's open during a pause too.)
+    let mic = if mic { ", microphone on" } else { "" };
+    let how = match (paused, game) {
+        (true, _) => "",
+        (false, true) => " (press the hotkey again to stop)",
+        (false, false) => " (click tray menu to stop)",
+    };
+    format!("{what}{mic}{how}")
 }
 
 /// A recording counting down is called off.
@@ -2306,7 +2339,7 @@ fn bar_state() -> Option<crate::recbar::State> {
             return Some(crate::recbar::State { secs: left.as_secs_f64().ceil() as u64, counting_down: true, ..Default::default() });
         }
         let r = host.recording.as_ref()?;
-        Some(crate::recbar::State { secs: r.elapsed().as_secs(), paused: r.paused(), can_pause: r.can_pause(), counting_down: false, limit: r.limit })
+        Some(crate::recbar::State { secs: r.elapsed().as_secs(), paused: r.paused(), can_pause: r.can_pause(), counting_down: false, limit: r.limit, mic: r.microphone() })
     })
 }
 
@@ -2331,25 +2364,21 @@ unsafe fn recording_tick() {
     if let Some(s) = bar_state() {
         crate::recbar::update(s);
     }
+    tell_recording();
 }
 
 unsafe fn pause_recording(shared: &Arc<Shared>) {
     let now = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.recording.as_ref().map(|r| r.toggle_pause())));
     match now {
-        Some(Some(true)) => {
-            set_tray_tip(&format!("{} \u{2014} recording paused", crate::APP_NAME));
-            shared.send(Event::Status("Recording paused. The same hotkey or button goes on.".into()));
-        }
-        Some(Some(false)) => {
-            set_tray_tip(&format!("{} \u{2014} recording (click tray menu to stop)", crate::APP_NAME));
-            shared.send(Event::Status("Recording again.".into()));
-        }
+        Some(Some(true)) => shared.send(Event::Status("Recording paused. The same hotkey or button goes on.".into())),
+        Some(Some(false)) => shared.send(Event::Status("Recording again.".into())),
         Some(None) => shared.send(Event::Failed("This recording runs through ffmpeg, which can't pause.".into())),
         None => {}
     }
     if let Some(s) = bar_state() {
         crate::recbar::update(s);
     }
+    tell_recording();
 }
 
 unsafe fn finish(shared: &Arc<Shared>, img: Option<RgbaImage>, info: NameInfo, window: bool, source: &'static str) {
@@ -2711,32 +2740,22 @@ pub fn update_notice(version: &str, ready: bool, say: bool) {
         return;
     }
     let name = crate::APP_NAME;
-    unsafe {
-        if say {
-            // A click on this notification opens About.
-            if let Ok(mut f) = ANNOUNCED.lock() {
-                *f = None;
-            }
+    if say {
+        // A click on this notification opens About.
+        if let Ok(mut f) = ANNOUNCED.lock() {
+            *f = None;
+        }
+        unsafe {
             if ready {
                 notify(&format!("{name} {version} is downloaded"), "Click to install it when it suits you.");
             } else {
                 notify(&format!("A new {name}: {version}"), "Click to see it, then Download and install.");
             }
-            UPDATE_NOTICE.store(true, Ordering::SeqCst);
         }
-        set_badge(true, &format!("{name} \u{2014} update {version} {}", if ready { "ready" } else { "available" }));
+        UPDATE_NOTICE.store(true, Ordering::SeqCst);
     }
-}
-
-/// The tray icon with or without the update dot.
-unsafe fn set_badge(on: bool, tip: &str) {
-    UPDATE_BADGE.store(on, Ordering::SeqCst);
-    let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
-    let mut nid = tray_data(h);
-    nid.uFlags = NIF_ICON | NIF_TIP;
-    nid.hIcon = tray_icon();
-    copy_wide(&mut nid.szTip, tip);
-    Shell_NotifyIconW(NIM_MODIFY, &nid);
+    UPDATE_BADGE.store(true, Ordering::SeqCst);
+    set_tray_tip(UPDATE_TIP, format!("update {version} {}", if ready { "ready" } else { "available" }));
 }
 
 /// An amber dot in the lower right corner of an icon, for a waiting update.
@@ -3466,6 +3485,32 @@ pub fn measure_picker() -> Option<PickerFacts> {
 /// How bright the region picker keeps what's outside the selection (one colour channel).
 pub fn dim_value(v: u8) -> u8 {
     (v as u16 * 4 / 5) as u8
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::*;
+
+    #[test]
+    fn the_tip_tells_the_microphone() {
+        assert_eq!(recording_tip(false, false, false), "recording (click tray menu to stop)");
+        assert_eq!(recording_tip(false, false, true), "recording, microphone on (click tray menu to stop)");
+        assert_eq!(recording_tip(false, true, true), "recording the game, microphone on (press the hotkey again to stop)");
+        assert_eq!(recording_tip(true, false, true), "recording paused, microphone on");
+    }
+
+    /// A recording comes before a waiting update, which is told again after it.
+    #[test]
+    fn a_recording_hides_the_update_for_now() {
+        let name = crate::APP_NAME;
+        assert_eq!(tray_tip(), name);
+        set_tray_tip(UPDATE_TIP, "update 9.9.9 ready".into());
+        set_tray_tip(RECORDING_TIP, "recording".into());
+        assert_eq!(tray_tip(), format!("{name} \u{2014} recording"));
+        set_tray_tip(RECORDING_TIP, String::new());
+        assert_eq!(tray_tip(), format!("{name} \u{2014} update 9.9.9 ready"));
+        set_tray_tip(UPDATE_TIP, String::new());
+    }
 }
 
 #[cfg(test)]

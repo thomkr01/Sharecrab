@@ -26,6 +26,10 @@ pub struct Recording {
     pub limit: u64,
     /// The drive is almost full (`watch_room`).
     full: Arc<AtomicBool>,
+    /// A fullscreen game is recorded.
+    pub game: bool,
+    /// ffmpeg records a microphone.
+    mic: bool,
 }
 
 /// Looks every second if there's still room for a recording. (In a thread of its own: a drive in
@@ -57,6 +61,11 @@ impl Recording {
             Some(n) => n.clock.elapsed(),
             None => self.started.elapsed(),
         }
+    }
+
+    /// A microphone is heard now, also during a pause. (ffmpeg opens it itself: as it was asked to.)
+    pub fn microphone(&self) -> bool {
+        if self.native.is_some() { crate::audio::microphone_open() } else { self.mic }
     }
 
     /// The built-in recorder can pause; ffmpeg can't.
@@ -279,7 +288,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
                     let with = if sound.is_empty() { String::new() } else { format!(", sound: {}", sound.join(" + ")) };
                     shared.send(Event::Status(format!("Recording with {}{with}", n.encoder_name)));
                 }
-                return Ok(Recording { full: watch_room(&target, &temp), exact, child: None, native: Some(n), temp, target, gif, size: (w as u32, h as u32), started: std::time::Instant::now(), limit: s.record_length_secs as u64 });
+                return Ok(Recording { full: watch_room(&target, &temp), exact, child: None, native: Some(n), temp, target, gif, size: (w as u32, h as u32), started: std::time::Instant::now(), limit: s.record_length_secs as u64, game, mic: false });
             }
             Err(e) if found.is_none() => return Err(format!("Couldn't start recording: {e}")),
             Err(_) => {} // try ffmpeg instead
@@ -366,7 +375,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
         }
         None => spawn(gdi)?,
     };
-    Ok(Recording { full: watch_room(&target, &temp), exact: None, child: Some(child), native: None, temp, target, gif, size: (w as u32, h as u32), started: std::time::Instant::now(), limit: s.record_length_secs as u64 })
+    Ok(Recording { full: watch_room(&target, &temp), exact: None, child: Some(child), native: None, temp, target, gif, size: (w as u32, h as u32), started: std::time::Instant::now(), limit: s.record_length_secs as u64, game, mic: !audio_in.is_empty() })
 }
 
 /// Record a whole monitor that a fullscreen game is on, without any picker.

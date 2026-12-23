@@ -244,7 +244,6 @@ fn without_microphone(why: &str) -> String {
 static MICROPHONES: AtomicUsize = AtomicUsize::new(0);
 
 /// A microphone is really open now: Sharecrab hears it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn microphone_open() -> bool {
     MICROPHONES.load(Ordering::SeqCst) > 0
 }

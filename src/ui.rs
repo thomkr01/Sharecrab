@@ -957,7 +957,7 @@ impl App {
         set_gradients(s.gradients);
         set_colour_blind(s.colour_blind);
         set_theme(dark);
-        crate::native::retheme_tray();
+        crate::native::renew_tray();
         cx.defer(move |cx| {
             for w in cx.windows() {
                 let _ = w.update(cx, |_, window, _| style_title_bar(hwnd_of(window), dark));
