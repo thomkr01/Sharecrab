@@ -257,8 +257,22 @@ pub fn print_command(ext: &str) -> Option<String> {
     (hr == 0).then(|| String::from_utf16_lossy(&buf[..(n as usize).saturating_sub(1)]))
 }
 
-/// Print a file with the program Windows prints it with.
-pub fn print(file: &Path) -> bool {
+/// Print a picture's file with the program Windows prints it with.
+pub fn print(file: &Path, _: &image::RgbaImage, failed: impl FnOnce(String)) {
+    let ext = file.extension().unwrap_or_default().to_string_lossy();
+    if print_command(&ext).is_none() {
+        failed(format!("Windows has no printing set up for .{ext} pictures."));
+    } else if !start_printing(file) {
+        failed("Couldn't open printing for the picture.".into());
+    }
+}
+
+/// Windows' print window belongs to another program, so nothing of Sharecrab waits for it.
+pub fn printing() -> bool {
+    false
+}
+
+fn start_printing(file: &Path) -> bool {
     let (verb, f) = (wide("print"), wide(file));
     unsafe {
         let mut x: SHELLEXECUTEINFOW = std::mem::zeroed();

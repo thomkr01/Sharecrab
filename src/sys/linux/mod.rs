@@ -116,7 +116,6 @@ const LEFT_OUT: &[&str] = &[
     "Network monitor",
     "Play capture sound",
     "Never take me out of fullscreen games",
-    "Print",
     "Window",
     "Window inspector",
     // The model that removes a background runs on the processor.
@@ -131,6 +130,7 @@ pub fn shows(name: &str) -> bool {
         words::STARTS => autostart::can(),
         // A distribution brings the updates of the copy that it packed.
         "Take test versions too" | "Updates" | "When an update is found" => !install::is_packed(),
+        "Print" => opener::can_print(),
         "Pin to screen" => offers(Action::PinRegion),
         "Scrolling capture" => offers(Action::ScrollingCapture),
         "Actions toolbar" | "Buttons on the toolbar" => offers(Action::ActionsToolbar),

@@ -360,6 +360,7 @@ pub fn reload_hotkeys() {
     let _ = std::thread::Builder::new().name("sharecrab-keys".into()).spawn(move || {
         let _one = lock(&ASKING);
         drop(lock(&LISTENING).take());
+        super::opener::look_for_print();
         super::look_for_hotkeys();
         if keys::can() != Can::Yes {
             crate::applog::line("Hotkeys: this desktop has none for Sharecrab (as it was started)");

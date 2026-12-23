@@ -4749,6 +4749,7 @@ dependencies = [
  "pipewire",
  "pulseaudio",
  "rustix",
+ "serde",
  "sha2",
  "sharecrab-swap",
  "tar",

@@ -47,7 +47,7 @@ pub async fn unless_gone<T>(
     future::or(work, gone).await
 }
 
-const DESKTOP: &str = "org.freedesktop.portal.Desktop";
+pub const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 
 /// Whether a program answers to `name` on the desktop's bus, or is started
 /// when somebody asks for it. This starts nothing, so it is quick even where

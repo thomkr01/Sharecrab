@@ -31,7 +31,7 @@ impl App {
             return;
         }
         let busy = visible(self.hwnd)
-            || self.at_work()
+            || self.update_waits()
             || crate::updates::preparing()
             || self.editor.is_some()
             || self.opening > 0
@@ -89,6 +89,11 @@ impl App {
         self.recording || crate::actions::at_work()
     }
 
+    /// Work that an update waits for. (On Linux the print window closes when Sharecrab ends.)
+    fn update_waits(&self) -> bool {
+        self.at_work() || crate::opener::printing()
+    }
+
     /// Once the window is open after an update, "Sharecrab is updated" is said there.
     pub(super) fn look_for_installed(&mut self) {
         if self.installed_note.is_some() || self.shot.is_some() || !visible(self.hwnd) {
@@ -137,14 +142,14 @@ impl App {
 
     pub(super) fn install_now(&mut self, cx: &mut Context<Self>) {
         // What runs is finished first. (Then again from the start: a picture may be open by then.)
-        if self.at_work() {
+        if self.update_waits() {
             if !std::mem::replace(&mut self.install_waits, true) {
                 self.update_hidden = true;
                 self.toast("The update starts when Sharecrab has finished what it's doing.", false);
                 cx.spawn(async move |this, cx| loop {
                     cx.background_executor().timer(Duration::from_millis(300)).await;
                     let goes_on = this.update(cx, |app, cx| {
-                        let ready = !app.at_work();
+                        let ready = !app.update_waits();
                         if ready {
                             app.install_waits = false;
                             app.install_update(cx);
@@ -198,7 +203,7 @@ impl App {
                 *v = Some(version.clone());
             }
             // (Started by a hotkey during the download.)
-            while crate::actions::at_work() {
+            while crate::actions::at_work() || crate::opener::printing() {
                 std::thread::sleep(Duration::from_millis(100));
             }
             let Some(mut setup) = crate::updates::apply_pending(false) else {

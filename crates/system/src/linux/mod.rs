@@ -13,6 +13,7 @@ pub mod keys;
 pub mod notices;
 pub mod open;
 pub mod outline;
+pub mod print;
 pub mod screens;
 pub mod secrets;
 pub mod sound;

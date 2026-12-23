@@ -37,6 +37,7 @@ Linux.
 | `autostart` | `can()`, `is_on()`, `set(on, program)` |
 | `secrets` | `can()`, `keep(name, secret)`, `kept(name)`, `forget_all()` |
 | `open` | `open(target)`, `show_in_folder(file)` |
+| `print` | `can()`, `picture(title, image)` |
 | `trash` | `can()`, `put(file)` |
 | `notices` | `can()`, `show(title, text, picture, clicked)` |
 | `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |

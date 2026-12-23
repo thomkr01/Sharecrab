@@ -1194,12 +1194,8 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         show_in_folder(&path);
     }
     if st.print {
-        #[cfg(windows)]
-        if crate::opener::print_command(ext).is_none() {
-            shared.send(Event::Failed(format!("Windows has no printing set up for .{ext} pictures.")));
-        } else if !crate::opener::print(&path) {
-            shared.send(Event::Failed("Couldn't open printing for the picture.".into()));
-        }
+        let shared = shared.clone();
+        crate::opener::print(&path, &img, move |why| shared.send(Event::Failed(why)));
     }
     if st.actions {
         match run_actions(&s, &path) {
