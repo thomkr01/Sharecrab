@@ -124,21 +124,29 @@ fn start(screens: &[Screen], pointer: CursorMode) -> Result<(Vec<Arc<Shown>>, Ar
     };
     let nodes: Vec<u32> = screens.iter().map(node).collect::<Result<_>>()?;
     let shown: Vec<_> = nodes.iter().map(|_| Arc::new(Shown::default())).collect();
+    let told = pointer == CursorMode::METADATA;
+    let running = listening(Some(shared), nodes, told, shown.clone())?;
+    Ok((shown, running))
+}
+
+/// Takes in the pictures of these streams on a thread of its own. Without `shared`, they are streams
+/// that this program may see by itself.
+fn listening(
+    shared: Option<cast::Shared>,
+    nodes: Vec<u32>,
+    told: bool,
+    shown: Vec<Arc<Shown>>,
+) -> Result<Arc<Running>> {
     let (stop, stopped) = channel::channel();
-    let thread = thread::Builder::new().name("film".into()).spawn({
-        let shown = shown.clone();
-        move || {
-            let told = pointer == CursorMode::METADATA;
-            if let Err(error) = run(shared, &nodes, told, &shown, stopped) {
-                shown.iter().for_each(|shown| shown.end(&error));
-            }
+    let thread = thread::Builder::new().name("film".into()).spawn(move || {
+        if let Err(error) = run(shared, &nodes, told, &shown, stopped) {
+            shown.iter().for_each(|shown| shown.end(&error));
         }
     })?;
-    let running = Arc::new(Running {
+    Ok(Arc::new(Running {
         stop,
         thread: Some(thread),
-    });
-    Ok((shown, running))
+    }))
 }
 
 /// The film of one screen.
@@ -148,6 +156,29 @@ pub struct Cast {
 }
 
 impl Cast {
+    /// The film of a stream that the desktop made for this program, without the portal. `news` is
+    /// called on another thread for each new picture and at the end.
+    pub fn of(node: u32, news: impl Fn() + Send + Sync + 'static) -> Result<Self> {
+        let shown = Arc::new(Shown {
+            news: Some(Box::new(news)),
+            ..Default::default()
+        });
+        let running = listening(None, vec![node], false, vec![shown.clone()])?;
+        Ok(Self {
+            shown,
+            _running: running,
+        })
+    }
+
+    /// The size of the newest picture, if there is one yet. An error means that the film has ended.
+    pub fn size(&self) -> Result<Option<(u32, u32)>> {
+        let state = self.shown.state();
+        if state.newest.is_none() && state.ended.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(state.newest()?.size))
+    }
+
     /// The whole newest picture.
     pub fn picture(&self) -> Result<RgbaImage> {
         self.shown.state().picture()
@@ -198,6 +229,7 @@ impl Drop for Running {
 struct Shown {
     state: Mutex<State>,
     changed: Condvar,
+    news: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -243,7 +275,14 @@ impl Shown {
 
     fn end(&self, why: &anyhow::Error) {
         self.state().ended.get_or_insert(format!("{why:#}"));
+        self.tell();
+    }
+
+    fn tell(&self) {
         self.changed.notify_all();
+        if let Some(news) = &self.news {
+            news();
+        }
     }
 
     fn wait(&self, end: Instant) -> Result<()> {
@@ -446,7 +485,7 @@ unsafe fn pointer_beside(buffer: *mut pw_buffer) -> Option<(Option<(i32, i32)>, 
 
 /// Runs until it is stopped. The sharing ends when `shared` is dropped.
 fn run(
-    shared: cast::Shared,
+    shared: Option<cast::Shared>,
     nodes: &[u32],
     told: bool,
     shown: &[Arc<Shown>],
@@ -455,7 +494,10 @@ fn run(
     pipewire::init();
     let main_loop = MainLoopRc::new(None)?;
     let context = ContextRc::new(&main_loop, None)?;
-    let core = context.connect_fd_rc(shared.remote.try_clone()?, None)?;
+    let core = match &shared {
+        Some(shared) => context.connect_fd_rc(shared.remote.try_clone()?, None)?,
+        None => context.connect_rc(None)?,
+    };
     let _stopped = stopped.attach(main_loop.loop_(), {
         let main_loop = main_loop.clone();
         move |()| main_loop.quit()
@@ -569,7 +611,7 @@ fn take(stream: &Stream, format: &VideoInfoRaw, shown: &Shown) {
         }
     }
     drop(state);
-    shown.changed.notify_all();
+    shown.tell();
 }
 
 /// Four bytes for a pixel, in the order that the desktops use themselves.

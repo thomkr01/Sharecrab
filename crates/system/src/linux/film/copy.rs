@@ -2,7 +2,8 @@
 //! into memory of ours, when it draws one.
 
 use std::{
-    os::fd::AsFd,
+    collections::HashMap,
+    os::fd::{AsFd, BorrowedFd},
     time::{Duration, Instant},
 };
 
@@ -10,9 +11,9 @@ use anyhow::{Context, Result, bail, ensure};
 use memmap2::{Mmap, MmapOptions};
 use rustix::fs::{MemfdFlags, memfd_create};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
     backend::WaylandError,
-    delegate_noop,
+    delegate_noop, event_created_child,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
         wl_buffer::WlBuffer,
@@ -23,7 +24,14 @@ use wayland_client::{
     },
 };
 use wayland_protocols::ext::{
+    foreign_toplevel_list::v1::client::{
+        ext_foreign_toplevel_handle_v1::{self as window, ExtForeignToplevelHandleV1 as Window},
+        ext_foreign_toplevel_list_v1::{
+            self as window_list, ExtForeignToplevelListV1 as WindowList,
+        },
+    },
     image_capture_source::v1::client::{
+        ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1 as WindowSources,
         ext_image_capture_source_v1::ExtImageCaptureSourceV1 as Source,
         ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1 as Sources,
     },
@@ -62,7 +70,7 @@ pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
     screens.iter().map(open).collect()
 }
 
-struct Eye {
+pub struct Eye {
     queue: EventQueue<Filming>,
     filming: Filming,
 }
@@ -140,10 +148,55 @@ impl Eye {
                 pointer,
             }
         };
+        let shm = globals.bind(&handle, 1..=1, ())?;
+        Self::open(queue, shm, way, transform)
+    }
+
+    /// The film of one window, whatever lies over it. `id` is the name that the compositor gives it.
+    pub fn of_window(id: &str) -> Result<Self> {
+        let connection = Connection::connect_to_env()?;
+        let (globals, mut queue) = registry_queue_init::<Windows>(&connection)?;
+        let list: WindowList = globals.bind(&queue.handle(), 1..=1, ())?;
+        let mut windows = Windows::default();
+        // Once for the windows, once for their names.
+        queue.roundtrip(&mut windows)?;
+        queue.roundtrip(&mut windows)?;
+        // No news of other windows after this: nobody would read them.
+        list.stop();
+        queue.roundtrip(&mut windows)?;
+        list.destroy();
+        let window = windows.0.remove(id);
+        windows.0.values().for_each(Window::destroy);
+        let window = window.context("this window is gone")?;
+        let queue = connection.new_event_queue::<Filming>();
+        let handle = queue.handle();
+        let sources: WindowSources = globals.bind(&handle, 1..=1, ())?;
+        let copies: Copies = globals.bind(&handle, 1..=1, ())?;
+        let source = sources.create_source(&window, &handle, ());
+        window.destroy();
+        let session = copies.create_session(&source, Pointers::empty(), &handle, ());
+        let shm = globals.bind(&handle, 1..=1, ())?;
+        Self::open(queue, shm, Way::Standard(Some(session)), Transform::Normal)
+    }
+
+    /// Whether the compositor gives films of single windows.
+    pub fn sees_windows() -> bool {
+        wayland::has(&[
+            WindowList::interface().name,
+            WindowSources::interface().name,
+            Copies::interface().name,
+        ])
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.filming.size
+    }
+
+    fn open(queue: EventQueue<Filming>, shm: WlShm, way: Way, turned: Transform) -> Result<Self> {
         let filming = Filming {
-            shm: globals.bind(&handle, 1..=1, ())?,
+            shm,
             way,
-            turned: transform,
+            turned,
             size: (0, 0),
             stride: 0,
             format: None,
@@ -198,6 +251,59 @@ impl Eye {
                 return Ok(());
             }
         }
+    }
+}
+
+impl AsFd for Eye {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.queue.as_fd()
+    }
+}
+
+/// The windows by the names that the compositor gives them.
+#[derive(Default)]
+struct Windows(HashMap<String, Window>);
+
+impl Dispatch<WindowList, ()> for Windows {
+    fn event(
+        _: &mut Self,
+        _: &WindowList,
+        _: window_list::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+
+    event_created_child!(Windows, WindowList, [
+        window_list::EVT_TOPLEVEL_OPCODE => (Window, ()),
+    ]);
+}
+
+impl Dispatch<Window, ()> for Windows {
+    fn event(
+        windows: &mut Self,
+        window: &Window,
+        event: window::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let window::Event::Identifier { identifier } = event {
+            windows.0.insert(identifier, window.clone());
+        }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Windows {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
     }
 }
 
@@ -506,6 +612,7 @@ delegate_noop!(Filming: ignore WlBuffer);
 delegate_noop!(Filming: WlShmPool);
 delegate_noop!(Filming: Source);
 delegate_noop!(Filming: Sources);
+delegate_noop!(Filming: WindowSources);
 delegate_noop!(Filming: Copies);
 delegate_noop!(Filming: OldCopies);
 

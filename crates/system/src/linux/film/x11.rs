@@ -41,9 +41,10 @@ struct Eye {
     first: bool,
 }
 
-struct Shared {
-    segment: Seg,
-    memory: MmapMut,
+/// Memory that the server shares with us, and writes to.
+pub struct Shared {
+    pub segment: Seg,
+    pub memory: MmapMut,
 }
 
 struct Pointer {
@@ -68,7 +69,7 @@ impl Eye {
         connection
             .damage_create(damage, root, ReportLevel::NON_EMPTY)?
             .check()?;
-        let shared = Shared::new(&connection, place)
+        let shared = Shared::new(&connection, place.width * place.height * 4)
             .inspect_err(|error| log::info!("no memory shared with X11: {error:#}"))
             .ok();
         let pointer = if pointer {
@@ -97,13 +98,12 @@ impl Eye {
 
 impl Shared {
     /// Fails for a server on another computer.
-    fn new(connection: &RustConnection, place: Place) -> Result<Self> {
+    pub fn new(connection: &RustConnection, size: u32) -> Result<Self> {
         let version = connection.shm_query_version()?.reply()?;
         ensure!(
             (version.major_version, version.minor_version) >= (1, 2),
             "the server is too old"
         );
-        let size = place.width * place.height * 4;
         let segment = connection.generate_id()?;
         let file = connection
             .shm_create_segment(segment, size, false)?

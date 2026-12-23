@@ -14,7 +14,7 @@ use super::{
 use crate::{Can, Place, Screen};
 
 pub mod cast;
-mod copy;
+pub mod copy;
 pub mod x11;
 
 /// The film of one screen.
