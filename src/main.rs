@@ -18,7 +18,7 @@ mod cutlist;
 mod editor;
 use editor::photo_edit;
 /// The parts that each system has its own of.
-use sys::{autostart, dragout, install, native, opener, toast};
+use sys::{autostart, dragout, install, native, opener, ping, toast};
 /// The parts that only Windows has.
 #[cfg(windows)]
 use sys::{inspect, livepick, mechcheck, recbar, rulerbar, screens, scrollui};

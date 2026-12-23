@@ -491,10 +491,7 @@ impl ToolPage {
         Some(match self.tool {
             Tool::Network => {
                 if self.hosts.is_empty() {
-                    #[cfg(windows)]
-                    let router = crate::netmon::router().map(|r| format!("Your router = {r}\n")).unwrap_or_default();
-                    #[cfg(not(windows))]
-                    let router = String::new();
+                    let router = crate::ping::router().map(|r| format!("Your router = {r}\n")).unwrap_or_default();
                     self.hosts = format!("{router}Cloudflare = 1.1.1.1\nGoogle = 8.8.8.8");
                 }
                 let w = wake.clone();

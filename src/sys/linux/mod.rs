@@ -20,6 +20,7 @@ pub mod once;
 pub mod opener;
 pub mod over;
 pub mod pc;
+pub mod ping;
 pub mod recording;
 pub mod rulerbar;
 pub mod scrollui;
@@ -113,7 +114,6 @@ const LEFT_OUT: &[&str] = &[
     "Capture windows see-through, with their shadow",
     "Clipboard viewer",
     "Glass effect",
-    "Network monitor",
     "Play capture sound",
     "Never take me out of fullscreen games",
     "Window",
@@ -130,6 +130,7 @@ pub fn shows(name: &str) -> bool {
         words::STARTS => autostart::can(),
         // A distribution brings the updates of the copy that it packed.
         "Take test versions too" | "Updates" | "When an update is found" => !install::is_packed(),
+        "Network monitor" => ping::can(),
         "Print" => opener::can_print(),
         "Pin to screen" => offers(Action::PinRegion),
         "Scrolling capture" => offers(Action::ScrollingCapture),

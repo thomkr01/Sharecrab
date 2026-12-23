@@ -1,8 +1,10 @@
 //! Network monitor: pings a few places every second and keeps how long each answer took, so
 //! drops and slow moments show up.
 
+use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// One place watched: its name, address, and the last answers in ms (None = no answer).
 #[derive(Clone)]
@@ -32,50 +34,16 @@ pub struct Monitor {
     running: Arc<AtomicBool>,
 }
 
-/// The router this PC sends things through, when there is one.
-#[cfg(windows)]
-pub fn router() -> Option<String> {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestRoute, MIB_IPFORWARDROW};
-    unsafe {
-        let mut row: MIB_IPFORWARDROW = std::mem::zeroed();
-        // Any address on the internet: the route there goes through the router.
-        if GetBestRoute(u32::from_le_bytes([1, 1, 1, 1]), 0, &mut row) != 0 {
-            return None;
-        }
-        let hop = row.dwForwardNextHop.to_le_bytes();
-        (hop != [0, 0, 0, 0]).then(|| format!("{}.{}.{}.{}", hop[0], hop[1], hop[2], hop[3]))
-    }
-}
+/// What each ping carries.
+pub const DATA: &[u8; 32] = b"sharecrab-ping-32-bytes-of-data!";
 
 /// One ping: milliseconds, or None without an answer within a second.
-#[cfg(windows)]
-pub fn ping(host: &str) -> Option<f32> {
-    use std::net::ToSocketAddrs;
-    use windows_sys::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY};
+fn ping(host: &str) -> Option<f32> {
     let ip = (host, 0).to_socket_addrs().ok()?.find_map(|a| match a.ip() {
-        std::net::IpAddr::V4(v) => Some(v),
+        IpAddr::V4(v) => Some(v),
         _ => None,
     })?;
-    unsafe {
-        let h = IcmpCreateFile();
-        if h.is_null() || h as isize == -1 {
-            return None;
-        }
-        let data = *b"sharecrab-ping-32-bytes-of-data!";
-        let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + data.len() + 8];
-        let n = IcmpSendEcho(h, u32::from_le_bytes(ip.octets()), data.as_ptr() as _, data.len() as u16, std::ptr::null(), reply.as_mut_ptr() as _, reply.len() as u32, 1000);
-        IcmpCloseHandle(h);
-        if n == 0 {
-            return None;
-        }
-        let r = &*(reply.as_ptr() as *const ICMP_ECHO_REPLY);
-        (r.Status == 0).then_some(r.RoundTripTime as f32)
-    }
-}
-
-#[cfg(not(windows))]
-pub fn ping(_: &str) -> Option<f32> {
-    None
+    crate::ping::ping(ip, Duration::from_secs(1))
 }
 
 impl Monitor {
@@ -117,7 +85,7 @@ impl Monitor {
                     }
                 }
                 wake.wake();
-                std::thread::sleep(std::time::Duration::from_millis(1000).saturating_sub(started.elapsed()));
+                std::thread::sleep(Duration::from_millis(1000).saturating_sub(started.elapsed()));
             }
         });
     }
@@ -133,15 +101,19 @@ impl Drop for Monitor {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     /// This PC answers itself; an address nobody has doesn't.
     #[test]
     fn pings() {
+        // Not every Linux lets a program ping, and then the tool isn't shown.
+        if !crate::sys::shows("Network monitor") {
+            return;
+        }
         let me = super::ping("127.0.0.1");
         assert!(me.is_some_and(|ms| ms < 50.0), "{me:?}");
         assert_eq!(super::ping("no-such-host.invalid"), None);
-        eprintln!("router: {:?}", super::router());
+        eprintln!("router: {:?}", crate::ping::router());
         let w = super::Watch { name: "x".into(), host: "x".into(), answers: vec![Some(10.0), None, Some(20.0), Some(30.0)] };
         assert_eq!(w.summary(), (Some(20.0), 0.25));
     }
