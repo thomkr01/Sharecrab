@@ -88,6 +88,12 @@ fn squeeze_file(path: &Path, checked: impl FnOnce()) -> Option<u64> {
     Some(out.len() as u64)
 }
 
+/// What was left beside a picture when Sharecrab ended while it made it smaller: it still shows what is
+/// redacted or deleted now.
+pub fn forget(path: &Path) {
+    let _ = std::fs::remove_file(path.with_extension("png.tmp"));
+}
+
 fn lowest_priority() {
     #[cfg(windows)]
     unsafe {

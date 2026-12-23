@@ -514,6 +514,8 @@ pub struct Settings {
     pub ocr_scale: f32,
     pub ocr_single_line: bool,
     pub ocr_auto_copy: bool,
+    /// The gallery's search also finds the text in pictures (textindex.rs). Off: that text is deleted.
+    pub search_pictures: bool,
     pub last_region: Option<[i32; 4]>,
     /// The fixed region (x, y, width, height) for its own capture and recording hotkeys.
     pub custom_region: Option<[i32; 4]>,
@@ -848,6 +850,7 @@ impl Default for Settings {
             ocr_scale: 2.0,
             ocr_single_line: false,
             ocr_auto_copy: false,
+            search_pictures: true,
             last_region: None,
             custom_region: None,
             record_highlight: false,

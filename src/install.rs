@@ -591,6 +591,10 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
         }
     }
     let _ = std::fs::remove_dir(&cache);
+    // (Always: it can be read again, and nobody would remove the text of a picture that's deleted later.)
+    if let Err(e) = crate::textindex::Index::new().remove() {
+        done.push(format!("The text that was read in pictures couldn't be deleted ({e}): it is in text.jsonl in %LOCALAPPDATA%\\Sharecrab"));
+    }
     if let Some(parent) = cache.parent() {
         for name in ["release.txt", "releases-cache.json"] {
             let _ = std::fs::remove_file(parent.join(name));

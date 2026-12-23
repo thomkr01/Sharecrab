@@ -1,6 +1,7 @@
 //! What happens after a capture: save, copy, upload, remember.
 
 use crate::history::{self, Item, Kind};
+use crate::textindex::Index;
 use crate::naming::{self, NameInfo};
 use crate::settings::{ImageFormat, Settings};
 use image::RgbaImage;
@@ -84,6 +85,8 @@ pub enum Event {
     AutoCapture(bool),
     /// A saved PNG was made smaller in the background.
     Shrunk { id: u64, bytes: u64 },
+    /// So many pictures are read for the search, of so many.
+    PicturesRead(usize, usize),
     /// Open one of the window's pages (from a hotkey).
     OpenPage(crate::settings::Action),
     ClosePins,
@@ -887,7 +890,8 @@ fn write_new(mut path: PathBuf, bytes: &[u8]) -> std::io::Result<PathBuf> {
 /// Save a capture. When its folder can't take it (as on a drive that is gone), the first of
 /// `others` that can does. `replace`: the person chose this very file in "Save as". Where it is now, and what went wrong with its own folder.
 pub fn keep(path: PathBuf, bytes: &[u8], others: &[PathBuf], replace: bool) -> Result<(PathBuf, Option<Trouble>), Trouble> {
-    let first = if replace { write_whole(&path, bytes).map(|()| path.clone()) } else { write_new(path.clone(), bytes) };
+    let over = || write_whole(&path, bytes).map(|()| path.clone());
+    let first = if replace { Index::new().change(&[&path], over) } else { write_new(path.clone(), bytes) };
     let e = match first {
         Ok(path) => return Ok((path, None)),
         Err(e) => e,
@@ -1405,7 +1409,9 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                     shared.send(Event::Status(note));
                 }
                 if delete_after {
-                    match std::fs::remove_file(&item.path) {
+                    let path = Path::new(&item.path);
+                    crate::squeeze::forget(path);
+                    match Index::new().change(&[path], || std::fs::remove_file(path)) {
                         Ok(()) => {
                             shared.send(Event::Status(format!("{} deleted from this PC after uploading", item.file_name())));
                             shared.send(Event::FileGone);

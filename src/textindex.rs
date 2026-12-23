@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Result, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[derive(Serialize, Deserialize)]
@@ -68,7 +69,8 @@ impl Lock {
 impl Index {
     pub fn new() -> Index {
         // The installed copy and the test build share it, as they share the history.
-        let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Sharecrab");
+        // (Tests keep away from the person's own.)
+        let dir = std::env::var_os("LOCALAPPDATA").filter(|_| !cfg!(test)).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Sharecrab");
         let history = crate::history::path();
         Index { file: dir.join("text.jsonl"), away: history.starts_with(std::env::temp_dir()), history }
     }
@@ -107,6 +109,11 @@ impl Index {
 
     pub fn is_on(&self) -> bool {
         self.file.is_file()
+    }
+
+    /// It was on and somebody switched it off. (The lock file stays then. Without it this is the first time.)
+    pub fn was_switched_off(&self) -> bool {
+        !self.is_on() && self.beside("lock").is_file()
     }
 
     /// The switch, and at each start as it is set.
@@ -291,8 +298,77 @@ impl Index {
 
     /// All texts, as `simple` makes them.
     pub fn texts(&self) -> HashMap<u64, String> {
-        let _lock = self.lock();
-        self.lines().map(|(l, _)| l.into_iter().map(|l| (l.id, simple(&l.text))).collect()).unwrap_or_default()
+        let lines = {
+            let _lock = self.lock();
+            self.lines()
+        };
+        lines.map(|(l, _)| l.into_iter().map(|l| (l.id, simple(&l.text))).collect()).unwrap_or_default()
+    }
+}
+
+/// The search as the window uses it. The texts are in memory only as long as they're of use, and what
+/// was found is kept until something changes: it's asked for at every draw.
+#[derive(Default)]
+pub struct Search {
+    texts: HashMap<u64, String>,
+    /// `texts` is what the file holds.
+    fresh: bool,
+    loading: bool,
+    /// How often the texts changed.
+    changes: u64,
+    found: Option<((String, u64, u64), Rc<Vec<usize>>)>,
+}
+
+impl Search {
+    /// The places of what is found in `items`, which changed `version` times.
+    pub fn find(&mut self, search: &str, items: &[Item], version: u64) -> Rc<Vec<usize>> {
+        let this = (search.to_string(), version, self.changes);
+        match &self.found {
+            Some((f, places)) if *f == this => places.clone(),
+            _ => {
+                let places = Rc::new(found(search, items, &self.texts));
+                self.found = Some((this, places.clone()));
+                places
+            }
+        }
+    }
+
+    /// Do the texts have to be read from the file (`Index::texts`)? Then `loaded` gets them and this.
+    pub fn to_load(&mut self) -> Option<u64> {
+        let load = !self.fresh && !self.loading;
+        self.loading |= load;
+        load.then_some(self.changes)
+    }
+
+    /// Not used when anything changed since they were asked for: text that was removed can be in them.
+    pub fn loaded(&mut self, since: u64, texts: HashMap<u64, String>) {
+        self.loading = false;
+        if since == self.changes {
+            self.texts = texts;
+            self.fresh = true;
+            self.changes += 1;
+        }
+    }
+
+    /// The file changed. What's here stays in use until it's read again, while something is searched.
+    pub fn stale(&mut self) {
+        if self.found.as_ref().is_none_or(|((search, ..), _)| search.trim().is_empty()) {
+            self.texts = HashMap::new();
+        }
+        self.fresh = false;
+        self.changes += 1;
+    }
+
+    /// The text of these is removed.
+    pub fn forget(&mut self, ids: &[u64]) {
+        self.texts.retain(|id, _| !ids.contains(id));
+        self.stale();
+    }
+
+    pub fn let_go(&mut self) {
+        self.texts = HashMap::new();
+        self.found = None;
+        self.stale();
     }
 }
 
@@ -555,7 +631,7 @@ mod tests {
         let late = p.1.before(&path).unwrap();
         p.1.switch(false).unwrap();
         assert!(!p.1.is_on() && !p.1.add(&path, late, "secret").unwrap() && !p.anywhere("secret"));
-        assert_eq!(p.1.unread().unwrap().1, 0);
+        assert!(p.1.unread().unwrap().1 == 0 && p.1.was_switched_off());
         // On again at once: an answer from before still doesn't count, and all is read again.
         p.1.switch(true).unwrap();
         assert!(!p.1.add(&path, late, "secret").unwrap() && !p.anywhere("secret"));
@@ -564,6 +640,7 @@ mod tests {
         for ending in ["jsonl", "tmp", "lock", "reader"] {
             assert!(!p.1.beside(ending).exists(), "{ending}");
         }
+        assert!(!p.1.was_switched_off());
     }
 
     /// A crash while the file was written: a line that was cut off, and the file beside it.
@@ -693,6 +770,30 @@ mod tests {
         ] {
             assert_eq!(found(search, &items, &texts), ids, "{search}");
         }
+    }
+
+    /// Removed text leaves the memory too, also when it was just being read from the file.
+    #[test]
+    fn the_search_in_the_window() {
+        let items: Vec<Item> = [1, 2].map(|id| serde_json::from_value(serde_json::json!({"id": id, "kind": "Image", "path": format!("{id}.png"), "unix": 1})).unwrap()).into();
+        let texts = || HashMap::from([(1, "secret".to_string()), (2, "other".to_string())]);
+        let mut s = Search::default();
+        assert!(s.find("secret", &items, 0).is_empty());
+        let since = s.to_load().unwrap();
+        assert!(s.to_load().is_none());
+        s.loaded(since, texts());
+        assert!(s.to_load().is_none() && *s.find("secret", &items, 0) == [0]);
+        assert!(Rc::ptr_eq(&s.find("secret", &items, 0), &s.find("secret", &items, 0)));
+        assert!(s.find("secret", &items[1..], 1).is_empty());
+        s.stale();
+        assert_eq!(*s.find("secret", &items, 1), [0]);
+        let since = s.to_load().unwrap();
+        s.forget(&[1]);
+        s.loaded(since, texts());
+        assert!(s.find("secret", &items, 1).is_empty() && *s.find("other", &items, 1) == [1]);
+        assert!(s.to_load().is_some());
+        s.let_go();
+        assert!(s.texts.is_empty() && s.find("other", &items, 1).is_empty());
     }
 
     /// Time of one search: cargo test --release -- --ignored text_search_speed --nocapture

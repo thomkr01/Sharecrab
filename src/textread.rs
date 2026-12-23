@@ -164,7 +164,8 @@ pub fn work(index: &Index, wake: &Receiver<()>, may: impl Fn(&Item) -> bool, tol
             if wake.recv_timeout(UNUSED) == Err(RecvTimeoutError::Timeout) {
                 other = None;
                 // (Now and then also unasked, for what couldn't be read just then.)
-                match wake.recv_timeout(LOOK_AGAIN) {
+                let next = if left.is_empty() { wake.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { wake.recv_timeout(LOOK_AGAIN) };
+                match next {
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
                     Ok(()) => {}
@@ -181,6 +182,24 @@ pub fn work(index: &Index, wake: &Receiver<()>, may: impl Fn(&Item) -> bool, tol
             }
         }
     }
+}
+
+/// Is now a good moment to read this picture? Not during a game or a recording, and what isn't new
+/// waits until the PC has mains power.
+pub fn good_moment(item: &Item) -> bool {
+    let new = crate::naming::unix_time().saturating_sub(item.unix) < 600;
+    crate::gamecap::fullscreen_foreground().is_none() && !crate::native::recording() && (new || !on_battery())
+}
+
+fn on_battery() -> bool {
+    use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+    unsafe { GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 0 }
+}
+
+/// For the check of a finished program: does it read its test picture?
+pub fn check() -> bool {
+    Reader::new().and_then(|r| r.read(Path::new("assets/textreader/test.png"))).is_ok_and(|t| t.contains("Invoice 2026-1187"))
 }
 
 /// `--read-text`: a path in each line of the input, an answer in each line of the output. Ends with

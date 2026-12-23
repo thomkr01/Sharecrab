@@ -71,6 +71,7 @@ mod release_check {
                 return 13;
             }
         }
+        if !crate::textread::check() { return 16; }
         0
     }
 }

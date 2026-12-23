@@ -931,8 +931,15 @@ pub(crate) mod viewer {
     /// Into the Recycle Bin. Where there is none (a USB stick, a network folder), Windows asks
     /// before it deletes for good; it also says what went wrong. True: the file is gone.
     pub fn recycle(path: &Path, owner: isize) -> bool {
+        // Its text goes from the search before, and once more after: Windows may ask something, and
+        // meanwhile others may read and keep text.
+        crate::squeeze::forget(path);
+        let index = crate::textindex::Index::new();
+        index.change(&[path], || ());
         // A thread of its own: Windows may ask something there.
-        std::thread::scope(|s| s.spawn(|| recycle_here(path, owner)).join().unwrap_or(false))
+        let gone = std::thread::scope(|s| s.spawn(|| recycle_here(path, owner)).join().unwrap_or(false));
+        index.change(&[path], || ());
+        gone
     }
 
     fn recycle_here(path: &Path, owner: isize) -> bool {

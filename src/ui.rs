@@ -1,6 +1,7 @@
 //! The main window: menu on the left, recent captures on the right, settings windows.
 
 use crate::history::{self, Item, Kind};
+use crate::textindex::{Index, Search};
 pub use crate::icons::Palette;
 use crate::icons::{geo::*, *};
 use crate::movefiles::{self, Repaired};
@@ -51,7 +52,7 @@ const SETTINGS: [SettingsPart; 14] = [
     SettingsPart { icon: "\u{E91B}", name: "Image", words: "png jpeg jpg webp quality format gallery smaller", show: Part::Task(2), also: None, gap: false },
     SettingsPart { icon: "\u{E8B7}", name: "Files and folders", words: "screenshots folder subfolder save where file names name pattern random date structure", show: Part::General(2), also: Some((Part::Task(3), "File names")), gap: false },
     SettingsPart { icon: "\u{E714}", name: "Screen recording", words: "video gif mp4 bitrate fps frame webcam sound microphone audio ffmpeg hdr exact copy", show: Part::Task(6), also: None, gap: false },
-    SettingsPart { icon: "\u{E8D2}", name: "Text reading", words: "ocr text language read copy ai analysis openai ollama openrouter analyse key model", show: Part::Task(5), also: Some((Part::Task(4), "AI analysis")), gap: false },
+    SettingsPart { icon: "\u{E8D2}", name: "Text reading", words: "ocr text language read copy search pictures ai analysis openai ollama openrouter analyse key model", show: Part::Task(5), also: Some((Part::Task(4), "AI analysis")), gap: false },
     SettingsPart { icon: "\u{E90F}", name: "Actions toolbar", words: "toolbar buttons bar", show: Part::General(4), also: None, gap: false },
     SettingsPart { icon: "\u{E81C}", name: "Log and backups", words: "log backup export import restore sharex bring transfer", show: Part::General(5), also: Some((Part::General(6), "ShareX")), gap: false },
     SettingsPart { icon: "\u{E946}", name: "About", words: "version updates update github test versions download install notify notification licence star report releases what's new", show: Part::Page(Page::About), also: None, gap: false },
@@ -153,10 +154,35 @@ impl Toast {
     }
 }
 
+/// The history, and how often it was changed or could have been.
+#[derive(Default)]
+struct Items(Vec<Item>, u64);
+
+impl std::ops::Deref for Items {
+    type Target = Vec<Item>;
+    fn deref(&self) -> &Vec<Item> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Items {
+    fn deref_mut(&mut self) -> &mut Vec<Item> {
+        self.1 += 1;
+        &mut self.0
+    }
+}
+
 pub struct App {
     shared: Arc<Shared>,
     rx: Receiver<Event>,
-    items: Vec<Item>,
+    items: Items,
+    /// The text in the pictures, and the search in it.
+    index: Index,
+    search: Search,
+    /// Tells the reader of pictures to look what's new. (None: nothing is read.)
+    reader: Option<std::sync::mpsc::Sender<()>>,
+    /// So many pictures are read, of so many.
+    read: (usize, usize),
     /// The files of `items` that are gone, as last looked at (`look_for_files`).
     gone: std::collections::HashSet<String>,
     /// What `gone` was looked up for: how many items, and the newest.
@@ -491,7 +517,11 @@ impl App {
             saved_region: s.last_region,
             shared,
             rx,
-            items,
+            items: Items(items, 0),
+            index: Index::new(),
+            search: Search::default(),
+            reader: None,
+            read: (0, 0),
             focus,
             page: Page::Home,
             nav: Default::default(),
@@ -702,8 +732,58 @@ impl App {
         if imported > 0 && app.shot.is_none() {
             app.toast(format!("Added {imported} earlier captures to your history (files stay where they are)."), false);
         }
+        if app.shot.is_none() {
+            app.read_pictures();
+        }
         crate::trace("app ready");
         app
+    }
+
+    /// Start reading the text in pictures, on a thread of its own for as long as Sharecrab runs.
+    fn read_pictures(&mut self) {
+        let (wake, woken) = std::sync::mpsc::channel();
+        let (index, shared) = (self.index.clone(), self.shared.clone());
+        let work = move || {
+            // Another copy of Sharecrab that was open wrote its own settings over the no.
+            if index.was_switched_off() {
+                if let Ok(mut s) = shared.settings.lock() {
+                    s.search_pictures = false;
+                }
+            }
+            loop {
+                let on = shared.settings().search_pictures;
+                if let Err(e) = index.switch(on) {
+                    shared.send(Event::Failed(text_trouble(on, &e)));
+                }
+                // (Unless the switch was used meanwhile.)
+                if shared.settings().search_pictures == on {
+                    break;
+                }
+            }
+            let _ = index.check();
+            let last = std::cell::Cell::new((0, 0));
+            crate::textread::work(&index, &woken, crate::textread::good_moment, |n, all| {
+                if last.replace((n, all)) != (n, all) {
+                    shared.send(Event::PicturesRead(n, all));
+                }
+            });
+        };
+        self.reader = std::thread::Builder::new().name("text search".into()).spawn(work).ok().map(|_| wake);
+    }
+
+    /// There may be a picture to read.
+    fn wake_reader(&self) {
+        if let Some(r) = &self.reader {
+            let _ = r.send(());
+        }
+    }
+
+    /// Do something that changes a picture or takes it from the history: its text goes first.
+    fn change_picture<T>(&mut self, path: &Path, what: impl FnOnce() -> T) -> T {
+        let name = tasks::one_name(path);
+        let ids: Vec<u64> = self.items.iter().filter(|i| tasks::one_name(Path::new(&i.path)) == name).map(|i| i.id).collect();
+        self.search.forget(&ids);
+        self.index.change(&[path], what)
     }
 
     /// Once the window is there: events come in as they're sent, and what waited from the start.
@@ -769,6 +849,7 @@ impl App {
         self.looked = (self.items.len(), self.items.first().map(|i| i.id));
         let paths: Vec<String> = self.items.iter().map(|i| i.path.clone()).collect();
         let job = cx.background_spawn(async move { paths.into_iter().filter(|p| !Path::new(p).exists()).collect() });
+        let index = self.reader.is_some().then(|| self.index.clone());
         cx.spawn(async move |this, cx| {
             let gone = job.await;
             let _ = this.update(cx, |app: &mut App, cx| {
@@ -781,6 +862,15 @@ impl App {
                     cx.notify();
                 }
             });
+            // The text of what was changed or deleted goes, and what's new is read.
+            if let Some(index) = index {
+                let _ = cx.background_spawn(async move { index.check() }).await;
+                let _ = this.update(cx, |app: &mut App, cx| {
+                    app.search.stale();
+                    app.wake_reader();
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -837,6 +927,14 @@ impl App {
         }
         if self.shot.is_none() {
             s.save();
+        }
+        if s.search_pictures != before.search_pictures && self.shot.is_none() {
+            if let Err(e) = self.index.switch(s.search_pictures) {
+                self.toast(text_trouble(s.search_pictures, &e), true);
+            }
+            self.search.let_go();
+            self.read = (0, 0);
+            self.wake_reader();
         }
         if s.hotkeys != before.hotkeys || s.admin_keys != before.admin_keys {
             crate::native::reload_hotkeys();
@@ -975,6 +1073,7 @@ impl App {
     fn hide_to_tray(&mut self, cx: &mut Context<Self>) {
         hide(self.hwnd);
         self.thumbs.clear(cx);
+        self.search.let_go();
         if !self.shared.settings().told_about_tray {
             self.edit(cx, |s| s.told_about_tray = true);
             crate::native::message("Still running in the tray", "Hotkeys keep working. Right-click the tray icon for the menu or to exit.");
@@ -1094,6 +1193,7 @@ impl App {
                     let same: Vec<String> = self.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&item.path)).map(|i| i.path.clone()).collect();
                     if !same.is_empty() {
                         same.iter().for_each(|p| self.thumbs.forget(p, cx));
+                        self.search.let_go();
                         self.tidy_thumbs(cx);
                     }
                     self.items.insert(0, item);
@@ -1140,7 +1240,12 @@ impl App {
                     self.toast(m, true)
                 }
                 Event::Status(m) => self.toast(m, false),
+                Event::PicturesRead(n, all) => {
+                    self.read = (n, all);
+                    self.search.stale();
+                }
                 Event::FileGone => {
+                    self.search.let_go();
                     self.look_for_files(cx);
                     self.tidy_thumbs(cx);
                 }
@@ -1224,7 +1329,7 @@ impl App {
                     }
                     out.settings.save();
                     self.themed(&out.settings, cx);
-                    self.items = out.items;
+                    *self.items = out.items;
                     let mut oldest_first = self.items.clone();
                     oldest_first.reverse();
                     history::rewrite(&oldest_first);
@@ -1408,7 +1513,9 @@ impl App {
                     _ => self.go(Page::Tools),
                 },
                 Event::Shrunk { id, bytes } => {
-                    if let Some(it) = self.items.iter_mut().find(|i| i.id == id) {
+                    // (Not when it was edited since.)
+                    let is = |i: &Item| i.id == id && std::fs::metadata(&i.path).is_ok_and(|m| m.len() == bytes);
+                    if let Some(it) = self.items.iter_mut().find(|i| is(i)) {
                         it.bytes = bytes;
                         history::append(it);
                     }
@@ -2324,10 +2431,16 @@ impl App {
                     self.finish_capture(p, img.clone(), edited);
                     false
                 } else if let Some(path) = source {
-                    match save_picture(img, &path, self.shared.settings().jpeg_quality) {
+                    let quality = self.shared.settings().jpeg_quality;
+                    crate::squeeze::forget(&path);
+                    let saved = self.change_picture(&path, || save_picture(img, &path, quality));
+                    self.wake_reader();
+                    match saved {
                         Ok(bytes) => {
-                            self.thumbs.forget(&path.to_string_lossy(), cx);
-                            if let Some(it) = self.items.iter_mut().find(|i| Path::new(&i.path) == path) {
+                            // (One file can be in the history more than once.)
+                            let name = tasks::one_name(&path);
+                            for it in self.items.iter_mut().filter(|i| tasks::one_name(Path::new(&i.path)) == name) {
+                                self.thumbs.forget(&it.path, cx);
                                 it.bytes = bytes;
                                 it.width = img.width();
                                 it.height = img.height();
@@ -2619,6 +2732,14 @@ impl App {
         history::append(&item);
         self.items.insert(0, item.clone());
         Ok((item, says))
+    }
+}
+
+/// The switch of the search in pictures didn't work.
+fn text_trouble(on: bool, e: &std::io::Error) -> String {
+    match on {
+        true => format!("The text in pictures can't be searched: {e}"),
+        false => format!("The text that was read in pictures may still be on this PC: {e}. Turn \"Search text in pictures\" on and off again."),
     }
 }
 
@@ -3273,7 +3394,7 @@ impl App {
     fn discard_waiting(&mut self, cx: &mut Context<Self>) {
         let Some(w) = self.waiting.take() else { return };
         for (file, id) in w.files.into_iter().flat_map(|f| f.files) {
-            match std::fs::remove_file(&file) {
+            match self.change_picture(&file, || std::fs::remove_file(&file)) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => self.toast(format!("Couldn't delete {}: {e}", file.display()), true),
                 _ => id.into_iter().for_each(|id| self.remove_item(id, cx)),
             }
@@ -4210,7 +4331,7 @@ mod home {
 
         /// Every capture as a picture: search, and only the visible rows are drawn.
         fn captures(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-            let found = self.found();
+            let found = self.found(cx);
             self.thumbs.sharp = s.sharp_gallery;
             // Beside the menu, without the page's edges and the scroll bar.
             let room = f32::from(window.viewport_size().width) - MENU_WIDTH - 24.0;
@@ -4241,14 +4362,18 @@ mod home {
         }
 
         fn search_box(&self, width: f32, cx: &Context<Self>) -> Div {
-            search_field("filter", &self.filter, "Search names, dates and links", Some(width), App::with(cx, |app, t, _, _| app.filter = t))
+            search_field("filter", &self.filter, "Search names, text and dates", Some(width), App::with(cx, |app, t, _, _| app.filter = t))
         }
 
         /// The items the search finds, newest first (their places in the list).
-        fn found(&self) -> Vec<usize> {
-            let f = self.filter.to_lowercase();
-            let fits = |i: &Item| f.is_empty() || i.path.to_lowercase().contains(&f) || i.time.contains(&f) || i.url.to_lowercase().contains(&f);
-            self.items.iter().enumerate().filter(|(_, i)| fits(i)).map(|(n, _)| n).collect()
+        fn found(&mut self, cx: &mut Context<Self>) -> std::rc::Rc<Vec<usize>> {
+            if !self.filter.trim().is_empty() {
+                if let Some(since) = self.search.to_load() {
+                    let index = self.index.clone();
+                    in_background(cx, move || Some(index.texts()), move |app, texts, _| app.search.loaded(since, texts));
+                }
+            }
+            self.search.find(&self.filter, &self.items, self.items.1)
         }
 
         /// How many are shown, of how many.
@@ -4516,6 +4641,9 @@ mod home {
             let Some((gone, it)) = self.deleting.take().filter(|_| yes) else { return };
             let (owner, id) = (self.hwnd, it.id);
             let used = tasks::InUse::start(Path::new(&it.path));
+            if matches!(gone, Gone::File) {
+                self.search.forget(&self.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&it.path)).map(|i| i.id).collect::<Vec<_>>());
+            }
             match gone {
                 Gone::Entry => self.remove_item(id, cx),
                 Gone::Online => self.delete_online(it, cx),
@@ -4578,7 +4706,8 @@ mod home {
                 self.thumbs.forget(&it.path, cx);
                 let mut all = self.items.clone();
                 all.reverse();
-                history::rewrite(&all);
+                self.search.forget(&[id]);
+                self.change_picture(Path::new(&it.path), || history::rewrite(&all));
                 self.tidy_thumbs(cx);
             }
         }
@@ -4586,7 +4715,7 @@ mod home {
         // ------------------------------------------------------------- history
 
         pub(super) fn history_page(&mut self, _s: &Settings, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-            let found = self.found();
+            let found = self.found(cx);
             let items = self.counted(found.len());
             let count = found.len() + 1;
             let rows = cx.processor(move |app, rows: std::ops::Range<usize>, _, cx| {
@@ -5543,6 +5672,8 @@ mod pages {
             if let Some(mut restored) = r.settings {
                 // Answered questions stay answered on this PC.
                 restored.sharex_import_asked = true;
+                // (An older backup doesn't know the switch.)
+                restored.search_pictures &= self.shared.settings().search_pictures;
                 self.edit(cx, |s| *s = restored);
             }
             let mut added = 0;
@@ -5638,12 +5769,16 @@ mod pages {
                         .child(card("\u{E8D7}", "Key", "Kept in Windows' Credential Manager, never in a file.", key))
                 }
                 5 => {
+                    let (n, all) = self.read;
+                    let read = if s.search_pictures && n < all { format!(" {n} of {all} read.") } else { String::new() };
+                    let search = format!("Read on this PC. Nothing is sent.{read}");
                     let scale = num("ocr-scale", s.ocr_scale as f64, 1.0..=4.0, App::put(cx, |s, v: f64| s.ocr_scale = v as f32)).step(0.5).suffix("×");
                     div()
                         .child(card("\u{E8D2}", "Language", "Like en, de, fr or ja; empty reads in Windows' own language.", field("ocr-language", s.ocr_language.clone(), App::put(cx, |s, v| s.ocr_language = v)).width(90.0)))
                         .child(card("\u{E71E}", "Enlarge first", "Small text is read better from a bigger picture.", side(scale)))
                         .child(toggle(cx, "ocr-one-line", "\u{E8FD}", "Put all text on one line", "Lines joined with spaces.", s.ocr_single_line, |s, v| s.ocr_single_line = v))
                         .child(toggle(cx, "ocr-copy", "\u{E8C8}", "Copy the text right away", "Straight to the clipboard when it's read.", s.ocr_auto_copy, |s, v| s.ocr_auto_copy = v))
+                        .child(toggle(cx, "search-pictures", "\u{E721}", "Search text in pictures", &search, s.search_pictures, |s, v| s.search_pictures = v))
                 }
                 // Pictures of this part show the webcam's and the sound's options too.
                 _ if self.shot.is_some() && std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("recording") => recording_part(&Settings { webcam: true, record_desktop_audio: true, ..s.clone() }, cx),
