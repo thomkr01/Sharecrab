@@ -42,7 +42,7 @@ pub fn later(shared: &Arc<Shared>, id: u64, path: &Path) {
         let (tx, rx) = std::sync::mpsc::channel::<(u64, PathBuf)>();
         let (shared, again) = (shared.clone(), tx.clone());
         let _ = std::thread::Builder::new().name("squeeze".into()).spawn(move || {
-            lowest_priority();
+            crate::sys::pc::step_back();
             for (id, path) in rx {
                 // Let pasting and uploading go first; never compete with a game.
                 std::thread::sleep(Duration::from_secs(3));
@@ -92,14 +92,6 @@ fn squeeze_file(path: &Path, checked: impl FnOnce()) -> Option<u64> {
 /// redacted or deleted now.
 pub fn forget(path: &Path) {
     let _ = std::fs::remove_file(path.with_extension("png.tmp"));
-}
-
-fn lowest_priority() {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-    }
 }
 
 #[cfg(test)]

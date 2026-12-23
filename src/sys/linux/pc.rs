@@ -65,6 +65,21 @@ pub fn play(samples: &'static [i16], rate: u32) {
     });
 }
 
+/// This thread only takes processor time that nothing else wants.
+pub fn step_back() {
+    // SAFETY: only a number is read. Going down needs no right.
+    let done = unsafe { libc::sched_setscheduler(0, libc::SCHED_IDLE, &libc::sched_param { sched_priority: 0 }) };
+    if done != 0 {
+        crate::applog::line(&format!("Error: work in the background doesn't step back: {}", std::io::Error::last_os_error()));
+    }
+}
+
+/// The same for the whole program, before it starts other threads: Linux counts each by itself, and a
+/// new one begins like the one that starts it.
+pub fn step_back_whole() {
+    step_back();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

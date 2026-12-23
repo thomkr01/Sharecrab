@@ -372,7 +372,7 @@ impl GifRecorder {
                 let h: Vec<_> = jobs.iter()
                     .map(|j| {
                         s.spawn(|| {
-                            quiet();
+                            crate::sys::pc::step_back();
                             encode(j)
                         })
                     })
@@ -678,15 +678,6 @@ fn add(bins: &mut [Bin], coarse: &mut [u32], counts: &mut Option<Counts>, c: u32
     }
 }
 
-/// This thread only takes processor time nothing else wants.
-fn quiet() {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
-    }
-}
-
 fn write_batch<W: Write>(enc: &mut gif::Encoder<W>, batch: &mut Vec<(gif::Frame<'static>, Option<Vec<u8>>)>) -> Result<(), String> {
     let frames = std::mem::take(batch);
     let ready: Vec<gif::Frame> = std::thread::scope(|s| {
@@ -694,7 +685,7 @@ fn write_batch<W: Write>(enc: &mut gif::Encoder<W>, batch: &mut Vec<(gif::Frame<
             .into_iter()
             .map(|(mut a, other)| {
                 s.spawn(move || {
-                    quiet();
+                    crate::sys::pc::step_back();
                     let b = other.map(|buf| {
                         let mut f = a.clone();
                         f.buffer = buf.into();

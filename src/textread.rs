@@ -207,12 +207,11 @@ pub fn serve() {
     unsafe {
         use windows_sys::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX};
         use windows_sys::Win32::System::ErrorReporting::{WerSetFlags, WER_FAULT_REPORTING_FLAG_NOHEAP};
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, IDLE_PRIORITY_CLASS};
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         // (Without memory left it ends in a way that is reported all the same: without the text.)
         let _ = WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP);
-        SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS);
     }
+    crate::sys::pc::step_back_whole();
     let (send, paths) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
         let reader = Reader::new();
