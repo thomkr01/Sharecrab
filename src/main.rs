@@ -80,7 +80,6 @@ mod release_check {
     }
 }
 use vidtools::playback;
-use audio::speaker;
 use install::associations;
 mod extras;
 mod frames;
@@ -112,6 +111,7 @@ mod sqlite_read;
 #[cfg(windows)]
 mod soundtracks;
 mod squeeze;
+mod speaker;
 mod strip;
 mod stats;
 mod stats_filter;

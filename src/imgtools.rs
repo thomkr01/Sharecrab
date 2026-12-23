@@ -1503,6 +1503,8 @@ pub(crate) mod viewer {
         /// When it was last looked at, and whether that had taken long.
         looked: (Instant, bool),
         speaker: Option<Speaker>,
+        /// Rate and channels of its sound, once known.
+        sound: Option<(u32, u16)>,
         /// How long the video is, once that's been looked up.
         length: Arc<std::sync::OnceLock<f64>>,
         started: Option<Instant>,
@@ -1512,6 +1514,8 @@ pub(crate) mod viewer {
         waiting: bool,
         /// Its decoder is gone: playing on opens another.
         closed: bool,
+        /// Just opened: none of its sound has been played.
+        opens: bool,
         muted: bool,
         ended: bool,
         /// How many pictures were shown since it was opened here.
@@ -1563,12 +1567,14 @@ pub(crate) mod viewer {
                 late: 0,
                 looked: (Instant::now(), false),
                 speaker: None,
+                sound: None,
                 length: Arc::default(),
                 started: None,
                 offset,
                 paused: false,
                 waiting: false,
                 closed: false,
+                opens: true,
                 follow: None,
                 muted: false,
                 ended: false,
@@ -1584,8 +1590,8 @@ pub(crate) mod viewer {
             let mut next = Self::open_at(self.path.clone(), time, &self.view.room, self.slow.clone(), self.view.card.clone(), self.view.levels.clone());
             next.frame = self.frame.take();
             next.muted = self.muted;
-            next.speaker = self.speaker.take();
-            if let Some(speaker) = &mut next.speaker {
+            (next.speaker, next.sound, next.opens) = (self.speaker.take(), self.sound, self.opens);
+            if let Some(speaker) = &next.speaker {
                 speaker.empty();
             }
             next.length = self.length.clone();
@@ -1681,6 +1687,21 @@ pub(crate) mod viewer {
         /// Let go of the decoder: a large video's takes hundreds of megabytes. What's shown stays.
         fn close(&mut self) {
             (self.rx, self.pending, self.closed) = (sync_channel(0).1, None, true);
+            if let Some(speaker) = &self.speaker {
+                speaker.empty();
+                self.keep_awake();
+            }
+        }
+        /// Have the sound device ready for this sound. False: it isn't yet.
+        fn wake(&mut self, audio: &crate::playback::Audio) -> bool {
+            self.sound = Some((audio.rate, audio.channels));
+            self.muted || self.speaker.get_or_insert_with(Speaker::new).wake(audio.rate, audio.channels)
+        }
+        /// It stands still, but somebody is here: the sound is ready when they press Play.
+        fn keep_awake(&self) {
+            if let (true, false, Some(speaker), Some((rate, channels))) = (self.paused || self.ended, self.muted, &self.speaker, self.sound) {
+                speaker.wake(rate, channels);
+            }
         }
         /// One of the player's buttons.
         fn control(&mut self, action: &str) {
@@ -1721,8 +1742,8 @@ pub(crate) mod viewer {
         }
         fn mute(&mut self) {
             self.muted = !self.muted;
-            if self.muted {
-                self.speaker = None;
+            if let (true, Some(speaker)) = (self.muted, &self.speaker) {
+                speaker.empty();
             }
         }
         /// Jump `by` seconds. A paused video stays paused; after the end it plays again.
@@ -1834,7 +1855,20 @@ pub(crate) mod viewer {
                         }
                         return;
                     }
+                    if let Part::Sound(audio) = &output {
+                        self.wake(audio);
+                    }
                     continue;
+                }
+                // A video that is just opened starts with its sound.
+                if let (true, Part::Sound(audio)) = (self.opens, &output) {
+                    self.opens = !self.wake(audio);
+                    if self.opens {
+                        // (Its first picture can be there already.)
+                        (self.offset, self.started) = (self.time(), None);
+                        self.pending = Some((pts, output));
+                        return;
+                    }
                 }
                 if self.started.is_none() {
                     self.started = Some(Instant::now());
@@ -1857,14 +1891,10 @@ pub(crate) mod viewer {
                         self.picture(frame, pts, window);
                     }
                     Part::Sound(audio) if !self.muted => {
-                        if !self.speaker.as_ref().is_some_and(|s| s.fits(&audio)) {
-                            self.speaker = Speaker::new(&audio);
-                        }
-                        if let Some(speaker) = &mut self.speaker {
-                            if !speaker.write(audio) {
-                                self.speaker = None;
-                            }
-                        } else {
+                        let (now, off) = (Instant::now(), pts - self.time());
+                        let far = std::time::Duration::from_secs_f64(off.abs());
+                        let at = if off < 0. { now.checked_sub(far).unwrap_or(now) } else { now + far };
+                        if !self.speaker.get_or_insert_with(Speaker::new).write(audio, at) {
                             self.status = "No audio output".into();
                         }
                     }
@@ -2279,6 +2309,9 @@ pub(crate) mod viewer {
         /// long as somebody is likely to jump about. (A small video's takes little, and it can have to read the
         /// file from its start to play on.)
         fn video_rests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            if let Media::Video(video) = &self.media {
+                video.keep_awake();
+            }
             let still = |view: &Self| matches!(&view.media, Media::Video(v) if (view.edit.is_some() || v.large()) && view.scrub.is_none() && (v.paused || v.ended) && !v.waiting && !v.closed);
             if !still(self) {
                 self.rests = None;

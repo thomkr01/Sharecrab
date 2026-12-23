@@ -100,39 +100,40 @@ pub fn hear(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> R
     Ok(())
 }
 
-pub(crate) mod speaker {
+pub(crate) mod output {
     //! Gives already decoded sound to the desktop's sound server.
-    use crate::playback::Audio;
     use sharecrab_linux::sound;
+    use std::time::Duration;
 
-    pub struct Speaker {
+    pub struct Device {
         out: sound::Speaker,
         format: (u32, u16),
     }
 
-    impl Speaker {
-        pub fn new(audio: &Audio) -> Option<Self> {
-            let out = sound::Speaker::new(audio.rate, audio.channels.try_into().ok()?).ok()?;
-            Some(Self { out, format: (audio.rate, audio.channels) })
+    impl crate::speaker::Output for Device {
+        fn open((rate, channels): (u32, u16)) -> Option<Self> {
+            let out = sound::Speaker::new(rate, channels.try_into().ok()?).ok()?;
+            Some(Self { out, format: (rate, channels) })
         }
 
-        pub fn pause(&self, paused: bool) {
+        fn format(&self) -> (u32, u16) {
+            self.format
+        }
+
+        fn write(&mut self, samples: Vec<i16>) -> bool {
+            self.out.write(&samples)
+        }
+
+        fn left(&self) -> Option<Duration> {
+            Some(self.out.left())
+        }
+
+        fn pause(&self, paused: bool) {
             self.out.pause(paused);
         }
 
-        /// Whether this sound can go to the server as it was opened.
-        pub fn fits(&self, audio: &Audio) -> bool {
-            self.format == (audio.rate, audio.channels)
-        }
-
-        /// Forget what is still to be heard. It stays ready.
-        pub fn empty(&mut self) {
+        fn empty(&mut self) {
             self.out.empty();
-        }
-
-        /// False: the speakers are gone.
-        pub fn write(&mut self, audio: Audio) -> bool {
-            !self.fits(&audio) || self.out.write(&audio.samples)
         }
     }
 }

@@ -446,7 +446,7 @@ enum Sample {
 #[cfg(target_os = "linux")]
 use crate::sys::audio::hear;
 #[cfg(target_os = "linux")]
-pub(crate) use crate::sys::audio::speaker;
+pub(crate) use crate::sys::audio::output;
 
 #[cfg(windows)]
 fn hear(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> Result<(), String> {
@@ -1031,12 +1031,12 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub(crate) mod speaker {
-    //! Submit already decoded PCM to the Windows audio device. All device and
-    //! buffer ownership stays on the viewer thread.
-    use crate::playback::Audio;
+pub(crate) mod output {
+    //! The Windows audio device, for decoded sound. (See speaker.rs for when it's opened and closed.)
     use std::collections::VecDeque;
+    use std::time::Duration;
     use windows_sys::Win32::Media::Audio::*;
+    use windows_sys::Win32::Media::{MMTIME, TIME_BYTES};
 
     const SIZE: u32 = std::mem::size_of::<WAVEHDR>() as u32;
     struct Block {
@@ -1044,15 +1044,17 @@ pub(crate) mod speaker {
         _samples: Vec<i16>,
     }
 
-    pub struct Speaker {
+    /// Everything of the device stays on one thread.
+    pub struct Device {
         device: HWAVEOUT,
         queue: VecDeque<Box<Block>>,
         format: (u32, u16),
+        /// Samples given since it was last empty, for each channel.
+        given: u64,
     }
 
-    impl Speaker {
-        pub fn new(audio: &Audio) -> Option<Self> {
-            let (rate, channels) = (audio.rate, audio.channels);
+    impl crate::speaker::Output for Device {
+        fn open((rate, channels): (u32, u16)) -> Option<Self> {
             if !(1..=2).contains(&channels) || !(8000..=192000).contains(&rate) {
                 return None;
             }
@@ -1071,21 +1073,34 @@ pub(crate) mod speaker {
                 device,
                 queue: VecDeque::new(),
                 format: (rate, channels),
+                given: 0,
             })
         }
-        /// Whether this sound can go to the device as it was opened.
-        pub fn fits(&self, audio: &Audio) -> bool {
-            self.format == (audio.rate, audio.channels)
+        fn format(&self) -> (u32, u16) {
+            self.format
         }
-        /// Forget what is still to be heard. The device stays open and ready: opening it can take a second.
-        pub fn empty(&mut self) {
+        /// Forget what is still to be heard. The device stays open.
+        fn empty(&mut self) {
             unsafe {
                 waveOutReset(self.device);
                 waveOutRestart(self.device);
             }
+            self.given = 0;
             self.reclaim();
         }
-        pub fn pause(&self, paused: bool) {
+        fn left(&self) -> Option<Duration> {
+            let mut at = MMTIME { wType: TIME_BYTES, ..Default::default() };
+            let bytes = unsafe {
+                if waveOutGetPosition(self.device, &mut at, std::mem::size_of::<MMTIME>() as u32) != 0 || at.wType != TIME_BYTES {
+                    return None;
+                }
+                at.u.cb
+            };
+            // (Windows counts in 32 bits: seven hours without a jump.)
+            let left = ((self.given * u64::from(self.format.1) * 2) as u32).wrapping_sub(bytes) as i32;
+            Some(Duration::from_secs_f64(f64::from(left.max(0)) / (f64::from(self.format.0) * f64::from(self.format.1) * 2.)))
+        }
+        fn pause(&self, paused: bool) {
             unsafe {
                 if paused {
                     waveOutPause(self.device);
@@ -1094,29 +1109,19 @@ pub(crate) mod speaker {
                 }
             }
         }
-        fn reclaim(&mut self) {
-            while let Some(block) = self.queue.front_mut() {
-                // The driver refuses unprepare until the buffer has been returned.
-                if unsafe { waveOutUnprepareHeader(self.device, &raw mut block.header, SIZE) } != 0 {
-                    break;
-                }
-                self.queue.pop_front();
-            }
-        }
-        /// False: the device is gone.
-        pub fn write(&mut self, mut audio: Audio) -> bool {
+        fn write(&mut self, mut samples: Vec<i16>) -> bool {
             self.reclaim();
-            if self.queue.len() >= 64 || !self.fits(&audio) || audio.samples.is_empty() {
+            if self.queue.len() >= 64 || samples.is_empty() {
                 return true;
             }
             let header = WAVEHDR {
-                lpData: audio.samples.as_mut_ptr().cast(),
-                dwBufferLength: (audio.samples.len() * 2) as u32,
+                lpData: samples.as_mut_ptr().cast(),
+                dwBufferLength: (samples.len() * 2) as u32,
                 ..Default::default()
             };
             let mut b = Box::new(Block {
                 header,
-                _samples: audio.samples,
+                _samples: samples,
             });
             unsafe {
                 if waveOutPrepareHeader(self.device, &raw mut b.header, SIZE) != 0 {
@@ -1127,11 +1132,23 @@ pub(crate) mod speaker {
                     return false;
                 }
             }
+            self.given += b._samples.len() as u64 / u64::from(self.format.1);
             self.queue.push_back(b);
             true
         }
     }
-    impl Drop for Speaker {
+    impl Device {
+        fn reclaim(&mut self) {
+            while let Some(block) = self.queue.front_mut() {
+                // The driver refuses unprepare until the buffer has been returned.
+                if unsafe { waveOutUnprepareHeader(self.device, &raw mut block.header, SIZE) } != 0 {
+                    break;
+                }
+                self.queue.pop_front();
+            }
+        }
+    }
+    impl Drop for Device {
         fn drop(&mut self) {
             unsafe {
                 waveOutReset(self.device);
@@ -1150,17 +1167,19 @@ pub(crate) mod speaker {
     /// Paused and emptied, as at a jump, it plays what comes next. (Silence, on the real device.)
     #[test]
     fn goes_on_after_a_jump() {
-        let silence = |ms: usize| Audio { samples: vec![0; 96 * ms], channels: 2, rate: 48_000 };
-        let Some(mut speaker) = Speaker::new(&silence(1)) else { return };
-        speaker.write(silence(5000));
-        speaker.pause(true);
-        speaker.empty();
-        assert!(speaker.queue.is_empty());
-        speaker.write(silence(50));
+        use crate::speaker::Output;
+        let silence = |ms: usize| vec![0; 96 * ms];
+        let Some(mut device) = Device::open((48_000, 2)) else { return };
+        assert!(device.write(silence(5000)));
+        assert!(device.left() > Some(Duration::from_secs(4)));
+        device.pause(true);
+        device.empty();
+        assert!(device.queue.is_empty() && device.left() == Some(Duration::ZERO));
+        assert!(device.write(silence(50)));
         for _ in 0..300 {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            speaker.reclaim();
-            if speaker.queue.is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+            device.reclaim();
+            if device.queue.is_empty() {
                 return;
             }
         }

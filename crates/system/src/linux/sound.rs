@@ -391,8 +391,20 @@ struct Line {
     socket: UnixStream,
     version: u16,
     channel: u32,
-    /// How many bytes the server still takes.
+    /// How many bytes the server takes when it has none, and how many it still takes.
+    most: usize,
     room: usize,
+    /// It asks for no less than this.
+    least: usize,
+}
+
+impl Line {
+    /// The bytes that the server has and has not played. It does not tell of the last few: they
+    /// are too little to ask for more.
+    fn unheard(&self) -> usize {
+        let has = self.most.saturating_sub(self.room);
+        if has <= self.least { 0 } else { has }
+    }
 }
 
 impl Speaker {
@@ -432,11 +444,21 @@ impl Speaker {
         !playing.ended
     }
 
-    /// Forgets what is still to be heard, and stays ready.
+    /// How long the sound takes that is still to be heard.
+    pub fn left(&self) -> Duration {
+        let playing = self.0.playing();
+        let sent = playing.line.as_ref().map_or(0, Line::unheard);
+        Duration::from_secs_f64((playing.sound.len() + sent) as f64 / self.0.rate as f64)
+    }
+
+    /// Forgets what is still to be heard, and stays ready, also when it was paused.
     pub fn empty(&self) {
         let mut playing = self.0.playing();
         playing.sound.clear();
         playing.say(|channel| Command::FlushPlaybackStream(channel));
+        if std::mem::take(&mut playing.paused) {
+            playing.cork();
+        }
     }
 
     pub fn pause(&self, paused: bool) {
@@ -498,7 +520,9 @@ impl Player {
                 socket: server.socket.get_ref().try_clone()?,
                 version: server.version,
                 channel: begun.channel,
+                most: begun.requested_bytes as usize,
                 room: begun.requested_bytes as usize,
+                least: begun.buffer_attr.minimum_request_length as usize,
             });
             playing.cork();
             playing.feed();
