@@ -593,14 +593,16 @@ pub(crate) mod mf {
         pub codec: Codec,
         /// For files made without hurry (the converter): the encoder's best settings.
         pub tuned: bool,
+        /// The graphics card's encoder where there is one. False: only the one on the processor.
+        pub card: bool,
     }
 
     /// Sharecrab's own: Main profile. Measured on moving pictures, it beats Baseline (the encoder's
     /// default) by about 0.5 dB or 6-15 % of the size, and is as good as High.
-    pub const OURS: Setup = Setup { profile: 77, low_latency: false, codec: Codec::H264, tuned: false };
+    pub const OURS: Setup = Setup { profile: 77, low_latency: false, codec: Codec::H264, tuned: false, card: true };
     /// ShareX 22.4's recorder (MediaFoundationWriter in ShareX.ScreenRecordingLib.dll): Main
     /// profile and low latency, through the same Windows encoder.
-    pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false };
+    pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false, card: true };
 
     /// The encoder's settings; SHARECRAB_ENC ("qvs=100,b=2,rc=3,q=70,gop=60") overrides them for
     /// measuring.
@@ -725,29 +727,42 @@ pub(crate) mod mf {
         WebM { movie: rusty_webm::Movie<std::io::BufWriter<std::fs::File>>, w: usize, h: usize },
     }
 
+    /// Why `transcode` stopped.
+    enum Fault {
+        /// Windows' writer, so perhaps the graphics card's encoder.
+        Writer(String),
+        Other(String),
+    }
+
+    impl<T: Into<String>> From<T> for Fault {
+        fn from(why: T) -> Fault {
+            Fault::Other(why.into())
+        }
+    }
+
     impl Sink {
-        fn write(&mut self, px: &[u8], time: i64, duration: i64) -> Result<(), String> {
+        fn write(&mut self, px: &[u8], time: i64, duration: i64) -> Result<(), Fault> {
             match self {
-                Sink::Windows(to, _) => to.write(px, time, duration),
-                Sink::WebM { movie, w, h } => movie.picture(&crate::gpu::to_nv12(px, *w, *h), time.max(0) as u64 * 100).map_err(|e| e.to_string()),
+                Sink::Windows(to, _) => to.write(px, time, duration).map_err(Fault::Writer),
+                Sink::WebM { movie, w, h } => movie.picture(&crate::gpu::to_nv12(px, *w, *h), time.max(0) as u64 * 100).map_err(|e| e.to_string().into()),
             }
         }
 
-        fn write_audio(&mut self, track: usize, start: u64, pcm: &[i16]) -> Result<(), String> {
+        fn write_audio(&mut self, track: usize, start: u64, pcm: &[i16]) -> Result<(), Fault> {
             match self {
                 // (Silence where the video has no sound: not every encoder keeps a hole.)
                 Sink::Windows(to, ends) => {
                     let end = &mut ends[track];
                     while *end < start {
                         let n = (start - *end).min(crate::audio::RATE.into());
-                        to.write_audio(track, *end, &vec![0; n as usize * 2])?;
+                        to.write_audio(track, *end, &vec![0; n as usize * 2]).map_err(Fault::Writer)?;
                         *end += n;
                     }
                     *end = (*end).max(start + pcm.len() as u64 / 2);
-                    to.write_audio(track, start, pcm)
+                    to.write_audio(track, start, pcm).map_err(Fault::Writer)
                 }
                 Sink::WebM { .. } if pcm.is_empty() => Ok(()),
-                Sink::WebM { movie, .. } => movie.sound(start, pcm).map_err(|e| e.to_string()),
+                Sink::WebM { movie, .. } => movie.sound(start, pcm).map_err(|e| e.to_string().into()),
             }
         }
 
@@ -758,10 +773,10 @@ pub(crate) mod mf {
             }
         }
 
-        fn finish(self, end: i64) -> Result<(), String> {
+        fn finish(self, end: i64) -> Result<(), Fault> {
             match self {
-                Sink::Windows(to, _) => to.finish(),
-                Sink::WebM { movie, .. } => movie.finish(end.max(0) as u64 * 100).and_then(|mut file| std::io::Write::flush(&mut file)).map_err(|e| e.to_string()),
+                Sink::Windows(to, _) => to.finish().map_err(Fault::Writer),
+                Sink::WebM { movie, .. } => movie.finish(end.max(0) as u64 * 100).and_then(|mut file| std::io::Write::flush(&mut file)).map_err(|e| e.to_string().into()),
             }
         }
     }
@@ -773,6 +788,17 @@ pub(crate) mod mf {
     /// `start`, not at the key picture before it.
     #[allow(clippy::too_many_arguments)]
     pub fn transcode(from: &std::path::Path, to: &std::path::Path, kind: Kind, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Result<Transcoded, String> {
+        // A graphics card makes only so many videos at once (NVIDIA's 12, of all programs together), and
+        // refuses one more only at its first pictures. The processor's encoder then makes the file.
+        let make = |card| transcode_on(card, from, to, kind, width, start, end, sound, edit);
+        match make(true) {
+            Err(Fault::Writer(why)) => make(false).map_err(|_| why),
+            done => done.map_err(|(Fault::Writer(why) | Fault::Other(why))| why),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transcode_on(card: bool, from: &std::path::Path, to: &std::path::Path, kind: Kind, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Result<Transcoded, Fault> {
         let e = |e: windows::core::Error| e.to_string();
         unsafe {
             let mut attrs: Option<IMFAttributes> = None;
@@ -805,7 +831,7 @@ pub(crate) mod mf {
             let mut writer = match kind {
                 Kind::Windows(codec, bpp) => {
                     kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
-                    let setup = Setup { codec, tuned: true, ..OURS };
+                    let setup = Setup { codec, tuned: true, card, ..OURS };
                     let to = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup)? } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup)? };
                     Sink::Windows(to, vec![0; tracks])
                 }
@@ -1406,7 +1432,7 @@ pub(crate) mod mf {
         /// Like `new`, with a chosen encoder set-up (the comparison reproduces ShareX's).
         pub fn set_up(path: &std::path::Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize, setup: Setup) -> Result<Writer, String> {
             // With the graphics card doing the colour conversion when possible; without it otherwise.
-            if let Some(gpu) = gpu_manager() {
+            if let Some(gpu) = gpu_manager().filter(|_| setup.card) {
                 if let Ok(wr) = Self::with(Target::File(path), w, h, fps, bitrate_kbps, Some(gpu), audio, setup) {
                     return Ok(wr);
                 }
@@ -1466,7 +1492,7 @@ pub(crate) mod mf {
                 let attrs = attrs.ok_or("no attributes")?;
                 // Use the graphics card's encoder when there is one. They refuse very small pictures
                 // (NVIDIA's below 145 x 49), some only once the first one comes.
-                let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, u32::from(w >= 160 && h >= 64));
+                let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, u32::from(setup.card && w >= 160 && h >= 64));
                 if setup.low_latency {
                     let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
                 }
