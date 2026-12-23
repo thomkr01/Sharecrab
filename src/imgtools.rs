@@ -1124,8 +1124,11 @@ pub(crate) mod viewer {
 
     const BAR: f32 = 60.;
     use crate::playback::{is_gone, Audio, Card, Output, View};
+    use crate::frames::Follower;
     use crate::speaker::Speaker;
-    use crate::timeline::{self, time_at, x_of, Scrub, SIDE};
+    use crate::cutlist::Levels;
+    use crate::timeline::{self, Scrub, SIDE, SMALL_TEXT};
+    use crate::videoedit::{VideoEdit, SHORTEST, SMALL};
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
     use std::time::Instant;
@@ -1303,15 +1306,22 @@ pub(crate) mod viewer {
         /// How many pictures were shown since it was opened here.
         pictures: usize,
         status: String,
+        /// Reads the pictures while the time line is dragged.
+        follow: Option<Follower>,
     }
 
     impl Video {
         fn open(path: PathBuf, offset: f64, room: &Room, slow: Arc<AtomicBool>, card: Option<Card>) -> Self {
+            Self::open_at(path, offset, room, slow, card, None)
+        }
+
+        fn open_at(path: PathBuf, offset: f64, room: &Room, slow: Arc<AtomicBool>, card: Option<Card>, levels: Option<Levels>) -> Self {
             // Backpressure caps the number of full-size decoded frames. Replacing
             // the receiver on seek/close also cancels its decoder.
             let (tx, made) = sync_channel(1);
             let gif = is_gif(&path);
-            let view = View::new(card.filter(|_| !gif), room.clone());
+            let mut view = View::new(card.filter(|_| !gif), room.clone());
+            view.levels = levels;
             // (Pictures on the graphics card are there at once, and take its memory.)
             let (ready, rx) = sync_channel(if view.card.is_some() { 3 } else { 5 });
             let (solid, place, keeps) = (!gif, room.clone(), slow.clone());
@@ -1347,6 +1357,7 @@ pub(crate) mod viewer {
                 offset,
                 paused: false,
                 waiting: false,
+                follow: None,
                 muted: false,
                 ended: false,
                 pictures: 0,
@@ -1358,7 +1369,7 @@ pub(crate) mod viewer {
         }
         /// Go to `time` and play from there, or show only its picture. What's shown stays until then.
         fn seek(&mut self, time: f64, play: bool) {
-            let mut next = Self::open(self.path.clone(), time, &self.view.room, self.slow.clone(), self.view.card.clone());
+            let mut next = Self::open_at(self.path.clone(), time, &self.view.room, self.slow.clone(), self.view.card.clone(), self.view.levels.clone());
             next.frame = self.frame.take();
             next.muted = self.muted;
             next.length = self.length.clone();
@@ -1374,9 +1385,54 @@ pub(crate) mod viewer {
             }
             Scrub::new(to, play)
         }
+        /// The held time line moves. A decoder that stays open shows where it goes; a GIF jumps.
+        fn drag(&mut self) {
+            if self.follow.is_none() && !is_gif(&self.path) {
+                self.follow = Some(Follower::start(self.path.clone(), &self.view.room));
+                // (The player's own picture of an earlier place mustn't come after these.)
+                self.waiting = false;
+            }
+        }
+        /// Show where the held time line is.
+        fn follow(&mut self, scrub: &mut Scrub, window: &mut Window) {
+            let gone = self.follow.as_ref().map(Follower::gone);
+            match (&self.follow, gone) {
+                (Some(follow), Some(false)) => {
+                    if let Some(to) = scrub.next(false) {
+                        follow.want(to);
+                    }
+                    let made = follow.newest();
+                    if follow.waits() {
+                        window.request_animation_frame();
+                    }
+                    if follow.gone() {
+                        scrub.again();
+                        window.request_animation_frame();
+                    }
+                    if let Some(made) = made {
+                        self.still(made, window);
+                    }
+                }
+                _ => {
+                    if let Some(to) = scrub.next(self.waiting) {
+                        self.seek(to, false);
+                        window.request_animation_frame();
+                    }
+                }
+            }
+        }
+        /// A picture read while the time line is held.
+        fn still(&mut self, made: crate::frames::Picture, window: &mut Window) {
+            let Some(pixels) = image::RgbaImage::from_raw(made.width, made.height, made.bgra) else { return };
+            let full = crate::icons::frames_to_show(vec![Frame::new(pixels)]);
+            self.picture(Shown::Memory(Fitted::plain(full), made.whole), made.time, window);
+            self.status.clear();
+        }
         /// The time line is let go.
         fn release(&mut self, scrub: Scrub) {
-            if let Some((to, play)) = scrub.let_go() {
+            // (After a drag the player still stands where it was.)
+            let jump = if self.follow.take().is_some() { Some((scrub.at(), scrub.plays())) } else { scrub.let_go() };
+            if let Some((to, play)) = jump {
                 self.seek(to, play);
             }
         }
@@ -1591,113 +1647,6 @@ pub(crate) mod viewer {
         Note(String),
     }
 
-    /// What's dragged on the time line.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Grip {
-        Start,
-        End,
-        CutStart,
-        CutEnd,
-        Now,
-    }
-
-    /// Editing a video. Nothing is changed until it's saved as a new file. Times in seconds.
-    struct Edit {
-        length: f64,
-        start: f64,
-        end: f64,
-        cut: Option<(f64, f64)>,
-        /// The part of the picture that's kept (left, top, right, bottom; 0 to 1).
-        crop: Option<[f32; 4]>,
-        /// The crop button is on: a drag on the picture marks what's kept.
-        cropping: bool,
-        grip: Option<Grip>,
-        anchor: (f32, f32),
-        /// Where the time line's pointer wants to be; the newest one counts.
-        want: Option<f64>,
-        /// Saving: how far it is (100 ns, in the video's own time).
-        saving: Option<Arc<std::sync::atomic::AtomicI64>>,
-        note: String,
-    }
-
-    /// The shortest part that can be kept or cut out.
-    const SHORT: f64 = 0.1;
-    /// The smallest crop in pixels: encoders take no less.
-    const SMALL: u32 = 48;
-
-    impl Edit {
-        fn new(length: f64) -> Self {
-            Self { length, start: 0., end: length, cut: None, crop: None, cropping: false, grip: None, anchor: (0., 0.), want: None, saving: None, note: String::new() }
-        }
-
-        /// The grip nearest to `t`, when it's within `reach`.
-        fn nearest(&self, t: f64, reach: f64) -> Grip {
-            let cut = self.cut.map(|(a, b)| [(Grip::CutStart, a), (Grip::CutEnd, b)]);
-            [(Grip::Start, self.start), (Grip::End, self.end)]
-                .into_iter()
-                .chain(cut.into_iter().flatten())
-                .map(|(g, at)| (g, (at - t).abs()))
-                .filter(|(_, d)| *d <= reach)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map_or(Grip::Now, |(g, _)| g)
-        }
-
-        /// Move what's held to `t`, as far as the others let it. Where it is then.
-        fn drag(&mut self, grip: Grip, t: f64) -> f64 {
-            let (first, last) = self.cut.unwrap_or((self.end, self.start));
-            let between = |low: f64, high: f64| t.clamp(low, high.max(low));
-            match grip {
-                Grip::Start => {
-                    self.start = between(0., first - SHORT);
-                    self.start
-                }
-                Grip::End => {
-                    self.end = between(last + SHORT, self.length);
-                    self.end
-                }
-                Grip::CutStart => {
-                    let at = between(self.start + SHORT, last - SHORT);
-                    self.cut = Some((at, last));
-                    at
-                }
-                Grip::CutEnd => {
-                    let at = between(first + SHORT, self.end - SHORT);
-                    self.cut = Some((first, at));
-                    at
-                }
-                Grip::Now => between(0., self.length),
-            }
-        }
-
-        /// The middle third of what's kept is cut out, to be moved from there; or nothing is.
-        fn switch_cut(&mut self) {
-            let third = (self.end - self.start) / 3.;
-            self.cut = if self.cut.is_some() || third < SHORT { None } else { Some((self.start + third, self.end - third)) };
-        }
-
-        /// It would be saved as something else than the video is.
-        fn changed(&self) -> bool {
-            self.start > 0. || self.end < self.length || self.cut.is_some() || self.crop.is_some()
-        }
-
-        fn kept(&self) -> f64 {
-            self.end - self.start - self.cut.map_or(0., |(a, b)| b - a)
-        }
-
-        /// The crop in pixels, even as the encoders need them.
-        fn crop_pixels(&self, width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
-            let [l, t, r, b] = self.crop?;
-            let at = |v: f32, size: u32| (v * size as f32).round() as u32;
-            let (x, y) = (at(l, width).min(width.saturating_sub(SMALL)), at(t, height).min(height.saturating_sub(SMALL)));
-            let (w, h) = ((at(r, width).max(x) - x).max(SMALL) & !1, (at(b, height).max(y) - y).max(SMALL) & !1);
-            (w + x <= width && h + y <= height).then_some((x, y, w, h))
-        }
-    }
-
-    fn clock(t: f64) -> String {
-        format!("{}:{:04.1}", (t / 60.) as u32, t % 60.)
-    }
-
     const WHITE: Color32 = Color32::from_rgb(0xf1, 0xf5, 0xfa);
 
     /// A button at the bottom: an icon, a word, or both.
@@ -1707,14 +1656,19 @@ pub(crate) mod viewer {
         word: &'static str,
         tip: &'static str,
         main: bool,
+        off: bool,
     }
 
     impl Tool {
         fn new(action: &'static str, icon: &'static str, tip: &'static str) -> Self {
-            Self { action, icon, word: "", tip, main: false }
+            Self { action, icon, word: "", tip, main: false, off: false }
         }
         fn word(self, word: &'static str) -> Self {
             Self { word, ..self }
+        }
+        /// It can't be used now.
+        fn off(self, off: bool) -> Self {
+            Self { off, ..self }
         }
         /// The round one that stands out.
         fn main(self) -> Self {
@@ -1744,7 +1698,7 @@ pub(crate) mod viewer {
         /// Where the window was before it filled the screen.
         place: Place,
         /// A video is being edited.
-        edit: Option<Edit>,
+        edit: Option<VideoEdit>,
         /// The player's time line is held.
         scrub: Option<Scrub>,
         /// It was asked to close with an edit that isn't saved: that's a question, or it's being saved.
@@ -1781,7 +1735,8 @@ pub(crate) mod viewer {
 
         fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             let path = self.path.clone();
-            (self.edit, self.scrub) = (None, None);
+            self.end_edit();
+            self.scrub = None;
             window.set_window_title(&title(&path));
             // It takes this window's place, and closes it once it's there.
             if self.here && path.is_file() && plays(&path) {
@@ -1933,7 +1888,7 @@ pub(crate) mod viewer {
 
         /// The window's close button, or another program closes it. Whether it really goes.
         fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-            let Some(edit) = self.edit.as_ref().filter(|e| !self.leaving && (e.saving.is_some() || e.changed())) else { return true };
+            let Some(edit) = self.edit.as_ref().filter(|e| !self.leaving && (e.saving.is_some() || e.list.changed())) else { return true };
             // One that's being saved is finished without its window, which comes back when that fails.
             if edit.saving.is_some() {
                 if let Media::Video(video) = &mut self.media {
@@ -1977,20 +1932,24 @@ pub(crate) mod viewer {
             let path = self.path.clone();
             let job = cx.background_spawn({
                 let path = path.clone();
-                async move { seconds(&path).filter(|t| *t > SHORT * 3.) }
+                async move { crate::rec_native::mf::facts(&path).filter(|f| f.0 > SHORTEST) }
             });
             cx.spawn_in(window, async move |this, cx| {
-                let length = job.await;
+                let facts = job.await;
                 let _ = this.update_in(cx, |view, window, cx| {
                     if view.path != path {
                         return;
                     }
                     let Media::Video(video) = &mut view.media else { return };
-                    match length {
-                        Some(length) => {
+                    match facts {
+                        Some((length, sounds, step)) => {
                             let at = if video.ended { 0. } else { video.time().min(last_time(length)) };
+                            let size = video.frame.as_ref().map_or((16, 9), Shown::size);
+                            let mut edit = VideoEdit::new(path.clone(), length, sounds, size.0 as f32 / size.1.max(1) as f32, step);
+                            edit.head = at;
+                            video.view.levels = Some(edit.levels.clone());
                             video.seek(at, false);
-                            (view.edit, view.scrub) = (Some(Edit::new(length)), None);
+                            (view.edit, view.scrub) = (Some(edit), None);
                         }
                         None => window.set_window_title("Windows can't edit this video"),
                     }
@@ -2000,19 +1959,28 @@ pub(crate) mod viewer {
             .detach();
         }
 
-        /// Play from here, over the cut part, up to the end of what's kept; or pause.
-        fn edit_play(&mut self) {
-            let (Some(edit), Media::Video(video)) = (&self.edit, &mut self.media) else { return };
-            let at = video.time();
-            if video.paused || video.ended {
-                let inside = !video.ended && at >= edit.start && at < edit.end - 0.05;
-                video.seek(if inside { at } else { edit.start }, true);
-            } else {
-                video.play_pause();
+        /// Leave the editor, if it's open.
+        fn end_edit(&mut self) {
+            if let Some(mut edit) = self.edit.take() {
+                self.retired.extend(edit.close());
             }
         }
 
-        /// Where the picture is while editing: what the time line wants, and what isn't kept.
+        /// Play from the playhead, over what's cut away, to the end of what's kept; or pause.
+        fn edit_play(&mut self) {
+            let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
+            if !video.paused && !video.ended {
+                return video.play_pause();
+            }
+            let (at, length) = edit.times();
+            let from = edit.list.goes_on(edit.head).filter(|_| at < length - 0.05).or_else(|| edit.list.kept().first().map(|p| p.from));
+            if let Some(from) = from {
+                edit.head = from;
+                video.seek(from, true);
+            }
+        }
+
+        /// Keeps the playhead and the picture together, and playing on what's kept.
         fn edit_tick(&mut self, window: &mut Window) {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
             if edit.saving.is_some() {
@@ -2020,19 +1988,37 @@ pub(crate) mod viewer {
             }
             if !video.waiting {
                 if let Some(t) = edit.want.take() {
-                    video.seek(t.min(last_time(edit.length)).max(0.), false);
+                    video.seek(t.min(last_time(video.length.get().copied().unwrap_or(f64::MAX))).max(0.), false);
                     window.request_animation_frame();
                 }
             }
-            if video.paused || video.ended {
+            if video.paused || video.ended || self.scrub.is_some() {
+                // (A video that ran out stands at the end of what's kept.)
                 return;
             }
             let t = video.time();
-            if t >= edit.end {
+            if edit.list.stops(t).is_some() {
+                edit.follow(t);
+            } else if let Some(next) = edit.list.goes_on(t) {
+                edit.head = next;
+                video.seek(next, true);
+            } else {
                 video.play_pause();
-            } else if let Some((_, to)) = edit.cut.filter(|(a, b)| (*a..*b).contains(&t)) {
-                video.seek(to, true);
+                edit.head = edit.list.kept().last().map_or(0., |p| (p.to - edit.step).max(p.from));
             }
+        }
+
+        /// One picture back or forward; with `pictures` larger, more of them.
+        fn edit_step(&mut self, pictures: f64) {
+            let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
+            if edit.saving.is_some() {
+                return;
+            }
+            if !video.paused && !video.ended {
+                video.play_pause();
+            }
+            // (Made when the jump before has arrived, so a held key doesn't keep starting over.)
+            edit.want = Some(edit.step_by(pictures));
         }
 
         fn save_edit(&mut self, ext: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2043,19 +2029,20 @@ pub(crate) mod viewer {
             }
             let units = |t: f64| (t * 1e7) as i64;
             let how = crate::rec_native::mf::Edit {
-                crop: edit.crop_pixels(width, height),
-                skip: edit.cut.map(|(a, b)| (units(a), units(b))),
-                at: Arc::new(std::sync::atomic::AtomicI64::new(units(edit.start))),
+                crop: crate::videoedit::crop_pixels(edit.list.crop(), width, height),
+                parts: edit.list.kept().iter().map(|p| (units(p.from), units(p.to), p.silent)).collect(),
+                volumes: edit.list.rows().iter().map(|r| r.heard()).collect(),
+                at: Default::default(),
             };
             edit.saving = Some(how.at.clone());
             edit.note.clear();
             let (from, ext) = (self.path.clone(), ext.to_string());
-            let (start, end, sound) = (edit.start, edit.end, !video.muted);
+            let sound = !video.muted;
             // (Closed meanwhile: it's still finished.)
             let work = crate::tasks::Work::start();
             let job = cx.background_spawn(async move {
                 let _work = work;
-                crate::vidtools::export(&from, &ext, start, end, sound, &how)
+                crate::vidtools::export(&from, &ext, sound, &how)
             });
             cx.spawn_in(window, async move |this, cx| {
                 let done = job.await;
@@ -2084,62 +2071,6 @@ pub(crate) mod viewer {
             .detach();
         }
 
-        /// The time line: what's kept is blue, what's cut out is red.
-        fn time_line(&self, edit: &Edit, now: f64, cx: &mut Context<Self>) -> impl IntoElement {
-            use crate::icons::{geo::*, pad, At, Press, Touch};
-            let (length, start, end, cut) = (edit.length, edit.start, edit.end, edit.cut);
-            let says = match &edit.saving {
-                Some(at) => {
-                    let t = at.load(Ordering::Relaxed) as f64 / 1e7;
-                    format!("Saving… {:.0} %", ((t - start) / (end - start)).clamp(0., 1.) * 100.)
-                }
-                None if !edit.note.is_empty() => edit.note.clone(),
-                None if edit.cropping && edit.crop.is_none() => "Drag on the picture to mark what is kept".into(),
-                None => format!("{} to {}   New length {}", clock(start), clock(end), clock(edit.kept())),
-            };
-            let view = cx.weak_entity();
-            div().h(px(58.)).flex_none().bg(pal().bg).child(pad(
-                "time-line",
-                move |b, r, _| {
-                    let x = |t: f64| x_of(r, length, t);
-                    let bar = |a: f64, b: f64| Rect::from_min_max(pos2(x(a), r.top() + 12.), pos2(x(b), r.top() + 28.));
-                    let (kept, red, white) = (pal().accent, Color32::from_rgb(0xa8, 0x3c, 0x3c), Color32::from_rgb(0xf1, 0xf5, 0xfa));
-                    b.fill(bar(0., length), 3., pal().button);
-                    b.fill(bar(start, end), 0., kept);
-                    if let Some((from, to)) = cut {
-                        b.fill(bar(from, to), 0., red);
-                    }
-                    for t in [Some(start), Some(end), cut.map(|c| c.0), cut.map(|c| c.1)].into_iter().flatten() {
-                        b.fill(Rect::from_center_size(pos2(x(t), r.top() + 20.), vec2(8., 26.)), 3., white);
-                    }
-                    b.line(pos2(x(now), r.top() + 4.), pos2(x(now), r.top() + 36.), 2., Color32::from_rgb(0xff, 0xd2, 0x4d));
-                    b.text(pos2(r.left() + SIDE, r.top() + 39.), At::LeftTop, &says, 13., white);
-                },
-                move |t: Touch, _, cx| {
-                    let _ = view.update(cx, |view, cx| {
-                        let (Some(edit), Media::Video(video)) = (&mut view.edit, &mut view.media) else { return };
-                        if edit.saving.is_some() {
-                            return;
-                        }
-                        let at = time_at(t.rect, edit.length, t.at.x);
-                        match t.press {
-                            Press::Down => edit.grip = Some(edit.nearest(at, time_at(t.rect, edit.length, t.at.x + 9.) - at)),
-                            Press::Drag => {}
-                            Press::Up | Press::Over => {
-                                edit.grip = None;
-                                return;
-                            }
-                        }
-                        if let Some(grip) = edit.grip {
-                            edit.want = Some(edit.drag(grip, at));
-                            video.paused = true;
-                            cx.notify();
-                        }
-                    });
-                },
-            ))
-        }
-
         /// The player's time line is pressed, dragged or let go, at `to` seconds of `length`.
         fn scrubbed(&mut self, press: crate::icons::Press, to: f64, length: f64) {
             use crate::icons::Press;
@@ -2148,7 +2079,14 @@ pub(crate) mod viewer {
             let to = to.min(last_time(length));
             match press {
                 Press::Down => self.scrub = Some(video.hold(to)),
-                Press::Drag => self.scrub.iter_mut().for_each(|s| s.move_to(to)),
+                Press::Drag => {
+                    if let Some(scrub) = &mut self.scrub {
+                        if to != scrub.at() {
+                            video.drag();
+                        }
+                        scrub.move_to(to);
+                    }
+                }
                 Press::Up => {
                     if let Some(mut scrub) = self.scrub.take() {
                         scrub.move_to(to);
@@ -2159,10 +2097,27 @@ pub(crate) mod viewer {
             }
         }
 
+        /// The pointer on the editor's time line.
+        fn edit_touch(&mut self, t: crate::icons::Touch, cx: &mut Context<Self>) {
+            let Some(edit) = &mut self.edit else { return };
+            if t.press == crate::icons::Press::Over {
+                return;
+            }
+            let moved = edit.touch(t);
+            if let Some((press, to)) = moved {
+                let length = match &self.media {
+                    Media::Video(video) => video.length.get().copied(),
+                    _ => None,
+                };
+                self.scrubbed(press, to, length.unwrap_or(f64::MAX));
+            }
+            cx.notify();
+        }
+
         /// The crop on the picture, which is `width` by `height` and as big as fits.
-        fn crop_box(&self, edit: &Edit, width: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        fn crop_box(&self, edit: &VideoEdit, width: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
             use crate::icons::{geo::*, pad, Press, Touch};
-            let crop = edit.crop;
+            let crop = edit.list.crop();
             let place = move |r: Rect| {
                 let k = (r.width() / width).min(r.height() / height);
                 Rect::from_center_size(r.center(), vec2(width * k, height * k))
@@ -2189,17 +2144,21 @@ pub(crate) mod viewer {
                             let p = place(t.rect);
                             let (x, y) = (((t.at.x - p.left()) / p.width()).clamp(0., 1.), ((t.at.y - p.top()) / p.height()).clamp(0., 1.));
                             match t.press {
-                                Press::Down => edit.anchor = (x, y),
+                                Press::Down => {
+                                    edit.anchor = (x, y);
+                                    edit.list.hold();
+                                }
                                 Press::Drag => {
                                     let (ax, ay) = edit.anchor;
                                     let new = [ax.min(x), ay.min(y), ax.max(x), ay.max(y)];
                                     // A click, or a slip of the hand, marks nothing.
                                     if (new[2] - new[0]) * width >= SMALL as f32 && (new[3] - new[1]) * height >= SMALL as f32 {
-                                        edit.crop = Some(new);
+                                        edit.set_crop(Some(new));
                                         cx.notify();
                                     }
                                 }
-                                Press::Up | Press::Over => {}
+                                Press::Up => edit.list.let_go(),
+                                Press::Over => {}
                             }
                         });
                     },
@@ -2217,12 +2176,33 @@ pub(crate) mod viewer {
             match action {
                 "Play / pause" => self.edit_play(),
                 "Mute" => video.mute(),
-                "Cut" => edit.switch_cut(),
+                "Split" => edit.split(),
+                "Delete" => {
+                    let gone = edit.selected.is_some_and(|s| s.1.is_none());
+                    if edit.delete() && gone {
+                        // (The playhead goes to what took the piece's place.)
+                        if let Some(next) = edit.list.goes_on(edit.head) {
+                            edit.head = next;
+                        } else {
+                            edit.head = edit.step_by(0.);
+                        }
+                        edit.want = Some(edit.head);
+                    }
+                }
+                "Undo" => edit.undo(false),
+                "Redo" => edit.undo(true),
                 "Crop" => edit.cropping = true,
-                "Whole picture" => (edit.cropping, edit.crop) = (false, None),
+                "Whole picture" => {
+                    edit.cropping = false;
+                    edit.set_crop(None);
+                }
                 "Save as MP4" => self.save_edit("mp4", window, cx),
                 "Save as GIF" => self.save_edit("gif", window, cx),
-                _ => self.edit = None,
+                _ => {
+                    video.view.levels = None;
+                    video.again();
+                    self.end_edit();
+                }
             }
         }
 
@@ -2292,6 +2272,12 @@ pub(crate) mod viewer {
                     "escape" if plain => self.edit_action("Cancel", window, cx),
                     "f11" | "f" if plain => self.full_screen(window),
                     "space" if plain => self.edit_action("Play / pause", window, cx),
+                    "s" if plain => self.edit_action("Split", window, cx),
+                    "delete" | "backspace" if plain => self.edit_action("Delete", window, cx),
+                    "z" if k.modifiers.control && !k.modifiers.shift => self.edit_action("Undo", window, cx),
+                    "y" | "z" if k.modifiers.control => self.edit_action("Redo", window, cx),
+                    "left" if !k.modifiers.control => self.edit_step(if k.modifiers.shift { -10. } else { -1. }),
+                    "right" if !k.modifiers.control => self.edit_step(if k.modifiers.shift { 10. } else { 1. }),
                     _ => {}
                 }
                 cx.notify();
@@ -2330,10 +2316,7 @@ pub(crate) mod viewer {
             }
             self.edit_tick(window);
             if let (Some(scrub), Media::Video(video)) = (&mut self.scrub, &mut self.media) {
-                if let Some(to) = scrub.next(video.waiting) {
-                    video.seek(to, false);
-                    window.request_animation_frame();
-                }
+                video.follow(scrub, window);
             }
             self.refit(window, cx);
             let view = cx.weak_entity();
@@ -2382,9 +2365,15 @@ pub(crate) mod viewer {
                     let sound = Tool::new("Mute", if video.muted { "\u{E74F}" } else { "\u{E767}" }, "Sound on or off");
                     if let Some(edit) = &self.edit {
                         left.extend([play, sound]);
-                        middle.push(if edit.cut.is_some() { Tool::new("Cut", "\u{E8C6}", "").word("Keep all parts") } else { Tool::new("Cut", "\u{E8C6}", "").word("Cut out a part") });
+                        let (at, length) = edit.times();
+                        says = format!("{} / {}", timeline::clock(at), timeline::clock(length));
+                        middle.push(Tool::new("Split", "\u{E8C6}", "Cut at the playhead (S)").word("Split"));
+                        middle.push(Tool::new("Delete", "\u{E74D}", "Delete what is selected (Delete)").word("Delete").off(!edit.can_delete()));
+                        middle.push(Tool::new("Undo", "\u{E7A7}", "Undo (Ctrl+Z)").off(!edit.list.can_undo()));
+                        middle.push(Tool::new("Redo", "\u{E7A6}", "Redo (Ctrl+Y)").off(!edit.list.can_redo()));
                         middle.push(if edit.cropping { Tool::new("Whole picture", "\u{E7A8}", "").word("Whole picture") } else { Tool::new("Crop", "\u{E7A8}", "").word("Crop") });
-                        right.extend(["Save as MP4", "Save as GIF", "Cancel"].map(|word| Tool::new(word, "", "").word(word)));
+                        right.push(Tool::new("Save as MP4", "", "").word("Save as MP4").main());
+                        right.extend(["Save as GIF", "Cancel"].map(|word| Tool::new(word, "", "").word(word)));
                     } else if gif {
                         // A GIF of one picture has nothing to play.
                         if !video.ended || video.pictures > 1 {
@@ -2454,7 +2443,7 @@ pub(crate) mod viewer {
                 _ => None,
             };
             let view = cx.weak_entity();
-            let mut line = played.map(|(length, now)| {
+            let line = played.map(|(length, now)| {
                 timeline::line(length, now, held.is_some(), move |press, to, cx| {
                     let _ = view.update(cx, |viewer, cx| {
                         viewer.scrubbed(press, to, length.unwrap_or(0.));
@@ -2464,14 +2453,39 @@ pub(crate) mod viewer {
                 .into_any_element()
             });
             let mut crop = None;
-            if let (Some(edit), Some((now, size))) = (&self.edit, video) {
-                line = Some(self.time_line(edit, edit.want.unwrap_or(now).min(edit.length), cx).into_any_element());
+            if let (Some(edit), Some((_, size))) = (&self.edit, video) {
                 crop = size.filter(|_| edit.cropping).map(|s| self.crop_box(edit, s.0 as f32, s.1 as f32, cx).into_any_element());
+            }
+            // The editor's time line, under its buttons, with what it says below.
+            let mut below = None;
+            if let Some(edit) = &mut self.edit {
+                let width = f32::from(window.viewport_size().width);
+                let touched = cx.weak_entity();
+                let timeline = edit.element(width, &mut self.retired, window, move |t, _, cx| {
+                    let _ = touched.update(cx, |viewer, cx| viewer.edit_touch(t, cx));
+                });
+                let says = match &edit.saving {
+                    Some(at) => format!("Saving… {:.0} %", (at.load(Relaxed) as f64 / 1e7 / edit.list.length().max(0.1)).clamp(0., 1.) * 100.),
+                    None => edit.status(),
+                };
+                let timeline = div().flex_none().w_full().child(timeline).on_scroll(cx.listener(|view, e: &gpui::ScrollEvent, _, cx| {
+                    let by = e.delta.pixel_delta(px(20.));
+                    let lines = if f32::from(by.y) != 0. { f32::from(by.y) } else { f32::from(by.x) } / 20.;
+                    if let Some(edit) = &mut view.edit {
+                        edit.wheel(e.position.x.into(), lines, e.modifiers.control);
+                        cx.notify();
+                    }
+                }));
+                let status = div().flex().flex_none().justify_between().gap_4().px(px(SIDE)).py_1().text_size(px(SMALL_TEXT)).text_color(pal().weak)
+                    .child(div().min_w_0().truncate().child(says))
+                    .child(div().flex_none().child("Ctrl + wheel: zoom    Wheel: scroll"));
+                below = Some(div().flex().flex_col().flex_none().bg(pal().bg).child(timeline).child(status));
             }
             let group = |tools: Vec<Tool>| {
                 div().flex().flex_none().items_center().gap_1().children(tools.into_iter().map(|tool| {
                     let action = tool.action;
                     let (back, over, ink) = if tool.main { (gpui::Hsla::from(pal().accent), lit(pal().accent, pal().on_accent()), pal().on_accent()) } else { (gpui::Hsla::from(gpui::rgba(0)), pal().button_hover, WHITE) };
+                    let ink = if tool.off { pal().weak } else { ink };
                     div()
                         .id(action)
                         .flex()
@@ -2483,14 +2497,17 @@ pub(crate) mod viewer {
                         .min_w(px(40.))
                         .when(!tool.word.is_empty(), |d| d.px_3())
                         .map(|d| if tool.main { d.rounded_full() } else { d.rounded_md() })
-                        .cursor_pointer()
                         .whitespace_nowrap()
                         .bg(back)
                         .text_color(ink)
-                        .hover(move |s| s.bg(over))
+                        .when(!tool.off, |d| d.cursor_pointer().hover(move |s| s.bg(over)))
                         .when(!tool.icon.is_empty(), |d| d.child(icon(tool.icon, 16., ink)))
                         .when(!tool.word.is_empty(), |d| d.child(tool.word))
-                        .on_click(cx.listener(move |view, _, window, cx| view.press(action, window, cx)))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            if !tool.off {
+                                view.press(action, window, cx)
+                            }
+                        }))
                         .tip(tool.tip)
                 }))
             };
@@ -2572,6 +2589,7 @@ pub(crate) mod viewer {
                 )
                 .children(line)
                 .child(bar)
+                .children(below)
                 .children(question)
         }
     }
@@ -2717,36 +2735,6 @@ pub(crate) mod viewer {
             v.release(scrub);
             assert_eq!((v.offset, v.paused, v.ended), (2., paused, false));
         }
-    }
-
-    #[test]
-    fn video_edit_stays_in_order() {
-        let mut e = Edit::new(10.);
-        assert!(!e.changed(), "nothing to ask about");
-        assert!(e.nearest(0.05, 0.1) == Grip::Start && e.nearest(9.95, 0.1) == Grip::End && e.nearest(5., 0.1) == Grip::Now);
-        e.crop = Some([0.25, 0.5, 1., 1.]);
-        assert!(e.changed());
-        e.crop = None;
-        e.drag(Grip::Start, 1.);
-        assert!(e.changed());
-        e.drag(Grip::End, 7.);
-        e.switch_cut();
-        assert_eq!((e.cut, e.kept()), (Some((3., 5.)), 4.));
-        assert!(e.nearest(3.05, 0.1) == Grip::CutStart);
-        // Nothing goes past its neighbour, nor out of the video.
-        assert_eq!(e.drag(Grip::Start, 9.), 2.9);
-        assert_eq!(e.drag(Grip::End, 0.), 5.1);
-        assert_eq!(e.drag(Grip::End, 99.), 10.);
-        assert_eq!(e.drag(Grip::CutStart, 0.), 3.);
-        assert_eq!(e.drag(Grip::CutEnd, 99.), 9.9);
-        e.switch_cut();
-        assert_eq!(e.cut, None);
-        assert_eq!(e.drag(Grip::Start, 99.), 9.9);
-        assert_eq!(e.crop_pixels(160, 96), None);
-        e.crop = Some([0.25, 0.5, 1., 1.]);
-        assert_eq!(e.crop_pixels(160, 96), Some((40, 48, 120, 48)));
-        e.crop = Some([0.999, 0.999, 1., 1.]);
-        assert_eq!(e.crop_pixels(161, 97), Some((113, 49, 48, 48)));
     }
 
     /// Video pictures get a copy of the size shown, until ten in a row are late; then none of that

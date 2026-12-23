@@ -1,6 +1,8 @@
-//! A time line: a click jumps there, and a drag moves through. It knows nothing about what plays.
+//! A time line: a click jumps there, and a drag moves through. And the parts a larger one is drawn
+//! from: the part of the time that's in view, its ruler, the playhead and the handles. None of it
+//! knows what plays.
 
-use crate::icons::{geo::*, pad, pal, Press, Touch};
+use crate::icons::{geo::*, pad, pal, At, Brush, Press, Touch};
 use gpui::{div, prelude::*, px, App};
 
 /// The room left and right of a time line.
@@ -38,6 +40,16 @@ impl Scrub {
     pub fn move_to(&mut self, at: f64) {
         self.wanted |= at != self.at;
         self.at = at;
+    }
+
+    /// Whether it plays on when let go.
+    pub fn plays(&self) -> bool {
+        self.play
+    }
+
+    /// `at` needs a jump once more.
+    pub fn again(&mut self) {
+        self.wanted = true;
     }
 
     pub fn pause_or_play(&mut self) {
@@ -80,9 +92,179 @@ pub fn line(length: Option<f64>, now: f64, held: bool, on: impl Fn(Press, f64, &
     )
 }
 
+/// The sizes of the larger time line: the column of names, the ruler, a row of pictures, a row of
+/// sound, the space between rows, a trim handle, the playhead's head, and the text.
+pub const NAMES: f32 = 120.;
+pub const RULER: f32 = 28.;
+pub const PICTURES: f32 = 72.;
+pub const SOUND: f32 = 48.;
+pub const GAP: f32 = 4.;
+pub const HANDLE: f32 = 10.;
+pub const HEAD: f32 = 14.;
+pub const SMALL_TEXT: f32 = 12.;
+/// The ruler's names are at least this far apart.
+const APART: f32 = 80.;
+/// Zoomed all the way in, so much time is in view.
+const LEAST: f64 = 1.;
+
+/// Where the playhead is, in every time line.
+pub fn playhead_colour() -> Color32 {
+    Color32::from_rgb(0xff, 0xd2, 0x4d)
+}
+
+/// The colour of its handles and of what's selected.
+pub fn handle_colour() -> Color32 {
+    Color32::from_rgb(0xf1, 0xf5, 0xfa)
+}
+
+/// The part of a time line that's in view: all of it until it's zoomed in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct View {
+    from: f64,
+    /// 0: all of it.
+    span: f64,
+}
+
+impl View {
+    pub fn all() -> View {
+        View { from: 0., span: 0. }
+    }
+
+    /// The first and the last time in view, of a line `length` long.
+    pub fn range(&self, length: f64) -> (f64, f64) {
+        let span = if self.span <= 0. { length } else { self.span.min(length) };
+        let from = self.from.clamp(0., (length - span).max(0.));
+        (from, from + span)
+    }
+
+    /// Where `t` is across `r`.
+    pub fn x_of(&self, r: Rect, length: f64, t: f64) -> f32 {
+        let (from, to) = self.range(length);
+        r.left() + ((t - from) / (to - from).max(1e-9)) as f32 * r.width()
+    }
+
+    /// The time at `x`, also outside of it.
+    pub fn time_at(&self, r: Rect, length: f64, x: f32) -> f64 {
+        let (from, to) = self.range(length);
+        from + (x - r.left()) as f64 / r.width().max(1.) as f64 * (to - from)
+    }
+
+    /// Show `factor` times as much time (under 1: zoom in), with `at` staying where it is.
+    pub fn zoom(&mut self, length: f64, at: f64, factor: f64) {
+        let (from, to) = self.range(length);
+        let span = ((to - from) * factor).clamp(LEAST.min(length), length);
+        let share = ((at - from) / (to - from).max(1e-9)).clamp(0., 1.);
+        self.from = (at - share * span).clamp(0., (length - span).max(0.));
+        self.span = if span >= length { 0. } else { span };
+    }
+
+    /// Move by `part` of what's in view (1: all of it, to later).
+    pub fn scroll(&mut self, length: f64, part: f64) {
+        let (from, to) = self.range(length);
+        self.from = (from + (to - from) * part).clamp(0., (length - (to - from)).max(0.));
+    }
+
+    /// Bring `t` into view.
+    pub fn show(&mut self, length: f64, t: f64) {
+        let (from, to) = self.range(length);
+        if t < from || t > to {
+            self.from = (t - (to - from) * 0.1).clamp(0., (length - (to - from)).max(0.));
+        }
+    }
+}
+
+/// How far apart the ruler's names are, and how many marks each stretch has.
+fn step(seconds_per_point: f64) -> (f64, u32) {
+    const STEPS: [(f64, u32); 15] = [(0.1, 2), (0.2, 4), (0.5, 5), (1., 10), (2., 4), (5., 5), (10., 10), (15., 3), (30., 6), (60., 6), (120., 4), (300., 5), (600., 10), (1800., 6), (3600., 6)];
+    let least = seconds_per_point * APART as f64;
+    STEPS.into_iter().find(|s| s.0 >= least).unwrap_or((7200., 4))
+}
+
+/// "0:05", "1:02:03", and "0:05.2" between whole seconds.
+pub fn clock(t: f64) -> String {
+    let tenths = (t.max(0.) * 10.).round() as u64;
+    let (s, part) = (tenths / 10, tenths % 10);
+    let whole = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
+    if part == 0 {
+        whole
+    } else {
+        format!("{whole}.{part}")
+    }
+}
+
+/// The ruler, along the top of `r`.
+pub fn ruler(b: &mut Brush, r: Rect, view: View, length: f64) {
+    let (from, to) = view.range(length);
+    let (every, marks) = step((to - from) / r.width().max(1.) as f64);
+    let each = every / marks as f64;
+    let mut n = (from / each).ceil() as u64;
+    while n as f64 * each <= to + 1e-9 {
+        let t = n as f64 * each;
+        let x = view.x_of(r, length, t);
+        let named = n % marks as u64 == 0;
+        let tall = if named { r.height() * 0.6 } else { r.height() * 0.25 };
+        b.line(pos2(x, r.bottom() - tall), pos2(x, r.bottom()), 1., pal().sep);
+        if named {
+            // (The last name goes before its mark when there's no room after it.)
+            if x + APART / 2. < r.right() {
+                b.text(pos2(x + GAP, r.top()), At::LeftTop, &clock(t), SMALL_TEXT, pal().weak);
+            } else {
+                b.text(pos2(x - GAP, r.top() + SMALL_TEXT / 2.), At::RightMid, &clock(t), SMALL_TEXT, pal().weak);
+            }
+        }
+        n += 1;
+    }
+}
+
+/// The playhead at `x`: a head in the ruler and a line down to `bottom`.
+pub fn playhead(b: &mut Brush, x: f32, top: f32, bottom: f32) {
+    let (c, half) = (playhead_colour(), HEAD / 2.);
+    let y = top + HEAD;
+    b.line(pos2(x, top), pos2(x, bottom), 2., c);
+    b.poly(&[pos2(x - half, top), pos2(x + half, top), pos2(x + half, y - half), pos2(x, y), pos2(x - half, y - half)], c);
+}
+
+/// A handle at the edge `x` of what's kept: it lies outside it, on the side given.
+pub fn handle(x: f32, top: f32, bottom: f32, start: bool) -> Rect {
+    let left = if start { x - HANDLE } else { x };
+    Rect::from_min_max(pos2(left, top), pos2(left + HANDLE, bottom))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_keeps_the_place_and_scroll_stays_inside() {
+        let r = Rect::from_min_max(pos2(100., 0.), pos2(300., 50.));
+        let mut v = View::all();
+        assert_eq!((v.range(60.), v.x_of(r, 60., 30.), v.time_at(r, 60., 150.)), ((0., 60.), 200., 15.));
+        v.zoom(60., 30., 0.5);
+        assert_eq!((v.range(60.), v.x_of(r, 60., 30.)), ((15., 45.), 200.));
+        v.scroll(60., 10.);
+        assert_eq!(v.range(60.), (30., 60.));
+        v.scroll(60., -0.5);
+        assert_eq!(v.range(60.), (15., 45.));
+        v.show(60., 50.);
+        assert_eq!(v.range(60.), (30., 60.));
+        v.zoom(60., 45., 0.0001);
+        assert_eq!(v.range(60.).1 - v.range(60.).0, LEAST);
+        v.zoom(60., 45., 1000.);
+        assert_eq!(v, View::all());
+        // A video shorter than the closest zoom.
+        v.zoom(0.5, 0.2, 0.5);
+        assert_eq!(v.range(0.5), (0., 0.5));
+    }
+
+    #[test]
+    fn the_ruler_has_room_for_its_names() {
+        assert_eq!((clock(5.), clock(5.24), clock(65.), clock(3723.)), ("0:05".into(), "0:05.2".into(), "1:05".into(), "1:02:03".into()));
+        for per_point in [0.001, 0.0095, 0.1, 1., 7., 100.] {
+            let (every, marks) = step(per_point);
+            assert!(every / per_point >= APART as f64 - 1e-6 || every == 7200., "{per_point}: {every}");
+            assert!(marks >= 2);
+        }
+    }
 
     #[test]
     fn a_place_and_its_time_agree() {

@@ -1,0 +1,152 @@
+//! Small pictures along a video: made in the background for the times asked for, and only those are
+//! kept. It knows nothing about what draws them.
+
+use crate::frames::Frames;
+use crate::icons::Room;
+use gpui::RenderImage;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc};
+
+/// Times are told apart to the millisecond.
+fn key(t: f64) -> i64 {
+    (t * 1000.).round() as i64
+}
+
+pub struct Strip {
+    ask: mpsc::Sender<Vec<i64>>,
+    made: mpsc::Receiver<(i64, Option<Arc<RenderImage>>)>,
+    /// The pictures there are; `None`: there's none to be had there.
+    kept: HashMap<i64, Option<Arc<RenderImage>>>,
+    wanted: Vec<i64>,
+    gone: bool,
+}
+
+impl Strip {
+    /// Pictures `height` pixels high.
+    pub fn start(path: PathBuf, height: u32) -> Strip {
+        let (ask, asked) = mpsc::channel::<Vec<i64>>();
+        let (give, made) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok(mut frames) = Frames::open(&path, &Room::of(height as f32 * 8., height as f32)) else { return };
+            let mut list: Vec<i64> = Vec::new();
+            loop {
+                let next = if list.is_empty() { asked.recv().ok() } else { asked.try_recv().ok() };
+                if let Some(newer) = next {
+                    // (The newest list is the one that counts. The last one is made first, as it's popped.)
+                    list = asked.try_iter().last().unwrap_or(newer);
+                    list.reverse();
+                } else if list.is_empty() {
+                    break;
+                }
+                let Some(t) = list.pop() else { continue };
+                let picture = frames.at(t as f64 / 1000.).ok().and_then(|p| small(p, height));
+                if give.send((t, picture)).is_err() {
+                    break;
+                }
+            }
+        });
+        Strip { ask, made, kept: HashMap::new(), wanted: Vec::new(), gone: false }
+    }
+
+    /// The times pictures are wanted for now, in seconds. Those no longer wanted are given back, to
+    /// be taken off the graphics card.
+    pub fn want(&mut self, times: &[f64]) -> Vec<Arc<RenderImage>> {
+        let wanted: Vec<i64> = times.iter().map(|&t| key(t)).collect();
+        if wanted == self.wanted {
+            return Vec::new();
+        }
+        self.wanted = wanted;
+        let mut old = Vec::new();
+        let wanted = &self.wanted;
+        self.kept.retain(|t, picture| {
+            let stays = wanted.contains(t);
+            if !stays {
+                old.extend(picture.take());
+            }
+            stays
+        });
+        let missing: Vec<i64> = self.wanted.iter().copied().filter(|t| !self.kept.contains_key(t)).collect();
+        if !missing.is_empty() {
+            let _ = self.ask.send(missing);
+        }
+        old
+    }
+
+    /// Take in what has been made.
+    pub fn collect(&mut self) {
+        loop {
+            match self.made.try_recv() {
+                // (One made for a view that's gone by now was never drawn: it just goes.)
+                Ok((t, picture)) if self.wanted.contains(&t) => {
+                    self.kept.insert(t, picture);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.gone = e == mpsc::TryRecvError::Disconnected;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Whether some are still to come.
+    pub fn waits(&self) -> bool {
+        !self.gone && self.wanted.iter().any(|t| !self.kept.contains_key(t))
+    }
+
+    pub fn get(&self, t: f64) -> Option<&Arc<RenderImage>> {
+        self.kept.get(&key(t))?.as_ref()
+    }
+
+    /// All there are, to be taken off the graphics card when the strip goes.
+    pub fn all(&mut self) -> Vec<Arc<RenderImage>> {
+        self.wanted.clear();
+        self.kept.drain().filter_map(|(_, p)| p).collect()
+    }
+}
+
+fn small(p: crate::frames::Picture, height: u32) -> Option<Arc<RenderImage>> {
+    let mut pixels = image::RgbaImage::from_raw(p.width, p.height, p.bgra)?;
+    if p.height > height {
+        let width = (u64::from(p.width) * u64::from(height) / u64::from(p.height)).max(1) as u32;
+        pixels = image::imageops::thumbnail(&pixels, width, height);
+    }
+    Some(crate::icons::frames_to_show(vec![image::Frame::new(pixels)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_is_wanted_is_kept() {
+        let _s = crate::rec_native::mf::Session::start().unwrap();
+        let file = std::env::temp_dir().join(format!("sharecrab-strip-{}.mp4", crate::naming::random_u64()));
+        let writer = crate::rec_native::mf::Writer::new(&file, 320, 180, 30, 1000, 0).unwrap();
+        for n in 0..90i64 {
+            writer.write(&[40, 90, 200, 255].repeat(320 * 180), n * 333_333, 333_333).unwrap();
+        }
+        writer.finish().unwrap();
+        let mut strip = Strip::start(file.clone(), 45);
+        let wait = |strip: &mut Strip| {
+            for _ in 0..3000 {
+                strip.collect();
+                if !strip.waits() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!strip.waits());
+        };
+        assert!(strip.want(&[0., 1., 2.]).is_empty());
+        wait(&mut strip);
+        let size = strip.get(1.).expect("a picture").size(0);
+        assert_eq!((size.width.0, size.height.0), (80, 45));
+        assert_eq!(strip.want(&[1., 1.5]).len(), 2);
+        wait(&mut strip);
+        assert!(strip.get(0.).is_none() && strip.get(1.).is_some() && strip.get(1.5).is_some());
+        assert_eq!(strip.all().len(), 2);
+        let _ = std::fs::remove_file(file);
+    }
+}

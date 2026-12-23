@@ -15,6 +15,8 @@ mod clock;
 mod convert;
 mod colorpick;
 mod compare;
+#[cfg(windows)]
+mod cutlist;
 mod editor;
 use editor::photo_edit;
 #[cfg(windows)]
@@ -84,6 +86,8 @@ use install::associations;
 #[cfg(windows)]
 mod dragout;
 mod extras;
+#[cfg(windows)]
+mod frames;
 mod gamecap;
 mod glass;
 mod gifrec;
@@ -129,6 +133,8 @@ mod sqlite_read;
 #[cfg(windows)]
 mod soundtracks;
 mod squeeze;
+#[cfg(windows)]
+mod strip;
 mod stats;
 mod stats_filter;
 mod stepnumbers;
@@ -149,7 +155,11 @@ mod toast;
 mod upload;
 mod videothumb;
 #[cfg(windows)]
+mod videoedit;
+#[cfg(windows)]
 mod vidtools;
+#[cfg(windows)]
+mod waves;
 mod webcam;
 
 use std::path::PathBuf;

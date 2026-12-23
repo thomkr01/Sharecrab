@@ -804,10 +804,92 @@ pub(crate) mod mf {
     pub struct Edit {
         /// The part of the picture that's kept (x, y, width, height).
         pub crop: Option<(u32, u32, u32, u32)>,
-        /// Left out, picture and sound; what follows comes right after.
-        pub skip: Option<(i64, i64)>,
-        /// How far it is.
+        /// The parts that are saved, one right after the other, in order: from, to, and the sound
+        /// tracks that are silent there (a bit each). None: all from the start asked for.
+        pub parts: Vec<(i64, i64, u32)>,
+        /// How loud each sound track is (1 = as it is, which is also what a track not named here gets).
+        pub volumes: Vec<f32>,
+        /// How far it is, in the time of what's saved.
         pub at: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    }
+
+    /// Where the time `t` of the source comes in what `parts` save, and what's silent there.
+    pub fn place(parts: &[(i64, i64, u32)], t: i64) -> Option<(i64, u32)> {
+        let mut before = 0i64;
+        for &(from, to, silent) in parts {
+            if t < from {
+                break;
+            }
+            if t < to {
+                return Some((before + (t - from), silent));
+            }
+            before = before.saturating_add(to - from);
+        }
+        None
+    }
+
+    /// Which of a video's pictures `parts` save, and when. A picture that's on screen where a part
+    /// begins is shown from there on, also when it was made before the part: on a screen that stands
+    /// still, the next one can be half a second away. Without parts every picture is as it is.
+    pub struct Shown<P> {
+        parts: Vec<(i64, i64, u32)>,
+        /// The first part whose beginning hasn't been passed.
+        next: usize,
+        before: Option<P>,
+    }
+
+    /// Times are rounded to 100 ns: a picture within 1 ms of a part's edge counts as on it.
+    pub const EDGE: i64 = 10_000;
+
+    impl<P: Clone> Shown<P> {
+        pub fn new(parts: &[(i64, i64, u32)]) -> Shown<P> {
+            Shown { parts: parts.to_vec(), next: 0, before: None }
+        }
+
+        /// The next picture is from `time` in the source (no picture and i64::MAX: there are no
+        /// more). What to show: each picture, its time in the source and in what's saved.
+        pub fn at(&mut self, time: i64, picture: Option<P>) -> Vec<(P, i64, i64)> {
+            if self.parts.is_empty() {
+                return picture.map(|p| (p, time, time)).into_iter().collect();
+            }
+            let mut show = Vec::new();
+            while let Some(&(from, ..)) = self.parts.get(self.next) {
+                if time.saturating_add(EDGE) < from {
+                    break;
+                }
+                if time > from.saturating_add(EDGE) {
+                    if let (Some(p), Some((new, _))) = (&self.before, place(&self.parts, from)) {
+                        show.push((p.clone(), from, new));
+                    }
+                }
+                self.next += 1;
+            }
+            if let Some(p) = picture {
+                if let Some((new, _)) = place(&self.parts, time.saturating_add(EDGE)) {
+                    show.push((p.clone(), time, new - EDGE));
+                }
+                self.before = Some(p);
+            }
+            show
+        }
+    }
+
+    #[test]
+    fn a_part_starts_with_the_picture_on_screen() {
+        let ms = |t: i64| t * 10_000;
+        let mut shown = Shown::new(&[(0, ms(100), 0), (ms(250), ms(300), 0), (ms(320), ms(330), 0), (ms(400), i64::MAX, 0)]);
+        let mut all = Vec::new();
+        for (name, time) in [('a', 0), ('b', 90), ('c', 200), ('d', 360), ('e', 400)] {
+            all.extend(shown.at(ms(time), Some(name)));
+        }
+        all.extend(shown.at(i64::MAX, None));
+        // 'c' is on screen where the second and third parts begin, though neither has one of its own.
+        let want = [('a', 0, 0), ('b', 90, 90), ('c', 250, 100), ('c', 320, 150), ('e', 400, 160)];
+        assert_eq!(all, want.map(|(p, source, new)| (p, ms(source), ms(new))));
+        // Cut short of the last picture, the part still has one.
+        let mut shown = Shown::new(&[(ms(50), ms(80), 0)]);
+        assert!(shown.at(0, Some('a')).is_empty());
+        assert_eq!(shown.at(i64::MAX, None), [('a', ms(50), 0)]);
     }
 
     /// What `transcode` makes.
@@ -886,8 +968,7 @@ pub(crate) mod mf {
                 pictures.area = pictures.stored((x, y, w, h));
             }
             let (w, h) = pictures.size();
-            let (skip_from, skip_to) = edit.skip.unwrap_or((i64::MAX, i64::MAX));
-            let skipped = skip_to - skip_from;
+            let parts = if edit.parts.is_empty() { vec![(start, i64::MAX, 0)] } else { edit.parts.clone() };
             let mut audio = if sound { crate::soundtracks::Tracks::open(&reader, from) } else { Default::default() };
             // Even sizes (the encoders need them), never wider than asked.
             let (mut ow, mut oh) = if width > 0 && width < w { (width, ((h as u64 * width as u64) / w as u64) as u32) } else { (w, h) };
@@ -913,45 +994,52 @@ pub(crate) mod mf {
                 reader.SetCurrentPosition(&GUID::zeroed(), &position(start + late)).map_err(e)?;
             }
             let frame = 10_000_000 / fps as i64;
-            let mut base: Option<i64> = None;
+            // Where the first picture is in the source, and in what's saved.
+            let mut base: Option<(i64, i64)> = None;
             let mut last = 0i64;
             let mut open = 1 + audio.count();
             let mut at = 0i64;
             let mut held: Option<(Vec<u8>, i64)> = None;
+            let mut shown: Shown<IMFSample> = Shown::new(&parts);
             while open > 0 {
                 let Some((idx, flags, time, sample)) = next_sample(&reader, at)? else { break };
                 at = at.max(time);
                 let video = idx == vidx;
                 let time = time - if video { late } else { audio.late(idx) };
-                let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (end > start && time >= end);
+                let over = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+                let ended = over || (end > start && time >= end);
+                if video {
+                    // Pictures before the start (decoding begins at the key picture before it).
+                    // (Where the first part begins with a picture from before it, its sound begins there too.)
+                    if !edit.parts.is_empty() && sample.is_some() && base.is_none() && time + EDGE < parts[0].0 {
+                        base = Some((parts[0].0, 0));
+                    }
+                    let when = if over { i64::MAX } else { time };
+                    for (s, source, new) in shown.at(when, sample.clone().filter(|_| !over)) {
+                        edit.at.store(new.max(0), std::sync::atomic::Ordering::Relaxed);
+                        let b = base.get_or_insert((source, new)).1;
+                        let mut px = pictures.bgrx(&s)?;
+                        if (ow, oh) != (w, h) {
+                            let img = image::RgbaImage::from_raw(w, h, px).ok_or("bad picture")?;
+                            px = image::imageops::resize(&img, ow, oh, image::imageops::FilterType::Lanczos3).into_raw();
+                        }
+                        // Each picture lasts until the next one. (Never back: some joined files start over.)
+                        let mut t = (new - b).max(0);
+                        if let Some((prev, pt)) = held.take() {
+                            t = t.max(pt + 1);
+                            writer.write(&prev, pt, t - pt)?;
+                        }
+                        held = Some((px, t));
+                        last = last.max(t + s.GetSampleDuration().unwrap_or(frame).max(1));
+                    }
+                }
                 if ended {
                     let _ = reader.SetStreamSelection(idx, false);
                     open = open.saturating_sub(1);
                     continue;
                 }
                 let Some(s) = sample else { continue };
-                if video {
-                    // Pictures before the start (decoding begins at the key picture before it).
-                    if time + frame / 2 < start || (skip_from..skip_to).contains(&(time + frame / 2)) {
-                        continue;
-                    }
-                    edit.at.store(time, std::sync::atomic::Ordering::Relaxed);
-                    let time = if time + frame / 2 >= skip_to { time - skipped } else { time };
-                    let b = *base.get_or_insert(time);
-                    let mut px = pictures.bgrx(&s)?;
-                    if (ow, oh) != (w, h) {
-                        let img = image::RgbaImage::from_raw(w, h, px).ok_or("bad picture")?;
-                        px = image::imageops::resize(&img, ow, oh, image::imageops::FilterType::Lanczos3).into_raw();
-                    }
-                    // Each picture lasts until the next one. (Never back: some joined files start over.)
-                    let mut t = time - b;
-                    if let Some((prev, pt)) = held.take() {
-                        t = t.max(pt + 1);
-                        writer.write(&prev, pt, t - pt)?;
-                    }
-                    held = Some((px, t));
-                    last = last.max(t + s.GetSampleDuration().unwrap_or(frame).max(1));
-                } else if let Some(b) = base {
+                if let (false, Some((b, _))) = (video, base) {
                     if time < b {
                         continue;
                     }
@@ -966,13 +1054,29 @@ pub(crate) mod mf {
                     };
                     let until = first + out.len() as u64 / 2;
                     let sample = |t: i64| ((t.saturating_sub(b).max(0) as u128 * crate::audio::RATE as u128) / 10_000_000) as u64;
-                    let (gone_from, gone_to) = (sample(skip_from).clamp(first, until), sample(skip_to).clamp(first, until));
-                    put(first, &out[..(gone_from - first) as usize * 2])?;
-                    if gone_to < until {
-                        let gap = if gone_to >= sample(skip_to) { sample(skip_to) - sample(skip_from) } else { 0 };
-                        put(gone_to - gap, &out[(gone_to - first) as usize * 2..])?;
+                    // Each part's place is counted from the source's times, so nothing drifts over many parts.
+                    let mut before = 0u64;
+                    for &(from, to, silent) in &parts {
+                        let (lo, hi) = (sample(from), sample(to));
+                        let (a, z) = (lo.clamp(first, until), hi.clamp(first, until));
+                        if z > a {
+                            let pcm = &out[(a - first) as usize * 2..(z - first) as usize * 2];
+                            let loud = if silent >> track.min(31) & 1 == 1 { 0. } else { edit.volumes.get(track).copied().unwrap_or(1.) };
+                            if loud == 1. {
+                                put(before + (a - lo), pcm)?;
+                            } else {
+                                let pcm: Vec<i16> = pcm.iter().map(|&v| (v as f32 * loud).round() as i16).collect();
+                                put(before + (a - lo), &pcm)?;
+                            }
+                        }
+                        before = before.saturating_add(hi - lo);
                     }
                 }
+            }
+            // (An edit's last picture stays to the end of its part, however long it was to stay.)
+            if !edit.parts.is_empty() {
+                // (Times in what's saved are counted from its first picture.)
+                last = parts.iter().map(|p| p.1 - p.0).sum::<i64>() - base.map_or(0, |b| b.1);
             }
             if let Some((prev, pt)) = held.take() {
                 writer.write(&prev, pt, (last - pt).max(frame))?;
@@ -1297,7 +1401,13 @@ pub(crate) mod mf {
                         return Ok(());
                     }
                 } else if t >= start && sounds.len() < 512 {
-                    if let Some((track, first, samples)) = audio.read(idx, &s, time)? {
+                    if let Some((track, first, mut samples)) = audio.read(idx, &s, time)? {
+                        if let Some(levels) = &view.levels {
+                            let loud = levels.lock().unwrap_or_else(|e| e.into_inner()).gain(track, t);
+                            if loud != 1. {
+                                samples.iter_mut().for_each(|v| *v = (*v as f32 * loud).round() as i16);
+                            }
+                        }
                         let mix = mix.get_or_insert_with(|| crate::audio::Mixer::starting(audio.count(), first));
                         let now = first + samples.len() as u64 / 2;
                         mix.add(crate::audio::Chunk { track, start: first, samples });
@@ -1847,6 +1957,28 @@ pub(crate) mod mf {
         }
     }
 
+    /// What an editor has to know of a video: how long it is, how many sound tracks it has and how
+    /// long a picture lasts, all in seconds.
+    pub fn facts(path: &std::path::Path) -> Option<(f64, usize, f64)> {
+        let _s = Session::start().ok()?;
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).ok()?;
+            let length = reader_length(&reader)? as f64 / 1e7;
+            let (mut stream, mut sounds, mut rate) = (0, 0, 0u64);
+            while let Ok(kind) = reader.GetNativeMediaType(stream, 0) {
+                let major = kind.GetGUID(&MF_MT_MAJOR_TYPE).ok();
+                if major == Some(MFMediaType_Audio) {
+                    sounds += 1;
+                } else if major == Some(MFMediaType_Video) && rate == 0 {
+                    rate = kind.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(0);
+                }
+                stream += 1;
+            }
+            let fps = (rate >> 32) as f64 / (rate & 0xFFFF_FFFF).max(1) as f64;
+            (length > 0.).then_some((length, sounds, 1. / if (1. ..=240.).contains(&fps) { fps } else { 30. }))
+        }
+    }
+
     unsafe fn reader_length(reader: &IMFSourceReader) -> Option<i64> {
         let pv = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION).ok()?;
         Some(pv.Anonymous.Anonymous.Anonymous.uhVal as i64)
@@ -2237,43 +2369,125 @@ pub(crate) mod mf {
         out
     }
 
-    /// Like `decode`, from `start` (100 ns), for as long as `each` says so.
+    /// A video's decoder, kept open: its pictures from wherever asked, upright and in the screen's
+    /// colours. For the thread that opened it.
+    pub struct Stills {
+        reader: IMFSourceReader,
+        pictures: Pictures,
+        /// How much later the file says its pictures start.
+        late: i64,
+        /// How long the file is: Windows refuses to jump past that.
+        length: i64,
+        _device: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>,
+        // (Last, so that it ends after what it serves.)
+        _session: Session,
+    }
 
-    pub fn decode_from(path: &std::path::Path, start: i64, mut each: impl FnMut(Vec<u8>, u32, u32, i64) -> bool) -> Result<(), String> {
-        unsafe {
-            let mut attrs: Option<IMFAttributes> = None;
-            MFCreateAttributes(&mut attrs, 1).map_err(|e| e.to_string())?;
-            let attrs = attrs.ok_or("no attributes")?;
-            attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(|e| e.to_string())?;
-            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(|e| e.to_string())?;
-            let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-            let pictures = Pictures::ask(&reader, stream, true, crate::mp4meta::turn(path)).map_err(|e| e.to_string())?;
-            let (w, h) = pictures.size();
-            let (late, _) = crate::mp4meta::starts_at(path);
-            if start > 0 {
-                reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start + late)).map_err(|e| e.to_string())?;
-            }
-            loop {
-                let mut flags = 0u32;
-                let mut time = 0i64;
-                let mut sample: Option<IMFSample> = None;
-                reader
-                    .ReadSample(stream, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))
-                    .map_err(|e| e.to_string())?;
-                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                    break;
-                }
-                let Some(sample) = sample else { continue };
-                let mut rgba = pictures.bgrx(&sample)?;
-                for p in rgba.chunks_exact_mut(4) {
-                    p.swap(0, 2);
-                }
-                if !each(rgba, w, h, time - late) {
-                    break;
+    impl Stills {
+        /// With the graphics card (`card`) they also come no larger than `room`, when it can.
+        pub fn open(path: &std::path::Path, card: bool, room: &crate::icons::Room) -> Result<Stills, String> {
+            let session = Session::start()?;
+            if let Some((device, gpu)) = if card { gpu_manager() } else { None } {
+                // (A card that opens a video may still fail on its pictures, so one is read first.)
+                let tried = Stills::with(path, Some(&gpu), room, Session::start()?).and_then(|mut s| {
+                    let Some((sample, _)) = s.read()? else { return Err("no picture in it".into()) };
+                    s.picture(&sample)?;
+                    s.jump(0)?;
+                    Ok(s)
+                });
+                if let Ok(mut stills) = tried {
+                    stills._device = Some(device);
+                    return Ok(stills);
                 }
             }
-            Ok(())
+            Stills::with(path, None, room, session)
         }
+
+        fn with(path: &std::path::Path, gpu: Option<&IMFDXGIDeviceManager>, room: &crate::icons::Room, session: Session) -> Result<Stills, String> {
+            let e = |e: windows::core::Error| e.to_string();
+            unsafe {
+                let mut attrs: Option<IMFAttributes> = None;
+                MFCreateAttributes(&mut attrs, 3).map_err(e)?;
+                let attrs = attrs.ok_or("no attributes")?;
+                if let Some(gpu) = gpu {
+                    attrs.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, gpu).map_err(e)?;
+                    attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(e)?;
+                    attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1).map_err(e)?;
+                } else {
+                    attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
+                }
+                let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(e)?;
+                let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
+                reader.SetStreamSelection(STILL, true).map_err(|_| "no picture found in that file".to_string())?;
+                let mut pictures = Pictures::ask(&reader, STILL, gpu.is_none(), crate::mp4meta::turn(path)).map_err(e)?;
+                if gpu.is_some() {
+                    if let Some(want) = room.smaller(pictures.whole_size()) {
+                        pictures = pictures.fitted(&reader, STILL, Some(want)).or_else(|_| pictures.fitted(&reader, STILL, None)).map_err(e)?;
+                    }
+                }
+                let (late, _) = crate::mp4meta::starts_at(path);
+                let length = reader_length(&reader).unwrap_or(i64::MAX);
+                Ok(Stills { reader, pictures, late, length, _device: None, _session: session })
+            }
+        }
+
+        /// Read on from the key picture at or before `time` (100 ns).
+        pub fn jump(&mut self, time: i64) -> Result<(), String> {
+            unsafe { self.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position((time.max(0) + self.late).min(self.length.saturating_sub(10_000).max(0)))).map_err(|e| e.to_string()) }
+        }
+
+        /// The next picture and its time, until the video ends.
+        pub fn read(&mut self) -> Result<Option<(IMFSample, i64)>, String> {
+            let e = |e: windows::core::Error| e.to_string();
+            unsafe {
+                loop {
+                    let mut flags = 0u32;
+                    let mut time = 0i64;
+                    let mut sample: Option<IMFSample> = None;
+                    self.reader.ReadSample(STILL, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(e)?;
+                    if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                        return Ok(None);
+                    }
+                    if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                        self.pictures = self.pictures.again(&self.reader, STILL).map_err(e)?;
+                    }
+                    if let Some(sample) = sample {
+                        return Ok(Some((sample, time - self.late)));
+                    }
+                }
+            }
+        }
+
+        /// The size of its pictures in the file, when upright.
+        pub fn whole_size(&self) -> (u32, u32) {
+            self.pictures.whole_size()
+        }
+
+        /// A picture that was read: its width, its height and its solid B,G,R,X pixels.
+        pub fn picture(&self, sample: &IMFSample) -> Result<(u32, u32, Vec<u8>), String> {
+            let (w, h) = self.pictures.size();
+            Ok((w, h, self.pictures.bgrx(sample)?))
+        }
+    }
+
+    const STILL: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+
+    /// Like `decode`, from `start` (100 ns), for as long as `each` says so.
+    pub fn decode_from(path: &std::path::Path, start: i64, mut each: impl FnMut(Vec<u8>, u32, u32, i64) -> bool) -> Result<(), String> {
+        let mut video = Stills::open(path, false, &Default::default())?;
+        if start > 0 {
+            video.jump(start)?;
+        }
+        while let Some((sample, time)) = video.read()? {
+            let (w, h, mut rgba) = video.picture(&sample)?;
+            for p in rgba.chunks_exact_mut(4) {
+                p.swap(0, 2);
+            }
+            if !each(rgba, w, h, time) {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 

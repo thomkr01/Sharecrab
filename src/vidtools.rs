@@ -18,25 +18,25 @@ pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, Stri
 
 /// The pictures of a video, from `start` seconds for `secs` (or to the end), at most `fps` a second,
 /// cut to `crop` and made at most `width` wide. Each with its time in 100 ns from the first.
-pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, crop: Option<(u32, u32, u32, u32)>, mut each: impl FnMut(RgbaImage, i64) -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, crop: Option<(u32, u32, u32, u32)>, parts: &[(i64, i64, u32)], mut each: impl FnMut(RgbaImage, i64) -> Result<(), String>) -> Result<(), String> {
     let _s = mf::Session::start()?;
     let (begin, until) = ((start * S) as i64, if secs > 0.0 { ((start + secs) * S) as i64 } else { i64::MAX });
     let step = (S / fps.max(0.1)) as i64;
-    let mut next = begin;
+    // With `parts`, the times are those of what's saved.
+    let zero = if parts.is_empty() { begin } else { 0 };
+    let mut shown = mf::Shown::new(parts);
+    let mut next = zero;
     let mut first: Option<i64> = None;
     let mut err = None;
-    mf::decode_from(from, begin, |rgba, w, h, t| {
-        // Times are rounded to 100 ns: a picture within 1 ms of an edge counts as on it.
-        if t > until || (secs > 0.0 && t + 10_000 >= until) {
-            return false;
-        }
+    let mut take = |picture: std::rc::Rc<(Vec<u8>, u32, u32)>, t: i64| {
         // The first picture at or after each due time, on a fixed grid so nothing drifts.
-        if t + 10_000 < next || t + 10_000 < begin {
+        if t + 10_000 < next || t + 10_000 < zero {
             return true;
         }
         while next <= t + 10_000 {
             next += step;
         }
+        let (rgba, w, h) = std::rc::Rc::unwrap_or_clone(picture);
         let Some(mut img) = RgbaImage::from_raw(w, h, rgba) else { return true };
         if let Some((x, y, cw, ch)) = crop {
             img = image::imageops::crop_imm(&img, x, y, cw, ch).to_image();
@@ -53,7 +53,23 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, c
             return false;
         }
         true
+    };
+    let mut on = true;
+    mf::decode_from(from, begin, |rgba, w, h, t| {
+        // Times are rounded to 100 ns: a picture within 1 ms of an edge counts as on it.
+        if t > until || (secs > 0.0 && t + 10_000 >= until) {
+            return false;
+        }
+        for (picture, _, new) in shown.at(t, Some(std::rc::Rc::new((rgba, w, h)))) {
+            on = on && take(picture, new);
+        }
+        on
     })?;
+    if on {
+        for (picture, _, new) in shown.at(i64::MAX, None) {
+            take(picture, new);
+        }
+    }
     err.map_or(Ok(()), Err)
 }
 
@@ -63,17 +79,11 @@ fn bgrx(img: &RgbaImage) -> Vec<u8> {
 
 /// A part of a video as a GIF (colours for the whole GIF, as recordings get).
 pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u32, edit: &mf::Edit) -> Result<String, String> {
-    let begin = (start * S) as i64;
-    let (skip_from, skip_to) = edit.skip.unwrap_or((i64::MAX, i64::MAX));
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
     let mut end = 0i64;
     let mut count = 0;
-    frames(from, start, secs, fps, width, edit.crop, |img, t| {
-        edit.at.store(begin + t, std::sync::atomic::Ordering::Relaxed);
-        if (skip_from..skip_to).contains(&(begin + t)) {
-            return Ok(());
-        }
-        let t = if begin + t >= skip_to { t - (skip_to - skip_from) } else { t };
+    frames(from, start, secs, fps, width, edit.crop, &edit.parts, |img, t| {
+        edit.at.store(t, std::sync::atomic::Ordering::Relaxed);
         let r = match rec.as_mut() {
             Some(r) => r,
             None => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),
@@ -88,14 +98,15 @@ pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u3
     Ok(format!("{count} pictures, {:.1} s.", end as f64 / S))
 }
 
-/// Save `start`..`end` seconds of a video as a new file beside it, an "mp4" or a "gif" (15 pictures
+/// Save the parts `edit` names as a new file beside the video, an "mp4" or a "gif" (15 pictures
 /// a second, at most 1280 wide). No other file is changed, and it's there only when it's whole.
-pub fn export(from: &Path, ext: &str, start: f64, end: f64, sound: bool, edit: &mf::Edit) -> Result<std::path::PathBuf, String> {
+pub fn export(from: &Path, ext: &str, sound: bool, edit: &mf::Edit) -> Result<std::path::PathBuf, String> {
+    let (Some(&(start, ..)), Some(&(_, end, _))) = (edit.parts.first(), edit.parts.last()) else { return Err("nothing is left to save".into()) };
     let made = std::env::temp_dir().join(format!("sharecrab-{:x}.{ext}", crate::naming::random_u64()));
     let done = if ext == "gif" {
-        to_gif(from, &made, start, end - start, 15.0, 1280, edit).map(|_| ())
+        to_gif(from, &made, start as f64 / S, (end - start) as f64 / S, 15.0, 1280, edit).map(|_| ())
     } else {
-        mf::Session::start().and_then(|_s| mf::transcode(from, &made, mf::Kind::Windows(mf::Codec::H264, crate::convert::QUALITY[2].1), 0, (start * S) as i64, (end * S) as i64, sound, edit).map(|_| ()))
+        mf::Session::start().and_then(|_s| mf::transcode(from, &made, mf::Kind::Windows(mf::Codec::H264, crate::convert::QUALITY[2].1), 0, start, end, sound, edit).map(|_| ()))
     };
     let done = done.and_then(|()| {
         let to = crate::imgtools::beside(from, "edited", ext);
@@ -125,7 +136,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
     // One picture at the middle of each equal part.
     for k in 0..n {
         let at = length as f64 / S * (k as f64 + 0.5) / n as f64;
-        frames(from, at, 0.5, 1.0, 480, None, |img, t| {
+        frames(from, at, 0.5, 1.0, 480, None, &[], |img, t| {
             shots.push((img, (at * S) as i64 + t));
             Err(String::new()) // one is enough
         })
@@ -196,6 +207,53 @@ mod tests {
         2.0 * re.hypot(im) / (samples.len() / 2).max(1) as f64 / 32768.0
     }
 
+    /// A screen that stood still has a picture only now and then: after a cut, the one that was on
+    /// screen there is shown, in an MP4 and in a GIF.
+    #[test]
+    fn a_cut_between_pictures_shows_what_was_on_screen() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-still-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("still.mp4");
+        let shade = |n: i64| 20 + (n * 20) as u8;
+        {
+            let _s = mf::Session::start().unwrap();
+            let wr = mf::Writer::new(&src, 640, 360, 2, 2000, 0).unwrap();
+            for n in 0..10i64 {
+                wr.write(&[shade(n), shade(n), shade(n), 255].repeat(640 * 360), n * 5_000_000, 5_000_000).unwrap();
+            }
+            wr.finish().unwrap();
+        }
+        // Kept: up to 1.2 s and from 2.7 s. At 2.7 s the picture from 2.5 s was on screen.
+        let edit = mf::Edit { parts: vec![(0, 12_000_000, 0), (27_000_000, 50_000_000, 0)], ..Default::default() };
+        for ext in ["mp4", "gif"] {
+            let to = export(&src, ext, false, &edit).unwrap();
+            let mut seen: Vec<(u8, f64)> = Vec::new();
+            if ext == "mp4" {
+                let _s = mf::Session::start().unwrap();
+                mf::decode_from(&to, 0, |bgra, _, _, t| {
+                    seen.push((bgra[0], t as f64 / S));
+                    true
+                })
+                .unwrap();
+                let length = mf::duration(&to).unwrap() as f64 / S;
+                assert!((length - 3.5).abs() < 0.2, "{length} {seen:?}");
+            } else {
+                let mut t = 0.;
+                for f in image::codecs::gif::GifDecoder::new(std::io::BufReader::new(std::fs::File::open(&to).unwrap())).unwrap().into_frames() {
+                    let f = f.unwrap();
+                    let (ms, per) = f.delay().numer_denom_ms();
+                    seen.push((f.buffer().get_pixel(0, 0)[0], t));
+                    t += ms as f64 / per as f64 / 1000.;
+                }
+            }
+            // Before the cut, what was on screen after it, and the picture after that one.
+            let at = |when: f64| seen.iter().rev().find(|p| p.1 <= when).unwrap().0;
+            let want = [(0.75, 1), (1.1, 2), (1.35, 5), (1.75, 6)];
+            assert!(want.iter().all(|&(when, n)| at(when).abs_diff(shade(n)) <= 8), "{ext}: {seen:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Which of the two tones each sound track of `file` has, in the file's order.
     fn in_order(file: &Path) -> Vec<(bool, bool)> {
         use symphonia::core::{formats::probe::Hint, io::MediaSourceStream};
@@ -261,8 +319,16 @@ mod tests {
         both(&src, 3.0);
         let got = heard(&src, 2.0);
         assert!(got.0 && got.1 && (got.2 - 1.0).abs() < 0.2, "after a jump: {got:?}");
-        let edit = mf::Edit { skip: Some((10_000_000, 15_000_000)), ..Default::default() };
-        both(&export(&src, "mp4", 0.5, 2.5, true, &edit).unwrap(), 1.5);
+        let parts = vec![(5_000_000, 10_000_000, 0), (15_000_000, 25_000_000, 0)];
+        let edit = mf::Edit { parts, ..Default::default() };
+        both(&export(&src, "mp4", true, &edit).unwrap(), 1.5);
+        // One track silent in one part, and then one turned all the way down.
+        let parts = vec![(0, 10_000_000, 0), (10_000_000, 20_000_000, 2)];
+        let to = export(&src, "mp4", true, &mf::Edit { parts: parts.clone(), ..Default::default() }).unwrap();
+        let (first, second) = (heard(&to, 0.0), heard(&to, 1.2));
+        assert!(first.0 && first.1 && second.0 && !second.1, "{first:?} {second:?}");
+        let got = heard(&export(&src, "mp4", true, &mf::Edit { parts, volumes: vec![0.0], ..Default::default() }).unwrap(), 0.0);
+        assert!(!got.0 && got.1, "{got:?}");
         let trimmed = dir.join("trimmed.mp4");
         trim(&src, &trimmed, 0.0, 3.0).unwrap();
         both(&trimmed, 3.0);
@@ -337,12 +403,13 @@ mod tests {
         assert!((55..=62).contains(&times.len()) && times[0] > 0.95 && times.windows(2).all(|t| t[1] > t[0]), "{times:?}");
         assert!((150_000..=200_000).contains(&samples), "{samples}");
         // (Graphics cards' encoders refuse pictures this small.)
-        export(&wmv, "mp4", 1.0, 2.0, true, &mf::Edit { crop: Some((0, 0, 48, 48)), ..Default::default() }).unwrap();
+        export(&wmv, "mp4", true, &mf::Edit { crop: Some((0, 0, 48, 48)), parts: vec![(10_000_000, 20_000_000, 0)], ..Default::default() }).unwrap();
         // 0.5 to 2.5 s without 1 to 1.5 s, the left half of the picture: the pictures and the
         // sound after the cut come right after those before it.
-        let edit = mf::Edit { crop: Some((0, 20, 160, 100)), skip: Some((10_000_000, 15_000_000)), ..Default::default() };
+        let parts = vec![(5_000_000, 10_000_000, 0), (15_000_000, 25_000_000, 0)];
+        let edit = mf::Edit { crop: Some((0, 20, 160, 100)), parts, ..Default::default() };
         for (name, sound) in [("in (edited).mp4", true), ("in (edited 2).mp4", false), ("in (edited).gif", true)] {
-            let to = export(&src, &name[name.len() - 3..], 0.5, 2.5, sound, &edit).unwrap();
+            let to = export(&src, &name[name.len() - 3..], sound, &edit).unwrap();
             assert_eq!(to, dir.join(name));
             if name.ends_with("gif") {
                 let all = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(std::fs::File::open(&to).unwrap())).unwrap().into_frames().collect_frames().unwrap();
@@ -416,13 +483,16 @@ pub(crate) mod playback {
         pub card: Option<Card>,
         /// How large the pictures are shown.
         pub room: crate::icons::Room,
+        /// While a video is edited: how loud each sound track is heard. Windows then plays it, which
+        /// keeps the tracks apart.
+        pub levels: Option<crate::cutlist::Levels>,
         /// The time of the video now, in seconds (`f64` bits).
         clock: std::sync::Arc<std::sync::atomic::AtomicU64>,
     }
 
     impl View {
         pub fn new(card: Option<Card>, room: crate::icons::Room) -> View {
-            View { card, room, clock: Default::default() }
+            View { card, room, levels: None, clock: Default::default() }
         }
 
         pub fn is_at(&self, now: f64) {
@@ -637,6 +707,12 @@ pub(crate) mod playback {
             shown.set(shown.get() || matches!(out, Output::Picture { .. } | Output::Card(_)));
             emit(t, out)
         };
+        if view.levels.is_some() {
+            let windows = crate::rec_native::mf::play_for(view, path, start, &mut emit);
+            if windows.is_ok() || shown.get() {
+                return windows;
+            }
+        }
         let here = play_here(path, start, LARGE, &mut emit);
         let large = matches!(&here, Err(e) if e == TOO_LARGE);
         if here.is_ok() || shown.get() {
@@ -1294,7 +1370,7 @@ pub(crate) mod playback {
                     let third = size.0.max(size.1) / 3 & !1;
                     let crop = match turn { 0 => (0, 16, third, 200), 1 => (16, 0, 200, third), 2 => (size.0 - third, 16, third, 200), _ => (16, size.1 - third, 200, third) };
                     for ext in ["mp4", "gif"] {
-                        let to = vidtools::export(&file, ext, 0., 0.3, false, &mf::Edit { crop: Some(crop), ..Default::default() }).unwrap();
+                        let to = vidtools::export(&file, ext, false, &mf::Edit { crop: Some(crop), parts: vec![(0, 3_000_000, 0)], ..Default::default() }).unwrap();
                         let px = if ext == "gif" { Some(image::open(&to).unwrap().into_rgba8()) } else { crate::rec_native::last_frame(&to) }.unwrap();
                         assert_eq!((px.dimensions(), crate::mp4meta::turn(&to)), ((crop.2, crop.3), 0));
                         assert!([(10, 10), (crop.2 - 10, crop.3 - 10)].iter().all(|&(x, y)| (0..3).all(|c| px.get_pixel(x, y)[c].abs_diff(colours[0][c]) < 25)), "crop {ext} {turn}");
