@@ -172,8 +172,7 @@ pub fn encode(img: &RgbaImage, s: &Settings) -> Result<(Vec<u8>, &'static str), 
             "png"
         }
         ImageFormat::Jpeg => {
-            jpeg_bytes(img, s.jpeg_quality, &mut buf)?;
-            return Ok((buf, "jpg"));
+            return Ok((jpeg_bytes(img, s.jpeg_quality)?, "jpg"));
         }
         ImageFormat::WebP => {
             let enc = image::codecs::webp::WebPEncoder::new_lossless(Cursor::new(&mut buf));
@@ -187,9 +186,7 @@ pub fn encode(img: &RgbaImage, s: &Settings) -> Result<(Vec<u8>, &'static str), 
         let jpg = if s.auto_jpeg_quality {
             jpeg_auto_quality(img, limit, 2, 70, 100)?
         } else {
-            let mut jpg = Vec::new();
-            jpeg_bytes(img, s.jpeg_quality, &mut jpg)?;
-            jpg
+            jpeg_bytes(img, s.jpeg_quality)?
         };
         return Ok((jpg, "jpg"));
     }
@@ -201,15 +198,12 @@ fn jpeg_auto_quality(img: &RgbaImage, limit: u64, step: u8, min_q: u8, max_q: u8
     let step = step.clamp(1, 100) as i32;
     let (min_q, max_q) = (min_q.min(100) as i32, max_q.min(100) as i32);
     if min_q >= max_q {
-        let mut out = Vec::new();
-        jpeg_bytes(img, min_q as u8, &mut out)?;
-        return Ok(out);
+        return jpeg_bytes(img, min_q as u8);
     }
     let mut q = max_q;
     let mut out = Vec::new();
     while q >= min_q {
-        out.clear();
-        jpeg_bytes(img, q.max(1) as u8, &mut out)?;
+        out = jpeg_bytes(img, q.max(1) as u8)?;
         if out.len() as u64 <= limit {
             break;
         }
@@ -237,11 +231,19 @@ pub fn png_bytes(img: &RgbaImage, fast: bool, buf: &mut Vec<u8>) -> Result<(), S
     .map_err(|e| e.to_string())
 }
 
-fn jpeg_bytes(img: &RgbaImage, quality: u8, buf: &mut Vec<u8>) -> Result<(), String> {
-    let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(buf), quality.clamp(1, 100));
-    enc.encode(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
-        .map_err(|e| e.to_string())
+/// Every JPEG is made here, without see-through parts. Colour keeps its full resolution (4:4:4)
+/// at each quality: with half of it, small coloured text smears.
+pub fn jpeg_bytes(img: &RgbaImage, quality: u8) -> Result<Vec<u8>, String> {
+    let (w, h) = img.dimensions();
+    let (Ok(w), Ok(h)) = (u16::try_from(w), u16::try_from(h)) else {
+        return Err(format!("a JPEG holds at most 65535×65535 pixels, this picture has {w}×{h}"));
+    };
+    let mut buf = Vec::new();
+    let mut enc = jpeg_encoder::Encoder::new(&mut buf, quality.clamp(1, 100));
+    enc.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+    enc.set_optimized_huffman_tables(true);
+    enc.encode(img.as_raw(), w, h, jpeg_encoder::ColorType::Rgba).map_err(|e| e.to_string())?;
+    Ok(buf)
 }
 
 /// A free file path in this month's folder.
@@ -1780,6 +1782,58 @@ mod tests {
         let mut buf = Vec::new();
         png_bytes(&img, true, &mut buf).unwrap();
         assert_eq!(image::load_from_memory(&buf).unwrap().to_rgba8().as_raw(), img.as_raw());
+    }
+
+    /// Coloured lines one pixel wide keep their colour below quality 90 too, and a picture too
+    /// tall for a JPEG says so.
+    #[test]
+    fn jpegs_keep_full_colour() {
+        let img = RgbaImage::from_fn(64, 64, |x, _| image::Rgba(if x % 2 == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }));
+        for q in [75, 90] {
+            let back = image::load_from_memory(&jpeg_bytes(&img, q).unwrap()).unwrap().to_rgba8();
+            let worst = img.as_raw().iter().zip(back.as_raw()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst < 40, "quality {q}: off by {worst}");
+        }
+        // Small plain ones too: the reader before zune-jpeg 0.5.17 lost their lowest rows.
+        for (w, h) in [(1, 9), (16, 16), (17, 9), (64, 64), (200, 100)] {
+            let img = RgbaImage::from_pixel(w, h, image::Rgba([255; 4]));
+            assert!(image::load_from_memory(&jpeg_bytes(&img, 90).unwrap()).unwrap().to_rgba8() == img, "{w}×{h}");
+        }
+        // Its code tables are made for the picture: smaller than with the standard ones.
+        let img = crate::testimage::make();
+        let mut plain = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut plain, 90).encode_image(&img).unwrap();
+        assert!(jpeg_bytes(&img, 90).unwrap().len() < plain.len());
+        assert!(jpeg_bytes(&RgbaImage::new(1, 65536), 90).unwrap_err().contains("65535"));
+    }
+
+    /// Windows' own reader, which its Photos and Paint use, shows the same picture.
+    #[cfg(windows)]
+    #[test]
+    fn windows_opens_our_jpegs() {
+        use windows::Graphics::Imaging::*;
+        use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+        let _ = unsafe { windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_MULTITHREADED) };
+        // (Odd sizes: the last blocks aren't full.)
+        let img = image::imageops::crop_imm(&crate::testimage::make(), 0, 0, 333, 217).to_image();
+        for q in [1, 75, 90, 100] {
+            let jpg = jpeg_bytes(&img, q).unwrap();
+            let read = || -> windows::core::Result<(u32, u32, Vec<u8>)> {
+                let stream = InMemoryRandomAccessStream::new()?;
+                let to = DataWriter::CreateDataWriter(&stream)?;
+                to.WriteBytes(&jpg)?;
+                to.StoreAsync()?.join()?;
+                stream.Seek(0)?;
+                let picture = BitmapDecoder::CreateAsync(&stream)?.join()?;
+                let pixels = picture.GetPixelDataTransformedAsync(BitmapPixelFormat::Rgba8, BitmapAlphaMode::Ignore, &BitmapTransform::new()?, ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)?.join()?;
+                Ok((picture.PixelWidth()?, picture.PixelHeight()?, pixels.DetachPixelData()?.to_vec()))
+            };
+            let (w, h, theirs) = read().unwrap();
+            assert_eq!((w, h), img.dimensions(), "quality {q}");
+            let ours = image::load_from_memory(&jpg).unwrap().to_rgba8();
+            let worst = ours.pixels().zip(theirs.chunks_exact(4)).flat_map(|(a, b)| (0..3).map(move |i| a[i].abs_diff(b[i]))).max().unwrap();
+            assert!(worst <= 4, "quality {q}: off by {worst}");
+        }
     }
 
     #[test]

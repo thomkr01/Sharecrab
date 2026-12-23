@@ -2324,7 +2324,7 @@ impl App {
                     self.finish_capture(p, img.clone(), edited);
                     false
                 } else if let Some(path) = source {
-                    match save_picture(img, &path) {
+                    match save_picture(img, &path, self.shared.settings().jpeg_quality) {
                         Ok(bytes) => {
                             self.thumbs.forget(&path.to_string_lossy(), cx);
                             if let Some(it) = self.items.iter_mut().find(|i| Path::new(&i.path) == path) {
@@ -2631,16 +2631,15 @@ fn saved_as(path: &Path) -> Option<image::ImageFormat> {
 
 /// Save a picture over a file, in that file's format. Returns the new size in bytes. The file is
 /// only touched once the new picture is ready.
-fn save_picture(img: &image::RgbaImage, path: &Path) -> std::io::Result<u64> {
+fn save_picture(img: &image::RgbaImage, path: &Path, jpeg_quality: u8) -> std::io::Result<u64> {
     let format = saved_as(path).ok_or_else(|| std::io::Error::other("this kind of file can't be saved"))?;
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    let result = if format == image::ImageFormat::Jpeg {
-        image::DynamicImage::ImageRgba8(img.clone()).to_rgb8().write_to(&mut bytes, format)
+    let bytes = if format == image::ImageFormat::Jpeg {
+        tasks::jpeg_bytes(img, jpeg_quality).map_err(std::io::Error::other)?
     } else {
-        img.write_to(&mut bytes, format)
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bytes, format).map_err(std::io::Error::other)?;
+        bytes.into_inner()
     };
-    result.map_err(std::io::Error::other)?;
-    let bytes = bytes.into_inner();
     tasks::write_whole(path, &bytes)?;
     Ok(bytes.len() as u64)
 }
@@ -2663,11 +2662,11 @@ fn edited_pictures_are_saved_over() {
         std::fs::write(&p, "before").unwrap();
         match saved_as(&p) {
             Some(_) => {
-                assert!(save_picture(&img, &p).is_ok(), "{ext}");
+                assert!(save_picture(&img, &p, 90).is_ok(), "{ext}");
                 assert_eq!(crate::viewer::still(&p).unwrap().dimensions(), (300, 20), "{ext}");
             }
             None => {
-                assert!(save_picture(&img, &p).is_err());
+                assert!(save_picture(&img, &p, 90).is_err());
                 assert_eq!(std::fs::read(&p).unwrap(), b"before", "{ext}");
             }
         }

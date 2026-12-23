@@ -148,13 +148,7 @@ pub fn save(img: &RgbaImage, path: &Path, jpeg_quality: u8) -> Result<(), String
             crate::tasks::png_bytes(img, false, &mut b)?;
             b
         }
-        "jpg" | "jpeg" => {
-            let mut b = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b, jpeg_quality.clamp(1, 100))
-                .encode_image(&flatten(img, Rgba([255, 255, 255, 255])))
-                .map_err(|e| e.to_string())?;
-            b
-        }
+        "jpg" | "jpeg" | "jfif" => crate::tasks::jpeg_bytes(&flatten(img, Rgba([255, 255, 255, 255])), jpeg_quality)?,
         "ico" => icon(img, &[16, 24, 32, 48, 64, 128, 256])?,
         _ => {
             let f = image::ImageFormat::from_extension(&ext).ok_or_else(|| format!("can't save .{ext} files"))?;
@@ -174,12 +168,12 @@ fn over(d: &mut Rgba<u8>, s: &Rgba<u8>) {
     d[3] = (a + d[3] as u32 * (255 - a) / 255) as u8;
 }
 
-fn flatten(img: &RgbaImage, back: Rgba<u8>) -> image::RgbImage {
+fn flatten(img: &RgbaImage, back: Rgba<u8>) -> RgbaImage {
     let mut b = RgbaImage::from_pixel(img.width(), img.height(), back);
     for (d, s) in b.pixels_mut().zip(img.pixels()) {
         over(d, s);
     }
-    DynamicImage::ImageRgba8(b).to_rgb8()
+    b
 }
 
 /// Width or height 0 = keep the shape.
@@ -737,6 +731,13 @@ mod tests {
                 Ok(()) => assert!(p.metadata().unwrap().len() > 50),
                 Err(e) => panic!("{ext}: {e}"),
             }
+        }
+        // A JPEG shows white where the picture is see-through, whichever ending it has.
+        for ext in ["jpg", "jfif"] {
+            let p = dir.join(format!("x.{ext}"));
+            save(&RgbaImage::new(16, 16), &p, 90).unwrap();
+            let least = *image::open(&p).unwrap().to_rgb8().iter().min().unwrap();
+            assert_eq!(least, 255, "{ext}");
         }
         assert!(metadata(&dir.join("x.png")).iter().any(|m| m.1 == "40 × 30"));
         let _ = std::fs::remove_dir_all(&dir);

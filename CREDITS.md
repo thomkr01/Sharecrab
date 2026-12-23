@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (351)
+## Libraries (352)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -151,6 +151,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [jiff-core](https://github.com/BurntSushi/jiff) | 1.1.1 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
 | [jiff-tzdb](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
 | [jiff-tzdb-platform](https://github.com/BurntSushi/jiff) | 1.0.0 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
+| [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder) | 0.7.1 | (MIT OR Apache-2.0) AND IJG | Copyright (c) 2021 Volker Ströbel |
 | [kamadak-exif](https://github.com/kamadak/exif-rs) | 0.6.2 | BSD-2-Clause | Copyright (c) 2016-2023 KAMADA Ken'ichi |
 | [kurbo](https://github.com/linebender/kurbo) | 0.11.3 | Apache-2.0 OR MIT | Copyright (c) 2018 Raph Levien |
 | [kurbo](https://github.com/linebender/kurbo) | 0.13.1 | Apache-2.0 OR MIT | Copyright (c) 2018 Raph Levien |
@@ -358,9 +359,9 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) | 0.6.8 | Zlib | The authors of zlib-rs |
 | [zmij](https://github.com/dtolnay/zmij) | 1.0.23 | MIT | The authors of zmij |
 | [zopfli](https://github.com/zopfli-rs/zopfli) | 0.8.4 | Apache-2.0 | Copyright 2011 Google Inc |
-| [zune-core](https://github.com/etemesi254/zune-image) | 0.5.3 | MIT OR Apache-2.0 OR Zlib | Copyright (c) zune-image developers |
+| [zune-core](https://github.com/etemesi254/zune-image) | 0.5.5 | MIT OR Apache-2.0 OR Zlib | Copyright (c) zune-image developers |
 | [zune-inflate](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-inflate) | 0.2.55 | MIT OR Apache-2.0 OR Zlib | Copyright (c) zune-image developers |
-| [zune-jpeg](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) | 0.5.15 | MIT OR Apache-2.0 OR Zlib | Copyright (c) zune-image developers |
+| [zune-jpeg](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) | 0.5.17 | MIT OR Apache-2.0 OR Zlib | Copyright (c) zune-image developers |
 
 ## Licence texts
 
@@ -452,6 +453,10 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+### IJG
+
+This software is based in part on the work of the Independent JPEG Group.
 
 ### ISC
 

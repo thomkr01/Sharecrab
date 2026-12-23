@@ -664,9 +664,8 @@ mod tests {
     #[test]
     fn jpeg_quality_reads_back() {
         let img = crate::testimage::make();
-        for q in [50u8, 70, 86, 90, 100] {
-            let mut b = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::Cursor::new(&mut b), q).encode_image(&img).unwrap();
+        for q in [1u8, 50, 70, 86, 90, 100] {
+            let b = crate::tasks::jpeg_bytes(&img, q).unwrap();
             assert_eq!(jpeg_quality(&b), Some(q), "quality {q}");
         }
     }
