@@ -80,32 +80,61 @@ pub(crate) fn inside<'a>(d: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
     boxes(d).find(|b| b.0 == kind).map(|b| b.1)
 }
 
+/// What a file says about its tracks.
+fn moov(path: &Path) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 16];
+    loop {
+        f.read_exact(&mut head[..8]).ok()?;
+        let (mut size, mut read) = (u32::from_be_bytes(head[..4].try_into().ok()?) as u64, 8);
+        if size == 1 {
+            f.read_exact(&mut head[8..]).ok()?;
+            (size, read) = (u64::from_be_bytes(head[8..].try_into().ok()?), 16);
+        }
+        // (Not an MP4, or the last box, which is as long as the rest of the file.)
+        if size < read || !head[4..8].is_ascii() {
+            return None;
+        }
+        if &head[4..8] == b"moov" {
+            let mut d = Vec::new();
+            f.take((size - read).min(256 * 1024 * 1024)).read_to_end(&mut d).ok()?;
+            return Some(d);
+        }
+        f.seek(SeekFrom::Current(i64::try_from(size - read).ok()?)).ok()?;
+    }
+}
+
+/// The first track of a kind.
+fn track<'a>(moov: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
+    let is = |trak: &[u8]| inside(trak, b"mdia").and_then(|m| inside(m, b"hdlr")).and_then(|h| h.get(8..12)) == Some(kind);
+    boxes(moov).find(|b| b.0 == b"trak" && is(b.1)).map(|b| b.1)
+}
+
+/// How many quarter turns to the right a video's pictures need to be upright: phones store them as
+/// the camera sees them. Windows' readers don't turn them.
+pub fn turn(path: &Path) -> u8 {
+    moov(path).and_then(|d| track_turn(track(&d, b"vide")?)).unwrap_or(0)
+}
+
+fn track_turn(trak: &[u8]) -> Option<u8> {
+    let tkhd = inside(trak, b"tkhd")?;
+    let matrix = tkhd.get(if *tkhd.first()? == 1 { 52 } else { 40 }..)?;
+    let at = |at: usize| Some(i32::from_be_bytes(matrix.get(at..at + 4)?.try_into().ok()?) as i64);
+    let (a, b, c, d) = (at(0)?, at(4)?, at(12)?, at(16)?);
+    // (Some files have a tiny rest where a zero belongs.)
+    let across = b.abs() > a.abs() && c.abs() > d.abs();
+    Some(match (across, a < 0 && d < 0) {
+        (true, _) if b > 0 && c < 0 => 1,
+        (true, _) if b < 0 && c > 0 => 3,
+        (false, true) => 2,
+        _ => 0,
+    })
+}
+
 /// How far into each track the file starts to play (100 ns): the pictures, the sound. Windows'
 /// reader doesn't look at this. A file with B pictures usually starts some pictures in.
 pub fn starts_at(path: &Path) -> (i64, i64) {
-    fn moov(path: &Path) -> Option<Vec<u8>> {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut f = std::fs::File::open(path).ok()?;
-        let mut head = [0u8; 16];
-        loop {
-            f.read_exact(&mut head[..8]).ok()?;
-            let (mut size, mut read) = (u32::from_be_bytes(head[..4].try_into().ok()?) as u64, 8);
-            if size == 1 {
-                f.read_exact(&mut head[8..]).ok()?;
-                (size, read) = (u64::from_be_bytes(head[8..].try_into().ok()?), 16);
-            }
-            // (Not an MP4, or the last box, which is as long as the rest of the file.)
-            if size < read || !head[4..8].is_ascii() {
-                return None;
-            }
-            if &head[4..8] == b"moov" {
-                let mut d = Vec::new();
-                f.take((size - read).min(256 * 1024 * 1024)).read_to_end(&mut d).ok()?;
-                return Some(d);
-            }
-            f.seek(SeekFrom::Current(i64::try_from(size - read).ok()?)).ok()?;
-        }
-    }
     moov(path).map_or((0, 0), |d| (track_start(&d, b"vide"), track_start(&d, b"soun")))
 }
 
@@ -124,8 +153,7 @@ fn track_start(moov: &[u8], kind: &[u8; 4]) -> i64 {
         })?;
         (clock > 0).then(|| (from as i128 * 10_000_000 / clock as i128) as i64)
     };
-    let is = |trak: &[u8]| inside(trak, b"mdia").and_then(|m| inside(m, b"hdlr")).and_then(|h| h.get(8..12)) == Some(kind);
-    boxes(moov).find(|b| b.0 == b"trak" && is(b.1)).and_then(|b| of(b.1)).unwrap_or(0)
+    track(moov, kind).and_then(of).unwrap_or(0)
 }
 
 /// Clean an MP4 held in memory. Returns how many details were cleared.
@@ -227,6 +255,23 @@ mod tests {
     }
 
     /// Times zeroed, the writer's version and tag list turned into padding, sizes unchanged.
+    #[test]
+    fn turns_are_read() {
+        let one = 1 << 16;
+        // (The last two are mirrored.)
+        for (matrix, turn) in [([one, 0, 0, one], 0), ([0, one, -one, 0], 1), ([1, one, -one, -1], 1), ([-one, 0, 0, -one], 2), ([0, -one, one, 0], 3), ([-one, 0, 0, one], 0), ([0, one, one, 0], 0)] {
+            for (version, before) in [(0u8, 40), (1, 52)] {
+                let mut head = vec![0; before + 36];
+                head[0] = version;
+                for (at, v) in [0, 4, 12, 16].into_iter().zip(matrix) {
+                    head[before + at..][..4].copy_from_slice(&i32::to_be_bytes(v));
+                }
+                assert_eq!(track_turn(&boxed(b"tkhd", &head)), Some(turn), "{matrix:?}");
+                assert_eq!(track_turn(&boxed(b"tkhd", &head[..before + 10])), None);
+            }
+        }
+    }
+
     #[test]
     fn clears_times_and_writer() {
         let mut mvhd = vec![0u8; 100];

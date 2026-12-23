@@ -354,8 +354,8 @@ pub(crate) mod playback {
         Progress,
     }
 
-    /// Planar YUV to GPUI's BGRA pixels, in the colours the video means.
-    fn convert(frame: &YuvFrame, colours: Yuv) -> Result<Output, String> {
+    /// Planar YUV to GPUI's BGRA pixels, in the colours the video means and upright.
+    fn convert(frame: &YuvFrame, colours: Yuv, turn: u8) -> Result<Output, String> {
         let (w, h) = (frame.width, frame.height);
         if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || w * h > 33_554_432 {
             return Err("Unsupported video dimensions".into());
@@ -365,8 +365,8 @@ pub(crate) mod playback {
             let c = n / 2 * (w / 2);
             colours.row(y, &frame.u[c..c + w / 2], &frame.v[c..c + w / 2], out);
         }
-        let (width, height) = (w as u32, h as u32);
-        Ok(Output::Picture { width, height, bgra, whole: (width, height) })
+        let (width, height) = crate::gpu::turned_size((w as u32, h as u32), turn);
+        Ok(Output::Picture { width, height, bgra: crate::gpu::turned(bgra, w, turn), whole: (width, height) })
     }
 
     /// Pictures of 8 bits a colour are decoded on several threads. The few files with more bits are
@@ -596,6 +596,7 @@ pub(crate) mod playback {
             decoder.decode(unit)?;
         }
         let colours = Yuv::new(says.matrix, says.full_range, says.height as u32);
+        let turn = crate::mp4meta::turn(path);
         let audio_track = reader.default_track(TrackType::Audio);
         let mut audio = audio_track.and_then(|t| {
             let params = t.codec_params.as_ref()?.audio()?;
@@ -626,7 +627,7 @@ pub(crate) mod playback {
             }
             count += 1;
             // Before its sound is given: when it can't be shown, Windows starts over.
-            let picture = convert(&frame, colours)?;
+            let picture = convert(&frame, colours, turn)?;
             decoder.recycle(frame);
             while sounds.front().is_some_and(|(t, _)| *t <= pts + 0.10) {
                 let (time, block) = sounds.pop_front().unwrap();
@@ -710,7 +711,7 @@ pub(crate) mod playback {
         }
         if count == 0 {
             let last = before.ok_or("Past the end of the video")?;
-            if !emit(start, convert(&last, colours)?) {
+            if !emit(start, convert(&last, colours, turn)?) {
                 return Ok(());
             }
         }
@@ -1085,6 +1086,115 @@ pub(crate) mod playback {
             };
             let worst = px.chunks_exact(4).flat_map(|p| (0..3).map(|c| p[2 - c].abs_diff(colour[c]))).max()?;
             Some(((w, px.len() as u32 / 4 / w), worst))
+        }
+
+        /// Marks a file's pictures as stored turned, as phones do.
+        fn mark(file: &Path, turn: u8) {
+            let mut d = std::fs::read(file).unwrap();
+            let at = d.windows(4).position(|b| b == b"tkhd").unwrap() + 4;
+            let at = at + if d[at] == 1 { 52 } else { 40 };
+            let [a, b, c, e] = [[1, 0, 0, 1], [0, 1, -1, 0], [-1, 0, 0, -1], [0, -1, 1, 0]][turn as usize].map(|v: i32| v << 16);
+            for (n, v) in [a, b, 0, c, e].into_iter().enumerate() {
+                d[at + n * 4..][..4].copy_from_slice(&v.to_be_bytes());
+            }
+            std::fs::write(file, d).unwrap();
+        }
+
+        /// Videos that phones store turned are upright wherever they're shown and in all that is
+        /// made of them, once.
+        #[test]
+        fn turned_videos_are_upright() {
+            use crate::{convert, icons::Room, rec_native::mf, vidtools};
+            let _s = mf::Session::start().unwrap();
+            let colours = [[200, 80, 60], [60, 160, 80], [50, 70, 190]];
+            // Played here, and by Windows.
+            // (The larger one has rows that aren't shown.)
+            for (w, h, hidden) in [(480, 272, 0), (1280, 728, 4)] {
+                for turn in 0..4u8 {
+                    let file = temp("turned");
+                    exact_pictures(&file, w, h + 2 * hidden, Kind { hidden, ..PLAIN }, &[Look { colours: &colours, ..HD }; 12]);
+                    mark(&file, turn);
+                    let size = crate::gpu::turned_size((w, h), turn);
+                    // Red, green and blue, from the side that was stored on the left.
+                    let check = |what: &str, bgra: &[u8], (pw, ph): (u32, u32), of: (u32, u32)| {
+                        assert!((pw as f64 / ph as f64 - of.0 as f64 / of.1 as f64).abs() < 0.02, "{what} {turn}: {pw} x {ph}");
+                        for n in 0..3 {
+                            let along = |side: u32, back: bool| side * if back { 5 - 2 * n } else { 1 + 2 * n } / 6;
+                            let (x, y) = if turn % 2 == 0 { (along(pw, turn == 2), ph / 3) } else { (pw / 3, along(ph, turn == 3)) };
+                            let p = &bgra[((y * pw + x) * 4) as usize..][..3];
+                            assert!((0..3).all(|c| p[2 - c].abs_diff(colours[n as usize][c]) < 25), "{what} {turn}: {p:?} at {x}, {y}");
+                        }
+                    };
+                    let shown = |what: &str, file: &Path, view: &View, of: (u32, u32), windows: bool| {
+                        let mut seen = 0;
+                        let each = |_, out| {
+                            match out {
+                                Output::Picture { width, height, bgra, whole } => {
+                                    assert_eq!(whole, of, "{what} {turn}");
+                                    check(what, &bgra, (width, height), of);
+                                    seen += 1;
+                                }
+                                Output::Card(p) => {
+                                    assert!(turn == 0, "{what} {turn}: left on the card");
+                                    let (w, px) = from_card(&p);
+                                    check(what, &px, (w, px.len() as u32 / 4 / w), of);
+                                    seen += 1;
+                                }
+                                _ => {}
+                            }
+                            true
+                        };
+                        if windows { mf::play_for(view, file, 0., each) } else { play_for(view, file, 0., each) }.unwrap();
+                        assert!(seen >= 10, "{what} {turn}: {seen} pictures");
+                    };
+                    shown("played", &file, &View::default(), size, false);
+                    shown("played by Windows", &file, &View::default(), size, true);
+                    shown("made smaller", &file, &View::new(None, Room::of(200., 200.)), size, true);
+                    shown("on the card", &file, &View::new(mf::shared_device().and_then(shared), Room::default()), size, true);
+                    mf::play_soft(&file, |_, out| {
+                        if let Output::Picture { width, height, bgra, .. } = out {
+                            assert_eq!((width, height), size);
+                            check("without a card", &bgra, size, size);
+                        }
+                        true
+                    })
+                    .unwrap();
+
+                    // All that is made of it, with no mark but where it's copied as it is.
+                    let made = |ext: &str| file.with_extension(format!("made.{ext}"));
+                    let to = made("mp4");
+                    vidtools::trim(&file, &to, 0., 0.).unwrap();
+                    shown("trimmed", &to, &View::default(), size, false);
+                    assert_eq!(crate::mp4meta::turn(&to), turn, "other players need the mark");
+                    let narrow = size.0 / 4 * 2;
+                    for (format, ext) in [(convert::Format::H264, "mp4"), (convert::Format::Vp9, "webm"), (convert::Format::Gif, "gif")] {
+                        let to = made(ext);
+                        convert::convert(&file, &to, &convert::Options { format, quality: 3, width: narrow, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }).unwrap();
+                        if ext == "gif" {
+                            let mut img = image::open(&to).unwrap().into_rgba8();
+                            img.pixels_mut().for_each(|p| p.0.swap(0, 2));
+                            assert_eq!(img.width(), narrow);
+                            check("gif", &img, img.dimensions(), size);
+                        } else {
+                            assert_eq!(crate::mp4meta::turn(&to), 0);
+                            shown(ext, &to, &View::default(), (narrow, (narrow * size.1 / size.0) & !1), false);
+                        }
+                        let _ = std::fs::remove_file(&to);
+                    }
+                    // The third that is red, and a part of its other side.
+                    let third = size.0.max(size.1) / 3 & !1;
+                    let crop = match turn { 0 => (0, 16, third, 200), 1 => (16, 0, 200, third), 2 => (size.0 - third, 16, third, 200), _ => (16, size.1 - third, 200, third) };
+                    for ext in ["mp4", "gif"] {
+                        let to = vidtools::export(&file, ext, 0., 0.3, false, &mf::Edit { crop: Some(crop), ..Default::default() }).unwrap();
+                        let px = if ext == "gif" { Some(image::open(&to).unwrap().into_rgba8()) } else { crate::rec_native::last_frame(&to) }.unwrap();
+                        assert_eq!((px.dimensions(), crate::mp4meta::turn(&to)), ((crop.2, crop.3), 0));
+                        assert!([(10, 10), (crop.2 - 10, crop.3 - 10)].iter().all(|&(x, y)| (0..3).all(|c| px.get_pixel(x, y)[c].abs_diff(colours[0][c]) < 25)), "crop {ext} {turn}");
+                        std::fs::remove_file(&to).unwrap();
+                    }
+                    let _ = std::fs::remove_file(made("mp4"));
+                    std::fs::remove_file(&file).unwrap();
+                }
+            }
         }
 
         /// A graphics card that can't decode: the pictures come through memory.
