@@ -184,7 +184,7 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
     Ok(format!("{kept} of {all} pictures kept, {:.2} s.", last as f64 / S))
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -336,7 +336,10 @@ mod tests {
         trim(&src, &trimmed, 0.0, 3.0).unwrap();
         both(&trimmed, 3.0);
         // Kinds that players take one track of get both, mixed.
-        for (name, kind) in [("mixed.wmv", mf::Kind::Windows(mf::Codec::Wmv, 0.4)), ("mixed.webm", mf::Kind::WebM(120))] {
+        for (name, kind) in [("mixed.webm", mf::Kind::WebM(120)), ("mixed.wmv", mf::Kind::Windows(mf::Codec::Wmv, 0.4))] {
+            if name == "mixed.wmv" && !Format::Wmv.possible(|| {}) {
+                continue;
+            }
             let to = dir.join(name);
             let _s = mf::Session::start().unwrap();
             mf::transcode(&src, &to, kind, 0, 0, 0, true, &Default::default()).unwrap();
@@ -385,10 +388,11 @@ mod tests {
         .unwrap();
         assert!(shown.is_some_and(|t| (2.59..2.64).contains(&t)), "{shown:?}");
         // What the decoder here can't read is played by Windows, from any time, and can be edited.
-        let wmv = dir.join("other.wmv");
+        let (wmv, kind) = if Format::Wmv.possible(|| {}) { ("other.wmv", mf::Kind::Windows(mf::Codec::Wmv, 0.4)) } else { ("other.webm", mf::Kind::WebM(120)) };
+        let wmv = dir.join(wmv);
         {
             let _s = mf::Session::start().unwrap();
-            mf::transcode(&src, &wmv, mf::Kind::Windows(mf::Codec::Wmv, 0.4), 0, 0, 0, true, &Default::default()).unwrap();
+            mf::transcode(&src, &wmv, kind, 0, 0, 0, true, &Default::default()).unwrap();
         }
         let (mut times, mut samples) = (Vec::new(), 0);
         playback::play(&wmv, 1.0, |t, out| {
@@ -507,7 +511,6 @@ pub(crate) mod playback {
         }
 
         /// Whether the time for a picture has gone.
-        #[cfg(windows)]
         pub fn is_late(&self, t: f64) -> bool {
             t + 0.05 < f64::from_bits(self.clock.load(std::sync::atomic::Ordering::Relaxed))
         }
@@ -679,7 +682,7 @@ pub(crate) mod playback {
         }
     }
 
-    fn eight(f: &YuvFrame16) -> YuvFrame {
+    pub(crate) fn eight(f: &YuvFrame16) -> YuvFrame {
         let plane = |values: &[u16], bits: u8| {
             let less = bits.saturating_sub(8);
             values.iter().map(|v| ((u32::from(*v) + (1 << less >> 1)) >> less).min(255) as u8).collect()
@@ -688,7 +691,7 @@ pub(crate) mod playback {
     }
 
     /// The units in a piece of an MP4 or MKV file, which each come after their length.
-    fn units(mut data: &[u8], length: usize) -> impl Iterator<Item = &[u8]> {
+    pub(crate) fn units(mut data: &[u8], length: usize) -> impl Iterator<Item = &[u8]> {
         std::iter::from_fn(move || {
             let (head, rest) = data.split_at_checked(length)?;
             let size = head.iter().fold(0usize, |n, b| n << 8 | *b as usize);
@@ -699,7 +702,7 @@ pub(crate) mod playback {
     }
 
     /// What such a file says about all its pictures: the length of a length, and the units that come first.
-    fn config(data: &[u8]) -> Option<(usize, Vec<&[u8]>)> {
+    pub(crate) fn config(data: &[u8]) -> Option<(usize, Vec<&[u8]>)> {
         let length = (data.get(4)? & 3) as usize + 1;
         let mut rest = data.get(5..).filter(|_| data[0] == 1)?;
         let mut first = Vec::new();
@@ -716,11 +719,11 @@ pub(crate) mod playback {
     }
 
     /// A picture that needs no earlier one (an IDR).
-    fn is_key(data: &[u8], length: usize) -> bool {
+    pub(crate) fn is_key(data: &[u8], length: usize) -> bool {
         units(data, length).any(|unit| unit.first().is_some_and(|b| b & 0x1F == 5))
     }
 
-    fn reader(path: &Path) -> Result<Box<dyn FormatReader>, String> {
+    pub(crate) fn reader(path: &Path) -> Result<Box<dyn FormatReader>, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let source = MediaSourceStream::new(Box::new(file), Default::default());
         symphonia::default::get_probe().probe(&Hint::new(), source, Default::default(), Default::default()).map_err(|e| format!("Unsupported container: {e}"))
@@ -728,7 +731,7 @@ pub(crate) mod playback {
 
     /// A reader at the last key picture at or before `start` seconds, if one is found. It's a new
     /// one: an MP4 reader that came to the end of the file once fails when it gets there again.
-    fn jump(path: &Path, mut reader: Box<dyn FormatReader>, id: u32, clock: TimeBase, length: usize, start: f64) -> Result<(Box<dyn FormatReader>, bool), String> {
+    pub(crate) fn jump(path: &Path, mut reader: Box<dyn FormatReader>, id: u32, clock: TimeBase, is_key: &dyn Fn(&[u8]) -> bool, start: f64) -> Result<(Box<dyn FormatReader>, bool), String> {
         let secs = |t: Timestamp| clock.calc_time_saturating(t).as_secs_f64();
         let unit = secs(Timestamp::new(1_000_000)) / 1e6;
         for back in [1., 4., 16., 64.] {
@@ -747,7 +750,7 @@ pub(crate) mod playback {
                 if secs(packet.pts) > start {
                     break;
                 }
-                if is_key(&packet.data, length) {
+                if is_key(&packet.data) {
                     key = Some(packet.pts);
                 }
             }
@@ -769,7 +772,7 @@ pub(crate) mod playback {
 
     /// Play with the decoder here, or with Windows' own for what it can't read and for large
     /// video. Stops when the receiver is dropped or replaced.
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub fn play(path: &Path, start: f64, emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
         play_for(&View::default(), path, start, emit)
     }
@@ -857,7 +860,7 @@ pub(crate) mod playback {
         // After a jump, pictures before the key picture can't be decoded.
         let mut keyed = true;
         if start > 0. {
-            let (there, at_key) = jump(path, reader, id, clock, length, start)?;
+            let (there, at_key) = jump(path, reader, id, clock, &|data| is_key(data, length), start)?;
             (reader, keyed) = (there, !at_key);
         }
         let mut sounds = VecDeque::<(f64, Audio)>::new();
@@ -940,7 +943,7 @@ pub(crate) mod playback {
         Ok(())
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     pub(crate) mod tests {
         use super::*;
 
@@ -1035,7 +1038,6 @@ pub(crate) mod playback {
 
         /// An H.264 file of these pictures, 30 a second (unpacked blocks, nothing lost).
         pub(crate) fn exact_pictures(file: &Path, w: u32, h: u32, kind: Kind, looks: &[Look]) {
-            use windows::Win32::Media::MediaFoundation::*;
             struct Bits(Vec<u8>, u32);
             impl Bits {
                 fn put(&mut self, v: u32, n: u32) {
@@ -1155,16 +1157,66 @@ pub(crate) mod playback {
                 }
                 slice.nal(if part == 0 { 0x65 } else { 0x61 })
             };
+            let pictures: Vec<Vec<u8>> = looks
+                .iter()
+                .enumerate()
+                .map(|(i, look)| {
+                    let mut data = head(look);
+                    (0..parts).for_each(|part| data.extend(slice(look, i as u32, part)));
+                    data
+                })
+                .collect();
+            store(file, (w - 2 * kind.before, h - 2 * parts * (kind.hidden + kind.before)), kind, &head(&looks[0]), &pictures);
+        }
+
+        /// The pictures with their start codes as an MP4. `head` is what describes them.
+        #[cfg(target_os = "linux")]
+        fn store(file: &Path, shown: (u32, u32), kind: Kind, head: &[u8], pictures: &[Vec<u8>]) {
+            use crate::{mp4file::*, sys::mf::Voice};
+            let units = |data: &[u8]| -> Vec<Vec<u8>> {
+                let starts: Vec<usize> = data.windows(4).enumerate().filter(|(_, b)| *b == [0, 0, 0, 1]).map(|(i, _)| i).chain([data.len()]).collect();
+                starts.windows(2).map(|s| data[s[0] + 4..s[1]].to_vec()).collect()
+            };
+            let sets = units(head);
+            let config = avc_config(&sets[..1], &sets[1..]).unwrap();
+            let mut entry = video_entry(b"avc1", &config, (shown.0 as u16, shown.1 as u16), None);
+            if let ((x, y), true) = kind.shape {
+                entry.extend(sized(b"pasp", &[&x.to_be_bytes(), &y.to_be_bytes()]));
+                let long = entry.len() as u32;
+                entry[..4].copy_from_slice(&long.to_be_bytes());
+            }
+            let mut sound = kind.sound.then(Voice::new);
+            let mut tracks = vec![Holds::Copied(Copied { sound: false, clock: CLOCK, entries: vec![entry], seen: upright((shown.0 as u16, shown.1 as u16)), plain: None })];
+            tracks.extend(sound.as_ref().map(Voice::holds));
+            let mut to = Mp4::new(std::fs::File::create(file).unwrap(), tracks).unwrap();
+            for picture in pictures {
+                let data: Vec<u8> = units(picture).iter().flat_map(|u| [&(u.len() as u32).to_be_bytes()[..], u].concat()).collect();
+                to.add(0, &data, CLOCK / 30, true).unwrap();
+                if let Some(sound) = &mut sound {
+                    sound.put(&[0; 1600 * 2]).unwrap();
+                    sound.give(1, &mut to).unwrap();
+                }
+            }
+            if let Some(sound) = &mut sound {
+                sound.end(1, &mut to).unwrap();
+            }
+            to.finish().unwrap();
+        }
+
+        /// The pictures with their start codes as an MP4. `head` is what describes them.
+        #[cfg(windows)]
+        fn store(file: &Path, shown: (u32, u32), kind: Kind, head: &[u8], pictures: &[Vec<u8>]) {
+            use windows::Win32::Media::MediaFoundation::*;
             unsafe {
                 let t = MFCreateMediaType().unwrap();
                 t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
                 t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).unwrap();
-                t.SetUINT64(&MF_MT_FRAME_SIZE, ((w - 2 * kind.before) as u64) << 32 | (h - 2 * parts * (kind.hidden + kind.before)) as u64).unwrap();
+                t.SetUINT64(&MF_MT_FRAME_SIZE, (shown.0 as u64) << 32 | shown.1 as u64).unwrap();
                 t.SetUINT64(&MF_MT_FRAME_RATE, 30 << 32 | 1).unwrap();
                 if let ((x, y), true) = kind.shape {
                     t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, u64::from(x) << 32 | u64::from(y)).unwrap();
                 }
-                t.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &head(&looks[0])).unwrap();
+                t.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, head).unwrap();
                 let out = MFCreateSinkWriterFromURL(&windows::core::HSTRING::from(file.as_os_str()), None, None).unwrap();
                 let stream = out.AddStream(&t).unwrap();
                 out.SetInputMediaType(stream, &t, None).unwrap();
@@ -1198,10 +1250,8 @@ pub(crate) mod playback {
                     s.SetUINT32(&MFSampleExtension_CleanPoint, 1).unwrap();
                     out.WriteSample(stream, &s).unwrap();
                 };
-                for (i, look) in looks.iter().enumerate() {
-                    let mut data = head(look);
-                    (0..parts).for_each(|part| data.extend(slice(look, i as u32, part)));
-                    write(stream, i, &data);
+                for (i, data) in pictures.iter().enumerate() {
+                    write(stream, i, data);
                     if let Some(sound) = sound {
                         write(sound, i, &[0; 1600 * 4]);
                     }
@@ -1210,7 +1260,14 @@ pub(crate) mod playback {
             }
         }
 
+        /// (Nothing stays on the graphics card here.)
+        #[cfg(target_os = "linux")]
+        pub(crate) fn from_card(_: &crate::playback::Surface) -> (u32, Vec<u8>) {
+            unreachable!()
+        }
+
         /// A picture on the graphics card as B,G,R,X, with the colours its shader is told to use.
+        #[cfg(windows)]
         pub(crate) fn from_card(p: &gpui::D3D11Surface) -> (u32, Vec<u8>) {
             use windows::Win32::Graphics::Direct3D11::*;
             unsafe {
@@ -1281,7 +1338,7 @@ pub(crate) mod playback {
                         play_here(&file, 0., u32::MAX, |_, out| one("the decoder here", out)).unwrap();
                         mf::play_for(&View::default(), &file, 0., |_, out| one("Windows", out)).unwrap();
                         mf::play_for(&view, &file, 0., |_, out| {
-                            assert!(!matches!(out, Output::Picture { .. }), "not kept on the graphics card");
+                            assert!(cfg!(target_os = "linux") || !matches!(out, Output::Picture { .. }), "not kept on the graphics card");
                             one("Windows on the window's graphics card", out)
                         })
                         .unwrap();
@@ -1487,6 +1544,7 @@ pub(crate) mod playback {
         }
 
         /// A graphics card that can't decode: the pictures come through memory.
+        #[cfg(windows)]
         #[test]
         fn a_card_that_cannot_decode_is_left_out() {
             use crate::rec_native::mf;
@@ -1537,8 +1595,31 @@ pub(crate) mod playback {
             assert!(sounds.len() > 5 && sounds.windows(2).all(|s| s[1] > s[0]), "{sounds:?}");
         }
 
+        /// Without the graphics card's help much larger pictures are made half as large, or a quarter.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn pictures_are_halved_for_a_small_window() {
+            use crate::icons::Room;
+            let file = temp("halves");
+            exact_pictures(&file, 1280, 736, Kind { hidden: 4, ..PLAIN }, &[HD; 2]);
+            for (room, size) in [((801., 700.), (1280, 728)), ((640., 700.), (640, 364)), ((200., 200.), (320, 182))] {
+                let mut seen = 0;
+                play_for(&View::new(None, Room::of(room.0, room.1)), &file, 0., |_, out| {
+                    if let Output::Picture { whole, .. } = &out {
+                        assert_eq!((*whole, off(&out, RED[0]).map(|o| (o.0, o.1 <= 3))), ((1280, 728), Some((size, true))));
+                        seen += 1;
+                    }
+                    true
+                })
+                .unwrap();
+                assert_eq!(seen, 2);
+            }
+            let _ = std::fs::remove_file(&file);
+        }
+
         /// The graphics card makes pictures the size they're shown, also when that changes, and with
         /// rows that aren't shown. No edge gets another colour.
+        #[cfg(windows)]
         #[test]
         fn pictures_come_as_large_as_the_window() {
             use crate::{icons::Room, rec_native::mf};
@@ -1588,6 +1669,7 @@ pub(crate) mod playback {
 
         /// A picture that was kept for the end of the video is read as it was made, also when the window
         /// has another size by then.
+        #[cfg(windows)]
         #[test]
         fn a_kept_picture_keeps_its_size() {
             use crate::{icons::Room, rec_native::mf};

@@ -1,7 +1,7 @@
 //! All the sound tracks of a video, read through Windows' reader. Sharecrab's recordings have one
 //! for what the computer plays and one for the microphone: playing and saving take both.
 
-use crate::audio::{Converter, RATE};
+use crate::audio::{Converter, Follows, RATE};
 use crate::rec_native::mf;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,8 +14,7 @@ struct Track {
     float: bool,
     /// How far into the track the file starts to play (100 ns).
     late: i64,
-    /// Where its next samples go (48 kHz frames): after those before, once it has begun, or after a gap.
-    next: Option<u64>,
+    follows: Follows,
 }
 
 /// The streams of a kind in the order of the file at `path`. Windows' reader of MP4 lists the tracks
@@ -38,13 +37,9 @@ pub unsafe fn in_file_order(reader: &IMFSourceReader, path: &Path, major: window
 #[derive(Default)]
 pub struct Tracks {
     all: Vec<Track>,
-    /// Where the file ends (48 kHz frames): no sound comes later, whatever a damaged file says.
-    end: u64,
+    /// Where the file ends (48 kHz frames).
+    end: i64,
 }
-
-/// Samples this much (48 kHz frames) after the end of those before come after a gap in the track.
-/// Anything less is how times are rounded.
-const GAP: u64 = RATE as u64 / 20;
 
 impl Tracks {
     /// Every sound track of `reader` (of the file at `path`) that Windows can read, in the file's
@@ -54,12 +49,12 @@ impl Tracks {
         let mut tracks = Vec::new();
         for (nth, stream) in in_file_order(reader, path, MFMediaType_Audio).into_iter().enumerate() {
             if let Some((converter, float)) = mf::sound_reader(reader, stream) {
-                tracks.push(Track { stream, converter, float, late: late.get(nth).copied().unwrap_or(0), next: None });
+                tracks.push(Track { stream, converter, float, late: late.get(nth).copied().unwrap_or(0), follows: Follows::default() });
             }
         }
         // (Some files don't say how long they are.)
         let long = mf::reader_length(reader).filter(|l| *l > 0).map_or(24 * 3600, |l| l / 10_000_000 + 1);
-        Tracks { all: tracks, end: long.min(100 * 3600) as u64 * RATE as u64 }
+        Tracks { all: tracks, end: long.min(100 * 3600) * RATE as i64 }
     }
 
     pub fn count(&self) -> usize {
@@ -75,10 +70,9 @@ impl Tracks {
     pub unsafe fn read(&mut self, stream: u32, sample: &IMFSample, time: i64) -> Result<Option<(usize, u64, Vec<i16>)>, String> {
         let Some((n, track)) = self.all.iter_mut().enumerate().find(|t| t.1.stream == stream) else { return Ok(None) };
         let samples = track.converter.run(&mf::sound_floats(sample, track.float)?);
-        let place = (time.max(0) as u128 * RATE as u128 / 10_000_000) as u64;
-        let start = track.next.filter(|next| place <= next + GAP || place > self.end).unwrap_or(place.min(self.end));
-        track.next = Some(start + samples.len() as u64 / 2);
-        Ok(Some((n, start, samples)))
+        let place = (time.max(0) as i128 * RATE as i128 / 10_000_000) as i64;
+        let start = track.follows.start(place, samples.len() / 2, self.end);
+        Ok(Some((n, start as u64, samples)))
     }
 }
 

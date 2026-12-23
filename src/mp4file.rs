@@ -1,11 +1,11 @@
 //! Writing MP4 files: one H.264 or H.265 track and any number of AAC tracks, with pictures that stay
-//! up unevenly long. What the tracks hold comes last, so nothing is written twice.
+//! up unevenly long; or tracks as another file has them. What the tracks hold comes last, so nothing is written twice.
 
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 
 /// Times in a file, in parts of a second. (100 ns would overflow the 32 bits of older players in 7 minutes.)
-const CLOCK: u32 = 90_000;
+pub const CLOCK: u32 = 90_000;
 
 /// What a track holds.
 pub enum Holds {
@@ -13,6 +13,31 @@ pub enum Holds {
     Video { coded: &'static [u8; 4], config: Vec<u8>, size: (u16, u16) },
     /// AAC. `bits` a second.
     Aac { config: Vec<u8>, rate: u32, channels: u16, bits: u32 },
+    Copied(Copied),
+}
+
+/// A track taken over from another file.
+pub struct Copied {
+    pub sound: bool,
+    /// Parts of a second its times are in.
+    pub clock: u32,
+    /// The boxes that say how it's coded, with their heads.
+    pub entries: Vec<Vec<u8>>,
+    /// How its pictures are turned, and their size: the end of the track's head (44 bytes).
+    pub seen: Vec<u8>,
+    /// Bytes of one moment of sound that isn't compressed.
+    pub plain: Option<u32>,
+}
+
+/// One picture or packet of a track.
+pub struct Piece {
+    /// How long it stays, in the track's own time.
+    pub stays: u32,
+    pub key: bool,
+    /// How much later than it's decoded it's shown.
+    pub moved: i32,
+    /// Which of the track's `entries` it goes by.
+    pub kind: u32,
 }
 
 struct Track {
@@ -21,10 +46,17 @@ struct Track {
     sizes: Vec<u32>,
     /// How long each stays, one entry for a run of the same.
     times: Vec<(u32, u32)>,
+    /// How much later than it's decoded each is shown, in runs of the same.
+    moved: Vec<(u32, i32)>,
     keys: Vec<u32>,
-    /// Where each run of this track's data begins, and how many are in it.
-    runs: Vec<(u64, u32)>,
+    /// Where each run of this track's data begins, how many are in it, and which entry they go by.
+    runs: Vec<(u64, u32, u32)>,
+    /// Where in the track's own time the file begins, and how long the track waits (in the file's time).
+    begins: u64,
+    waits: u64,
     length: u64,
+    /// Where the picture that's shown last ends.
+    ends: u64,
 }
 
 /// Takes one off a list that counts runs. Its run, if there was one.
@@ -41,15 +73,17 @@ fn one_less<A: Copy>(runs: &mut Vec<A>, count: fn(&mut A) -> &mut u32) -> Option
 impl Track {
     /// Leaves out what ends behind this place of the file.
     fn keep_to(&mut self, end: u64) {
-        while let Some(&(start, count)) = self.runs.last() {
+        while let Some(&(start, count, _)) = self.runs.last() {
             let size: u64 = self.sizes[self.sizes.len() - count as usize..].iter().map(|s| u64::from(*s)).sum();
             if start + size <= end {
                 break;
             }
             one_less(&mut self.runs, |r| &mut r.1);
             self.length -= one_less(&mut self.times, |t| &mut t.0).map_or(0, |t| u64::from(t.1));
+            one_less(&mut self.moved, |t| &mut t.0);
             self.sizes.pop();
         }
+        self.ends = self.ends.min(self.length);
         let left = self.sizes.len() as u32;
         self.keys.retain(|k| *k <= left);
     }
@@ -58,12 +92,13 @@ impl Track {
         match self.holds {
             Holds::Video { .. } => CLOCK,
             Holds::Aac { rate, .. } => rate,
+            Holds::Copied(Copied { clock, .. }) => clock,
         }
     }
 
     /// How long it plays, in the file's time.
     fn plays(&self) -> u64 {
-        self.length * u64::from(CLOCK) / u64::from(self.clock())
+        self.waits + self.ends.saturating_sub(self.begins) * u64::from(CLOCK) / u64::from(self.clock())
     }
 }
 
@@ -102,7 +137,7 @@ pub fn video_time(ticks: i64) -> u64 {
     (ticks.max(0) as u64 * u64::from(CLOCK) + 5_000_000) / 10_000_000
 }
 
-fn sized(kind: &[u8; 4], body: &[&[u8]]) -> Vec<u8> {
+pub fn sized(kind: &[u8; 4], body: &[&[u8]]) -> Vec<u8> {
     let size = 8 + body.iter().map(|b| b.len()).sum::<usize>();
     let mut out = Vec::with_capacity(size);
     out.extend((size as u32).to_be_bytes());
@@ -141,20 +176,38 @@ impl<W: Output> Mp4<W> {
         file.write_all(&[0, 0, 0, 1])?;
         file.write_all(b"mdat")?;
         file.write_all(&[0; 8])?;
-        let tracks = tracks.into_iter().map(|holds| Track { holds, sizes: Vec::new(), times: Vec::new(), keys: Vec::new(), runs: Vec::new(), length: 0 }).collect();
+        let tracks = tracks.into_iter().map(|holds| Track { holds, sizes: Vec::new(), times: Vec::new(), moved: Vec::new(), keys: Vec::new(), runs: Vec::new(), begins: 0, waits: 0, length: 0, ends: 0 }).collect();
         Ok(Mp4 { file, piece: Vec::with_capacity(PIECE), broken: None, at: head.len() as u64 + 16, start: head.len() as u64, tracks, last: usize::MAX })
     }
 
     /// The next picture or packet of a track, and how long it stays in the track's own time.
     pub fn add(&mut self, track: usize, data: &[u8], stays: u32, key: bool) -> io::Result<()> {
+        self.take(track, data, Piece { stays, key, moved: 0, kind: 0 })
+    }
+
+    /// The file begins this far into a track (in the track's own time), after a wait (in 100 ns).
+    pub fn begins(&mut self, track: usize, at: u64, waits: i64) {
+        let t = &mut self.tracks[track];
+        (t.begins, t.waits) = (at, video_time(waits));
+    }
+
+    /// How long the file plays so far (100 ns).
+    pub fn length(&self) -> i64 {
+        let long = self.tracks.iter().map(Track::plays).max().unwrap_or(0);
+        (long * 10_000_000 / u64::from(CLOCK)) as i64
+    }
+
+    /// The next picture or packet of a track.
+    pub fn take(&mut self, track: usize, data: &[u8], piece: Piece) -> io::Result<()> {
+        let Piece { stays, key, moved, kind } = piece;
         if let Some(e) = &self.broken {
             return Err(io::Error::new(e.kind(), e.to_string()));
         }
         self.piece.extend(data);
         let t = &mut self.tracks[track];
-        match t.runs.last_mut().filter(|r| self.last == track && r.1 < 64) {
+        match t.runs.last_mut().filter(|r| self.last == track && r.1 < 64 && r.2 == kind) {
             Some(run) => run.1 += 1,
-            None => t.runs.push((self.at, 1)),
+            None => t.runs.push((self.at, 1, kind)),
         }
         t.sizes.push(data.len() as u32);
         if key {
@@ -164,7 +217,12 @@ impl<W: Output> Mp4<W> {
             Some(run) => run.0 += 1,
             None => t.times.push((1, stays)),
         }
+        match t.moved.last_mut().filter(|r| r.1 == moved) {
+            Some(run) => run.0 += 1,
+            None => t.moved.push((1, moved)),
+        }
         t.length += u64::from(stays);
+        t.ends = t.ends.max(t.length.saturating_add_signed(moved.into()));
         self.at += data.len() as u64;
         self.last = track;
         if self.piece.len() >= PIECE { self.write_piece() } else { Ok(()) }
@@ -190,6 +248,7 @@ impl<W: Output> Mp4<W> {
         let t = &mut self.tracks[track];
         let Some(run) = t.times.last_mut() else { return };
         t.length += u64::from(more);
+        t.ends += u64::from(more);
         if run.0 == 1 {
             run.1 += more;
         } else {
@@ -253,6 +312,11 @@ const UPRIGHT: [u8; 36] = {
     m
 };
 
+/// The end of a track's head: nothing is turned, and the pictures' size.
+pub fn upright((w, h): (u16, u16)) -> Vec<u8> {
+    [&UPRIGHT[..], &pair(u32::from(w) << 16, u32::from(h) << 16)].concat()
+}
+
 /// (Version 1: with 64-bit times.)
 fn movie_head(long: u64, next: u32) -> Vec<u8> {
     sized(b"mvhd", &[&[1, 0, 0, 0], &[0; 16], &CLOCK.to_be_bytes(), &long.to_be_bytes(), &[0, 1, 0, 0, 1, 0], &[0; 10], &UPRIGHT, &[0; 24], &next.to_be_bytes()])
@@ -272,39 +336,69 @@ fn pair(a: u32, b: u32) -> [u8; 8] {
 impl Track {
     fn told(&self, id: u32) -> Vec<u8> {
         let plays = self.plays();
-        let (sound, (w, h)) = match self.holds {
-            Holds::Video { size, .. } => (false, size),
-            Holds::Aac { .. } => (true, (0, 0)),
+        let (sound, seen) = match &self.holds {
+            Holds::Video { size, .. } => (false, upright(*size)),
+            Holds::Aac { .. } => (true, upright((0, 0))),
+            Holds::Copied(c) => (c.sound, c.seen.clone()),
         };
         let loud: [u8; 8] = [0, 0, 0, u8::from(sound), if sound { 1 } else { 0 }, 0, 0, 0];
-        let wide = pair(u32::from(w) << 16, u32::from(h) << 16);
-        let head = sized(b"tkhd", &[&[1, 0, 0, 3], &[0; 16], &id.to_be_bytes(), &[0; 4], &plays.to_be_bytes(), &[0; 8], &loud, &UPRIGHT, &wide]);
+        let head = sized(b"tkhd", &[&[1, 0, 0, 3], &[0; 16], &id.to_be_bytes(), &[0; 4], &plays.to_be_bytes(), &[0; 8], &loud, &seen]);
+        let edits = self.edits(plays);
         let clock = sized(b"mdhd", &[&[1, 0, 0, 0], &[0; 16], &self.clock().to_be_bytes(), &self.length.to_be_bytes(), &[0x55, 0xC4, 0, 0]]);
         let (kind, name): (&[u8; 4], &[u8]) = if sound { (b"soun", b"Sound\0") } else { (b"vide", b"Video\0") };
         let handler = sized(b"hdlr", &[&[0; 8], kind, &[0; 12], name]);
         let about = if sound { sized(b"smhd", &[&[0; 8]]) } else { sized(b"vmhd", &[&[0, 0, 0, 1], &[0; 8]]) };
         let here = sized(b"dinf", &[&sized(b"dref", &[&[0; 4], &[0, 0, 0, 1], &sized(b"url ", &[&[0, 0, 0, 1]])])]);
-        let mut parts = vec![sized(b"stsd", &[&[0; 4], &[0, 0, 0, 1], &self.holds.entry()]), table(b"stts", self.times.iter().map(|t| pair(t.0, t.1)))];
+        let entries = self.holds.entries();
+        // (Of plain sound each moment is one, all of the same size.)
+        let plain = if let Holds::Copied(c) = &self.holds { c.plain } else { None };
+        let times = if plain.is_some() { &vec![(self.length as u32, 1)] } else { &self.times };
+        let mut parts = vec![sized(b"stsd", &[&[0; 4], &(entries.len() as u32).to_be_bytes(), &entries.concat()]), table(b"stts", times.iter().map(|t| pair(t.0, t.1)))];
+        if self.moved.iter().any(|m| m.1 != 0) {
+            // (Version 1: also earlier than decoded.)
+            let mut moved = table(b"ctts", self.moved.iter().map(|m| pair(m.0, m.1 as u32)));
+            moved[8] = 1;
+            parts.push(moved);
+        }
         if !sound {
             parts.push(table(b"stss", self.keys.iter().map(|k| k.to_be_bytes())));
         }
         let mut counts: Vec<[u8; 12]> = Vec::new();
-        let mut before = 0;
+        let (mut before, mut sizes) = ((0, 0), self.sizes.iter());
         for (i, run) in self.runs.iter().enumerate() {
-            if run.1 != before {
-                before = run.1;
-                let mut e = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-                e[..8].copy_from_slice(&pair(i as u32 + 1, run.1));
+            let bytes: u32 = sizes.by_ref().take(run.1 as usize).sum();
+            let now = (plain.map_or(run.1, |one| bytes / one), run.2 + 1);
+            if now != before {
+                before = now;
+                let mut e = [0; 12];
+                e[..8].copy_from_slice(&pair(i as u32 + 1, now.0));
+                e[8..].copy_from_slice(&now.1.to_be_bytes());
                 counts.push(e);
             }
         }
         parts.push(table(b"stsc", counts.into_iter()));
-        let sizes: Vec<u8> = self.sizes.iter().flat_map(|s| s.to_be_bytes()).collect();
-        parts.push(sized(b"stsz", &[&[0; 8], &(self.sizes.len() as u32).to_be_bytes(), &sizes]));
+        parts.push(match plain {
+            Some(one) => sized(b"stsz", &[&[0; 4], &pair(one, self.length as u32)]),
+            None => {
+                let sizes: Vec<u8> = self.sizes.iter().flat_map(|s| s.to_be_bytes()).collect();
+                sized(b"stsz", &[&[0; 8], &(self.sizes.len() as u32).to_be_bytes(), &sizes])
+            }
+        });
         parts.push(table(b"co64", self.runs.iter().map(|r| r.0.to_be_bytes())));
         let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
         let info = sized(b"minf", &[&about, &here, &sized(b"stbl", &parts)]);
-        sized(b"trak", &[&head, &sized(b"mdia", &[&clock, &handler, &info])])
+        sized(b"trak", &[&head, &edits, &sized(b"mdia", &[&clock, &handler, &info])])
+    }
+
+    /// Where in the track the file begins, when that isn't its first moment.
+    fn edits(&self, plays: u64) -> Vec<u8> {
+        if self.begins == 0 && self.waits == 0 {
+            return Vec::new();
+        }
+        let edit = |long: u64, from: i64| [&long.to_be_bytes()[..], &from.to_be_bytes(), &[0, 1, 0, 0]].concat();
+        let wait = if self.waits > 0 { edit(self.waits, -1) } else { Vec::new() };
+        let all = [wait, edit(plays - self.waits, self.begins as i64)].concat();
+        sized(b"edts", &[&sized(b"elst", &[&[1, 0, 0, 0], &(all.len() as u32 / 20).to_be_bytes(), &all])])
     }
 }
 
@@ -313,23 +407,35 @@ fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
     [&[tag, body.len() as u8], body].concat()
 }
 
+const ONE: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 1];
+
+/// How pictures are coded: `config` is the decoder's configuration box, `matrix` their colour standard (as
+/// H.264 numbers them) when it's known.
+pub fn video_entry(coded: &[u8; 4], config: &[u8], (w, h): (u16, u16), matrix: Option<u8>) -> Vec<u8> {
+    let per_inch = pair(72 << 16, 72 << 16);
+    // (All of BT.709, or only that much. From 16 to 235.)
+    let colours = matrix.map_or(Vec::new(), |m| {
+        let other = if m == 1 { 1 } else { 2 };
+        sized(b"colr", &[b"nclx", &[0, other, 0, other, 0, m, 0]])
+    });
+    sized(coded, &[&ONE, &[0; 16], &w.to_be_bytes(), &h.to_be_bytes(), &per_inch, &[0; 4], &[0, 1], &[0; 32], &[0, 0x18, 0xFF, 0xFF], config, &colours])
+}
+
+/// The same for AAC, of `bits` a second (0: unknown).
+pub fn aac_entry(config: &[u8], rate: u32, channels: u16, bits: u32) -> Vec<u8> {
+    let how = [&[0x40, 0x15, 0, 0, 0][..], &bits.to_be_bytes(), &bits.to_be_bytes(), &descriptor(5, config)].concat();
+    let all = [&[0, 0, 0][..], &descriptor(4, &how), &descriptor(6, &[2])].concat();
+    let esds = sized(b"esds", &[&[0; 4], &descriptor(3, &all)]);
+    sized(b"mp4a", &[&ONE, &[0; 8], &channels.to_be_bytes(), &[0, 16, 0, 0, 0, 0], &(rate << 16).to_be_bytes(), &esds])
+}
+
 impl Holds {
     /// What a player needs to know before the first picture or packet.
-    fn entry(&self) -> Vec<u8> {
-        const ONE: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 1];
+    fn entries(&self) -> Vec<Vec<u8>> {
         match self {
-            Holds::Video { coded, config, size: (w, h) } => {
-                let per_inch = pair(72 << 16, 72 << 16);
-                // The colours the video means: BT.709, 16 to 235.
-                let colours = sized(b"colr", &[b"nclx", &[0, 1, 0, 1, 0, 1, 0]]);
-                sized(coded, &[&ONE, &[0; 16], &w.to_be_bytes(), &h.to_be_bytes(), &per_inch, &[0; 4], &[0, 1], &[0; 32], &[0, 0x18, 0xFF, 0xFF], config, &colours])
-            }
-            Holds::Aac { config, rate, channels, bits, .. } => {
-                let how = [&[0x40, 0x15, 0, 0, 0][..], &bits.to_be_bytes(), &bits.to_be_bytes(), &descriptor(5, config)].concat();
-                let all = [&[0, 0, 0][..], &descriptor(4, &how), &descriptor(6, &[2])].concat();
-                let esds = sized(b"esds", &[&[0; 4], &descriptor(3, &all)]);
-                sized(b"mp4a", &[&ONE, &[0; 8], &channels.to_be_bytes(), &[0, 16, 0, 0, 0, 0], &(rate << 16).to_be_bytes(), &esds])
-            }
+            Holds::Video { coded, config, size } => vec![video_entry(coded, config, *size, Some(1))],
+            Holds::Aac { config, rate, channels, bits } => vec![aac_entry(config, *rate, *channels, *bits)],
+            Holds::Copied(c) => c.entries.clone(),
         }
     }
 }

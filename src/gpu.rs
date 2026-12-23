@@ -214,6 +214,40 @@ pub fn stretched(px: Vec<u8>, (w, h): (u32, u32), to: (u32, u32)) -> Result<Vec<
     Ok(image::imageops::resize(&img, to.0, to.1, image::imageops::FilterType::Lanczos3).into_raw())
 }
 
+/// Cut 4-byte pixels to an area.
+pub fn cut(px: Vec<u8>, w: u32, area: (u32, u32, u32, u32)) -> Vec<u8> {
+    let (x, y, cw, ch) = area;
+    if x == 0 && y == 0 && cw == w && px.len() == (cw * ch * 4) as usize {
+        return px;
+    }
+    let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+    for row in y..y + ch {
+        let at = ((row * w + x) * 4) as usize;
+        out.extend_from_slice(&px[at..at + (cw * 4) as usize]);
+    }
+    out
+}
+
+/// A picture of 4-byte pixels at another size: all of it is seen, with black beside it when the
+/// shape is another one. (Some videos change the size of their pictures, what's made of them can't.)
+pub fn fit(px: Vec<u8>, (w, h): (u32, u32), to: (u32, u32)) -> Result<Vec<u8>, String> {
+    if (w, h) == to {
+        return Ok(px);
+    }
+    let k = (to.0 as f64 / w as f64).min(to.1 as f64 / h as f64);
+    // (Two pixels less than all of a side is how sizes are rounded.)
+    let side = |v: u32, most: u32| Some((v as f64 * k).round() as u32).filter(|s| s + 2 < most).unwrap_or(most).max(1);
+    let size = (side(w, to.0), side(h, to.1));
+    let px = stretched(px, (w, h), size)?;
+    if size == to {
+        return Ok(px);
+    }
+    let ((w, h), img) = (size, image::RgbaImage::from_raw(size.0, size.1, px).ok_or("bad picture")?);
+    let mut all = image::RgbaImage::from_pixel(to.0, to.1, image::Rgba([0, 0, 0, 255]));
+    image::imageops::replace(&mut all, &img, ((to.0 - w) / 2).into(), ((to.1 - h) / 2).into());
+    Ok(all.into_raw())
+}
+
 /// Added to a number of quarter turns: the picture is mirrored (left is right) before it's turned.
 pub const MIRRORED: u8 = 4;
 

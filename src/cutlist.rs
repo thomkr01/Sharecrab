@@ -57,7 +57,6 @@ pub struct Gains {
 
 impl Gains {
     /// 1 is as it is.
-    #[cfg(any(windows, test))]
     pub fn gain(&self, track: usize, at: f64) -> f32 {
         if self.silent.iter().any(|s| at >= s.0 && at < s.1 && s.2 >> track.min(31) & 1 == 1) {
             return 0.;

@@ -161,7 +161,6 @@ fn matrix_at(tkhd: &[u8]) -> Option<usize> {
 }
 
 /// Give the pictures of a new MP4 these marks (see `Marks`).
-#[cfg(windows)]
 pub fn set_marks(path: &Path, turn: u8, shape: (u32, u32)) -> Result<(), String> {
     use std::io::{Seek, SeekFrom, Write};
     let e = |e: std::io::Error| e.to_string();

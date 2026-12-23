@@ -145,7 +145,7 @@ const THREE: [[u8; 3]; 3] = [[200, 80, 60], [60, 160, 80], [50, 70, 190]];
 fn loud(file: &Path) -> Vec<(f64, f64)> {
     let mut found: Vec<(f64, f64)> = Vec::new();
     let _s = mf::Session::start().unwrap();
-    crate::soundtracks::every_sound(file, &Default::default(), |_| {}, |_, start, pcm| {
+    mf::every_sound(file, &Default::default(), |_| {}, |_, start, pcm| {
         for (n, part) in pcm.chunks(960).enumerate() {
             let t = (start as f64 + n as f64 * 480.) / 48_000.;
             if part.iter().any(|v| v.unsigned_abs() > 4000) {
@@ -176,7 +176,7 @@ fn sound_after_a_gap_keeps_its_time() {
     sound.packets.retain(|p| !(1000..2000).contains(&p.0));
     let gap = file.with_extension("mkv");
     mkv(&gap, &tracks);
-    let files = [convert::Format::H264, convert::Format::Vp9, convert::Format::Wmv].map(|f| made(&gap, f, 0));
+    let files: Vec<PathBuf> = [convert::Format::H264, convert::Format::Vp9, convert::Format::Wmv].into_iter().filter(|f| f.possible(|| {})).map(|f| made(&gap, f, 0)).collect();
     for f in [&gap].into_iter().chain(&files) {
         let heard = loud(f);
         let near = |t: f64, at: f64| (t - at).abs() < 0.07;
@@ -205,10 +205,15 @@ fn no_half_file_stays() {
     exact_pictures(&from, 1280, 720, PLAIN, &[Look { colours: &THREE, ..HD }; 300]);
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "oddvideos::a_conversion_to_end"])
-        .envs([("SHARECRAB_CONVERT", &from), ("TEMP", &temp), ("TMP", &temp)])
+        .envs([("SHARECRAB_CONVERT", &from), ("TEMP", &temp), ("TMP", &temp), ("XDG_CACHE_HOME", &temp)])
         .spawn()
         .unwrap();
-    let names = |dir: &Path| std::fs::read_dir(dir).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).collect::<Vec<_>>();
+    let names = |dir: &Path| {
+        let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.file_name().into_string().unwrap()).collect();
+        all.sort();
+        all
+    };
+    let temp = if cfg!(windows) { temp } else { temp.join("sharecrab/working") };
     let since = std::time::Instant::now();
     while names(&temp).is_empty() && names(&dir).len() < 3 && since.elapsed().as_secs() < 60 {
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -247,11 +252,14 @@ fn joined(files: &[PathBuf]) -> PathBuf {
 #[test]
 fn a_video_can_change_its_size() {
     const PART: usize = 8;
+    // (Two in turn: a picture like the one before it may be left out, as that one just stays.)
+    let lighter = THREE.map(|c| c.map(|v| v + 8));
+    let looks: [Look; PART] = std::array::from_fn(|n| Look { colours: if n % 2 == 0 { &THREE } else { &lighter }, ..HD });
     let _s = mf::Session::start().unwrap();
     for (sizes, vp9) in [([(640, 368), (1280, 736)], false), ([(1280, 736), (640, 368)], false), ([(640, 368), (368, 640)], false), ([(320, 240), (640, 480)], true), ([(640, 368), (368, 640)], true)] {
         let parts = sizes.map(|(w, h)| {
             let file = temp("part");
-            exact_pictures(&file, w, h, PLAIN, &[Look { colours: &THREE, ..HD }; PART]);
+            exact_pictures(&file, w, h, PLAIN, &looks);
             if !vp9 {
                 return file;
             }
@@ -269,7 +277,7 @@ fn a_video_can_change_its_size() {
                 assert!(size == is || size == sizes[0], "{what} {n}: {size:?}");
                 // How much of the width is the picture.
                 let part = (is.0 * size.1 * 1000 / is.1 / size.0).min(1000);
-                let near = |c: [u8; 3], to: [u8; 3]| (0..3).all(|i| c[i].abs_diff(to[i]) < 25);
+                let near = |c: [u8; 3], to: [u8; 3]| (0..3).all(|i| c[i].abs_diff(to[i]) < 28);
                 let colours = [20, 500, 980].map(|x| at(p, 500 - part / 2 + x * part / 1000, 500));
                 assert!((0..3).all(|i| near(colours[i], THREE[i])), "{what} {n}: {colours:?}");
                 assert!(part > 990 || [10, 990].iter().all(|&x| near(at(p, x, 500), [0; 3])), "{what} {n}");
@@ -280,7 +288,7 @@ fn a_video_can_change_its_size() {
         }
         for f in [convert::Format::H264, convert::Format::Vp9] {
             let to = made(&file, f, 0);
-            check(&format!("{f:?}"), &seen(&to)[3].1);
+            check(&format!("{f:?}"), &seen(&to).swap_remove(3).1);
             std::fs::remove_file(to).unwrap();
         }
         let gif = made(&file, convert::Format::Gif, 0);
@@ -317,13 +325,42 @@ fn smaller_pictures_have_no_black_edge() {
 
 /// Two videos in one MP4, the second one marked as turned.
 fn two(file: &Path, sizes: [(u32, u32); 2]) {
-    use windows::core::HSTRING;
-    use windows::Win32::Media::MediaFoundation::*;
     let parts: Vec<PathBuf> = sizes.iter().map(|&(w, h)| {
         let part = temp("part");
         exact_pictures(&part, w, h, PLAIN, &[Look { colours: &THREE, ..HD }; 12]);
         part
     }).collect();
+    beside(file, &parts);
+    parts.iter().for_each(|p| std::fs::remove_file(p).unwrap());
+}
+
+/// The pictures of each of these as a track of one MP4.
+#[cfg(target_os = "linux")]
+fn beside(file: &Path, parts: &[PathBuf]) {
+    use crate::mp4file::*;
+    use std::os::unix::fs::FileExt;
+    let from: Vec<_> = parts.iter().map(|p| {
+        let (file, mut tracks) = crate::mp4read::open(p).unwrap();
+        (file, tracks.remove(0))
+    }).collect();
+    let tracks = from.iter().map(|(_, t)| Holds::Copied(Copied { sound: false, clock: t.clock, entries: t.entries.clone(), seen: t.seen.clone(), plain: None })).collect();
+    let mut out = Mp4::new(std::fs::File::create(file).unwrap(), tracks).unwrap();
+    for n in 0..12 {
+        for (i, (part, track)) in from.iter().enumerate() {
+            let s = &track.samples[n];
+            let mut data = vec![0; s.size as usize];
+            part.read_exact_at(&mut data, s.at).unwrap();
+            out.add(i, &data, s.stays, true).unwrap();
+        }
+    }
+    out.finish().unwrap();
+}
+
+/// The pictures of each of these as a track of one MP4.
+#[cfg(windows)]
+fn beside(file: &Path, parts: &[PathBuf]) {
+    use windows::core::HSTRING;
+    use windows::Win32::Media::MediaFoundation::*;
     unsafe {
         let out = MFCreateSinkWriterFromURL(&HSTRING::from(file.as_os_str()), None, None).unwrap();
         let v = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -344,7 +381,6 @@ fn two(file: &Path, sizes: [(u32, u32); 2]) {
         }
         out.Finalize().unwrap();
     }
-    parts.iter().for_each(|p| std::fs::remove_file(p).unwrap());
 }
 
 /// Every track's marks, in the file's order.

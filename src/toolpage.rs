@@ -638,7 +638,7 @@ impl ToolPage {
             Some(p) => small(format!("Made with ffmpeg: {}", p.display())).text_color(pal().text),
             None => text("This graphics card can't make AV1, so it needs ffmpeg, and none was found (Settings \u{203A} Screen recording).").text_color(pal().red),
         });
-        let which = dropdown("video-format", Format::ALL.map(Format::label), Some(self.vformat), put(cx, |t, i| t.vformat = i)).width(220.0);
+        let which = dropdown("video-format", Format::ALL.iter().map(|f| f.label()), Some(self.vformat), put(cx, |t, i| t.vformat = i)).width(220.0);
         let quality = (!f.animation()).then(|| wrap().children(QUALITY.iter().enumerate().map(|(i, q)| btn(q.0).choice(self.vquality == i).click(act(cx, move |t| t.vquality = i)))));
         let sub = if f.animation() { "GIF, WebP and PNG are moving pictures, without sound." } else { "Higher quality makes a bigger file." };
         let under = col().children(quality).children(note);

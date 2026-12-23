@@ -83,14 +83,13 @@ mod tests {
 
     /// Two tracks, the second loud only in its second second: read in the file's order, which a
     /// copy made without encoding, and one encoded again, both keep.
-    #[cfg(windows)]
     #[test]
     fn both_tracks_are_read() {
         let _s = mf::Session::start().unwrap();
         let file = std::env::temp_dir().join(format!("sharecrab-waves-{}.mp4", crate::naming::random_u64()));
         let writer = mf::Writer::new(&file, 64, 64, 30, 500, 2).unwrap();
         for n in 0..60i64 {
-            writer.write(&[0, 0, 0, 255].repeat(64 * 64), n * 333_333, 333_333).unwrap();
+            writer.write(&[n as u8 % 2 * 60; 4].repeat(64 * 64), n * 333_333, 333_333).unwrap();
             for track in 0..2 {
                 let v: i16 = if track == 0 || n >= 30 { 16_000 } else { 0 };
                 let tone: Vec<i16> = (0..1600).flat_map(|k| [if k / 24 % 2 == 0 { v } else { -v }; 2]).collect();

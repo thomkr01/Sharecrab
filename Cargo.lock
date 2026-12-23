@@ -3051,10 +3051,13 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "142fa8ac4f39f0b29c440eea949dc8eeef0d22b5d1f3e19272b1ab1af079bc6f"
 dependencies = [
+ "nanocodec-av1",
  "nanocodec-common",
  "nanocodec-encoder",
  "nanocodec-h264",
+ "nanocodec-hevc",
  "nanocodec-rtp",
+ "nanocodec-vp9",
 ]
 
 [[package]]
@@ -3065,6 +3068,17 @@ checksum = "73227e555ce5d4e996e24951fb33fe3f61faa6697276884d4c5a1217ece2a0a3"
 dependencies = [
  "nanocodec-common",
  "nanocodec-dsp",
+]
+
+[[package]]
+name = "nanocodec-av1"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddacffca157c55997764f3c7886a7935cfc245e24526a526e0e516d1b9ac63dd"
+dependencies = [
+ "nanocodec-common",
+ "nanocodec-dsp",
+ "nanocodec-encoder",
 ]
 
 [[package]]
@@ -3109,12 +3123,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanocodec-hevc"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d96c52284526037242f5ea0e3d1140c8c494adc088cd70b71a64e15161612bda"
+dependencies = [
+ "nanocodec-common",
+ "nanocodec-dsp",
+ "nanocodec-encoder",
+]
+
+[[package]]
 name = "nanocodec-rtp"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f3eafc4a3fc0eff02e42875829286b78bf0ea5ae0d875d9817dd51d15d84e3a5"
 dependencies = [
  "nanocodec-common",
+]
+
+[[package]]
+name = "nanocodec-vp9"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3456e4acd9d944772bbe49f01ba70b06e9b88665a5b1b41bd8bd82d8d324251b"
+dependencies = [
+ "nanocodec-common",
+ "nanocodec-dsp",
+ "nanocodec-encoder",
 ]
 
 [[package]]
@@ -4720,6 +4756,7 @@ dependencies = [
  "md-5",
  "moxcms",
  "nanocodec",
+ "opus-pure",
  "oxipng",
  "png 0.18.1",
  "qrcode",

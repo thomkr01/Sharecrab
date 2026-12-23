@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (600)
+## Libraries (603)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -283,11 +283,14 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [naga-types](https://github.com/gfx-rs/wgpu) | 31.0.1 | MIT OR Apache-2.0 | Copyright (c) 2026 The gfx-rs developers |
 | [nanocodec](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
 | [nanocodec-analysis](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
+| [nanocodec-av1](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
 | [nanocodec-common](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
 | [nanocodec-dsp](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
 | [nanocodec-encoder](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
 | [nanocodec-h264](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
+| [nanocodec-hevc](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
 | [nanocodec-rtp](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
+| [nanocodec-vp9](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
 | [nom](https://github.com/Geal/nom) | 7.1.3 | MIT | Copyright (c) 2014-2019 Geoffroy Couprie |
 | [nom](https://github.com/rust-bakery/nom) | 8.0.0 | MIT | Copyright (c) 2014-2019 Geoffroy Couprie |
 | [notify-rust](https://github.com/hoodie/notify-rust) | 4.19.1 | MIT OR Apache-2.0 | Copyright (c) 2017 Hendrik Sollich |

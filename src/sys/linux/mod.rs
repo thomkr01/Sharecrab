@@ -24,13 +24,16 @@ pub mod over;
 pub mod pc;
 pub mod photos;
 pub mod ping;
+pub mod reader;
 pub mod recbar;
 pub mod recording;
+pub mod remux;
 pub mod rulerbar;
 pub mod scrollui;
 pub mod secrets;
 pub mod toast;
 pub mod toolbar;
+pub mod transcode;
 pub mod viewplace;
 pub mod webcam;
 pub mod window;
@@ -125,14 +128,11 @@ const LEFT_OUT: &[&str] = &[
     "Replay",
     "Webcam",
     "Webcam in recordings",
-    // There is one kind of video here, and no engine to change videos.
+    // There is one kind of video here: no H.265 to choose.
+    #[cfg(not(feature = "hevc"))]
     "Video",
-    "Video converter",
+    // Sharecrab makes AV1 itself.
     "ffmpeg",
-    "Trim a video (no quality lost)",
-    "Make a GIF from a video",
-    "Pictures from across a video (sheet)",
-    "Convert a video",
     // Not made for Linux.
     "Play capture sound",
     "Never take me out of fullscreen games",

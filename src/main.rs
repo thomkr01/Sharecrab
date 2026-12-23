@@ -138,9 +138,11 @@ mod mp4file;
 mod reading;
 mod mp4meta;
 mod marks;
+#[cfg(target_os = "linux")]
+mod mp4read;
 mod upload;
 mod videothumb;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod oddvideos;
 mod videoedit;
 mod vidtools;

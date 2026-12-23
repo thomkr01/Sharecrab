@@ -1,23 +1,22 @@
-//! Reading and writing videos. A recording is written here; the rest isn't there yet: every call says
-//! so, and `sys::offers` keeps what needs it out of sight.
+//! Reading and writing videos, with the names that `rec_native::mf` has on Windows.
 
 pub use crate::movie::*;
 use super::coder::{self, Coder};
+use super::remux;
+pub use super::transcode::transcode;
+use super::reader::{self, Next, Picture, Reader};
+use crate::audio::{Chunk, Mixer, RATE};
 use crate::icons::Room;
-use crate::mp4file::{avc_config, video_time, Holds, Mp4};
+use crate::mp4file::{video_time, Holds, Mp4};
 use rusty_aac::{audio_specific_config_bytes, AacEncoder, AacEncoderConfig, Error as Aac};
+use crate::playback::{Audio, Output, View};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
-
-const NOT_YET: &str = "Video isn't available on Linux yet";
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 type Answer<T> = Result<T, String>;
-
-fn not_yet<T>() -> Answer<T> {
-    Err(NOT_YET.into())
-}
 
 /// (Nothing has to be started here.)
 pub struct Session;
@@ -39,7 +38,7 @@ pub const OURS: Setup = Setup { codec: Codec::H264 };
 /// AAC at 192 kbps, as on Windows.
 const SOUND_BITS: u32 = 192_000;
 
-/// Writes a video file: H.264 and AAC in an MP4.
+/// Writes a video file: an MP4 with AAC sound.
 pub struct Writer(RefCell<Writing>);
 
 struct Writing {
@@ -48,10 +47,11 @@ struct Writing {
     size: (u32, u32),
     /// Where the video is now, in the file's time.
     at: u64,
-    sounds: Vec<Sound>,
+    sounds: Vec<Voice>,
 }
 
-struct Sound {
+/// Encodes a sound track.
+pub struct Voice {
     encoder: AacEncoder,
     /// Samples given to it, of each channel.
     taken: u64,
@@ -60,15 +60,15 @@ struct Sound {
     lead: usize,
 }
 
-impl Sound {
-    fn new() -> Sound {
+impl Voice {
+    pub fn new() -> Voice {
         let mut encoder = AacEncoder::new(AacEncoderConfig { bitrate_bps: SOUND_BITS, ..Default::default() });
         encoder.set_streaming(true);
         let lead = encoder.priming_samples() as usize;
-        Sound { encoder, taken: 0, lead }
+        Voice { encoder, taken: 0, lead }
     }
 
-    fn holds(&self) -> Holds {
+    pub fn holds(&self) -> Holds {
         Holds::Aac { config: audio_specific_config_bytes(crate::audio::RATE, 2), rate: crate::audio::RATE, channels: 2, bits: SOUND_BITS }
     }
 
@@ -82,8 +82,20 @@ impl Sound {
         self.encoder.push_pcm(&pcm[left_out..], 2, crate::audio::RATE).map_err(|e| e.to_string())
     }
 
+    /// 48 kHz stereo samples that come after those before.
+    pub fn put(&mut self, samples: &[i16]) -> Answer<()> {
+        let pcm: Vec<f32> = samples.iter().map(|s| f32::from(*s) / 32768.0).collect();
+        self.take(&pcm)
+    }
+
+    /// Writes all that's left.
+    pub fn end(&mut self, track: usize, file: &mut Mp4<File>) -> Answer<()> {
+        self.encoder.finish();
+        self.give(track, file)
+    }
+
     /// Writes the packets that are ready.
-    fn give(&mut self, track: usize, file: &mut Mp4<File>) -> Answer<()> {
+    pub fn give(&mut self, track: usize, file: &mut Mp4<File>) -> Answer<()> {
         loop {
             match self.encoder.next_packet() {
                 Ok(p) => file.add(track, &p.data, p.duration, true).map_err(|e| e.to_string())?,
@@ -95,13 +107,18 @@ impl Sound {
 }
 
 impl Writer {
+    #[cfg(test)]
+    pub fn new(path: &Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize) -> Answer<Writer> {
+        Writer::set_up(path, w, h, fps, bitrate_kbps, audio, OURS)
+    }
+
     /// `audio`: how many sound tracks the file gets.
     pub fn set_up(path: &Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize, setup: Setup) -> Answer<Writer> {
         let coder = coder::best(setup.codec, w, h, fps, bitrate_kbps.clamp(100, 200_000))?;
-        let sounds: Vec<Sound> = (0..audio).map(|_| Sound::new()).collect();
+        let sounds: Vec<Voice> = (0..audio).map(|_| Voice::new()).collect();
         let file = File::create(path).map_err(|e| format!("Couldn't create the video file: {e}"))?;
-        let mut tracks = vec![video(&[], (w, h))];
-        tracks.extend(sounds.iter().map(Sound::holds));
+        let mut tracks = vec![video((b"avc1", Vec::new()), (w, h))];
+        tracks.extend(sounds.iter().map(Voice::holds));
         let file = Mp4::new(file, tracks).map_err(|e| e.to_string())?;
         Ok(Writer(RefCell::new(Writing { file, coder, size: (w, h), at: 0, sounds })))
     }
@@ -139,8 +156,7 @@ impl Writer {
             sound.take(&vec![0.0; (start - sound.taken) as usize * 2])?;
         }
         let late = (sound.taken.saturating_sub(start) as usize * 2).min(samples.len());
-        let pcm: Vec<f32> = samples[late..].iter().map(|s| f32::from(*s) / 32768.0).collect();
-        sound.take(&pcm)?;
+        sound.put(&samples[late..])?;
         sound.give(track + 1, &mut now.file)
     }
 
@@ -152,86 +168,259 @@ impl Writer {
     pub fn end(self) -> Answer<Option<String>> {
         let mut now = self.0.into_inner();
         for (i, sound) in now.sounds.iter_mut().enumerate() {
-            sound.encoder.finish();
             // (The file itself knows when it takes no more.)
-            let _ = sound.give(i + 1, &mut now.file);
+            let _ = sound.end(i + 1, &mut now.file);
         }
-        let sets = now.coder.sets();
-        let config = avc_config(&sets.sequence, &sets.picture).ok_or("there was no picture")?;
-        now.file.describe(0, video(&config, now.size));
+        let config = now.coder.config().ok_or("there was no picture")?;
+        now.file.describe(0, video(config, now.size));
         let (_, short) = now.file.finish().map_err(|e| format!("Couldn't finish the video: {e}"))?;
         Ok(short.map(|e| e.to_string()))
     }
 }
 
-fn video(config: &[u8], (w, h): (u32, u32)) -> Holds {
-    Holds::Video { coded: b"avc1", config: config.to_vec(), size: (w as u16, h as u16) }
+fn video((coded, config): (&'static [u8; 4], Vec<u8>), (w, h): (u32, u32)) -> Holds {
+    Holds::Video { coded, config, size: (w as u16, h as u16) }
 }
 
-pub static H265: Maker = Maker::of(|| None);
-pub static AV1: Maker = Maker::of(|| None);
+pub static H265: Maker = Maker::of(|| coder::makes(Codec::Hevc));
+pub static AV1: Maker = Maker::of(|| coder::makes(Codec::Av1));
 
 /// A picture as it was read, before `Stills::picture` makes pixels of it.
-pub enum Still {}
+pub type Still = Picture;
 
-pub enum Stills {}
+/// A video's decoder, kept open: its pictures from wherever asked, upright and in the screen's
+/// colours.
+pub struct Stills {
+    reader: Reader,
+    /// Read already, to know its size.
+    first: Option<Picture>,
+    whole: (u32, u32),
+    /// Pictures needn't be larger than for this.
+    room: Option<Room>,
+}
 
 impl Stills {
-    pub fn open(_: &Path, _card: bool, _: &Room) -> Answer<Stills> {
-        not_yet()
+    /// `fitted`: they also come not much larger than `room`.
+    pub fn open(path: &Path, fitted: bool, room: &Room) -> Answer<Stills> {
+        let mut reader = Reader::open(path, true, false)?;
+        let first = reader.picture()?.ok_or("no picture in it")?;
+        Ok(Stills { whole: first.whole_size(), first: Some(first), reader, room: fitted.then(|| room.clone()) })
     }
 
-    pub fn jump(&mut self, _time: i64) -> Answer<()> {
-        match *self {}
+    /// Read on from the key picture at or before `time` (100 ns).
+    pub fn jump(&mut self, time: i64) -> Answer<()> {
+        self.first = None;
+        self.reader.jump(time)
     }
 
+    /// The next picture and its time, until the video ends.
     pub fn read(&mut self) -> Answer<Option<(Still, i64)>> {
-        match *self {}
+        let next = match self.first.take() {
+            Some(first) => Some(first),
+            None => self.reader.picture()?,
+        };
+        Ok(next.map(|p| {
+            self.whole = p.whole_size();
+            let time = p.time;
+            (p, time)
+        }))
     }
 
+    /// The size of its pictures in the file, when upright.
     pub fn whole_size(&self) -> (u32, u32) {
-        match *self {}
+        self.whole
     }
 
-    pub fn picture(&self, _: &Still) -> Answer<(u32, u32, Vec<u8>)> {
-        match *self {}
+    /// A picture that was read: its width, its height and its solid B,G,R,X pixels.
+    pub fn picture(&self, still: &Still) -> Answer<(u32, u32, Vec<u8>)> {
+        self.room.as_ref().map_or_else(|| still.pixels(), |room| still.pixels_for(room))
     }
 }
 
-pub fn duration(_: &Path) -> Option<i64> {
+/// How long a video lasts (100 ns), when it says.
+pub fn duration(path: &Path) -> Option<i64> {
+    reader::facts(path).map(|f| f.length)
+}
+
+/// What an editor has to know of a video: how long it is, how many sound tracks it has and how long a
+/// picture lasts, all in seconds.
+pub fn facts(path: &Path) -> Option<(f64, usize, f64)> {
+    let f = reader::facts(path).filter(|f| f.length > 0)?;
+    let stays = f.stays as f64 / 1e7;
+    Some((f.length as f64 / 1e7, f.sounds, if (1. / 240. ..=1.).contains(&stays) { stays } else { 1. / 30. }))
+}
+
+/// Copy the part of a video from `start` to `end` (100 ns) into a new MP4 without encoding anything
+/// again. It starts at the key picture at or before `start`. The video's length.
+pub fn remux(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
+    remux::copy(from, to, start, end, None)
+}
+
+/// The same for all of a video without sound from its key picture at exactly `key`, with `sound`
+/// (48 kHz stereo from there on) as its sound track.
+pub fn remux_from(from: &Path, to: &Path, key: i64, sound: &[i16]) -> Answer<i64> {
+    remux::copy(from, to, 0, 0, Some((key, sound)))
+}
+
+/// Decode a video into RGBA pictures, calling `each` with (rgba, width, height, time).
+#[cfg(test)]
+pub fn decode(path: &Path, mut each: impl FnMut(Vec<u8>, u32, u32, i64)) -> Answer<()> {
+    decode_from(path, 0, |px, w, h, t| {
+        each(px, w, h, t);
+        true
+    })
+}
+
+/// A video's pictures as RGBA from `start` (100 ns), for as long as `each` says so. All are as large as
+/// the first one.
+pub fn decode_from(path: &Path, start: i64, mut each: impl FnMut(Vec<u8>, u32, u32, i64) -> bool) -> Answer<()> {
+    let mut reader = Reader::open(path, true, false)?;
+    if start > 0 {
+        reader.jump(start)?;
+    }
+    let mut first = None;
+    while let Some(picture) = reader.picture()? {
+        let (w, h, px) = picture.pixels()?;
+        let size = *first.get_or_insert((w, h));
+        let mut px = crate::gpu::fit(px, (w, h), size)?;
+        px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        let time = picture.time;
+        reader.recycle(picture);
+        if !each(px, size.0, size.1, time) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Read all the sound of a video: `opened` hears how many tracks it has, `each` gets a track's next
+/// samples (48 kHz stereo) and where they start (48 kHz frames).
+pub fn every_sound(path: &Path, stop: &AtomicBool, opened: impl FnOnce(usize), mut each: impl FnMut(usize, u64, &[i16])) -> Answer<()> {
+    let mut reader = Reader::open(path, false, true)?;
+    opened(reader.sounds());
+    while !stop.load(Relaxed) {
+        let Some(read) = reader.read()? else { break };
+        if let Next::Sound { track, start, samples } = read {
+            each(track, start, &samples);
+        }
+    }
+    Ok(())
+}
+
+/// Play a video from `start` seconds, as `playback::play_for` does: all sound tracks are heard as one,
+/// and pictures that are late already are left out.
+pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, Output) -> bool) -> Answer<()> {
+    let mut reader = Reader::open(path, true, true)?;
+    if reader.sounds() == 0 && reader::facts(path).is_some_and(|f| f.sounds > 0) && !emit(start, Output::SilentTrack) {
+        return Ok(());
+    }
+    if start > 0. {
+        reader.jump((start * 1e7) as i64)?;
+    }
+    let picture = |p: &Picture| {
+        let (width, height, bgra) = p.pixels_for(&view.room)?;
+        Answer::Ok(Output::Picture { width, height, bgra, whole: p.whole_size() })
+    };
+    let mut mix: Option<Mixer> = None;
+    let mut sounds = VecDeque::<(f64, Audio)>::new();
+    let mut shown = false;
+    // The last picture before `start`: the one to show when no other comes after it.
+    let mut before = None;
+    // Pictures that are late already aren't made, but never more than three in a row. The last one is,
+    // since a video ends on it.
+    let (mut skipped, mut last) = (0, None);
+    while let Some(read) = reader.read()? {
+        match read {
+            Next::Picture(p) => {
+                let t = p.time as f64 / 1e7;
+                // (Times are rounded: a picture within 1 ms of the start counts as on it.)
+                if t + 0.001 < start {
+                    before.replace(p).into_iter().for_each(|old| reader.recycle(old));
+                    if !emit(t, Output::Progress) {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                let skips = skipped < 3 && view.is_late(t);
+                let out = if skips { None } else { Some(picture(&p)?) };
+                while (shown || out.is_some()) && sounds.front().is_some_and(|(at, _)| *at <= t + 0.10) {
+                    let Some((at, block)) = sounds.pop_front() else { break };
+                    if !emit(at, Output::Sound(block)) {
+                        return Ok(());
+                    }
+                }
+                let Some(out) = out else {
+                    skipped += 1;
+                    last.replace(p).into_iter().for_each(|old| reader.recycle(old));
+                    continue;
+                };
+                last.take().into_iter().chain([p]).for_each(|old| reader.recycle(old));
+                (skipped, shown) = (0, true);
+                if !emit(t, out) {
+                    return Ok(());
+                }
+            }
+            Next::Sound { track, start: first, mut samples } if sounds.len() < 512 => {
+                if let Some(levels) = &view.levels {
+                    let at = first as f64 / f64::from(RATE);
+                    let loud = levels.lock().unwrap_or_else(|e| e.into_inner()).gain(track, at);
+                    if loud != 1. {
+                        samples.iter_mut().for_each(|v| *v = (f32::from(*v) * loud).round() as i16);
+                    }
+                }
+                let count = reader.sounds();
+                let mix = mix.get_or_insert_with(|| Mixer::starting(count, first));
+                let now = first + samples.len() as u64 / 2;
+                // (Nothing is played before the next sound's time.)
+                if mix.far_from(first) {
+                    sounds.extend(mixed(mix, None));
+                    *mix = Mixer::starting(count, first);
+                }
+                mix.add(Chunk { track, start: first, samples });
+                sounds.extend(mixed(mix, Some(now)));
+            }
+            Next::Sound { .. } => {}
+        }
+    }
+    if let Some(p) = last.or(if shown { None } else { Some(before.ok_or("Past the end of the video")?) }) {
+        if !emit((p.time as f64 / 1e7).max(start), picture(&p)?) {
+            return Ok(());
+        }
+    }
+    sounds.extend(mix.as_mut().and_then(|mix| mixed(mix, None)));
+    for (at, block) in sounds {
+        if !emit(at, Output::Sound(block)) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// What's complete of the mixed sound at frame `now` (None: all that's left), with its time.
+fn mixed(mix: &mut Mixer, now: Option<u64>) -> Option<(f64, Audio)> {
+    let at = mix.at() as f64 / f64::from(RATE);
+    let samples = match now {
+        Some(now) => mix.take(now),
+        None => mix.rest(),
+    };
+    (!samples.is_empty()).then_some((at, Audio { samples, channels: 2, rate: RATE }))
+}
+
+/// (There is no graphics card that pictures stay on, so every way to play is the same one.)
+#[cfg(test)]
+pub fn shared_device() -> Option<crate::sys::card::Card> {
     None
 }
 
-/// Its length in seconds, its sound tracks and its pictures a second.
-pub fn facts(_: &Path) -> Option<(f64, usize, f64)> {
-    None
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn transcode(_from: &Path, _to: &Path, _: Kind, _width: u32, _start: i64, _end: i64, _sound: bool, _: &Edit) -> Answer<Transcoded> {
-    not_yet()
-}
-
-pub fn remux(_from: &Path, _to: &Path, _start: i64, _end: i64) -> Answer<i64> {
-    not_yet()
-}
-
-pub fn decode_from(_: &Path, _start: i64, _each: impl FnMut(Vec<u8>, u32, u32, i64) -> bool) -> Answer<()> {
-    not_yet()
-}
-
-pub fn every_sound(_: &Path, _stop: &AtomicBool, _opened: impl FnOnce(usize), _each: impl FnMut(usize, u64, &[i16])) -> Answer<()> {
-    not_yet()
-}
-
-pub fn play_for(_: &crate::playback::View, _: &Path, _start: f64, _emit: impl FnMut(f64, crate::playback::Output) -> bool) -> Answer<()> {
-    not_yet()
+#[cfg(test)]
+pub fn play_soft(path: &Path, emit: impl FnMut(f64, Output) -> bool) -> Answer<()> {
+    play_for(&View::default(), path, 0., emit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::playback::{play_for, Output, View};
+    use crate::playback::play_for;
 
     const SECOND: i64 = 10_000_000;
 

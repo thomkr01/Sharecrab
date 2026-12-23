@@ -2,7 +2,7 @@
 //! H.265), WebM (VP9), WMV, GIF, animated WebP and animated PNG are made by Sharecrab itself through
 //! Windows' encoders and its own writers. So is AV1 when the graphics card makes it. Windows has no
 //! other encoder for AV1: without one it's made with ffmpeg when there is one on this PC (also one
-//! that came with ShareX).
+//! that came with ShareX). On Linux Sharecrab's own encoders make all but H.265 and WMV.
 
 use crate::rec_native::mf;
 use std::path::{Path, PathBuf};
@@ -56,7 +56,19 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 8] = [Format::H264, Format::H265, Format::Wmv, Format::Gif, Format::WebP, Format::Apng, Format::Vp9, Format::Av1];
+    /// (On Linux nothing makes WMV, and H.265 only when it's built in.)
+    pub const ALL: &[Format] = &[
+        Format::H264,
+        #[cfg(any(windows, feature = "hevc"))]
+        Format::H265,
+        #[cfg(windows)]
+        Format::Wmv,
+        Format::Gif,
+        Format::WebP,
+        Format::Apng,
+        Format::Vp9,
+        Format::Av1,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -103,7 +115,12 @@ impl Format {
 
     /// Whether this PC can make it. (While that's being found out, `then` runs when it is.)
     pub fn possible(self, then: impl FnOnce() + Send + 'static) -> bool {
-        self != Format::H265 || mf::H265.ask(then) != Some(None)
+        match self {
+            Format::H265 => mf::H265.ask(then) != Some(None),
+            // (Only Windows has an encoder for it.)
+            Format::Wmv => cfg!(windows),
+            _ => true,
+        }
     }
 
     /// How Sharecrab's own transcoder makes it, at this quality (of `QUALITY`). None: another way.
@@ -256,7 +273,7 @@ fn with_ffmpeg(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
     Err(format!("ffmpeg couldn't make it: {why}"))
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -294,7 +311,7 @@ mod tests {
             wr.finish().unwrap();
         }
         let ff = crate::convert::find_ffmpeg("");
-        for f in Format::ALL {
+        for &f in Format::ALL {
             if ff.is_none() && f == Format::Av1 && mf::AV1.name().is_none() {
                 continue;
             }
@@ -304,7 +321,7 @@ mod tests {
             eprintln!("{f:?}: {said} ({} bytes)", std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0));
             assert!(std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0) > 500, "{f:?}");
             match f {
-                Format::H264 | Format::H265 | Format::Vp9 | Format::Wmv => {
+                Format::H264 | Format::H265 | Format::Vp9 | Format::Wmv | Format::Av1 if f != Format::Av1 || cfg!(target_os = "linux") => {
                     let _s = mf::Session::start().unwrap();
                     let mut first = None;
                     let mut n = 0;

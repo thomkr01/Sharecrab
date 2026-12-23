@@ -590,6 +590,25 @@ fn downmix(channels: usize, mask: u32) -> Vec<[f32; 2]> {
         .collect()
 }
 
+/// Where a track's pieces go that a file gives with rounded times: each after the one before, unless it
+/// comes after a gap in the track.
+#[derive(Default)]
+pub struct Follows(Option<i64>);
+
+impl Follows {
+    /// A piece this much (48 kHz frames) after the end of the one before comes after a gap. Anything less
+    /// is how times are rounded.
+    const GAP: i64 = RATE as i64 / 20;
+
+    /// Where so many frames begin that the file puts at `place`. No sound comes after `end`, whatever a
+    /// damaged file says.
+    pub fn start(&mut self, place: i64, frames: usize, end: i64) -> i64 {
+        let start = self.0.filter(|next| place <= next + Self::GAP || place > end).unwrap_or(place.min(end));
+        self.0 = Some(start + frames as i64);
+        start
+    }
+}
+
 /// Any sound (float samples, any rate, any number of channels) to 48 kHz stereo 16-bit, a piece
 /// at a time, the way recorded sound is made: surround folded down, the same sinc resampler, and
 /// peaks held instead of cut off.
