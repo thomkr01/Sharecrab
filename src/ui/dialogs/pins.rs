@@ -86,6 +86,8 @@ mod pinmenu {
         pin: WeakEntity<Pin>,
         over: AnyWindowHandle,
         focus: FocusHandle,
+        /// Looks for clicks elsewhere, until the menu goes.
+        _clicks: gpui::Task<()>,
     }
 
     pub(super) fn open(pin: WeakEntity<Pin>, over: AnyWindowHandle, at: Point<Pixels>, scale: f32, cx: &mut Context<Pin>) {
@@ -113,7 +115,14 @@ mod pinmenu {
                             }
                         })
                         .detach();
-                        PinMenu { pin, over, focus }
+                        // Nor does a click on a desktop that no program draws take the keys.
+                        let place = window.bounds();
+                        let clicks = cx.spawn_in(window, async move |this, cx| {
+                            if window::pressed_outside(place, scale).await {
+                                let _ = this.update_in(cx, |_, window, _| window.remove_window());
+                            }
+                        });
+                        PinMenu { pin, over, focus, _clicks: clicks }
                     })
                 })
             });

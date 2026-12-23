@@ -340,6 +340,26 @@ pub fn take_keys(window: &Window) {
     }
 }
 
+/// Waits for a press of a mouse button that isn't in this place. False: it can't be seen.
+pub async fn pressed_outside(place: gpui::Bounds<gpui::Pixels>, scale: f32) -> bool {
+    let (tell, told) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let outside = |(x, y): (i32, i32)| !place.contains(&gpui::point(px(x as f32 / scale), px(y as f32 / scale)));
+        // (Once the menu is gone, this ends with the next press.)
+        while !tell.is_closed() {
+            match sharecrab_linux::windows::pressed() {
+                Ok(at) if outside(at) => {
+                    let _ = tell.try_send(());
+                    return;
+                }
+                Ok(_) => {}
+                Err(e) => return crate::applog::line(&format!("Error: clicks beside the menu aren't seen: {e:#}")),
+            }
+        }
+    });
+    told.recv().await.is_ok()
+}
+
 /// The window system, for GPUI.
 pub fn platform() -> Rc<dyn gpui::Platform> {
     gpui_platform_linux::current_platform(false)

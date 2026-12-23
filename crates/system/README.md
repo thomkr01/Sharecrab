@@ -37,7 +37,7 @@ Linux.
 | `trash` | `can()`, `put(file)` |
 | `notices` | `can()`, `show(title, text, picture, clicked)` |
 | `front` | `can()`, `window()` |
-| `windows` | `can()`, `places()`, `front()`, `pointer()`, `Keyboard::give_to(window)` |
+| `windows` | `can()`, `places()`, `front()`, `pointer()`, `pressed()`, `Keyboard::give_to(window)` |
 | `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |
 | `install` | `program()`, `is_installed_copy()`, `install(folder)`, `update(package, sha256)`, `uninstall()` |
 

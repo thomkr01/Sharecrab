@@ -7,7 +7,11 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, InputFocus, KeyButMask, MapState, Window},
+    protocol::{
+        Event,
+        xinput::{self, ConnectionExt as _},
+        xproto::{Atom, AtomEnum, ConnectionExt as _, InputFocus, KeyButMask, MapState, Window},
+    },
     rust_connection::RustConnection,
 };
 
@@ -75,6 +79,24 @@ pub fn pointer() -> Result<(i32, i32)> {
     only_x11()?;
     let (connection, screen) = x11rb::connect(None)?;
     let root = connection.setup().roots[screen].root;
+    let at = connection.query_pointer(root)?.reply()?;
+    Ok((at.root_x.into(), at.root_y.into()))
+}
+
+/// Waits for the next press of a mouse button, wherever it is, and tells the place.
+pub fn pressed() -> Result<(i32, i32)> {
+    only_x11()?;
+    let (connection, screen) = x11rb::connect(None)?;
+    let root = connection.setup().roots[screen].root;
+    connection.xinput_xi_query_version(2, 2)?.reply()?;
+    let presses = xinput::EventMask {
+        deviceid: xinput::Device::ALL_MASTER.into(),
+        mask: vec![xinput::XIEventMask::RAW_BUTTON_PRESS],
+    };
+    connection
+        .xinput_xi_select_events(root, &[presses])?
+        .check()?;
+    while !matches!(connection.wait_for_event()?, Event::XinputRawButtonPress(_)) {}
     let at = connection.query_pointer(root)?.reply()?;
     Ok((at.root_x.into(), at.root_y.into()))
 }
