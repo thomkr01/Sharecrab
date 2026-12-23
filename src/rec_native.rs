@@ -649,10 +649,10 @@ pub(crate) mod mf {
         }
     }
 
-    /// The converter's encoder settings: best quality for the time and two B-pictures. Measured on
-    /// the converter test (PARITY.md): +0.05 dB at the same size on the graphics card's encoder;
-    /// a quality-based rate (rc=3) was worse.
-    const TUNED: &str = "qvs=100,b=2";
+    /// The converter's encoder settings: best quality for the time. No B-pictures: with them
+    /// Windows' writer gives pictures that stay up unevenly long each other's times, and two of them
+    /// were worth 0.05 dB (PARITY.md). A quality-based rate (rc=3) was worse.
+    const TUNED: &str = "qvs=100,b=0";
 
     /// The best Windows Media Audio type the encoder offers for 48 kHz stereo.
     fn wma_type(rate: u32) -> Result<IMFMediaType, String> {
@@ -1754,28 +1754,29 @@ pub(crate) mod mf {
     }
 
     /// A trim without encoding keeps every picture, also where they're stored out of order: by
-    /// Sharecrab's own writer, and by Windows' encoder on the processor with two B-pictures.
+    /// Sharecrab's own writer, and by Windows' encoder on the processor as it comes.
     #[test]
     fn a_trim_keeps_every_picture() {
         let _s = Session::start().unwrap();
         let shade = |n: i64| 20 + (n % 20 * 10) as u8;
-        for (name, software) in [("own", false), ("software", true)] {
+        // ("keyed" is stored in order, with a key picture every two seconds: to start from one.)
+        for name in ["own", "software", "keyed"] {
+            let (w, h, keyed) = (if name == "own" { 64 } else { 128 }, if name == "own" { 64 } else { 72 }, name == "keyed");
             let file = std::env::temp_dir().join(format!("sharecrab-trim-{name}-{}.mp4", crate::naming::random_u64()));
-            let writer = if software {
-                Writer::with(Target::File(&file), 64, 64, 30, 2000, None, 1, Setup { tuned: true, ..OURS })
-            } else {
-                Writer::new(&file, 64, 64, 30, 500, 1)
+            let writer = match name {
+                "own" => Writer::new(&file, w, h, 30, 500, 1),
+                _ => Writer::with(Target::File(&file), w, h, 30, 2000, None, 1, Setup { tuned: keyed, ..OURS }),
             };
             let writer = writer.unwrap();
             // Sound in every second half second, so that where it starts says whether it's in step.
             for n in 0..90i64 {
-                writer.write(&[shade(n), shade(n), shade(n), 255].repeat(64 * 64), n * 333_333, 333_333).unwrap();
+                writer.write(&[shade(n), shade(n), shade(n), 255].repeat((w * h) as usize), n * 333_333, 333_333).unwrap();
                 let v: i16 = if n / 15 % 2 == 1 { 16_000 } else { 0 };
                 let tone: Vec<i16> = (0..1600).flat_map(|k| [if k / 24 % 2 == 0 { v } else { -v }; 2]).collect();
                 writer.write_audio(0, n as u64 * 1600, &tone).unwrap();
             }
             writer.finish().unwrap();
-            assert!(out_of_order(&file) > 0, "{name}: stored in order, so this shows nothing");
+            assert!(keyed || out_of_order(&file) > 0, "{name}: stored in order, so this shows nothing");
             let copy = file.with_extension("copy.mp4");
             for (start, end) in [(0, i64::MAX), (0, 20_000_000), (22_000_000, i64::MAX)] {
                 let length = remux(&file, &copy, start, end).unwrap();
@@ -1818,7 +1819,7 @@ pub(crate) mod mf {
                 assert!((onset.unwrap() - picture).abs() < 0.08, "{what}: sound at {onset:?}, picture at {picture}");
             }
             // From a key picture in the middle, with its own sound: it still starts at once.
-            if software {
+            if keyed {
                 let mut times = Vec::new();
                 decode_from(&file, 0, |_, _, _, t| {
                     times.push(t);
