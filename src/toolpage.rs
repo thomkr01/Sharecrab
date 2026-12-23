@@ -1,11 +1,13 @@
-//! The Image and file tools page: pick a tool, pick files, run. The work happens on a background
-//! thread; results are saved as new files beside the originals.
+//! The Image and file tools page: pick a tool, pick files, run.
+//! The work happens on a background thread; results are saved as new files beside the originals.
+//! The page is made of the same cards as Settings.
 
 use crate::colorpick::{from_hsva, to_hsva};
 use crate::icons::{geo::*, *};
 use crate::imgtools as it;
 use crate::settings::Settings;
-use crate::ui::{ask, App};
+use crate::thumbs::Thumbs;
+use crate::ui::{action_row, ask, card_below, card_box, card_head, card_switch, file_line, human_size, preview, App, CARD_GAP, CARD_INDENT, CARD_ROUND};
 use gpui::{canvas, div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App as Cx, Context, Div, ElementId, MouseButton, Window};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
@@ -97,13 +99,97 @@ impl Tool {
             Tool::Network => "Network monitor",
             Tool::Colour => "Colour picker",
             Tool::Shorten => "Shorten a link",
-            Tool::VideoConvert => "Convert a video (MP4, WMV, GIF, WebP, PNG, WebM, AV1)",
+            Tool::VideoConvert => "Convert a video",
             Tool::Borderless => "Borderless windows",
         }
     }
 
-    fn one_file(self) -> bool {
+    pub(crate) fn one_file(self) -> bool {
         matches!(self, Tool::Metadata | Tool::Hash | Tool::VideoTrim | Tool::VideoGif | Tool::VideoSheet | Tool::GifTrim | Tool::VideoConvert)
+    }
+
+    /// The endings of the files it takes; none: any file.
+    pub(crate) fn takes(self) -> &'static [&'static str] {
+        if self.video() {
+            &crate::videothumb::EXTENSIONS
+        } else if self == Tool::GifTrim {
+            &["gif"]
+        } else if self.one_file() {
+            &[]
+        } else {
+            &["png", "jpg", "jpeg", "webp", "bmp", "gif"]
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        if self.video() || self == Tool::GifTrim {
+            "\u{E714}"
+        } else if matches!(self, Tool::Metadata | Tool::Hash | Tool::FolderList) {
+            "\u{E8A5}"
+        } else if self.no_files() {
+            "\u{E90F}"
+        } else {
+            "\u{EB9F}"
+        }
+    }
+
+    /// One line on what it does.
+    fn about(self) -> &'static str {
+        match self {
+            Tool::Resize => "Saves copies in another size.",
+            Tool::Thumbnail => "Saves small copies of pictures.",
+            Tool::Convert => "Saves copies as PNG, JPG, WebP, BMP or GIF.",
+            Tool::Combine => "Joins pictures into one.",
+            Tool::Split => "Cuts a picture into equal parts.",
+            Tool::Watermark => "Writes your text on copies of pictures.",
+            Tool::Effects => "Saves copies with an effect on them.",
+            Tool::Beautify => "Puts a picture on a background with round corners and a shadow.",
+            Tool::Compare => "Shows where two pictures of the same size differ.",
+            Tool::Icon => "Saves a picture as a Windows icon.",
+            Tool::Metadata => "Shows what a file says about itself.",
+            Tool::Strip => "Saves copies without the hidden details of a picture.",
+            Tool::Hash => "Shows a file's fingerprint and checks it against one you have.",
+            Tool::FolderList => "Writes out what a folder holds.",
+            Tool::VideoTrim => "Keeps one part of a video, without making it again.",
+            Tool::VideoGif => "Saves a part of a video as a GIF.",
+            Tool::VideoSheet => "Puts pictures from across a video on one sheet.",
+            Tool::GifTrim => "Keeps one part of a GIF.",
+            Tool::Clipboard => "Shows what is on the clipboard.",
+            Tool::Window => "Shows the facts of a window.",
+            Tool::Background => "Cuts the subject out of a picture.",
+            Tool::Network => "Watches how your network answers.",
+            Tool::Colour => "Picks a colour and shows its values.",
+            Tool::Shorten => "Makes a long link short.",
+            Tool::VideoConvert => "Saves a copy as MP4, WMV, GIF, WebP, PNG, WebM or AV1.",
+            Tool::Borderless => "Takes the title bar and edges off a window.",
+        }
+    }
+
+    /// What the button that does it says.
+    fn verb(self) -> &'static str {
+        match self {
+            Tool::Resize => "Resize",
+            Tool::Thumbnail => "Make thumbnails",
+            Tool::Convert | Tool::VideoConvert => "Convert",
+            Tool::Combine => "Combine",
+            Tool::Split => "Split",
+            Tool::Watermark => "Add watermark",
+            Tool::Effects => "Apply effect",
+            Tool::Beautify => "Beautify",
+            Tool::Compare => "Compare",
+            Tool::Icon => "Make icon",
+            Tool::Metadata => "Show details",
+            Tool::Strip => "Remove details",
+            Tool::Hash => "Check fingerprint",
+            Tool::FolderList => "List contents",
+            Tool::VideoTrim | Tool::GifTrim => "Trim",
+            Tool::VideoGif => "Make GIF",
+            Tool::VideoSheet => "Make sheet",
+            Tool::Clipboard => "Show clipboard",
+            Tool::Window => "Inspect",
+            Tool::Background => "Remove background",
+            Tool::Network | Tool::Colour | Tool::Shorten | Tool::Borderless => "Run",
+        }
     }
 
     /// Works without choosing files.
@@ -120,6 +206,8 @@ impl Tool {
 struct Outcome {
     running: bool,
     files: Vec<PathBuf>,
+    /// The size of each result's original, when each file gave one result.
+    before: Vec<u64>,
     text: String,
     error: Option<String>,
 }
@@ -127,6 +215,8 @@ struct Outcome {
 pub struct ToolPage {
     pub tool: Tool,
     files: Vec<PathBuf>,
+    /// Size and measures of the files shown, read once.
+    known: std::collections::HashMap<PathBuf, (u64, Option<(u32, u32)>)>,
     w: u32,
     h: u32,
     format: &'static str,
@@ -175,6 +265,7 @@ impl Default for ToolPage {
         ToolPage {
             tool: Tool::Resize,
             files: Vec::new(),
+            known: Default::default(),
             w: 1280,
             h: 0,
             format: "png",
@@ -214,8 +305,48 @@ impl Default for ToolPage {
 }
 
 impl ToolPage {
-    /// The page: the chosen tool with its choices and result.
-    pub fn show(&mut self, s: &Settings, wake: &Wake, _: &mut Window, cx: &mut Context<App>) -> AnyElement {
+    /// The page: the chosen tool, its files, its choices, the button and the results.
+    pub fn show(&mut self, s: &Settings, wake: &Wake, thumbs: &mut Thumbs, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
+        let mut page = col().w_full().child(self.tool_card(cx));
+        let live = matches!(self.tool, Tool::Network | Tool::Colour | Tool::Shorten | Tool::Borderless);
+        if !live && !self.tool.no_files() {
+            page = page.child(self.file_card(thumbs, window.scale_factor(), cx));
+        }
+        page = page.children(self.options(s, wake, cx));
+        if let Some(live) = self.live(wake, cx) {
+            page = page.child(card_box().child(live));
+        }
+        if matches!(self.tool, Tool::Network | Tool::Colour | Tool::Borderless) {
+            return page.into_any_element();
+        }
+        let Ok(d) = self.done.lock() else { return page.into_any_element() };
+        // (Shorten has its own button.)
+        if self.tool != Tool::Shorten {
+            let w = wake.clone();
+            let old = d.files.clone();
+            let go = App::on(cx, move |app, _, cx| {
+                // A result may get the name an earlier, deleted one had: its picture is read anew.
+                old.iter().for_each(|f| app.thumbs.forget(&f.to_string_lossy(), cx));
+                app.tool_page.run(w.clone());
+            });
+            let ready = !d.running && (!self.files.is_empty() || self.tool.no_files());
+            let button = btn(self.tool.verb()).id("run-tool").main().size(110.0, 32.0).enabled(ready).click(go);
+            page = page.child(action_row(button, self.saves()));
+        }
+        if d.running {
+            page = page.child(card_box().child(card_head("\u{E895}", "Working\u{2026}", self.tool.about())));
+        }
+        if let Some(e) = &d.error {
+            page = page.child(card_box().child(row().gap(px(CARD_GAP)).child(icon("\u{E783}", 20.0, pal().red)).child(text(e.clone()).text_color(pal().red))));
+        }
+        if !d.running && (!d.files.is_empty() || !d.text.is_empty()) {
+            page = page.child(result_card(&d, thumbs, window.scale_factor()));
+        }
+        page.into_any_element()
+    }
+
+    /// The tool in use, and the list to change it.
+    fn tool_card(&self, cx: &Context<App>) -> Div {
         let which = dropdown(
             "which-tool",
             Tool::ALL.map(Tool::label),
@@ -232,72 +363,89 @@ impl ToolPage {
                 }
             }),
         )
-        .width(320.0);
-        let live = matches!(self.tool, Tool::Network | Tool::Colour | Tool::Shorten | Tool::Borderless);
-        let files = (!live).then(|| if self.tool.no_files() { text("Nothing to choose: press Run.") } else { wrap().child(self.choose(cx)).child(text("or drop them on the window")) });
-        let mut page = col()
-            .items_start()
-            .child(which)
-            .children(files.map(|d| d.mt(px(6.0))))
-            .children(self.files.iter().take(8).map(|f| small(f.display().to_string()).text_color(pal().text).max_w_full()))
-            .children((self.files.len() > 8).then(|| small(format!("… and {} more", self.files.len() - 8)).text_color(pal().text)))
-            .children(self.options(s, wake, cx).map(|d| d.w_full().mt(px(6.0))))
-            .children(self.live(wake, cx).map(|d| d.mt(px(6.0))));
-        if matches!(self.tool, Tool::Network | Tool::Colour | Tool::Borderless) {
-            return page.into_any_element();
-        }
-        let Ok(d) = self.done.lock() else { return page.into_any_element() };
-        let w = wake.clone();
-        page = page
-            // (Shorten has its own button.)
-            .children((self.tool != Tool::Shorten).then(|| div().mt(px(6.0)).child(btn("Run").enabled(!d.running && (!self.files.is_empty() || self.tool.no_files())).click(act(cx, move |t| t.run(w.clone()))))))
-            .children(d.running.then(|| text("Working…")))
-            .children(d.error.clone().map(|e| text(e).text_color(pal().red)));
-        for (i, f) in d.files.iter().enumerate() {
-            let (a, b) = (f.clone(), f.clone());
-            page = page.child(
-                wrap()
-                    .child(text(f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
-                    .child(btn("Open").id(("open", i)).small().click(move |_, _| crate::tasks::open_path(&a)))
-                    .child(btn("Show in folder").id(("folder", i)).small().click(move |_, _| crate::tasks::show_in_folder(&b))),
-            );
-        }
-        if !d.text.is_empty() {
-            let t = d.text.clone();
-            page = page
-                .child(btn("Copy").click(move |_, _| { crate::tasks::copy_text(&t); }))
-                .child(mono().w_full().child(field("tool-text", d.text.clone(), |_, _, _| {}).rows(1, usize::MAX).font_size(MONO).bare().fixed()));
-        }
-        page.into_any_element()
+        .says("Change tool")
+        .width(130.0);
+        card_box().child(row().gap(px(CARD_GAP)).child(card_head(self.tool.icon(), self.tool.label(), self.tool.about())).child(which))
     }
 
-    /// The button that asks for the files (or the folder).
+    /// The chosen files, and the button to choose them.
+    fn file_card(&mut self, thumbs: &mut Thumbs, scale: f32, cx: &mut Context<App>) -> Div {
+        let tool = self.tool;
+        let folder = tool == Tool::FolderList;
+        let buttons = row().flex_none().child(self.choose(cx));
+        match self.files.len() {
+            0 => {
+                let title = if folder { "No folder chosen" } else if tool.one_file() { "No file chosen" } else { "No files chosen" };
+                let sub = if folder { "Choose one, or drop it on the window." } else { "Or drop them on the window." };
+                card_box().child(row().gap(px(CARD_GAP)).child(card_head(tool.icon(), title, sub)).child(buttons))
+            }
+            1 => {
+                let file = self.files[0].clone();
+                let facts = self.facts(&file, thumbs);
+                let picture = preview(thumbs, &file, 132.0, 74.0, scale, tool.icon());
+                let drop = btn("\u{2715}").id("drop-file").tip("Take it away").click(act(cx, |t| t.set_files(Vec::new())));
+                card_box().child(file_line(picture, file_name(&file), facts, buttons.child(drop)))
+            }
+            n => {
+                let mut card = card_box().child(row().gap(px(CARD_GAP)).child(card_head(tool.icon(), &format!("{n} files"), "In the order they're listed.")).child(buttons));
+                for (i, file) in self.files.clone().into_iter().take(8).enumerate() {
+                    let facts = self.facts(&file, thumbs);
+                    let picture = preview(thumbs, &file, 56.0, 32.0, scale, tool.icon());
+                    let name = div().flex_1().min_w_0().truncate().child(file_name(&file));
+                    let drop = btn("\u{2715}").id(("drop-file", i)).small().tip("Take it away").click(act(cx, move |t| {
+                        if i < t.files.len() {
+                            t.files.remove(i);
+                        }
+                    }));
+                    card = card.child(row().mt(px(6.0)).gap(px(12.0)).child(picture).child(name).child(small(facts).flex_none()).child(drop));
+                }
+                card.children((n > 8).then(|| small(format!("\u{2026} and {} more", n - 8)).mt(px(6.0))))
+            }
+        }
+    }
+
+    /// "1:24 · 1920 × 1080 · 38.2 MB", as far as known.
+    fn facts(&mut self, file: &Path, thumbs: &Thumbs) -> String {
+        if file.is_dir() {
+            return file.display().to_string();
+        }
+        let (bytes, size) = *self.known.entry(file.to_path_buf()).or_insert_with(|| (std::fs::metadata(file).map(|m| m.len()).unwrap_or(0), image::image_dimensions(file).ok()));
+        let video = thumbs.facts(&file.to_string_lossy());
+        let size = video.map(|v| (v.width, v.height)).or(size);
+        let parts = [video.filter(|v| v.seconds > 0.0).map(|v| v.length()), size.map(|(w, h)| format!("{w} \u{00D7} {h}")), Some(human_size(bytes))];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" \u{00B7} ")
+    }
+
+    /// What the button is about to save.
+    fn saves(&self) -> Option<String> {
+        let first = self.files.first()?;
+        let (what, ext) = match self.tool {
+            Tool::VideoConvert => ("converted", crate::convert::Format::ALL.get(self.vformat)?.ext()),
+            Tool::VideoTrim => ("trimmed", "mp4"),
+            Tool::VideoGif => ("GIF", "gif"),
+            Tool::VideoSheet => ("sheet", "png"),
+            Tool::GifTrim => ("trimmed", "gif"),
+            Tool::Metadata | Tool::Hash | Tool::FolderList | Tool::Compare => return None,
+            _ => return Some("Saves new files beside the originals.".into()),
+        };
+        Some(format!("Saves \u{201C}{}\u{201D} beside the original.", file_name(&it::beside(first, what, ext))))
+    }
+
+    /// The button that asks for the files (or the folder) on the disk.
     fn choose(&self, cx: &Context<App>) -> Btn {
         let tool = self.tool;
         if tool == Tool::FolderList {
-            return btn("Choose a folder…").click(App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().pick_folder(), |app, d, _| app.tool_page.files = vec![d])));
+            return btn("Choose a folder…").click(App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().pick_folder(), |app, d, _| app.tool_page.set_files(vec![d]))));
         }
         btn("Choose files…").click(App::on(cx, move |_, _, cx| {
             let question = move || {
                 let d = rfd::FileDialog::new();
-                let d = if tool.video() {
-                    d.add_filter("Videos", &["mp4", "m4v", "mov", "wmv", "avi", "mkv", "webm"])
-                } else if tool == Tool::GifTrim {
-                    d.add_filter("GIFs", &["gif"])
-                } else if tool.one_file() {
-                    d
-                } else {
-                    d.add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
-                };
-                d.pick_files()
+                let takes = tool.takes();
+                let kind = if tool.video() { "Videos" } else if tool == Tool::GifTrim { "GIFs" } else { "Pictures" };
+                let d = if takes.is_empty() { d } else { d.add_filter(kind, takes) };
+                if tool.one_file() { d.pick_file().map(|f| vec![f]) } else { d.pick_files() }
             };
-            ask(cx, question, |app, f, _| {
-                let t = &mut app.tool_page;
-                t.files = f;
-                if t.tool.one_file() {
-                    t.files.truncate(1);
-                }
-            });
+            ask(cx, question, |app, f, _| app.tool_page.set_files(f));
         }))
     }
 
@@ -411,17 +559,71 @@ impl ToolPage {
         })
     }
 
-    /// The tool's own choices.
-    fn options(&mut self, s: &Settings, wake: &Wake, cx: &mut Context<App>) -> Option<Div> {
+    /// The tool's own choices, each group in a card.
+    fn options(&mut self, s: &Settings, wake: &Wake, cx: &mut Context<App>) -> Vec<Div> {
+        #[cfg(windows)]
+        if self.tool == Tool::VideoConvert {
+            return self.video_cards(s, wake, cx);
+        }
+        let (title, sub) = match self.tool {
+            Tool::Background => ("Model", "The file that finds the subject."),
+            Tool::Resize | Tool::Thumbnail => ("Size", "0 keeps the shape."),
+            Tool::Convert => ("Format", "What the copies are saved as."),
+            Tool::Combine => ("Layout", "How the pictures are joined."),
+            Tool::Split | Tool::VideoSheet => ("Grid", "How many across and down."),
+            Tool::Watermark => ("Text", "What to write, how large and how strong."),
+            Tool::Effects => ("Effect", "What to do to the pictures."),
+            Tool::Beautify => ("Look", "The room around the picture, its corners and the background colours."),
+            Tool::Compare => ("Two pictures", "They must be of the same size."),
+            Tool::Hash => ("Expected fingerprint", "Optional: paste one to check the file against it."),
+            Tool::VideoTrim | Tool::GifTrim => ("Part to keep", "In seconds."),
+            Tool::VideoGif => ("Part and size", "Width 0 keeps the size."),
+            Tool::Window => ("What to look at", "One window, or all of them."),
+            _ => return Vec::new(),
+        };
+        let icon = self.tool.icon();
+        self.choices(s, cx).map(|body| card_below(icon, title, sub, body)).into_iter().collect()
+    }
+
+    /// The video converter's cards: format and quality, size and part, sound or pictures a second.
+    #[cfg(windows)]
+    fn video_cards(&mut self, s: &Settings, wake: &Wake, cx: &mut Context<App>) -> Vec<Div> {
+        use crate::convert::{Format, QUALITY};
+        let cx = &*cx;
+        let f = Format::ALL[self.vformat];
+        if f == Format::Av1 {
+            // (Also when the graphics card makes it: it may refuse this video.)
+            self.ffmpeg = crate::record::find_ffmpeg(&s.ffmpeg_path);
+        }
+        let w = wake.clone();
+        let note = (f.needs_ffmpeg(move || w.wake()) == Some(true)).then(|| match &self.ffmpeg {
+            Some(p) => small(format!("Made with ffmpeg: {}", p.display())).text_color(pal().text),
+            None => text("This graphics card can't make AV1, so it needs ffmpeg, and none was found (Settings \u{203A} Screen recording).").text_color(pal().red),
+        });
+        let which = dropdown("video-format", Format::ALL.map(Format::label), Some(self.vformat), put(cx, |t, i| t.vformat = i)).width(220.0);
+        let quality = (!f.animation()).then(|| wrap().children(QUALITY.iter().enumerate().map(|(i, q)| btn(q.0).choice(self.vquality == i).click(act(cx, move |t| t.vquality = i)))));
+        let sub = if f.animation() { "GIF, WebP and PNG are moving pictures, without sound." } else { "Higher quality makes a bigger file." };
+        let under = col().children(quality).children(note);
+        let format = card_box()
+            .child(row().gap(px(CARD_GAP)).child(card_head("\u{E8B9}", "Format and quality", sub)).child(which))
+            .child(div().mt(px(CARD_ROUND)).pl(px(CARD_INDENT)).child(under));
+        let (from, to) = (self.from, self.to);
+        let width = wrap().child(text("Width")).child(num("vwidth", self.vwidth as f64, 0.0..=8192.0, put(cx, |t, v: f64| t.vwidth = v as u32)).boxed());
+        let size = card_below("\u{E740}", "Size and part", "Width 0 keeps the size. Times are in seconds.", span(width, from, to, cx));
+        let last = if f.animation() {
+            card_below("\u{E916}", "Pictures a second", "More makes it smoother and bigger.", num("fps", self.fps, 1.0..=60.0, put(cx, |t, v| t.fps = v)).tenths().boxed())
+        } else {
+            card_switch("sound", "\u{E767}", "Sound", "Keep the video's sound.", self.sound, put(cx, |t, v| t.sound = v))
+        };
+        vec![format, size, last]
+    }
+
+    /// The controls of the other tools.
+    fn choices(&mut self, s: &Settings, cx: &mut Context<App>) -> Option<Div> {
         let cx = &*cx;
         let line = wrap();
         let whole = |id: &'static str, v: u32, range: std::ops::RangeInclusive<f64>, at: fn(&mut ToolPage) -> &mut u32| num(id, v as f64, range, put(cx, move |t, v: f64| *at(t) = v as u32)).boxed();
-        let seconds = |id: &'static str, v: f64, at: fn(&mut ToolPage) -> &mut f64| num(id, v, 0.0..=86_400.0, put(cx, move |t, v| *at(t) = v)).step(0.1).suffix(" s");
         let (from, to) = (self.from, self.to);
-        let span = |d: Div| {
-            let to = seconds("to", to, |t| &mut t.to).fmt(|v| if v <= 0.0 { "the end".into() } else { format!("{v:.1} s") });
-            d.child(text("From")).child(seconds("from", from, |t| &mut t.from).boxed()).child(text("to")).child(to.boxed())
-        };
         let rate = self.fps;
         let fps = |most: f64| num("fps", rate, 1.0..=most, put(cx, |t, v| t.fps = v)).tenths().boxed();
         Some(match self.tool {
@@ -489,31 +691,8 @@ impl ToolPage {
                 })),
             Tool::Compare => line.child(text("Choose exactly two pictures of the same size.")),
             Tool::Hash => line.child(text("Expected (optional)")).child(field("expected", self.expected.clone(), put(cx, |t, v| t.expected = v)).width(280.0)),
-            Tool::VideoTrim | Tool::GifTrim => span(line),
-            Tool::VideoGif => span(line).child(text("Frames a second")).child(fps(50.0)).child(text("Width (0 = as it is)")).child(whole("width", self.w, 0.0..=4000.0, |t| &mut t.w)),
-            #[cfg(windows)]
-            Tool::VideoConvert => {
-                use crate::convert::{Format, QUALITY};
-                let f = Format::ALL[self.vformat];
-                let first = line
-                    .child(dropdown("video-format", Format::ALL.map(Format::label), Some(self.vformat), put(cx, |t, i| t.vformat = i)).width(300.0))
-                    .child(text("Quality"))
-                    .when(!f.animation(), |d| d.children(QUALITY.iter().enumerate().map(|(i, q)| btn(q.0).choice(self.vquality == i).click(act(cx, move |t| t.vquality = i)))));
-                let then = span(wrap().child(text("Width (0 = as it is)")).child(whole("vwidth", self.vwidth, 0.0..=8192.0, |t| &mut t.vwidth)));
-                let mut then = if f.animation() { then.child(text("Pictures a second")).child(fps(60.0)) } else { then.child(check("sound", self.sound, "Sound", put(cx, |t, v| t.sound = v))) };
-                let w = wake.clone();
-                if f == Format::Av1 {
-                    // (Also when the graphics card makes it: it may refuse this video.)
-                    self.ffmpeg = crate::record::find_ffmpeg(&s.ffmpeg_path);
-                }
-                if f.needs_ffmpeg(move || w.wake()) == Some(true) {
-                    then = then.child(match &self.ffmpeg {
-                        Some(p) => small(format!("Made with ffmpeg: {}", p.display())).text_color(pal().text),
-                        None => text("This graphics card can't make AV1, so it needs ffmpeg, and none was found (Settings \u{203A} Screen recording).").text_color(pal().red),
-                    });
-                }
-                col().child(first).child(then)
-            }
+            Tool::VideoTrim | Tool::GifTrim => span(line, from, to, cx),
+            Tool::VideoGif => span(line, from, to, cx).child(text("Frames a second")).child(fps(50.0)).child(text("Width (0 = as it is)")).child(whole("width", self.w, 0.0..=4000.0, |t| &mut t.w)),
             Tool::Window => line
                 .child(btn("The window in front 3 seconds after Run").choice(self.later).click(act(cx, |t| t.later = true)))
                 .child(btn("Every window on screen").choice(!self.later).click(act(cx, |t| t.later = false))),
@@ -526,9 +705,24 @@ impl ToolPage {
             self.files.clear();
         }
         self.files.extend(files);
+        self.keep_one();
     }
 
-    fn run(&mut self, wake: Wake) {
+    /// The files to work on, in place of those chosen before.
+    pub fn set_files(&mut self, files: Vec<PathBuf>) {
+        self.files = files;
+        self.known.clear();
+        self.keep_one();
+    }
+
+    /// A tool for one file keeps the last one given.
+    fn keep_one(&mut self) {
+        if self.tool.one_file() && self.files.len() > 1 {
+            self.files.drain(..self.files.len() - 1);
+        }
+    }
+
+    pub fn run(&mut self, wake: Wake) {
         let done = self.done.clone();
         if let Ok(mut d) = done.lock() {
             *d = Outcome { running: true, ..Default::default() };
@@ -565,8 +759,12 @@ impl ToolPage {
         };
         crate::tasks::spawn(move || {
             let mut out = Outcome::default();
+            let sizes: Vec<u64> = job.files.iter().map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).collect();
             if let Err(e) = job.run(&mut out) {
                 out.error = Some(e);
+            }
+            if out.files.len() == sizes.len() {
+                out.before = sizes;
             }
             if let Ok(mut d) = done.lock() {
                 *d = out;
@@ -574,6 +772,13 @@ impl ToolPage {
             wake.wake();
         });
     }
+}
+
+/// "From [..] to [..]", added to a row.
+fn span(d: Div, from: f64, to: f64, cx: &Context<App>) -> Div {
+    let seconds = |id: &'static str, v: f64, at: fn(&mut ToolPage) -> &mut f64| num(id, v, 0.0..=86_400.0, put(cx, move |t, v| *at(t) = v)).step(0.1).suffix(" s");
+    let to = seconds("to", to, |t| &mut t.to).fmt(|v| if v <= 0.0 { "the end".into() } else { format!("{v:.1} s") });
+    d.child(text("From")).child(seconds("from", from, |t| &mut t.from).boxed()).child(text("to")).child(to.boxed())
 }
 
 /// What a button does to the tool page, and a control that gives a value.
@@ -588,6 +793,45 @@ const MONO: f32 = 13.0;
 /// Letters of one width.
 fn mono() -> Div {
     div().font_family("Consolas").text_size(px(MONO))
+}
+
+fn file_name(f: &Path) -> String {
+    f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.display().to_string())
+}
+
+/// What a run made: a line for each file, what it says, and what to do with it.
+fn result_card(d: &Outcome, thumbs: &mut Thumbs, scale: f32) -> Div {
+    let mut card = card_box();
+    let one_line = d.text.trim_end().lines().count() <= 1;
+    let copy = (!d.text.is_empty()).then(|| {
+        let t = d.text.clone();
+        btn(if d.files.is_empty() { "Copy text" } else { "Copy details" }).id("copy-result").click(move |_, _| {
+            crate::tasks::copy_text(&t);
+        })
+    });
+    // With one result its details are copied from the same row as it's opened.
+    let mut copy = copy;
+    for (i, f) in d.files.iter().enumerate() {
+        let (a, b) = (f.clone(), f.clone());
+        let size = std::fs::metadata(f).map(|m| human_size(m.len())).unwrap_or_default();
+        let size = d.before.get(i).map_or(size.clone(), |was| format!("{} \u{2192} {size}", human_size(*was)));
+        let picture = preview(thumbs, f, 96.0, 54.0, scale, "\u{E8A5}");
+        let buttons = row()
+            .flex_none()
+            .child(btn("Open").id(("open", i)).click(move |_, _| crate::tasks::open_path(&a)))
+            .child(btn("Show in folder").id(("folder", i)).click(move |_, _| crate::tasks::show_in_folder(&b)))
+            .children(if d.files.len() == 1 { copy.take() } else { None });
+        card = card.child(file_line(picture, file_name(f), size, buttons).when(i > 0, |d| d.mt(px(CARD_ROUND))));
+    }
+    if !d.text.is_empty() {
+        let says = if one_line {
+            small(d.text.trim_end().to_string()).text_color(pal().text).into_any_element()
+        } else {
+            mono().w_full().child(field("tool-text", d.text.clone(), |_, _, _| {}).rows(1, usize::MAX).font_size(MONO).bare().fixed()).into_any_element()
+        };
+        card = card.child(div().w_full().when(!d.files.is_empty(), |d| d.mt(px(CARD_ROUND))).child(says));
+    }
+    card.children(copy.map(|c| row().mt(px(CARD_ROUND)).child(c)))
 }
 
 /// One place of the network monitor: how it answers, and the last two minutes.

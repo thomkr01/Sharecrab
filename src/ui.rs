@@ -193,7 +193,7 @@ pub struct App {
     gone: std::collections::HashSet<String>,
     /// What `gone` was looked up for: how many items, and the newest.
     looked: (usize, Option<u64>),
-    thumbs: Thumbs,
+    pub(crate) thumbs: Thumbs,
     /// Keys go here while no text box has them.
     focus: FocusHandle,
     page: Page,
@@ -696,6 +696,13 @@ impl App {
                 app.page = Page::Tools;
                 if let Some(t) = p[6..].parse::<usize>().ok().and_then(|i| crate::toolpage::Tool::ALL.get(i)) {
                     app.tool_page.tool = *t;
+                }
+                // With files chosen ("a;b"), or with the button pressed.
+                if let Ok(f) = std::env::var("SHARECRAB_PREVIEW_FILES") {
+                    app.tool_page.set_files(f.split(';').map(PathBuf::from).collect());
+                }
+                if std::env::var("SHARECRAB_PREVIEW_LOOK").as_deref() == Ok("run") {
+                    app.tool_page.run(app.shared.wake.clone());
                 }
             }
             Ok("dest-cloud") => {
@@ -1839,7 +1846,6 @@ impl App {
 
     /// A page: a header with its icon and title, then its contents.
     fn page_view(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal();
         let page = self.page;
         if in_settings(page) {
             return self.settings_view(s, window, cx);
@@ -1849,28 +1855,8 @@ impl App {
         let label = if to == page { "Back".to_string() } else { format!("Back to {}", to.title()) };
         let tip = if to == page { "Back to how this page was (mouse back button, Esc or Alt+Left)" } else { "Mouse back button, Esc or Alt+Left" };
         let back = App::on(cx, |app, _, _| app.go_back());
-        let bar = row()
-            .flex_none()
-            .h(px(32.0))
-            .pl(px(2.0))
-            .pr(px(8.0))
-            .child(icon(page.icon(), 20.0, p.accent))
-            .child(text(page.title()).text_size(px(22.0)).line_height(px(28.0)).flex_1().min_w_0().truncate())
-            .child(
-                reach(row().id("back").relative())
-                    .flex_none()
-                    .h(px(28.0))
-                    .px(px(12.0))
-                    .rounded(px(6.0))
-                    .bg(p.tile)
-                    .hover(move |d| d.bg(p.tile_hover))
-                    .cursor_pointer()
-                    .text_size(px(13.0))
-                    .child(icon("\u{E72B}", 12.0, p.text))
-                    .child(label)
-                    .on_click(move |_, w, cx| back(w, cx))
-                    .tip(tip),
-            );
+        let back = bar_button("back", "\u{E72B}", label).on_click(move |_, w, cx| back(w, cx)).tip(tip);
+        let bar = page_bar(page.icon(), page.title().to_string(), vec![back.into_any_element()]);
         // Pages with their own scrolling list use the whole area; the rest scroll as one.
         let whole = matches!(page, Page::History | Page::Editor | Page::Stats);
         let body = self.page_body(page, s, window, cx);
@@ -1879,7 +1865,7 @@ impl App {
         } else {
             scroll(format!("page-{}", page.title()), div().max_w(px(760.0)).pt(px(4.0)).pb(px(16.0)).child(body)).into_any_element()
         };
-        div().flex().flex_col().size_full().min_h_0().child(bar).child(div().flex_none().h(px(1.0)).my(px(4.0)).mr(px(8.0)).bg(p.sep)).child(body).into_any_element()
+        under_bar(bar).child(body).into_any_element()
     }
 
     /// The contents of one page, drawn in the main area in place of the picture grid.
@@ -1896,7 +1882,7 @@ impl App {
             Page::Compare if cfg!(debug_assertions) => self.compare_page(window, cx),
             Page::Tools => {
                 let mut tools = std::mem::take(&mut self.tool_page);
-                let out = tools.show(s, &self.shared.wake, window, cx);
+                let out = tools.show(s, &self.shared.wake, &mut self.thumbs, window, cx);
                 self.tool_page = tools;
                 out
             }
@@ -2143,34 +2129,42 @@ fn page_row(id: impl Into<ElementId>, at: f32, i: &str, label: &str, current: bo
 /// The size of the icons on cards: one of the sizes Windows' icon font is designed on (as Windows'
 /// own settings cards use), so its lines fall on whole pixels.
 const CARD_ICON: f32 = 20.0;
+/// A card's rounding, the room between its parts, its title's size, and where controls under the
+/// title start.
+pub(crate) const CARD_ROUND: f32 = 6.0;
+pub(crate) const CARD_GAP: f32 = 16.0;
+pub(crate) const CARD_TITLE: f32 = 14.5;
+pub(crate) const CARD_INDENT: f32 = 40.0;
+/// A gallery tile's rounding.
+const TILE_ROUND: f32 = 4.0;
 
 pub(crate) fn card_box() -> Div {
     let p = pal();
-    div().relative().flex_none().w_full().mb(px(6.0)).px(px(16.0)).py(px(12.0)).rounded(px(6.0)).bg(p.tile).border_1().border_color(p.sep)
+    div().relative().flex_none().w_full().mb(px(CARD_ROUND)).px(px(CARD_GAP)).py(px(12.0)).rounded(px(CARD_ROUND)).bg(p.tile).border_1().border_color(p.sep)
 }
 
-fn card_head(i: &str, title: &str, sub: &str) -> Div {
+pub(crate) fn card_head(i: &str, title: &str, sub: &str) -> Div {
     head(icon(i, CARD_ICON, pal().text).ml(px(2.0)), title, sub)
 }
 
 fn head(first: impl IntoElement, title: &str, sub: &str) -> Div {
-    let lines = col().flex_1().min_w_0().gap(px(3.0)).child(text(title.to_string()).text_size(px(14.5))).children((!sub.is_empty()).then(|| small(sub.to_string()).line_height(px(16.0))));
+    let lines = col().flex_1().min_w_0().gap(px(3.0)).child(text(title.to_string()).text_size(px(CARD_TITLE))).children((!sub.is_empty()).then(|| small(sub.to_string()).line_height(px(16.0))));
     row().flex_1().min_w_0().gap(px(18.0)).child(first).child(lines)
 }
 
 /// A card: an icon, a title with a line under it, and something on the right.
 fn card(i: &str, title: &str, sub: &str, right: impl IntoElement) -> Div {
-    setsearch::setting(title, sub, card_box().child(row().gap(px(16.0)).child(card_head(i, title, sub)).child(row().flex_none().child(right))))
+    setsearch::setting(title, sub, card_box().child(row().gap(px(CARD_GAP)).child(card_head(i, title, sub)).child(row().flex_none().child(right))))
 }
 
 /// One setting as a card with an On/Off switch on the right.
-fn card_switch(id: &'static str, i: &str, title: &str, sub: &str, on: bool, set: impl Fn(bool, &mut Window, &mut Cx) + 'static) -> Div {
+pub(crate) fn card_switch(id: &'static str, i: &str, title: &str, sub: &str, on: bool, set: impl Fn(bool, &mut Window, &mut Cx) + 'static) -> Div {
     card(i, title, sub, switch(id, on, set))
 }
 
 /// A card whose controls sit under its title (a row of buttons, a list of choices).
-fn card_below(i: &str, title: &str, sub: &str, body: impl IntoElement) -> Div {
-    setsearch::setting(title, sub, card_box().child(card_head(i, title, sub)).child(div().mt(px(8.0)).pl(px(40.0)).child(body)))
+pub(crate) fn card_below(i: &str, title: &str, sub: &str, body: impl IntoElement) -> Div {
+    setsearch::setting(title, sub, card_box().child(card_head(i, title, sub)).child(div().mt(px(8.0)).pl(px(CARD_INDENT)).child(body)))
 }
 
 /// A card that opens something when clicked (the arrow on the right says so).
@@ -4055,7 +4049,8 @@ pub(crate) mod capture_review {
 }
 
 mod parts;
-use parts::with_length;
+use parts::{bar_button, page_bar, under_bar, with_length};
+pub(crate) use parts::{action_row, file_line, preview};
 
 mod home {
     //! The menu, the gallery, the history and the messages in the corner.
@@ -4449,8 +4444,7 @@ mod home {
             if found.is_empty() {
                 return page.child(weak("Nothing matches the search.")).into_any_element();
             }
-            let h = if w <= TILE_W { TILE_H } else { w * 0.78 + 26.0 };
-            let cols = (((room + TILE_GAP + 0.5) / (w + TILE_GAP)).floor() as usize).max(1);
+            let (_, h, cols) = grid(room);
             let count = found.len().div_ceil(cols);
             let rows = cx.processor(move |app, rows: std::ops::Range<usize>, window, cx| {
                 rows.map(|r| {
@@ -4470,13 +4464,19 @@ mod home {
 
         /// The items the search finds, newest first (their places in the list).
         fn found(&mut self, cx: &mut Context<Self>) -> std::rc::Rc<Vec<usize>> {
-            if !self.filter.trim().is_empty() {
+            let filter = self.filter.clone();
+            self.found_for(&filter, cx)
+        }
+
+        /// The same for any words typed.
+        pub(super) fn found_for(&mut self, filter: &str, cx: &mut Context<Self>) -> std::rc::Rc<Vec<usize>> {
+            if !filter.trim().is_empty() {
                 if let Some(since) = self.search.to_load() {
                     let index = self.index.clone();
                     in_background(cx, move || Some(index.texts()), move |app, texts, _| app.search.loaded(since, texts));
                 }
             }
-            self.search.find(&self.filter, &self.items, self.items.1)
+            self.search.find(filter, &self.items, self.items.1)
         }
 
         /// How many are shown, of how many.
@@ -4515,8 +4515,8 @@ mod home {
                 .into_any_element()
         }
 
-        /// One picture tile: click to pick, drag out to copy the file wherever it's dropped.
-        fn tile(&mut self, it: Item, w: f32, h: f32, window: &Window, cx: &mut Context<Self>) -> Popup {
+        /// A tile's name and picture, with its edge.
+        pub(super) fn tile_face(&mut self, it: &Item, w: f32, h: f32, picked: bool, window: &Window) -> Stateful<Div> {
             let p = pal();
             let (pic_w, pic_h) = (w - 6.0, h - 29.0);
             let missing = self.gone.contains(&it.path);
@@ -4544,7 +4544,38 @@ mod home {
                 }
             };
             let online = !it.url.is_empty();
-            let link = online.then(|| {
+            // In the middle of the tile, unless a long one needs all the room up to the link.
+            let name = div()
+                .absolute()
+                .top(px(NAME_TOP))
+                .left(px(NAME_SIDE))
+                .right(px(NAME_SIDE))
+                .h(px(NAME_H))
+                .flex()
+                .child(div().flex_1())
+                .child(div().min_w_0().text_size(px(13.5)).line_height(px(NAME_H)).truncate().child(it.file_name()))
+                .child(div().flex_1().when(online, |d| d.min_w(px(LINK_W + NAME_SIDE))));
+            div()
+                .id("tile")
+                .relative()
+                .flex_none()
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(TILE_ROUND))
+                .bg(p.tile)
+                .hover(move |d| d.bg(p.tile_hover))
+                .child(name)
+                .child(div().absolute().top(px(26.0)).left(px(3.0)).child(inside))
+                // The edge over the picture's corners.
+                .child(div().absolute().inset_0().rounded(px(TILE_ROUND)).map(|d| if picked { d.border_2().border_color(p.accent) } else { d.border_1().border_color(p.edge) }))
+        }
+
+        /// One picture tile: click to pick, drag out to copy the file wherever it's dropped.
+        fn tile(&mut self, it: Item, w: f32, h: f32, window: &Window, cx: &mut Context<Self>) -> Popup {
+            let p = pal();
+            let face = self.tile_face(&it, w, h, self.selected == Some(it.id), window);
+            let missing = self.gone.contains(&it.path);
+            let link = (!it.url.is_empty()).then(|| {
                 let url = it.url.clone();
                 div()
                     .id("copy-link")
@@ -4568,17 +4599,6 @@ mod home {
                         cx.notify();
                     }))
             });
-            // In the middle of the tile, unless a long one needs all the room up to the link.
-            let name = div()
-                .absolute()
-                .top(px(NAME_TOP))
-                .left(px(NAME_SIDE))
-                .right(px(NAME_SIDE))
-                .h(px(NAME_H))
-                .flex()
-                .child(div().flex_1())
-                .child(div().min_w_0().text_size(px(13.5)).line_height(px(NAME_H)).truncate().child(it.file_name()))
-                .child(div().flex_1().when(online, |d| d.min_w(px(LINK_W + NAME_SIDE))));
             let tip = format!(
                 "{}\n{} · {}{}{}",
                 it.path,
@@ -4587,7 +4607,6 @@ mod home {
                 if it.url.is_empty() { String::new() } else { format!("\n{}", it.url) },
                 if missing { "" } else { "\nDrag it out to copy it into a folder, a chat or anywhere else" }
             );
-            let picked = self.selected == Some(it.id);
             let (this, id, path) = (cx.weak_entity(), it.id, PathBuf::from(&it.path));
             let touch = pad(
                 "touch",
@@ -4598,21 +4617,8 @@ mod home {
                     }
                 },
             );
-            let face = div()
-                .id("tile")
-                .relative()
-                .flex_none()
-                .w(px(w))
-                .h(px(h))
-                .rounded(px(4.0))
-                .bg(p.tile)
-                .hover(move |d| d.bg(p.tile_hover))
-                .child(name)
-                .child(div().absolute().top(px(26.0)).left(px(3.0)).child(inside))
-                // The edge over the picture's corners, then what takes the pointer.
-                .child(div().absolute().inset_0().rounded(px(4.0)).map(|d| if picked { d.border_2().border_color(p.accent) } else { d.border_1().border_color(p.edge) }))
-                .child(div().absolute().inset_0().child(touch))
-                .children(link);
+            // What takes the pointer, over the picture.
+            let face = face.child(div().absolute().inset_0().child(touch)).children(link);
             self.with_menu(("item", id), face, tip, it, cx)
         }
 
@@ -4915,6 +4921,13 @@ mod home {
             }
         })
         .enabled(there)
+    }
+
+    /// Tiles in this much room: their width and height, and how many side by side.
+    pub(super) fn grid(room: f32) -> (f32, f32, usize) {
+        let w = tile_width(room);
+        let h = if w <= TILE_W { TILE_H } else { w * 0.78 + 26.0 };
+        (w, h, (((room + TILE_GAP + 0.5) / (w + TILE_GAP)).floor() as usize).max(1))
     }
 
     /// How wide a tile is: as many as fit side by side, filling the room exactly.

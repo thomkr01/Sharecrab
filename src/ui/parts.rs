@@ -1,6 +1,41 @@
-//! The parts a page is put together from.
+//! The parts a page is put together from, beside the cards: its top row, a file with its small
+//! picture, and the row with the button that does the work. Any page can use them.
 
 use super::*;
+use crate::thumbs::{Thumb, Thumbs};
+
+/// The top of a page: its icon and title, and what's on the right.
+pub(crate) fn page_bar(i: &str, title: String, right: Vec<AnyElement>) -> Div {
+    row()
+        .flex_none()
+        .h(px(32.0))
+        .pl(px(2.0))
+        .pr(px(8.0))
+        .child(icon(i, 20.0, pal().accent))
+        .child(text(title).text_size(px(22.0)).line_height(px(28.0)).flex_1().min_w_0().truncate())
+        .children(right)
+}
+
+/// A button on the right of a page's top row.
+pub(crate) fn bar_button(id: &'static str, i: &str, label: String) -> Stateful<Div> {
+    let p = pal();
+    reach(row().id(id).relative())
+        .flex_none()
+        .h(px(28.0))
+        .px(px(12.0))
+        .rounded(px(CARD_ROUND))
+        .bg(p.tile)
+        .hover(move |d| d.bg(p.tile_hover))
+        .cursor_pointer()
+        .text_size(px(13.0))
+        .child(icon(i, 12.0, p.text))
+        .child(label)
+}
+
+/// A page: its top row, a line under it, and below that what the caller adds.
+pub(crate) fn under_bar(bar: Div) -> Div {
+    div().flex().flex_col().size_full().min_h_0().child(bar).child(div().flex_none().h(px(1.0)).my(px(4.0)).mr(px(8.0)).bg(pal().sep))
+}
 
 /// A video's length, in the corner of its small picture.
 pub(crate) fn length_badge(length: String) -> Div {
@@ -11,4 +46,35 @@ pub(crate) fn length_badge(length: String) -> Div {
 /// A small picture, with its length on it when it's a video's.
 pub(super) fn with_length(pic: impl IntoElement, facts: Option<crate::videothumb::Facts>) -> Div {
     div().relative().flex_none().child(pic).children(facts.map(|f| length_badge(f.length())))
+}
+
+/// The small picture of a file in a box of this size; `glyph` stands in when there's none.
+pub(crate) fn preview(thumbs: &mut Thumbs, path: &Path, w: f32, h: f32, scale: f32, glyph: &str) -> Div {
+    let p = pal();
+    let name = path.to_string_lossy();
+    let visual = crate::videothumb::is_video(path) || crate::viewer::supported_file(path);
+    let mut shown = None;
+    if visual {
+        if let Some(Thumb::Ready(pic)) = thumbs.get(&name, w.max(h) * scale) {
+            let [iw, ih] = pic.size.map(|v| v as f32);
+            let k = (w / iw).min(h / ih);
+            shown = Some(pic.sized(iw * k, ih * k));
+        }
+    }
+    let base = div().relative().flex_none().w(px(w)).h(px(h)).flex().items_center().justify_center().rounded(px(TILE_ROUND));
+    match shown {
+        Some(pic) => base.child(with_length(pic, thumbs.facts(&name))),
+        None => base.bg(p.bg.gamma_multiply(0.9)).child(icon(glyph, (h * 0.4).min(30.0), p.weak)),
+    }
+}
+
+/// A file in a card: its small picture, its name over a line of details, and its buttons.
+pub(crate) fn file_line(picture: Div, name: String, details: String, buttons: impl IntoElement) -> Div {
+    let words = col().flex_1().min_w_0().gap(px(3.0)).child(div().min_w_0().truncate().text_size(px(CARD_TITLE)).child(name)).child(small(details));
+    row().gap(px(CARD_GAP)).child(picture).child(words).child(buttons)
+}
+
+/// Under the cards: the button that does the work, and what it's about to do.
+pub(crate) fn action_row(button: impl IntoElement, note: Option<String>) -> Div {
+    wrap().gap(px(12.0)).child(button).children(note.map(small))
 }
