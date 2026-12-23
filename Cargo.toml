@@ -43,7 +43,7 @@ resvg = { version = "0.45.1", default-features = false, features = ["text", "sys
 rusty_h264-decoder = { git = "https://github.com/thomkr01/rusty_h264", rev = "1a31e1b4f6110cf7ff6300d5ab7679f8e86c1ae4", default-features = false, features = ["std", "asm"] }
 symphonia = {version="0.6.1",default-features=false,features=["aac","mkv","isomp4","mp3","pcm","alac","flac","vorbis"]}
 # WebM: the VP9 encoder and the file.
-rusty_webm = { git = "https://github.com/thomkr01/rusty_vp9", rev = "b35dc8b313a2c2d3791c5d28dfd0eefc22e1e431" }
+rusty_webm = { git = "https://github.com/thomkr01/rusty_vp9", rev = "07d804e6d7c547fd308693f1391e1bdb5abd27e9" }
 # A new program in the place of the old one, for updates.
 sharecrab-swap = { path = "crates/swap" }
 
@@ -53,6 +53,10 @@ heifer-isobmff = { version = "=1.9.0", optional = true }
 heifer-hevc-dec = { version = "=1.9.0", optional = true }
 
 [features]
+default = ["h264"]
+# H.264 encoder for Linux. Without it (--no-default-features) the encoder is not in the program: it records
+# WebM (VP9 and Opus) instead of MP4, and no list shows H.264. On Windows this changes nothing.
+h264 = ["nanocodec/h264"]
 # HEIC holds a patented format (HEVC). Without this, nothing of that reader is in the program.
 heic = ["dep:heifer", "dep:heifer-isobmff", "dep:heifer-hevc-dec"]
 # H.265 video is only read on Linux with this. It isn't in a release: the format is patented.
@@ -111,8 +115,8 @@ async-channel = "2"
 libc = "0.2"
 # Pictures of cameras that send JPEG.
 zune-jpeg = "0.5.17"
-# Recordings: the encoders for pictures (H.264) and sound (AAC).
-nanocodec = { version = "0.14", default-features = false, features = ["h264", "vp9", "av1"] }
+# Recordings: the encoders for pictures (H.264, or VP9: see `h264` below) and sound (AAC).
+nanocodec = { version = "0.14", default-features = false, features = ["vp9", "av1"] }
 rusty_aac = "2.3"
 opus-pure = "0.2"
 

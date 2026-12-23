@@ -39,6 +39,7 @@ pub mod transcode;
 pub mod turns;
 pub mod viewplace;
 pub mod webcam;
+pub mod webm;
 pub mod window;
 pub mod words;
 

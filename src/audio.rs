@@ -280,17 +280,19 @@ impl Drop for Hearing {
 const LOOK_AGAIN: Duration = Duration::from_secs(3);
 
 /// Makes one track of several: their sounds are added by their place in time, and what doesn't
-/// come within 0.2 s is silence.
+/// come in time is silence.
 pub struct Mixer {
     /// The next frame to give.
     at: u64,
     /// Each track's samples from there on.
     tracks: Vec<VecDeque<i16>>,
     limit: Limiter,
+    /// For so many frames it waits for a track that is late.
+    wait: u64,
 }
 
 impl Mixer {
-    pub const WAIT: u64 = RATE as u64 / 5;
+    const WAIT: u64 = RATE as u64 / 5;
 
     pub fn new(tracks: usize) -> Mixer {
         Mixer::starting(tracks, 0)
@@ -298,7 +300,13 @@ impl Mixer {
 
     /// One whose first frame is `at`.
     pub fn starting(tracks: usize, at: u64) -> Mixer {
-        Mixer { at, tracks: vec![VecDeque::new(); tracks], limit: Limiter::new() }
+        Mixer { at, tracks: vec![VecDeque::new(); tracks], limit: Limiter::new(), wait: Self::WAIT }
+    }
+
+    /// One that waits for so many frames.
+    #[cfg(target_os = "linux")]
+    pub fn waiting(self, wait: u64) -> Mixer {
+        Mixer { wait, ..self }
     }
 
     /// The frame the next taken sound begins at.
@@ -311,10 +319,22 @@ impl Mixer {
         self.at + 10 * u64::from(RATE) < start
     }
 
+    /// Adds a sound, and gives what's complete with it, each piece with where it starts.
+    pub fn through<E>(&mut self, c: Chunk, mut give: impl FnMut(u64, Vec<i16>) -> Result<(), E>) -> Result<(), E> {
+        while self.far_from(c.start) {
+            let from = self.at;
+            give(from, self.take(from + u64::from(RATE) + self.wait))?;
+        }
+        let now = c.start + c.samples.len() as u64 / 2;
+        self.add(c);
+        let from = self.at;
+        give(from, self.take(now))
+    }
+
     /// Everything that's still held, at the end.
     pub fn rest(&mut self) -> Vec<i16> {
         let end = self.tracks.iter().map(|t| self.at + t.len() as u64 / 2).max().unwrap_or(self.at);
-        self.take(end + Self::WAIT)
+        self.take(end + self.wait)
     }
 
     pub fn add(&mut self, c: Chunk) {
@@ -328,7 +348,7 @@ impl Mixer {
     /// The sound that's complete at frame `now`: it goes on where the last one ended.
     pub fn take(&mut self, now: u64) -> Vec<i16> {
         let all = self.tracks.iter().map(|t| self.at + t.len() as u64 / 2).min().unwrap_or(0);
-        let n = all.max(now.saturating_sub(Self::WAIT)).saturating_sub(self.at);
+        let n = all.max(now.saturating_sub(self.wait)).saturating_sub(self.at);
         let mut sum = vec![0f32; n as usize * 2];
         for t in &mut self.tracks {
             for (s, v) in sum.iter_mut().zip(t.drain(..t.len().min(n as usize * 2))) {

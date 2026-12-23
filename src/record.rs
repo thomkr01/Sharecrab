@@ -106,7 +106,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, #[cfg(windows)] game
     let h = (region.h / 2 * 2).max(2);
     let info = NameInfo { width: w as u32, height: h as u32, ..info };
     let fps = if gif { s.gif_fps.max(1) } else { s.record_fps.max(1) };
-    let ext = if gif { "gif" } else { "mp4" };
+    let ext = if gif { "gif" } else { crate::movie::RECORDED };
     let target = crate::tasks::new_path(&s, &info, false, ext);
     let plan = s.audio_plan();
     let sound: Vec<&str> = plan.sources().iter().map(|x| x.label()).collect();
@@ -145,7 +145,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, #[cfg(windows)] game
         };
         crate::rec_native::start_with(region, fps, s.record_cursor, game, target.clone(), s.bitrate_for(w, h, fps), gif, plan.clone(), extras)
     };
-    let wanted = !gif && s.video_codec == crate::settings::H265;
+    let wanted = !gif && s.video_codec == crate::settings::H265 && crate::settings::RECORDS.contains(&crate::settings::H265);
     let native = match start(wanted) {
         // H.264 is there on every PC, up to its largest size.
         Err(_) if wanted && !crate::rec_native::mf::too_big_for_h264(w as u32, h as u32) => start(false).inspect(|_| shared.send(Event::Failed("H.265 couldn't start here, so this recording is H.264.".into()))),

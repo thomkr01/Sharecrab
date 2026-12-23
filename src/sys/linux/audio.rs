@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Sound comes at most so many samples after it was heard.
-const LATEST: u64 = RATE as u64 * 3 / 2;
+pub const LATEST: u64 = RATE as u64 * 3 / 2;
 /// How long to wait for another device.
 const NEXT_ONE: Duration = Duration::from_secs(5);
 

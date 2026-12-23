@@ -36,7 +36,7 @@ pub(super) const SETTINGS: [SettingsPart; 14] = [
     SettingsPart { icon: "\u{E70F}", name: "After capture", words: "beautify effect actions programs steps", show: Part::Task(1), also: None, gap: false },
     SettingsPart { icon: "\u{E91B}", name: "Image", words: "png jpeg jpg webp quality format smaller", show: Part::Task(2), also: None, gap: false },
     SettingsPart { icon: "\u{E8B7}", name: "Files and folders", words: "screenshots folder subfolder save where file names name pattern random date structure", show: Part::General(2), also: Some((Part::Task(3), "File names")), gap: false },
-    SettingsPart { icon: "\u{E714}", name: "Screen recording", words: "video gif mp4 bitrate fps frame webcam sound volume microphone audio ffmpeg converter hdr exact copy replay", show: Part::Task(6), also: None, gap: false },
+    SettingsPart { icon: "\u{E714}", name: "Screen recording", words: "video gif mp4 webm bitrate fps frame webcam sound volume microphone audio ffmpeg converter hdr exact copy replay", show: Part::Task(6), also: None, gap: false },
     SettingsPart { icon: "\u{E8D2}", name: "Text reading", words: "ocr text language read copy search pictures ai analysis openai ollama openrouter analyse key model", show: Part::Task(5), also: Some((Part::Task(4), "AI analysis")), gap: false },
     SettingsPart { icon: "\u{E90F}", name: "Actions toolbar", words: "toolbar buttons bar", show: Part::General(4), also: None, gap: false },
     SettingsPart { icon: "\u{E81C}", name: "Log and backups", words: "log backup export import restore sharex bring transfer", show: Part::General(5), also: Some((Part::General(6), "ShareX")), gap: false },

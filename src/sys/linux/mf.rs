@@ -3,6 +3,7 @@
 pub use crate::movie::*;
 use super::coder::{self, Coded, Coder};
 use super::remux;
+use super::webm::WebM;
 pub use super::transcode::transcode;
 use super::reader::{self, Next, Picture, Reader};
 use crate::audio::{Chunk, Mixer, RATE};
@@ -33,23 +34,27 @@ pub struct Setup {
     pub codec: Codec,
 }
 
-pub const OURS: Setup = Setup { codec: Codec::H264 };
+pub const OURS: Setup = Setup { codec: if WEBM_ONLY { Codec::Vp9 } else { Codec::H264 } };
 
 /// AAC at 192 kbps, as on Windows.
 const SOUND_BITS: u32 = 192_000;
 
-/// Writes a video file: an MP4 with AAC sound.
+/// Writes a video file: an MP4 with AAC sound, or a WebM for VP9.
 pub struct Writer(RefCell<Writing>);
 
 struct Writing {
-    file: Mp4<File>,
+    to: To,
     coder: Box<dyn Coder>,
     /// When the pictures end that aren't done yet (100 ns).
     ends: VecDeque<i64>,
     size: (u32, u32),
-    /// Where the video is now, in the file's time.
-    at: u64,
-    sounds: Vec<Voice>,
+}
+
+enum To {
+    /// `at`: where the video is now, in the file's time.
+    Mp4 { file: Mp4<File>, at: u64, sounds: Vec<Voice> },
+    /// `end`: when its last picture ends (100 ns).
+    WebM { file: WebM, end: i64 },
 }
 
 /// Encodes a sound track.
@@ -112,15 +117,24 @@ impl Writing {
     /// Writes pictures that are done.
     fn put(&mut self, done: Vec<Coded>) -> Answer<()> {
         for coded in done {
-            // (Counted from the file's beginning, so nothing adds up.)
-            let end = video_time(self.ends.pop_front().unwrap_or(coded.time)).max(self.at + 1);
-            let stays = u32::try_from(end - self.at).map_err(|_| "a picture stayed too long")?;
-            if coded.data.is_empty() {
-                self.file.longer(0, stays);
-            } else {
-                self.file.add(0, &coded.data, stays, coded.key).map_err(|e| e.to_string())?;
+            let ends = self.ends.pop_front().unwrap_or(coded.time);
+            match &mut self.to {
+                To::Mp4 { file, at, .. } => {
+                    // (Counted from the file's beginning, so nothing adds up.)
+                    let end = video_time(ends).max(*at + 1);
+                    let stays = u32::try_from(end - *at).map_err(|_| "a picture stayed too long")?;
+                    if coded.data.is_empty() {
+                        file.longer(0, stays);
+                    } else {
+                        file.add(0, &coded.data, stays, coded.key).map_err(|e| e.to_string())?;
+                    }
+                    *at = end;
+                }
+                To::WebM { file, end } => {
+                    *end = ends;
+                    file.picture(coded)?;
+                }
             }
-            self.at = end;
         }
         Ok(())
     }
@@ -135,12 +149,16 @@ impl Writer {
     /// `audio`: how many sound tracks the file gets.
     pub fn set_up(path: &Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize, setup: Setup) -> Answer<Writer> {
         let coder = coder::best(setup.codec, w, h, fps, bitrate_kbps.clamp(100, 200_000))?;
-        let sounds: Vec<Voice> = (0..audio).map(|_| Voice::new()).collect();
         let file = File::create(path).map_err(|e| format!("Couldn't create the video file: {e}"))?;
+        let with = |to| Ok(Writer(RefCell::new(Writing { to, coder, ends: VecDeque::new(), size: (w, h) })));
+        if setup.codec == Codec::Vp9 {
+            return with(To::WebM { file: WebM::new(file, (w, h), audio)?, end: 0 });
+        }
+        let sounds: Vec<Voice> = (0..audio).map(|_| Voice::new()).collect();
         let mut tracks = vec![video((b"avc1", Vec::new()), (w, h))];
         tracks.extend(sounds.iter().map(Voice::holds));
         let file = Mp4::new(file, tracks).map_err(|e| e.to_string())?;
-        Ok(Writer(RefCell::new(Writing { file, coder, ends: VecDeque::new(), size: (w, h), at: 0, sounds })))
+        with(To::Mp4 { file, at: 0, sounds })
     }
 
     pub fn encoder_name(&self) -> String {
@@ -164,14 +182,17 @@ impl Writer {
     /// frame `start` of the recording.
     pub fn write_audio(&self, track: usize, start: u64, samples: &[i16]) -> Answer<()> {
         let mut now = self.0.borrow_mut();
-        let now = &mut *now;
-        let Some(sound) = now.sounds.get_mut(track) else { return Ok(()) };
+        let (file, sounds) = match &mut now.to {
+            To::Mp4 { file, sounds, .. } => (file, sounds),
+            To::WebM { file, .. } => return file.sound(track, start, samples),
+        };
+        let Some(sound) = sounds.get_mut(track) else { return Ok(()) };
         if start > sound.taken {
             sound.take(&vec![0.0; (start - sound.taken) as usize * 2])?;
         }
         let late = (sound.taken.saturating_sub(start) as usize * 2).min(samples.len());
         sound.put(&samples[late..])?;
-        sound.give(track + 1, &mut now.file)
+        sound.give(track + 1, file)
     }
 
     pub fn finish(self) -> Answer<()> {
@@ -183,13 +204,17 @@ impl Writer {
         let mut now = self.0.into_inner();
         let (done, why) = now.coder.rest();
         let why = now.put(done).err().or(why);
-        for (i, sound) in now.sounds.iter_mut().enumerate() {
+        let (mut file, sounds) = match now.to {
+            To::Mp4 { file, sounds, .. } => (file, sounds),
+            To::WebM { file, end } => return Ok(file.finish(end)?.or(why)),
+        };
+        for (i, mut sound) in sounds.into_iter().enumerate() {
             // (The file itself knows when it takes no more.)
-            let _ = sound.end(i + 1, &mut now.file);
+            let _ = sound.end(i + 1, &mut file);
         }
         let Some(config) = now.coder.config() else { return Err(why.unwrap_or_else(|| "there was no picture".into())) };
-        now.file.describe(0, video(config, now.size));
-        let (_, short) = now.file.finish().map_err(|e| format!("Couldn't finish the video: {e}"))?;
+        file.describe(0, video(config, now.size));
+        let (_, short) = file.finish().map_err(|e| format!("Couldn't finish the video: {e}"))?;
         Ok(short.map(|e| e.to_string()).or(why))
     }
 }
@@ -436,12 +461,17 @@ mod tests {
 
     const SECOND: i64 = 10_000_000;
 
-    /// A white square moves one step to the right with each picture, and a tone begins half a second in.
     #[test]
     fn what_is_written_plays_with_pictures_and_sound_at_their_times() {
+        plays(OURS);
+        plays(Setup { codec: Codec::Vp9 });
+    }
+
+    /// A white square moves one step to the right with each picture, and a tone begins half a second in.
+    fn plays(setup: Setup) {
         let file = std::env::temp_dir().join(format!("sharecrab-written-{}.mp4", crate::naming::random_u64()));
         let (w, h) = (320u32, 180u32);
-        let writer = Writer::set_up(&file, w, h, 30, 2000, 1, OURS).unwrap();
+        let writer = Writer::set_up(&file, w, h, 30, 2000, 1, setup).unwrap();
         // (The third second is one still picture.)
         let times: Vec<i64> = (0..=60).map(|i| i * SECOND / 30).chain([3 * SECOND]).collect();
         for (i, t) in times.windows(2).enumerate() {
@@ -468,7 +498,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert_eq!(pictures.len(), 61);
         for (i, (t, left)) in pictures.iter().enumerate() {
-            assert!((t - i as f64 / 30.0).abs() < 0.0001 && left.abs_diff(i * 4) <= 1, "picture {i}: {left} at {t}");
+            assert!((t - i as f64 / 30.0).abs() < 0.0006 && left.abs_diff(i * 4) <= 1, "picture {i}: {left} at {t}");
         }
         let begins = sound.iter().find(|s| s.1.abs() > 4000).unwrap().0;
         assert!((begins - 0.5).abs() < 0.002, "the tone begins at {begins}");

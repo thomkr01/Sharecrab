@@ -2,8 +2,10 @@
 //! H.265), WebM (VP9), WMV, GIF, animated WebP and animated PNG are made by Sharecrab itself through
 //! Windows' encoders and its own writers. So is AV1 when the graphics card makes it. Windows has no
 //! other encoder for AV1: without one it's made with ffmpeg when there is one on this PC (also one
-//! that came with ShareX). On Linux Sharecrab's own encoders make all but H.265 and WMV.
+//! that came with ShareX). On Linux Sharecrab's own encoders make all but H.265 and WMV, and H.264 only in
+//! builds with it.
 
+use crate::movie::WEBM_ONLY;
 use crate::rec_native::mf;
 use std::path::{Path, PathBuf};
 
@@ -59,6 +61,7 @@ pub enum Format {
 impl Format {
     /// (On Linux nothing makes WMV, and H.265 only when it's built in.)
     pub const ALL: &[Format] = &[
+        #[cfg(any(windows, feature = "h264"))]
         Format::H264,
         #[cfg(any(windows, feature = "hevc"))]
         Format::H265,
@@ -100,9 +103,12 @@ impl Format {
     /// The kinds the video editor saves in.
     pub const EDITED: [Format; 4] = [Format::H264, Format::H265, Format::Vp9, Format::Gif];
 
-    /// The one of `EDITED` kept under this name in the settings; MP4 for one not known.
+    /// What a video is saved as when nothing else is chosen.
+    pub const USUAL: Format = if WEBM_ONLY { Format::Vp9 } else { Format::H264 };
+
+    /// The one of `EDITED` kept under this name in the settings; the usual one for one not known.
     pub fn named(name: &str) -> Format {
-        Format::EDITED.into_iter().find(|f| format!("{f:?}") == name).unwrap_or(Format::H264)
+        Format::EDITED.into_iter().find(|f| format!("{f:?}") == name).unwrap_or(Format::USUAL)
     }
 
     /// A few words to choose by.
@@ -120,6 +126,7 @@ impl Format {
     pub fn possible(self, then: impl FnOnce() + Send + 'static) -> bool {
         match self {
             Format::H265 => mf::H265.ask(then) != Some(None),
+            Format::H264 => !WEBM_ONLY,
             _ => true,
         }
     }
@@ -290,7 +297,7 @@ mod tests {
         for f in Format::EDITED {
             assert_eq!(Format::named(&format!("{f:?}")), f);
         }
-        assert_eq!((Format::named(""), Format::named("Wmv")), (Format::H264, Format::H264));
+        assert_eq!((Format::named(""), Format::named("Wmv")), (Format::USUAL, Format::USUAL));
         assert_eq!(crate::settings::Settings::parse("{}").unwrap().editor_format, "");
     }
 
@@ -298,7 +305,7 @@ mod tests {
     fn converts_to_every_kind() {
         let dir = std::env::temp_dir().join(format!("sharecrab-convert-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("source.mp4");
+        let src = dir.join("source").with_extension(crate::movie::RECORDED);
         let (w, h) = (320u32, 180u32);
         {
             // Moving colours and a tone, 2 s at 30 pictures a second.

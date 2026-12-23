@@ -631,7 +631,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         if let Some(c) = text(&ff, &["VideoCodec"]) {
             st.video_codec = codec_of(&c).into();
             if !["264", "265", "hevc"].iter().any(|k| c.contains(k)) {
-                skipped.push(format!("video encoder {c} (recordings are H.264)"));
+                skipped.push(format!("video encoder {c} (recordings are {})", crate::movie::by_kind("H.264", "VP9")));
             }
         }
         if let Some(v) = text(&ff, &["GIFDither"]) {

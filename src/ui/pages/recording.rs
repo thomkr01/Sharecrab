@@ -53,7 +53,7 @@ pub(super) fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut C
     if crate::rec_native::mf::H265.ask(move || wake.wake()).is_some_and(|by| by.is_none_or(|name| name.contains("software"))) {
         codec_sub += " Without a graphics card that makes H.265, as on this PC, H.264 gives the better picture.";
     }
-    let codec = row().children([settings::H264, settings::H265].map(|c| pick(cx, settings::codec_label(c), s.video_codec == c, move |s| s.video_codec = c.into())));
+    let codec = row().children(settings::RECORDS.iter().map(|&c| pick(cx, settings::codec_label(c), s.video_codec == c, move |s| s.video_codec = c.into())));
     let browse = App::on(cx, |_, _, cx| {
         ask(cx, || rfd::FileDialog::new().add_filter("ffmpeg", &["exe"]).pick_file(), |app, f, cx| app.edit(cx, |s| s.ffmpeg_path = f.display().to_string()));
     });
@@ -69,7 +69,8 @@ pub(super) fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut C
     let hdr = crate::gpu::HdrMode::ALL;
     let hdr_mode = dropdown("hdr", hdr.iter().map(|m| m.label()), hdr.iter().position(|m| *m == s.hdr_mode), App::put(cx, move |s, i: usize| s.hdr_mode = hdr[i])).width(200.0);
     div()
-        .child(card("\u{E714}", "Video", &codec_sub, codec))
+        // (With one kind there's nothing to choose.)
+        .when(settings::RECORDS.len() > 1, |d| d.child(card("\u{E714}", "Video", &codec_sub, codec)))
         .child(card("\u{E916}", "Frame rate", &rate_sub, rates))
         .child(video_quality(s, cx))
         .child(heading("While recording"))
@@ -197,7 +198,7 @@ pub(super) fn sound_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     div()
         .child(toggle(cx, "desktop-sound", "\u{E767}", "Record desktop sound", "What the computer plays, in recordings. Replay always keeps it.", s.record_desktop_audio, |s, v| s.record_desktop_audio = v))
         .children(desktop)
-        .child(card_below("\u{E720}", "Microphone", "In recordings, its own track in the MP4 beside the desktop sound.", col().gap(px(SPACE_S)).child(microphone).children(volume).child(replay)))
+        .child(card_below("\u{E720}", "Microphone", crate::movie::by_kind("In recordings, its own track in the MP4 beside the desktop sound.", "In recordings, mixed with the desktop sound."), col().gap(px(SPACE_S)).child(microphone).children(volume).child(replay)))
         .child(card_switch("wav-files", "\u{E74E}", "Each sound as its own file too", "Saved as .wav beside the recording. GIFs have no sound.", s.audio_wav_files, wav))
 }
 

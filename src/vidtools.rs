@@ -9,10 +9,21 @@ use std::path::Path;
 
 const S: f64 = 10_000_000.0;
 
+/// How the name of what `trim` makes ends. A WebM can't be copied into an MP4, so where recordings are
+/// WebM, it's made again as one.
+pub fn trimmed(from: &Path) -> &'static str {
+    let webm = from.extension().is_some_and(|e| e.eq_ignore_ascii_case("webm"));
+    if crate::movie::WEBM_ONLY && webm { "webm" } else { "mp4" }
+}
+
 /// Keep `start`..`end` seconds of a video (0 = to the end).
 pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, String> {
     let _s = mf::Session::start()?;
     let end = if end > start { (end * S) as i64 } else { i64::MAX };
+    if let ("webm", Some(kind)) = (trimmed(from), Format::Vp9.transcoder(3)) {
+        let made = mf::transcode(from, to, kind, 0, (start * S) as i64, end, true, &Default::default())?;
+        return Ok(format!("Made again as WebM, as it can't be copied. It's {:.1} s long and starts exactly at {start:.1} s.", made.length as f64 / S));
+    }
     let all = mf::duration(from).unwrap_or(0).max(1);
     mf::has_room(from, to, (end.min(all) as f64 - start * S) / all as f64, None)?;
     let length = mf::remux(from, to, (start * S) as i64, end)?;
@@ -215,6 +226,7 @@ mod tests {
     /// A screen that stood still has a picture only now and then: after a cut, the one that was on
     /// screen there is shown, in an MP4 and in a GIF.
     #[test]
+    #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
     fn a_cut_between_pictures_shows_what_was_on_screen() {
         let dir = std::env::temp_dir().join(format!("sharecrab-still-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -266,7 +278,7 @@ mod tests {
     fn a_still_beginning_and_end_are_kept() {
         let dir = std::env::temp_dir().join(format!("sharecrab-still-end-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("still.mp4");
+        let src = dir.join("still").with_extension(crate::movie::RECORDED);
         {
             let _s = mf::Session::start().unwrap();
             let wr = mf::Writer::new(&src, 320, 240, 2, 2000, 0).unwrap();
@@ -327,6 +339,7 @@ mod tests {
     /// A video with a tone on each of two sound tracks, as a recording with a microphone has:
     /// played, saved and trimmed, both are still there.
     #[test]
+    #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
     fn both_sound_tracks_are_played_and_kept() {
         let dir = std::env::temp_dir().join(format!("sharecrab-tracks-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -408,6 +421,7 @@ mod tests {
     /// A made-up 3-second video with sound: trimmed without encoding again, made into a GIF and a
     /// sheet. Everything off screen in the temp folder.
     #[test]
+    #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
     fn video_tools() {
         let dir = std::env::temp_dir().join(format!("sharecrab-vt-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1093,6 +1107,7 @@ pub(crate) mod playback {
 
         /// Windows plays large H.264: the same pictures at the same times as the decoder here.
         #[test]
+        #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
         fn large_video_looks_the_same() {
             use crate::rec_native::mf;
             let file = std::env::temp_dir().join(format!("sharecrab-large-{}.mp4", crate::naming::random_u64()));
@@ -1233,6 +1248,7 @@ pub(crate) mod playback {
         /// Videos that phones store turned are upright wherever they're shown and in all that is
         /// made of them, once.
         #[test]
+        #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
         fn turned_videos_are_upright() {
             use crate::{convert, icons::Room, rec_native::mf, vidtools};
             let _s = mf::Session::start().unwrap();
@@ -1347,6 +1363,7 @@ pub(crate) mod playback {
         /// Columns on the left and rows at the top can be stored and not shown. They stay out of the
         /// player without a card and out of what is made of the video.
         #[test]
+        #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
         fn hidden_columns_and_rows_are_left_out() {
             use crate::{convert, rec_native::mf};
             let _s = mf::Session::start().unwrap();

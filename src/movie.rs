@@ -13,6 +13,20 @@ pub enum Codec {
     /// Windows Media Video 9 with Windows Media Audio, WMV.
     #[cfg(windows)]
     Wmv,
+    /// VP9 with Opus, WebM: what's recorded where H.264 can't be.
+    #[cfg(target_os = "linux")]
+    Vp9,
+}
+
+/// This program makes no H.264: it records WebM. (A build for Linux without the feature `h264`.)
+pub const WEBM_ONLY: bool = cfg!(all(target_os = "linux", not(feature = "h264")));
+
+/// How the names of recordings end.
+pub const RECORDED: &str = by_kind("mp4", "webm");
+
+/// The one of two texts that fits what this program records.
+pub const fn by_kind(mp4: &'static str, webm: &'static str) -> &'static str {
+    if WEBM_ONLY { webm } else { mp4 }
 }
 
 /// H.264 ends at 4096 pixels a side; bigger recordings are H.265.

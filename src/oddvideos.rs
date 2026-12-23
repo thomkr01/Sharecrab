@@ -84,6 +84,7 @@ fn with_a_tone(name: &str, sounds: usize) -> PathBuf {
 
 /// A second without sound in the middle: what comes after it stays with its pictures.
 #[test]
+#[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
 fn sound_after_a_gap_keeps_its_time() {
     let _s = mf::Session::start().unwrap();
     let file = with_a_tone("gap", 1);
@@ -104,6 +105,7 @@ fn sound_after_a_gap_keeps_its_time() {
 /// A damaged file gives some of its sound a time months away: nothing of what's made of it, and
 /// nothing that is played, is longer than the file.
 #[test]
+#[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
 fn a_damaged_sound_time_adds_no_silence() {
     let _s = mf::Session::start().unwrap();
     // (Several tracks are mixed for a WebM file, one goes there as it is. After 10 s of silence the
@@ -151,6 +153,7 @@ fn a_conversion_to_end() {
 
 /// Sharecrab ends during a conversion: no half file is beside the video.
 #[test]
+#[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
 fn no_half_file_stays() {
     let _s = mf::Session::start().unwrap();
     let dir = std::env::temp_dir().join(format!("sharecrab-half-{}", crate::naming::random_u64()));
@@ -209,6 +212,7 @@ fn a_full_drive_is_said_first() {
 /// All pictures are there, whole and in their colours: played in their own size, and in what is made of
 /// them in the largest one, with black beside one of another shape.
 #[test]
+#[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
 fn a_video_can_change_its_size() {
     const PART: usize = 8;
     // (Two in turn: a picture like the one before it may be left out, as that one just stays.)
@@ -434,6 +438,7 @@ fn every_mark_makes_pictures_upright() {
 /// Columns on the left and rows at the top that aren't shown: no way to read it shows them or loses
 /// others for them, also from a place in the middle.
 #[test]
+#[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
 fn hidden_edges_stay_hidden() {
     let _s = mf::Session::start().unwrap();
     let file = temp("hidden");
@@ -546,6 +551,7 @@ fn webm_colours_go_by_the_right_mark() {
 /// Pixels that aren't square: the picture has the shape that is meant, however the file says it, and
 /// none of its colours is cut off or has a bar beside it.
 #[test]
+#[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
 fn pictures_get_the_shape_that_is_meant() {
     let _s = mf::Session::start().unwrap();
     let file = temp("shape");

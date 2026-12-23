@@ -165,7 +165,11 @@ const NO_H265: &str = "no encoder here makes H.265 like this";
 
 impl Extras {
     fn setup(&self) -> mf::Setup {
-        mf::Setup { codec: if self.h265 { mf::Codec::Hevc } else { mf::Codec::H264 }, ..mf::OURS }
+        let mut setup = mf::OURS;
+        if self.h265 {
+            setup.codec = mf::Codec::Hevc;
+        }
+        setup
     }
 }
 
@@ -941,15 +945,7 @@ pub(crate) mod mf {
                     }
                     let Some((track, first, out)) = audio.read(idx, &s, time - b)? else { continue };
                     let mut put = |start: u64, pcm: &[i16]| match &mut mix {
-                        Some(mix) => {
-                            while mix.far_from(start) {
-                                let from = mix.at();
-                                writer.write_audio(0, from, &mix.take(from + u64::from(crate::audio::RATE) + crate::audio::Mixer::WAIT))?;
-                            }
-                            mix.add(crate::audio::Chunk { track, start, samples: pcm.to_vec() });
-                            let from = mix.at();
-                            writer.write_audio(0, from, &mix.take(start + pcm.len() as u64 / 2))
-                        }
+                        Some(mix) => mix.through(crate::audio::Chunk { track, start, samples: pcm.to_vec() }, |start, pcm| writer.write_audio(0, start, &pcm)),
                         None => writer.write_audio(track, start, pcm),
                     };
                     let until = first + out.len() as u64 / 2;

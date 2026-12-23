@@ -84,6 +84,7 @@ mod tests {
     /// Two tracks, the second loud only in its second second: read in the file's order, which a
     /// copy made without encoding, and one encoded again, both keep.
     #[test]
+    #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
     fn both_tracks_are_read() {
         let _s = mf::Session::start().unwrap();
         let file = std::env::temp_dir().join(format!("sharecrab-waves-{}.mp4", crate::naming::random_u64()));

@@ -84,14 +84,7 @@ impl Sounds<'_> {
 
     fn one(&mut self, to: &mut Sink, track: usize, start: u64, samples: Vec<i16>) -> Answer<()> {
         let Some(mix) = &mut self.mix else { return to.write_audio(track, start, &samples) };
-        while mix.far_from(start) {
-            let from = mix.at();
-            to.write_audio(0, from, &mix.take(from + u64::from(RATE) + Mixer::WAIT))?;
-        }
-        let now = start + samples.len() as u64 / 2;
-        mix.add(Chunk { track, start, samples });
-        let from = mix.at();
-        to.write_audio(0, from, &mix.take(now))
+        mix.through(Chunk { track, start, samples }, |start, pcm| to.write_audio(0, start, &pcm))
     }
 }
 

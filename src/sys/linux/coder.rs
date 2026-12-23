@@ -4,10 +4,12 @@
 use super::reader::av1_units;
 use super::turns::{Encode, Turns};
 use crate::movie::Codec;
-use crate::mp4file::{avc_config, sized};
+#[cfg(feature = "h264")]
+use crate::mp4file::avc_config;
+use crate::mp4file::sized;
 use nanocodec::encoder::TimingSignal;
 use nanocodec::common::colour::{ColourDescription, ColourInfo};
-use nanocodec::{av1::Av1Backend, h264::H264Backend, preset_params, CodecBackend, Encoder, EncoderConfig, FrameRate, RateControlConfig, RawFrame, StreamSignal};
+use nanocodec::{av1::Av1Backend, preset_params, vp9::Vp9Backend, CodecBackend, Encoder, EncoderConfig, FrameRate, RateControlConfig, RawFrame, StreamSignal};
 
 /// One picture as it goes into a file.
 pub use super::turns::Done as Coded;
@@ -18,6 +20,7 @@ struct Sets {
     #[cfg(feature = "hevc")]
     whole: Vec<Vec<u8>>,
     sequence: Vec<Vec<u8>>,
+    #[cfg(any(feature = "h264", feature = "hevc"))]
     picture: Vec<Vec<u8>>,
 }
 
@@ -38,15 +41,17 @@ pub trait Coder {
     fn key_picture(&mut self);
 
     /// What the pictures are called in an MP4, and what a player needs before the first one: known from the
-    /// first key picture on.
+    /// first key picture on. (A WebM needs none.)
     fn config(&self) -> Option<(&'static [u8; 4], Vec<u8>)>;
 }
 
 /// A coder for pictures of this size.
 pub fn best(codec: Codec, w: u32, h: u32, fps: u32, kbps: u32) -> Result<Box<dyn Coder>, String> {
     match codec {
-        Codec::H264 => Ok(Box::new(Built::new::<H264Backend>(nanocodec::Codec::H264, w, h, fps, kbps)?)),
+        #[cfg(feature = "h264")]
+        Codec::H264 => Ok(Box::new(Built::new::<nanocodec::h264::H264Backend>(nanocodec::Codec::H264, w, h, fps, kbps)?)),
         Codec::Av1 => Ok(Box::new(Built::new::<Av1Backend>(nanocodec::Codec::Av1, w, h, fps, kbps)?)),
+        Codec::Vp9 => Ok(Box::new(Built::new::<Vp9Backend>(nanocodec::Codec::Vp9, w, h, fps, kbps)?)),
         #[cfg(feature = "hevc")]
         Codec::Hevc => Ok(Box::new(Built::new::<nanocodec::hevc::HevcBackend>(nanocodec::Codec::Hevc, w, h, fps, kbps)?)),
         _ => Err("Nothing here makes this kind of video".into()),
@@ -80,7 +85,10 @@ impl Built {
         for c in &mut done {
             (c.data, c.key) = match self.codec {
                 nanocodec::Codec::Av1 => av1_picture(&c.data, &mut self.sets),
-                codec => units_with_lengths(&c.data, &mut self.sets, codec == nanocodec::Codec::H264),
+                #[cfg(any(feature = "h264", feature = "hevc"))]
+                nanocodec::Codec::H264 | nanocodec::Codec::Hevc => units_with_lengths(&c.data, &mut self.sets, self.codec == nanocodec::Codec::H264),
+                // (A WebM has VP9 as it comes.)
+                _ => continue,
             };
         }
         done
@@ -120,6 +128,7 @@ impl Coder for Built {
     fn name(&self) -> String {
         let kind = match self.codec {
             nanocodec::Codec::H264 => "H.264",
+            nanocodec::Codec::Vp9 => "VP9",
             nanocodec::Codec::Av1 => "AV1",
             _ => "H.265",
         };
@@ -147,11 +156,11 @@ impl Coder for Built {
 
     fn config(&self) -> Option<(&'static [u8; 4], Vec<u8>)> {
         match self.codec {
+            #[cfg(feature = "h264")]
             nanocodec::Codec::H264 => Some((b"avc1", avc_config(&self.sets.sequence, &self.sets.picture)?)),
             nanocodec::Codec::Av1 => Some((b"av01", av1_config(self.sets.sequence.first()?)?)),
             #[cfg(feature = "hevc")]
             nanocodec::Codec::Hevc => Some((b"hvc1", hevc_config(&self.sets)?)),
-            #[allow(unreachable_patterns)]
             _ => None,
         }
     }
@@ -223,6 +232,7 @@ fn keep(all: &mut Vec<Vec<u8>>, set: &[u8]) {
 
 /// A picture as an encoder gives it (units after start codes) in the way files have it, and whether it's a
 /// key picture. The parameter sets go into `sets`. H.265 numbers its units in another way than H.264.
+#[cfg(any(feature = "h264", feature = "hevc"))]
 fn units_with_lengths(stream: &[u8], sets: &mut Sets, h264: bool) -> (Vec<u8>, bool) {
     let (mut out, mut key) = (Vec::with_capacity(stream.len() + 16), false);
     for unit in units(stream) {
@@ -245,6 +255,7 @@ fn units_with_lengths(stream: &[u8], sets: &mut Sets, h264: bool) -> (Vec<u8>, b
 }
 
 /// The units between start codes (0 0 1), without the zeros around them.
+#[cfg(any(feature = "h264", feature = "hevc"))]
 fn units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut starts = Vec::new();
     let mut i = 0;
@@ -267,7 +278,7 @@ fn units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "h264"))]
 mod tests {
     use super::*;
 

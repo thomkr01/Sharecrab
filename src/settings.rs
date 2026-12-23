@@ -1,5 +1,6 @@
 //! Settings, kept in one small JSON file. Defaults follow MECHANICS.md.
 
+use crate::movie::{by_kind, WEBM_ONLY};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -131,7 +132,7 @@ impl Action {
             Action::ActiveWindow => "Capture active window",
             Action::ActiveMonitor => "Capture active monitor",
             Action::LastRegion => "Capture last region",
-            Action::RecordVideo => "Screen recording (MP4)",
+            Action::RecordVideo => by_kind("Screen recording (MP4)", "Screen recording (WebM)"),
             Action::RecordGif => "Screen recording (GIF)",
             Action::StopRecording => "Stop screen recording",
             Action::PauseRecording => "Pause / resume screen recording",
@@ -154,9 +155,9 @@ impl Action {
             Action::OpenTools => "Open image and file tools",
             Action::Exit => "Exit Sharecrab",
             Action::CustomRegion => "Capture the fixed region",
-            Action::RecordCustomRegion => "Record the fixed region (MP4)",
+            Action::RecordCustomRegion => by_kind("Record the fixed region (MP4)", "Record the fixed region (WebM)"),
             Action::RecordGifCustomRegion => "Record the fixed region (GIF)",
-            Action::RecordActiveWindow => "Record the active window (MP4)",
+            Action::RecordActiveWindow => by_kind("Record the active window (MP4)", "Record the active window (WebM)"),
             Action::RecordGifActiveWindow => "Record the active window (GIF)",
             Action::UploadUrl => "Upload from the copied link",
             Action::TrayMenu => "Show the tray menu",
@@ -1092,9 +1093,18 @@ pub const DEFAULT_MIC: &str = "Windows default microphone";
 pub const H264: &str = "libx264";
 pub const H265: &str = "libx265";
 
+/// Those that a recording can be in this program. Where it has none of them, it's VP9 (`movie::WEBM_ONLY`).
+pub const RECORDS: &[&str] = if WEBM_ONLY {
+    &[]
+} else if cfg!(any(windows, feature = "hevc")) {
+    &[H264, H265]
+} else {
+    &[H264]
+};
+
 /// A kind of video as it's shown.
 pub fn codec_label(codec: &str) -> &'static str {
-    if codec == H265 { "H.265" } else { "H.264" }
+    if codec == H265 && RECORDS.contains(&H265) { "H.265" } else { by_kind("H.264", "VP9") }
 }
 
 /// The kind of video for a setting that names one of ffmpeg's encoders, as Sharecrab's settings did

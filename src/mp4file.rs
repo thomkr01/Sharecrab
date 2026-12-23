@@ -148,6 +148,7 @@ pub fn sized(kind: &[u8; 4], body: &[&[u8]]) -> Vec<u8> {
 
 /// The configuration of an H.264 track (`avcC`), from its parameter sets: those of the sequence and those
 /// of the pictures. None without them.
+#[cfg(any(test, feature = "h264"))]
 pub fn avc_config(sequence: &[Vec<u8>], picture: &[Vec<u8>]) -> Option<Vec<u8>> {
     let first = sequence.first().filter(|s| s.len() > 3 && !picture.is_empty())?;
     let mut c = vec![1, first[1], first[2], first[3], 0xFF];

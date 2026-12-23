@@ -333,7 +333,7 @@ impl Default for ToolPage {
             wins: Vec::new(),
             wins_at: None,
             wins_note: None,
-            vformat: 0,
+            vformat: crate::convert::Format::ALL.iter().position(|f| *f == crate::convert::Format::USUAL).unwrap_or(0),
             vquality: 2,
             vwidth: 0,
             sound: true,
@@ -468,7 +468,7 @@ impl ToolPage {
         let first = self.files.first()?;
         let (what, ext) = match self.tool {
             Tool::VideoConvert => ("converted", crate::convert::Format::ALL.get(self.vformat)?.ext()),
-            Tool::VideoTrim => ("trimmed", "mp4"),
+            Tool::VideoTrim => ("trimmed", crate::vidtools::trimmed(first)),
             Tool::VideoGif => ("GIF", "gif"),
             Tool::VideoSheet => ("sheet", "png"),
             Tool::GifTrim => ("trimmed", "gif"),
@@ -1090,7 +1090,7 @@ impl Job {
         let first = self.files.first().ok_or("no file chosen")?;
         match self.tool {
             Tool::VideoTrim => {
-                out.made(it::make_beside(first, "trimmed", "mp4", |to| crate::vidtools::trim(first, to, self.from, self.to)))
+                out.made(it::make_beside(first, "trimmed", crate::vidtools::trimmed(first), |to| crate::vidtools::trim(first, to, self.from, self.to)))
             }
             Tool::VideoGif => {
                 let secs = if self.to > self.from { self.to - self.from } else { 0.0 };

@@ -2058,7 +2058,7 @@ pub(crate) mod viewer {
             // (Until the window is laid out.)
             let (all, k) = (window.viewport_size(), window.scale_factor());
             let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::H264 };
+            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, quits: false, rests: None, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::USUAL };
             viewer.load(window, cx);
             viewer
         }
@@ -2251,7 +2251,7 @@ pub(crate) mod viewer {
                 1 => self.drop_edit(),
                 _ => {
                     self.quits = false;
-                    self.save_edit(Format::H264, window, cx);
+                    self.save_edit(Format::USUAL, window, cx);
                 }
             }
             cx.notify();
@@ -2259,7 +2259,7 @@ pub(crate) mod viewer {
 
         /// The type the list marks and Enter takes.
         fn format(&self) -> Format {
-            if self.format.possible(|| {}) { self.format } else { Format::H264 }
+            if self.format.possible(|| {}) { self.format } else { Format::USUAL }
         }
 
         fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2980,7 +2980,7 @@ pub(crate) mod viewer {
                     })
                 } else {
                     let stay = cx.listener(|view, _: &(), window, cx| view.answer_close(0, window, cx));
-                    let buttons = ask_buttons(&[("Cancel", false), ("Don't save", false), ("Save as MP4", true)], move |k, window, cx| {
+                    let buttons = ask_buttons(&[("Cancel", false), ("Don't save", false), (crate::movie::by_kind("Save as MP4", "Save as WebM"), true)], move |k, window, cx| {
                         let _ = view.update(cx, |view, cx| view.answer_close(k, window, cx));
                     });
                     let head = ask_head("\u{E74E}", "Save your changes?", format!("{name} has changes that aren't saved yet."));
