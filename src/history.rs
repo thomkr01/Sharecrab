@@ -141,6 +141,13 @@ pub fn append(item: &Item) -> bool {
     crate::backup::check(&p, add_lines(&p, &format!("{line}\n"), |f, b| f.write_all(b)))
 }
 
+/// The items as they are now, all of them or none, on the disk before this returns.
+pub fn append_synced(p: &Path, items: &[Item]) -> std::io::Result<()> {
+    let lines = items.iter().map(|i| serde_json::to_string(i).map(|l| l + "\n")).collect::<Result<String, _>>()?;
+    crate::tasks::stand_in_full(p)?;
+    add_lines(p, &lines, |f, b| f.write_all(b).and_then(|()| f.sync_all()))
+}
+
 /// Lines at the end of a history file, all of them or nothing: on a full drive a part of them can be
 /// written, and the next line would be glued to that. An end that was left so gets a line of its own.
 /// Another Sharecrab can write too: one at a time.

@@ -447,6 +447,8 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
         let s = shared.settings();
         if rec.gif && !was_native {
             shared.send(Event::Status("Making the GIF…".into()));
+            // (A file that moved here can have its name by now, and the folder can be gone.)
+            rec.target = crate::tasks::still_free(std::mem::take(&mut rec.target));
             let converted = find_ffmpeg(&s.ffmpeg_path).is_some_and(|ffmpeg| {
                 // The original's GIF conversion filter; defaults stats_mode=full,
                 // dither=sierra2_4a (GIFDither 5), bayer_scale=2, new=1.

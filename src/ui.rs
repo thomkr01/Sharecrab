@@ -3,6 +3,7 @@
 use crate::history::{self, Item, Kind};
 pub use crate::icons::Palette;
 use crate::icons::{geo::*, *};
+use crate::movefiles::{self, Repaired};
 use crate::settings::{self, Action, Settings};
 use crate::tasks::{self, Event, Shared};
 use crate::thumbs::Thumbs;
@@ -209,6 +210,11 @@ pub struct App {
     installed_note: Option<String>,
     /// On the way out (`quit`).
     quitting: bool,
+    /// "Move your old pictures too?": from, to, and what was found.
+    move_asked: Option<(Vec<PathBuf>, PathBuf, movefiles::Found)>,
+    /// Earlier screenshots folders whose pictures weren't asked about yet.
+    move_from: Vec<PathBuf>,
+    moving: Option<Moving>,
     /// Told to end by Windows or the setup: no time for questions.
     forced: bool,
     /// What a folder couldn't take, and what waits here for room (see `not_saved`).
@@ -444,6 +450,20 @@ impl App {
             }
         }
         items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+        let mut move_says = None;
+        if shot.is_none() && movefiles::unfinished(&settings::data_dir()) {
+            move_says = match crate::native::alone() {
+                Err(other) => Some(format!("Your pictures aren't all moved. Close {other} and start Sharecrab again.")),
+                Ok(_alone) => match movefiles::repair(&mut items, &settings::data_dir(), &s.screenshots_root()) {
+                    Repaired::Nothing => None,
+                    Repaired::Waits(why) => (!movefiles::was_told(&settings::data_dir())).then_some(why),
+                    Repaired::Ready { from, to, says } => {
+                        shared.send(Event::MoveOn(from, to));
+                        says
+                    }
+                },
+            };
+        }
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| this.update(cx, |app, cx| app.closing(cx)).unwrap_or(true));
         let focus = cx.focus_handle();
@@ -495,6 +515,9 @@ impl App {
             update_note: None,
             update_ready: crate::updates::pending(),
             closing_videos: false,
+            move_asked: None,
+            move_from: Vec::new(),
+            moving: None,
             update_checking: false,
             update_downloading: false,
             about_spin: None,
@@ -536,6 +559,9 @@ impl App {
             stats_page: Default::default(),
             tool_page: Default::default(),
         };
+        if let Some(says) = move_says {
+            app.fail(says);
+        }
         // First start next to ShareX: offer to bring its setup over.
         let preview_import = std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("import");
         if (app.shot.is_none() && !app.shared.settings().sharex_import_asked) || preview_import {
@@ -889,6 +915,10 @@ impl App {
         }
         hide(self.hwnd);
         self.close_pins(cx);
+        // (It goes on at the next start.)
+        if let Some(m) = &self.moving {
+            m.control.quit.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if self.shot.is_some() {
             return cx.quit();
         }
@@ -1081,6 +1111,24 @@ impl App {
                     if error { self.fail(said) } else { self.toast(said, false) }
                 }
                 Event::Failed(m) => self.fail(m),
+                Event::Move(job) => {
+                    let mut held = Holding { app: self, old: Vec::new() };
+                    job(&mut held);
+                    for old in held.old {
+                        self.thumbs.forget(&old, cx);
+                    }
+                }
+                Event::MoveEnded(r) => self.move_ended(r, cx),
+                Event::MoveOn(from, to) => {
+                    if movefiles::same_place(&to, &self.shared.settings().screenshots_root()) {
+                        self.start_move(from, to);
+                    } else {
+                        // Another folder was chosen before that one ended.
+                        movefiles::forget(&settings::data_dir());
+                        self.move_from.extend(from.into_iter().chain([to]));
+                        self.ask_to_move(cx);
+                    }
+                }
                 Event::UpdateFailed(m) => {
                     // The update card goes, and Sharecrab's window tells why.
                     self.update_downloading = false;
@@ -1169,6 +1217,7 @@ impl App {
                 }
                 Event::ShareXImported(out) => {
                     let mut out = *out;
+                    let before = self.shared.settings().screenshots_root();
                     if let Ok(mut g) = self.shared.settings.lock() {
                         out.onto(&g, &self.items);
                         *g = out.settings.clone();
@@ -1182,6 +1231,7 @@ impl App {
                     crate::native::reload_hotkeys();
                     self.import = None;
                     self.import_report = Some((out.done, out.skipped));
+                    self.folder_changed(before, cx);
                 }
                 // No window comes any more: the capture is saved as it is.
                 Event::EditCapture(b) | Event::AfterCaptureWindow(b) if self.quitting => {
@@ -1671,8 +1721,16 @@ impl App {
             let show = App::on(cx, |app, _, cx| app.reopen_waiting(cx));
             strip("waiting", if n == 1 { "1 capture isn't saved yet \u{2014} click here".into() } else { format!("{n} captures aren't saved yet \u{2014} click here") }, show)
         });
+        let p = pal();
+        let moves = self.moving.as_ref().map(|m| {
+            use std::sync::atomic::Ordering::Relaxed;
+            let (c, stops) = (m.control.clone(), m.control.stop.load(Relaxed));
+            let says = if stops { "Stopping\u{2026}".into() } else { format!("Moving {} of {}", c.done.load(Relaxed), c.total.load(Relaxed)) };
+            let stop = btn("Stop").id("stop-moving").enabled(!stops).click(move |_, _| c.stop.store(true, Relaxed));
+            row().flex_none().justify_between().px(px(12.0)).py(px(4.0)).mr(px(8.0)).mb(px(8.0)).rounded(px(6.0)).bg(p.tile).child(text(says)).child(stop)
+        });
         let body = if self.page == Page::Home { self.gallery(s, window, cx) } else { self.page_view(s, window, cx) };
-        div().flex().flex_col().size_full().min_h_0().children(stop).children(waits).child(div().flex_1().min_h_0().w_full().child(body)).into_any_element()
+        div().flex().flex_col().size_full().min_h_0().children(stop).children(waits).children(moves).child(div().flex_1().min_h_0().w_full().child(body)).into_any_element()
     }
 
     /// Earlier builds' viewer registration, brought up to date only when the window is in use.
@@ -1708,7 +1766,7 @@ impl Render for App {
             window.focus(&self.focus, cx);
         }
         self.toasts.retain(|t| t.at.elapsed() < t.lasts());
-        if (!self.toasts.is_empty() || self.recording) && !self.ticking {
+        if (!self.toasts.is_empty() || self.recording || self.moving.is_some()) && !self.ticking {
             self.ticking = true;
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
@@ -2744,6 +2802,43 @@ struct AfterUploadView {
     url: String,
 }
 
+/// Old pictures on their way to the new screenshots folder.
+struct Moving {
+    control: Arc<movefiles::Control>,
+    from: Vec<PathBuf>,
+    to: PathBuf,
+}
+
+/// The app, for a file mover.
+struct Holding<'a> {
+    app: &'a mut App,
+    /// The gallery's pictures of these paths aren't needed any more.
+    old: Vec<String>,
+}
+
+impl movefiles::Held for Holding<'_> {
+    fn items(&mut self) -> &mut Vec<Item> {
+        &mut self.app.items
+    }
+
+    fn asks_about(&self, file: &Path) -> bool {
+        let (app, name) = (&self.app, tasks::one_name(file));
+        let same = |p: &str| tasks::one_name(Path::new(p)) == name;
+        // (An import of a ShareX setup changes the history's paths itself.)
+        app.import.as_ref().is_some_and(|i| i.running)
+            || app.before_view.iter().any(|v| same(&v.item.path))
+            || app.deleting.as_ref().is_some_and(|(_, i)| same(&i.path))
+            || app.waiting.iter().flat_map(|w| &w.files).flat_map(|f| &f.files).any(|(p, _)| tasks::one_name(p) == name)
+    }
+
+    fn moved(&mut self, old: &Path, new: &Path) {
+        if let Some(v) = self.app.after_upload.as_mut().filter(|v| tasks::one_name(Path::new(&v.item.path)) == tasks::one_name(old)) {
+            v.item.path = new.to_string_lossy().into_owned();
+        }
+        self.old.push(old.to_string_lossy().into_owned());
+    }
+}
+
 /// The before-upload window's file.
 struct BeforeView {
     item: Item,
@@ -3061,11 +3156,118 @@ impl App {
         });
     }
 
-    /// Another screenshots folder ("": Sharecrab's own). Earlier captures stay where they are.
+    /// Another screenshots folder ("": Sharecrab's own). Then it's asked whether earlier captures move too.
     fn change_folder(&mut self, folder: String, cx: &mut Context<Self>) {
+        let before = self.shared.settings().screenshots_root();
         self.edit(cx, |s| s.screenshots_folder = folder);
         self.full_told = None;
+        let leaves = self.waiting.as_ref().is_some_and(|w| w.then.is_some());
         self.save_waiting(cx);
+        if !leaves {
+            self.folder_changed(before, cx);
+        }
+    }
+
+    /// The screenshots folder was another one before: its pictures can move along.
+    fn folder_changed(&mut self, before: PathBuf, cx: &mut Context<Self>) {
+        let to = self.shared.settings().screenshots_root();
+        if before == to {
+            return;
+        }
+        if !self.move_from.contains(&before) {
+            self.move_from.push(before);
+        }
+        match &self.moving {
+            // It ends first, unless its folder is the chosen one again.
+            Some(m) => m.control.stop.store(m.to != to, std::sync::atomic::Ordering::Relaxed),
+            None => self.ask_to_move(cx),
+        }
+    }
+
+    /// "Move your old pictures too?", when there are any.
+    fn ask_to_move(&mut self, cx: &mut Context<Self>) {
+        self.move_asked = None;
+        let (mut from, to) = (self.move_from.clone(), self.shared.settings().screenshots_root());
+        let items = self.items.clone();
+        let look = move || {
+            from.retain(|f| !movefiles::same_place(f, &to));
+            Some((movefiles::look_over(&movefiles::lying_in(&items, &from, &to), &to), from, to))
+        };
+        in_background(cx, look, |app, (found, from, to), _| {
+            // (Changed again meanwhile.)
+            if app.quitting || app.moving.is_some() || app.shared.settings().screenshots_root() != to {
+                return;
+            }
+            if found.files == 0 {
+                return app.move_from.clear();
+            }
+            match found.too_little {
+                Some((needed, free)) => app.toast(format!("Your old pictures stay where they are. To move them, the new folder needs {} and has {} free.", human_size(needed), human_size(free)), true),
+                None => app.move_asked = Some((from, to, found)),
+            }
+        });
+    }
+
+    fn start_move(&mut self, from: Vec<PathBuf>, to: PathBuf) {
+        if self.moving.is_some() {
+            return;
+        }
+        let data = settings::data_dir();
+        let alone = match crate::native::alone() {
+            Ok(a) => a,
+            // (The question stays, to try again.)
+            Err(other) => return self.toast(format!("Close {other} first."), true),
+        };
+        self.move_asked = None;
+        // One that waited for its drive.
+        let mut held = Holding { app: self, old: Vec::new() };
+        if let Repaired::Waits(why) = movefiles::repair(&mut held, &data, &to) {
+            return self.fail(why);
+        }
+        self.move_from.clear();
+        let control = Arc::new(movefiles::Control::default());
+        self.moving = Some(Moving { control: control.clone(), from: from.clone(), to: to.clone() });
+        let (ask, end) = (self.shared.clone(), self.shared.clone());
+        let mover = movefiles::Mover {
+            from,
+            to,
+            data,
+            control,
+            ask: Box::new(move |job| ask.send(Event::Move(job))),
+            #[cfg(test)]
+            copy: false,
+        };
+        tasks::spawn(move || {
+            let report = mover.run();
+            drop(alone);
+            end.send(Event::MoveEnded(report));
+        });
+    }
+
+    fn move_ended(&mut self, r: movefiles::Report, cx: &mut Context<Self>) {
+        let was = self.moving.take();
+        // (No names of folders in the log.)
+        crate::applog::line(&format!("Moved {} files to the new folder; {} in use, {} not moved{}", r.moved, r.in_use, r.failed, if r.early.is_some() { ", ended early" } else { "" }));
+        self.look_for_files(cx);
+        let changed = !self.move_from.is_empty();
+        match r.says() {
+            Some(_) if matches!(r.early, Some(movefiles::Early::Gone(_))) && movefiles::was_told(&settings::data_dir()) => {}
+            Some((says, true)) => self.fail(says),
+            // (Stopped for another folder: the next question says enough.)
+            Some((says, false)) if !changed || r.early.is_none() => self.toast(says, false),
+            _ => {}
+        }
+        // What is still in this one's old folders is asked about with the next folder, unless a click on
+        // Stop said no to that.
+        let left = r.early.as_ref().is_some_and(|e| changed || *e != movefiles::Early::Stopped);
+        for f in was.filter(|_| left).into_iter().flat_map(|m| m.from) {
+            if !self.move_from.contains(&f) {
+                self.move_from.push(f);
+            }
+        }
+        if changed {
+            self.ask_to_move(cx);
+        }
     }
 
     /// "Discard": all that waits goes, also what there is of a recording, and nothing follows.
@@ -3134,6 +3336,7 @@ impl App {
             || OPENING.with_borrow(|o| !o.is_empty())
             || self.leaving.is_some()
             || self.waiting.is_some()
+            || self.move_asked.is_some()
             || !self.reviews.is_empty()
             || !self.after_view.is_empty()
             || !self.before_view.is_empty()
@@ -5337,6 +5540,7 @@ mod pages {
         /// Settings and history from a backup; what's in the history already stays.
         fn restore(&mut self, r: crate::backup::Restored, cx: &mut Context<Self>) {
             let what = if r.settings.is_some() { "settings and " } else { "" };
+            let before = self.shared.settings().screenshots_root();
             if let Some(mut restored) = r.settings {
                 // Answered questions stay answered on this PC.
                 restored.sharex_import_asked = true;
@@ -5354,6 +5558,7 @@ mod pages {
             oldest_first.reverse();
             history::rewrite(&oldest_first);
             self.toast(format!("Backup restored: {what}{added} history item{}.", s_of(added)), false);
+            self.folder_changed(before, cx);
         }
     }
 
@@ -6540,6 +6745,7 @@ mod dialogs {
                 || self.installed_note.is_some()
                 || self.update_over_page()
                 || self.deleting.is_some()
+                || self.move_asked.is_some()
                 || self.waiting.as_ref().is_some_and(|w| w.open)
                 || self.over_questions()
         }
@@ -6568,9 +6774,26 @@ mod dialogs {
                 self.import_report_view(cx),
                 self.import_view(window, cx),
                 self.delete_view(cx),
+                self.move_view(cx),
                 self.waiting_view(cx),
             ];
             all.into_iter().flatten().collect()
+        }
+
+        fn leave_pictures(&mut self) {
+            self.move_asked = None;
+            self.move_from.clear();
+        }
+
+        fn move_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+            let (from, to, found) = self.move_asked.as_ref()?;
+            let says = format!("{} file{}, {}, from {} to {}", found.files, s_of(found.files), human_size(found.bytes), from.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(" and "), to.display());
+            let answer = App::with(cx, |app, k: usize, _, _| match app.move_asked.as_ref().filter(|_| k == 1).map(|(from, to, _)| (from.clone(), to.clone())) {
+                Some((from, to)) => app.start_move(from, to),
+                None => app.leave_pictures(),
+            });
+            let body = col().child(ask_head("\u{E8B7}", "Move your old pictures too?", says)).child(ask_buttons(&[("Leave", false), ("Move", true)], answer));
+            Some(over("move-pictures", 480.0, |_, _| {}, body).into_any_element())
         }
 
         /// No room for a capture or a recording: where to make some, another folder, or let it go.
@@ -6609,6 +6832,10 @@ mod dialogs {
                     return true;
                 }
                 return false;
+            }
+            if self.move_asked.is_some() && e.keystroke.key == "escape" {
+                self.leave_pictures();
+                return true;
             }
             if self.deleting.is_some() {
                 let yes = e.keystroke.key == "enter";

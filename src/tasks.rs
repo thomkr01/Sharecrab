@@ -56,6 +56,14 @@ pub enum Event {
     EditFile(PathBuf),
     /// Show this picture in the viewer.
     View(PathBuf),
+    /// A file mover needs the window's thread.
+    #[cfg(windows)]
+    Move(crate::movefiles::Job),
+    #[cfg(windows)]
+    MoveEnded(crate::movefiles::Report),
+    /// Go on with the move that wasn't done when Sharecrab ended: from, to.
+    #[cfg(windows)]
+    MoveOn(Vec<PathBuf>, PathBuf),
     /// What the update check found, in words ("up to date", "couldn't check").
     UpdateStatus(String),
     /// The after-upload window: the file and its link.
@@ -327,6 +335,12 @@ impl InUse {
         let mut list = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
         let name = one_name(file);
         (!list.iter().any(|(f, _)| *f == name)).then(|| Self::add(&mut list, file))
+    }
+
+    /// Nothing else has begun to use it since.
+    pub fn only_one(&self) -> bool {
+        let list = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
+        list.iter().find(|(_, id)| *id == self.0).is_some_and(|(name, _)| list.iter().filter(|(f, _)| f == name).count() == 1)
     }
 
     fn add(list: &mut Vec<(String, u64)>, file: &Path) -> InUse {
@@ -658,6 +672,13 @@ fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
     path
 }
 
+/// This name for a new file, or the next one that is free, in a folder that is there.
+pub fn still_free(path: PathBuf) -> PathBuf {
+    let Some(dir) = path.parent() else { return path };
+    let _ = std::fs::create_dir_all(dir);
+    free_path(dir, &path.file_stem().unwrap_or_default().to_string_lossy(), &path.extension().unwrap_or_default().to_string_lossy())
+}
+
 /// Working files that were left behind (by a crash, for one), once they're a week old. Only those
 /// with Sharecrab's own names for them: captures can be in this place too.
 pub fn clean_working_files(temp: &Path) {
@@ -767,10 +788,10 @@ impl NotSaved {
 
 /// What a recording leaves free: closing its file needs some, and a video that isn't closed can't
 /// be played.
-const LEAST_ROOM: u64 = 100 << 20;
+pub const LEAST_ROOM: u64 = 100 << 20;
 
 /// The bytes free for a file in this folder; None when that can't be told.
-fn room(folder: &Path) -> Option<u64> {
+pub fn room(folder: &Path) -> Option<u64> {
     if stand_in_full(folder).is_err() {
         return Some(0);
     }
@@ -805,7 +826,7 @@ pub fn takes(folder: &Path, bytes: u64) -> bool {
 }
 
 /// For trying it out in the test build: a folder with a file "drive is full" in it takes nothing.
-fn stand_in_full(folder: &Path) -> std::io::Result<()> {
+pub fn stand_in_full(folder: &Path) -> std::io::Result<()> {
     if cfg!(debug_assertions) && folder.ancestors().any(|f| f.join("drive is full").exists()) {
         return Err(std::io::ErrorKind::StorageFull.into());
     }

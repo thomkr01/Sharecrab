@@ -599,7 +599,7 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
     }
     if remove_data {
         let d = crate::settings::data_dir();
-        for name in ["settings.json", "history.jsonl"] {
+        for name in ["settings.json", "history.jsonl", "moving.json"] {
             let _ = std::fs::remove_file(d.join(name));
         }
         for dir in ["Thumbnails", "Backup", "ShareX comparison"] {

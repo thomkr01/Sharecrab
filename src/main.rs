@@ -99,6 +99,8 @@ mod native;
 mod livepick;
 #[cfg(windows)]
 mod mechcheck;
+#[cfg(windows)]
+mod movefiles;
 mod naming;
 mod netmon;
 mod nav;

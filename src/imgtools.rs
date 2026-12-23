@@ -1653,7 +1653,7 @@ pub(crate) mod viewer {
                 return;
             }
             let media = if !path.is_file() {
-                Media::Note("File not found".into())
+                Media::Note("This file was moved or deleted".into())
             } else if plays(&path) {
                 let video = Video::open(path.clone(), 0., &self.room, Arc::default());
                 if !is_gif(&path) {
@@ -1916,7 +1916,7 @@ pub(crate) mod viewer {
                             }
                             if let Some(edit) = &mut view.edit {
                                 edit.saving = None;
-                                edit.note = e;
+                                edit.note = if view.path.is_file() { e } else { "This file was moved or deleted. Open it again from Sharecrab.".into() };
                             }
                         }
                     }

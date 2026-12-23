@@ -203,6 +203,43 @@ pub fn running() -> bool {
     HOST_HWND.load(Ordering::SeqCst) != 0
 }
 
+/// The test build and the installed Sharecrab share one history: as long as this is kept, the other
+/// one doesn't start.
+pub struct Alone(isize);
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0 as _) };
+    }
+}
+
+/// The name of the other one is returned when it's running.
+pub fn alone() -> Result<Alone, &'static str> {
+    let (mutex, program) = if cfg!(debug_assertions) { ("Local\\SharecrabSingleInstance", "Sharecrab") } else { ("Local\\SharecrabDevSingleInstance", "DevSharecrab") };
+    keep_name(mutex).ok_or(program)
+}
+
+/// None when a program has this name already.
+fn keep_name(mutex: &str) -> Option<Alone> {
+    let name = wide(mutex);
+    let m = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, name.as_ptr()) };
+    if m.is_null() {
+        return None;
+    }
+    let first = unsafe { GetLastError() } != ERROR_ALREADY_EXISTS;
+    let kept = Alone(m as isize);
+    first.then_some(kept)
+}
+
+#[test]
+fn one_of_two_programs_at_a_time() {
+    let name = format!("Local\\SharecrabTest{:x}", crate::naming::random_u64());
+    let first = keep_name(&name);
+    assert!(first.is_some() && keep_name(&name).is_none());
+    drop(first);
+    assert!(keep_name(&name).is_some());
+}
+
 /// When another copy is already running, return true; `wake`: it shows its window (only when the
 /// person started this one).
 pub fn signal_existing_instance(wake: bool) -> bool {

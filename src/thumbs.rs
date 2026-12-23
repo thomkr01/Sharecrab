@@ -61,19 +61,30 @@ fn cache_dir() -> std::path::PathBuf {
 
 /// Named after the file's path, size and time, so a changed file gets a new small picture.
 fn cache_file(path: &str, side: u32) -> Option<std::path::PathBuf> {
-    Some(cache_dir().join(cache_name(path, &std::fs::metadata(path).ok()?, side)?))
+    Some(cache_dir().join(name_of(path, &std::fs::metadata(path).ok()?, side)?))
 }
 
-fn cache_name(path: &str, meta: &std::fs::Metadata, side: u32) -> Option<String> {
+fn name_of(path: &str, meta: &std::fs::Metadata, side: u32) -> Option<String> {
+    Some(cache_name(path, meta.len(), meta.modified().ok()?, side))
+}
+
+fn cache_name(path: &str, size: u64, changed: std::time::SystemTime, side: u32) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut h);
-    meta.len().hash(&mut h);
-    meta.modified().ok()?.hash(&mut h);
+    size.hash(&mut h);
+    changed.hash(&mut h);
     side.hash(&mut h);
     // Those made before pictures were shown in their own colours aren't used any more.
     "colours".hash(&mut h);
-    Some(format!("{:016x}.webp", h.finish()))
+    format!("{:016x}.webp", h.finish())
+}
+
+/// Delete the kept small pictures of a file that was there with this size and changed time.
+pub fn forget_kept(path: &str, size: u64, changed: std::time::SystemTime) {
+    for side in SIZES {
+        let _ = std::fs::remove_file(cache_dir().join(cache_name(path, size, changed, side)));
+    }
 }
 
 /// Delete the kept small pictures that aren't of one of these files as it is now: they still show what
@@ -82,7 +93,7 @@ pub fn keep_only(paths: &[String]) {
     let mut fit = HashSet::new();
     for p in paths {
         if let Ok(meta) = std::fs::metadata(p) {
-            fit.extend(SIZES.into_iter().filter_map(|s| cache_name(p, &meta, s)));
+            fit.extend(SIZES.into_iter().filter_map(|s| name_of(p, &meta, s)));
         }
     }
     for e in std::fs::read_dir(cache_dir()).into_iter().flatten().flatten() {
@@ -266,6 +277,12 @@ mod sizes {
         super::keep_only(&[path.clone(), small.clone()]);
         assert_eq!(kept(), 3);
         assert_eq!(super::make(&path, 420).unwrap().get_pixel(9, 9)[2], 0);
+        // A file that moves away takes all its small pictures with it, and no others.
+        let (one, meta) = (super::cache_file(&small, 420).unwrap(), std::fs::metadata(&small).unwrap());
+        super::make(&small, 420).unwrap();
+        super::make(&small, 1280).unwrap();
+        super::forget_kept(&small, meta.len(), meta.modified().unwrap());
+        assert!(!one.exists() && !super::cache_file(&small, 1280).unwrap().exists() && super::cache_file(&path, 420).unwrap().exists());
         std::fs::remove_file(&p).unwrap();
         super::keep_only(&[path]);
         assert!(kept() == 1 && other.is_file());
