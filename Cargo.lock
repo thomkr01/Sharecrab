@@ -2903,10 +2903,12 @@ dependencies = [
 [[package]]
 name = "rusty_vp9"
 version = "0.1.0"
+source = "git+https://github.com/thomkr01/rusty_vp9?rev=b35dc8b313a2c2d3791c5d28dfd0eefc22e1e431#b35dc8b313a2c2d3791c5d28dfd0eefc22e1e431"
 
 [[package]]
 name = "rusty_webm"
 version = "0.1.0"
+source = "git+https://github.com/thomkr01/rusty_vp9?rev=b35dc8b313a2c2d3791c5d28dfd0eefc22e1e431#b35dc8b313a2c2d3791c5d28dfd0eefc22e1e431"
 dependencies = [
  "opus-pure",
  "rusty_vp9",

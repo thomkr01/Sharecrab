@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (367)
+## Libraries (369)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -243,6 +243,8 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [rusty_h264-accel](https://github.com/remade-with-rust/rusty_h264) | 0.19.0 | BSD-2-Clause | Copyright (c) 2026, Mata Network |
 | [rusty_h264-common](https://github.com/remade-with-rust/rusty_h264) | 0.19.0 | BSD-2-Clause | Copyright (c) 2026, Mata Network |
 | [rusty_h264-decoder](https://github.com/remade-with-rust/rusty_h264) | 0.19.0 | BSD-2-Clause | Copyright (c) 2026, Mata Network |
+| [rusty_vp9](https://github.com/thomkr01/rusty_vp9) | 0.1.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors; other sources in its [THIRD_PARTY.md](https://github.com/thomkr01/rusty_vp9/blob/main/THIRD_PARTY.md) |
+| [rusty_webm](https://github.com/thomkr01/rusty_vp9) | 0.1.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
 | [rustybuzz](https://github.com/harfbuzz/rustybuzz) | 0.20.1 | MIT | Copyright (c) HarfBuzz developers; Copyright (c) 2020 Yevhenii Reizner |
 | [safe_arch](https://github.com/Lokathor/safe_arch) | 0.7.4 | Zlib OR Apache-2.0 OR MIT | Copyright (c) 2020 Daniel "Lokathor" Gee; Copyright (c) 2023 Daniel "Lokathor" Gee |
 | [schemars](https://github.com/GREsau/schemars) | 1.2.3 | MIT | Copyright (c) 2019 Graham Esau |
@@ -377,6 +379,8 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [zune-core](https://github.com/etemesi254/zune-image) | 0.5.5 | MIT OR Apache-2.0 OR Zlib | Copyright (c) zune-image developers |
 | [zune-inflate](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-inflate) | 0.2.55 | MIT OR Apache-2.0 OR Zlib | Copyright (c) zune-image developers |
 | [zune-jpeg](https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg) | 0.5.17 | MIT OR Apache-2.0 OR Zlib | Copyright (c) zune-image developers |
+
+The VP9 encoder also holds code from libvpx (BSD-3-Clause) and from libaom, dav1d, SVT-AV1 and rav1e (BSD-2-Clause). Their copyright lines and licences are in [THIRD_PARTY.md](https://github.com/thomkr01/rusty_vp9/blob/main/THIRD_PARTY.md).
 
 ## Models
 
