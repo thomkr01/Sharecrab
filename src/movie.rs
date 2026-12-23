@@ -1,0 +1,206 @@
+//! What is asked of the part that writes a video, and what it answers. The same on every system; the
+//! writing itself is in `rec_native::mf`.
+
+/// Which kind of video is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    /// H.264 (H.265 above 4096 pixels a side), MP4.
+    H264,
+    /// H.265 / HEVC, MP4.
+    Hevc,
+    /// AV1, MP4 (only with a graphics card that makes it).
+    Av1,
+    /// Windows Media Video 9 with Windows Media Audio, WMV.
+    Wmv,
+}
+
+/// H.264 ends at 4096 pixels a side; bigger recordings are H.265.
+pub fn too_big_for_h264(w: u32, h: u32) -> bool {
+    w.max(h) > 4096 || w as u64 * h as u64 > 9_437_184
+}
+
+/// A name `makes` gives its short video; `clean_working_files` removes one that was left behind.
+pub const TRIED: (&str, &str) = ("sharecrab-can-", ".mp4");
+
+/// What makes a kind of video on this PC. A yes is found out once. A no is asked again after a
+/// while: the encoder may only have been busy.
+pub struct Maker {
+    find: fn() -> Option<String>,
+    known: std::sync::Mutex<Option<(Option<String>, std::time::Instant)>>,
+    asking: std::sync::atomic::AtomicBool,
+}
+
+impl Maker {
+    pub const fn of(find: fn() -> Option<String>) -> Maker {
+        Maker { find, known: std::sync::Mutex::new(None), asking: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    /// The last answer, and whether it still counts.
+    fn last(&self) -> (Option<Option<String>>, bool) {
+        match &*self.known.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some((name, at)) => (Some(name.clone()), name.is_some() || at.elapsed() < std::time::Duration::from_secs(60)),
+            None => (None, false),
+        }
+    }
+
+    pub fn name(&self) -> Option<String> {
+        if let (Some(name), true) = self.last() {
+            return name;
+        }
+        let name = (self.find)();
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        // (Another question may have found it meanwhile.)
+        if let Some((Some(found), _)) = &*known {
+            return Some(found.clone());
+        }
+        *known = Some((name.clone(), std::time::Instant::now()));
+        name
+    }
+
+    /// The last answer without waiting: None while the first is being found out. `then` runs when
+    /// there's a new one.
+    pub fn ask(&'static self, then: impl FnOnce() + Send + 'static) -> Option<Option<String>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (name, counts) = self.last();
+        if !counts && !self.asking.swap(true, SeqCst) {
+            std::thread::spawn(move || {
+                self.name();
+                self.asking.store(false, SeqCst);
+                then();
+            });
+        }
+        name
+    }
+}
+
+/// What `transcode` made.
+pub struct Transcoded {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub kbps: u32,
+    /// 100 ns.
+    pub length: i64,
+    pub sound: bool,
+    pub encoder: String,
+}
+
+/// What else `transcode` changes. Times are the source's, in 100 ns.
+#[derive(Default)]
+pub struct Edit {
+    /// The part of the picture that's kept (x, y, width, height).
+    pub crop: Option<(u32, u32, u32, u32)>,
+    /// The parts that are saved, one right after the other, in order: from, to, and the sound
+    /// tracks that are silent there (a bit each). None: all from the start asked for.
+    pub parts: Vec<(i64, i64, u32)>,
+    /// How loud each sound track is (1 = as it is, which is also what a track not named here gets).
+    pub volumes: Vec<f32>,
+    /// How far it is, in the time of what's saved.
+    pub at: std::sync::Arc<std::sync::atomic::AtomicI64>,
+}
+
+/// Where the time `t` of the source comes in what `parts` save, and what's silent there.
+pub fn place(parts: &[(i64, i64, u32)], t: i64) -> Option<(i64, u32)> {
+    let mut before = 0i64;
+    for &(from, to, silent) in parts {
+        if t < from {
+            break;
+        }
+        if t < to {
+            return Some((before + (t - from), silent));
+        }
+        before = before.saturating_add(to - from);
+    }
+    None
+}
+
+/// Which of a video's pictures `parts` save, and when. A picture that's on screen where a part
+/// begins is shown from there on, also when it was made before the part: on a screen that stands
+/// still, the next one can be half a second away. Without parts every picture is as it is.
+pub struct Shown<P> {
+    parts: Vec<(i64, i64, u32)>,
+    /// The first part whose beginning hasn't been passed.
+    next: usize,
+    before: Option<P>,
+}
+
+/// Times are rounded to 100 ns: a picture within 1 ms of a part's edge counts as on it.
+pub const EDGE: i64 = 10_000;
+
+impl<P: Clone> Shown<P> {
+    pub fn new(parts: &[(i64, i64, u32)]) -> Shown<P> {
+        Shown { parts: parts.to_vec(), next: 0, before: None }
+    }
+
+    /// The next picture is from `time` in the source (no picture and i64::MAX: there are no
+    /// more). What to show: each picture, its time in the source and in what's saved.
+    pub fn at(&mut self, time: i64, picture: Option<P>) -> Vec<(P, i64, i64)> {
+        if self.parts.is_empty() {
+            return picture.map(|p| (p, time, time)).into_iter().collect();
+        }
+        let mut show = Vec::new();
+        while let Some(&(from, ..)) = self.parts.get(self.next) {
+            if time.saturating_add(EDGE) < from {
+                break;
+            }
+            if time > from.saturating_add(EDGE) {
+                if let (Some(p), Some((new, _))) = (&self.before, place(&self.parts, from)) {
+                    show.push((p.clone(), from, new));
+                }
+            }
+            self.next += 1;
+        }
+        if let Some(p) = picture {
+            if let Some((new, _)) = place(&self.parts, time.saturating_add(EDGE)) {
+                show.push((p.clone(), time, new - EDGE));
+            }
+            self.before = Some(p);
+        }
+        show
+    }
+}
+
+/// What `transcode` makes.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// With an encoder of Windows', at so many bits per pixel.
+    Windows(Codec, f64),
+    /// WebM (VP9 and Opus) at this quality: 1 (best) to 255.
+    WebM(u8),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_encoder_is_asked_again_later() {
+        static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        let maker = Maker::of(|| (!BUSY.load(std::sync::atomic::Ordering::SeqCst)).then(|| "card".into()));
+        assert_eq!(maker.name(), None);
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(maker.name(), None, "asked again at once");
+        maker.known.lock().unwrap().as_mut().unwrap().1 = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(61)).unwrap();
+        assert_eq!(maker.name().as_deref(), Some("card"));
+        BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(maker.name().as_deref(), Some("card"), "a yes stays");
+    }
+
+    #[test]
+    fn a_part_starts_with_the_picture_on_screen() {
+        let ms = |t: i64| t * 10_000;
+        let mut shown = Shown::new(&[(0, ms(100), 0), (ms(250), ms(300), 0), (ms(320), ms(330), 0), (ms(400), i64::MAX, 0)]);
+        let mut all = Vec::new();
+        for (name, time) in [('a', 0), ('b', 90), ('c', 200), ('d', 360), ('e', 400)] {
+            all.extend(shown.at(ms(time), Some(name)));
+        }
+        all.extend(shown.at(i64::MAX, None));
+        // 'c' is on screen where the second and third parts begin, though neither has one of its own.
+        let want = [('a', 0, 0), ('b', 90, 90), ('c', 250, 100), ('c', 320, 150), ('e', 400, 160)];
+        assert_eq!(all, want.map(|(p, source, new)| (p, ms(source), ms(new))));
+        // Cut short of the last picture, the part still has one.
+        let mut shown = Shown::new(&[(ms(50), ms(80), 0)]);
+        assert!(shown.at(0, Some('a')).is_empty());
+        assert_eq!(shown.at(i64::MAX, None), [('a', ms(50), 0)]);
+    }
+}

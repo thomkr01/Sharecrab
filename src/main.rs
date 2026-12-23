@@ -98,6 +98,7 @@ mod imgtools;
 mod jpegcodes;
 #[cfg(windows)]
 mod movefiles;
+mod movie;
 mod naming;
 mod netmon;
 mod nav;
