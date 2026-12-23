@@ -8,10 +8,29 @@ use crate::takeover::{self, Updated};
 use sharecrab_linux::install as system;
 use std::path::{Path, PathBuf};
 
-/// Puts the unpacked package in its place (install.sh).
+/// Puts the unpacked package in its place (install.sh). A Sharecrab that runs is replaced too: it ends,
+/// with everything saved, and the new one starts.
 pub fn install(folder: &Path) -> Result<(), String> {
+    if !crate::updates::only_setup(&crate::updates::setup_name()) {
+        return Err("Sharecrab is being updated right now. Try again in a moment.".into());
+    }
     system::install(folder).map_err(|e| format!("Sharecrab couldn't be installed: {e:#}"))?;
-    println!("Sharecrab is installed. Start it from the menu of your programs.");
+    if !crate::native::installed_runs() {
+        println!("Sharecrab is installed. Start it from the menu of your programs.");
+        return Ok(());
+    }
+    println!("Sharecrab is installed.");
+    // (The files are right already, so one that can't be closed doesn't stop the installation. Without a
+    // desktop, as in a remote shell, the new one couldn't start.)
+    let desktop = ["WAYLAND_DISPLAY", "DISPLAY"].iter().any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()));
+    if desktop {
+        println!("The one that runs is closing\u{2026}");
+    }
+    if desktop && crate::native::end_running() && system::start().is_ok() {
+        println!("The new Sharecrab runs.");
+    } else {
+        println!("Exit Sharecrab and start it again to use the new one. If it doesn't close, sign out and in again.");
+    }
     Ok(())
 }
 

@@ -4,11 +4,14 @@
 use std::{
     fs, io,
     io::ErrorKind,
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
+use ashpd::zbus::{self, Variant, wire::OwnedObjectPath};
 use sha2::{Digest, Sha256};
 use sharecrab_swap::Swap;
 
@@ -141,6 +144,73 @@ pub fn settle() -> Result<()> {
         crate::APP_ID
     );
     desktop::write(&places.entry, entry.as_bytes())
+}
+
+/// Starts the installed program from a terminal, and looks for a moment whether it
+/// stays. It goes on when the terminal is closed.
+pub fn start() -> Result<()> {
+    if let Err(error) = futures_lite::future::block_on(leave_the_terminal()) {
+        // Only older portals need it, and not every system has systemd.
+        log::info!("still a part of the terminal: {error:#}");
+    }
+    let program = program()?;
+    let mut new = Command::new(&program)
+        .current_dir(program.parent().context("a file needs a folder")?)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let start = Instant::now();
+    while start.elapsed() < STAYS {
+        if let Some(status) = new.try_wait()? {
+            bail!("the new program stopped at its start ({status})");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+const STAYS: Duration = Duration::from_secs(2);
+
+/// Portals before 1.19 take the name of a program from the systemd unit it runs
+/// in. In the unit of the terminal, Sharecrab would lose its hotkeys and its
+/// permissions. So this program, and with it what it starts, moves to a unit
+/// with the name that the desktop would give.
+async fn leave_the_terminal() -> Result<()> {
+    const SYSTEMD: &str = "org.freedesktop.systemd1";
+    let connection = zbus::Connection::session().await?;
+    let manager = zbus::Proxy::new(
+        &connection,
+        SYSTEMD,
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+    )
+    .await?;
+    let me = std::process::id();
+    let unit = format!("app-{}-{me}.scope", crate::APP_ID);
+    let settings = [("PIDs", Variant::from(vec![me]))];
+    let others: [(&str, Vec<(&str, Variant)>); 0] = [];
+    let _: OwnedObjectPath = manager
+        .call(
+            "StartTransientUnit",
+            &(
+                unit.as_str(),
+                "fail",
+                settings.as_slice(),
+                others.as_slice(),
+            ),
+        )
+        .await?;
+    // The answer comes before the move.
+    let start = Instant::now();
+    while !fs::read_to_string("/proc/self/cgroup")?.contains(&unit) {
+        if start.elapsed() > Duration::from_secs(1) {
+            bail!("systemd did not move this program");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
 }
 
 /// Unpacks a downloaded package after its checksum was found right, and returns
