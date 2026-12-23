@@ -976,9 +976,11 @@ pub(crate) mod playback {
             fields: bool,
             /// Pairs of rows at the bottom that aren't shown, which are white.
             hidden: u32,
+            /// Pairs of columns on the left and of rows at the top that aren't shown, white too.
+            before: u32,
             sound: bool,
         }
-        const PLAIN: Kind = Kind { bits: 8, fields: false, hidden: 0, sound: false };
+        const PLAIN: Kind = Kind { bits: 8, fields: false, hidden: 0, before: 0, sound: false };
 
         /// An H.264 file of a still picture with exactly these colours in it.
         fn exact_video(file: &Path, w: u32, h: u32, colours: &[[u8; 3]], matrix: u32, k: (f64, f64), full: bool) {
@@ -1036,9 +1038,9 @@ pub(crate) mod playback {
                 [w / 16 - 1, h / 16 / parts - 1].iter().for_each(|&v| sps.ue(v));
                 // Whole pictures or fields, the crop, then what it says about its colours.
                 if kind.fields { sps.put(0b001, 3) } else { sps.put(0b11, 2) }
-                sps.put((kind.hidden > 0) as u32, 1);
-                if kind.hidden > 0 {
-                    [0, 0, 0, kind.hidden].iter().for_each(|&v| sps.ue(v));
+                sps.put((kind.hidden + kind.before > 0) as u32, 1);
+                if kind.hidden + kind.before > 0 {
+                    [kind.before, 0, kind.before, kind.hidden].iter().for_each(|&v| sps.ue(v));
                 }
                 sps.put(0b1001, 4);
                 sps.put(5, 3);
@@ -1088,9 +1090,10 @@ pub(crate) mod playback {
                         slice.put(0, 1);
                     }
                     let below = |i: usize, n: usize| kind.hidden > 0 && mb / (w / 16) == h / 16 - 1 && n == 256 && i / 16 >= 16 - 2 * kind.hidden as usize;
+                    let above = |i: usize, n: usize| n == 256 && (mb % (w / 16) == 0 && i % 16 < 2 * kind.before as usize || mb < w / 16 && i / 16 < 2 * kind.before as usize);
                     for (v, n) in c.into_iter().zip([256, 64, 64]) {
-                        if kind.hidden > 0 {
-                            (0..n).for_each(|i| slice.put(if below(i, n) { 235 } else { v }, 8));
+                        if kind.hidden + kind.before > 0 {
+                            (0..n).for_each(|i| slice.put(if below(i, n) || above(i, n) { 235 } else { v }, 8));
                             continue;
                         }
                         if kind.bits > 8 {
@@ -1107,7 +1110,7 @@ pub(crate) mod playback {
                 let t = MFCreateMediaType().unwrap();
                 t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
                 t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).unwrap();
-                t.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | (h - 2 * parts * kind.hidden) as u64).unwrap();
+                t.SetUINT64(&MF_MT_FRAME_SIZE, ((w - 2 * kind.before) as u64) << 32 | (h - 2 * parts * (kind.hidden + kind.before)) as u64).unwrap();
                 t.SetUINT64(&MF_MT_FRAME_RATE, 30 << 32 | 1).unwrap();
                 t.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &head(&looks[0])).unwrap();
                 let out = MFCreateSinkWriterFromURL(&windows::core::HSTRING::from(file.as_os_str()), None, None).unwrap();
@@ -1382,6 +1385,53 @@ pub(crate) mod playback {
                     std::fs::remove_file(&file).unwrap();
                 }
             }
+        }
+
+        /// Columns on the left and rows at the top can be stored and not shown. They stay out of the
+        /// player without a card and out of what is made of the video.
+        #[test]
+        fn hidden_columns_and_rows_are_left_out() {
+            use crate::{convert, rec_native::mf};
+            let _s = mf::Session::start().unwrap();
+            let colours = [[200, 80, 60], [60, 160, 80], [50, 70, 190]];
+            let file = temp("shifted");
+            exact_pictures(&file, 640, 368, Kind { before: 4, ..PLAIN }, &[Look { colours: &colours, ..HD }; 12]);
+            // The first colour up to the left edge, the last one up to the right edge, top and bottom.
+            let check = |what: &str, bgra: &[u8], size: (u32, u32)| {
+                assert_eq!(size, (632, 360), "{what}");
+                for (x, n) in [(1, 0), (size.0 - 2, 2)] {
+                    for y in [1, size.1 - 2] {
+                        let p = &bgra[((y * size.0 + x) * 4) as usize..][..3];
+                        assert!((0..3).all(|c| p[2 - c].abs_diff(colours[n][c]) < 25), "{what}: {p:?} at {x}, {y}");
+                    }
+                }
+            };
+            let without_a_card = |what: &str, file: &Path| {
+                let mut seen = 0;
+                mf::play_soft(file, |_, out| {
+                    if let Output::Picture { width, height, bgra, .. } = out {
+                        check(what, &bgra, (width, height));
+                        seen += 1;
+                    }
+                    true
+                })
+                .unwrap();
+                assert!(seen > 0, "{what}: no picture");
+            };
+            without_a_card("played", &file);
+            for (format, ext) in [(convert::Format::H264, "mp4"), (convert::Format::Vp9, "webm"), (convert::Format::Gif, "gif")] {
+                let to = file.with_extension(format!("made.{ext}"));
+                convert::convert(&file, &to, &convert::Options { format, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }).unwrap();
+                if ext == "gif" {
+                    let mut img = image::open(&to).unwrap().into_rgba8();
+                    img.pixels_mut().for_each(|p| p.0.swap(0, 2));
+                    check(ext, &img, img.dimensions());
+                } else {
+                    without_a_card(ext, &to);
+                }
+                std::fs::remove_file(&to).unwrap();
+            }
+            std::fs::remove_file(&file).unwrap();
         }
 
         /// A graphics card that can't decode: the pictures come through memory.

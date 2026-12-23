@@ -2026,13 +2026,17 @@ pub(crate) mod mf {
             };
             if soft && set(&MFVideoFormat_NV12, None).is_ok() {
                 let cur = reader.GetCurrentMediaType(stream)?;
-                let h = cur.GetUINT64(&MF_MT_FRAME_SIZE)? as u32;
+                let size = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
+                let h = size as u32;
+                // Columns on the left or rows at the top that aren't shown: Windows' converter is not
+                // left to cut them off, the pictures are cut here.
+                let (x, y, ..) = shown_area(reader, stream, &cur, (size >> 32) as u32, h);
                 let matrix = stored_matrix(reader, stream).unwrap_or(2);
                 let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
                 let known = matches!(matrix, 1 | 2) || (h <= 576 && matches!(matrix, 5 | 6));
                 // (Windows doesn't convert VP9 pictures without the graphics card.)
                 let vp9 = reader.GetNativeMediaType(stream, 0)?.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_VP90;
-                if full || !known || vp9 {
+                if full || !known || vp9 || x > 0 || y > 0 {
                     return Pictures::given(reader, stream, Some(crate::gpu::Yuv::new(matrix, full, h)), turn);
                 }
             }
