@@ -18,6 +18,8 @@ pub(super) struct Pin {
     /// Where it was pressed, until it's dragged or let go.
     pub(super) held: Option<Point<Pixels>>,
     pub(super) focus: FocusHandle,
+    /// The keyboard, from the first click until it's closed.
+    pub(super) _keys: Option<window::Keys>,
 }
 
 impl Pin {
@@ -72,7 +74,6 @@ impl Pin {
         cx.spawn_in(window, async move |this, cx| {
             let chosen = crate::sys::menu::choose(MENU.iter().map(|l| (*l).into()).collect(), None, cx).await;
             let _ = this.update_in(cx, |pin, window, cx| {
-                window::take_keys(window);
                 pin.chose(chosen.map_or(0, |i| i as i32 + 1), window, cx);
             });
         })
@@ -100,7 +101,7 @@ impl Render for Pin {
                 }
             })
             .on_mouse_down(MouseButton::Left, cx.listener(|pin, e: &gpui::MouseDownEvent, window, _| {
-                window::take_keys(window);
+                window::take_keys(&mut pin._keys, window);
                 pin.held = Some(e.position);
             }))
             .on_mouse_move(cx.listener(|pin, e: &gpui::MouseMoveEvent, _, _| {
@@ -171,7 +172,7 @@ impl App {
                         let _ = pin.app.update(cx, |app, _| app.pins.retain(|p| *p != me));
                     })
                     .detach();
-                    Pin { app: this, img, pic, scale: 1.0, dpi: window::pixels(window), hwnd: hwnd_of(window), held: None, focus: cx.focus_handle() }
+                    Pin { app: this, img, pic, scale: 1.0, dpi: window::pixels(window), hwnd: hwnd_of(window), held: None, focus: cx.focus_handle(), _keys: None }
                 })
             });
             // Placed here, where nothing of the app is in use: the window tells it of its new size.

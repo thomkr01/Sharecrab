@@ -7,6 +7,7 @@ use crate::icons::{icon, pal, text};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
 use raw_window_handle::RawWindowHandle;
+pub use sharecrab_linux::windows::Keyboard as Keys;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -413,13 +414,13 @@ pub fn drag_pin(hwnd: isize) {
     });
 }
 
-/// A pinned picture and its menu are windows that the window manager does not look after, so it
-/// gives them no keys: this does.
-pub fn take_keys(window: &Window) {
+/// Pinned pictures, the ruler bar and menus are windows that the window manager does not look after, so
+/// it gives them no keys: this does, as long as `keys` is kept.
+pub fn take_keys(keys: &mut Option<Keys>, window: &Window) {
     let Ok(RawWindowHandle::Xcb(handle)) = raw_window_handle::HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) else { return };
-    if let Err(e) = sharecrab_linux::windows::focus(handle.window.get()) {
-        crate::applog::line(&format!("Error: no keys for the pinned picture: {e:#}"));
-    }
+    // Given back first: who has them now is who gets them in the end.
+    drop(keys.take());
+    *keys = Keys::give_to(handle.window.get()).inspect_err(|e| crate::applog::line(&format!("Error: no keys for the window: {e:#}"))).ok();
 }
 
 /// Waits for a press of a mouse button that isn't in this place. False: it can't be seen.

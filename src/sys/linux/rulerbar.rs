@@ -4,8 +4,8 @@
 //! Ctrl+C copies the distance, Esc or the menu closes it. Wayland tells where the pointer is only
 //! while it is over the bar.
 
-use super::over::{self, Keys, Spot};
-use super::window::{hwnd_of, later, take_keys};
+use super::over::{self, Spot, TakesKeys};
+use super::window::{hwnd_of, later, take_keys, Keys};
 use crate::icons::geo::{pos2, vec2, Color32, Pos2, Rect};
 use crate::icons::{screen_accent, At, Brush};
 use crate::overlays::{mark, LENGTH, SHORTEST, THICK};
@@ -40,7 +40,7 @@ pub fn toggle_ruler() {
     }
     later(|cx| {
         cx.spawn(async move |cx| {
-            let opened = over::open("Sharecrab ruler", Spot::Down(|s, _| s.place.height as f32 / 3.0), Keys::WithAClick, |k| gpui::size(px(LEN.load(Ordering::SeqCst) as f32 / k), px(THICK)), cx, |window, cx| {
+            let opened = over::open("Sharecrab ruler", Spot::Down(|s, _| s.place.height as f32 / 3.0), TakesKeys::WithAClick, |k| gpui::size(px(LEN.load(Ordering::SeqCst) as f32 / k), px(THICK)), cx, |window, cx| {
                 let focus = cx.focus_handle();
                 window.focus(&focus, cx);
                 cx.new(|cx| Ruler::new(focus, window, cx))
@@ -49,7 +49,7 @@ pub fn toggle_ruler() {
             let hwnd = match opened {
                 Ok(w) => w
                     .update(cx, |ruler, window, cx| {
-                        take_keys(window);
+                        take_keys(&mut ruler._keys, window);
                         ruler.follow(window, cx);
                         hwnd_of(window)
                     })
@@ -75,6 +75,8 @@ struct Ruler {
     at: Option<i32>,
     /// The wheel's turns that aren't a whole notch yet.
     turned: f32,
+    /// Until the bar goes.
+    _keys: Option<Keys>,
 }
 
 impl Ruler {
@@ -84,7 +86,7 @@ impl Ruler {
             let _ = RULER.compare_exchange(hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
         })
         .detach();
-        Ruler { focus, upright: false, at: None, turned: 0.0 }
+        Ruler { focus, upright: false, at: None, turned: 0.0, _keys: None }
     }
 
     /// Set the length and direction, keeping the start where it is.
@@ -190,7 +192,6 @@ impl Ruler {
         cx.spawn_in(window, async move |ruler, cx| {
             let chosen = super::menu::choose(MENU.iter().map(|l| (*l).into()).collect(), None, cx).await;
             let _ = ruler.update_in(cx, |ruler, window, cx| {
-                take_keys(window);
                 match chosen {
                     Some(0) => ruler.turn(window),
                     Some(1) => ruler.longer(100, window),
@@ -260,10 +261,10 @@ impl Render for Ruler {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|ruler, e, window, cx| ruler.key(e, window, cx)))
             // Dragging anywhere moves the bar.
-            .on_mouse_down(MouseButton::Left, move |_, window, _| {
-                take_keys(window);
+            .on_mouse_down(MouseButton::Left, cx.listener(move |ruler, _, window, _| {
+                take_keys(&mut ruler._keys, window);
                 super::window::drag_pin(hwnd);
-            })
+            }))
             .on_mouse_up(MouseButton::Right, cx.listener(|ruler, _, window, cx| ruler.menu(window, cx)))
             .on_mouse_move(cx.listener(|ruler, e, window, cx| ruler.moved(e, window, cx)))
             .on_hover(cx.listener(|ruler, on: &bool, _, cx| {

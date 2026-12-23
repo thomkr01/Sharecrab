@@ -38,7 +38,7 @@ pub enum Spot {
 
 /// Whether a click gives a window the keyboard. On X11 a window has to ask for it.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Keys {
+pub enum TakesKeys {
     Never,
     WithAClick,
 }
@@ -148,7 +148,7 @@ pub fn last_pointed() -> Option<(i32, i32)> {
 /// Opens such a window. The desktop chooses the screen for one without a place, and tells it only once
 /// there is something to show: until then the window is small and see-through. `size` gets how many
 /// pixels of the screen one of the window's is.
-pub async fn open<V: Render>(title: &'static str, spot: Spot, keys: Keys, size: impl FnOnce(f32) -> Size<Pixels>, cx: &mut AsyncApp, made: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V> + 'static) -> gpui::Result<WindowHandle<V>> {
+pub async fn open<V: Render>(title: &'static str, spot: Spot, keys: TakesKeys, size: impl FnOnce(f32) -> Size<Pixels>, cx: &mut AsyncApp, made: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V> + 'static) -> gpui::Result<WindowHandle<V>> {
     let known = cx.update(|cx| match spot {
         Spot::At(at) => screens(cx).into_iter().find(|on| holds(&on.screen, at)),
         Spot::Down(_) => None,
@@ -163,7 +163,7 @@ pub async fn open<V: Render>(title: &'static str, spot: Spot, keys: Keys, size: 
         ..Default::default()
     };
     let mut options = for_desktop(options);
-    if let (WindowKind::LayerShell(layer), Keys::Never) = (&mut options.kind, keys) {
+    if let (WindowKind::LayerShell(layer), TakesKeys::Never) = (&mut options.kind, keys) {
         layer.keyboard_interactivity = KeyboardInteractivity::None;
     }
     let window = cx.open_window(options, made).await?;

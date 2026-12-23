@@ -3,7 +3,7 @@
 //! each screen, and the menu is drawn in the one that hears of the pointer.
 
 use super::over;
-use super::window::{for_desktop, pressed_outside, take_keys};
+use super::window::{for_desktop, pressed_outside, take_keys, Keys};
 use crate::icons::{pal, row, text_font, MENU_LINE};
 use crate::style::{ROUND, ROUND_SMALL, SPACE_M, SPACE_S, SPACE_XS};
 use gpui::{canvas, div, point, prelude::*, px, AnyWindowHandle, App, AsyncApp, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, SharedString, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
@@ -25,6 +25,8 @@ pub fn call_off() {
 
 /// How long to wait for the pointer: it can be hidden, or there is none.
 const NO_POINTER: Duration = Duration::from_millis(400);
+/// How long a window manager may take to give the keyboard to a window that was clicked.
+const CLICKED: Duration = Duration::from_millis(100);
 
 struct Menu {
     /// An empty one is a line between the others.
@@ -39,6 +41,8 @@ struct Menu {
     focus: FocusHandle,
     /// Looks for clicks elsewhere, until the menu goes.
     _clicks: Option<gpui::Task<()>>,
+    /// The window that had the keyboard before gets it back when the menu goes.
+    _keys: Option<Keys>,
 }
 
 const GAP: f32 = 2.0 * SPACE_XS + 1.0;
@@ -87,7 +91,7 @@ async fn open(lines: Vec<SharedString>, told: Told, options: WindowOptions, at: 
                 let _ = menu.told.try_send(None);
             })
             .detach();
-            Menu { size: size_of(&lines, cx), lines, at, lit: None, fits: at.is_some(), told, focus, _clicks: None }
+            Menu { size: size_of(&lines, cx), lines, at, lit: None, fits: at.is_some(), told, focus, _clicks: None, _keys: None }
         })
     })
     .await
@@ -106,7 +110,7 @@ async fn at_pointer(lines: Vec<SharedString>, at: Option<(i32, i32)>, told: Told
     })
     .await;
     window.update(cx, |menu, window, cx| {
-        take_keys(window);
+        take_keys(&mut menu._keys, window);
         // A click anywhere else takes the keys, and the menu goes. (Not before it had them: X11 can
         // report them as lost while they are still on their way.)
         let mut had_keys = false;
@@ -123,6 +127,9 @@ async fn at_pointer(lines: Vec<SharedString>, at: Option<(i32, i32)>, told: Told
         let place = Bounds { size, ..place };
         menu._clicks = Some(cx.spawn(async move |menu, cx| {
             if pressed_outside(place, scale).await {
+                // A window that was clicked takes the keys first, and with them the menu goes. X11 gives them
+                // to nobody who asked before the menu was gone.
+                cx.background_executor().timer(CLICKED).await;
                 let _ = menu.update(cx, |menu, _| menu.told.try_send(None));
             }
         }));

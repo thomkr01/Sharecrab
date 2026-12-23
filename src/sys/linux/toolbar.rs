@@ -1,6 +1,6 @@
 //! The actions toolbar: a small bar of buttons over all windows. It never takes the keys.
 
-use super::over::{self, Keys, Spot};
+use super::over::{self, Spot, TakesKeys};
 use super::window::{hwnd_of, later};
 use crate::icons::geo::{pos2, vec2, Color32, Rect};
 use crate::icons::{text_font, Brush};
@@ -56,7 +56,7 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
         cx.spawn(async move |cx| {
             let size = gpui::size(px((GRIP + actions.len() as i32 * BUTTON) as f32), px(BUTTON as f32));
             let spot = at.map_or(Spot::Down(|_, k| DOWN * k), Spot::At);
-            let opened = over::open("Sharecrab actions", spot, Keys::Never, move |_| size, cx, move |window, cx| {
+            let opened = over::open("Sharecrab actions", spot, TakesKeys::Never, move |_| size, cx, move |window, cx| {
                 cx.new(|cx| {
                     let hwnd = hwnd_of(window);
                     cx.on_release(move |_, _| {

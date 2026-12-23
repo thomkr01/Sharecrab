@@ -2,7 +2,7 @@
 //! window out of what is captured, so it stays beside the recorded area, or on another screen. Where
 //! there is no room for it, there is none.
 
-use super::over::{self, Keys, Spot};
+use super::over::{self, Spot, TakesKeys};
 use super::scrollui::beside;
 use super::window::{drag_pin, hwnd_of, later};
 use super::{capture::Plane, native, recording};
@@ -96,7 +96,7 @@ async fn open(area: Rect, state: State, cx: &mut AsyncApp) -> Option<WindowHandl
     let (at, kept) = place(1.0)?;
     let size = gpui::size(px(width), px(H as f32));
     let made = move |_: &mut Window, cx: &mut App| cx.new(|_| Bar { state, time, kept, sure: None, placed: false, good: None, last: None });
-    let opened = over::open("Sharecrab recording", Spot::At(at), Keys::Never, move |_| size, cx, made).await;
+    let opened = over::open("Sharecrab recording", Spot::At(at), TakesKeys::Never, move |_| size, cx, made).await;
     let bar = opened.inspect_err(|e| crate::applog::line(&format!("Error: the recording bar couldn't be opened: {e:#}"))).ok()?;
     let k = bar.update(cx, |_, window, _| over::units(window)).ok()?;
     // (Its scale on X11 is known only now.)

@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use wayland_client::Proxy;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 use x11rb::{
+    NONE,
     connection::Connection,
     protocol::{
         Event,
@@ -99,7 +100,7 @@ pub fn front() -> Result<Option<Place>> {
         connection,
     };
     match desk.numbers(desk.root, "_NET_ACTIVE_WINDOW")?.first() {
-        Some(window) if *window != x11rb::NONE => desk.place(*window, None),
+        Some(window) if *window != NONE => desk.place(*window, None),
         _ => Ok(None),
     }
 }
@@ -213,7 +214,7 @@ impl Desktop {
     fn outermost(&self, mut window: Window) -> Result<Window> {
         loop {
             let parent = self.connection.query_tree(window)?.reply()?.parent;
-            if parent == self.root || parent == x11rb::NONE {
+            if parent == self.root || parent == NONE {
                 return Ok(window);
             }
             window = parent;
@@ -270,21 +271,12 @@ fn sides(numbers: &[u32]) -> [i32; 4] {
     })
 }
 
-/// The keyboard goes to this window of ours until the person gives it to another. Without this, a
-/// window that the window manager does not look after gets no keys.
-pub fn focus(window: u32) -> Result<()> {
-    only_ours_on_x11()?;
-    let (connection, _) = x11rb::connect(None)?;
-    connection
-        .set_input_focus(InputFocus::POINTER_ROOT, window, x11rb::CURRENT_TIME)?
-        .check()
-        .context("X11 does not give the keyboard to the window")
-}
-
-/// The keyboard belongs to our window until this is dropped. Then the window
-/// that had it before gets it back.
+/// The keyboard belongs to our window, which gets no keys without this if the window manager does not
+/// look after it. When this is dropped, the window that had them before gets them back, unless the
+/// person went to another one meanwhile.
 pub struct Keyboard {
     connection: RustConnection,
+    window: Window,
     before: Window,
     revert: InputFocus,
 }
@@ -301,6 +293,7 @@ impl Keyboard {
             .context("X11 does not give the keyboard to the window")?;
         Ok(Self {
             connection,
+            window,
             before: before.focus,
             revert: before.revert_to,
         })
@@ -309,7 +302,14 @@ impl Keyboard {
 
 impl Drop for Keyboard {
     fn drop(&mut self) {
-        // If that window is gone, X11 has already chosen another one.
+        let now = self.connection.get_input_focus().map(|now| now.reply());
+        let now = now.map_or(NONE, |now| now.map_or(NONE, |now| now.focus));
+        // Nobody has the keyboard when our window is gone already.
+        let nobody = [NONE, InputFocus::POINTER_ROOT.into()];
+        if now != self.window && !nobody.contains(&now) {
+            return;
+        }
+        // If the one before is gone too, X11 refuses, and nobody has it.
         let back = self
             .connection
             .set_input_focus(self.revert, self.before, x11rb::CURRENT_TIME);

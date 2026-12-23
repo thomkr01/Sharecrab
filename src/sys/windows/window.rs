@@ -182,7 +182,8 @@ pub fn drag_pin(hwnd: isize) {
 }
 
 /// Windows gives a pinned picture the keys when it's clicked.
-pub fn take_keys(_: &Window) {}
+pub struct Keys;
+pub fn take_keys(_: &mut Option<Keys>, _: &Window) {}
 
 /// A pinned picture's menu: one of Windows' own, as it can be bigger than the window. Returns which
 /// was chosen, from 1 (0: none). It waits for the answer, so never call it while the app is in use.
