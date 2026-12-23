@@ -641,7 +641,7 @@ pub fn show_main() {
 pub fn put_away() -> bool {
     if ASK_FIRST.swap(false, Ordering::SeqCst) {
         // For the question only: Sharecrab's window is in this picture.
-        let _ = capture::ask(false);
+        let _ = capture::asking(|| sharecrab_linux::screens::picture(false));
     }
     while window::opening() {
         std::thread::sleep(Duration::from_millis(5));
@@ -734,9 +734,10 @@ thread_local! {
 /// An area of the frozen screens, picked by the person. None: called off, or the screens can't be read.
 pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
     let wheel = pick == Pick::Scrolling && super::offers(Action::ScrollingCapture);
+    // (Before the picker, so that it isn't one of them.)
+    let windows = if pick == Pick::Area { Vec::new() } else { sharecrab_picker::windows() };
     let (plane, picked) = on_frozen_screens(shared, move |pictures, accent, mut cx| async move {
         let plane = Plane::new(pictures.iter().map(|p| p.screen.clone()).collect());
-        let windows = if pick == Pick::Area { Vec::new() } else { sharecrab_picker::windows(&cx) };
         Ok((plane, sharecrab_picker::pick(pictures, windows, wheel, accent, &mut cx).await?))
     })?;
     TURNED.set(picked.as_ref().and_then(|p| p.turned));

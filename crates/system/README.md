@@ -42,6 +42,7 @@ Linux.
 | `notices` | `can()`, `show(title, text, picture, clicked)`, `offer(title, text, buttons, pressed)` |
 | `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |
 | `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `pressed()`, `Keyboard::give_to(window)` |
+| `around` | `can()`, `can_point()`, `windows()`, `places()`, `front()`, `screen()` |
 | `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |
 | `install` | `program()`, `is_installed_copy()`, `is_packed()`, `install(folder)`, `prepare(folder)`, `put_in(folder)`, `settle()`, `unpack(package, sha256)`, `remove_unpacked()`, `uninstall()` |
 
@@ -74,7 +75,9 @@ because `Clipboard::new()` itself fails if there is none.
 | Other windows on top or without a border | The same lists | `_NET_WM_STATE` |
 | Our windows above all others | `wlr-layer-shell`, else such windows of the X server of the desktop (GNOME) | Windows without a window manager |
 | One copy | Lock file and socket | The same |
-| Window places, keyboard | Not told | Window manager's list, `SetInputFocus` |
+| Places of all windows | Sway's socket, a script in KWin | Window manager's list |
+| Pointer, without a window of ours below it | A copy of the pointer (`ext-image-copy-capture`), a script in KWin | `QueryPointer`, `XInput` |
+| Keyboard for a window | Not needed | `SetInputFocus` |
 
 ## The package
 
@@ -97,8 +100,10 @@ file, `is_packed` is true and Sharecrab does not look for updates.
 On KDE, only the installed program gets the list of windows, because KDE reads
 that right from its `.desktop` file.
 
-The desktop portal is the same on all Wayland desktops. The module has no code
-for one desktop only.
+The desktop portal is the same on all Wayland desktops. Only the places of windows
+have no common way. `sway.rs` and `kwin.rs` ask these two desktops, and no other
+file knows them. KWin runs a small script (`kwin.js`), which answers over D-Bus and
+is then removed.
 
 Sway and its relatives hand out copies of their screens. That is the quickest way,
 it asks nothing, and each screen comes in its own pixels. `copy.rs` uses the
@@ -144,8 +149,10 @@ hotkeys on Wayland.
 - The program needs `libpipewire-0.3.so.0` to start.
 - The recycle bin refuses a file that is read-only and a link. The app then
   asks before it deletes.
-- GNOME on Wayland tells no program which window is in front. On Sway and
-  others with the wlroots list, the program name comes from the window's own id.
+- GNOME on Wayland tells no program which window is in front, where windows are, or
+  each new place of the pointer. There `around` only tells the screen with the pointer.
+- On Sway and others with the wlroots list, the program name comes from the window's
+  own id.
 - A window manager such as Sway starts nothing from the `autostart` folder by
   itself. There `autostart::can()` is `No`.
 - A desktop without a password store keeps no sign-ins. There is no other place

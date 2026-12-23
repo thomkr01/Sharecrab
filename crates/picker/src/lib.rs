@@ -17,7 +17,7 @@ use std::{
 use anyhow::Result;
 use gpui::{AppContext as _, AsyncApp, ImageFrame, RenderImage};
 use image::RgbaImage;
-use sharecrab_linux::{Picture, Place, Screen, windows as system_windows};
+use sharecrab_linux::{Can, Picture, Place, Screen, around};
 
 use desk::Area;
 use draw::Shared;
@@ -45,11 +45,11 @@ pub struct Pointed {
 
 /// The windows that a click can take, the front one first. Empty where the
 /// desktop keeps their places to itself.
-pub fn windows(cx: &AsyncApp) -> Vec<Place> {
-    if !cx.update(|cx| open::on_x11(cx)) {
+pub fn windows() -> Vec<Place> {
+    if around::can() != Can::Yes {
         return Vec::new();
     }
-    system_windows::places().unwrap_or_else(|error| {
+    around::places().unwrap_or_else(|error| {
         log::warn!("the picker cannot offer windows: {error:#}");
         Vec::new()
     })

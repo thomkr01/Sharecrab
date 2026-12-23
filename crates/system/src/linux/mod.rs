@@ -1,6 +1,7 @@
 //! Linux. Every Wayland desktop through the desktop portals, everything else
 //! through X11. The choice is made here, once for each group.
 
+pub mod around;
 pub mod autostart;
 pub mod blur;
 pub mod clipboard;
@@ -25,9 +26,12 @@ pub mod windows;
 
 mod cast;
 mod copy;
+mod cursor;
 mod desktop;
+mod kwin;
 mod pixels;
 mod portal;
+mod sway;
 mod wayland;
 mod x11;
 

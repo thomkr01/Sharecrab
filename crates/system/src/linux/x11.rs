@@ -29,7 +29,7 @@ use x11rb::{
 
 use super::{film, front};
 use crate::{
-    Bound, Can, Change, Front, Heard, Key, Listening, OtherWindow, Picture, Place, Screen,
+    Bound, Can, Change, Front, Heard, Key, Listening, OtherWindow, Picture, Place, Screen, Seen,
 };
 
 pub fn connect() -> Result<(RustConnection, Root)> {
@@ -406,13 +406,13 @@ pub fn listen(keys: &[Key], heard: impl Fn(Heard) + Send + 'static) -> Result<Li
 }
 
 /// Reads what windows say about themselves.
-struct Asking {
+pub struct Asking {
     connection: RustConnection,
     root: Window,
 }
 
 impl Asking {
-    fn new() -> Result<Self> {
+    pub fn new() -> Result<Self> {
         let (connection, root) = connect()?;
         Ok(Self {
             connection,
@@ -449,7 +449,7 @@ impl Asking {
             .into())
     }
 
-    fn front(&self) -> Result<Option<Window>> {
+    pub fn front(&self) -> Result<Option<Window>> {
         let front = self.number(self.root, "_NET_ACTIVE_WINDOW")?;
         Ok(front.filter(|window| *window != x11rb::NONE))
     }
@@ -481,6 +481,45 @@ impl Asking {
         Ok(Front { program, title })
     }
 
+    /// Everything that is known about a window, for the person to read.
+    pub fn seen(&self, window: Window, place: Place, front: bool) -> Result<Seen> {
+        let Front { program, title } = self.name(window)?;
+        // Two names: the one of this window, and the one of its kind.
+        let kind = self.text(window, AtomEnum::WM_CLASS.into())?;
+        let size = self.connection.get_geometry(window)?.reply()?;
+        let parts = self.connection.query_tree(window)?.reply()?.children.len();
+        let owner = self.number(window, "WM_TRANSIENT_FOR")?;
+        let owner = owner.filter(|owner| ![x11rb::NONE, self.root].contains(owner));
+        let owner = owner.and_then(|owner| Some((shown_id(owner), self.name(owner).ok()?.title)));
+        let states = self.numbers(window, "_NET_WM_STATE")?;
+        let is = |name: &str| Ok::<_, anyhow::Error>(states.contains(&self.atom(name)?));
+        let everywhere = self.number(window, "_NET_WM_DESKTOP")? == Some(u32::MAX);
+        Ok(Seen {
+            id: shown_id(window),
+            program,
+            title,
+            kind: kind.replace('\0', ", "),
+            process: self.process(window)?,
+            place,
+            inside: Some((size.width.into(), size.height.into())),
+            front,
+            states: Seen::those(&[
+                (
+                    is("_NET_WM_STATE_MAXIMIZED_VERT")? && is("_NET_WM_STATE_MAXIMIZED_HORZ")?,
+                    "maximised",
+                ),
+                (is(state_of(Change::Borderless))?, "fills its screen"),
+                (is(state_of(Change::OnTop))?, "always on top"),
+                (is("_NET_WM_STATE_BELOW")?, "always below"),
+                (is("_NET_WM_STATE_SKIP_TASKBAR")?, "not on the taskbar"),
+                (is("_NET_WM_STATE_MODAL")?, "keeps its owner waiting"),
+                (everywhere, "on every workspace"),
+            ]),
+            owner,
+            parts: Some(parts),
+        })
+    }
+
     /// A window of another program that the person works with, not a panel or the desktop.
     fn other(&self, window: Window, front: Option<Window>) -> Result<Option<OtherWindow>> {
         let kinds = self.numbers(window, "_NET_WM_WINDOW_TYPE")?;
@@ -504,6 +543,11 @@ impl Asking {
             borderless: is(Change::Borderless)?,
         }))
     }
+}
+
+/// As the programs of X11 write it.
+fn shown_id(window: Window) -> String {
+    format!("0x{window:X}")
 }
 
 /// The window in front, as the window manager names it.

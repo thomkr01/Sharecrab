@@ -3,8 +3,8 @@
 This crate shows the frozen screens and lets the person choose a part of them.
 It gives back the chosen area and its picture.
 
-    let pictures = sharecrab_linux::screens::picture()?;  // not on the drawing thread
-    let windows = sharecrab_picker::windows(cx);
+    let pictures = sharecrab_linux::screens::picture(false)?;  // not on the drawing thread
+    let windows = sharecrab_picker::windows();  // not on the drawing thread
     let picked = sharecrab_picker::pick(pictures, windows, wheel, accent, cx).await?;
 
 `None` means that the person called it off.
@@ -29,7 +29,7 @@ a click or Enter takes the pixel that the arrow keys or the mouse point at.
 The tests in `tests/logic.rs` need no window. They use only the first four files.
 
 The places of the windows and the keyboard on X11 come from the system module
-(`sharecrab_linux::windows`).
+(`sharecrab_linux::around` and `sharecrab_linux::windows`).
 
 ## Rules
 

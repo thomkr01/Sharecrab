@@ -4760,6 +4760,7 @@ dependencies = [
  "arboard",
  "ashpd 0.14.3",
  "async-channel",
+ "async-io",
  "dirs 7.0.0",
  "flate2",
  "futures-lite",
@@ -4775,6 +4776,7 @@ dependencies = [
  "pulseaudio",
  "rustix",
  "serde",
+ "serde_json",
  "sha2",
  "sharecrab-swap",
  "tar",
@@ -4783,6 +4785,7 @@ dependencies = [
  "wayland-protocols-plasma",
  "wayland-protocols-wlr",
  "x11rb",
+ "zbus 6.8.0",
 ]
 
 [[package]]

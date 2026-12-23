@@ -40,7 +40,7 @@ pub fn can() -> Can {
     }
 }
 
-fn on_kde() -> bool {
+pub fn on_kde() -> bool {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     desktop.split(':').any(|name| name == "KDE")
 }
@@ -215,7 +215,7 @@ fn told(id: String, window: Window) -> OtherWindow {
 }
 
 /// `org.gnome.Nautilus` is `Nautilus` to the person, but `gimp-2.10` stays.
-fn short(app: &str) -> &str {
+pub fn short(app: &str) -> &str {
     let parts: Vec<_> = app.split('.').collect();
     let number = |part: &&str| part.bytes().all(|byte| byte.is_ascii_digit());
     match parts.last() {

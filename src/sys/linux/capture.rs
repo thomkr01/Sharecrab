@@ -4,7 +4,7 @@
 
 pub use crate::capture::Rect;
 use image::RgbaImage;
-use sharecrab_linux::{screens, windows, Picture, Place, Screen};
+use sharecrab_linux::{around, screens, windows, Picture, Place, Screen};
 use sharecrab_picker::desk::{self, Area, Desk};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -110,17 +110,17 @@ fn around(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
 /// The desktop was asked for its pictures. Its question to the person can stay open for ever.
 pub static ASKING: AtomicBool = AtomicBool::new(false);
 
-/// `cursor`: with the mouse pointer.
-pub fn ask(cursor: bool) -> Result<Vec<Picture>, sharecrab_linux::Error> {
-    asking(|| screens::picture(cursor))
-}
-
-/// Does what can bring up that question.
+/// Asks the desktop for something that it may ask the person about.
 pub fn asking<T>(what: impl FnOnce() -> T) -> T {
     ASKING.store(true, Ordering::SeqCst);
     let told = what();
     ASKING.store(false, Ordering::SeqCst);
     told
+}
+
+/// `cursor`: with the mouse pointer.
+pub fn ask(cursor: bool) -> Result<Vec<Picture>, sharecrab_linux::Error> {
+    asking(|| screens::picture(cursor))
 }
 
 /// All screens as they are now. Never on the thread that draws: the desktop can ask the person first.
@@ -152,6 +152,13 @@ pub fn cursor_monitor() -> Rect {
     there.or(all.first()).map_or(Rect { x: 0, y: 0, w: 0, h: 0 }, |(r, _)| *r)
 }
 
+/// The screen the pointer is on, asked anew. None: it can't be told, or the person doesn't let the
+/// desktop tell it.
+pub fn active_monitor() -> Option<Rect> {
+    let name = asking(around::screen).inspect_err(super::native::unread).ok()?;
+    Plane::now()?.screens().find(|(s, _)| s.name == name).map(|(_, r)| r)
+}
+
 /// A part of the screens.
 pub fn grab(r: Rect, with_cursor: bool) -> Option<RgbaImage> {
     let pictures = pictures(with_cursor)?;
@@ -167,7 +174,7 @@ pub fn foreground_window() -> isize {
 }
 
 pub fn window_rect(_: isize) -> Option<Rect> {
-    let place = windows::front().ok().flatten()?;
+    let place = around::front().inspect_err(|e| crate::applog::line(&format!("Error: the active window isn't told: {e:#}"))).ok().flatten()?.place;
     let plane = Plane::now()?;
     plane.rect_of_place(place).intersect(&plane.whole())
 }

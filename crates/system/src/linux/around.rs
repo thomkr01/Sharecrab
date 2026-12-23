@@ -1,0 +1,115 @@
+//! What is around the person: the windows of all programs with their places, and the pointer. X11
+//! tells both. On Wayland each desktop has a way of its own, and GNOME has none.
+
+use std::sync::OnceLock;
+
+use anyhow::{Context, Result};
+
+use super::{Session, cast, cursor, front, kwin, screens, session, sway, windows, x11};
+use crate::{Can, Place, Seen};
+
+/// Who tells where the windows are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    X11,
+    Sway,
+    Kde,
+}
+
+/// It is the same as long as the desktop runs, and is asked only once.
+fn way() -> Option<Way> {
+    static WAY: OnceLock<Option<Way>> = OnceLock::new();
+    *WAY.get_or_init(|| match session()? {
+        Session::X11 => Some(Way::X11),
+        Session::Wayland if front::on_kde() => Some(Way::Kde),
+        Session::Wayland => sway::is_here().then_some(Way::Sway),
+    })
+}
+
+const NO_POINTER: &str = "no screen has the pointer";
+const NOBODY: &str = "this desktop does not tell where its windows are";
+
+/// Whether the desktop tells where the windows are.
+pub fn can() -> Can {
+    if way().is_some() { Can::Yes } else { Can::No }
+}
+
+/// Whether the desktop tells which screen the pointer is on.
+pub fn can_point() -> Can {
+    static CAN: OnceLock<bool> = OnceLock::new();
+    if *CAN.get_or_init(|| way().is_some() || cursor::can() || cast::can()) {
+        Can::Yes
+    } else {
+        Can::No
+    }
+}
+
+/// The windows that the person sees, the front one first.
+pub fn windows() -> Result<Vec<Seen>> {
+    match way().context(NOBODY)? {
+        Way::X11 => x11_windows(),
+        Way::Sway => sway::windows(),
+        Way::Kde => Ok(kwin::look()?.windows),
+    }
+}
+
+/// Only the places of the same windows.
+pub fn places() -> Result<Vec<Place>> {
+    if way() == Some(Way::X11) {
+        return windows::places();
+    }
+    Ok(windows()?.into_iter().map(|window| window.place).collect())
+}
+
+/// The window that the person works in. `None` if there is none.
+pub fn front() -> Result<Option<Seen>> {
+    if way() == Some(Way::X11) {
+        return x11_front();
+    }
+    Ok(windows()?.into_iter().find(|window| window.front))
+}
+
+/// The name of the screen that the pointer is on. Without a pointer, Sway tells the one that the
+/// person works on. On GNOME it can ask the person, as [`screens::picture`] does.
+pub fn screen() -> Result<String> {
+    match way() {
+        Some(Way::X11) => {}
+        Some(Way::Kde) => {
+            if let Some(name) = kwin::look()?.screen {
+                return Ok(name);
+            }
+        }
+        Some(Way::Sway) | None => {
+            if let Ok(at) = cursor::place() {
+                let screens = screens::list()?;
+                let there = screens.into_iter().find(|screen| screen.place.holds(at));
+                return Ok(there.context(NO_POINTER)?.name);
+            }
+            if way() == Some(Way::Sway) {
+                return sway::screen();
+            }
+        }
+    }
+    let (screen, _) = screens::pointer()?.context(NO_POINTER)?;
+    Ok(screen.name)
+}
+
+fn x11_front() -> Result<Option<Seen>> {
+    let asking = x11::Asking::new()?;
+    let (Some(window), Some(place)) = (asking.front()?, windows::front()?) else {
+        return Ok(None);
+    };
+    asking.seen(window, place, true).map(Some)
+}
+
+/// Everything is asked of the window itself, so this takes some time for each.
+fn x11_windows() -> Result<Vec<Seen>> {
+    let asking = x11::Asking::new()?;
+    let front = asking.front()?;
+    let desk = windows::Desktop::new()?;
+    let seen = desk.windows()?.into_iter().filter_map(|(window, place)| {
+        // A window can close at any moment, and then only it is missing.
+        asking.seen(window, place, front == Some(window)).ok()
+    });
+    Ok(seen.collect())
+}

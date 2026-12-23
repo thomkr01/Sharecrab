@@ -69,40 +69,14 @@ pub fn screens() -> Result<Vec<Screen>> {
 /// The windows that the person sees, the front one first, with their frames.
 pub fn places() -> Result<Vec<Place>> {
     only_x11()?;
-    let (connection, screen) = x11rb::connect(None)?;
-    let desk = Desktop {
-        root: connection.setup().roots[screen].root,
-        connection,
-    };
-    let current = desk.numbers(desk.root, "_NET_CURRENT_DESKTOP")?;
-    // From the back to the front. A window manager can also tell the order,
-    // but not each one does that at all times.
-    let layers = desk.connection.query_tree(desk.root)?.reply()?.children;
-    let mut places = Vec::new();
-    for window in desk.numbers(desk.root, "_NET_CLIENT_LIST")? {
-        // A window can close at any moment, and then only it is missing.
-        let place = desk.place(window, current.first().copied());
-        if let (Ok(Some(place)), Ok(frame)) = (place, desk.outermost(window)) {
-            let layer = layers.iter().position(|layer| *layer == frame);
-            places.push((layer, place));
-        }
-    }
-    places.sort_by_key(|(layer, _)| std::cmp::Reverse(*layer));
-    Ok(places.into_iter().map(|(_, place)| place).collect())
+    let windows = Desktop::new()?.windows()?;
+    Ok(windows.into_iter().map(|(_, place)| place).collect())
 }
 
 /// The place of the window in front. `None` if there is none.
 pub fn front() -> Result<Option<Place>> {
     only_x11()?;
-    let (connection, screen) = x11rb::connect(None)?;
-    let desk = Desktop {
-        root: connection.setup().roots[screen].root,
-        connection,
-    };
-    match desk.numbers(desk.root, "_NET_ACTIVE_WINDOW")?.first() {
-        Some(window) if *window != NONE => desk.place(*window, None),
-        _ => Ok(None),
-    }
+    Ok(Desktop::new()?.front()?.map(|(_, place, _)| place))
 }
 
 /// Where the pointer is. On Wayland, where it was over a window of ours the last time.
@@ -187,12 +161,51 @@ pub fn dragged(from: (i32, i32), mut moved: impl FnMut(i32, i32)) -> Result<()> 
     }
 }
 
-struct Desktop {
+pub(super) struct Desktop {
     connection: RustConnection,
     root: Window,
 }
 
 impl Desktop {
+    pub fn new() -> Result<Self> {
+        let (connection, screen) = x11rb::connect(None)?;
+        Ok(Self {
+            root: connection.setup().roots[screen].root,
+            connection,
+        })
+    }
+
+    /// The windows that the person sees, the front one first, with their frames.
+    pub fn windows(&self) -> Result<Vec<(Window, Place)>> {
+        let current = self.numbers(self.root, "_NET_CURRENT_DESKTOP")?;
+        // From the back to the front. A window manager can also tell the order,
+        // but not each one does that at all times.
+        let layers = self.connection.query_tree(self.root)?.reply()?.children;
+        let mut places = Vec::new();
+        for window in self.numbers(self.root, "_NET_CLIENT_LIST")? {
+            // A window can close at any moment, and then only it is missing.
+            let place = self.place(window, current.first().copied());
+            if let (Ok(Some(place)), Ok(frame)) = (place, self.outermost(window)) {
+                let layer = layers.iter().position(|layer| *layer == frame);
+                places.push((layer, window, place));
+            }
+        }
+        places.sort_by_key(|(layer, ..)| std::cmp::Reverse(*layer));
+        let places = places.into_iter();
+        Ok(places.map(|(_, window, place)| (window, place)).collect())
+    }
+
+    /// The window in front, its place, and how far its own shadow goes: left, right, top and bottom.
+    pub fn front(&self) -> Result<Option<(Window, Place, [i32; 4])>> {
+        let front = self.numbers(self.root, "_NET_ACTIVE_WINDOW")?;
+        let Some(&window) = front.first().filter(|window| **window != NONE) else {
+            return Ok(None);
+        };
+        let shadow = sides(&self.numbers(window, "_GTK_FRAME_EXTENTS")?);
+        let place = self.place(window, None)?;
+        Ok(place.map(|place| (window, place, shadow)))
+    }
+
     fn atom(&self, name: &str) -> Result<Atom> {
         Ok(self
             .connection
@@ -211,7 +224,7 @@ impl Desktop {
     }
 
     /// The window that the window manager put around this one.
-    fn outermost(&self, mut window: Window) -> Result<Window> {
+    pub fn outermost(&self, mut window: Window) -> Result<Window> {
         loop {
             let parent = self.connection.query_tree(window)?.reply()?.parent;
             if parent == self.root || parent == NONE {

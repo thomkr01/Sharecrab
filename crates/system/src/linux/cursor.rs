@@ -1,0 +1,124 @@
+//! Where the pointer is on a Wayland desktop that lets programs copy the pointer apart from the
+//! screen, as Sway does. It tells the place with it.
+
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_pointer::WlPointer, wl_registry, wl_seat::WlSeat},
+};
+use wayland_protocols::ext::{
+    image_capture_source::v1::client::{
+        ext_image_capture_source_v1::ExtImageCaptureSourceV1 as Source,
+        ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1 as Sources,
+    },
+    image_copy_capture::v1::client::{
+        ext_image_copy_capture_cursor_session_v1::{
+            self as session, ExtImageCopyCaptureCursorSessionV1 as Session,
+        },
+        ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1 as Copies,
+    },
+};
+
+use super::wayland;
+use crate::Screen;
+
+/// The compositor tells the place at once.
+const LONGEST_WAIT: Duration = Duration::from_millis(300);
+
+pub fn can() -> bool {
+    wayland::has(&[Sources::interface().name, Copies::interface().name])
+}
+
+/// In the desktop's units.
+pub fn place() -> Result<(i32, i32)> {
+    let mut watching = Watching::new()?;
+    let end = Instant::now() + LONGEST_WAIT;
+    while watching.told.at.is_none() {
+        if !wayland::wait(&mut watching.queue, &mut watching.told, end)? {
+            bail!("the desktop does not tell where the pointer is");
+        }
+    }
+    watching.at().context("no screen has the pointer")
+}
+
+struct Watching {
+    queue: EventQueue<Told>,
+    told: Told,
+    screens: Vec<Screen>,
+}
+
+/// The screen with the pointer, and the pixel of it.
+#[derive(Default)]
+struct Told {
+    on: Option<usize>,
+    at: Option<(usize, i32, i32)>,
+}
+
+impl Watching {
+    fn new() -> Result<Self> {
+        let connection = Connection::connect_to_env()?;
+        let (globals, queue) = registry_queue_init::<Told>(&connection)?;
+        let handle = queue.handle();
+        let sources: Sources = globals.bind(&handle, 1..=1, ())?;
+        let copies: Copies = globals.bind(&handle, 1..=1, ())?;
+        let seat: WlSeat = globals.bind(&handle, 1..=1, ())?;
+        let pointer = seat.get_pointer(&handle, ());
+        let outputs = wayland::outputs(&connection)?;
+        for (index, output) in outputs.iter().enumerate() {
+            let source = sources.create_source(&output.output, &handle, ());
+            copies.create_pointer_cursor_session(&source, &pointer, &handle, index);
+        }
+        queue.flush()?;
+        Ok(Self {
+            queue,
+            told: Told::default(),
+            screens: outputs.into_iter().map(|output| output.screen).collect(),
+        })
+    }
+
+    fn at(&self) -> Option<(i32, i32)> {
+        let (index, x, y) = self.told.at.filter(|at| Some(at.0) == self.told.on)?;
+        let screen = &self.screens[index];
+        let units = |pixel: i32| (f64::from(pixel) / screen.scale()).floor() as i32;
+        Some((screen.place.x + units(x), screen.place.y + units(y)))
+    }
+}
+
+impl Dispatch<Session, usize> for Told {
+    fn event(
+        told: &mut Self,
+        _: &Session,
+        event: session::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            session::Event::Enter => told.on = Some(*index),
+            session::Event::Leave if told.on == Some(*index) => told.on = None,
+            session::Event::Position { x, y } => told.at = Some((*index, x, y)),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Told {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+delegate_noop!(Told: ignore WlPointer);
+delegate_noop!(Told: ignore WlSeat);
+delegate_noop!(Told: Sources);
+delegate_noop!(Told: Source);
+delegate_noop!(Told: Copies);

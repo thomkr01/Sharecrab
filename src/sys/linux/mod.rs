@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Whether an action works here: one that can't isn't offered anywhere.
 pub fn offers(action: Action) -> bool {
-    use sharecrab_linux::{front, windows, Can, Change};
+    use sharecrab_linux::{around, windows, Can, Change};
     match action {
         Action::RecordVideo | Action::RecordGif | Action::StopRecording | Action::PauseRecording | Action::AbortRecording | Action::RecordCustomRegion | Action::RecordGifCustomRegion => film::can(),
         Action::RecordActiveWindow | Action::RecordGifActiveWindow => film::can() && windows::can() == Can::Yes,
@@ -52,9 +52,8 @@ pub fn offers(action: Action) -> bool {
         | Action::MouseHighlighter
         | Action::TrayMenu => false,
         Action::ScrollingCapture => scrollui::can(),
-        // Only X11 tells where the windows and the pointer are.
-        Action::ActiveWindow => front::can() != Can::No && windows::can() == Can::Yes,
-        Action::ActiveMonitor => windows::can() == Can::Yes,
+        Action::ActiveWindow => around::can() == Can::Yes,
+        Action::ActiveMonitor => around::can_point() == Can::Yes,
         Action::PinRegion | Action::PinClipboard | Action::ClosePins | Action::ActionsToolbar | Action::RulerBar => over::can(),
         Action::TopMost => native::can_change(Change::OnTop),
         Action::Borderless | Action::BorderlessPicker => native::can_change(Change::Borderless),
