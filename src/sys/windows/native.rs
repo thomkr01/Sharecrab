@@ -41,6 +41,8 @@ pub const WM_KEY_HELPER_UP: u32 = WM_APP + 9;
 
 /// Replay was switched, or its microphone.
 const WM_REPLAY: u32 = WM_APP + 10;
+/// The recording that was starting runs, or couldn't start.
+const WM_RECORDS: u32 = WM_APP + 12;
 /// The tray icon's picture or tip has changed.
 const WM_RENEW_TRAY: u32 = WM_APP + 11;
 
@@ -314,12 +316,23 @@ struct Host {
     recording: Option<crate::record::Recording>,
     /// A recording that starts in a moment: its area, GIF or not, when.
     pending: Option<(Planned, std::time::Instant)>,
+    /// A recording that's being started, on a thread of its own.
+    starting: Option<Starting>,
     /// Replay while it runs, and what it was started with.
     replay: Option<(crate::replay::Plan, crate::replay::Replay)>,
     /// What the settings wanted of it at the last look.
     replay_wanted: Option<crate::replay::Plan>,
     /// Recordings still being written after they were stopped.
     finishing: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// A recording on its way: the camera, the screen reader and the encoder take up to seconds.
+struct Starting {
+    area: Rect,
+    game: bool,
+    started: std::sync::mpsc::Receiver<Result<crate::record::Recording, String>>,
+    /// Stop, pause or throw away, pressed meanwhile: done once it runs.
+    then: Vec<Action>,
 }
 
 thread_local! {
@@ -373,6 +386,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
             registered: Vec::new(),
             recording: None,
             pending: None,
+            starting: None,
             replay: None,
             replay_wanted: None,
             finishing: Vec::new(),
@@ -578,6 +592,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             actions::delay_over();
             0
         }
+        WM_RECORDS => {
+            recording_started();
+            0
+        }
         WM_REPLAY => {
             look_after_replay(true);
             0
@@ -657,7 +675,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide("Your delayed capture isn't taken yet.").as_ptr());
                 return 0;
             }
-            let busy = tasks::working() || HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.recording.is_some()));
+            let busy = tasks::working() || HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.recording.is_some() || x.starting.is_some()));
             if busy {
                 windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide("Saving your recording").as_ptr());
             }
@@ -696,13 +714,18 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                 });
             }
-            stop_replay();
+            drop(take_replay());
             // A running recording is finished properly before the program ends.
             let waiting = HOST.with(|h| {
                 let mut b = h.borrow_mut();
                 let Some(host) = b.as_mut() else { return Vec::new() };
-                if let Some(rec) = host.recording.take() {
-                    host.finishing.push(crate::record::stop(host.shared.clone(), rec));
+                // (One that's being started is waited for.)
+                let starting = host.starting.take();
+                let unwanted = starting.as_ref().is_some_and(|s| s.then.iter().find(|a| **a != Action::PauseRecording) == Some(&Action::AbortRecording));
+                let started = starting.and_then(|s| s.started.recv().ok()?.ok());
+                if let Some(rec) = started.or_else(|| host.recording.take()) {
+                    let end = if unwanted { crate::record::abort } else { crate::record::stop };
+                    host.finishing.push(end(host.shared.clone(), rec));
                 }
                 std::mem::take(&mut host.finishing)
             });
@@ -935,7 +958,7 @@ const REPLAY_ITEM: usize = 2001;
 
 unsafe fn tray_menu(hwnd: HWND) {
     match_windows_menu_theme();
-    let recording = HOST.with(|h| h.borrow().as_ref().map(|x| x.recording.is_some() || x.pending.is_some()).unwrap_or(false));
+    let recording = recording_now();
     let paused = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.recording.as_ref().map(|r| r.paused())));
     let menu = CreatePopupMenu();
     // Each with its own keys, as they are set.
@@ -1475,9 +1498,9 @@ pub fn stop_timer(timer: Timer) {
     unsafe { KillTimer(HOST_HWND.load(Ordering::SeqCst) as HWND, id_of(timer)) };
 }
 
-/// A recording runs, or waits out its delay.
+/// A recording runs, is being started, or waits out its delay.
 pub fn recording_now() -> bool {
-    HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.recording.is_some() || x.pending.is_some()))
+    HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.recording.is_some() || x.starting.is_some() || x.pending.is_some()))
 }
 
 fn shared() -> Option<Arc<Shared>> {
@@ -1511,7 +1534,7 @@ pub fn own_action(shared: &Arc<Shared>, action: Action, from_ui: bool, recording
                 }
             }
             Action::AbortRecording => {
-                if cancel_pending(shared) {
+                if cancel_pending(shared) || once_started(action) {
                     return true;
                 }
                 let rec = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| x.recording.take()));
@@ -1712,7 +1735,7 @@ unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: b
 }
 
 unsafe fn stop_recording(shared: &Arc<Shared>) {
-    if cancel_pending(shared) {
+    if cancel_pending(shared) || once_started(Action::StopRecording) {
         return;
     }
     let rec = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| x.recording.take()));
@@ -1902,13 +1925,44 @@ unsafe fn begin_recording(shared: &Arc<Shared>, settings: &crate::settings::Sett
     }
 }
 
+/// It starts on a thread of its own, so the hotkeys, the tray and the bar go on meanwhile.
 unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
     let Planned { area, gif, window, game, info } = plan;
-    // Windows lets a program read a screen only once at a time. (It starts again by itself.)
-    if stop_replay() {
+    let replay = take_replay();
+    if replay.is_some() {
         shared.send(Event::Status("Replay stops for the recording, and starts again after it.".into()));
     }
-    match if game { crate::record::start_game(shared, area, gif, info) } else { crate::record::start(shared, area, gif, window, info) } {
+    RECORDING.store(true, Ordering::SeqCst);
+    let (done, started) = std::sync::mpsc::channel();
+    HOST.with(|h| {
+        if let Some(host) = h.borrow_mut().as_mut() {
+            host.starting = Some(Starting { area, game, started, then: Vec::new() });
+        }
+    });
+    let shared = shared.clone();
+    std::thread::spawn(move || {
+        // Windows lets a program read a screen only once at a time. (Replay starts again by itself.)
+        drop(replay);
+        let rec = if game { crate::record::start_game(&shared, area, gif, info) } else { crate::record::start(&shared, area, gif, window, info) };
+        let _ = done.send(rec);
+        PostMessageW(HOST_HWND.load(Ordering::SeqCst) as HWND, WM_RECORDS, 0, 0);
+    });
+}
+
+/// While a recording is being started, `action` waits until it runs. False: none is.
+fn once_started(action: Action) -> bool {
+    HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| x.starting.as_mut()).map(|s| s.then.push(action))).is_some()
+}
+
+unsafe fn recording_started() {
+    let Some((shared, Starting { area, game, started, then })) = HOST.with(|h| {
+        let mut b = h.borrow_mut();
+        let host = b.as_mut()?;
+        Some((host.shared.clone(), host.starting.take()?))
+    }) else {
+        return;
+    };
+    match started.recv().unwrap_or_else(|_| Err("Couldn't start recording.".into())) {
         Ok(rec) => {
             HOST.with(|h| {
                 if let Some(host) = h.borrow_mut().as_mut() {
@@ -1918,6 +1972,9 @@ unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
             tell_recording();
             shared.send(Event::Recording(true));
             recording_begins(&shared.settings(), area, game);
+            for action in then {
+                own_action(&shared, action, false, true);
+            }
         }
         Err(e) => {
             recording_over();
@@ -2026,6 +2083,9 @@ unsafe fn recording_tick() {
 }
 
 unsafe fn pause_recording(shared: &Arc<Shared>) {
+    if once_started(Action::PauseRecording) {
+        return;
+    }
     let now = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.recording.as_ref().map(|r| r.toggle_pause())));
     match now {
         Some(true) => shared.send(Event::Status("Recording paused. The same hotkey or button goes on.".into())),
@@ -2062,7 +2122,7 @@ unsafe fn look_after_replay(at_once: bool) {
         let wanted = crate::replay::Plan::of(&host.shared.settings());
         let settled = at_once || wanted.is_none() || wanted == host.replay_wanted;
         host.replay_wanted = wanted.clone();
-        Some((wanted, settled, host.replay.take(), host.recording.is_none() && host.finishing.is_empty()))
+        Some((wanted, settled, host.replay.take(), host.recording.is_none() && host.starting.is_none() && host.finishing.is_empty()))
     }) else {
         return;
     };
@@ -2094,16 +2154,13 @@ unsafe fn look_after_replay(at_once: bool) {
     }
 }
 
-/// Whether it ran. Nothing it kept is left.
-unsafe fn stop_replay() -> bool {
-    // (It ends outside of the borrow: that takes a moment.)
+/// Replay, when it ran. It ends when this is dropped, which takes a moment, and nothing it kept is left.
+fn take_replay() -> Option<(crate::replay::Plan, crate::replay::Replay)> {
     let was = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| x.replay.take()));
-    let ran = was.is_some();
-    drop(was);
-    if ran {
+    if was.is_some() {
         show_replay(false, String::new());
     }
-    ran
+    was
 }
 
 fn show_replay(keeps: bool, tip: String) {
