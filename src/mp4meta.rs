@@ -156,7 +156,20 @@ fn first_kind<'a>(trak: &'a [u8], kind: Option<&[u8; 4]>) -> Option<&'a [u8]> {
 }
 
 fn stored_size(trak: &[u8]) -> Option<(u32, u32)> {
-    let d = first_kind(trak, None)?.get(24..28)?;
+    size_in(first_kind(trak, None)?)
+}
+
+/// Every size that the first picture track says its pictures have, and the shape of their pixels where only
+/// their H.264 header says it.
+#[allow(clippy::type_complexity)]
+pub fn sizes(path: &Path) -> Vec<((u32, u32), Option<(u32, u32)>)> {
+    let shape = |d: &[u8]| crate::marks::h264_shape(inside(d.get(78..)?, b"avcC")?.get(8..)?);
+    let kinds = |d: &[u8]| Some(boxes(inside(samples(track(d, b"vide")?)?, b"stsd")?.get(8..)?).filter_map(|b| Some((size_in(b.1)?, shape(b.1)))).collect());
+    moov(path).and_then(|d| kinds(&d)).unwrap_or_default()
+}
+
+fn size_in(kind: &[u8]) -> Option<(u32, u32)> {
+    let d = kind.get(24..28)?;
     Some((u16::from_be_bytes([d[0], d[1]]).into(), u16::from_be_bytes([d[2], d[3]]).into()))
 }
 
@@ -231,7 +244,6 @@ pub fn starts_at(path: &Path) -> (i64, i64) {
 }
 
 /// Whether it's an MP4 (or the like).
-#[cfg(windows)]
 pub fn is_mp4(path: &Path) -> bool {
     moov(path).is_some()
 }

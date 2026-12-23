@@ -431,7 +431,7 @@ fn h265_works(_: Option<()>, _w: u32, _h: u32, _fps: u32, _kbps: u32) -> bool {
 #[cfg(windows)]
 pub(crate) mod mf {
     pub use crate::movie::*;
-    use crate::gpu::{cut, fit};
+    use crate::gpu::cut;
     use crate::reading::Reader;
     pub use crate::soundtracks::every_sound;
     /// A picture as it was read, before `Stills::picture` makes pixels of it.
@@ -813,12 +813,10 @@ pub(crate) mod mf {
             let fps = (((rate >> 32) as f64 / (rate & 0xFFFF_FFFF).max(1) as f64).round() as u32).clamp(1, 240);
             // (A picture that is kept for later also keeps what was true for it.)
             let mut pictures = std::rc::Rc::new(Pictures::ask(&mut reader, vs, true, crate::marks::of(from)).map_err(|x| format!("This video can't be read: {x}"))?);
-            let all = pictures.size();
-            let part = edit.crop.unwrap_or((0, 0, all.0, all.1));
-            let (x, y, w, h) = part;
-            if w == 0 || h == 0 || x + w > all.0 || y + h > all.1 {
-                return Err("that part isn't inside the picture".into());
-            }
+            // (Smaller ones of a video that changes their size are made as large as the largest.)
+            let all = crate::playback::largest(from, start as f64 / 1e7, end as f64 / 1e7).unwrap_or(pictures.size());
+            let part = crate::videoedit::crop_pixels(edit.crop, all.0, all.1).unwrap_or((0, 0, all.0, all.1));
+            let (.., w, h) = part;
             let parts = if edit.parts.is_empty() { vec![(start, i64::MAX, 0)] } else { edit.parts.clone() };
             let mut audio = if sound { crate::soundtracks::Tracks::open(&reader, from) } else { Default::default() };
             // Even sizes (the encoders need them), never wider than asked.
@@ -877,7 +875,7 @@ pub(crate) mod mf {
                     for ((s, pictures), source, new) in shown.at(when, picture) {
                         edit.at.store(new.max(0), std::sync::atomic::Ordering::Relaxed);
                         let b = base.get_or_insert((source, new)).1;
-                        let mut px = cut(fit(pictures.bgrx(&s)?, pictures.size(), all)?, all.0, part);
+                        let mut px = cut(crate::gpu::fit(pictures.bgrx(&s)?, pictures.size(), all)?, all.0, part);
                         px = crate::gpu::stretched(px, (w, h), (ow, oh))?;
                         // Each picture lasts until the next one. (Never back: some joined files start over.)
                         let mut t = (new - b).max(0);
@@ -1211,16 +1209,23 @@ pub(crate) mod mf {
             // last one is, since a video ends on it.
             let (mut skipped, mut last) = (0, None);
             let mut seen = 0i64;
+            let mut changed = false;
             while open > 0 {
+                // (The picture that said it was made in the old size, and it costs one or two as well.)
+                let resized = if std::mem::take(&mut changed) && gpu.is_some() && card.is_none() { pictures.resized(&reader, vs) } else { None };
+                let grown = resized.is_some();
+                pictures = resized.map_or(pictures, Into::into);
                 let want = view.room.smaller(pictures.whole_size());
                 if want != wanted.0 {
                     wanted = (want, std::time::Instant::now());
                 }
-                if shrinks && want != pictures.want && (!shown || wanted.1.elapsed().as_millis() > 200) {
-                    pictures = pictures.fitted(&reader, vs, want).or_else(|_| {
+                if grown || shrinks && want != pictures.want && (!shown || wanted.1.elapsed().as_millis() > 200) {
+                    let fits = pictures.fitted(&reader, vs, want.filter(|_| shrinks)).or_else(|_| {
                         shrinks = false;
                         pictures.fitted(&reader, vs, None)
-                    }).map_err(e)?.into();
+                    });
+                    // (Better a new size that isn't sharp than an end.)
+                    pictures = if grown { fits.or_else(|_| pictures.again(&reader, vs)) } else { fits }.map_err(e)?.into();
                 }
                 let Some((idx, flags, time, sample)) = next_sample(&mut reader, seen)? else { break };
                 seen = seen.max(time);
@@ -1234,6 +1239,7 @@ pub(crate) mod mf {
                         Some(card) => card.given(&reader, vs)?,
                         None => pictures.again(&reader, vs).map_err(e)?,
                     }.into();
+                    changed = true;
                 }
                 let Some(s) = sample else { continue };
                 let time = time - if idx == vs { late } else { audio.late(idx) };
@@ -2075,6 +2081,17 @@ pub(crate) mod mf {
         }
     }
 
+    /// What the graphics card's converter gets from the decoder.
+    unsafe fn converted_from(reader: &IMFSourceReader, stream: u32) -> Option<IMFMediaType> {
+        use windows::core::Interface;
+        let reader = reader.cast::<IMFSourceReaderEx>().ok()?;
+        (0..).map_while(|i| {
+            let mut step = None;
+            reader.GetTransformForStream(stream, i, None, &mut step).ok()?;
+            step
+        }).find(|s| s.cast::<IMFVideoProcessorControl>().is_ok())?.GetInputCurrentType(0).ok()
+    }
+
     /// The shape of pixels, as Windows takes it, with which `size` pixels are as wide to their height as `all`.
     fn filling(all: (u64, u64), size: (u32, u32)) -> u64 {
         let (mut x, mut y) = (all.0 * u64::from(size.1), all.1 * u64::from(size.0));
@@ -2109,7 +2126,8 @@ pub(crate) mod mf {
         stride: i32,
         /// The part of them that is shown.
         area: (u32, u32, u32, u32),
-        /// The size of that part with square pixels, when Windows doesn't make it smaller.
+        /// The size of that part in the file, and with square pixels, when Windows doesn't make it smaller.
+        stored: (u32, u32),
         whole: (u32, u32),
         /// The size Windows was asked to make them, when upright.
         want: Option<(u32, u32)>,
@@ -2171,7 +2189,7 @@ pub(crate) mod mf {
             // It offers the size of a turned picture, or one with the rows that aren't shown, and leaves
             // those out: there would be bars. So it's asked for the size that is shown.
             let (_, _, w, h) = shown_area(reader, stream, &reader.GetCurrentMediaType(stream)?, (size >> 32) as u32, size as u32);
-            Pictures { whole: crate::marks::squared((w, h), shape), ..Pictures::given(reader, stream, way)? }.fitted(reader, stream, None)
+            Pictures { stored: (w, h), whole: crate::marks::squared((w, h), shape), ..Pictures::given(reader, stream, way)? }.fitted(reader, stream, None)
         }
 
         unsafe fn given(reader: &Reader, stream: u32, way: Way) -> windows::core::Result<Pictures> {
@@ -2185,7 +2203,7 @@ pub(crate) mod mf {
                     (w, h, stride, if way.card { (0, 0, w, h) } else { shown_area(reader, stream, &cur, w, h) })
                 }
             };
-            let pictures = Pictures { w, h, stride, area, whole: (0, 0), want: None, way };
+            let pictures = Pictures { w, h, stride, area, stored: (area.2, area.3), whole: (0, 0), want: None, way };
             Ok(Pictures { whole: pictures.shown(), ..pictures })
         }
 
@@ -2193,7 +2211,16 @@ pub(crate) mod mf {
         unsafe fn again(&self, reader: &Reader, stream: u32) -> windows::core::Result<Pictures> {
             let now = Pictures::given(reader, stream, self.way)?;
             // (They're still the size that was asked for.)
-            Ok(if self.way.card { Pictures { whole: self.whole, want: self.want, ..now } } else { now })
+            Ok(if self.way.card { Pictures { stored: self.stored, whole: self.whole, want: self.want, ..now } } else { now })
+        }
+
+        /// The same once the pictures have another size in the file. The graphics card goes on making them
+        /// as large as the first ones until it's asked for another size (see `fitted`).
+        unsafe fn resized(&self, reader: &Reader, stream: u32) -> Option<Pictures> {
+            let now = converted_from(reader, stream)?;
+            let size = now.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
+            let (_, _, w, h) = shown_area(reader, stream, &now, (size >> 32) as u32, size as u32);
+            ((w, h) != self.stored).then(|| Pictures { stored: (w, h), whole: crate::marks::squared((w, h), self.way.shape), ..*self })
         }
 
         /// The shown part at `want` pixels, made by the graphics card, or as large as it is.
@@ -2205,8 +2232,7 @@ pub(crate) mod mf {
             kind.SetUINT64(&MF_MT_FRAME_SIZE, u64::from(w) << 32 | u64::from(h))?;
             // (Rounded sides are not quite the picture's shape. Windows would keep that, with a black
             // row or column: with pixels of this shape there's no room for one.)
-            let size = reader.GetNativeMediaType(stream, 0)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
-            let (_, _, sw, sh) = shown_area(reader, stream, &kind, (size >> 32) as u32, size as u32);
+            let (sw, sh) = self.stored;
             let all = (u64::from(sw) * u64::from(self.way.shape.0), u64::from(sh) * u64::from(self.way.shape.1));
             kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, filling(all, (w, h)))?;
             reader.SetCurrentMediaType(stream, None, &kind)?;
@@ -2215,7 +2241,7 @@ pub(crate) mod mf {
             if (now.w, now.h) != (w, h) {
                 return Err(MF_E_INVALIDMEDIATYPE.into());
             }
-            Ok(Pictures { whole: self.whole, want, ..now })
+            Ok(Pictures { stored: self.stored, whole: self.whole, want, ..now })
         }
 
         /// The size of the shown part, with square pixels.
@@ -2399,22 +2425,18 @@ pub(crate) mod mf {
         }
     }
 
-    /// Like `decode`, from `start` (100 ns), for as long as `each` says so. All pictures are as large
-    /// as the first one.
+    /// Like `decode`, from `start` (100 ns), for as long as `each` says so.
     pub fn decode_from(path: &std::path::Path, start: i64, mut each: impl FnMut(Vec<u8>, u32, u32, i64) -> bool) -> Result<(), String> {
         let mut video = Stills::open(path, false, &Default::default())?;
         if start > 0 {
             video.jump(start)?;
         }
-        let mut first = None;
         while let Some((sample, time)) = video.read()? {
-            let (w, h, rgba) = video.picture(&sample)?;
-            let size = *first.get_or_insert((w, h));
-            let mut rgba = fit(rgba, (w, h), size)?;
+            let (w, h, mut rgba) = video.picture(&sample)?;
             for p in rgba.chunks_exact_mut(4) {
                 p.swap(0, 2);
             }
-            if !each(rgba, size.0, size.1, time) {
+            if !each(rgba, w, h, time) {
                 break;
             }
         }

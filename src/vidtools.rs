@@ -18,8 +18,10 @@ pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, Stri
 }
 
 /// The pictures of a video, from `start` seconds for `secs` (or to the end), at most `fps` a second,
-/// cut to `crop` and made at most `width` wide. Each with its time in 100 ns from the first.
-pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, crop: Option<(u32, u32, u32, u32)>, parts: &[(i64, i64, u32)], mut each: impl FnMut(RgbaImage, i64) -> Result<(), String>) -> Result<(), String> {
+/// cut to `crop` and made at most `width` wide. Each with its time in 100 ns from the first. Where the
+/// video changes their size, they're all made as large as `all` or the first one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, mut all: Option<(u32, u32)>, crop: Option<[f32; 4]>, parts: &[(i64, i64, u32)], mut each: impl FnMut(RgbaImage, i64) -> Result<(), String>) -> Result<(), String> {
     let _s = mf::Session::start()?;
     let (begin, until) = ((start * S) as i64, if secs > 0.0 { ((start + secs) * S) as i64 } else { i64::MAX });
     let step = (S / fps.max(0.1)) as i64;
@@ -38,8 +40,10 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, c
             next += step;
         }
         let (rgba, w, h) = std::rc::Rc::unwrap_or_clone(picture);
-        let Some(mut img) = RgbaImage::from_raw(w, h, rgba) else { return true };
-        if let Some((x, y, cw, ch)) = crop {
+        let (width_all, height_all) = *all.get_or_insert((w, h));
+        let img = crate::gpu::fit(rgba, (w, h), (width_all, height_all)).ok().and_then(|px| RgbaImage::from_raw(width_all, height_all, px));
+        let Some(mut img) = img else { return true };
+        if let Some((x, y, cw, ch)) = crate::videoedit::crop_pixels(crop, width_all, height_all) {
             img = image::imageops::crop_imm(&img, x, y, cw, ch).to_image();
         }
         let (w, h) = img.dimensions();
@@ -83,7 +87,7 @@ pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u3
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
     let mut end = 0i64;
     let mut count = 0;
-    frames(from, start, secs, fps, width, edit.crop, &edit.parts, |img, t| {
+    frames(from, start, secs, fps, width, playback::largest(from, start, start + secs), edit.crop, &edit.parts, |img, t| {
         edit.at.store(t, std::sync::atomic::Ordering::Relaxed);
         let r = match rec.as_mut() {
             Some(r) => r,
@@ -127,7 +131,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
     // One picture at the middle of each equal part.
     for k in 0..n {
         let at = length as f64 / S * (k as f64 + 0.5) / n as f64;
-        frames(from, at, 0.5, 1.0, 480, None, &[], |img, t| {
+        frames(from, at, 0.5, 1.0, 480, None, None, &[], |img, t| {
             shots.push((img, (at * S) as i64 + t));
             Err(String::new()) // one is enough
         })
@@ -410,11 +414,11 @@ mod tests {
         assert!((55..=62).contains(&times.len()) && times[0] > 0.95 && times.windows(2).all(|t| t[1] > t[0]), "{times:?}");
         assert!((150_000..=200_000).contains(&samples), "{samples}");
         // (Graphics cards' encoders refuse pictures this small.)
-        export(&wmv, Format::H264, true, &mf::Edit { crop: Some((0, 0, 48, 48)), parts: vec![(10_000_000, 20_000_000, 0)], ..Default::default() }).unwrap();
+        export(&wmv, Format::H264, true, &mf::Edit { crop: Some([0., 0., 0.15, 0.2]), parts: vec![(10_000_000, 20_000_000, 0)], ..Default::default() }).unwrap();
         // 0.5 to 2.5 s without 1 to 1.5 s, the left half of the picture: the pictures and the
         // sound after the cut come right after those before it.
         let parts = vec![(5_000_000, 10_000_000, 0), (15_000_000, 25_000_000, 0)];
-        let edit = mf::Edit { crop: Some((0, 20, 160, 100)), parts, ..Default::default() };
+        let edit = mf::Edit { crop: Some([0., 20. / 240., 0.5, 0.5]), parts, ..Default::default() };
         for (name, sound) in [("in (edited).mp4", true), ("in (edited 2).mp4", false), ("in (edited).gif", true)] {
             let to = export(&src, if name.ends_with("gif") { Format::Gif } else { Format::H264 }, sound, &edit).unwrap();
             assert_eq!(to, dir.join(name));
@@ -457,7 +461,7 @@ pub(crate) mod playback {
     use rusty_h264_decoder::{Decoder16, StreamDecoder, StreamInfo, YuvFrame, YuvFrame16};
     use std::{collections::VecDeque, path::Path};
     use symphonia::core::{
-        codecs::video::well_known::{extra_data::VIDEO_EXTRA_DATA_ID_AVC_DECODER_CONFIG, CODEC_ID_H264},
+        codecs::video::well_known::{extra_data::VIDEO_EXTRA_DATA_ID_AVC_DECODER_CONFIG, CODEC_ID_H264, CODEC_ID_VP9},
         formats::{probe::Hint, FormatReader, SeekMode, SeekTo, TrackType},
         io::MediaSourceStream,
         units::{TimeBase, Timestamp},
@@ -727,6 +731,65 @@ pub(crate) mod playback {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let source = MediaSourceStream::new(Box::new(file), Default::default());
         symphonia::default::get_probe().probe(&Hint::new(), source, Default::default(), Default::default()).map_err(|e| format!("Unsupported container: {e}"))
+    }
+
+    /// The largest size that the pictures from `start` to `end` seconds have (`end` <= `start`: to the end),
+    /// upright and with square pixels. None: all have that of the first in the file, or their kind isn't
+    /// known here. (An MKV or WebM file is read up to `end` to find out, an MP4 only says it for all of it.)
+    pub fn largest(path: &Path, start: f64, end: f64) -> Option<(u32, u32)> {
+        /// More pixels than any picture has: that's damage.
+        const MOST: u64 = 1 << 26;
+        let marks = crate::marks::of(path);
+        let mut sizes: Vec<(u32, u32)> = Vec::new();
+        let mut first = None;
+        let mut found = |t: f64, size: (u32, u32), shape: Option<(u32, u32)>| {
+            if u64::from(size.0) * u64::from(size.1) > MOST || (end > start && t >= end) {
+                return;
+            }
+            let size = crate::gpu::turned_size(crate::marks::squared(size, marks.shape.or(shape).unwrap_or((1, 1))), marks.turn);
+            first.get_or_insert(size);
+            if t <= start {
+                sizes.clear();
+            }
+            if !sizes.contains(&size) {
+                sizes.push(size);
+            }
+        };
+        if crate::mp4meta::is_mp4(path) {
+            crate::mp4meta::sizes(path).into_iter().for_each(|(size, shape)| found(start + 1e-9, size, shape));
+        } else {
+            let mut reader = reader(path).ok()?;
+            let (id, clock, video) = reader.tracks().iter().find_map(|t| Some((t.id, t.time_base, t.codec_params.as_ref()?.video()?)))?;
+            let h264 = |unit: &[u8]| {
+                let says = StreamInfo::parse(unit).ok()?;
+                Some(((says.width as u32, says.height as u32), crate::marks::h264_shape(unit)))
+            };
+            let length = match video.codec {
+                CODEC_ID_VP9 => None,
+                CODEC_ID_H264 => {
+                    let (length, first) = config(&video.extra_data.iter().find(|e| e.id == VIDEO_EXTRA_DATA_ID_AVC_DECODER_CONFIG)?.data)?;
+                    first.into_iter().filter_map(h264).for_each(|(size, shape)| found(0., size, shape));
+                    Some(length)
+                }
+                _ => return None,
+            };
+            while let Ok(Some(packet)) = reader.next_packet() {
+                if packet.track_id != id {
+                    continue;
+                }
+                let t = clock.map_or(0., |c| c.calc_time_saturating(packet.pts).as_secs_f64());
+                // (Pictures aren't always stored in the order they're shown.)
+                if end > start && t > end + 1. {
+                    break;
+                }
+                match length {
+                    Some(length) => units(&packet.data, length).filter_map(h264).for_each(|(size, shape)| found(t, size, shape)),
+                    None => crate::marks::vp9_size(&packet.data).into_iter().for_each(|size| found(t, size, None)),
+                }
+            }
+        }
+        // (The first of those that are as large.)
+        sizes.iter().rev().copied().max_by_key(|s| u64::from(s.0) * u64::from(s.1)).filter(|s| sizes.len() > 1 || first != Some(*s))
     }
 
     /// A reader at the last key picture at or before `start` seconds, if one is found. It's a new
@@ -1494,8 +1557,10 @@ pub(crate) mod playback {
                     // The third that is red, and a part of its other side.
                     let third = size.0.max(size.1) / 3 & !1;
                     let crop = match turn { 0 => (0, 16, third, 200), 1 => (16, 0, 200, third), 2 => (size.0 - third, 16, third, 200), _ => (16, size.1 - third, 200, third) };
+                    let of = |v: u32, all: u32| v as f32 / all as f32;
+                    let part = [of(crop.0, size.0), of(crop.1, size.1), of(crop.0 + crop.2, size.0), of(crop.1 + crop.3, size.1)];
                     for ext in ["mp4", "gif"] {
-                        let to = vidtools::export(&file, if ext == "gif" { crate::convert::Format::Gif } else { crate::convert::Format::H264 }, false, &mf::Edit { crop: Some(crop), parts: vec![(0, 3_000_000, 0)], ..Default::default() }).unwrap();
+                        let to = vidtools::export(&file, if ext == "gif" { crate::convert::Format::Gif } else { crate::convert::Format::H264 }, false, &mf::Edit { crop: Some(part), parts: vec![(0, 3_000_000, 0)], ..Default::default() }).unwrap();
                         let px = if ext == "gif" { Some(image::open(&to).unwrap().into_rgba8()) } else { crate::rec_native::last_frame(&to) }.unwrap();
                         assert_eq!((px.dimensions(), crate::marks::of(&to).turn), ((crop.2, crop.3), 0));
                         assert!([(10, 10), (crop.2 - 10, crop.3 - 10)].iter().all(|&(x, y)| (0..3).all(|c| px.get_pixel(x, y)[c].abs_diff(colours[0][c]) < 25)), "crop {ext} {turn}");

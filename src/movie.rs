@@ -88,8 +88,8 @@ pub struct Transcoded {
 /// What else `transcode` changes. Times are the source's, in 100 ns.
 #[derive(Default)]
 pub struct Edit {
-    /// The part of the picture that's kept (x, y, width, height).
-    pub crop: Option<(u32, u32, u32, u32)>,
+    /// The part of the picture that's kept (see `videoedit::crop_pixels`).
+    pub crop: Option<[f32; 4]>,
     /// The parts that are saved, one right after the other, in order: from, to, and the sound
     /// tracks that are silent there (a bit each). None: all from the start asked for.
     pub parts: Vec<(i64, i64, u32)>,

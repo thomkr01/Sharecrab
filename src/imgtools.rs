@@ -2387,13 +2387,12 @@ pub(crate) mod viewer {
             // Marked in the list the next time.
             self.format = format;
             crate::settings::Settings::keep_editor_format(&format!("{format:?}"));
-            let Some((width, height)) = video.frame.as_ref().map(Shown::size) else { return };
             if !video.paused && !video.ended {
                 video.play_pause();
             }
             let units = |t: f64| (t * 1e7) as i64;
             let how = crate::rec_native::mf::Edit {
-                crop: crate::videoedit::crop_pixels(edit.list.crop(), width, height),
+                crop: edit.list.crop(),
                 parts: edit.list.kept().iter().map(|p| (units(p.from), units(p.to), p.silent)).collect(),
                 volumes: edit.list.rows().iter().map(|r| r.heard()).collect(),
                 at: Default::default(),

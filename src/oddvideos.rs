@@ -307,8 +307,8 @@ fn joined(files: &[PathBuf]) -> PathBuf {
     to
 }
 
-/// All pictures are there, whole and in their colours. Where they stay the first size, one of
-/// another shape has black beside it.
+/// All pictures are there, whole and in their colours: played in their own size, and in what is made of
+/// them in the largest one, with black beside one of another shape.
 #[test]
 fn a_video_can_change_its_size() {
     const PART: usize = 8;
@@ -328,13 +328,18 @@ fn a_video_can_change_its_size() {
             webm
         });
         let file = joined(&parts);
-        let check = |what: &str, pictures: &[(f64, u32, u32, Vec<u8>)]| {
+        let largest = sizes[usize::from(sizes[1].0 * sizes[1].1 > sizes[0].0 * sizes[0].1)];
+        let check = |what: &str, pictures: &[(f64, u32, u32, Vec<u8>)], all: Option<(u32, u32)>| {
             let what = format!("{sizes:?} {vp9} {what}");
-            assert_eq!(pictures.len(), 2 * PART, "{what}");
-            for (n, p) in pictures.iter().enumerate() {
+            // (The graphics card's converter learns of a new size late: its first picture is still made
+            // in the old one, and up to two are lost.)
+            let late = if ["by Windows", "played"].iter().any(|w| what.ends_with(w)) { 3 } else { 0 };
+            assert!((2 * PART - late.min(2)..=2 * PART).contains(&pictures.len()), "{what}: {}", pictures.len());
+            let after = pictures.iter().rev().take(PART - late).rev().zip(PART + late..);
+            for (p, n) in pictures.iter().take(PART).zip(0..).chain(after) {
                 let is = sizes[n / PART];
                 let size = (p.1, p.2);
-                assert!(size == is || size == sizes[0], "{what} {n}: {size:?}");
+                assert_eq!(size, all.unwrap_or(is), "{what} {n}");
                 // How much of the width is the picture.
                 let part = (is.0 * size.1 * 1000 / is.1 / size.0).min(1000);
                 let near = |c: [u8; 3], to: [u8; 3]| (0..3).all(|i| c[i].abs_diff(to[i]) < 28);
@@ -344,18 +349,30 @@ fn a_video_can_change_its_size() {
             }
         };
         for (way, pictures) in seen(&file) {
-            check(way, &pictures);
+            check(way, &pictures, None);
         }
         for f in [convert::Format::H264, convert::Format::Vp9] {
             let to = made(&file, f, 0);
-            check(&format!("{f:?}"), &seen(&to).swap_remove(3).1);
+            check(&format!("{f:?}"), &seen(&to).swap_remove(3).1, Some(largest));
             std::fs::remove_file(to).unwrap();
         }
         let gif = made(&file, convert::Format::Gif, 0);
-        assert_eq!(image::open(&gif).unwrap().into_rgb8().dimensions(), sizes[0]);
+        assert_eq!(image::open(&gif).unwrap().into_rgb8().dimensions(), largest);
         std::fs::remove_file(gif).unwrap();
         std::fs::remove_file(file).unwrap();
     }
+}
+
+/// Blocks are whole, so 1080 rows are stored as 1088: that's no change of the size, which would cost pictures.
+#[test]
+fn hidden_rows_are_no_other_size() {
+    let _s = mf::Session::start().unwrap();
+    let file = temp("rows");
+    exact_pictures(&file, 1920, 1088, Kind { hidden: 4, ..PLAIN }, &[HD; 8]);
+    for (way, pictures) in seen(&file) {
+        assert_eq!(pictures.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(), [(1920, 1080); 8], "{way}");
+    }
+    std::fs::remove_file(file).unwrap();
 }
 
 /// The graphics card makes a picture as large as it's shown: the outermost rows and columns are of

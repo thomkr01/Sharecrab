@@ -189,7 +189,7 @@ pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
             let mut rec: Option<crate::gifrec::GifRecorder> = None;
             let (mut end, mut count) = (0i64, 0u32);
             let fps = o.fps.clamp(1.0, 60.0);
-            crate::vidtools::frames(from, o.start, secs, fps, o.width, None, &[], |img, t| {
+            crate::vidtools::frames(from, o.start, secs, fps, o.width, crate::playback::largest(from, o.start, o.end), None, &[], |img, t| {
                 let r = match rec.as_mut() {
                     Some(r) => r,
                     None if o.format == Format::Gif => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),

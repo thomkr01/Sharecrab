@@ -143,21 +143,77 @@ fn bits(d: &[u8]) -> impl Fn(usize) -> Option<u32> + '_ {
     }
 }
 
-/// The colour standard that the first picture of VP9 says, as H.264 numbers them.
-pub fn vp9_matrix(picture: &[u8]) -> Option<u8> {
+/// What a picture of VP9 says of itself: its colour standard as H.264 numbers them, and its size. Neither
+/// has to be there: a picture can be like an earlier one.
+fn vp9(picture: &[u8]) -> Option<(Option<u8>, Option<(u32, u32)>)> {
     let bits = bits(picture);
+    let begins = || Some(bits(24)? == 0x49_8342);
+    let side = || Some(bits(16)? + 1);
     let (mark, low, high) = (bits(2)?, bits(1)?, bits(1)?);
-    if low + high == 2 {
+    let profile = low + 2 * high;
+    if profile == 3 {
         bits(1)?;
     }
-    // A picture of its own that needs no earlier one, and how those begin.
-    if mark != 2 || bits(2)? != 0 || bits(2 + 24)? & 0xFF_FFFF != 0x49_8342 {
+    // (One that was stored before is shown.)
+    if mark != 2 || bits(1)? == 1 {
         return None;
     }
-    if high == 1 {
+    let (later, shown, alone) = (bits(1)? == 1, bits(1)? == 1, bits(1)? == 1);
+    let mut matrix = None;
+    if later {
+        let inside = !shown && bits(1)? == 1;
+        if !alone {
+            bits(2)?;
+        }
+        if inside {
+            if !begins()? {
+                return None;
+            }
+            // (How they're stored is only said in the kinds after the first.)
+            if profile > 0 {
+                colours(&bits, profile)?;
+            }
+            bits(8)?;
+        } else {
+            // Which earlier pictures it looks back to, and whether it's as large as one of them.
+            bits(8 + 3 * 4)?;
+            for _ in 0..3 {
+                if bits(1)? == 1 {
+                    return Some((None, None));
+                }
+            }
+        }
+    } else {
+        if !begins()? {
+            return None;
+        }
+        matrix = colours(&bits, profile)?;
+    }
+    Some((matrix, Some((side()?, side()?))))
+}
+
+/// The part of `vp9` about colours.
+fn colours(bits: &impl Fn(usize) -> Option<u32>, profile: u32) -> Option<Option<u8>> {
+    if profile >= 2 {
         bits(1)?;
     }
-    [None, Some(6), Some(1), Some(6), Some(7), Some(9), None, Some(0)][bits(3)? as usize]
+    let kind = bits(3)?;
+    // (Its range, and how much less there is of colour than of brightness.)
+    bits(match (kind, profile % 2) {
+        (7, 0) => 0,
+        (7, _) => 1,
+        (_, 0) => 1,
+        _ => 4,
+    })?;
+    Some([None, Some(6), Some(1), Some(6), Some(7), Some(9), None, Some(0)][kind as usize])
+}
+
+pub fn vp9_matrix(picture: &[u8]) -> Option<u8> {
+    vp9(picture)?.0
+}
+
+pub fn vp9_size(picture: &[u8]) -> Option<(u32, u32)> {
+    vp9(picture)?.1
 }
 
 /// The shape of pixels that the first unit of an H.264 file says.
@@ -287,6 +343,28 @@ mod tests {
     fn pictures_get_square_pixels() {
         assert_eq!([(4, 3), (3, 4), (1, 1)].map(|s| squared((720, 576), s)), [(960, 576), (720, 768), (720, 576)]);
         assert_eq!([shape(1920, 1917), shape(64, 45), shape(1, 0), shape(0, 1), shape(9, 2)], [Some((1, 1)), Some((64, 45)), None, None, None]);
+    }
+
+    #[test]
+    fn vp9_pictures_say_their_size() {
+        // (As 0 and 1, padded to whole bytes.)
+        let picture = |parts: &[&str]| {
+            let all = parts.concat();
+            all.as_bytes().chunks(8).map(|c| c.iter().enumerate().fold(0, |b, (n, v)| b | (v - b'0') << (7 - n))).collect::<Vec<u8>>()
+        };
+        let begins = format!("{:024b}", 0x49_8342);
+        let size = format!("{:016b}{:016b}", 1279, 719);
+        let all = Some((1280, 720));
+        // One of its own, in the first kind and in the one with more bits and colours.
+        assert_eq!(vp9(&picture(&["10000", "010", &begins, "0100", &size])), Some((Some(1), all)));
+        assert_eq!(vp9(&picture(&["1011", "00", "010", &begins, "1", "1010", "110", &size])), Some((Some(9), all)));
+        // One that looks back: with a size of its own, as large as another one, and one that is not shown.
+        let back = ["10000", "110", "00", "00000001", "000000100100"];
+        assert_eq!(vp9(&picture(&[&back[..], &["000", &size]].concat())), Some((None, all)));
+        assert_eq!(vp9(&picture(&[&back[..], &["01", &size]].concat())), Some((None, None)));
+        assert_eq!(vp9(&picture(&["10000", "100", "1", "00", &begins, "00000001", &size])), Some((None, all)));
+        // An earlier one shown again, one that is cut short, and none at all.
+        assert_eq!([picture(&["10001", "000"]), picture(&["10000", "010", &begins, "0100"]), vec![0; 20]].map(|p| vp9(&p)), [None; 3]);
     }
 
     #[test]
