@@ -490,6 +490,8 @@ pub(crate) mod mf {
         H264,
         /// H.265 / HEVC, MP4.
         Hevc,
+        /// AV1, MP4 (only with a graphics card that makes it).
+        Av1,
         /// Windows Media Video 9 with Windows Media Audio, WMV.
         Wmv,
     }
@@ -570,6 +572,58 @@ pub(crate) mod mf {
                 }
             }
             best.map(|b| b.1).ok_or_else(|| "Windows Media Audio has no 48 kHz stereo setting here".into())
+        }
+    }
+
+    /// What makes this kind of video of this size here (as `encoder_name`): a short one is really
+    /// made and opened again, because some encoders refuse only the first picture. None: nothing.
+    pub fn makes(setup: Setup, w: u32, h: u32) -> Option<String> {
+        let out = std::env::temp_dir().join(format!("sharecrab-can-{}.mp4", crate::naming::random_u64()));
+        let make = || -> Result<Option<String>, String> {
+            let _s = Session::start()?;
+            let frame = 333_333i64;
+            let wr = Writer::set_up(&out, w, h, 30, 2000, 0, setup)?;
+            let name = wr.encoder_name();
+            for i in 0..3i64 {
+                wr.write(&[90, (i * 60) as u8, 160, 255].repeat((w * h) as usize), i * frame, frame)?;
+            }
+            wr.finish()?;
+            Ok(duration(&out).is_some_and(|d| d > frame).then_some(name))
+        };
+        let made = make().ok().flatten();
+        let _ = std::fs::remove_file(&out);
+        made
+    }
+
+    /// What makes a kind of video on this PC. (Found out once, at the first question.)
+    pub struct Maker {
+        codec: Codec,
+        name: std::sync::OnceLock<Option<String>>,
+        asked: std::sync::atomic::AtomicBool,
+    }
+
+    pub static H265: Maker = Maker::of(Codec::Hevc);
+    pub static AV1: Maker = Maker::of(Codec::Av1);
+
+    impl Maker {
+        const fn of(codec: Codec) -> Maker {
+            Maker { codec, name: std::sync::OnceLock::new(), asked: std::sync::atomic::AtomicBool::new(false) }
+        }
+
+        pub fn name(&self) -> Option<&str> {
+            self.name.get_or_init(|| makes(Setup { codec: self.codec, tuned: true, ..OURS }, 640, 360)).as_deref()
+        }
+
+        /// The same without waiting: None while it's being found out. `then` runs once it is.
+        pub fn ask(&'static self, then: impl FnOnce() + Send + 'static) -> Option<Option<&'static str>> {
+            let known = self.name.get().map(|n| n.as_deref());
+            if known.is_none() && !self.asked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::thread::spawn(move || {
+                    self.name();
+                    then();
+                });
+            }
+            known
         }
     }
 
@@ -1227,6 +1281,7 @@ pub(crate) mod mf {
                 let (kind, name, profile) = match setup.codec {
                     Codec::Wmv => (&MFVideoFormat_WMV3, "WMV 9", None),
                     Codec::Hevc => (&MFVideoFormat_HEVC, "H.265", Some(1)),
+                    Codec::Av1 => (&MFVideoFormat_AV1, "AV1", None),
                     Codec::H264 if big => (&MFVideoFormat_HEVC, "H.265", Some(1)),
                     Codec::H264 => (&MFVideoFormat_H264, "H.264", Some(setup.profile)),
                 };

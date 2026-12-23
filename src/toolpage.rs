@@ -241,7 +241,7 @@ impl ToolPage {
             .children(files.map(|d| d.mt(px(6.0))))
             .children(self.files.iter().take(8).map(|f| small(f.display().to_string()).text_color(pal().text).max_w_full()))
             .children((self.files.len() > 8).then(|| small(format!("… and {} more", self.files.len() - 8)).text_color(pal().text)))
-            .children(self.options(s, cx).map(|d| d.w_full().mt(px(6.0))))
+            .children(self.options(s, wake, cx).map(|d| d.w_full().mt(px(6.0))))
             .children(self.live(wake, cx).map(|d| d.mt(px(6.0))));
         if matches!(self.tool, Tool::Network | Tool::Colour | Tool::Borderless) {
             return page.into_any_element();
@@ -412,7 +412,7 @@ impl ToolPage {
     }
 
     /// The tool's own choices.
-    fn options(&mut self, s: &Settings, cx: &mut Context<App>) -> Option<Div> {
+    fn options(&mut self, s: &Settings, wake: &Wake, cx: &mut Context<App>) -> Option<Div> {
         let cx = &*cx;
         let line = wrap();
         let whole = |id: &'static str, v: u32, range: std::ops::RangeInclusive<f64>, at: fn(&mut ToolPage) -> &mut u32| num(id, v as f64, range, put(cx, move |t, v: f64| *at(t) = v as u32)).drag();
@@ -501,11 +501,15 @@ impl ToolPage {
                     .when(!f.animation(), |d| d.children(QUALITY.iter().enumerate().map(|(i, q)| btn(q.0).choice(self.vquality == i).click(act(cx, move |t| t.vquality = i)))));
                 let then = span(wrap().child(text("Width (0 = as it is)")).child(whole("vwidth", self.vwidth, 0.0..=8192.0, |t| &mut t.vwidth)));
                 let mut then = if f.animation() { then.child(text("Pictures a second")).child(fps(60.0)) } else { then.child(check("sound", self.sound, "Sound", put(cx, |t, v| t.sound = v))) };
-                if f.needs_ffmpeg() {
+                let w = wake.clone();
+                if matches!(f, Format::Vp9 | Format::Av1) {
+                    // (For AV1 also when the graphics card makes it: it may refuse this video.)
                     self.ffmpeg = crate::record::find_ffmpeg(&s.ffmpeg_path);
+                }
+                if f.needs_ffmpeg(move || w.wake()) == Some(true) {
                     then = then.child(match &self.ffmpeg {
                         Some(p) => small(format!("Made with ffmpeg: {}", p.display())).text_color(pal().text),
-                        None => text("Needs ffmpeg, and none was found (Settings \u{203A} Screen recording). MP4, WMV, GIF, WebP and PNG need nothing.").text_color(pal().red),
+                        None => text(if f == Format::Av1 { "This graphics card can't make AV1, so it needs ffmpeg, and none was found (Settings \u{203A} Screen recording)." } else { "Needs ffmpeg, and none was found (Settings \u{203A} Screen recording). MP4, WMV, GIF, WebP and PNG need nothing." }).text_color(pal().red),
                     });
                 }
                 col().child(first).child(then)

@@ -1,7 +1,8 @@
 //! The video converter: a video to another kind of file. MP4 (H.264 or
 //! H.265), WMV, GIF, animated WebP and animated PNG are made by Sharecrab itself through Windows'
-//! encoders and its own writers. WebM (VP9 or VP8), AV1 and Xvid have no encoder in Windows; they
-//! are made with ffmpeg when there is one on this PC (also one that came with ShareX).
+//! encoders and its own writers. So is AV1 when the graphics card makes it. Windows has no other
+//! encoder for AV1, and none for WebM (VP9): those are made with ffmpeg when there is one on this
+//! PC (also one that came with ShareX).
 
 use crate::rec_native::mf;
 use std::path::{Path, PathBuf};
@@ -11,51 +12,49 @@ const S: f64 = 10_000_000.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
     H264,
-    X264,
     H265,
     Wmv,
     Gif,
     WebP,
     Apng,
     Vp9,
-    Vp8,
     Av1,
-    Xvid,
 }
 
 impl Format {
-    pub const ALL: [Format; 11] = [Format::H264, Format::X264, Format::H265, Format::Wmv, Format::Gif, Format::WebP, Format::Apng, Format::Vp9, Format::Vp8, Format::Av1, Format::Xvid];
+    pub const ALL: [Format; 8] = [Format::H264, Format::H265, Format::Wmv, Format::Gif, Format::WebP, Format::Apng, Format::Vp9, Format::Av1];
 
     pub fn label(self) -> &'static str {
         match self {
             Format::H264 => "MP4 (H.264)",
-            Format::X264 => "MP4 (H.264, x264) \u{2014} with ffmpeg, smallest files, as ShareX",
             Format::H265 => "MP4 (H.265 / HEVC, smaller)",
             Format::Wmv => "WMV (Windows Media)",
             Format::Gif => "GIF",
             Format::WebP => "WebP (animated, every colour exact)",
             Format::Apng => "PNG (animated, every colour exact)",
             Format::Vp9 => "WebM (VP9) \u{2014} with ffmpeg",
-            Format::Vp8 => "WebM (VP8) \u{2014} with ffmpeg",
-            Format::Av1 => "MP4 (AV1) \u{2014} with ffmpeg",
-            Format::Xvid => "AVI (Xvid) \u{2014} with ffmpeg",
+            Format::Av1 => "MP4 (AV1, smallest)",
         }
     }
 
     pub fn ext(self) -> &'static str {
         match self {
-            Format::H264 | Format::X264 | Format::H265 | Format::Av1 => "mp4",
+            Format::H264 | Format::H265 | Format::Av1 => "mp4",
             Format::Wmv => "wmv",
             Format::Gif => "gif",
             Format::WebP => "webp",
             Format::Apng => "png",
-            Format::Vp9 | Format::Vp8 => "webm",
-            Format::Xvid => "avi",
+            Format::Vp9 => "webm",
         }
     }
 
-    pub fn needs_ffmpeg(self) -> bool {
-        matches!(self, Format::X264 | Format::Vp9 | Format::Vp8 | Format::Av1 | Format::Xvid)
+    /// None: not known yet, and `then` runs when it is.
+    pub fn needs_ffmpeg(self, then: impl FnOnce() + Send + 'static) -> Option<bool> {
+        match self {
+            Format::Vp9 => Some(true),
+            Format::Av1 => mf::AV1.ask(then).map(|by| by.is_none()),
+            _ => Some(false),
+        }
     }
 
     /// Made from pictures taken a number of times a second (no sound).
@@ -65,12 +64,12 @@ impl Format {
 }
 
 /// Quality levels: name, bits per pixel for Windows' encoders, and ffmpeg's quality numbers for
-/// VP9, VP8, AV1 (lower is better), Xvid (-q:v) and x264 (CRF).
-pub const QUALITY: [(&str, f64, [u32; 5]); 4] = [
-    ("Small", 0.05, [40, 30, 44, 8, 28]),
-    ("Good", 0.1, [33, 18, 36, 5, 23]),
-    ("High", 0.2, [27, 10, 29, 3, 20]),
-    ("Best", 0.4, [20, 4, 22, 2, 17]),
+/// VP9 and AV1 (lower is better).
+pub const QUALITY: [(&str, f64, [u32; 2]); 4] = [
+    ("Small", 0.05, [40, 44]),
+    ("Good", 0.1, [33, 36]),
+    ("High", 0.2, [27, 29]),
+    ("Best", 0.4, [20, 22]),
 ];
 
 pub struct Options {
@@ -87,33 +86,25 @@ pub struct Options {
     pub ffmpeg: Option<PathBuf>,
 }
 
-/// Convert `from` into `to`; says what was made.
+/// Convert `from` into `to`, a new file; says what was made.
 pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
-    let (bpp, ff_q) = {
-        let q = QUALITY[o.quality.min(3)];
-        (q.1, q.2)
-    };
+    // Half a video is no use to anyone.
+    make(from, to, o).inspect_err(|_| {
+        let _ = std::fs::remove_file(to);
+    })
+}
+
+fn make(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
     match o.format {
-        Format::H264 | Format::H265 | Format::Wmv => {
-            let codec = match o.format {
-                Format::H265 => mf::Codec::Hevc,
-                Format::Wmv => mf::Codec::Wmv,
-                _ => mf::Codec::H264,
-            };
-            let _s = mf::Session::start()?;
-            let end = if o.end > o.start { (o.end * S) as i64 } else { 0 };
-            let t = mf::transcode(from, to, codec, bpp, o.width, (o.start * S) as i64, end, o.sound, &mf::Edit::default())?;
-            Ok(format!(
-                "{} \u{00D7} {} at {} pictures a second, {:.1} s, {} kbps{}. Encoder: {}.",
-                t.width,
-                t.height,
-                t.fps,
-                t.length as f64 / S,
-                t.kbps,
-                if t.sound { ", with sound" } else { ", no sound" },
-                t.encoder
-            ))
-        }
+        Format::H264 => with_windows(from, to, o, mf::Codec::H264),
+        Format::H265 => with_windows(from, to, o, mf::Codec::Hevc).map_err(|why| if mf::H265.name().is_some() { why } else { "Windows can't make H.265 on this PC. Choose MP4 (H.264).".into() }),
+        Format::Wmv => with_windows(from, to, o, mf::Codec::Wmv),
+        Format::Vp9 => with_ffmpeg(from, to, o),
+        Format::Av1 if mf::AV1.name().is_some() => with_windows(from, to, o, mf::Codec::Av1).or_else(|why| match o.ffmpeg {
+            Some(_) => with_ffmpeg(from, to, o),
+            None => Err(why),
+        }),
+        Format::Av1 => with_ffmpeg(from, to, o),
         Format::Gif | Format::WebP | Format::Apng => {
             let secs = if o.end > o.start { o.end - o.start } else { 0.0 };
             let mut rec: Option<crate::gifrec::GifRecorder> = None;
@@ -139,53 +130,71 @@ pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
             };
             Ok(format!("{count} pictures, {:.1} s, no sound.", end as f64 / S))
         }
-        Format::X264 | Format::Vp9 | Format::Vp8 | Format::Av1 | Format::Xvid => {
-            let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Screen recording, or pick MP4, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
-            let mut args: Vec<String> = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into()];
-            if o.start > 0.0 {
-                args.extend(["-ss".into(), format!("{:.3}", o.start)]);
-            }
-            args.extend(["-i".into(), from.display().to_string()]);
-            if o.end > o.start {
-                args.extend(["-t".into(), format!("{:.3}", o.end - o.start)]);
-            }
-            if o.width > 0 {
-                args.extend(["-vf".into(), format!("scale='min({},iw)':-2:flags=lanczos", o.width)]);
-            }
-            let v: Vec<String> = match o.format {
-                Format::X264 => vec!["-c:v", "libx264", "-crf", &ff_q[4].to_string(), "-preset", "medium", "-pix_fmt", "yuv420p", "-movflags", "+faststart"].into_iter().map(String::from).collect(),
-                Format::Vp9 => vec!["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", &ff_q[0].to_string(), "-row-mt", "1", "-pix_fmt", "yuv420p"].into_iter().map(String::from).collect(),
-                Format::Vp8 => vec!["-c:v", "libvpx", "-b:v", "50M", "-crf", &ff_q[1].to_string(), "-qmin", "0", "-pix_fmt", "yuv420p"].into_iter().map(String::from).collect(),
-                Format::Av1 => vec!["-c:v", "libsvtav1", "-crf", &ff_q[2].to_string(), "-preset", "8", "-pix_fmt", "yuv420p"].into_iter().map(String::from).collect(),
-                _ => vec!["-c:v", "libxvid", "-q:v", &ff_q[3].to_string(), "-pix_fmt", "yuv420p"].into_iter().map(String::from).collect(),
-            };
-            args.extend(v);
-            if o.sound {
-                let a: &[&str] = match o.format {
-                    Format::Vp9 | Format::Vp8 => &["-c:a", "libopus", "-b:a", "160k"],
-                    Format::Av1 | Format::X264 => &["-c:a", "aac", "-b:a", "192k"],
-                    _ => &["-c:a", "libmp3lame", "-b:a", "192k"],
-                };
-                args.extend(a.iter().map(|s| s.to_string()));
-            } else {
-                args.push("-an".into());
-            }
-            args.push(to.display().to_string());
-            let mut cmd = std::process::Command::new(ff);
-            cmd.args(&args).stdin(std::process::Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000); // no console window
-            }
-            let out = cmd.output().map_err(|e| format!("ffmpeg didn't start: {e}"))?;
-            if !out.status.success() || !to.is_file() {
-                let msg = String::from_utf8_lossy(&out.stderr);
-                return Err(format!("ffmpeg couldn't make it: {}", msg.lines().last().unwrap_or("no reason given")));
-            }
-            Ok(format!("Made with ffmpeg ({}), quality {}.", ff.display(), QUALITY[o.quality.min(3)].0))
+    }
+}
+
+fn with_windows(from: &Path, to: &Path, o: &Options, codec: mf::Codec) -> Result<String, String> {
+    let _s = mf::Session::start()?;
+    let end = if o.end > o.start { (o.end * S) as i64 } else { 0 };
+    let t = mf::transcode(from, to, codec, QUALITY[o.quality.min(3)].1, o.width, (o.start * S) as i64, end, o.sound, &mf::Edit::default())?;
+    Ok(format!(
+        "{} \u{00D7} {} at {} pictures a second, {:.1} s, {} kbps{}. Encoder: {}.",
+        t.width,
+        t.height,
+        t.fps,
+        t.length as f64 / S,
+        t.kbps,
+        if t.sound { ", with sound" } else { ", no sound" },
+        t.encoder
+    ))
+}
+
+fn with_ffmpeg(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
+    let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Screen recording, or pick MP4, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
+    let (name, _, [vp9, av1]) = QUALITY[o.quality.min(3)];
+    let (vp9, av1) = (vp9.to_string(), av1.to_string());
+    // Many builds of ffmpeg have only the second, slower one for AV1.
+    let encoders: &[&[&str]] = match o.format {
+        Format::Vp9 => &[&["libvpx-vp9", "-b:v", "0", "-crf", &vp9, "-row-mt", "1"]],
+        _ => &[&["libsvtav1", "-crf", &av1, "-preset", "8"], &["libaom-av1", "-b:v", "0", "-crf", &av1, "-cpu-used", "6", "-row-mt", "1"]],
+    };
+    let mut why = String::new();
+    for encoder in encoders {
+        let mut cmd = std::process::Command::new(ff);
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+        if o.start > 0.0 {
+            cmd.args(["-ss", &format!("{:.3}", o.start)]);
+        }
+        cmd.arg("-i").arg(from);
+        if o.end > o.start {
+            cmd.args(["-t", &format!("{:.3}", o.end - o.start)]);
+        }
+        if o.width > 0 {
+            cmd.args(["-vf", &format!("scale='min({},iw)':-2:flags=lanczos", o.width)]);
+        }
+        cmd.arg("-c:v").args(*encoder).args(["-pix_fmt", "yuv420p"]);
+        match (o.sound, o.format) {
+            (false, _) => cmd.arg("-an"),
+            (_, Format::Vp9) => cmd.args(["-c:a", "libopus", "-b:a", "160k"]),
+            _ => cmd.args(["-c:a", "aac", "-b:a", "192k"]),
+        };
+        cmd.arg(to).stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // no console window
+        }
+        let out = cmd.output().map_err(|e| format!("ffmpeg didn't start: {e}"))?;
+        if out.status.success() && to.is_file() {
+            return Ok(format!("Made with ffmpeg ({}), quality {name}.", ff.display()));
+        }
+        let said = String::from_utf8_lossy(&out.stderr);
+        why = said.lines().last().unwrap_or("no reason given").to_string();
+        if !said.contains("Unknown encoder") {
+            break;
         }
     }
+    Err(format!("ffmpeg couldn't make it: {why}"))
 }
 
 #[cfg(test)]
@@ -218,7 +227,7 @@ mod tests {
         }
         let ff = crate::record::find_ffmpeg("");
         for f in Format::ALL {
-            if f.needs_ffmpeg() && ff.is_none() {
+            if ff.is_none() && (f == Format::Vp9 || f == Format::Av1 && mf::AV1.name().is_none()) {
                 continue;
             }
             let to = dir.join(format!("out {:?}.{}", f, f.ext()));
@@ -227,7 +236,7 @@ mod tests {
             eprintln!("{f:?}: {said} ({} bytes)", std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0));
             assert!(std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0) > 500, "{f:?}");
             match f {
-                Format::H264 | Format::X264 | Format::H265 | Format::Wmv => {
+                Format::H264 | Format::H265 | Format::Wmv => {
                     let _s = mf::Session::start().unwrap();
                     let mut first = None;
                     let mut n = 0;
