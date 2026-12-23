@@ -1849,7 +1849,7 @@ pub const FEATURES: &[(&str, Has, &str)] = &[
     ("ImageConverter", Has::InApp, "Tools → Image and file tools"),
     ("ImageWatermark", Has::InApp, "Tools → Image and file tools"),
     ("ImageThumbnailer", Has::InApp, "Tools → Image and file tools"),
-    ("VideoConverter", Has::Hotkey, "MP4 (H.264, H.265), WMV, GIF, WebP and PNG built in; AV1 on graphics cards that can, else like WebM with ffmpeg"),
+    ("VideoConverter", Has::Hotkey, "MP4 (H.264, H.265), WebM, WMV, GIF, WebP and PNG built in; AV1 on graphics cards that can, else with ffmpeg"),
     ("VideoTrimmer", Has::InApp, "Tools › Trim a video, without encoding again"),
     ("VideoThumbnailer", Has::InApp, "Tools › Pictures from across a video"),
     ("AnalyzeImage", Has::Hotkey, "any OpenAI-style service, also a local one; the person's own key"),

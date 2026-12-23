@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (366)
+## Libraries (367)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -180,6 +180,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [num-traits](https://github.com/rust-num/num-traits) | 0.2.19 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | [num_cpus](https://github.com/seanmonstar/num_cpus) | 1.17.0 | MIT OR Apache-2.0 | Copyright (c) 2015-2025 Sean McArthur |
 | [once_cell](https://github.com/matklad/once_cell) | 1.21.4 | MIT OR Apache-2.0 | The authors of once_cell |
+| [opus-pure](https://crates.io/crates/opus-pure) | 0.2.6 | BSD-3-Clause | Copyright 2026 Stephen Berry; Copyright 2026 restsend.com; Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon |
 | [owned_ttf_parser](https://github.com/alexheretic/owned-ttf-parser) | 0.25.1 | Apache-2.0 | The authors of owned_ttf_parser |
 | [oxipng](https://github.com/oxipng/oxipng) | 10.2.1 | MIT | Copyright (c) 2016 Joshua Holmer |
 | [parking](https://github.com/smol-rs/parking) | 2.2.1 | Apache-2.0 OR MIT | Copyright 2014-2020 The Rust Project Developers |

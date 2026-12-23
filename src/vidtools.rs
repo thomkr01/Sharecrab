@@ -95,7 +95,7 @@ pub fn export(from: &Path, ext: &str, start: f64, end: f64, sound: bool, edit: &
     let done = if ext == "gif" {
         to_gif(from, &made, start, end - start, 15.0, 1280, edit).map(|_| ())
     } else {
-        mf::Session::start().and_then(|_s| mf::transcode(from, &made, mf::Codec::H264, crate::convert::QUALITY[2].1, 0, (start * S) as i64, (end * S) as i64, sound, edit).map(|_| ()))
+        mf::Session::start().and_then(|_s| mf::transcode(from, &made, mf::Kind::Windows(mf::Codec::H264, crate::convert::QUALITY[2].1), 0, (start * S) as i64, (end * S) as i64, sound, edit).map(|_| ()))
     };
     let done = done.and_then(|()| {
         let to = crate::imgtools::beside(from, "edited", ext);
@@ -228,7 +228,7 @@ mod tests {
         let wmv = dir.join("other.wmv");
         {
             let _s = mf::Session::start().unwrap();
-            mf::transcode(&src, &wmv, mf::Codec::Wmv, 0.4, 0, 0, 0, true, &Default::default()).unwrap();
+            mf::transcode(&src, &wmv, mf::Kind::Windows(mf::Codec::Wmv, 0.4), 0, 0, 0, true, &Default::default()).unwrap();
         }
         let (mut times, mut samples) = (Vec::new(), 0);
         playback::play(&wmv, 1.0, |t, out| {

@@ -502,14 +502,14 @@ impl ToolPage {
                 let then = span(wrap().child(text("Width (0 = as it is)")).child(whole("vwidth", self.vwidth, 0.0..=8192.0, |t| &mut t.vwidth)));
                 let mut then = if f.animation() { then.child(text("Pictures a second")).child(fps(60.0)) } else { then.child(check("sound", self.sound, "Sound", put(cx, |t, v| t.sound = v))) };
                 let w = wake.clone();
-                if matches!(f, Format::Vp9 | Format::Av1) {
-                    // (For AV1 also when the graphics card makes it: it may refuse this video.)
+                if f == Format::Av1 {
+                    // (Also when the graphics card makes it: it may refuse this video.)
                     self.ffmpeg = crate::record::find_ffmpeg(&s.ffmpeg_path);
                 }
                 if f.needs_ffmpeg(move || w.wake()) == Some(true) {
                     then = then.child(match &self.ffmpeg {
                         Some(p) => small(format!("Made with ffmpeg: {}", p.display())).text_color(pal().text),
-                        None => text(if f == Format::Av1 { "This graphics card can't make AV1, so it needs ffmpeg, and none was found (Settings \u{203A} Screen recording)." } else { "Needs ffmpeg, and none was found (Settings \u{203A} Screen recording). MP4, WMV, GIF, WebP and PNG need nothing." }).text_color(pal().red),
+                        None => text("This graphics card can't make AV1, so it needs ffmpeg, and none was found (Settings \u{203A} Screen recording).").text_color(pal().red),
                     });
                 }
                 col().child(first).child(then)

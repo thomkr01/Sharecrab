@@ -6045,8 +6045,8 @@ mod pages {
     fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut Context<App>) -> Div {
         let found = crate::record::find_ffmpeg(&s.ffmpeg_path);
         let ff_sub = match &found {
-            Some(p) => format!("Only for some kinds in the video converter. Using {}", p.display()),
-            None => "Only for some kinds in the video converter. Not found: install it (winget install ffmpeg) or choose ffmpeg.exe.".to_string(),
+            Some(p) => format!("Only for AV1 in the video converter, when the graphics card can't make it. Using {}", p.display()),
+            None => "Only for AV1 in the video converter, when the graphics card can't make it. Not found: install it (winget install ffmpeg) or choose ffmpeg.exe.".to_string(),
         };
         let wake = wake.clone();
         let mut codec_sub = "H.264 plays everywhere. H.265 looks better at the same size, but some browsers and apps can't play it.".to_string();

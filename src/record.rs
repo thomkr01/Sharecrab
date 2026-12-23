@@ -74,7 +74,7 @@ pub fn copy_recording(path: &Path) -> bool {
     arboard::Clipboard::new().and_then(|mut cb| cb.set().file_list(&[path])).is_ok()
 }
 
-/// Where ffmpeg is (the converter uses it for what Windows can't make): the setting, next to this program, or on PATH.
+/// Where ffmpeg is (the converter uses it for AV1 when the graphics card can't make it): the setting, next to this program, or on PATH.
 pub fn find_ffmpeg(setting: &str) -> Option<PathBuf> {
     let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     if !setting.trim().is_empty() {

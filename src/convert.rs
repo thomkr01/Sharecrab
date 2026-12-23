@@ -1,8 +1,8 @@
 //! The video converter: a video to another kind of file. MP4 (H.264 or
-//! H.265), WMV, GIF, animated WebP and animated PNG are made by Sharecrab itself through Windows'
-//! encoders and its own writers. So is AV1 when the graphics card makes it. Windows has no other
-//! encoder for AV1, and none for WebM (VP9): those are made with ffmpeg when there is one on this
-//! PC (also one that came with ShareX).
+//! H.265), WebM (VP9), WMV, GIF, animated WebP and animated PNG are made by Sharecrab itself through
+//! Windows' encoders and its own writers. So is AV1 when the graphics card makes it. Windows has no
+//! other encoder for AV1: without one it's made with ffmpeg when there is one on this PC (also one
+//! that came with ShareX).
 
 use crate::rec_native::mf;
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ impl Format {
             Format::Gif => "GIF",
             Format::WebP => "WebP (animated, every colour exact)",
             Format::Apng => "PNG (animated, every colour exact)",
-            Format::Vp9 => "WebM (VP9) \u{2014} with ffmpeg",
+            Format::Vp9 => "WebM (VP9)",
             Format::Av1 => "MP4 (AV1, smallest)",
         }
     }
@@ -51,7 +51,6 @@ impl Format {
     /// None: not known yet, and `then` runs when it is.
     pub fn needs_ffmpeg(self, then: impl FnOnce() + Send + 'static) -> Option<bool> {
         match self {
-            Format::Vp9 => Some(true),
             Format::Av1 => mf::AV1.ask(then).map(|by| by.is_none()),
             _ => Some(false),
         }
@@ -63,13 +62,13 @@ impl Format {
     }
 }
 
-/// Quality levels: name, bits per pixel for Windows' encoders, and ffmpeg's quality numbers for
-/// VP9 and AV1 (lower is better).
-pub const QUALITY: [(&str, f64, [u32; 2]); 4] = [
-    ("Small", 0.05, [40, 44]),
-    ("Good", 0.1, [33, 36]),
-    ("High", 0.2, [27, 29]),
-    ("Best", 0.4, [20, 22]),
+/// Quality levels: name, bits per pixel for Windows' encoders, and the quality numbers for VP9 and
+/// for ffmpeg's AV1 (lower is better).
+pub const QUALITY: [(&str, f64, u8, u32); 4] = [
+    ("Small", 0.05, 154, 44),
+    ("Good", 0.1, 126, 36),
+    ("High", 0.2, 102, 29),
+    ("Best", 0.4, 72, 22),
 ];
 
 pub struct Options {
@@ -95,12 +94,14 @@ pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
 }
 
 fn make(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
+    let (_, bpp, vp9, _) = QUALITY[o.quality.min(3)];
+    let with_windows = |codec| again(from, to, o, mf::Kind::Windows(codec, bpp));
     match o.format {
-        Format::H264 => with_windows(from, to, o, mf::Codec::H264),
-        Format::H265 => with_windows(from, to, o, mf::Codec::Hevc).map_err(|why| if mf::H265.name().is_some() { why } else { "Windows can't make H.265 on this PC. Choose MP4 (H.264).".into() }),
-        Format::Wmv => with_windows(from, to, o, mf::Codec::Wmv),
-        Format::Vp9 => with_ffmpeg(from, to, o),
-        Format::Av1 if mf::AV1.name().is_some() => with_windows(from, to, o, mf::Codec::Av1).or_else(|why| match o.ffmpeg {
+        Format::H264 => with_windows(mf::Codec::H264),
+        Format::H265 => with_windows(mf::Codec::Hevc).map_err(|why| if mf::H265.name().is_some() { why } else { "Windows can't make H.265 on this PC. Choose MP4 (H.264).".into() }),
+        Format::Wmv => with_windows(mf::Codec::Wmv),
+        Format::Vp9 => again(from, to, o, mf::Kind::WebM(vp9)),
+        Format::Av1 if mf::AV1.name().is_some() => with_windows(mf::Codec::Av1).or_else(|why| match o.ffmpeg {
             Some(_) => with_ffmpeg(from, to, o),
             None => Err(why),
         }),
@@ -133,10 +134,10 @@ fn make(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
     }
 }
 
-fn with_windows(from: &Path, to: &Path, o: &Options, codec: mf::Codec) -> Result<String, String> {
+fn again(from: &Path, to: &Path, o: &Options, kind: mf::Kind) -> Result<String, String> {
     let _s = mf::Session::start()?;
     let end = if o.end > o.start { (o.end * S) as i64 } else { 0 };
-    let t = mf::transcode(from, to, codec, QUALITY[o.quality.min(3)].1, o.width, (o.start * S) as i64, end, o.sound, &mf::Edit::default())?;
+    let t = mf::transcode(from, to, kind, o.width, (o.start * S) as i64, end, o.sound, &mf::Edit::default())?;
     Ok(format!(
         "{} \u{00D7} {} at {} pictures a second, {:.1} s, {} kbps{}. Encoder: {}.",
         t.width,
@@ -150,14 +151,11 @@ fn with_windows(from: &Path, to: &Path, o: &Options, codec: mf::Codec) -> Result
 }
 
 fn with_ffmpeg(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
-    let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Screen recording, or pick MP4, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
-    let (name, _, [vp9, av1]) = QUALITY[o.quality.min(3)];
-    let (vp9, av1) = (vp9.to_string(), av1.to_string());
-    // Many builds of ffmpeg have only the second, slower one for AV1.
-    let encoders: &[&[&str]] = match o.format {
-        Format::Vp9 => &[&["libvpx-vp9", "-b:v", "0", "-crf", &vp9, "-row-mt", "1"]],
-        _ => &[&["libsvtav1", "-crf", &av1, "-preset", "8"], &["libaom-av1", "-b:v", "0", "-crf", &av1, "-cpu-used", "6", "-row-mt", "1"]],
-    };
+    let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Screen recording, or pick MP4 (H.264), WebM, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
+    let (name, _, _, av1) = QUALITY[o.quality.min(3)];
+    let av1 = av1.to_string();
+    // Many builds of ffmpeg have only the second, slower one.
+    let encoders: [&[&str]; 2] = [&["libsvtav1", "-crf", &av1, "-preset", "8"], &["libaom-av1", "-b:v", "0", "-crf", &av1, "-cpu-used", "6", "-row-mt", "1"]];
     let mut why = String::new();
     for encoder in encoders {
         let mut cmd = std::process::Command::new(ff);
@@ -172,12 +170,12 @@ fn with_ffmpeg(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
         if o.width > 0 {
             cmd.args(["-vf", &format!("scale='min({},iw)':-2:flags=lanczos", o.width)]);
         }
-        cmd.arg("-c:v").args(*encoder).args(["-pix_fmt", "yuv420p"]);
-        match (o.sound, o.format) {
-            (false, _) => cmd.arg("-an"),
-            (_, Format::Vp9) => cmd.args(["-c:a", "libopus", "-b:a", "160k"]),
-            _ => cmd.args(["-c:a", "aac", "-b:a", "192k"]),
-        };
+        cmd.arg("-c:v").args(encoder).args(["-pix_fmt", "yuv420p"]);
+        if o.sound {
+            cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+        } else {
+            cmd.arg("-an");
+        }
         cmd.arg(to).stdin(std::process::Stdio::null());
         #[cfg(windows)]
         {
@@ -202,7 +200,7 @@ mod tests {
     use super::*;
 
     /// A made-up 2-second video with sound, off screen, into every kind Sharecrab makes itself
-    /// (and the ffmpeg kinds when ffmpeg is here): each file opens again with the right size.
+    /// (and AV1 with ffmpeg when that is here): each file opens again with the right size.
     #[test]
     fn converts_to_every_kind() {
         let dir = std::env::temp_dir().join(format!("sharecrab-convert-{}", crate::naming::random_u64()));
@@ -227,7 +225,7 @@ mod tests {
         }
         let ff = crate::record::find_ffmpeg("");
         for f in Format::ALL {
-            if ff.is_none() && (f == Format::Vp9 || f == Format::Av1 && mf::AV1.name().is_none()) {
+            if ff.is_none() && f == Format::Av1 && mf::AV1.name().is_none() {
                 continue;
             }
             let to = dir.join(format!("out {:?}.{}", f, f.ext()));
@@ -236,11 +234,16 @@ mod tests {
             eprintln!("{f:?}: {said} ({} bytes)", std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0));
             assert!(std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0) > 500, "{f:?}");
             match f {
-                Format::H264 | Format::H265 | Format::Wmv => {
+                Format::H264 | Format::H265 | Format::Vp9 | Format::Wmv => {
                     let _s = mf::Session::start().unwrap();
                     let mut first = None;
                     let mut n = 0;
-                    mf::decode(&to, |_, w, h, _| {
+                    mf::decode(&to, |px, w, h, _| {
+                        if first.is_none() {
+                            // Column 80 of picture 15: blue 60, green 80, red 128.
+                            let at = (w * h / 2 + w / 2) as usize * 4;
+                            assert!(px[at..at + 3].iter().zip([128, 80, 60]).all(|(is, was)| is.abs_diff(was) < 12), "{f:?}: {:?}", &px[at..at + 3]);
+                        }
                         first.get_or_insert((w, h));
                         n += 1;
                     })

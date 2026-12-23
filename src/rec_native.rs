@@ -775,12 +775,58 @@ pub(crate) mod mf {
         pub at: std::sync::Arc<std::sync::atomic::AtomicI64>,
     }
 
+    /// What `transcode` makes.
+    #[derive(Clone, Copy)]
+    pub enum Kind {
+        /// With an encoder of Windows', at so many bits per pixel.
+        Windows(Codec, f64),
+        /// WebM (VP9 and Opus) at this quality: 1 (best) to 255.
+        WebM(u8),
+    }
+
+    /// Where `transcode` puts pictures and sound (times in 100 ns).
+    enum Sink {
+        Windows(Writer),
+        WebM { movie: rusty_webm::Movie<std::io::BufWriter<std::fs::File>>, w: usize, h: usize },
+    }
+
+    impl Sink {
+        fn write(&mut self, px: &[u8], time: i64, duration: i64) -> Result<(), String> {
+            match self {
+                Sink::Windows(to) => to.write(px, time, duration),
+                Sink::WebM { movie, w, h } => movie.picture(&crate::gpu::to_nv12(px, *w, *h), time.max(0) as u64 * 100).map_err(|e| e.to_string()),
+            }
+        }
+
+        fn write_audio(&mut self, start: u64, pcm: &[i16]) -> Result<(), String> {
+            match self {
+                Sink::Windows(to) => to.write_audio(0, start, pcm),
+                Sink::WebM { .. } if pcm.is_empty() => Ok(()),
+                Sink::WebM { movie, .. } => movie.sound(start, pcm).map_err(|e| e.to_string()),
+            }
+        }
+
+        fn encoder_name(&self) -> String {
+            match self {
+                Sink::Windows(to) => to.encoder_name(),
+                Sink::WebM { .. } => "Sharecrab's own (VP9)".into(),
+            }
+        }
+
+        fn finish(self, end: i64) -> Result<(), String> {
+            match self {
+                Sink::Windows(to) => to.finish(),
+                Sink::WebM { movie, .. } => movie.finish(end.max(0) as u64 * 100).and_then(|mut file| std::io::Write::flush(&mut file)).map_err(|e| e.to_string()),
+            }
+        }
+    }
+
     /// Encode the part of a video from `start` to `end` (100 ns; end <= start = to the end) again
-    /// as `codec`, at most `width` wide (0 = as it is), `bpp` bits per pixel, with its first sound
+    /// as `kind`, at most `width` wide (0 = as it is), with its first sound
     /// track (any rate or channels, made 48 kHz stereo) when `sound`. Pictures are cut exactly at
     /// `start`, not at the key picture before it.
     #[allow(clippy::too_many_arguments)]
-    pub fn transcode(from: &std::path::Path, to: &std::path::Path, codec: Codec, bpp: f64, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Result<Transcoded, String> {
+    pub fn transcode(from: &std::path::Path, to: &std::path::Path, kind: Kind, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Result<Transcoded, String> {
         let e = |e: windows::core::Error| e.to_string();
         unsafe {
             let mut attrs: Option<IMFAttributes> = None;
@@ -812,10 +858,19 @@ pub(crate) mod mf {
             let (mut ow, mut oh) = if width > 0 && width < w { (width, ((h as u64 * width as u64) / w as u64) as u32) } else { (w, h) };
             ow = (ow & !1).max(2);
             oh = (oh & !1).max(2);
-            let kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
-            let setup = Setup { codec, tuned: true, ..OURS };
             let tracks = usize::from(audio.is_some());
-            let writer = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup)? } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup)? };
+            let mut kbps = 0;
+            let mut writer = match kind {
+                Kind::Windows(codec, bpp) => {
+                    kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
+                    let setup = Setup { codec, tuned: true, ..OURS };
+                    Sink::Windows(if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup)? } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup)? })
+                }
+                Kind::WebM(quality) => {
+                    let file = std::io::BufWriter::new(std::fs::File::create(to).map_err(|e| e.to_string())?);
+                    Sink::WebM { movie: rusty_webm::Movie::new(file, ow as usize, oh as usize, quality, tracks > 0).map_err(|e| e.to_string())?, w: ow as usize, h: oh as usize }
+                }
+            };
             let (late, sound_late) = crate::mp4meta::starts_at(from);
             if start > 0 {
                 reader.SetCurrentPosition(&GUID::zeroed(), &position(start + late)).map_err(e)?;
@@ -852,12 +907,14 @@ pub(crate) mod mf {
                         let img = image::RgbaImage::from_raw(w, h, px).ok_or("bad picture")?;
                         px = image::imageops::resize(&img, ow, oh, image::imageops::FilterType::Lanczos3).into_raw();
                     }
-                    // Each picture lasts until the next one.
+                    // Each picture lasts until the next one. (Never back: some joined files start over.)
+                    let mut t = time - b;
                     if let Some((prev, pt)) = held.take() {
-                        writer.write(&prev, pt, (time - b - pt).max(1))?;
+                        t = t.max(pt + 1);
+                        writer.write(&prev, pt, t - pt)?;
                     }
-                    held = Some((px, time - b));
-                    last = last.max(time - b + s.GetSampleDuration().unwrap_or(frame).max(1));
+                    held = Some((px, t));
+                    last = last.max(t + s.GetSampleDuration().unwrap_or(frame).max(1));
                 } else if let (Some((conv, float)), Some(b)) = (audio.as_mut(), base) {
                     if time < b {
                         continue;
@@ -868,10 +925,10 @@ pub(crate) mod mf {
                     let until = first + out.len() as u64 / 2;
                     let sample = |t: i64| ((t.saturating_sub(b).max(0) as u128 * crate::audio::RATE as u128) / 10_000_000) as u64;
                     let (gone_from, gone_to) = (sample(skip_from).clamp(first, until), sample(skip_to).clamp(first, until));
-                    writer.write_audio(0, first, &out[..(gone_from - first) as usize * 2])?;
+                    writer.write_audio(first, &out[..(gone_from - first) as usize * 2])?;
                     if gone_to < until {
                         let gap = if gone_to >= sample(skip_to) { sample(skip_to) - sample(skip_from) } else { 0 };
-                        writer.write_audio(0, gone_to - gap, &out[(gone_to - first) as usize * 2..])?;
+                        writer.write_audio(gone_to - gap, &out[(gone_to - first) as usize * 2..])?;
                     }
                     at_sample = Some(until);
                 }
@@ -885,7 +942,11 @@ pub(crate) mod mf {
                 return Err("no pictures in that part of the video".into());
             }
             let encoder = writer.encoder_name();
-            writer.finish()?;
+            writer.finish(last)?;
+            // (VP9 goes by quality: its rate is known only now.)
+            if let Kind::WebM(_) = kind {
+                kbps = (std::fs::metadata(to).map_or(0, |m| m.len()) as f64 * 80_000.0 / last.max(1) as f64).round() as u32;
+            }
             Ok(Transcoded { width: ow, height: oh, fps, kbps, length: last, sound: tracks > 0, encoder })
         }
     }
