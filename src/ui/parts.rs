@@ -63,7 +63,8 @@ pub(crate) fn preview(thumbs: &mut Thumbs, path: &Path, w: f32, h: f32, scale: f
     }
     let base = div().relative().flex_none().w(px(w)).h(px(h)).flex().items_center().justify_center().rounded(px(TILE_ROUND));
     match shown {
-        Some(pic) => base.child(with_length(pic, thumbs.facts(&name))),
+        // (On a very small picture the length would cover it.)
+        Some(pic) => base.child(with_length(pic, thumbs.facts(&name).filter(|_| w >= 64.0))),
         None => base.bg(p.bg.gamma_multiply(0.9)).child(icon(glyph, (h * 0.4).min(30.0), p.weak)),
     }
 }
