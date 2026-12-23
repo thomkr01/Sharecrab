@@ -107,11 +107,21 @@ fn screen_of(window: &Window, near: Option<(i32, i32)>, cx: &App) -> Option<Scre
     all.into_iter().find(|s| s.display == Some(on)).map(|on| on.screen)
 }
 
-/// Where the window is, in the desktop's units.
-pub fn place_of(window: &Window, cx: &App) -> Option<(i32, i32)> {
-    let (at, k) = (window.bounds().origin, units(window));
-    let from = if on_x11() { (0, 0) } else { screen_of(window, None, cx).map(|s| (s.place.x, s.place.y))? };
-    Some((from.0 + (f32::from(at.x) * k).round() as i32, from.1 + (f32::from(at.y) * k).round() as i32))
+/// Tells where one window is. Its places begin at this corner of its screen, which it never leaves on
+/// Wayland: asked only once, as the desktop is asked anew each time.
+#[derive(Default)]
+pub struct Places(Option<(i32, i32)>);
+
+impl Places {
+    /// Where the window is, in the desktop's units.
+    pub fn of(&mut self, window: &Window, cx: &App) -> Option<(i32, i32)> {
+        let (at, k) = (window.bounds().origin, units(window));
+        if self.0.is_none() {
+            self.0 = if on_x11() { Some((0, 0)) } else { screen_of(window, None, cx).map(|s| (s.place.x, s.place.y)) };
+        }
+        let from = self.0?;
+        Some((from.0 + (f32::from(at.x) * k).round() as i32, from.1 + (f32::from(at.y) * k).round() as i32))
+    }
 }
 
 /// An area of the screen with this name, `on` the plane of the captures, in the desktop's units.
@@ -177,17 +187,17 @@ pub async fn open<V: Render>(title: &'static str, spot: Spot, keys: TakesKeys, s
         Spot::At(_) => (screen.place.x as f32, screen.place.y as f32),
         Spot::Down(down) => (screen.place.x as f32 + (screen.place.width as f32 - f32::from(size.width) * k) / 2.0, screen.place.y as f32 + down(screen, k)),
     })
-    .await;
+    .await?;
     Ok(window)
 }
 
 /// Gives a window that was just opened its size and its place. X11 can choose the screen: the one with
 /// `near`, else the one with the pointer. `at` gets the screen, the size and how
-/// many units one of the window's is.
-pub async fn put(window: gpui::AnyWindowHandle, near: Option<(i32, i32)>, size: impl FnOnce(f32) -> Size<Pixels>, cx: &mut AsyncApp, at: impl FnOnce(&Screen, Size<Pixels>, f32) -> (f32, f32)) {
+/// many units one of the window's is. Without a screen for it, the window goes.
+pub async fn put(window: gpui::AnyWindowHandle, near: Option<(i32, i32)>, size: impl FnOnce(f32) -> Size<Pixels>, cx: &mut AsyncApp, at: impl FnOnce(&Screen, Size<Pixels>, f32) -> (f32, f32)) -> gpui::Result<()> {
     let mut wanted = Some((size, at));
     cx.background_executor().spawn(async { look_up_screens() }).await;
-    // (A second at most. Then it isn't shown on any screen.)
+    // (A second at most.)
     for _ in 0..100 {
         let done = window.update(cx, |_, window, cx| {
             let Some(screen) = screen_of(window, near, cx) else { return false };
@@ -201,10 +211,12 @@ pub async fn put(window: gpui::AnyWindowHandle, near: Option<(i32, i32)>, size: 
         });
         // (Or it was closed again.)
         if done.unwrap_or(true) {
-            return;
+            return Ok(());
         }
         cx.background_executor().timer(Duration::from_millis(10)).await;
     }
+    window.update(cx, |_, window, _| window.remove_window())?;
+    Err(sharecrab_linux::Error::msg("the desktop doesn't tell a screen for the window"))
 }
 
 /// Where a window over all others begins: see `open`. Smaller than a point of a screen with a large

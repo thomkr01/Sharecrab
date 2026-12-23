@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 /// the desktop runs.
 pub fn scrolls() -> bool {
     static CAN: OnceLock<bool> = OnceLock::new();
-    *CAN.get_or_init(|| [screens::can_follow(), wheel::can(), outline::can()].iter().all(|can| *can == Can::Yes))
+    *CAN.get_or_init(|| screens::can_follow() == Can::Yes && wheel::can() == Can::Yes && outline::can() == Can::Yes)
 }
 
 /// Whether there is a scrolling capture here. Where Sharecrab can't scroll (GNOME, KDE), the person does,
@@ -47,6 +47,8 @@ pub fn can() -> bool {
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static ASKED_AGAIN: AtomicBool = AtomicBool::new(false);
+/// The bar was promised and then couldn't be opened.
+static NO_BAR: AtomicBool = AtomicBool::new(false);
 static PRESSED: Mutex<Option<Command>> = Mutex::new(None);
 
 fn press(what: Option<Command>) -> Option<Command> {
@@ -86,6 +88,7 @@ pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage, turned: Optio
     let system = Scrolling { screen: screen.clone(), on, wheel, film, offer: RefCell::default(), area, plane, held: turned.is_some() };
     press(None);
     ASKED_AGAIN.store(false, Ordering::SeqCst);
+    NO_BAR.store(false, Ordering::SeqCst);
     RUNNING.store(true, Ordering::SeqCst);
     // The picker can still be on the screen for a moment. A picture that changes is the page, which the
     // person scrolls already.
@@ -141,6 +144,21 @@ fn worked(done: Result<(), sharecrab_linux::Error>) -> bool {
 impl Scrolling<'_> {
     fn keys(&self) -> Option<wheel::Held> {
         self.wheel.as_ref()?.held()
+    }
+
+    /// Without a bar, a message ends it where the keys can't.
+    fn offer_ending(&self) {
+        if self.wheel.is_some() {
+            return;
+        }
+        let done = |button| {
+            press(Some(if button == 0 { Command::Done } else { Command::Cancel }));
+        };
+        let how = if super::key_commands().is_some() { words::SCROLL_COMMAND } else { words::SCROLL_HOTKEY };
+        match notices::offer(if self.held { words::SCROLL_LET_GO } else { words::SCROLL_NOW }, how, &["Done", "Cancel"], done) {
+            Ok(offer) => *self.offer.borrow_mut() = Some(offer),
+            Err(e) => crate::applog::line(&format!("Error: a message couldn't be shown: {e:#}")),
+        }
     }
 }
 
@@ -227,15 +245,8 @@ impl scrollcap::System for Scrolling<'_> {
             }
         });
         let shown = told.recv().unwrap_or(false);
-        if !shown && self.wheel.is_none() {
-            let done = |button| {
-                press(Some(if button == 0 { Command::Done } else { Command::Cancel }));
-            };
-            let how = if super::key_commands().is_some() { words::SCROLL_COMMAND } else { words::SCROLL_HOTKEY };
-            match notices::offer(if self.held { words::SCROLL_LET_GO } else { words::SCROLL_NOW }, how, &["Done", "Cancel"], done) {
-                Ok(offer) => *self.offer.borrow_mut() = Some(offer),
-                Err(e) => crate::applog::line(&format!("Error: a message couldn't be shown: {e:#}")),
-            }
+        if !shown {
+            self.offer_ending();
         }
         shown
     }
@@ -263,6 +274,9 @@ impl scrollcap::System for Scrolling<'_> {
     }
 
     fn pressed(&self) -> Option<Command> {
+        if NO_BAR.swap(false, Ordering::SeqCst) {
+            self.offer_ending();
+        }
         press(None)
     }
 
@@ -448,6 +462,7 @@ fn open_bar(place: Option<BarPlace>, screens: Option<(Rect, Vec<(Screen, Rect)>)
     let options = WindowOptions { titlebar: None, kind, window_bounds: bounds, display_id, is_resizable: false, is_minimizable: false, ..Default::default() };
     let options = WindowOptions { focus: false, ..window::for_desktop(options) };
     let opened = cx.update(|cx| cx.open_window(options, move |_, cx| cx.new(|_| bar)));
+    let promised = screens.is_none();
     cx.spawn(async move |cx| match opened.await {
         Ok(window) => {
             let fits = match screens {
@@ -463,7 +478,10 @@ fn open_bar(place: Option<BarPlace>, screens: Option<(Rect, Vec<(Screen, Rect)>)
                 let _ = tell.send(true);
             }
         }
-        Err(e) => crate::applog::line(&format!("Error: the bar of the scrolling capture couldn't be opened: {e}")),
+        Err(e) => {
+            NO_BAR.store(promised, Ordering::SeqCst);
+            crate::applog::line(&format!("Error: the bar of the scrolling capture couldn't be opened: {e}"));
+        }
     })
     .detach();
 }
@@ -480,8 +498,8 @@ async fn put_beside(window: AnyWindowHandle, area: Rect, screens: &[(Screen, Rec
     let sized: Vec<_> = screens.iter().map(|there| (there.rect(), (pixels(width), pixels(height)))).collect();
     let Some((_, place)) = beside(area, &sized) else { return false };
     let size = gpui::size(px(width as f32), px(height as f32));
-    over::put(window, Some((place.x, place.y)), move |_| size, cx, move |_, _, _| (place.x as f32, place.y as f32)).await;
-    true
+    let put = over::put(window, Some((place.x, place.y)), move |_| size, cx, move |_, _, _| (place.x as f32, place.y as f32)).await;
+    put.inspect_err(|e| crate::applog::line(&format!("Error: the bar of the scrolling capture couldn't be placed: {e:#}"))).is_ok()
 }
 
 impl Render for Bar {

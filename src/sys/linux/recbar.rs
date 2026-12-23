@@ -95,7 +95,7 @@ async fn open(area: Rect, state: State, cx: &mut AsyncApp) -> Option<WindowHandl
     let place = |k: f32| place(area, most, k).map(|((x, y), kept)| ((x + ((most - width) * k).round() as i32, y), kept));
     let (at, kept) = place(1.0)?;
     let size = gpui::size(px(width), px(H as f32));
-    let made = move |_: &mut Window, cx: &mut App| cx.new(|_| Bar { state, time, kept, sure: None, placed: false, good: None, last: None });
+    let made = move |_: &mut Window, cx: &mut App| cx.new(|_| Bar { state, time, kept, places: Default::default(), sure: None, placed: false, good: None, last: None });
     let opened = over::open("Sharecrab recording", Spot::At(at), TakesKeys::Never, move |_| size, cx, made).await;
     let bar = opened.inspect_err(|e| crate::applog::line(&format!("Error: the recording bar couldn't be opened: {e:#}"))).ok()?;
     let k = bar.update(cx, |_, window, _| over::units(window)).ok()?;
@@ -122,6 +122,7 @@ struct Bar {
     time: f32,
     /// What it must not cover, in the desktop's units.
     kept: Rect,
+    places: over::Places,
     /// The bin was pressed once (when): pressing it again throws the recording away.
     sure: Option<Instant>,
     /// It's where it belongs, and can be seen.
@@ -155,7 +156,10 @@ impl Bar {
     fn keep_off(&mut self, window: &mut Window, cx: &App) {
         let now = window.bounds();
         let rests = self.last.replace(now) == Some(now);
-        let Some((x, y)) = over::place_of(window, cx) else { return };
+        if self.good == Some(now) {
+            return;
+        }
+        let Some((x, y)) = self.places.of(window, cx) else { return };
         let k = over::units(window);
         let own = Rect { x, y, w: (f32::from(now.size.width) * k).ceil() as i32, h: (f32::from(now.size.height) * k).ceil() as i32 };
         if own.intersect(&self.kept).is_none() {

@@ -96,9 +96,12 @@ impl Ruler {
         window.set_bounds(Bounds { origin: window.bounds().origin, size }, None);
     }
 
+    /// By so many pixels, or by the smallest step that the desktop can make.
     fn nudge(&self, (x, y): (i32, i32), window: &mut Window) {
         let (b, k) = (window.bounds(), over::pixels(window));
-        window.set_bounds(Bounds { origin: b.origin + point(px(x as f32 / k), px(y as f32 / k)), size: b.size }, None);
+        let least = if over::on_x11() { 0.0 } else { 1.0 };
+        let step = |by: i32| px((by as f32 / k).abs().max(least) * by.signum() as f32);
+        window.set_bounds(Bounds { origin: b.origin + point(step(x), step(y)), size: b.size }, None);
     }
 
     fn longer(&self, by: i32, window: &mut Window) {

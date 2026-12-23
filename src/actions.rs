@@ -123,10 +123,10 @@ pub fn do_action(shared: Arc<Shared>, action: Action, from_ui: bool) {
 
 fn toggle_toolbar(shared: &Arc<Shared>) {
     let s = shared.settings();
-    let was = native::toolbar_place();
+    let (open, was) = (native::toolbar_open(), native::toolbar_place());
     native::toggle_toolbar(s.toolbar_actions.clone(), s.toolbar_place);
     if let Ok(mut st) = shared.settings.lock() {
-        st.toolbar_open = was.is_none();
+        st.toolbar_open = !open;
         if was.is_some() {
             st.toolbar_place = was;
         }

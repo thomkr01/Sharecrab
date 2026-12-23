@@ -8,6 +8,7 @@ use crate::overlays::{icon, BUTTON, GRIP};
 use crate::settings::Action;
 use crate::style::ROUND_LARGE;
 use gpui::{canvas, div, prelude::*, px, Context, MouseButton, Window};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// The same in every theme, as over any program.
@@ -23,10 +24,13 @@ const DOWN: f32 = 40.0;
 /// Its window, and where it is in the desktop's units, once it's there.
 struct Shown {
     hwnd: Option<isize>,
+    /// Which opening it is from: it can be closed and opened again before the window is there.
+    opening: u32,
     at: Option<(i32, i32)>,
 }
 
 static BAR: Mutex<Option<Shown>> = Mutex::new(None);
+static OPENINGS: AtomicU32 = AtomicU32::new(0);
 
 fn bar() -> std::sync::MutexGuard<'static, Option<Shown>> {
     BAR.lock().unwrap_or_else(PoisonError::into_inner)
@@ -36,9 +40,9 @@ pub fn toolbar_open() -> bool {
     bar().is_some()
 }
 
-/// Where the toolbar is (to remember it).
+/// Where the toolbar is (to remember it). None: it's closed, or has no place yet.
 pub fn toolbar_place() -> Option<(i32, i32)> {
-    bar().as_ref().map(|b| b.at.unwrap_or_default())
+    bar().as_ref().and_then(|b| b.at)
 }
 
 /// Show the toolbar with these actions at (x, y), or close it when it's open.
@@ -50,7 +54,8 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
         }
         return;
     }
-    *bar = Some(Shown { hwnd: None, at });
+    let opening = OPENINGS.fetch_add(1, Ordering::Relaxed);
+    *bar = Some(Shown { hwnd: None, opening, at });
     let actions: Vec<_> = actions.into_iter().filter(|a| super::offers(*a)).collect();
     later(move |cx| {
         cx.spawn(async move |cx| {
@@ -66,8 +71,8 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
                         }
                     })
                     .detach();
-                    cx.observe_window_bounds(window, |_, window, cx| keep_place(window, cx)).detach();
-                    Toolbar { actions }
+                    cx.observe_window_bounds(window, |toolbar: &mut Toolbar, window, cx| toolbar.keep_place(window, cx)).detach();
+                    Toolbar { actions, places: Default::default() }
                 })
             })
             .await;
@@ -79,27 +84,32 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
                 }
             };
             let mut bar = self::bar();
-            match (bar.as_mut(), hwnd) {
+            let own = bar.as_mut().filter(|b| b.opening == opening);
+            match (own, hwnd) {
                 (Some(shown), Some(_)) => shown.hwnd = hwnd,
+                (Some(_), None) => *bar = None,
                 // Closed again meanwhile.
                 (None, Some(hwnd)) => super::window::hide(hwnd),
-                (_, None) => *bar = None,
+                (None, None) => {}
             }
         })
         .detach();
     });
 }
 
-fn keep_place(window: &Window, cx: &gpui::App) {
-    if let Some(at) = over::place_of(window, cx) {
-        if let Some(shown) = bar().as_mut() {
-            shown.at = Some(at);
-        }
-    }
-}
-
 struct Toolbar {
     actions: Vec<Action>,
+    places: over::Places,
+}
+
+impl Toolbar {
+    fn keep_place(&mut self, window: &Window, cx: &gpui::App) {
+        if let Some(at) = self.places.of(window, cx) {
+            if let Some(shown) = bar().as_mut() {
+                shown.at = Some(at);
+            }
+        }
+    }
 }
 
 impl Render for Toolbar {

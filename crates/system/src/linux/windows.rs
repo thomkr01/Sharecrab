@@ -13,7 +13,10 @@ use x11rb::{
     protocol::{
         Event,
         xinput::{self, ConnectionExt as _},
-        xproto::{Atom, AtomEnum, ConnectionExt as _, InputFocus, KeyButMask, MapState, Window},
+        xproto::{
+            Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, KeyButMask,
+            MapState, Window, WindowClass,
+        },
     },
     rust_connection::RustConnection,
 };
@@ -80,7 +83,8 @@ pub fn front() -> Result<Option<Place>> {
 }
 
 /// Where the pointer is. On Wayland, where it was over a window of ours the last time.
-/// The connection stays open for the thread that asks, as it can ask often.
+/// On X11 the connection stays open for the thread that asks, as it can ask often. Elsewhere it would
+/// keep an X server running that nothing else needs.
 pub fn pointer() -> Result<(i32, i32)> {
     thread_local! {
         static SERVER: RefCell<Option<(RustConnection, usize)>> = const { RefCell::new(None) };
@@ -93,27 +97,63 @@ pub fn pointer() -> Result<(i32, i32)> {
         };
         let root = connection.setup().roots[screen].root;
         let at = connection.query_pointer(root)?.reply()?;
-        *server = Some((connection, screen));
+        *server = (session() == Some(Session::X11)).then_some((connection, screen));
         Ok((at.root_x.into(), at.root_y.into()))
     })
 }
 
-/// Waits for the next press of a mouse button, wherever it is, and tells the place.
-pub fn pressed() -> Result<(i32, i32)> {
-    only_ours_on_x11()?;
-    let (connection, screen) = x11rb::connect(None)?;
-    let root = connection.setup().roots[screen].root;
-    connection.xinput_xi_query_version(2, 2)?.reply()?;
-    let presses = xinput::EventMask {
-        deviceid: xinput::Device::ALL_MASTER.into(),
-        mask: vec![xinput::XIEventMask::RAW_BUTTON_PRESS],
-    };
-    connection
-        .xinput_xi_select_events(root, &[presses])?
-        .check()?;
-    while !matches!(connection.wait_for_event()?, Event::XinputRawButtonPress(_)) {}
-    let at = connection.query_pointer(root)?.reply()?;
-    Ok((at.root_x.into(), at.root_y.into()))
+/// Sees each press of a mouse button, wherever it is.
+pub struct Presses {
+    connection: RustConnection,
+    root: Window,
+    /// Never seen. It goes when the waiting has to end.
+    own: Window,
+}
+
+impl Presses {
+    pub fn watch() -> Result<Self> {
+        only_ours_on_x11()?;
+        let (connection, screen) = x11rb::connect(None)?;
+        let root = connection.setup().roots[screen].root;
+        connection.xinput_xi_query_version(2, 2)?.reply()?;
+        let presses = xinput::EventMask {
+            deviceid: xinput::Device::ALL_MASTER.into(),
+            mask: vec![xinput::XIEventMask::RAW_BUTTON_PRESS],
+        };
+        connection
+            .xinput_xi_select_events(root, &[presses])?
+            .check()?;
+        let own = connection.generate_id()?;
+        let told = CreateWindowAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
+        connection
+            .create_window(0, own, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &told)?
+            .check()?;
+        Ok(Self {
+            connection,
+            root,
+            own,
+        })
+    }
+
+    /// Waits for the next one and tells its place. `None` after `end`.
+    pub fn next(&self) -> Result<Option<(i32, i32)>> {
+        loop {
+            match self.connection.wait_for_event()? {
+                Event::XinputRawButtonPress(_) => break,
+                Event::DestroyNotify(_) => return Ok(None),
+                _ => {}
+            }
+        }
+        let at = self.connection.query_pointer(self.root)?.reply()?;
+        Ok(Some((at.root_x.into(), at.root_y.into())))
+    }
+
+    /// From another thread: nobody waits any more.
+    pub fn end(&self) {
+        // (Without a connection, the waiting ends by itself.)
+        let _ = self.connection.destroy_window(self.own);
+        let _ = self.connection.flush();
+    }
 }
 
 /// Tells each new place of the pointer, wherever it is, until `moved` returns false.

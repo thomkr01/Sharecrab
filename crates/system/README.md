@@ -41,7 +41,7 @@ Linux.
 | `trash` | `can()`, `put(file)` |
 | `notices` | `can()`, `show(title, text, picture, clicked)`, `offer(title, text, buttons, pressed)` |
 | `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |
-| `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `pressed()`, `Keyboard::give_to(window)` |
+| `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `Presses`, `Keyboard::give_to(window)` |
 | `around` | `can()`, `can_point()`, `windows()`, `places()`, `front()`, `screen()` |
 | `ring` | `can()`, `Ring::new(draw, ended)` |
 | `backdrop` | `can()`, `front()` |

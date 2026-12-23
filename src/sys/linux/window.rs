@@ -8,6 +8,7 @@ use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions}
 use gpui::{div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
 use raw_window_handle::RawWindowHandle;
 pub use sharecrab_linux::windows::Keyboard as Keys;
+use sharecrab_linux::windows::Presses;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -366,7 +367,8 @@ pub fn show_pin(hwnd: isize, (w, h): (i32, i32), _aside: bool) {
                 let middle = |from: i32, room: u32, own: gpui::Pixels| from as f32 + (room as f32 - f32::from(own) * k) / 2.0;
                 (middle(s.x, s.width, size.width), middle(s.y, s.height, size.height))
             })
-            .await;
+            .await
+            .unwrap_or_else(|e| crate::applog::line(&format!("Error: a picture couldn't be pinned: {e:#}")));
         })
         .detach();
     });
@@ -423,20 +425,32 @@ pub fn take_keys(keys: &mut Option<Keys>, window: &Window) {
     *keys = Keys::give_to(handle.window.get()).inspect_err(|e| crate::applog::line(&format!("Error: no keys for the window: {e:#}"))).ok();
 }
 
+/// Once the menu is gone, nothing waits for a press any more.
+struct Until(Arc<Presses>);
+
+impl Drop for Until {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
 /// Waits for a press of a mouse button that isn't in this place. False: it can't be seen.
 pub async fn pressed_outside(place: gpui::Bounds<gpui::Pixels>, scale: f32) -> bool {
+    let seen = |e: &sharecrab_linux::Error| crate::applog::line(&format!("Error: clicks beside the menu aren't seen: {e:#}"));
+    let Ok(presses) = Presses::watch().map(Arc::new).inspect_err(seen) else { return false };
+    let _until = Until(presses.clone());
     let (tell, told) = async_channel::bounded(1);
     std::thread::spawn(move || {
         let outside = |(x, y): (i32, i32)| !place.contains(&gpui::point(px(x as f32 / scale), px(y as f32 / scale)));
-        // (Once the menu is gone, this ends with the next press.)
-        while !tell.is_closed() {
-            match sharecrab_linux::windows::pressed() {
-                Ok(at) if outside(at) => {
+        loop {
+            match presses.next() {
+                Ok(Some(at)) if outside(at) => {
                     let _ = tell.try_send(());
                     return;
                 }
-                Ok(_) => {}
-                Err(e) => return crate::applog::line(&format!("Error: clicks beside the menu aren't seen: {e:#}")),
+                Ok(Some(_)) => {}
+                Ok(None) => return,
+                Err(e) => return seen(&e),
             }
         }
     });

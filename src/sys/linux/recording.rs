@@ -22,6 +22,8 @@ struct Planned {
     gif: bool,
     window: Option<PickedWindow>,
     info: NameInfo,
+    /// Recording stops by itself after this many seconds (0 = not).
+    limit: u64,
 }
 
 #[derive(Default)]
@@ -62,7 +64,7 @@ pub fn state() -> Option<(Rect, State)> {
     let now = now();
     if let Some((plan, at)) = &now.pending {
         let left = at.saturating_duration_since(Instant::now());
-        return Some((crate::rec_native::recorded_area(plan.area), State { secs: left.as_secs_f64().ceil() as u64, counting_down: true, ..Default::default() }));
+        return Some((crate::rec_native::recorded_area(plan.area), State { secs: left.as_secs_f64().ceil() as u64, counting_down: true, limit: plan.limit, ..Default::default() }));
     }
     let r = now.recording.as_ref()?;
     Some((now.area?, State { secs: r.elapsed().as_secs(), paused: r.paused(), counting_down: false, limit: r.limit, mic: r.microphone() }))
@@ -105,7 +107,7 @@ pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: N
         _ => return false,
     };
     let Some(area) = area else { return true };
-    let plan = Planned { area, gif, window: None, info: front };
+    let plan = Planned { area, gif, window: None, info: front, limit: settings.record_length_secs as u64 };
     match settings.record_delay_secs.min(60) as u64 {
         0 => start(shared, plan),
         wait => {
@@ -117,7 +119,7 @@ pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: N
     true
 }
 
-fn start(shared: &Arc<Shared>, Planned { area, gif, window, info }: Planned) {
+fn start(shared: &Arc<Shared>, Planned { area, gif, window, info, .. }: Planned) {
     now().starting = true;
     let cursor = shared.settings().record_cursor;
     let started = film::prepare(crate::rec_native::recorded_area(area), cursor).map_err(|e| {
