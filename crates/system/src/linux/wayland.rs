@@ -9,7 +9,7 @@ use rustix::{
 };
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
-    backend::WaylandError,
+    backend::{ReadEventsGuard, WaylandError},
     delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_output, wl_registry},
@@ -75,17 +75,23 @@ fn wait_with<T: 'static>(
     match poll(&mut ready, left.as_ref()) {
         Ok(0) => return Ok(false),
         Ok(_) if ready.get(1).is_some_and(|fd| !fd.revents().is_empty()) => return Ok(false),
-        Ok(_) => match reading.read() {
-            // Only a part of a message was there.
-            Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
-            read => {
-                read?;
-            }
-        },
+        Ok(_) => take(reading)?,
         Err(Errno::INTR) => {}
         Err(error) => return Err(error.into()),
     }
     Ok(true)
+}
+
+/// Reads what has come, if anything has.
+pub fn take(reading: ReadEventsGuard) -> Result<()> {
+    match reading.read() {
+        // Only a part of a message was there.
+        Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
+        read => {
+            read?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]

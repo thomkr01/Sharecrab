@@ -15,7 +15,7 @@ use crate::{Place, Seen};
 const NAME: &[u8] = b"i3-ipc";
 const RUN: u32 = 0;
 const OUTPUTS: u32 = 3;
-const TREE: u32 = 4;
+pub const TREE: u32 = 4;
 /// Sway answers at once.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
@@ -23,22 +23,37 @@ pub fn is_here() -> bool {
     std::env::var_os("SWAYSOCK").is_some_and(|socket| UnixStream::connect(socket).is_ok())
 }
 
-fn ask(what: u32, with: &str) -> Result<Value> {
+pub fn socket() -> Result<UnixStream> {
     let socket = std::env::var_os("SWAYSOCK").context("Sway has no socket")?;
-    let mut sway = UnixStream::connect(socket)?;
+    let sway = UnixStream::connect(socket)?;
     sway.set_read_timeout(Some(LONGEST_WAIT))?;
+    Ok(sway)
+}
+
+pub fn say(sway: &mut UnixStream, what: u32, with: &str) -> Result<()> {
     let mut question = NAME.to_vec();
     question.extend(u32::try_from(with.len())?.to_ne_bytes());
     question.extend(what.to_ne_bytes());
     question.extend(with.as_bytes());
-    sway.write_all(&question)?;
+    Ok(sway.write_all(&question)?)
+}
+
+/// The next message, and which kind it is.
+pub fn hear(sway: &mut UnixStream) -> Result<(u32, Value)> {
     let mut head = [0; NAME.len() + 8];
     sway.read_exact(&mut head)?;
     ensure!(head.starts_with(NAME), "Sway's answer is not understood");
-    let length = u32::from_ne_bytes(head[NAME.len()..][..4].try_into()?);
-    let mut answer = Vec::new();
-    sway.take(length.into()).read_to_end(&mut answer)?;
-    Ok(serde_json::from_slice(&answer)?)
+    let (length, kind) = head[NAME.len()..].split_at(4);
+    let mut answer = vec![0; u32::from_ne_bytes(length.try_into()?) as usize];
+    sway.read_exact(&mut answer)?;
+    let kind = u32::from_ne_bytes(kind.try_into()?);
+    Ok((kind, serde_json::from_slice(&answer)?))
+}
+
+fn ask(what: u32, with: &str) -> Result<Value> {
+    let mut sway = socket()?;
+    say(&mut sway, what, with)?;
+    Ok(hear(&mut sway)?.1)
 }
 
 /// The screen that the person works on.
@@ -147,7 +162,7 @@ fn window(node: &Value) -> Seen {
     }
 }
 
-fn place(rect: &Value) -> Place {
+pub fn place(rect: &Value) -> Place {
     let number = |name: &str| rect[name].as_i64().unwrap_or_default() as i32;
     Place {
         x: number("x"),
@@ -157,7 +172,7 @@ fn place(rect: &Value) -> Place {
     }
 }
 
-fn list(value: &Value) -> &[Value] {
+pub fn list(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 

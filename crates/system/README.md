@@ -27,6 +27,8 @@ Linux.
 | --- | --- |
 | `screens` | `can()`, `list()`, `picture(pointer)`, `can_follow()`, `part(screen, place)` |
 | `film` | `can()`, `open(screens, pointer)`, then for each screen `look()` and `read(part, into, stride)` |
+| `behind` | `can()`, `Watch::new(window, around, waker)`, then `next()` |
+| `blur` | `can()` |
 | `wheel` | `can()`, `Wheel::new(screen)`, `pointer()`, `point_at(x, y)`, `turn(steps, sideways)`, `held()` |
 | `outline` | `can()`, `Outline::new(screen, colours, thick)`, `show(part)` |
 | `keys` | `can()`, `listen(keys, heard)` |
@@ -62,6 +64,8 @@ because `Clipboard::new()` itself fails if there is none.
 | Pictures | Copy from the compositor, else the desktop portal: `ScreenCast`, else `Screenshot` | `GetImage` |
 | One part of a screen, many times a second | Copy from the compositor | `GetImage` |
 | Film of a screen | Desktop portal: `ScreenCast`, kept open. Not for Sway | Not made |
+| What is behind our window | KDE from Plasma 6.6: `zkde_screencast`, without our own windows. Sway from 1.12: `ext-image-copy-capture` of each window, and the wallpaper | Pictures of the windows (`Composite`, `Damage`, `RENDER`) |
+| Blur behind our window | From the desktop, where it has it | Not made |
 | Wheel and pointer | `wlr-virtual-pointer` | `XTEST` |
 | Outline around a part | `wlr-layer-shell` with subsurfaces | Window with a hole (`SHAPE`) |
 | Hotkeys | Desktop portal: `GlobalShortcuts` | `GrabKey` |
@@ -146,6 +150,12 @@ hotkeys on Wayland.
   stays. Look at `screens::list()` if that matters.
 - Wayland does not tell which keys are held, or where the pointer is. There
   `Wheel::held()` and `Wheel::pointer()` give `None`.
+- `behind` keeps no picture of a window that is not on a screen, and makes none when nothing changes.
+  KDE gives its streams only to a program whose `.desktop` file asks for them. An older Plasma has
+  our own window in its streams, so there it is `No`.
+- On Sway, `behind` knows only a wallpaper that `swaybg` shows. Sway does not tell when a floating
+  window moves, so while ours floats, it is asked ten times a second.
+- On X11, the shadows that a compositor paints around windows are not in the picture.
 - GNOME has a tray only with an extension. Ubuntu has it by default.
 - On X11, a hotkey stays on its key when the person changes to another keyboard
   layout. Call `listen()` again to follow the new layout.

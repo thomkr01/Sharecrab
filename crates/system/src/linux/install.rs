@@ -131,7 +131,7 @@ pub fn settle() -> Result<()> {
          Icon={}\n\
          Terminal=false\n\
          Categories=Graphics;\n\
-         X-KDE-Wayland-Interfaces=org_kde_plasma_window_management\n\
+         X-KDE-Wayland-Interfaces=org_kde_plasma_window_management,zkde_screencast_unstable_v1\n\
          Actions=quit;uninstall;\n\
          \n\
          [Desktop Action quit]\n\

@@ -11,8 +11,9 @@ mod system;
 compile_error!("this system has no folder yet");
 
 pub use system::{
-    around, autostart, backdrop, blur, clipboard, drag, film, folders, front, install, instance,
-    keys, notices, open, outline, print, ring, screens, secrets, sound, trash, tray, wheel, windows,
+    around, autostart, backdrop, behind, blur, clipboard, drag, film, folders, front, install,
+    instance, keys, notices, open, outline, print, ring, screens, secrets, sound, trash, tray,
+    wheel, windows,
 };
 
 /// The name the desktop knows Sharecrab by, on Linux the name of its `.desktop` file.

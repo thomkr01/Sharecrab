@@ -46,7 +46,7 @@ pub fn screens() -> Result<Vec<Screen>> {
 }
 
 /// X11 has one scale for the whole desktop, so a unit is a pixel here.
-fn screens_of(connection: &RustConnection, root: &Root) -> Result<Vec<Screen>> {
+pub fn screens_of(connection: &RustConnection, root: &Root) -> Result<Vec<Screen>> {
     let monitors = connection
         .randr_get_monitors(root.root, true)?
         .reply()?

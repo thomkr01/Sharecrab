@@ -4,6 +4,7 @@
 pub mod around;
 pub mod autostart;
 pub mod backdrop;
+pub mod behind;
 pub mod blur;
 pub mod clipboard;
 pub mod drag;
