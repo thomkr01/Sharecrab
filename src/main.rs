@@ -510,7 +510,8 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
         _ if !has("--no-install") && install::offers_install(args) => {
             if quiet {
                 let me = std::env::current_exe().ok()?;
-                let r = install::install(&install::Places::standard(), &install::Options::default(), &me);
+                let p = install::Places::standard();
+                let r = install::install(&p, &install::Options::current(&p), &me);
                 return Some(r.map(|_| ()).map_err(|e| e.to_string()));
             }
             install::Mode::Install

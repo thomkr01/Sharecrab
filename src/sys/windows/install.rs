@@ -52,9 +52,13 @@ pub struct Options {
 }
 
 impl Options {
-    /// The choices as they are now, for an install over an installed copy.
+    /// What an install begins with: the choices as they are now, or the usual ones where Sharecrab is new.
     pub fn current(p: &Places) -> Options {
-        Options { desktop: p.desktop.exists(), autostart: crate::autostart::installed_is_enabled(), print_screen: crate::autostart::print_screen_is_free(), auto_update: crate::settings::Settings::load().auto_install_update }
+        let auto_update = crate::settings::Settings::load().auto_install_update;
+        if installed_version(p).is_none() {
+            return Options { auto_update, ..Options::default() };
+        }
+        Options { desktop: p.desktop.exists(), autostart: crate::autostart::installed_is_enabled(), print_screen: crate::autostart::print_screen_is_free(), auto_update }
     }
 }
 
@@ -122,9 +126,12 @@ pub fn offers_install(args: &[String]) -> bool {
     named || args.iter().any(|a| a == "--install")
 }
 
-/// Is Sharecrab installed (its Apps entry and program are there)?
+/// The version of the installed Sharecrab, empty when that isn't known. None: Sharecrab is new here.
+/// One of its parts is enough: an install over a damaged copy repairs it, and keeps what was chosen.
 pub fn installed_version(p: &Places) -> Option<String> {
-    p.exe().is_file().then(|| crate::autostart::reg::get_string(&p.uninstall_key, "DisplayVersion").unwrap_or_default())
+    let version = crate::autostart::reg::get_string(&p.uninstall_key, "DisplayVersion");
+    let there = version.is_some() || p.exe().is_file() || [&p.start_menu, &p.desktop].iter().any(|lnk| is_ours(p, lnk));
+    there.then(|| version.unwrap_or_default())
 }
 
 // ---------------------------------------------------------------- running copies
@@ -410,6 +417,22 @@ fn shortcut(lnk: &Path, target: &Path, description: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// This shortcut starts the installed Sharecrab.
+fn is_ours(p: &Places, lnk: &Path) -> bool {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH};
+    let target = || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.cast::<IPersistFile>()?.Load(&HSTRING::from(lnk.as_os_str()), STGM_READ)?;
+        let mut path = [0u16; 1024];
+        link.GetPath(&mut path, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+        windows::core::Result::Ok(PathBuf::from(String::from_utf16_lossy(path.split(|c| *c == 0).next().unwrap_or_default())))
+    };
+    lnk.is_file() && target().is_ok_and(|t| same_path(&t, &p.exe()))
+}
+
 /// How often Explorer was told that an icon changed (for the tests).
 static ICONS_TOLD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -485,7 +508,7 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     }
     let new = !same_path(from, &exe);
     // Over an installed copy: an update, said when Sharecrab's window next opens.
-    let updating = new && exe.is_file();
+    let updating = new && installed_version(p).is_some();
     if new {
         prepare(p, from)?;
     }
@@ -792,6 +815,18 @@ mod tests {
         assert_eq!(installed_version(&p).as_deref(), Some("9.9"));
         // Installing again over it starts from what's there: the desktop shortcut stays ticked.
         assert!(Options::current(&p).desktop);
+        // Also over a damaged one: without the program, without the Apps entry, and with one shortcut left.
+        std::fs::remove_file(&exe).unwrap();
+        assert!(Options::current(&p).desktop);
+        assert_eq!(installed_version(&p).as_deref(), Some("9.9"));
+        reg::delete_tree(&p.uninstall_key);
+        assert_eq!(installed_version(&p).as_deref(), Some(""));
+        // A shortcut to something else isn't one of Sharecrab's parts.
+        for lnk in [&p.start_menu, &p.desktop] {
+            shortcut(lnk, &src, "test").unwrap();
+        }
+        assert_eq!(installed_version(&p), None);
+        assert!(!Options::current(&p).desktop);
         // Taking off: the same steps as uninstall() for these parts.
         for lnk in [&p.start_menu, &p.desktop] {
             std::fs::remove_file(lnk).unwrap();
@@ -1233,11 +1268,7 @@ pub(crate) mod setup {
             let had = installing
                 .then(|| install::installed_version(&places))
                 .flatten();
-            let options = if had.is_some() {
-                Options::current(&places)
-            } else {
-                Options::default()
-            };
+            let options = Options::current(&places);
             let settings = Settings::load();
             set_colour_blind(settings.colour_blind);
             set_theme(settings.dark_theme);
