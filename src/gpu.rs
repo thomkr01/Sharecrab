@@ -294,11 +294,12 @@ mod win {
         cam: [Option<(ID3D11Texture2D, u32, u32)>; 2],
     }
 
-    fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String> {
+    /// One shader of this source, compiled.
+    pub fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String> {
         unsafe {
             let mut code: Option<ID3DBlob> = None;
             let mut err: Option<ID3DBlob> = None;
-            let r = D3DCompile(SHADERS.as_ptr() as _, SHADERS.len(), PCSTR::null(), None, None, entry, target, 1 << 15, 0, &mut code, Some(&mut err));
+            let r = D3DCompile(source.as_ptr() as _, source.len(), PCSTR::null(), None, None, entry, target, 1 << 15, 0, &mut code, Some(&mut err));
             if let Err(e) = r {
                 let why = err.map(|b| String::from_utf8_lossy(std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize())).to_string());
                 return Err(why.unwrap_or_else(|| e.to_string()));
@@ -314,11 +315,11 @@ mod win {
                 let e = |e: windows::core::Error| e.to_string();
                 let ctx = device.GetImmediateContext().map_err(e)?;
                 let (mut vs, mut tone, mut over, mut luma, mut chroma) = (None, None, None, None, None);
-                device.CreateVertexShader(&compile(s!("vs"), s!("vs_4_0"))?, None, Some(&mut vs)).map_err(e)?;
-                device.CreatePixelShader(&compile(s!("tone"), s!("ps_4_0"))?, None, Some(&mut tone)).map_err(e)?;
-                device.CreatePixelShader(&compile(s!("over"), s!("ps_4_0"))?, None, Some(&mut over)).map_err(e)?;
-                device.CreatePixelShader(&compile(s!("luma"), s!("ps_4_0"))?, None, Some(&mut luma)).map_err(e)?;
-                device.CreatePixelShader(&compile(s!("chroma"), s!("ps_4_0"))?, None, Some(&mut chroma)).map_err(e)?;
+                device.CreateVertexShader(&compile(SHADERS, s!("vs"), s!("vs_4_0"))?, None, Some(&mut vs)).map_err(e)?;
+                device.CreatePixelShader(&compile(SHADERS, s!("tone"), s!("ps_4_0"))?, None, Some(&mut tone)).map_err(e)?;
+                device.CreatePixelShader(&compile(SHADERS, s!("over"), s!("ps_4_0"))?, None, Some(&mut over)).map_err(e)?;
+                device.CreatePixelShader(&compile(SHADERS, s!("luma"), s!("ps_4_0"))?, None, Some(&mut luma)).map_err(e)?;
+                device.CreatePixelShader(&compile(SHADERS, s!("chroma"), s!("ps_4_0"))?, None, Some(&mut chroma)).map_err(e)?;
                 let mut params = None;
                 let bd = D3D11_BUFFER_DESC { ByteWidth: 16, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
                 device.CreateBuffer(&bd, None, Some(&mut params)).map_err(e)?;

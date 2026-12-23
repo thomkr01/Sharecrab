@@ -2379,35 +2379,56 @@ struct WindowPictures {
 /// for it, and the libraries behind a window's pictures would be unloaded: a crash, also when that
 /// is just after the last picture, as they still work on their own threads then.
 #[cfg(windows)]
-fn keep_com() {
+pub(crate) fn keep_com() {
     static KEPT: std::sync::Once = std::sync::Once::new();
     KEPT.call_once(|| {
         let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
     });
 }
 
+/// What Windows' own pictures of a window or a screen come with.
+#[cfg(windows)]
+type Filmed = (
+    windows::Graphics::DirectX::Direct3D11::IDirect3DDevice,
+    windows::Graphics::Capture::Direct3D11CaptureFramePool,
+    windows::Graphics::Capture::GraphicsCaptureSession,
+    windows::Graphics::SizeInt32,
+);
+
+/// Let Windows bring the pictures of a window or a screen to this graphics device, without the
+/// pointer. `set` has the last word before the first one.
+#[cfg(windows)]
+pub(crate) fn film(
+    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    item: &windows::Graphics::Capture::GraphicsCaptureItem,
+    set: impl FnOnce(&windows::Graphics::Capture::Direct3D11CaptureFramePool, &windows::Graphics::Capture::GraphicsCaptureSession) -> windows::core::Result<()>,
+) -> windows::core::Result<Filmed> {
+    use windows::core::Interface;
+    use windows::Graphics::{Capture::Direct3D11CaptureFramePool, DirectX::DirectXPixelFormat};
+    use windows::Win32::{Graphics::Dxgi::IDXGIDevice, System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice};
+    let device = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)? }.cast()?;
+    let size = item.Size()?;
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+    let session = pool.CreateCaptureSession(item)?;
+    session.SetIsCursorCaptureEnabled(false)?;
+    set(&pool, &session)?;
+    session.StartCapture()?;
+    Ok((device, pool, session, size))
+}
+
 #[cfg(windows)]
 impl WindowPictures {
     fn new(window: PickedWindow, device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> windows::core::Result<WindowPictures> {
-        use windows::core::Interface;
-        use windows::Graphics::Capture::*;
-        use windows::Graphics::DirectX::DirectXPixelFormat;
-        use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-        use windows::Win32::System::WinRT::{Direct3D11::CreateDirect3D11DeviceFromDXGIDevice, Graphics::Capture::IGraphicsCaptureItemInterop};
+        use windows::Graphics::Capture::GraphicsCaptureItem;
+        use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
         keep_com();
-        unsafe {
-            let device = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
-            let item: GraphicsCaptureItem = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(windows::Win32::Foundation::HWND(window.hwnd as _))?;
-            let size = item.Size()?;
-            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
-            let session = pool.CreateCaptureSession(&item)?;
-            // No coloured frame around the window on the screen (Windows 10 always shows it). We draw
-            // the pointer ourselves.
+        let item: GraphicsCaptureItem = unsafe { windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(windows::Win32::Foundation::HWND(window.hwnd as _))? };
+        let (device, pool, session, size) = film(device, &item, |_, session| {
+            // No coloured frame around the window on the screen (Windows 10 always shows it).
             let _ = session.SetIsBorderRequired(false);
-            session.SetIsCursorCaptureEnabled(false)?;
-            session.StartCapture()?;
-            Ok(WindowPictures { window, device, pool, session, size })
-        }
+            Ok(())
+        })?;
+        Ok(WindowPictures { window, device, pool, session, size })
     }
 }
 
