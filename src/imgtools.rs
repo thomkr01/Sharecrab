@@ -95,25 +95,25 @@ pub fn open(path: &Path) -> Result<RgbaImage, String> {
 /// The endings of the pictures that Sharecrab takes in, beside GIFs.
 pub const PICTURES: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "bmp",
-    #[cfg(windows)] "heic",
-    #[cfg(windows)] "heif",
+    #[cfg(any(windows, feature = "heic"))] "heic",
+    #[cfg(any(windows, feature = "heic"))] "heif",
 ];
 pub const PICTURES_AND_GIFS: &[&str] = &[
     "png", "jpg", "jpeg", "webp", "bmp", "gif",
-    #[cfg(windows)] "heic",
-    #[cfg(windows)] "heif",
+    #[cfg(any(windows, feature = "heic"))] "heic",
+    #[cfg(any(windows, feature = "heic"))] "heif",
 ];
 
 /// Whether a file is an iPhone photo, whatever its name says.
 pub(crate) fn is_photo(path: &Path) -> bool {
     use std::io::Read;
     let mut start = Vec::new();
-    std::fs::File::open(path).and_then(|f| f.take(64).read_to_end(&mut start)).is_ok() && crate::sys::photos::is_photo(&start)
+    std::fs::File::open(path).and_then(|f| f.take(64).read_to_end(&mut start)).is_ok() && crate::photos::is_photo(&start)
 }
 
 /// An iPhone photo as `open` gives it.
 fn photo(path: &Path) -> Result<RgbaImage, String> {
-    let (img, colours) = crate::sys::photos::read(path, LIMIT)?;
+    let (img, colours) = crate::photos::read(path, LIMIT)?;
     Ok(if matches!(img, DynamicImage::ImageRgba32F(_)) { from_light(img) } else { on_screen(img, colours.as_ref()) })
 }
 
@@ -526,8 +526,8 @@ pub fn compare(a: &RgbaImage, b: &RgbaImage) -> Result<(f64, RgbaImage), String>
 /// The endings of the pictures `strip` takes.
 pub const STRIPPED: &[&str] = &[
     "png", "jpg", "jpeg", "webp",
-    #[cfg(windows)] "heic",
-    #[cfg(windows)] "heif",
+    #[cfg(any(windows, feature = "heic"))] "heic",
+    #[cfg(any(windows, feature = "heic"))] "heif",
 ];
 
 /// Camera data that only says which way up a picture is, when the file says so.
@@ -1075,8 +1075,8 @@ pub(crate) mod viewer {
     pub const IMAGES: &[&str] = &[
         "png", "apng", "jpg", "jpeg", "jfif", "bmp", "gif", "webp", "tif", "tiff", "ico", "tga", "ppm",
         "pgm", "pbm", "pam", "pnm", "qoi", "hdr", "exr", "dds", "ff", "svg",
-        #[cfg(windows)] "heic",
-        #[cfg(windows)] "heif",
+        #[cfg(any(windows, feature = "heic"))] "heic",
+        #[cfg(any(windows, feature = "heic"))] "heif",
     ];
     pub const VIDEOS: &[&str] = &["mp4", "m4v", "mov", "mkv", "3gp", "webm", "wmv", "avi", "mpg", "mpeg", "m2ts"];
 

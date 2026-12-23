@@ -45,6 +45,14 @@ symphonia = {version="0.6.1",default-features=false,features=["aac","mkv","isomp
 # A new program in the place of the old one, for updates.
 sharecrab-swap = { path = "crates/swap" }
 
+# Reads iPhone photos (HEIC) where the system can't. The newest version isn't taken by itself.
+heifer = { version = "=1.9.0", default-features = false, features = ["heic"], optional = true }
+heifer-isobmff = { version = "=1.9.0", optional = true }
+
+[features]
+# HEIC holds a patented format (HEVC). Without this, nothing of that reader is in the program.
+heic = ["dep:heifer", "dep:heifer-isobmff"]
+
 [target.'cfg(windows)'.dependencies]
 # WebM: the VP9 encoder and the file.
 rusty_webm = { git = "https://github.com/thomkr01/rusty_vp9", rev = "b35dc8b313a2c2d3791c5d28dfd0eefc22e1e431" }

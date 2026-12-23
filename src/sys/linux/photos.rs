@@ -1,17 +1,18 @@
-//! iPhone photos (HEIC) aren't read here yet.
+//! Linux has no reader of its own for iPhone photos (HEIC).
 
 use image::DynamicImage;
 use moxcms::ColorProfile;
 use std::path::Path;
 
-pub fn needs_a_part(_: &str) -> bool {
-    false
-}
+/// What a photo's place in the gallery says then.
+pub const MISSING: &str = "Can't be shown here";
+const NO_READER: &str = "iPhone photos can't be read here";
 
-pub fn is_photo(_: &[u8]) -> bool {
-    false
+/// Whether this is what `read` said because there is no reader.
+pub fn needs_a_part(said: &str) -> bool {
+    said == NO_READER
 }
 
 pub fn read(_: &Path, _: u64) -> Result<(DynamicImage, Option<ColorProfile>), String> {
-    Err("iPhone photos can't be read here".into())
+    Err(NO_READER.into())
 }

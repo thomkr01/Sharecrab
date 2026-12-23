@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (597)
+## Libraries (600)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -201,6 +201,9 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [hashlink](https://github.com/djc/hashlink) | 0.12.2 | MIT OR Apache-2.0 | The authors of hashlink |
 | [heapless](https://github.com/rust-embedded/heapless) | 0.9.4 | MIT OR Apache-2.0 | Copyright (c) 2017 Jorge Aparicio |
 | [heck](https://github.com/withoutboats/heck) | 0.5.0 | MIT OR Apache-2.0 | Copyright (c) 2015 The Rust Project Developers |
+| [heifer](https://github.com/HarpeLm/Heifer) | 1.9.0 | MIT OR Apache-2.0 | Copyright (c) 2026 heifer contributors |
+| [heifer-hevc-dec](https://github.com/HarpeLm/Heifer) | 1.9.0 | MIT OR Apache-2.0 | Copyright (c) 2026 heifer contributors |
+| [heifer-isobmff](https://github.com/HarpeLm/Heifer) | 1.9.0 | MIT OR Apache-2.0 | Copyright (c) 2026 heifer contributors |
 | [hex](https://github.com/KokaKiwi/rust-hex) | 0.4.3 | MIT OR Apache-2.0 | Copyright (c) 2013-2014 The Rust Project Developers; Copyright (c) 2015-2020 The rust-hex Developers |
 | [hkdf](https://github.com/RustCrypto/KDFs) | 0.13.0 | MIT OR Apache-2.0 | Copyright (c) 2015-2018 Vlad Filippov; Copyright (c) 2018-2021 RustCrypto Developers |
 | [hmac](https://github.com/RustCrypto/MACs) | 0.13.0 | MIT OR Apache-2.0 | Copyright (c) 2017 Artyom Pavlov |

@@ -20,7 +20,7 @@ fn licences() {
     // One list for both systems. The first build gets the other system's libraries for it (they
     // aren't compiled).
     let tree = std::process::Command::new(std::env::var("CARGO").unwrap())
-        .args(["tree", "--locked", "--target", "x86_64-pc-windows-msvc", "--target", "x86_64-unknown-linux-gnu", "-e", "normal,build", "--prefix", "none", "--no-dedupe", "-f", "{p}|{l}"])
+        .args(["tree", "--locked", "--all-features", "--target", "x86_64-pc-windows-msvc", "--target", "x86_64-unknown-linux-gnu", "-e", "normal,build", "--prefix", "none", "--no-dedupe", "-f", "{p}|{l}"])
         .output()
         .expect("cargo tree couldn't start");
     assert!(tree.status.success(), "cargo tree: {}", String::from_utf8_lossy(&tree.stderr));

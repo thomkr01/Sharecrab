@@ -171,7 +171,7 @@ impl App {
                     Kind::Gif => ("\u{E8B2}", "GIF"),
                     Kind::File => ("\u{E8A5}", "File"),
                     // (The viewer says which.)
-                    Kind::Image if needs_a_part => ("⚠", "Needs a part of Windows"),
+                    Kind::Image if needs_a_part => ("⚠", crate::sys::photos::MISSING),
                     Kind::Image => ("…", ""),
                 };
                 let says = weak(says).text_size(px(NOTE_SIZE)).h(px(15.0)).line_height(px(15.0));
