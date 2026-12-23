@@ -181,6 +181,7 @@ impl Tool {
             Tool::Network => "Watches how your network answers.",
             Tool::Colour => "Picks a colour and shows its values.",
             Tool::Shorten => "Makes a long link short.",
+            Tool::VideoConvert if cfg!(not(windows)) => "Saves a copy as MP4, GIF, WebP, PNG, WebM or AV1.",
             Tool::VideoConvert => "Saves a copy as MP4, WMV, GIF, WebP, PNG, WebM or AV1.",
             Tool::Borderless => "Takes the title bar and edges off a window.",
         }

@@ -182,7 +182,7 @@ pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
         Format::H264 | Format::Vp9 => transcoded(),
         #[cfg(windows)]
         Format::Wmv => transcoded(),
-        Format::H265 => transcoded().map_err(|why| if mf::H265.name().is_some() { why } else { "Windows can't make H.265 on this PC. Choose MP4 (H.264).".into() }),
+        Format::H265 => transcoded().map_err(|why| if mf::H265.name().is_some() { why } else { "This PC can't make H.265. Choose MP4 (H.264).".into() }),
         Format::Av1 if mf::AV1.name().is_some() => transcoded().or_else(|why| match o.ffmpeg {
             Some(_) => with_ffmpeg(from, to, o),
             None => Err(why),

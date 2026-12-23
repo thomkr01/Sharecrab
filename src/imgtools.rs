@@ -2292,7 +2292,7 @@ pub(crate) mod viewer {
                             video.seek(at, false);
                             (view.edit, view.scrub) = (Some(edit), None);
                         }
-                        None => window.set_window_title("Windows can't edit this video"),
+                        None => window.set_window_title("This video can't be edited"),
                     }
                     cx.notify();
                 });
