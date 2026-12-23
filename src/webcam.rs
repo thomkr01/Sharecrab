@@ -5,6 +5,7 @@
 
 use crate::capture::Rect;
 use crate::settings::Corner;
+use fast_image_resize::{images::{CroppedImage, Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -77,59 +78,30 @@ pub fn prepare(plan: &CamPlan, cam: &[u8], cw: u32, ch: u32, rec: (u32, u32)) ->
     } else {
         (0, 0, cw, ch)
     };
-    // Each axis' shares of the source pixels: averaging when shrinking, smooth when enlarging.
-    let axis = |from: u32, to: u32| -> Vec<(usize, Vec<f32>)> {
-        let k = from as f32 / to as f32;
-        (0..to)
-            .map(|i| {
-                let mid = (i as f32 + 0.5) * k;
-                let reach = k.max(1.0);
-                let a = (mid - reach).floor().max(0.0) as usize;
-                let b = ((mid + reach).ceil() as usize).min(from as usize);
-                let mut v: Vec<f32> = (a..b).map(|x| (1.0 - ((x as f32 + 0.5 - mid) / reach).abs()).max(0.0)).collect();
-                let s: f32 = v.iter().sum();
-                v.iter_mut().for_each(|x| *x /= s.max(1e-6));
-                (a, v)
-            })
-            .collect()
-    };
-    let (ax, ay) = (axis(sw, w), axis(sh, h));
-    let row = cw as usize * 4;
-    let mut mid = vec![0f32; (w * sh * 3) as usize];
-    for y in 0..sh as usize {
-        let line = &cam[(y + sy as usize) * row + sx as usize * 4..][..sw as usize * 4];
-        for (x, (a, v)) in ax.iter().enumerate() {
-            let o = &mut mid[(y * w as usize + x) * 3..][..3];
-            for (p, k) in line[a * 4..].chunks_exact(4).zip(v) {
-                for c in 0..3 {
-                    o[c] += p[c] as f32 * k;
-                }
-            }
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    // Averages when shrinking, smooth when enlarging.
+    let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear)).use_alpha(false);
+    if let (Ok(from), Ok(mut to)) = (ImageRef::new(cw, ch, cam, PixelType::U8x4), Image::from_slice_u8(w, h, &mut px, PixelType::U8x4)) {
+        // Cut out first, so that the pixels beside the square don't count.
+        if let Ok(from) = CroppedImage::new(&from, sx, sy, sw, sh) {
+            let _ = Resizer::new().resize(&from, &mut to, &how);
         }
     }
-    let mut px = vec![0u8; (w * h * 4) as usize];
     let r = w as f32 / 2.0;
-    for (y, (a, v)) in ay.iter().enumerate() {
-        for x in 0..w as usize {
-            let mut s = [0f32; 3];
-            for (k, yy) in v.iter().zip(*a..) {
-                let p = &mid[(yy * w as usize + x) * 3..][..3];
-                for c in 0..3 {
-                    s[c] += p[c] * k;
+    for (y, row) in px.chunks_exact_mut(w as usize * 4).enumerate() {
+        let row = row.as_chunks_mut::<4>().0;
+        if plan.mirror {
+            row.reverse();
+        }
+        row.iter_mut().for_each(|p| p[3] = 255);
+        if plan.round {
+            for (x, p) in row.iter_mut().enumerate() {
+                let d = ((x as f32 + 0.5 - r).powi(2) + (y as f32 + 0.5 - r).powi(2)).sqrt();
+                let solid = (r - d + 0.5).max(0.0);
+                if solid < 1.0 {
+                    *p = p.map(|c| (c as f32 * solid + 0.5) as u8);
                 }
             }
-            let alpha = if plan.round {
-                let d = ((x as f32 + 0.5 - r).powi(2) + (y as f32 + 0.5 - r).powi(2)).sqrt();
-                (r - d + 0.5).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let tx = if plan.mirror { w as usize - 1 - x } else { x };
-            let o = &mut px[(y * w as usize + tx) * 4..][..4];
-            for c in 0..3 {
-                o[c] = (s[c] * alpha).round().clamp(0.0, 255.0) as u8;
-            }
-            o[3] = (alpha * 255.0).round() as u8;
         }
     }
     Picture { px, w, h }
