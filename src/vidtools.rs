@@ -3,6 +3,7 @@
 //! system and Sharecrab's own GIF writer; no ffmpeg.
 
 use crate::rec_native::mf;
+use crate::convert::Format;
 use image::{AnimationDecoder, RgbaImage};
 use std::path::Path;
 
@@ -100,13 +101,14 @@ pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u3
 
 /// Save the parts `edit` names as a new file beside the video, an "mp4" or a "gif" (15 pictures
 /// a second, at most 1280 wide). No other file is changed, and it's there only when it's whole.
-pub fn export(from: &Path, ext: &str, sound: bool, edit: &mf::Edit) -> Result<std::path::PathBuf, String> {
+pub fn export(from: &Path, format: Format, sound: bool, edit: &mf::Edit) -> Result<std::path::PathBuf, String> {
     let (Some(&(start, ..)), Some(&(_, end, _))) = (edit.parts.first(), edit.parts.last()) else { return Err("nothing is left to save".into()) };
+    let ext = format.ext();
     let made = std::env::temp_dir().join(format!("sharecrab-{:x}.{ext}", crate::naming::random_u64()));
-    let done = if ext == "gif" {
-        to_gif(from, &made, start as f64 / S, (end - start) as f64 / S, 15.0, 1280, edit).map(|_| ())
-    } else {
-        mf::Session::start().and_then(|_s| mf::transcode(from, &made, mf::Kind::Windows(mf::Codec::H264, crate::convert::QUALITY[2].1), 0, start, end, sound, edit).map(|_| ()))
+    // (At the converter's "High" quality.)
+    let done = match format.transcoder(2) {
+        None => to_gif(from, &made, start as f64 / S, (end - start) as f64 / S, 15.0, 1280, edit).map(|_| ()),
+        Some(kind) => mf::Session::start().and_then(|_s| mf::transcode(from, &made, kind, 0, start, end, sound, edit).map(|_| ())),
     };
     let done = done.and_then(|()| {
         let to = crate::imgtools::beside(from, "edited", ext);
@@ -226,7 +228,7 @@ mod tests {
         // Kept: up to 1.2 s and from 2.7 s. At 2.7 s the picture from 2.5 s was on screen.
         let edit = mf::Edit { parts: vec![(0, 12_000_000, 0), (27_000_000, 50_000_000, 0)], ..Default::default() };
         for ext in ["mp4", "gif"] {
-            let to = export(&src, ext, false, &edit).unwrap();
+            let to = export(&src, if ext == "gif" { Format::Gif } else { Format::H264 }, false, &edit).unwrap();
             let mut seen: Vec<(u8, f64)> = Vec::new();
             if ext == "mp4" {
                 let _s = mf::Session::start().unwrap();
@@ -321,14 +323,26 @@ mod tests {
         assert!(got.0 && got.1 && (got.2 - 1.0).abs() < 0.2, "after a jump: {got:?}");
         let parts = vec![(5_000_000, 10_000_000, 0), (15_000_000, 25_000_000, 0)];
         let edit = mf::Edit { parts, ..Default::default() };
-        both(&export(&src, "mp4", true, &edit).unwrap(), 1.5);
+        both(&export(&src, Format::H264, true, &edit).unwrap(), 1.5);
         // One track silent in one part, and then one turned all the way down.
         let parts = vec![(0, 10_000_000, 0), (10_000_000, 20_000_000, 2)];
-        let to = export(&src, "mp4", true, &mf::Edit { parts: parts.clone(), ..Default::default() }).unwrap();
+        let to = export(&src, Format::H264, true, &mf::Edit { parts: parts.clone(), ..Default::default() }).unwrap();
         let (first, second) = (heard(&to, 0.0), heard(&to, 1.2));
         assert!(first.0 && first.1 && second.0 && !second.1, "{first:?} {second:?}");
-        let got = heard(&export(&src, "mp4", true, &mf::Edit { parts, volumes: vec![0.0], ..Default::default() }).unwrap(), 0.0);
+        let got = heard(&export(&src, Format::H264, true, &mf::Edit { parts, volumes: vec![0.0], ..Default::default() }).unwrap(), 0.0);
         assert!(!got.0 && got.1, "{got:?}");
+        // The other kinds the editor saves in keep the cut and the silenced part too.
+        for format in Format::EDITED {
+            // (Waits for the answer whether this PC makes H.265.)
+            if format == Format::Gif || format == Format::H265 && mf::H265.name().is_none() {
+                continue;
+            }
+            let parts = vec![(0, 10_000_000, 0), (15_000_000, 25_000_000, 2)];
+            let to = export(&src, format, true, &mf::Edit { parts, ..Default::default() }).unwrap();
+            assert_eq!(to.extension().unwrap(), format.ext());
+            let (first, second) = (heard(&to, 0.0), heard(&to, 1.2));
+            assert!(first.0 && first.1 && second.0 && !second.1 && (first.2 - 2.0).abs() < 0.3, "{format:?}: {first:?} {second:?}");
+        }
         let trimmed = dir.join("trimmed.mp4");
         trim(&src, &trimmed, 0.0, 3.0).unwrap();
         both(&trimmed, 3.0);
@@ -403,13 +417,13 @@ mod tests {
         assert!((55..=62).contains(&times.len()) && times[0] > 0.95 && times.windows(2).all(|t| t[1] > t[0]), "{times:?}");
         assert!((150_000..=200_000).contains(&samples), "{samples}");
         // (Graphics cards' encoders refuse pictures this small.)
-        export(&wmv, "mp4", true, &mf::Edit { crop: Some((0, 0, 48, 48)), parts: vec![(10_000_000, 20_000_000, 0)], ..Default::default() }).unwrap();
+        export(&wmv, Format::H264, true, &mf::Edit { crop: Some((0, 0, 48, 48)), parts: vec![(10_000_000, 20_000_000, 0)], ..Default::default() }).unwrap();
         // 0.5 to 2.5 s without 1 to 1.5 s, the left half of the picture: the pictures and the
         // sound after the cut come right after those before it.
         let parts = vec![(5_000_000, 10_000_000, 0), (15_000_000, 25_000_000, 0)];
         let edit = mf::Edit { crop: Some((0, 20, 160, 100)), parts, ..Default::default() };
         for (name, sound) in [("in (edited).mp4", true), ("in (edited 2).mp4", false), ("in (edited).gif", true)] {
-            let to = export(&src, &name[name.len() - 3..], sound, &edit).unwrap();
+            let to = export(&src, if name.ends_with("gif") { Format::Gif } else { Format::H264 }, sound, &edit).unwrap();
             assert_eq!(to, dir.join(name));
             if name.ends_with("gif") {
                 let all = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(std::fs::File::open(&to).unwrap())).unwrap().into_frames().collect_frames().unwrap();
@@ -1370,7 +1384,7 @@ pub(crate) mod playback {
                     let third = size.0.max(size.1) / 3 & !1;
                     let crop = match turn { 0 => (0, 16, third, 200), 1 => (16, 0, 200, third), 2 => (size.0 - third, 16, third, 200), _ => (16, size.1 - third, 200, third) };
                     for ext in ["mp4", "gif"] {
-                        let to = vidtools::export(&file, ext, false, &mf::Edit { crop: Some(crop), parts: vec![(0, 3_000_000, 0)], ..Default::default() }).unwrap();
+                        let to = vidtools::export(&file, if ext == "gif" { crate::convert::Format::Gif } else { crate::convert::Format::H264 }, false, &mf::Edit { crop: Some(crop), parts: vec![(0, 3_000_000, 0)], ..Default::default() }).unwrap();
                         let px = if ext == "gif" { Some(image::open(&to).unwrap().into_rgba8()) } else { crate::rec_native::last_frame(&to) }.unwrap();
                         assert_eq!((px.dimensions(), crate::mp4meta::turn(&to)), ((crop.2, crop.3), 0));
                         assert!([(10, 10), (crop.2 - 10, crop.3 - 10)].iter().all(|&(x, y)| (0..3).all(|c| px.get_pixel(x, y)[c].abs_diff(colours[0][c]) < 25)), "crop {ext} {turn}");

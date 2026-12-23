@@ -48,6 +48,43 @@ impl Format {
         }
     }
 
+    /// The kinds the video editor saves in.
+    pub const EDITED: [Format; 4] = [Format::H264, Format::H265, Format::Vp9, Format::Gif];
+
+    /// The one of `EDITED` kept under this name in the settings; MP4 for one not known.
+    pub fn named(name: &str) -> Format {
+        Format::EDITED.into_iter().find(|f| format!("{f:?}") == name).unwrap_or(Format::H264)
+    }
+
+    /// A few words to choose by.
+    pub fn note(self) -> &'static str {
+        match self {
+            Format::H264 => "Plays everywhere",
+            Format::H265 => "Smaller file, newer players",
+            Format::Vp9 => "For websites",
+            Format::Gif => "Short clips, no sound",
+            _ => "",
+        }
+    }
+
+    /// Whether this PC can make it. (While that's being found out, `then` runs when it is.)
+    pub fn possible(self, then: impl FnOnce() + Send + 'static) -> bool {
+        self != Format::H265 || mf::H265.ask(then) != Some(None)
+    }
+
+    /// How Sharecrab's own transcoder makes it, at this quality (of `QUALITY`). None: another way.
+    pub fn transcoder(self, quality: usize) -> Option<mf::Kind> {
+        let (_, bpp, vp9, _) = QUALITY[quality.min(3)];
+        Some(match self {
+            Format::H264 => mf::Kind::Windows(mf::Codec::H264, bpp),
+            Format::H265 => mf::Kind::Windows(mf::Codec::Hevc, bpp),
+            Format::Wmv => mf::Kind::Windows(mf::Codec::Wmv, bpp),
+            Format::Av1 => mf::Kind::Windows(mf::Codec::Av1, bpp),
+            Format::Vp9 => mf::Kind::WebM(vp9),
+            Format::Gif | Format::WebP | Format::Apng => return None,
+        })
+    }
+
     /// None: not known yet, and `then` runs when it is.
     pub fn needs_ffmpeg(self, then: impl FnOnce() + Send + 'static) -> Option<bool> {
         match self {
@@ -94,14 +131,11 @@ pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
 }
 
 fn make(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
-    let (_, bpp, vp9, _) = QUALITY[o.quality.min(3)];
-    let with_windows = |codec| again(from, to, o, mf::Kind::Windows(codec, bpp));
+    let transcoded = || again(from, to, o, o.format.transcoder(o.quality).ok_or("Sharecrab can't make this kind that way.")?);
     match o.format {
-        Format::H264 => with_windows(mf::Codec::H264),
-        Format::H265 => with_windows(mf::Codec::Hevc).map_err(|why| if mf::H265.name().is_some() { why } else { "Windows can't make H.265 on this PC. Choose MP4 (H.264).".into() }),
-        Format::Wmv => with_windows(mf::Codec::Wmv),
-        Format::Vp9 => again(from, to, o, mf::Kind::WebM(vp9)),
-        Format::Av1 if mf::AV1.name().is_some() => with_windows(mf::Codec::Av1).or_else(|why| match o.ffmpeg {
+        Format::H264 | Format::Wmv | Format::Vp9 => transcoded(),
+        Format::H265 => transcoded().map_err(|why| if mf::H265.name().is_some() { why } else { "Windows can't make H.265 on this PC. Choose MP4 (H.264).".into() }),
+        Format::Av1 if mf::AV1.name().is_some() => transcoded().or_else(|why| match o.ffmpeg {
             Some(_) => with_ffmpeg(from, to, o),
             None => Err(why),
         }),
@@ -201,6 +235,15 @@ mod tests {
 
     /// A made-up 2-second video with sound, off screen, into every kind Sharecrab makes itself
     /// (and AV1 with ffmpeg when that is here): each file opens again with the right size.
+    #[test]
+    fn a_saved_type_is_found_again() {
+        for f in Format::EDITED {
+            assert_eq!(Format::named(&format!("{f:?}")), f);
+        }
+        assert_eq!((Format::named(""), Format::named("Wmv")), (Format::H264, Format::H264));
+        assert_eq!(crate::settings::Settings::parse("{}").unwrap().editor_format, "");
+    }
+
     #[test]
     fn converts_to_every_kind() {
         let dir = std::env::temp_dir().join(format!("sharecrab-convert-{}", crate::naming::random_u64()));

@@ -383,6 +383,8 @@ pub struct Settings {
     /// clicking it opens the editor. It never takes the focus.
     pub toast_preview: bool,
     pub internal_viewer: bool,
+    /// The file type the video editor saved in last (see `convert::Format::named`).
+    pub editor_format: String,
     /// Started with Windows: stay in the tray (else the window opens, centered).
     pub start_in_tray: bool,
     /// The image editor's guidelines: things being placed or moved line up with the others.
@@ -782,6 +784,7 @@ impl Default for Settings {
             show_notification: true,
             toast_preview: true,
             internal_viewer: false,
+            editor_format: String::new(),
             start_in_tray: true,
             editor_guides: true,
             editor_recent_colors: Vec::new(),
@@ -1137,6 +1140,23 @@ impl Settings {
         std::fs::read_to_string(path).ok().and_then(parsed).or_else(|| crate::backup::last_good(path).and_then(parsed))
     }
 
+    /// `editor_format` as the file has it, for the viewer, which is mostly a program of its own.
+    pub fn kept_editor_format() -> String {
+        Self::read(&Self::path()).map(|(s, _)| s.editor_format).unwrap_or_default()
+    }
+
+    /// From the viewer. The running Sharecrab writes the settings it holds, so it's told; without
+    /// one, the file is written here.
+    pub fn keep_editor_format(name: &str) {
+        #[cfg(windows)]
+        if crate::native::format_to_running(name) {
+            return;
+        }
+        let mut s = Self::read(&Self::path()).map(|(s, _)| s).unwrap_or_default();
+        s.editor_format = name.into();
+        s.write(&Self::path());
+    }
+
     pub fn load() -> Settings {
         let Some((mut s, text)) = Self::read(&Self::path()) else {
             return Settings::default();
@@ -1205,6 +1225,9 @@ impl Settings {
         // Answered questions stay answered.
         self.sharex_import_asked = true;
         self.search_pictures &= here.search_pictures;
+        if self.editor_format.is_empty() {
+            self.editor_format = here.editor_format.clone();
+        }
         // Its gradients are from before they were off for everybody.
         if !std::mem::replace(&mut self.gradients_off_applied, true) {
             self.gradients = here.gradients;

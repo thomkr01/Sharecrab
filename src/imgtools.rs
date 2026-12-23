@@ -842,12 +842,13 @@ pub(crate) mod viewer {
     //! The viewer: a window of the running Sharecrab for a picture opened there, else a program of its
     //! own. That one never starts a second tray host, runs setup, or changes startup or hotkey preferences.
     use crate::associations::{IMAGES, VIDEOS};
-    use crate::icons::{geo::Color32, icon, lit, pal, text_font, Fitted, Room, Tipped, BODY};
+    use crate::icons::{begin_view, close_popup, geo::Color32, icon, menu_open, mouse_used, lit, pal, text_font, Fitted, Room, Tipped, BODY};
     use gpui::{
         div, img, prelude::*, px, rgb, size, surface, App, Bounds, Context, D3D11Surface, ObjectFit, RenderImage,
         StyledImage, Window, WindowBounds, WindowOptions,
     };
     use super::{on_screen, profile, LIMIT};
+    use crate::convert::Format;
     use image::{AnimationDecoder, Frame, ImageDecoder};
     use moxcms::ColorProfile;
 
@@ -1659,6 +1660,23 @@ pub(crate) mod viewer {
         off: bool,
     }
 
+    /// The editor's save button, which opens the list of file types.
+    const SAVE_AS: &str = "Save as\u{2026}";
+
+    /// The save button with its list: the kinds this PC can make, the last one marked.
+    fn save_as(button: impl IntoElement, last: Format, cx: &Context<Viewer>) -> impl IntoElement {
+        let formats: Vec<Format> = Format::EDITED.into_iter().filter(|f| f.possible(|| {})).collect();
+        let (labels, notes): (Vec<_>, Vec<_>) = formats.iter().map(|f| (f.label(), f.note())).unzip();
+        let at = formats.iter().position(|f| *f == last);
+        let view = cx.weak_entity();
+        crate::icons::dropdown("save-as", labels, at, move |i, window, cx| {
+            let format = formats[i];
+            let _ = view.update(cx, |view, cx| view.save_edit(format, window, cx));
+        })
+        .notes(notes)
+        .face(button)
+    }
+
     impl Tool {
         fn new(action: &'static str, icon: &'static str, tip: &'static str) -> Self {
             Self { action, icon, word: "", tip, main: false, off: false }
@@ -1717,6 +1735,8 @@ pub(crate) mod viewer {
         /// What's shown is being made for another room.
         fitting: bool,
         focus: gpui::FocusHandle,
+        /// What the editor saved in last.
+        format: Format,
     }
 
     impl Viewer {
@@ -1728,7 +1748,7 @@ pub(crate) mod viewer {
             // (Until the window is laid out.)
             let (all, k) = (window.viewport_size(), window.scale_factor());
             let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus };
+            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus, format: Format::H264 };
             viewer.load(window, cx);
             viewer
         }
@@ -1923,12 +1943,18 @@ pub(crate) mod viewer {
             match choice {
                 0 => self.set_closes(false, window),
                 1 => window.remove_window(),
-                _ => self.save_edit("mp4", window, cx),
+                _ => self.save_edit(Format::H264, window, cx),
             }
             cx.notify();
         }
 
+        /// The type the list marks and Enter takes.
+        fn format(&self) -> Format {
+            if self.format.possible(|| {}) { self.format } else { Format::H264 }
+        }
+
         fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            self.format = Format::named(&crate::settings::Settings::kept_editor_format());
             let path = self.path.clone();
             let job = cx.background_spawn({
                 let path = path.clone();
@@ -2021,8 +2047,14 @@ pub(crate) mod viewer {
             edit.want = Some(edit.step_by(pictures));
         }
 
-        fn save_edit(&mut self, ext: &str, window: &mut Window, cx: &mut Context<Self>) {
+        fn save_edit(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
+            if edit.saving.is_some() {
+                return;
+            }
+            // Marked in the list the next time.
+            self.format = format;
+            crate::settings::Settings::keep_editor_format(&format!("{format:?}"));
             let Some((width, height)) = video.frame.as_ref().map(Shown::size) else { return };
             if !video.paused && !video.ended {
                 video.play_pause();
@@ -2036,13 +2068,13 @@ pub(crate) mod viewer {
             };
             edit.saving = Some(how.at.clone());
             edit.note.clear();
-            let (from, ext) = (self.path.clone(), ext.to_string());
+            let from = self.path.clone();
             let sound = !video.muted;
             // (Closed meanwhile: it's still finished.)
             let work = crate::tasks::Work::start();
             let job = cx.background_spawn(async move {
                 let _work = work;
-                crate::vidtools::export(&from, &ext, sound, &how)
+                crate::vidtools::export(&from, format, sound, &how)
             });
             cx.spawn_in(window, async move |this, cx| {
                 let done = job.await;
@@ -2168,7 +2200,7 @@ pub(crate) mod viewer {
         }
 
         /// The buttons while a video is edited.
-        fn edit_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+        fn edit_action(&mut self, action: &str) {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
             if edit.saving.is_some() {
                 return;
@@ -2196,8 +2228,8 @@ pub(crate) mod viewer {
                     edit.cropping = false;
                     edit.set_crop(None);
                 }
-                "Save as MP4" => self.save_edit("mp4", window, cx),
-                "Save as GIF" => self.save_edit("gif", window, cx),
+                // (The button itself: its list does the rest.)
+                SAVE_AS => {}
                 _ => {
                     video.view.levels = None;
                     video.again();
@@ -2212,7 +2244,7 @@ pub(crate) mod viewer {
                 return;
             }
             match action {
-                _ if self.edit.is_some() => self.edit_action(action, window, cx),
+                _ if self.edit.is_some() => self.edit_action(action),
                 "Edit video" => self.start_edit(window, cx),
                 "Edit photo" => edit(&self.path),
                 "Full screen" => self.full_screen(window),
@@ -2268,14 +2300,17 @@ pub(crate) mod viewer {
             }
             if self.edit.is_some() {
                 match k.key.as_str() {
+                    // The list of file types is open: Escape shuts it, Enter takes the marked one.
+                    "escape" if plain && menu_open(window) && close_popup(cx) => {}
+                    "enter" if plain && menu_open(window) && close_popup(cx) => self.save_edit(self.format(), window, cx),
                     "escape" if plain && window.is_fullscreen() => self.full_screen(window),
-                    "escape" if plain => self.edit_action("Cancel", window, cx),
+                    "escape" if plain => self.edit_action("Cancel"),
                     "f11" | "f" if plain => self.full_screen(window),
-                    "space" if plain => self.edit_action("Play / pause", window, cx),
-                    "s" if plain => self.edit_action("Split", window, cx),
-                    "delete" | "backspace" if plain => self.edit_action("Delete", window, cx),
-                    "z" if k.modifiers.control && !k.modifiers.shift => self.edit_action("Undo", window, cx),
-                    "y" | "z" if k.modifiers.control => self.edit_action("Redo", window, cx),
+                    "space" if plain => self.edit_action("Play / pause"),
+                    "s" if plain => self.edit_action("Split"),
+                    "delete" | "backspace" if plain => self.edit_action("Delete"),
+                    "z" if k.modifiers.control && !k.modifiers.shift => self.edit_action("Undo"),
+                    "y" | "z" if k.modifiers.control => self.edit_action("Redo"),
                     "left" if !k.modifiers.control => self.edit_step(if k.modifiers.shift { -10. } else { -1. }),
                     "right" if !k.modifiers.control => self.edit_step(if k.modifiers.shift { 10. } else { 1. }),
                     _ => {}
@@ -2310,6 +2345,11 @@ pub(crate) mod viewer {
 
     impl Render for Viewer {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            // A click on a list's button leaves no one with the keyboard: the viewer takes it back.
+            if window.focused(cx).is_none() {
+                window.focus(&self.focus, cx);
+            }
+            begin_view(window);
             crate::icons::begin_view(window);
             for old in self.retired.drain(..) {
                 let _ = window.drop_image(old);
@@ -2372,8 +2412,8 @@ pub(crate) mod viewer {
                         middle.push(Tool::new("Undo", "\u{E7A7}", "Undo (Ctrl+Z)").off(!edit.list.can_undo()));
                         middle.push(Tool::new("Redo", "\u{E7A6}", "Redo (Ctrl+Y)").off(!edit.list.can_redo()));
                         middle.push(if edit.cropping { Tool::new("Whole picture", "\u{E7A8}", "").word("Whole picture") } else { Tool::new("Crop", "\u{E7A8}", "").word("Crop") });
-                        right.push(Tool::new("Save as MP4", "", "").word("Save as MP4").main());
-                        right.extend(["Save as GIF", "Cancel"].map(|word| Tool::new(word, "", "").word(word)));
+                        right.push(Tool::new(SAVE_AS, "", "").word(SAVE_AS).main());
+                        right.push(Tool::new("Cancel", "", "").word("Cancel"));
                     } else if gif {
                         // A GIF of one picture has nothing to play.
                         if !video.ended || video.pictures > 1 {
@@ -2481,12 +2521,14 @@ pub(crate) mod viewer {
                     .child(div().flex_none().child("Ctrl + wheel: zoom    Wheel: scroll"));
                 below = Some(div().flex().flex_col().flex_none().bg(pal().bg).child(timeline).child(status));
             }
+            let saving = self.edit.as_ref().is_some_and(|e| e.saving.is_some());
+            let last = self.format();
             let group = |tools: Vec<Tool>| {
                 div().flex().flex_none().items_center().gap_1().children(tools.into_iter().map(|tool| {
                     let action = tool.action;
                     let (back, over, ink) = if tool.main { (gpui::Hsla::from(pal().accent), lit(pal().accent, pal().on_accent()), pal().on_accent()) } else { (gpui::Hsla::from(gpui::rgba(0)), pal().button_hover, WHITE) };
                     let ink = if tool.off { pal().weak } else { ink };
-                    div()
+                    let button = div()
                         .id(action)
                         .flex()
                         .flex_none()
@@ -2503,12 +2545,15 @@ pub(crate) mod viewer {
                         .when(!tool.off, |d| d.cursor_pointer().hover(move |s| s.bg(over)))
                         .when(!tool.icon.is_empty(), |d| d.child(icon(tool.icon, 16., ink)))
                         .when(!tool.word.is_empty(), |d| d.child(tool.word))
+                        .when(action == SAVE_AS, |d| d.child(icon("\u{E70D}", 10., ink)))
                         .on_click(cx.listener(move |view, _, window, cx| {
                             if !tool.off {
                                 view.press(action, window, cx)
                             }
                         }))
-                        .tip(tool.tip)
+                        .tip(tool.tip);
+                    // (No list while a file is being saved.)
+                    if action == SAVE_AS && !saving { save_as(button, last, cx).into_any_element() } else { button.into_any_element() }
                 }))
             };
             // The sides are equally wide, so the middle stays in the middle.
@@ -2568,6 +2613,7 @@ pub(crate) mod viewer {
                 .relative()
                 .size_full()
                 .track_focus(&self.focus)
+                .capture_any_mouse_down(|_, _, _| mouse_used())
                 .on_key_down(cx.listener(Self::key))
                 .flex()
                 .flex_col()

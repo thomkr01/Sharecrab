@@ -96,19 +96,32 @@ pub fn waits(of: &[u32]) -> Option<bool> {
 
 /// Marks the message that carries a picture's path to the running Sharecrab.
 const EDIT_FILE: usize = 0x5343_4544;
+/// And the message with the file type the video editor saved in, for the settings.
+const EDITOR_FORMAT: usize = 0x5343_5646;
 
 /// Open a picture in the running Sharecrab's editor. False when none is running.
 pub fn edit_in_running(p: &std::path::Path) -> bool {
+    let path = std::path::absolute(p).unwrap_or_else(|_| p.into());
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    send_running(EDIT_FILE, path.as_os_str())
+}
+
+/// Have the running Sharecrab keep this in its settings. False when none is running.
+pub fn format_to_running(name: &str) -> bool {
+    send_running(EDITOR_FORMAT, name.as_ref())
+}
+
+/// Hand a text to the running Sharecrab. Whether it took it.
+fn send_running(what: usize, text: &std::ffi::OsStr) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
-    let path: Vec<u16> = std::path::absolute(p).unwrap_or_else(|_| p.into()).as_os_str().encode_wide().collect();
+    let text: Vec<u16> = text.encode_wide().collect();
     unsafe {
         let h = FindWindowW(wide(HOST_CLASS).as_ptr(), null());
         if h.is_null() {
             return false;
         }
-        AllowSetForegroundWindow(ASFW_ANY);
-        let data = COPYDATASTRUCT { dwData: EDIT_FILE, cbData: (path.len() * 2) as u32, lpData: path.as_ptr() as *mut _ };
+        let data = COPYDATASTRUCT { dwData: what, cbData: (text.len() * 2) as u32, lpData: text.as_ptr() as *mut _ };
         let mut taken = 0;
         SendMessageTimeoutW(h, WM_COPYDATA, 0, &data as *const _ as LPARAM, SMTO_ABORTIFHUNG, 5000, &mut taken) != 0 && taken == 1
     }
@@ -584,9 +597,17 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             use std::os::windows::ffi::OsStringExt;
             let data = &*(lp as *const windows_sys::Win32::System::DataExchange::COPYDATASTRUCT);
             let shared = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone()));
-            let Some(shared) = shared.filter(|_| data.dwData == EDIT_FILE && !data.lpData.is_null()) else { return 0 };
-            let path: Vec<u16> = std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            shared.send(Event::EditFile(std::ffi::OsString::from_wide(&path).into()));
+            let Some(shared) = shared.filter(|_| matches!(data.dwData, EDIT_FILE | EDITOR_FORMAT) && !data.lpData.is_null()) else { return 0 };
+            let text: Vec<u16> = std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize).chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let text = std::ffi::OsString::from_wide(&text);
+            if data.dwData == EDIT_FILE {
+                shared.send(Event::EditFile(text.into()));
+            } else {
+                if let Ok(mut s) = shared.settings.lock() {
+                    s.editor_format = text.to_string_lossy().into_owned();
+                }
+                shared.settings().save();
+            }
             1
         }
         // Windows' colours or its transparency changed: the main window looks again.

@@ -2235,6 +2235,12 @@ pub fn for_control(e: &KeyDownEvent, window: &Window, cx: &App) -> bool {
         && window.focused(cx).is_some_and(|h| FRONT.with(|f| f.borrow().iter().any(|x| x.1 != h && x.1.contains(&h, window))))
 }
 
+/// An open menu lies in front in this window. (`close_popup` shuts the one menu of any window.)
+pub fn menu_open(window: &Window) -> bool {
+    let id = window.window_handle().window_id();
+    FRONT.with(|f| f.borrow().iter().any(|x| x.0 == id && x.2))
+}
+
 /// Tab and Shift+Tab go from one control to the next, arrows too in an open menu. True: it was one.
 pub fn walk(e: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
     let k = &e.keystroke;
@@ -3395,6 +3401,7 @@ pub struct Popup {
     trigger: AnyElement,
     inside: Inside,
     place: Place,
+    high: Option<f32>,
     width: Option<f32>,
     full: bool,
     open: bool,
@@ -3402,10 +3409,15 @@ pub struct Popup {
 }
 
 pub fn popup(id: impl Into<ElementId>, trigger: impl IntoElement, inside: impl FnOnce(&mut Window, &mut App) -> AnyElement + 'static) -> Popup {
-    Popup { id: id.into(), trigger: trigger.into_any_element(), inside: Box::new(inside), place: Place::Under, width: None, full: false, open: false, closed: None }
+    Popup { id: id.into(), trigger: trigger.into_any_element(), inside: Box::new(inside), place: Place::Under, high: None, width: None, full: false, open: false, closed: None }
 }
 
 impl Popup {
+    /// About this high: it opens above its trigger when only there is room for that.
+    pub fn high(mut self, h: f32) -> Self {
+        self.high = Some(h);
+        self
+    }
     /// To the right of it, as the main menu's submenus.
     pub fn beside(mut self) -> Self {
         self.place = Place::Beside;
@@ -3446,8 +3458,14 @@ impl RenderOnce for Popup {
             (s.open, s.bounds.clone())
         };
         let place = self.place;
+        let above = {
+            let (b, high) = (bounds.get(), self.high.map_or(px(0.0), px));
+            let below = window.viewport_size().height - b.bottom() - px(10.0);
+            place == Place::Under && high > below && b.top() > below
+        };
         let spot = move |b: Bounds<Pixels>| match place {
             Place::Beside => b.top_right() + point(px(2.0), px(0.0)),
+            _ if above => b.origin - point(px(0.0), px(2.0)),
             _ => b.bottom_left() + point(px(0.0), px(2.0)),
         };
         let at = was.or_else(|| self.open.then(|| spot(bounds.get())));
@@ -3533,7 +3551,8 @@ impl RenderOnce for Popup {
             if let Some(w) = self.width {
                 panel = panel.w(px(w));
             }
-            d = d.child(deferred(anchored().position(at).snap_to_window_with_margin(px(8.0)).child(panel)).with_priority(2));
+            let corner = if above { gpui::Anchor::BottomLeft } else { gpui::Anchor::TopLeft };
+            d = d.child(deferred(anchored().position(at).anchor(corner).snap_to_window_with_margin(px(8.0)).child(panel)).with_priority(2));
         }
         d
     }
@@ -3703,11 +3722,13 @@ pub struct Drop {
     at: Option<usize>,
     width: f32,
     set: Set<usize>,
+    /// What opens it, in place of the box.
+    face: Option<AnyElement>,
 }
 pub fn dropdown(id: impl Into<SharedString>, items: impl IntoIterator<Item = impl Into<SharedString>>, at: Option<usize>, set: impl Fn(usize, &mut Window, &mut App) + 'static) -> Drop {
     let items: Vec<SharedString> = items.into_iter().map(|i| i.into()).collect();
     let shown = at.and_then(|i| items.get(i)).cloned().unwrap_or_default();
-    Drop { id: id.into(), shown, items, notes: Vec::new(), at, width: 130.0, set: Rc::new(set) }
+    Drop { id: id.into(), shown, items, notes: Vec::new(), at, width: 130.0, set: Rc::new(set), face: None }
 }
 impl Drop {
     pub fn width(mut self, w: f32) -> Self {
@@ -3717,6 +3738,11 @@ impl Drop {
     /// A second line under each choice.
     pub fn notes(mut self, notes: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
         self.notes = notes.into_iter().map(|n| n.into()).collect();
+        self
+    }
+    /// A button of the caller's opens the list.
+    pub fn face(mut self, face: impl IntoElement) -> Self {
+        self.face = Some(face.into_any_element());
         self
     }
     /// What the box says (the chosen one unless given).
@@ -3741,6 +3767,9 @@ impl RenderOnce for Drop {
             .child(div().flex_1().min_w_0().max_w(px(self.width.max(320.0) - 36.0)).truncate().child(self.shown))
             .child(icon("\u{E70D}", 10.0, p.weak));
         let (items, notes, at, set) = (self.items, self.notes, self.at, self.set);
+        // How high the list will be: without room for it below, it opens upwards.
+        let high = (items.len() as f32 * 26.0 + notes.len() as f32 * 16.0 + 14.0).min(420.0);
+        let face = self.face.unwrap_or_else(|| face.into_any_element());
         popup(self.id, face, move |window, cx| {
             let tall = (window.viewport_size().height - px(40.0)).min(px(420.0));
             let h = window.use_keyed_state("dropdown-scroll", cx, |_, _| {
@@ -3769,6 +3798,7 @@ impl RenderOnce for Drop {
                 }))
                 .into_any_element()
         })
+        .high(high)
     }
 }
 
