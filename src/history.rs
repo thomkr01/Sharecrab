@@ -13,6 +13,18 @@ pub enum Kind {
     File,
 }
 
+impl Kind {
+    /// What a file is, by its ending.
+    pub fn of(path: &Path) -> Kind {
+        match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
+            Some("gif") => Kind::Gif,
+            Some("mp4" | "webm" | "mkv" | "mov") => Kind::Video,
+            Some(e) if crate::imgtools::PICTURES.contains(&e) => Kind::Image,
+            _ => Kind::File,
+        }
+    }
+}
+
 /// One line per item. Kept small: the shown time is made from `unix` when the line is read,
 /// and empty or zero fields aren't written.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -314,13 +326,7 @@ pub fn import_previous() -> Vec<Item> {
     let mut items: Vec<Item> = files
         .into_iter()
         .filter_map(|(p, len, modified)| {
-            let ext = p.extension()?.to_str()?.to_ascii_lowercase();
-            let kind = match ext.as_str() {
-                "png" | "jpg" | "jpeg" | "webp" | "bmp" => Kind::Image,
-                "gif" => Kind::Gif,
-                "mp4" | "webm" | "mkv" => Kind::Video,
-                _ => return None,
-            };
+            let kind = Some(Kind::of(&p)).filter(|k| *k != Kind::File)?;
             let unix = modified
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())

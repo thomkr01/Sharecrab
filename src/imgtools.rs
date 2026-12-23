@@ -58,6 +58,10 @@ pub fn open(path: &Path) -> Result<RgbaImage, String> {
     viewer::still(path)
 }
 
+/// The endings of the pictures that Sharecrab takes in, beside GIFs.
+pub const PICTURES: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp"];
+pub const PICTURES_AND_GIFS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif"];
+
 /// `open`, in this program and for the kinds the picture library knows.
 fn read(path: &Path) -> Result<RgbaImage, String> {
     let e = |e: image::ImageError| e.to_string();

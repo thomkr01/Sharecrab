@@ -1224,15 +1224,9 @@ pub fn upload_from_link(shared: Arc<Shared>, link: String) {
         let s = shared.settings();
         match fetch_link(&s, &link) {
             Ok(path) => {
-                let kind = match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
-                    Some("png" | "jpg" | "jpeg" | "webp" | "bmp") => Kind::Image,
-                    Some("gif") => Kind::Gif,
-                    Some("mp4" | "webm" | "mkv" | "mov") => Kind::Video,
-                    _ => Kind::File,
-                };
                 let item = Item {
                     id: history::new_id(),
-                    kind,
+                    kind: Kind::of(&path),
                     bytes: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
                     path: path.to_string_lossy().into_owned(),
                     time: naming::now().text(),

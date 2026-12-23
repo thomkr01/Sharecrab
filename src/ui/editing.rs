@@ -282,7 +282,7 @@ impl App {
     pub(super) fn editor_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(ed) = self.editor.clone() else {
             let open = App::on(cx, |_, _, cx| {
-                ask(cx, || rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file(), |app, f, cx| app.open_editor_file(&f, cx));
+                ask(cx, || rfd::FileDialog::new().add_filter("Pictures", crate::imgtools::PICTURES).pick_file(), |app, f, cx| app.open_editor_file(&f, cx));
             });
             return col()
                 .items_start()

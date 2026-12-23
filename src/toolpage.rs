@@ -123,7 +123,7 @@ impl Tool {
         } else if self.one_file() {
             &[]
         } else {
-            &["png", "jpg", "jpeg", "webp", "bmp", "gif"]
+            it::PICTURES_AND_GIFS
         }
     }
 

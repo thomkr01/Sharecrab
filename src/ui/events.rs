@@ -410,15 +410,9 @@ impl App {
         if !p.is_file() {
             return;
         }
-        let kind = match p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
-            Some("png" | "jpg" | "jpeg" | "webp" | "bmp") => Kind::Image,
-            Some("gif") => Kind::Gif,
-            Some("mp4" | "webm" | "mkv") => Kind::Video,
-            _ => Kind::File,
-        };
         let item = Item {
             id: history::new_id(),
-            kind,
+            kind: Kind::of(p),
             path: p.to_string_lossy().into_owned(),
             time: crate::naming::now().text(),
             unix: crate::naming::unix_time(),
