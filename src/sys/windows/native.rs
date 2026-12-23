@@ -2479,14 +2479,11 @@ pub fn picked_info(sel: Rect, front: NameInfo) -> NameInfo {
 
 unsafe fn toggle_top_most(shared: &Arc<Shared>) {
     let Some(w) = active_program() else { return };
-    let on = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0;
-    let ok = SetWindowPos(w, if on { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != 0;
-    shared.send(if !ok {
-        Event::Failed("That window doesn't allow it (it may run as administrator).".into())
-    } else if on {
-        Event::Status("That window stays on top now.".into())
-    } else {
-        Event::Status("That window is normal again.".into())
+    let on = !is_on_top(w as isize);
+    shared.send(match set_on_top(w as isize, on) {
+        Err(e) => Event::Failed(e),
+        Ok(()) if on => Event::Status("That window stays on top now.".into()),
+        Ok(()) => Event::Status("That window is normal again.".into()),
     });
 }
 
@@ -2500,6 +2497,28 @@ unsafe fn toggle_borderless(shared: &Arc<Shared>) {
     });
 }
 
+const NOT_ALLOWED: &str = "That window doesn't allow it (it may run as administrator).";
+const HANGS: &str = "That window's program doesn't respond. Try again when it does.";
+const SLOW: &str = "That window's program is slow to respond. The change can still come.";
+
+/// Change another program's window. That waits for the program, which can hang: so it's asked first
+/// if it answers, and the change is made on a thread of its own, which can be left behind.
+fn change_window(w: isize, change: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    unsafe {
+        if IsWindow(w as HWND) == 0 {
+            return Err("That window is gone.".into());
+        }
+        SetLastError(0);
+        // (One that runs as administrator may refuse the question: the change then says so.)
+        if SendMessageTimeoutW(w as HWND, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 1000, null_mut()) == 0 && GetLastError() != ERROR_ACCESS_DENIED {
+            return Err(HANGS.into());
+        }
+    }
+    let (tx, made) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(change()));
+    made.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(Err(SLOW.into()))
+}
+
 /// Whether Sharecrab made this window borderless (and can put its border back).
 pub fn is_borderless(w: isize) -> bool {
     BORDERLESS.lock().map(|l| l.iter().any(|b| b.0 == w)).unwrap_or(false)
@@ -2508,17 +2527,19 @@ pub fn is_borderless(w: isize) -> bool {
 /// Make any program's window borderless, filling its monitor, or put
 /// its border and place back.
 pub fn set_borderless(w: isize, on: bool) -> Result<(), String> {
+    change_window(w, move || change_border(w, on))
+}
+
+fn change_border(w: isize, on: bool) -> Result<(), String> {
+    // (Never held while the window is changed: that can take long.)
+    let list = || BORDERLESS.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         let hw = w as HWND;
-        if IsWindow(hw) == 0 {
-            return Err("That window is gone.".into());
-        }
-        let Ok(mut list) = BORDERLESS.lock() else { return Err("busy".into()) };
-        list.retain(|b| IsWindow(b.0 as HWND) != 0);
-        let known = list.iter().position(|b| b.0 == w);
+        list().retain(|b| IsWindow(b.0 as HWND) != 0);
+        let known = list().iter().position(|b| b.0 == w);
         if !on {
-            if let Some(i) = known {
-                let (_, style, r) = list.remove(i);
+            let before = known.map(|i| list().remove(i));
+            if let Some((_, style, r)) = before {
                 SetWindowLongPtrW(hw, GWL_STYLE, style);
                 SetWindowPos(hw, null_mut(), r.x, r.y, r.w, r.h, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
             }
@@ -2537,9 +2558,9 @@ pub fn set_borderless(w: isize, on: bool) -> Result<(), String> {
         let bare = style & !((WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU) as isize);
         SetWindowLongPtrW(hw, GWL_STYLE, bare);
         if GetWindowLongPtrW(hw, GWL_STYLE) == style && style != bare {
-            return Err("That window doesn't allow it (it may run as administrator).".into());
+            return Err(NOT_ALLOWED.into());
         }
-        list.push((w, style, Rect { x: rc.left, y: rc.top, w: rc.right - rc.left, h: rc.bottom - rc.top }));
+        list().push((w, style, Rect { x: rc.left, y: rc.top, w: rc.right - rc.left, h: rc.bottom - rc.top }));
         let mon = MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST);
         let mut mi: MONITORINFO = std::mem::zeroed();
         mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
@@ -2557,12 +2578,10 @@ pub fn is_on_top(w: isize) -> bool {
 
 /// Keep any program's window on top, or not.
 pub fn set_on_top(w: isize, on: bool) -> Result<(), String> {
-    let ok = unsafe { SetWindowPos(w as HWND, if on { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != 0 };
-    if ok && is_on_top(w) == on {
-        Ok(())
-    } else {
-        Err("That window doesn't allow it (it may run as administrator).".into())
-    }
+    change_window(w, move || {
+        let ok = unsafe { SetWindowPos(w as HWND, if on { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != 0 };
+        if ok && is_on_top(w) == on { Ok(()) } else { Err(NOT_ALLOWED.into()) }
+    })
 }
 
 /// Pick one point on a frozen picture of the screen (colour picker). Screen coordinates.
@@ -3345,6 +3364,58 @@ pub fn measure_picker() -> Option<PickerFacts> {
 /// How bright the region picker keeps what's outside the selection (one colour channel).
 pub fn dim_value(v: u8) -> u8 {
     (v as u16 * 4 / 5) as u8
+}
+
+#[cfg(test)]
+mod other_window_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A never shown window of a thread that answers, or hangs until the sender is dropped.
+    fn window(hangs: bool) -> (isize, std::sync::mpsc::Sender<()>) {
+        let (made, w) = std::sync::mpsc::channel();
+        let (keep, end) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || unsafe {
+            let w = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, null_mut(), null_mut(), null_mut(), null());
+            made.send(w as isize).unwrap();
+            if hangs {
+                let _ = end.recv_timeout(Duration::from_secs(20));
+            }
+            let mut m: MSG = std::mem::zeroed();
+            while end.try_recv() != Err(std::sync::mpsc::TryRecvError::Disconnected) {
+                while PeekMessageW(&mut m, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&m);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            DestroyWindow(w);
+        });
+        (w.recv().unwrap(), keep)
+    }
+
+    #[test]
+    fn a_hung_program_holds_up_no_hotkey() {
+        let (w, _keep) = window(true);
+        for change in [set_on_top, set_borderless] {
+            let since = Instant::now();
+            assert_eq!(change(w, true), Err(HANGS.into()));
+            assert!(since.elapsed() < Duration::from_secs(4), "{:?}", since.elapsed());
+        }
+        assert!(!is_borderless(w));
+    }
+
+    #[test]
+    fn a_window_is_changed_and_put_back() {
+        let (w, _keep) = window(false);
+        let style = || unsafe { GetWindowLongPtrW(w as HWND, GWL_STYLE) } as u32;
+        for on in [true, false] {
+            assert_eq!(set_on_top(w, on), Ok(()));
+            assert_eq!(is_on_top(w), on);
+            assert_eq!(set_borderless(w, on), Ok(()));
+            assert_eq!((is_borderless(w), style() & WS_CAPTION == 0), (on, on));
+        }
+        assert_eq!(set_on_top(1, true), Err("That window is gone.".into()));
+    }
 }
 
 #[cfg(test)]
