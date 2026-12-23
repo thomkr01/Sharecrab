@@ -673,7 +673,7 @@ pub fn take_center_next() -> bool {
     false
 }
 pub fn place_of(_: isize) -> Option<Vec<f32>> {
-    None
+    window::main_place()
 }
 pub fn as_card(_: isize, _: (f32, f32)) {}
 

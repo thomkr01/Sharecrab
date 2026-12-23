@@ -5,7 +5,7 @@
 use crate::capture::Rect;
 use crate::icons::{icon, pal, text};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
-use gpui::{div, prelude::*, px, AnyElement, AnyWindowHandle, App, AsyncApp, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
+use gpui::{div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
 use raw_window_handle::RawWindowHandle;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -26,15 +26,14 @@ static OPENING: AtomicBool = AtomicBool::new(false);
 
 type Closing = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
-/// How the main window is opened, and how it was when it was closed last.
-struct Main {
-    open: Box<dyn Fn(Option<WindowBounds>, &mut AsyncApp)>,
-    bounds: Option<WindowBounds>,
-}
+/// Opens the main window.
+type Open = Box<dyn Fn(Option<WindowBounds>, &mut AsyncApp)>;
 
 thread_local! {
-    static MAIN_WINDOW: RefCell<Option<Main>> = const { RefCell::new(None) };
+    static MAIN_WINDOW: RefCell<Option<Open>> = const { RefCell::new(None) };
     static MAIN_HANDLE: Cell<Option<AnyWindowHandle>> = const { Cell::new(None) };
+    /// Where the main window is, or was when it closed.
+    static MAIN_PLACE: Cell<Option<WindowBounds>> = const { Cell::new(None) };
     /// What each window does about its close button, for the title bar that Sharecrab draws.
     static CLOSING: RefCell<HashMap<isize, Closing>> = RefCell::new(HashMap::new());
 }
@@ -61,13 +60,20 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
         let opened = opened.clone();
         let made = cx.update(|cx| {
             let mut options = for_desktop(options(cx));
-            if bounds.is_some() {
-                options.window_bounds = bounds;
+            // (In the middle again: GPUI doesn't know where in the screen an X11 desktop has put a window.)
+            let middle = |b: Bounds<gpui::Pixels>, cx: &App| Bounds::centered(None, b.size, cx);
+            match bounds {
+                Some(WindowBounds::Maximized(b)) => options.window_bounds = Some(WindowBounds::Maximized(middle(b, cx))),
+                Some(b) => options.window_bounds = Some(WindowBounds::Windowed(middle(b.get_bounds(), cx))),
+                None => {}
             }
             cx.open_window(options, move |window, cx| {
                 MAIN_HANDLE.set(Some(window.window_handle()));
                 MAIN_OPEN.store(true, Ordering::SeqCst);
-                opened(window, cx)
+                MAIN_PLACE.set(Some(window.window_bounds()));
+                let view = opened(window, cx);
+                view.update(cx, |_, cx| cx.observe_window_bounds(window, |_, window, _| MAIN_PLACE.set(Some(window.window_bounds()))).detach());
+                view
             })
         });
         cx.spawn(async move |cx| {
@@ -81,18 +87,53 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
                     });
                 }
                 Err(e) => {
-                    crate::applog::line(&format!("Error: the window couldn't be opened: {e}"));
-                    // An update that watches this start puts the version from before back.
-                    if std::env::args().any(|a| a == "--after-update") {
-                        std::process::exit(1);
-                    }
+                    not_opened(&e);
                     cx.update(|cx| cx.quit());
                 }
             }
         })
         .detach();
     };
-    MAIN_WINDOW.set(Some(Main { open: Box::new(open), bounds: None }));
+    MAIN_WINDOW.set(Some(Box::new(open)));
+}
+
+fn not_opened(why: &impl std::fmt::Display) {
+    crate::applog::line(&format!("Error: the window couldn't be opened: {why}"));
+    // An update that watches this start puts the version from before back.
+    if std::env::args().any(|a| a == "--after-update") {
+        std::process::exit(1);
+    }
+}
+
+/// After an update in the tray: a window with its graphics is made and closed in one go, before the
+/// desktop shows it. Without this, a version that can't open one would only be noticed later.
+pub async fn try_one(cx: &mut AsyncApp) {
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1.), px(1.)));
+    // (An X11 desktop doesn't list this kind. On Wayland a window is only seen once it has a picture.)
+    let options = WindowOptions { titlebar: None, focus: false, kind: WindowKind::PopUp, window_bounds: Some(WindowBounds::Windowed(bounds)), window_background: WindowBackgroundAppearance::Transparent, ..Default::default() };
+    let made = cx.update(|cx| {
+        cx.open_window(options, |window, cx| {
+            window.defer(cx, |window, _| window.remove_window());
+            cx.new(|_| gpui::Empty)
+        })
+    });
+    if let Err(e) = made.await {
+        not_opened(&e);
+    }
+}
+
+/// Where the main window is: x, y, width, height, and 1 when maximised.
+pub fn main_place() -> Option<Vec<f32>> {
+    let place = MAIN_PLACE.get()?;
+    let at = place.get_bounds();
+    let full = matches!(place, WindowBounds::Maximized(_));
+    Some(vec![at.origin.x.into(), at.origin.y.into(), at.size.width.into(), at.size.height.into(), f32::from(full)])
+}
+
+/// The main window opens in the size that `main_place` found.
+pub fn open_at(at: &[f32]) {
+    let bounds = Bounds::new(point(px(at[0]), px(at[1])), size(px(at[2]), px(at[3])));
+    MAIN_PLACE.set(Some(if at[4] == 1.0 { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }));
 }
 
 /// Ask the desktop for the hotkeys, once. It can show the person a question then, and a window of
@@ -166,16 +207,7 @@ pub fn minimised(_: isize) -> bool {
 
 pub fn hide(hwnd: isize) {
     later(move |cx| {
-        with(hwnd, cx, |window, _| {
-            if hwnd == MAIN {
-                MAIN_WINDOW.with_borrow_mut(|m| {
-                    if let Some(m) = m {
-                        m.bounds = Some(window.window_bounds());
-                    }
-                });
-            }
-            window.remove_window();
-        });
+        with(hwnd, cx, |window, _| window.remove_window());
         if hwnd == MAIN {
             MAIN_HANDLE.set(None);
             MAIN_OPEN.store(false, Ordering::SeqCst);
@@ -187,9 +219,9 @@ pub fn hide(hwnd: isize) {
 pub fn raise_window(hwnd: isize) {
     later(move |cx| {
         if hwnd == MAIN && !MAIN_OPEN.load(Ordering::SeqCst) {
-            MAIN_WINDOW.with_borrow_mut(|m| {
-                if let Some(m) = m.as_mut().filter(|_| !OPENING.swap(true, Ordering::SeqCst)) {
-                    (m.open)(m.bounds.take(), cx);
+            MAIN_WINDOW.with_borrow(|open| {
+                if let Some(open) = open.as_ref().filter(|_| !OPENING.swap(true, Ordering::SeqCst)) {
+                    open(MAIN_PLACE.get(), cx);
                 }
             });
             return;

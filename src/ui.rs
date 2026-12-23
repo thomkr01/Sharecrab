@@ -325,8 +325,9 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
 #[cfg(not(windows))]
 fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>, opens: Opens) {
     window::start(cx);
-    // Its size comes back after an update; the desktop chooses the place.
-    let size = if let Opens::At(p, _) = &opens { (p[2], p[3]) } else { size };
+    if let Opens::At(p, _) = &opens {
+        window::open_at(p);
+    }
     let app = cx.new(|cx| App::new(window::MAIN, cx, shared, rx, shot));
     let kept = app.clone();
     let opened = move |window: &mut Window, cx: &mut Cx| {
@@ -342,6 +343,9 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
     if std::env::args().any(|a| a == "--after-update") {
         // The update waits for this, and then that the window's loop has run for a second.
         cx.spawn(async move |cx| {
+            if hidden {
+                window::try_one(cx).await;
+            }
             while !hidden && !visible(window::MAIN) {
                 cx.background_executor().timer(Duration::from_millis(20)).await;
             }
