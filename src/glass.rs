@@ -9,7 +9,6 @@
 //! - `draw`: the glass drawn from that.
 //! - `live`: keeps a window's glass up to date.
 
-#[cfg(windows)]
 pub mod canvas;
 #[cfg(windows)]
 mod draw;
@@ -19,11 +18,11 @@ mod film;
 mod live;
 mod layered;
 mod looks;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests;
 
 #[cfg(target_os = "linux")]
-pub use crate::sys::glass::{missing, only_tone, panes, Live, Sample};
+pub use crate::sys::glass::{missing, only_tone, panes, sample, Live, Sample};
 #[cfg(windows)]
 pub use draw::Sample;
 #[cfg(windows)]
@@ -44,6 +43,12 @@ pub enum State {
 #[cfg(windows)]
 pub fn only_tone() -> bool {
     false
+}
+
+/// Small pictures of glass over this one.
+#[cfg(windows)]
+pub fn sample(_: &gpui::Window, behind: &image::RgbaImage) -> windows::core::Result<Sample> {
+    Sample::new(behind)
 }
 
 /// What the window itself draws of the glass: nothing, it is on a layer of its own.
@@ -114,7 +119,6 @@ pub struct Pane {
 }
 
 impl Pane {
-    #[cfg(windows)]
     fn within(mut self, w: f32, h: f32) -> Pane {
         for (at, whole) in self.area[2..].iter_mut().zip([w, h]) {
             if *at <= 0.0 {
@@ -176,8 +180,8 @@ pub fn missing() -> Option<&'static str> {
     None
 }
 
-/// Let what lies behind a window's own picture through, or not.
+/// Let what lies behind a window's own picture through, or not. (On Linux, the glass is part of that picture.)
 pub fn open(window: &gpui::Window, on: bool) {
     use gpui::WindowBackgroundAppearance::{Blurred, Opaque, Transparent};
-    window.set_background_appearance(if !on { Opaque } else if only_tone() { Blurred } else { Transparent });
+    window.set_background_appearance(if !on { Opaque } else if only_tone() { Blurred } else if cfg!(windows) { Transparent } else { Opaque });
 }

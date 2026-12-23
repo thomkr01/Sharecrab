@@ -70,7 +70,7 @@ impl GlassSamples {
         let size = [w, h].map(|v| (v * scale).round() as u32);
         let known = self.made.get(id).filter(|m| m.0 == dress.look).map(|m| m.1.clone());
         let picture = known.or_else(|| {
-            let sample = self.drawn_by.get_or_insert_with(|| Sample::new(&backdrop((LARGE_SIZE.0 * scale) as u32, (LARGE_SIZE.1 * scale) as u32)).map_err(|e| crate::applog::line(&format!("The glasses can't be shown: {e}"))).ok());
+            let sample = self.drawn_by.get_or_insert_with(|| glass::sample(window, &backdrop((LARGE_SIZE.0 * scale) as u32, (LARGE_SIZE.1 * scale) as u32)).map_err(|e| crate::applog::line(&format!("The glasses can't be shown: {e}"))).ok());
             let made = render_image(sample.as_mut()?.picture(&dress.look, (size[0], size[1])).ok()?);
             self.old.extend(self.made.insert(id.to_string(), (dress.look.clone(), made.clone())).map(|m| m.1));
             Some(made)
@@ -143,7 +143,7 @@ impl App {
             return div();
         }
         let failed = match self.glass.as_ref().map(|g| g.state()) {
-            Some(State::Failed(why)) => Some(format!("Windows gives no picture of what is behind the window: {why}")),
+            Some(State::Failed(why)) => Some(format!("There is no picture of what is behind the window: {why}")),
             _ => None,
         };
         let why = self.no_glass.map(String::from).or(failed);

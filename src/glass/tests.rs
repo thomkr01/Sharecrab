@@ -1,7 +1,10 @@
 //! What the glass looks like, on every system the same.
 
+#[cfg(target_os = "linux")]
+use crate::sys::glass::sample_over;
 use super::{Glass, Look, Pane};
 
+#[cfg(windows)]
 fn sample_over(behind: &image::RgbaImage) -> windows::core::Result<super::Sample> {
     super::Sample::new(behind)
 }

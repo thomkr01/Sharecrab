@@ -57,7 +57,8 @@ pub struct Live {
 
 impl Live {
     /// `changed` is called on the glass's own thread after each change of the state.
-    pub fn new(hwnd: isize, look: Look, changed: impl Fn() + Send + 'static) -> Option<Live> {
+    pub fn new(window: &gpui::Window, look: Look, changed: impl Fn() + Send + 'static) -> Option<Live> {
+        let hwnd = crate::sys::window::hwnd_of(window);
         let news = News::new()?;
         let (orders, inbox) = mpsc::channel();
         let state = Arc::new(Mutex::new(State::Waiting));
@@ -75,6 +76,11 @@ impl Live {
             .spawn(move || Glass { hwnd: HWND(hwnd as _), news: its, look, drawing: None, film: None, screen: Default::default(), at: RECT::default(), drawn: false }.run(inbox, tell))
             .ok()?;
         Some(Live { orders, news, state, told })
+    }
+
+    /// Whether it is the glass of this window. (Windows' main window stays the same.)
+    pub fn is_of(&self, _: &gpui::Window) -> bool {
+        true
     }
 
     pub fn state(&self) -> State {

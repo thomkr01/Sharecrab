@@ -454,11 +454,12 @@ impl App {
     fn glass_behind(&mut self, s: &Settings, window: &mut Window) -> Option<crate::glass::Dress> {
         use crate::glass;
         let dress = (s.glass && self.no_glass.is_none() && self.shot.is_none()).then(|| glass::dress(&glass::in_use(s).drawn(), &palette(glass::dark(s), theme()), GLASS_MENU - 5.0, window.scale_factor()));
+        self.glass.take_if(|g| !g.is_of(window));
         match (&mut self.glass, &dress) {
             (Some(live), Some(d)) => live.look(d.look.clone()),
             (None, Some(d)) => {
                 let wake = self.shared.wake.clone();
-                self.glass = glass::Live::new(self.hwnd, d.look.clone(), move || wake.wake());
+                self.glass = glass::Live::new(window, d.look.clone(), move || wake.wake());
             }
             (_, None) => {
                 // (Its layer goes only after the window was drawn solid.)
