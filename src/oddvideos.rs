@@ -1,7 +1,8 @@
 //! Test files that few programs make, and what reading and converting makes of them.
 
 use crate::convert;
-use crate::playback::tests::*;
+use crate::icons::Room;
+use crate::playback::{tests::*, Output, View};
 use crate::rec_native::mf;
 use std::path::{Path, PathBuf};
 use symphonia::core::codecs::{audio::well_known::CODEC_ID_AAC, video::well_known::CODEC_ID_H264, CodecParameters};
@@ -25,6 +26,8 @@ fn real(id: u32, v: f64) -> Vec<u8> {
 /// A track for `mkv`: what it is, and its packets with their times in milliseconds.
 struct Track {
     head: Vec<u8>,
+    /// H.264's description of the pictures, as it's put before a picture.
+    first: Vec<u8>,
     packets: Vec<(i64, Vec<u8>)>,
 }
 
@@ -35,10 +38,19 @@ fn stored(file: &Path, more: &[u8]) -> Vec<Track> {
     let mut reader = symphonia::default::get_probe().probe(&Hint::new(), source, Default::default(), Default::default()).unwrap();
     let mut out = Vec::new();
     for t in reader.tracks() {
+        let mut inline = Vec::new();
         let head = match t.codec_params.as_ref().unwrap() {
             CodecParameters::Video(v) => {
                 let h264 = v.codec == CODEC_ID_H264;
                 let first = v.extra_data.first().map(|e| e.data.to_vec()).filter(|_| h264);
+                // (One of each, with lengths of 2 bytes there and of 4 bytes in a packet.)
+                if let Some(d) = &first {
+                    let long = usize::from(d[6]) << 8 | usize::from(d[7]);
+                    for unit in [&d[6..8 + long], &d[9 + long..]] {
+                        inline.extend([0, 0]);
+                        inline.extend(unit);
+                    }
+                }
                 let (w, h) = (v.width.unwrap(), v.height.unwrap());
                 let look = [num(0xB0, w.into()), num(0xBA, h.into()), more.to_vec()].concat();
                 [num(0x83, 1), el(0x86, if h264 { b"V_MPEG4/ISO/AVC" } else { b"V_VP9" }), first.map_or(Vec::new(), |f| el(0x63A2, &f)), el(0xE0, &look)].concat()
@@ -50,7 +62,7 @@ fn stored(file: &Path, more: &[u8]) -> Vec<Track> {
             }
             _ => panic!("another kind of track"),
         };
-        out.push((t.id, t.time_base.unwrap(), Track { head, packets: Vec::new() }));
+        out.push((t.id, t.time_base.unwrap(), Track { head, first: inline, packets: Vec::new() }));
     }
     while let Ok(Some(p)) = reader.next_packet() {
         let (_, clock, track) = out.iter_mut().find(|t| t.0 == p.track_id).unwrap();
@@ -75,11 +87,49 @@ fn mkv(file: &Path, tracks: &[Track]) {
     std::fs::write(file, [el(0x1A45_DFA3, &first), el(0x1853_8067, &body)].concat()).unwrap();
 }
 
+/// The pictures of a file as B,G,R,X, each way they are read.
+fn seen(file: &Path) -> Vec<(&'static str, Vec<(f64, u32, u32, Vec<u8>)>)> {
+    let mut all = Vec::new();
+    let mut way = |name: &'static str, run: &dyn Fn(&mut dyn FnMut(f64, Output) -> bool) -> Result<(), String>| {
+        let mut pictures = Vec::new();
+        let done = run(&mut |t, out| {
+            match out {
+                Output::Picture { width, height, bgra, .. } => pictures.push((t, width, height, bgra)),
+                Output::Card(p) => {
+                    let (w, px) = from_card(&p);
+                    pictures.push((t, w, px.len() as u32 / 4 / w, px));
+                }
+                _ => {}
+            }
+            true
+        });
+        assert_eq!(done, Ok(()), "{name}");
+        all.push((name, pictures));
+    };
+    way("played", &|e| crate::playback::play_for(&View::default(), file, 0., e));
+    way("by Windows", &|e| mf::play_for(&View::default(), file, 0., e));
+    way("on the card", &|e| mf::play_for(&View::new(mf::shared_device().and_then(crate::sys::card::shared), Room::default()), file, 0., e));
+    way("without a card", &|e| mf::play_soft(file, e));
+    way("for tools", &|e| {
+        mf::decode_from(file, 0, |mut px, w, h, t| {
+            px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+            e(t as f64 / 1e7, Output::Picture { width: w, height: h, bgra: px, whole: (w, h) })
+        })
+    });
+    all
+}
+
 fn made(file: &Path, format: convert::Format, width: u32) -> PathBuf {
     let to = file.with_extension(format!("made.{}", format.ext()));
     let said = convert::convert(file, &to, &convert::Options { format, quality: 3, width, start: 0., end: 0., fps: 10., sound: true, ffmpeg: None });
     println!("{format:?}: {said:?}");
     to
+}
+
+/// The colour at a place given in thousandths of the sides.
+fn at((_, w, h, px): &(f64, u32, u32, Vec<u8>), x: u32, y: u32) -> [u8; 3] {
+    let p = &px[((h * y / 1000 * w + w * x / 1000) * 4) as usize..][..3];
+    [p[2], p[1], p[0]]
 }
 
 const THREE: [[u8; 3]; 3] = [[200, 80, 60], [60, 160, 80], [50, 70, 190]];
@@ -164,4 +214,71 @@ fn no_half_file_stays() {
     assert!(working);
     assert_eq!(beside, ["temp", "video.mp4"]);
     assert!(half.len() == 1 && half[0].starts_with(crate::imgtools::MADE), "{half:?}");
+}
+
+/// The pictures of these files one after the other in one file.
+fn joined(files: &[PathBuf]) -> PathBuf {
+    let mut all: Vec<Track> = Vec::new();
+    for file in files {
+        for mut t in stored(file, &[]) {
+            let after = all.first().map_or(0, |a| a.packets.last().unwrap().0 + 33);
+            for p in &mut t.packets {
+                p.0 += after;
+                p.1.splice(..0, t.first.clone());
+            }
+            if after == 0 { all.push(t) } else { all[0].packets.extend(t.packets) }
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+    let to = temp("joined").with_extension("mkv");
+    mkv(&to, &all);
+    to
+}
+
+/// All pictures are there, whole and in their colours. Where they stay the first size, one of
+/// another shape has black beside it.
+#[test]
+fn a_video_can_change_its_size() {
+    const PART: usize = 8;
+    let _s = mf::Session::start().unwrap();
+    for (sizes, vp9) in [([(640, 368), (1280, 736)], false), ([(1280, 736), (640, 368)], false), ([(640, 368), (368, 640)], false), ([(320, 240), (640, 480)], true), ([(640, 368), (368, 640)], true)] {
+        let parts = sizes.map(|(w, h)| {
+            let file = temp("part");
+            exact_pictures(&file, w, h, PLAIN, &[Look { colours: &THREE, ..HD }; PART]);
+            if !vp9 {
+                return file;
+            }
+            let webm = made(&file, convert::Format::Vp9, 0);
+            std::fs::remove_file(file).unwrap();
+            webm
+        });
+        let file = joined(&parts);
+        let check = |what: &str, pictures: &[(f64, u32, u32, Vec<u8>)]| {
+            let what = format!("{sizes:?} {vp9} {what}");
+            assert_eq!(pictures.len(), 2 * PART, "{what}");
+            for (n, p) in pictures.iter().enumerate() {
+                let is = sizes[n / PART];
+                let size = (p.1, p.2);
+                assert!(size == is || size == sizes[0], "{what} {n}: {size:?}");
+                // How much of the width is the picture.
+                let part = (is.0 * size.1 * 1000 / is.1 / size.0).min(1000);
+                let near = |c: [u8; 3], to: [u8; 3]| (0..3).all(|i| c[i].abs_diff(to[i]) < 25);
+                let colours = [20, 500, 980].map(|x| at(p, 500 - part / 2 + x * part / 1000, 500));
+                assert!((0..3).all(|i| near(colours[i], THREE[i])), "{what} {n}: {colours:?}");
+                assert!(part > 990 || [10, 990].iter().all(|&x| near(at(p, x, 500), [0; 3])), "{what} {n}");
+            }
+        };
+        for (way, pictures) in seen(&file) {
+            check(way, &pictures);
+        }
+        for f in [convert::Format::H264, convert::Format::Vp9] {
+            let to = made(&file, f, 0);
+            check(&format!("{f:?}"), &seen(&to)[3].1);
+            std::fs::remove_file(to).unwrap();
+        }
+        let gif = made(&file, convert::Format::Gif, 0);
+        assert_eq!(image::open(&gif).unwrap().into_rgb8().dimensions(), sizes[0]);
+        std::fs::remove_file(gif).unwrap();
+        std::fs::remove_file(file).unwrap();
+    }
 }

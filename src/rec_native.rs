@@ -786,15 +786,14 @@ pub(crate) mod mf {
             let native = reader.GetNativeMediaType(vs, 0).map_err(e)?;
             let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(30u64 << 32 | 1);
             let fps = (((rate >> 32) as f64 / (rate & 0xFFFF_FFFF).max(1) as f64).round() as u32).clamp(1, 240);
-            let mut pictures = Pictures::ask(&reader, vs, true, crate::mp4meta::turn(from)).map_err(|x| format!("This video can't be read: {x}"))?;
-            if let Some((x, y, w, h)) = edit.crop {
-                let all = pictures.size();
-                if w == 0 || h == 0 || x + w > all.0 || y + h > all.1 {
-                    return Err("that part isn't inside the picture".into());
-                }
-                pictures.area = pictures.stored((x, y, w, h));
+            // (A picture that is kept for later also keeps what was true for it.)
+            let mut pictures = std::rc::Rc::new(Pictures::ask(&reader, vs, true, crate::mp4meta::turn(from)).map_err(|x| format!("This video can't be read: {x}"))?);
+            let all = pictures.size();
+            let part = edit.crop.unwrap_or((0, 0, all.0, all.1));
+            let (x, y, w, h) = part;
+            if w == 0 || h == 0 || x + w > all.0 || y + h > all.1 {
+                return Err("that part isn't inside the picture".into());
             }
-            let (w, h) = pictures.size();
             let parts = if edit.parts.is_empty() { vec![(start, i64::MAX, 0)] } else { edit.parts.clone() };
             let mut audio = if sound { crate::soundtracks::Tracks::open(&reader, from) } else { Default::default() };
             // Even sizes (the encoders need them), never wider than asked.
@@ -828,7 +827,7 @@ pub(crate) mod mf {
             let mut open = 1 + audio.count();
             let mut at = 0i64;
             let mut held: Option<(Vec<u8>, i64)> = None;
-            let mut shown: Shown<IMFSample> = Shown::new(&parts);
+            let mut shown: Shown<(IMFSample, std::rc::Rc<Pictures>)> = Shown::new(&parts);
             while open > 0 {
                 let Some((idx, flags, time, sample)) = next_sample(&reader, at)? else { break };
                 at = at.max(time);
@@ -836,6 +835,12 @@ pub(crate) mod mf {
                 let time = time - if video { late } else { audio.late(idx) };
                 let over = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
                 let ended = over || (end > start && time >= end);
+                if video && flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                    let now = pictures.again(&reader, vs).map_err(e)?;
+                    if (now.w, now.h) != (pictures.w, pictures.h) {
+                        pictures = now.into();
+                    }
+                }
                 if video {
                     // Pictures before the start (decoding begins at the key picture before it).
                     // (Where the first part begins with a picture from before it, its sound begins there too.)
@@ -843,10 +848,11 @@ pub(crate) mod mf {
                         base = Some((parts[0].0, 0));
                     }
                     let when = if over { i64::MAX } else { time };
-                    for (s, source, new) in shown.at(when, sample.clone().filter(|_| !over)) {
+                    let picture = sample.clone().filter(|_| !over).map(|s| (s, pictures.clone()));
+                    for ((s, pictures), source, new) in shown.at(when, picture) {
                         edit.at.store(new.max(0), std::sync::atomic::Ordering::Relaxed);
                         let b = base.get_or_insert((source, new)).1;
-                        let mut px = pictures.bgrx(&s)?;
+                        let mut px = cut(fit(pictures.bgrx(&s)?, pictures.size(), all)?, all.0, part);
                         if (ow, oh) != (w, h) {
                             let img = image::RgbaImage::from_raw(w, h, px).ok_or("bad picture")?;
                             px = image::imageops::resize(&img, ow, oh, image::imageops::FilterType::Lanczos3).into_raw();
@@ -2150,19 +2156,6 @@ pub(crate) mod mf {
             crate::gpu::turned_size((self.whole.2, self.whole.3), self.turn)
         }
 
-        /// Where a part of the upright picture is stored.
-        fn stored(&self, (x, y, w, h): (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
-            let (left, top, aw, ah) = self.area;
-            let (x, y) = match self.turn {
-                1 => (y, ah - x - w),
-                2 => (aw - x - w, ah - y - h),
-                3 => (aw - y - h, x),
-                _ => (x, y),
-            };
-            let (w, h) = crate::gpu::turned_size((w, h), self.turn);
-            (left + x, top + y, w, h)
-        }
-
         /// The part of a picture that is shown, upright, as solid B,G,R,X.
         fn bgrx(&self, sample: &IMFSample) -> Result<Vec<u8>, String> {
             let px = match &self.own {
@@ -2207,8 +2200,12 @@ pub(crate) mod mf {
     /// of 90 rows come out as 96), and the file says which part is the picture. (x, y, w, h).
     fn shown_area(reader: &IMFSourceReader, stream: u32, t: &IMFMediaType, w: u32, h: u32) -> (u32, u32, u32, u32) {
         unsafe {
-            // The stored type says it (the decoded one often doesn't), else the decoded one.
-            let native = reader.GetNativeMediaType(stream, 0).ok();
+            // The stored type says it (the decoded one often doesn't), else the decoded one. But the
+            // stored one is only about the first pictures of a video that changes their size.
+            // (Whole blocks are of 16 to 64 pixels.)
+            let blocks = |(of, now): &(u32, u32)| of == now || [16, 32, 64].iter().any(|b| of.next_multiple_of(*b) == *now);
+            let about = |t: &IMFMediaType| t.GetUINT64(&MF_MT_FRAME_SIZE).is_ok_and(|s| [((s >> 32) as u32, w), (s as u32, h)].iter().all(blocks));
+            let native = reader.GetNativeMediaType(stream, 0).ok().filter(about);
             for ty in native.iter().chain(std::iter::once(t)) {
                 let mut a = MFVideoArea::default();
                 let buf = std::slice::from_raw_parts_mut(&mut a as *mut MFVideoArea as *mut u8, std::mem::size_of::<MFVideoArea>());
@@ -2224,19 +2221,6 @@ pub(crate) mod mf {
         }
     }
 
-    #[test]
-    fn a_part_is_found_in_turned_pictures() {
-        let px: Vec<u8> = (0..20 * 12u32).flat_map(u32::to_le_bytes).collect();
-        for turn in 0..4 {
-            let area = (2, 1, 16, 10);
-            let pictures = Pictures { w: 20, h: 12, stride: 80, area, own: None, coded: (20, 12), whole: area, want: None, turn };
-            let part = (3, 4, 5, 2);
-            let stored = pictures.stored(part);
-            let upright = crate::gpu::turned(cut(px.clone(), 20, area), 16, turn);
-            assert_eq!(crate::gpu::turned(cut(px.clone(), 20, stored), stored.2 as usize, turn), cut(upright, pictures.size().0, part), "{turn}");
-        }
-    }
-
     /// Cut 4-byte pixels to an area.
     fn cut(px: Vec<u8>, w: u32, area: (u32, u32, u32, u32)) -> Vec<u8> {
         let (x, y, cw, ch) = area;
@@ -2249,6 +2233,27 @@ pub(crate) mod mf {
             out.extend_from_slice(&px[at..at + (cw * 4) as usize]);
         }
         out
+    }
+
+    /// A picture of 4-byte pixels at another size: all of it is seen, with black beside it when the
+    /// shape is another one. (Some videos change the size of their pictures, what's made of them can't.)
+    fn fit(px: Vec<u8>, (w, h): (u32, u32), to: (u32, u32)) -> Result<Vec<u8>, String> {
+        use image::imageops;
+        if (w, h) == to {
+            return Ok(px);
+        }
+        let img = image::RgbaImage::from_raw(w, h, px).ok_or("bad picture")?;
+        let k = (to.0 as f64 / w as f64).min(to.1 as f64 / h as f64);
+        // (Two pixels less than all of a side is how sizes are rounded.)
+        let side = |v: u32, most: u32| Some((v as f64 * k).round() as u32).filter(|s| s + 2 < most).unwrap_or(most).max(1);
+        let (w, h) = (side(w, to.0), side(h, to.1));
+        let img = imageops::resize(&img, w, h, imageops::FilterType::Lanczos3);
+        if (w, h) == to {
+            return Ok(img.into_raw());
+        }
+        let mut all = image::RgbaImage::from_pixel(to.0, to.1, image::Rgba([0, 0, 0, 255]));
+        imageops::replace(&mut all, &img, ((to.0 - w) / 2).into(), ((to.1 - h) / 2).into());
+        Ok(all.into_raw())
     }
 
     /// A video's decoder, kept open: its pictures from wherever asked, upright and in the screen's
@@ -2354,18 +2359,22 @@ pub(crate) mod mf {
 
     const STILL: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
-    /// Like `decode`, from `start` (100 ns), for as long as `each` says so.
+    /// Like `decode`, from `start` (100 ns), for as long as `each` says so. All pictures are as large
+    /// as the first one.
     pub fn decode_from(path: &std::path::Path, start: i64, mut each: impl FnMut(Vec<u8>, u32, u32, i64) -> bool) -> Result<(), String> {
         let mut video = Stills::open(path, false, &Default::default())?;
         if start > 0 {
             video.jump(start)?;
         }
+        let mut first = None;
         while let Some((sample, time)) = video.read()? {
-            let (w, h, mut rgba) = video.picture(&sample)?;
+            let (w, h, rgba) = video.picture(&sample)?;
+            let size = *first.get_or_insert((w, h));
+            let mut rgba = fit(rgba, (w, h), size)?;
             for p in rgba.chunks_exact_mut(4) {
                 p.swap(0, 2);
             }
-            if !each(rgba, w, h, time) {
+            if !each(rgba, size.0, size.1, time) {
                 break;
             }
         }
