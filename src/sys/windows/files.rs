@@ -187,6 +187,16 @@ pub fn recycle(path: &Path, owner: isize) -> bool {
     }
 }
 
+/// This program, to start it again with other arguments.
+pub fn own_program() -> std::io::Result<std::path::PathBuf> {
+    std::env::current_exe()
+}
+
+/// The program that is in this one's place now. (The setup replaces it only when no copy runs.)
+pub fn program_now() -> std::io::Result<std::path::PathBuf> {
+    std::env::current_exe()
+}
+
 /// What the program keeps beside its settings: %LOCALAPPDATA%\Sharecrab.
 pub fn program_folder() -> std::path::PathBuf {
     std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join(crate::APP_NAME)

@@ -1139,7 +1139,7 @@ pub(crate) mod viewer {
     /// `instead`: the window it takes the place of, and that one's place from before it filled the screen.
     fn launch(path: &Path, instead: Option<(isize, Place)>) -> std::io::Result<std::process::Child> {
         let instead = instead.map(|(w, p)| [w.to_string(), p.map(|n| n.to_string()).join(",")]);
-        std::env::current_exe()
+        crate::sys::files::own_program()
             .and_then(|exe| std::process::Command::new(exe).arg("--view").arg(path).args(instead.into_iter().flatten()).spawn())
     }
 
@@ -1185,7 +1185,7 @@ pub(crate) mod viewer {
     fn edit(path: &Path) {
         if let Some(app) = HERE.get() {
             app.send(crate::tasks::Event::EditFile(path.to_path_buf()));
-        } else if let Ok(exe) = std::env::current_exe() {
+        } else if let Ok(exe) = crate::sys::files::program_now() {
             let _ = std::process::Command::new(exe).arg("--edit").arg(path).spawn();
         }
     }
@@ -1340,7 +1340,7 @@ pub(crate) mod viewer {
         use std::io::Read;
         use std::process::{Command, Stdio};
         const DAMAGED: &str = "This picture is damaged or too large";
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = crate::sys::files::own_program().map_err(|e| e.to_string())?;
         let mut other = Command::new(exe).arg("--decode").arg(path).args(still.then_some("--still")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
         let mut from = other.stdout.take().ok_or("No output")?;
         let mut read = || -> Result<Vec<Frame>, String> {

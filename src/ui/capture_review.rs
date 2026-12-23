@@ -96,7 +96,7 @@ fn read(mut reader: impl Read) -> Option<Review> {
 }
 
 pub fn ask(original: &RgbaImage, steps: &Steps, dark: bool) -> io::Result<Option<Steps>> {
-    let mut child = Command::new(std::env::current_exe()?)
+    let mut child = Command::new(crate::sys::files::own_program()?)
         .arg("--capture-review")
         .stdin(Stdio::piped())
         .stdout(if cfg!(windows) { Stdio::inherit() } else { Stdio::piped() })

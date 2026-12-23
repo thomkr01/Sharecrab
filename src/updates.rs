@@ -36,7 +36,7 @@ pub const BUILT_AT: &str = match option_env!("SHARECRAB_BUILT_AT") {
 /// This program's own SHA-256 (an installed copy is a byte-for-byte copy of its setup).
 pub fn own_sha256() -> &'static str {
     static OWN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    OWN.get_or_init(|| std::env::current_exe().ok().and_then(|p| std::fs::read(p).ok()).map(|b| sha256_hex(&b)).unwrap_or_default())
+    OWN.get_or_init(|| crate::sys::files::own_program().ok().and_then(|p| std::fs::read(p).ok()).map(|b| sha256_hex(&b)).unwrap_or_default())
 }
 
 /// This version's release notes, as the publisher made them from the commits' Changelog lines

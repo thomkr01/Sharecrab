@@ -27,6 +27,21 @@ pub fn working_folder() -> PathBuf {
     made().unwrap_or_else(|_| std::env::temp_dir())
 }
 
+/// This program, to start it again with other arguments. After an update or an installation another one
+/// is in its place, but the system still has this one until it ends.
+pub fn own_program() -> io::Result<PathBuf> {
+    let path = std::env::current_exe()?;
+    Ok(if path.exists() { path } else { "/proc/self/exe".into() })
+}
+
+/// The program that is in this one's place now: after an update, the new one.
+pub fn program_now() -> io::Result<PathBuf> {
+    // (That is how the system names the file of a program that was replaced.)
+    let path = std::env::current_exe()?;
+    let now = path.as_os_str().as_bytes().strip_suffix(b" (deleted)").map(|p| PathBuf::from(std::ffi::OsStr::from_bytes(p)));
+    now.filter(|p| p.exists()).map_or_else(own_program, Ok)
+}
+
 /// What the program keeps beside its settings.
 pub fn program_folder() -> PathBuf {
     local_folder().unwrap_or_else(std::env::temp_dir)

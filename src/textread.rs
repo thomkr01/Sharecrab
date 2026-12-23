@@ -29,7 +29,7 @@ struct Other {
 
 impl Other {
     fn start() -> std::io::Result<Other> {
-        let mut process = Command::new(std::env::current_exe()?).arg("--read-text").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut process = Command::new(crate::sys::files::own_program()?).arg("--read-text").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
         let (Some(paths), Some(out)) = (process.stdin.take(), process.stdout.take()) else { return Err(std::io::ErrorKind::BrokenPipe.into()) };
         let (send, answers) = std::sync::mpsc::channel();
         // (Its own thread, so that waiting for an answer can be broken off. It ends with the process.)
