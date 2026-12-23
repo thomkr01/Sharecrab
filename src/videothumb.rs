@@ -1,5 +1,5 @@
 //! What a video looks like in a list: its first picture (a later one when that's black), how long
-//! it is and how big. Read through Windows' own video system.
+//! it is and how big.
 
 use image::RgbaImage;
 use std::path::Path;
@@ -46,20 +46,16 @@ impl Facts {
 }
 
 /// Where to look, in seconds, while the picture before is black.
-#[cfg(windows)]
 const LOOKS: [f64; 3] = [0.0, 1.0, 3.0];
 /// Video times are counted in 100 ns.
-#[cfg(windows)]
 const S: f64 = 10_000_000.0;
 
 /// Hardly anything in it: a fade in, or a screen not drawn yet.
-#[cfg(any(windows, test))]
 fn black(img: &RgbaImage) -> bool {
     img.pixels().step_by(97).all(|p| p[0].max(p[1]).max(p[2]) < 24)
 }
 
 /// The picture to show for a video, with the video's facts.
-#[cfg(windows)]
 pub fn read(path: &Path) -> Option<(RgbaImage, Facts)> {
     use crate::rec_native::mf;
     let _s = mf::Session::start().ok()?;
@@ -87,11 +83,6 @@ pub fn read(path: &Path) -> Option<(RgbaImage, Facts)> {
     Some((picture, facts))
 }
 
-#[cfg(not(windows))]
-pub fn read(_: &Path) -> Option<(RgbaImage, Facts)> {
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,7 +105,6 @@ mod tests {
     }
 
     /// A video made here: the picture read is the first one with something in it.
-    #[cfg(windows)]
     #[test]
     fn a_black_start_is_passed_over() {
         let dir = std::env::temp_dir().join(format!("sharecrab-videothumb-{}", crate::naming::random_u64()));

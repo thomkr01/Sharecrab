@@ -61,7 +61,6 @@ impl Frames {
     }
 
     /// For a picture or two: without the graphics card, which takes longer to get ready and more memory.
-    #[cfg(windows)]
     pub fn plain(path: &std::path::Path) -> Result<Frames, String> {
         Self::on(path, false, &Room::default())
     }
