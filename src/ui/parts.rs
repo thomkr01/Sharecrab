@@ -6,13 +6,14 @@ use crate::thumbs::{Thumb, Thumbs};
 
 /// The top of a page: its icon and title, and what's on the right.
 pub(crate) fn page_bar(i: &str, title: String, right: Vec<AnyElement>) -> Div {
-    row()
+    // (In a narrow window the button goes to a line of its own.)
+    wrap()
         .flex_none()
-        .h(px(32.0))
+        .min_h(px(32.0))
         .pl(px(2.0))
         .pr(px(8.0))
         .child(icon(i, 20.0, pal().accent))
-        .child(text(title).text_size(px(22.0)).line_height(px(28.0)).flex_1().min_w_0().truncate())
+        .child(text(title).text_size(px(22.0)).line_height(px(28.0)).flex_1().min_w(px(130.0)).truncate())
         .children(right)
 }
 

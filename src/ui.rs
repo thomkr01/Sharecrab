@@ -60,11 +60,6 @@ const SETTINGS: [SettingsPart; 14] = [
     SettingsPart { icon: "\u{E946}", name: "About", words: "version updates update github test versions download install notify notification licence star report releases what's new", show: Part::Page(Page::About), also: None, gap: false },
 ];
 
-/// The name over what Settings shows.
-fn settings_title(name: &'static str) -> Div {
-    text(name).text_size(px(22.0)).line_height(px(28.0)).mb(px(10.0))
-}
-
 /// This page is shown inside Settings.
 fn in_settings(p: Page) -> bool {
     matches!(p, Page::AppSettings | Page::TaskSettings) || SETTINGS.iter().any(|c| c.show == Part::Page(p))
@@ -1782,7 +1777,7 @@ impl App {
         }
         let pages = SETTINGS.map(|c| (c.name, c.words));
         let hits = setsearch::find(&self.settings_search, &pages, &self.settings_found);
-        let mut body = col().child(settings_title("Search results"));
+        let mut body = col();
         if hits.is_empty() {
             body = body.child(weak("Nothing found."));
         }
@@ -1838,13 +1833,16 @@ impl App {
             });
             list = list.child(page_row(c.name, i as f32 / (SETTINGS.len() - 1) as f32, c.icon, c.name, i == cur && !searching).on_click(move |_, w, cx| go(w, cx)));
         }
+        let (top_icon, top_name) = if searching { ("\u{E721}", "Search results") } else { (SETTINGS[cur].icon, SETTINGS[cur].name) };
+        self.tidy_nav();
+        let top = page_bar(top_icon, top_name.to_string(), vec![self.back_button(cx)]);
         let body = if searching {
             self.settings_results(s, window, cx)
         } else {
             self.settings_found.clear();
             let part = &SETTINGS[cur];
             setsearch::top();
-            let mut body = col().child(settings_title(part.name)).child(self.settings_part(part.show, s, window, cx));
+            let mut body = col().child(self.settings_part(part.show, s, window, cx));
             if let Some((more, heading)) = part.also {
                 body = body.child(strong(heading).text_size(px(16.0)).mt(px(12.0)).mb(px(6.0))).child(self.settings_part(more, s, window, cx));
             }
@@ -1872,8 +1870,18 @@ impl App {
                     .child(search)
                     .child(scroll("settings-list", list)),
             )
-            .child(div().flex_1().min_w_0().h_full().pl(px(16.0)).child(div().relative().size_full().child(right).child(scrollbar("settings-sideways", &self.seen.sideways).sideways())))
+            .child(div().flex_1().min_w_0().h_full().pl(px(16.0)).child(under_bar(top).child(div().relative().flex_1().min_h_0().w_full().child(right).child(scrollbar("settings-sideways", &self.seen.sideways).sideways()))))
             .into_any_element()
+    }
+
+    /// The button on a page's top row that goes back one step.
+    fn back_button(&self, cx: &Context<Self>) -> AnyElement {
+        let to = self.nav.previous().map(|p| p.0).unwrap_or(Page::Home);
+        let same = to == self.page;
+        let label = if same { "Back".to_string() } else { format!("Back to {}", to.title()) };
+        let tip = if same { "Back to how this page was (mouse back button, Esc or Alt+Left)" } else { "Mouse back button, Esc or Alt+Left" };
+        let back = App::on(cx, |app, _, _| app.go_back());
+        bar_button("back", "\u{E72B}", label).on_click(move |_, w, cx| back(w, cx)).tip(tip).into_any_element()
     }
 
     /// A page: a header with its icon and title, then its contents.
@@ -1883,12 +1891,7 @@ impl App {
             return self.settings_view(s, window, cx);
         }
         self.tidy_nav();
-        let to = self.nav.previous().map(|p| p.0).unwrap_or(Page::Home);
-        let label = if to == page { "Back".to_string() } else { format!("Back to {}", to.title()) };
-        let tip = if to == page { "Back to how this page was (mouse back button, Esc or Alt+Left)" } else { "Mouse back button, Esc or Alt+Left" };
-        let back = App::on(cx, |app, _, _| app.go_back());
-        let back = bar_button("back", "\u{E72B}", label).on_click(move |_, w, cx| back(w, cx)).tip(tip);
-        let bar = page_bar(page.icon(), page.title().to_string(), vec![back.into_any_element()]);
+        let bar = page_bar(page.icon(), page.title().to_string(), vec![self.back_button(cx)]);
         // Pages with their own scrolling list use the whole area; the rest scroll as one.
         let whole = matches!(page, Page::History | Page::Editor | Page::Stats);
         let body = self.page_body(page, s, window, cx);
@@ -5652,7 +5655,7 @@ mod pages {
                 // The test build is only there while its window is, and changes nothing in Windows.
                 .when(!cfg!(debug_assertions), |d| {
                     d.child(toggle(cx, "to-tray", "\u{E921}", "Keep running in the tray when closed", "Closing the window leaves Sharecrab by the clock, where its hotkeys keep working.", s.close_to_tray, |s, v| s.close_to_tray = v))
-                        .child(text("Sharecrab Viewer").text_size(px(18.0)).line_height(px(24.0)).mb(px(6.0)))
+                        .child(heading("Sharecrab Viewer"))
                         .child(card_switch("viewer", "\u{E8B9}", "Use the built-in viewer", help, s.internal_viewer, viewer))
                         .children(guide)
                         .child(rule().my(px(8.0)))
