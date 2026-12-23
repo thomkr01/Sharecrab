@@ -39,7 +39,7 @@ Linux.
 | `open` | `open(target)`, `show_in_folder(file)` |
 | `print` | `can()`, `picture(title, image)` |
 | `trash` | `can()`, `put(file)` |
-| `notices` | `can()`, `show(title, text, picture, clicked)` |
+| `notices` | `can()`, `show(title, text, picture, clicked)`, `offer(title, text, button, pressed)` |
 | `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |
 | `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `pressed()`, `Keyboard::give_to(window)` |
 | `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |
@@ -130,9 +130,9 @@ hotkeys on Wayland.
 - KDE reports Ctrl+Shift with a number as bound, but it does not arrive.
 - With `Screenshot`, which is the last way, a screen is not sharp if its scale is not a whole number, or is smaller
   than the largest one.
-- GNOME and KDE let no program copy one part of a screen quickly, and they ask
-  the person before a program turns the wheel. There `screens::can_follow()` and
-  `wheel::can()` are `No`.
+- GNOME and KDE let no program copy one part of a screen quickly. There
+  `screens::can_follow()` is `No`, and a film takes its place. They also ask the
+  person before a program turns the wheel, so `wheel::can()` is `No`.
 - GNOME does not tell a film that its screen was switched off. The last picture
   stays. Look at `screens::list()` if that matters.
 - Wayland does not tell which keys are held, or where the pointer is. There

@@ -3,7 +3,9 @@
 use anyhow::Result;
 use futures_lite::future::block_on;
 use image::{RgbaImage, imageops};
-use notify_rust::{Hint, Image, Notification};
+use notify_rust::{Hint, Image, Notification, Timeout};
+
+use ashpd::zbus;
 
 use super::{portal, session};
 use crate::Can;
@@ -29,14 +31,8 @@ pub fn show(
     picture: Option<&RgbaImage>,
     clicked: impl FnOnce() + Send + 'static,
 ) -> Result<()> {
-    let mut notice = Notification::new();
+    let mut notice = notice(title, text);
     notice
-        .appname("Sharecrab")
-        .icon(crate::APP_ID)
-        .summary(title)
-        // Many desktops read the text as markup.
-        .body(&plain(text))
-        .hint(Hint::DesktopEntry(crate::APP_ID.into()))
         // The name `default` is the click on the message itself.
         .action("default", "Open");
     if let Some(picture) = picture {
@@ -62,6 +58,66 @@ pub fn show(
             });
         })?;
     Ok(())
+}
+
+/// A message with a button, which stays until it is answered or this is dropped.
+pub struct Offer {
+    id: u32,
+}
+
+/// Shows such a message. `pressed` is called for the button and for a click on the message itself, on
+/// a thread of its own. As with [`show`], do not call it on the thread that draws.
+pub fn offer(
+    title: &str,
+    text: &str,
+    button: &str,
+    pressed: impl FnOnce() + Send + 'static,
+) -> Result<Offer> {
+    let shown = notice(title, text)
+        .action("default", button)
+        .action("button", button)
+        .timeout(Timeout::Never)
+        .show()?;
+    let id = shown.id();
+    std::thread::Builder::new()
+        .name("notice".into())
+        .spawn(move || {
+            shown.wait_for_action(|action| {
+                if matches!(action, "default" | "button") {
+                    pressed();
+                }
+            });
+        })?;
+    Ok(Offer { id })
+}
+
+impl Drop for Offer {
+    fn drop(&mut self) {
+        let close = async {
+            let connection = zbus::Connection::session().await?;
+            let name = "org.freedesktop.Notifications";
+            let path = "/org/freedesktop/Notifications";
+            connection
+                .call_method(Some(name), path, Some(name), "CloseNotification", &self.id)
+                .await
+        };
+        if let Err(error) = block_on(close) {
+            // An answered one is gone already.
+            log::debug!("the message stays: {error}");
+        }
+    }
+}
+
+fn notice(title: &str, text: &str) -> Notification {
+    let mut notice = Notification::new();
+    notice
+        .appname("Sharecrab")
+        .icon(crate::APP_ID)
+        .summary(title)
+        // Many desktops read the text as markup.
+        .body(&plain(text))
+        .hint(Hint::DesktopEntry(crate::APP_ID.into()));
+    notice
 }
 
 fn plain(text: &str) -> String {

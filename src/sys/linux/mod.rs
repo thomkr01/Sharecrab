@@ -134,7 +134,7 @@ pub fn shows(name: &str) -> bool {
         "Network monitor" => ping::can(),
         "Print" => opener::can_print(),
         "Pin to screen" => offers(Action::PinRegion),
-        "Scrolling capture" => offers(Action::ScrollingCapture),
+        "Scrolling capture" => scrollui::scrolls(),
         "Actions toolbar" | "Buttons on the toolbar" => offers(Action::ActionsToolbar),
         "Recording bar" => over::can(),
         "Borderless windows" => offers(Action::BorderlessPicker),

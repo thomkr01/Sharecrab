@@ -20,6 +20,10 @@ pub trait System {
     /// Turns the wheel over the page, `NOTCH` for each of its steps: up, or `sideways` to the right.
     /// Below 0 the other way. False: it can't.
     fn wheel(&self, turn: i32, sideways: bool) -> bool;
+    /// Whether Sharecrab can turn the wheel at all. If not, only the person scrolls.
+    fn scrolls(&self) -> bool {
+        true
+    }
     fn shift_held(&self) -> bool;
     fn esc_held(&self) -> bool;
     /// Whether Esc is heard here while the page has the keyboard. If not, it isn't promised.
@@ -78,7 +82,7 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
     let grab = || take(area);
     let mut shift = system.shift_held();
     let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
-    let mut auto = !start.by_hand && !shared.settings().scroll_yourself;
+    let mut auto = system.scrolls() && !start.by_hand && !shared.settings().scroll_yourself;
     let mut back = system.pointer();
     let mut moved_pointer = false;
     // The pointer over the page, so the wheel turns reach it (only when Sharecrab scrolls).
@@ -124,7 +128,7 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
     let mut released_at: Option<std::time::Instant> = None;
     // The bar: progress and buttons, left out of the pictures. Without it, Esc and hotkeys still work.
     let has_bar = system.show_bar(area, auto);
-    if !has_bar && !auto && !system.hears_esc() {
+    if !has_bar && !auto && !system.hears_esc() && system.scrolls() {
         // The person would have no way to end it. Sharecrab ends it where the page ends.
         auto = true;
         point_at_page(&mut moved_pointer);

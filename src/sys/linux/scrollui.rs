@@ -2,7 +2,7 @@
 //! keeps a window out of the pictures, so the bar and the outline stay beside the area.
 
 use super::capture::{self, Plane};
-use super::window;
+use super::{window, words};
 use crate::capture::Rect;
 use crate::icons;
 use crate::scrollcap::{self, bar, Command, Start, EDGE, EDGE_LINE, NOTCH};
@@ -10,17 +10,32 @@ use crate::tasks::{Event, Shared};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{div, prelude::*, px, App, AsyncApp, Bounds, Context, Entity, Pixels, Rgba, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions};
 use image::RgbaImage;
-use sharecrab_linux::{outline, screens, wheel, Can, Place, Screen};
+use sharecrab_linux::{film, notices, outline, screens, wheel, Can, Place, Screen};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// Whether this desktop gives all that it takes. Asked once: it doesn't change while the desktop runs.
-pub fn can() -> bool {
+/// Whether Sharecrab can scroll a page here, with a bar beside it. Asked once: it doesn't change while
+/// the desktop runs.
+pub fn scrolls() -> bool {
     static CAN: OnceLock<bool> = OnceLock::new();
     *CAN.get_or_init(|| [screens::can_follow(), wheel::can(), outline::can()].iter().all(|can| *can == Can::Yes))
+}
+
+/// Whether there is a scrolling capture here. Where Sharecrab can't scroll (GNOME, KDE), the person does,
+/// and the pictures come from a shared screen.
+pub fn can() -> bool {
+    // (Right after sign-in, that part of the desktop can come later than Sharecrab.)
+    static SHARED: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
+    scrolls() || {
+        let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        match *shared {
+            Some((can, asked)) if can || asked.elapsed() < Duration::from_secs(10) => can,
+            _ => shared.insert((film::can() == Can::Yes, Instant::now())).0,
+        }
+    }
 }
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -55,11 +70,12 @@ pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage) -> Option<Rgb
     if first.dimensions() != (area.w as u32, area.h as u32) {
         return refused("Scrolling capture needs an area on one screen. Select one that doesn't reach over the edge.".into());
     }
-    let wheel = match wheel::Wheel::new(screen.clone()) {
-        Ok(wheel) => wheel,
-        Err(e) => return refused(format!("The page can't be scrolled: {e:#}.")),
+    let (wheel, film) = if scrolls() { (wheel::Wheel::new(screen.clone()).map(Some), Ok(None)) } else { (Ok(None), film_of(screen).map(Some)) };
+    let (wheel, film) = match (wheel, film) {
+        (Ok(wheel), Ok(film)) => (wheel, film.map(RefCell::new)),
+        (Err(e), _) | (_, Err(e)) => return refused(format!("The page can't be scrolled: {e:#}.")),
     };
-    let system = Scrolling { screen: screen.clone(), on, wheel, area, plane };
+    let system = Scrolling { screen: screen.clone(), on, wheel, film, offer: RefCell::default(), area, plane };
     press(None);
     ASKED_AGAIN.store(false, Ordering::SeqCst);
     RUNNING.store(true, Ordering::SeqCst);
@@ -75,12 +91,21 @@ pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage) -> Option<Rgb
     long
 }
 
+fn film_of(screen: &Screen) -> Result<Box<dyn film::Film>, sharecrab_linux::Error> {
+    film::open(std::slice::from_ref(screen), false)?.pop().ok_or_else(|| sharecrab_linux::Error::msg("the screen isn't shared"))
+}
+
 struct Scrolling<'a> {
     plane: &'a Plane,
     /// The screen with the page, and its place on the plane.
     screen: Screen,
     on: Rect,
-    wheel: wheel::Wheel,
+    /// None: only the person scrolls.
+    wheel: Option<wheel::Wheel>,
+    /// The shared screen, where there is no quicker way to its pictures.
+    film: Option<RefCell<Box<dyn film::Film>>>,
+    /// The message to end it with, where no bar can be beside the page.
+    offer: RefCell<Option<notices::Offer>>,
     area: Rect,
 }
 
@@ -97,12 +122,31 @@ fn worked(done: Result<(), sharecrab_linux::Error>) -> bool {
     done.inspect_err(|e| crate::applog::line(&format!("Error: scrolling capture: {e:#}"))).is_ok()
 }
 
+impl Scrolling<'_> {
+    fn held(&self) -> Option<wheel::Held> {
+        self.wheel.as_ref()?.held()
+    }
+}
+
+/// A part of the newest picture of a film.
+fn read(film: &mut dyn film::Film, part: Place) -> Result<RgbaImage, sharecrab_linux::Error> {
+    let mut pixels = vec![0; part.width as usize * part.height as usize * 4];
+    film.read(part, &mut pixels, part.width as usize * 4)?;
+    // (Films have blue first, and the fourth byte can be anything.)
+    pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [p[2], p[1], p[0], 255]);
+    RgbaImage::from_raw(part.width, part.height, pixels).ok_or_else(|| sharecrab_linux::Error::msg("the area has no size"))
+}
+
 impl scrollcap::System for Scrolling<'_> {
     fn grab(&self, r: Rect) -> Option<RgbaImage> {
         if !capture::within(&r, &self.on) {
             return capture::grab(r, false);
         }
-        let part = screens::part(&self.screen, on_screen(r, self.on));
+        let place = on_screen(r, self.on);
+        let part = match &self.film {
+            Some(film) => read(film.borrow_mut().as_mut(), place),
+            None => screens::part(&self.screen, place),
+        };
         part.inspect_err(|e| crate::applog::line(&format!("Error: scrolling capture: {e:#}"))).ok()
     }
 
@@ -112,32 +156,38 @@ impl scrollcap::System for Scrolling<'_> {
 
     /// Where the desktop doesn't tell, it's left where the page was scrolled.
     fn pointer(&self) -> (i32, i32) {
-        self.wheel.pointer().map_or(middle(self.area), |(x, y)| (x + self.on.x, y + self.on.y))
+        self.wheel.as_ref().and_then(|wheel| wheel.pointer()).map_or(middle(self.area), |(x, y)| (x + self.on.x, y + self.on.y))
     }
 
     fn point_at(&self, x: i32, y: i32) {
-        worked(self.wheel.point_at(x - self.on.x, y - self.on.y));
+        if let Some(wheel) = &self.wheel {
+            worked(wheel.point_at(x - self.on.x, y - self.on.y));
+        }
     }
 
     fn wheel(&self, turn: i32, sideways: bool) -> bool {
         let steps = turn / NOTCH;
-        worked(self.wheel.turn(if sideways { steps } else { -steps }, sideways))
+        self.wheel.as_ref().is_some_and(|wheel| worked(wheel.turn(if sideways { steps } else { -steps }, sideways)))
+    }
+
+    fn scrolls(&self) -> bool {
+        self.wheel.is_some()
     }
 
     fn shift_held(&self) -> bool {
-        self.wheel.held().is_some_and(|held| held.shift)
+        self.held().is_some_and(|held| held.shift)
     }
 
     fn esc_held(&self) -> bool {
-        self.wheel.held().is_some_and(|held| held.escape)
+        self.held().is_some_and(|held| held.escape)
     }
 
     fn hears_esc(&self) -> bool {
-        self.wheel.held().is_some()
+        self.held().is_some()
     }
 
     fn main_button_held(&self) -> bool {
-        self.wheel.held().is_some_and(|held| held.left_button)
+        self.held().is_some_and(|held| held.left_button)
     }
 
     fn asked_again(&self) -> bool {
@@ -147,13 +197,27 @@ impl scrollcap::System for Scrolling<'_> {
     fn show_bar(&self, area: Rect, auto: bool) -> bool {
         let screens: Vec<_> = self.plane.screens().map(|(screen, on)| (screen.clone(), on)).collect();
         let (tell, told) = channel();
+        let scrolls = self.wheel.is_some();
+        // (The bar and the outline need the same of the desktop: windows that stay in front, at a place.)
+        let place = outline::can() == Can::Yes;
         window::later(move |cx| {
             // (Nothing told, as nothing opened: there is no bar.)
-            if let Some(place) = place_bar(area, &screens, cx) {
-                open_bar(place, bar::status(auto, area.h as u32, 1, false), auto, tell, cx);
+            if let Some(place) = place.then(|| place_bar(area, &screens, cx)).flatten() {
+                open_bar(place, bar::status(auto, area.h as u32, 1, false), auto, scrolls, tell, cx);
             }
         });
-        told.recv().unwrap_or(false)
+        let shown = told.recv().unwrap_or(false);
+        if !shown && self.wheel.is_none() {
+            let done = || {
+                press(Some(Command::Done));
+            };
+            let how = if super::key_commands().is_some() { words::SCROLL_COMMAND } else { words::SCROLL_HOTKEY };
+            match notices::offer(words::SCROLL_NOW, how, "Done", done) {
+                Ok(offer) => *self.offer.borrow_mut() = Some(offer),
+                Err(e) => crate::applog::line(&format!("Error: a message couldn't be shown: {e:#}")),
+            }
+        }
+        shown
     }
 
     fn update_bar(&self, text: &str, auto: bool) {
@@ -182,7 +246,9 @@ impl scrollcap::System for Scrolling<'_> {
     }
 
     fn glide(area: Rect, _: Rect, _: bool, goal: &Mutex<Rect>, stop: &AtomicBool) {
-        worked(glide(area, goal, stop));
+        if outline::can() == Can::Yes {
+            worked(glide(area, goal, stop));
+        }
     }
 }
 
@@ -304,12 +370,14 @@ thread_local! {
 struct Bar {
     text: String,
     auto: bool,
+    /// Whether Sharecrab can scroll: only then there are buttons for that.
+    scrolls: bool,
 }
 
-fn open_bar((kind, bounds, display_id): BarPlace, text: String, auto: bool, tell: Sender<bool>, cx: &mut AsyncApp) {
+fn open_bar((kind, bounds, display_id): BarPlace, text: String, auto: bool, scrolls: bool, tell: Sender<bool>, cx: &mut AsyncApp) {
     let options = WindowOptions { titlebar: None, kind, window_bounds: Some(WindowBounds::Windowed(bounds)), display_id, is_resizable: false, is_minimizable: false, ..Default::default() };
     let options = WindowOptions { focus: false, ..window::for_desktop(options) };
-    let opened = cx.update(|cx| cx.open_window(options, move |_, cx| cx.new(|_| Bar { text, auto })));
+    let opened = cx.update(|cx| cx.open_window(options, move |_, cx| cx.new(|_| Bar { text, auto, scrolls })));
     cx.spawn(async move |cx| match opened.await {
         Ok(window) => {
             if let Ok(shown) = window.update(cx, |_, _, cx| cx.entity()) {
@@ -328,7 +396,8 @@ impl Render for Bar {
         let main = icons::screen_palette().select;
         let (beside, above) = bar::BUTTON_GAP;
         let does = [Command::Switch, Command::Done, Command::Cancel, Command::Reverse];
-        let buttons = bar::labels(self.auto).into_iter().zip(bar::BUTTONS).zip(does).enumerate().map(move |(i, ((label, width), what))| {
+        let scrolls = self.scrolls;
+        let buttons = bar::labels(self.auto).into_iter().zip(bar::BUTTONS).zip(does).enumerate().filter(move |(_, (_, what))| scrolls || matches!(what, Command::Done | Command::Cancel)).map(move |(i, ((label, width), what))| {
             div()
                 .id(label)
                 .flex()
