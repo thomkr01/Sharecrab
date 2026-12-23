@@ -6725,7 +6725,7 @@ mod pages {
                 });
             });
             let show = report.clone().map(|r| {
-                btn("Show the report…").tip("The report sits in one folder with the chart picture, screenshot, recordings and GIFs").click(App::on(cx, move |app, _, _| {
+                btn("Show the report…").large().tip("The report sits in one folder with the chart picture, screenshot, recordings and GIFs").click(App::on(cx, move |app, _, _| {
                     // Kept with the pictures and videos it shows (they're replaced by the next run).
                     let dir = r.folder.clone().unwrap_or_else(|| settings::data_dir().join("ShareX comparison"));
                     let _ = std::fs::create_dir_all(&dir);
@@ -6736,29 +6736,29 @@ mod pages {
                     }
                 }))
             });
-            let page = col()
-                .child(weak(
-                    "Measures both programs on this PC: storage, speed, memory and processor use, picture quality and features. \
-                     It works in the background, so you can keep using the PC: a fixed test picture is saved and recorded by both programs' \
-                     encoders without being shown, and a few seconds of your screen are recorded quietly. It takes about half a minute. \
-                     Everything it makes is kept in one folder and replaced by the next run.",
-                ))
+            let options = col()
                 .child(
                     option("start-sharex", !sharex_running && !running, self.compare_start_sharex, "Also start ShareX once to time its start (it's closed again afterwards)", |app| &mut app.compare_start_sharex)
-                        .mt(px(4.0))
                         .tip(if sharex_running || running { "ShareX is running already: its memory and processor use are read from it as it is." } else { "" }),
                 )
                 .child(option("on-screen", !running, self.compare_on_screen, "Also screenshot the test picture on screen with both programs (fills the screen for a few seconds; any key or click stops it)", |app| {
                     &mut app.compare_on_screen
-                }))
-                .child(
-                    wrap()
-                        .child(btn("Run the comparison").main().enabled(!running).click(run))
-                        .children(show)
-                        // No spinner: its animation would count as Sharecrab's processor use.
-                        .children(running.then(|| weak(progress))),
-                );
-            let Some(report) = report else { return page.into_any_element() };
+                }));
+            let intro = panel(
+                "\u{E9D9}",
+                "Measure both on this PC",
+                "Storage, speed, memory and processor use, picture quality and features. About half a minute, in the background; a few seconds of \
+                 your screen are recorded quietly. Everything it makes is kept in one folder and replaced by the next run.",
+                options,
+            );
+            let go = wrap()
+                .mb(px(CARD_ROUND))
+                .child(btn("Run the comparison").main().large().enabled(!running).click(run))
+                .children(show)
+                // No spinner: its animation would count as Sharecrab's processor use.
+                .children(running.then(|| weak(progress)));
+            let page = col().gap(px(0.0)).child(intro);
+            let Some(report) = report else { return page.child(go).into_any_element() };
             let (c, x, e, u) = report.tally();
             let copied = report.clone();
             let copy = App::on(cx, move |app, _, _| {
@@ -6770,17 +6770,14 @@ mod pages {
                 }
             });
             let green = pal().green;
-            let mut page = page
-                .child(strong(format!("Sharecrab better: {c}   ·   ShareX better: {x}   ·   even: {e}   ·   one side only: {u}")).text_size(px(15.0)).mt(px(6.0)))
-                .child(
-                    wrap()
-                        .child(small(format!("Measured {}", report.when)))
-                        // Everything (tables, charts as text bars, what isn't verified) as text to paste anywhere.
-                        .child(btn("📋 Copy all").small().tip("Copies the whole comparison: as text where you paste text, and with the chart picture, screenshot, recordings and GIFs where you paste files (a folder, a chat, an e-mail)").click(copy)),
-                );
-            if !report.charts.is_empty() {
-                page = page.child(section("Charts")).child(small("Each pair measured on this PC. The better bar is green.")).children(report.charts.iter().map(|c| compare_chart(c, green)));
-            }
+            // Everything (tables, charts as text bars, what isn't verified) as text to paste anywhere.
+            let go = go
+                .child(small(format!("Measured {}", report.when)))
+                .child(btn("📋 Copy all").large().tip("Copies the whole comparison: as text where you paste text, and with the chart picture, screenshot, recordings and GIFs where you paste files (a folder, a chat, an e-mail)").click(copy));
+            let tally = format!("Sharecrab better: {c}   ·   ShareX better: {x}   ·   even: {e}   ·   one side only: {u}");
+            let charts = col().children(report.charts.iter().map(|c| compare_chart(c, green)));
+            let sub = if report.charts.is_empty() { "" } else { "Each pair measured on this PC. The better bar is green." };
+            let mut page = page.child(go).child(panel("\u{E9D2}", &tally, sub, charts));
             if !report.formats.is_empty() {
                 let titles = ["Format", "File", "Compression", "Save time", "Exact pixels", "Closeness", "Colour error (ΔE)"];
                 let rows = report.formats.iter().map(|f| {
@@ -6794,21 +6791,24 @@ mod pages {
                         text(format!("{:.2}", f.de)).into_any_element(),
                     ]
                 });
-                page = page
-                    .child(section("The test picture in each format"))
-                    .child(small("Saved by Sharecrab's own code; JPEG 90 is what ShareX switches to for big screenshots. Compression: how many times smaller than the raw picture."))
-                    .child(table(&[0.16, 0.12, 0.14, 0.12, 0.14, 0.13, 0.19], std::iter::once(titles.map(|t| strong(t).into_any_element()).into()).chain(rows)));
+                page = page.child(panel(
+                    "\u{E91B}",
+                    "The test picture in each format",
+                    "Saved by Sharecrab's own code; JPEG 90 is what ShareX switches to for big screenshots. Compression: how many times smaller than the raw picture.",
+                    table(&[0.16, 0.12, 0.14, 0.12, 0.14, 0.13, 0.19], std::iter::once(titles.map(|t| strong(t).into_any_element()).into()).chain(rows)),
+                ));
             }
             if !report.media.is_empty() {
-                page = page.child(section("Pictures and videos from the test"));
+                let mut media = col();
                 for (i, (what, path)) in report.media.iter().enumerate() {
                     let size = std::fs::metadata(path).map(|m| human_size(m.len())).unwrap_or_else(|_| "gone".into());
                     let path = path.clone();
-                    page = page.child(wrap().child(text(what.clone())).child(weak(size)).child(btn("Open").id(("media", i)).small().click(move |_, _| tasks::open_path(&path))));
+                    media = media.child(wrap().child(text(what.clone())).child(weak(size)).child(btn("Open").id(("media", i)).small().click(move |_, _| tasks::open_path(&path))));
                 }
                 if let Some(d) = report.folder.clone() {
-                    page = page.child(row().child(btn("Open the folder").small().click(move |_, _| tasks::open_path(&d))));
+                    media = media.child(row().child(btn("Open the folder").small().click(move |_, _| tasks::open_path(&d))));
                 }
+                page = page.child(panel("\u{E714}", "Pictures and videos from the test", "", media));
             }
             for area in AREAS {
                 let rows: Vec<_> = report.rows.iter().filter(|r| r.area == area).collect();
@@ -6829,7 +6829,7 @@ mod pages {
                     ]
                 });
                 let titles = ["What", "ShareX", "Sharecrab", "Better"].map(|t| strong(t).into_any_element()).into();
-                page = page.child(section(area)).child(table(&[0.3, 0.26, 0.26, 0.18], std::iter::once(titles).chain(rows)));
+                page = page.child(panel("\u{E8FD}", area, "", table(&[0.3, 0.26, 0.26, 0.18], std::iter::once(titles).chain(rows))));
             }
             let n = |h: Has| report.features.iter().filter(|f| f.1 == h).count();
             let title = format!("All {} ShareX actions: {} in Sharecrab, {} partly, {} missing", report.features.len(), n(Has::Hotkey) + n(Has::InApp), n(Has::Partly), n(Has::Missing));
@@ -6847,25 +6847,24 @@ mod pages {
             let unverified = fold("cmp-unverified", format!("Not verified yet ({})", crate::compare::UNVERIFIED.len()), true, window, cx, || {
                 col().children(crate::compare::UNVERIFIED.iter().map(|(what, why)| flowing(&[(what, p.text, true), (why, p.weak, false)])))
             });
-            page.child(features.mt(px(8.0)))
-                .children(report.notes.iter().map(|n| small(n.clone())))
-                .child(section("Where Sharecrab stands on everything else"))
-                .child(small("Points the tables above can't settle by measuring both programs: better, on par, worse, or honestly unknown."))
-                .children(crate::compare::STANDING.iter().map(|(what, v, why)| {
-                    let col = match *v {
-                        "better" => green,
-                        "worse" => pal().red,
-                        _ => p.weak,
-                    };
-                    flowing(&[(v, col, true), (what, p.text, true), (why, p.weak, false)])
-                }))
-                .child(unverified.mt(px(6.0)))
+            let all = col().child(features).child(unverified.mt(px(6.0))).children(report.notes.iter().map(|n| small(n.clone())));
+            let standing = col().children(crate::compare::STANDING.iter().map(|(what, v, why)| {
+                let col = match *v {
+                    "better" => green,
+                    "worse" => pal().red,
+                    _ => p.weak,
+                };
+                flowing(&[(v, col, true), (what, p.text, true), (why, p.weak, false)])
+            }));
+            page.child(panel("\u{E73E}", "Features", "", all))
+                .child(panel(
+                    "\u{E946}",
+                    "Where Sharecrab stands on everything else",
+                    "Points the tables above can't settle by measuring both programs: better, on par, worse, or honestly unknown.",
+                    standing,
+                ))
                 .into_any_element()
         }
-    }
-
-    fn section(s: &'static str) -> Div {
-        text(s).text_size(px(18.0)).line_height(px(24.0)).mt(px(8.0))
     }
 
     /// Lines of cells, every other one marked; `wide` is each column's share of the width.
