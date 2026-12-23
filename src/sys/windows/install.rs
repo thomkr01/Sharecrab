@@ -740,14 +740,19 @@ mod tests {
     /// A viewer could be saving a video: it isn't ended while it's open.
     #[test]
     fn an_open_viewer_is_not_closed() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{CreateMutexW, CREATE_NO_WINDOW};
         let dir = std::env::temp_dir().join(format!("sharecrab-close-{}", crate::naming::random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("sharecrab-stand-in.exe");
         std::fs::copy(r"C:\Windows\System32\PING.EXE", &exe).unwrap();
-        let mut viewer = std::process::Command::new(&exe).args(["-n", "20", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
-        // (Held until the tests end; nothing else here looks at it.)
-        crate::updates::only_setup(crate::viewer::OPEN);
+        let mut viewer = std::process::Command::new(&exe).args(["-n", "20", "127.0.0.1"]).stdout(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
+        // (Held only for the question: an installed Sharecrab doesn't update while it is.)
+        let name: Vec<u16> = format!("Local\\{}\0", crate::viewer::OPEN).encode_utf16().collect();
+        let open = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         let refused = close_running(Some(&exe));
+        unsafe { CloseHandle(open) };
         let runs = viewer.try_wait().unwrap().is_none();
         let _ = viewer.kill();
         let _ = viewer.wait();
