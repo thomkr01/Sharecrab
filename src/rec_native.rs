@@ -833,9 +833,9 @@ pub(crate) mod mf {
             }
         }
 
-        fn write_audio(&mut self, start: u64, pcm: &[i16]) -> Result<(), String> {
+        fn write_audio(&mut self, track: usize, start: u64, pcm: &[i16]) -> Result<(), String> {
             match self {
-                Sink::Windows(to) => to.write_audio(0, start, pcm),
+                Sink::Windows(to) => to.write_audio(track, start, pcm),
                 Sink::WebM { .. } if pcm.is_empty() => Ok(()),
                 Sink::WebM { movie, .. } => movie.sound(start, pcm).map_err(|e| e.to_string()),
             }
@@ -857,8 +857,9 @@ pub(crate) mod mf {
     }
 
     /// Encode the part of a video from `start` to `end` (100 ns; end <= start = to the end) again
-    /// as `kind`, at most `width` wide (0 = as it is), with its first sound
-    /// track (any rate or channels, made 48 kHz stereo) when `sound`. Pictures are cut exactly at
+    /// as `kind`, at most `width` wide (0 = as it is), with its sound tracks (any rate or channels,
+    /// made 48 kHz stereo) when `sound`: each on its own in an MP4, mixed to one in the kinds that
+    /// players only take one of. Pictures are cut exactly at
     /// `start`, not at the key picture before it.
     #[allow(clippy::too_many_arguments)]
     pub fn transcode(from: &std::path::Path, to: &std::path::Path, kind: Kind, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Result<Transcoded, String> {
@@ -870,7 +871,6 @@ pub(crate) mod mf {
             attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), &attrs).map_err(|x| format!("Couldn't open the video: {x}"))?;
             let vs = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-            let au = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
             let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
             reader.SetStreamSelection(vs, true).map_err(|_| "no picture found in that file".to_string())?;
             let vidx = reader_index(&reader, MFMediaType_Video);
@@ -888,12 +888,14 @@ pub(crate) mod mf {
             let (w, h) = pictures.size();
             let (skip_from, skip_to) = edit.skip.unwrap_or((i64::MAX, i64::MAX));
             let skipped = skip_to - skip_from;
-            let mut audio = if sound { sound_reader(&reader, au) } else { None };
+            let mut audio = if sound { crate::soundtracks::Tracks::open(&reader, from) } else { Default::default() };
             // Even sizes (the encoders need them), never wider than asked.
             let (mut ow, mut oh) = if width > 0 && width < w { (width, ((h as u64 * width as u64) / w as u64) as u32) } else { (w, h) };
             ow = (ow & !1).max(2);
             oh = (oh & !1).max(2);
-            let tracks = usize::from(audio.is_some());
+            let separate = matches!(kind, Kind::Windows(codec, _) if codec != Codec::Wmv);
+            let tracks = if separate { audio.count() } else { audio.count().min(1) };
+            let mut mix = (audio.count() > tracks).then(|| crate::audio::Mixer::new(audio.count()));
             let mut kbps = 0;
             let mut writer = match kind {
                 Kind::Windows(codec, bpp) => {
@@ -906,22 +908,21 @@ pub(crate) mod mf {
                     Sink::WebM { movie: rusty_webm::Movie::new(file, ow as usize, oh as usize, quality, tracks > 0).map_err(|e| e.to_string())?, w: ow as usize, h: oh as usize }
                 }
             };
-            let (late, sound_late) = crate::mp4meta::starts_at(from);
+            let (late, _) = crate::mp4meta::starts_at(from);
             if start > 0 {
                 reader.SetCurrentPosition(&GUID::zeroed(), &position(start + late)).map_err(e)?;
             }
             let frame = 10_000_000 / fps as i64;
             let mut base: Option<i64> = None;
             let mut last = 0i64;
-            let mut at_sample: Option<u64> = None;
-            let mut open = 1 + tracks;
+            let mut open = 1 + audio.count();
             let mut at = 0i64;
             let mut held: Option<(Vec<u8>, i64)> = None;
             while open > 0 {
                 let Some((idx, flags, time, sample)) = next_sample(&reader, at)? else { break };
                 at = at.max(time);
                 let video = idx == vidx;
-                let time = time - if video { late } else { sound_late };
+                let time = time - if video { late } else { audio.late(idx) };
                 let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (end > start && time >= end);
                 if ended {
                     let _ = reader.SetStreamSelection(idx, false);
@@ -950,26 +951,35 @@ pub(crate) mod mf {
                     }
                     held = Some((px, t));
                     last = last.max(t + s.GetSampleDuration().unwrap_or(frame).max(1));
-                } else if let (Some((conv, float)), Some(b)) = (audio.as_mut(), base) {
+                } else if let Some(b) = base {
                     if time < b {
                         continue;
                     }
-                    let floats = sound_floats(&s, *float)?;
-                    let out = conv.run(&floats);
-                    let first = *at_sample.get_or_insert(((time - b) as u64 * crate::audio::RATE as u64) / 10_000_000);
+                    let Some((track, first, out)) = audio.read(idx, &s, time - b)? else { continue };
+                    let mut put = |start: u64, pcm: &[i16]| match &mut mix {
+                        Some(mix) => {
+                            mix.add(crate::audio::Chunk { track, start, samples: pcm.to_vec() });
+                            let from = mix.at();
+                            writer.write_audio(0, from, &mix.take(start + pcm.len() as u64 / 2))
+                        }
+                        None => writer.write_audio(track, start, pcm),
+                    };
                     let until = first + out.len() as u64 / 2;
                     let sample = |t: i64| ((t.saturating_sub(b).max(0) as u128 * crate::audio::RATE as u128) / 10_000_000) as u64;
                     let (gone_from, gone_to) = (sample(skip_from).clamp(first, until), sample(skip_to).clamp(first, until));
-                    writer.write_audio(first, &out[..(gone_from - first) as usize * 2])?;
+                    put(first, &out[..(gone_from - first) as usize * 2])?;
                     if gone_to < until {
                         let gap = if gone_to >= sample(skip_to) { sample(skip_to) - sample(skip_from) } else { 0 };
-                        writer.write_audio(gone_to - gap, &out[(gone_to - first) as usize * 2..])?;
+                        put(gone_to - gap, &out[(gone_to - first) as usize * 2..])?;
                     }
-                    at_sample = Some(until);
                 }
             }
             if let Some((prev, pt)) = held.take() {
                 writer.write(&prev, pt, (last - pt).max(frame))?;
+            }
+            if let Some(mix) = &mut mix {
+                let from = mix.at();
+                writer.write_audio(0, from, &mix.rest())?;
             }
             if base.is_none() {
                 drop(writer);
@@ -1001,7 +1011,7 @@ pub(crate) mod mf {
 
     /// Read a sound stream as floats (or 16-bit, when false) at whatever rate it has; the converter
     /// makes it 48 kHz stereo. None: there's no sound, or Windows can't read it.
-    unsafe fn sound_reader(reader: &IMFSourceReader, au: u32) -> Option<(crate::audio::Converter, bool)> {
+    pub(crate) unsafe fn sound_reader(reader: &IMFSourceReader, au: u32) -> Option<(crate::audio::Converter, bool)> {
         reader.SetStreamSelection(au, true).ok()?;
         for (sub, float) in [(MFAudioFormat_Float, true), (MFAudioFormat_PCM, false)] {
             let Ok(t) = MFCreateMediaType() else { continue };
@@ -1026,7 +1036,7 @@ pub(crate) mod mf {
         None
     }
 
-    unsafe fn sound_floats(s: &IMFSample, float: bool) -> Result<Vec<f32>, String> {
+    pub(crate) unsafe fn sound_floats(s: &IMFSample, float: bool) -> Result<Vec<f32>, String> {
         let e = |e: windows::core::Error| e.to_string();
         let buf = s.ConvertToContiguousBuffer().map_err(e)?;
         let mut p: *mut u8 = std::ptr::null_mut();
@@ -1184,7 +1194,6 @@ pub(crate) mod mf {
             }
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(|_| "Windows can't read this kind of video.")?;
             let vs = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-            let au = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
             let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
             reader.SetStreamSelection(vs, true).map_err(|_| "There is no picture in this file.")?;
             let vidx = reader_index(&reader, MFMediaType_Video);
@@ -1208,18 +1217,21 @@ pub(crate) mod mf {
             let mut shrinks = gpu.is_some() && card.is_none();
             // Another size on the way costs a picture or two, so not while the window is still changing.
             let mut wanted = (None, std::time::Instant::now());
+            let au = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
             let has_sound = reader.GetNativeMediaType(au, 0).is_ok();
-            let mut audio = sound_reader(&reader, au);
-            if has_sound && audio.is_none() && !emit(start, Output::SilentTrack) {
+            let mut audio = crate::soundtracks::Tracks::open(&reader, path);
+            if has_sound && audio.count() == 0 && !emit(start, Output::SilentTrack) {
                 return Ok(());
             }
-            let (late, sound_late) = crate::mp4meta::starts_at(path);
+            // All tracks are heard, as one.
+            let mut mix: Option<crate::audio::Mixer> = None;
+            let (late, _) = crate::mp4meta::starts_at(path);
             if start > 0. {
                 // (A file that can't jump is read from its beginning up to there.)
                 let _ = reader.SetCurrentPosition(&GUID::zeroed(), &position((start * 1e7) as i64 + late));
             }
             let mut sounds = std::collections::VecDeque::<(f64, Audio)>::new();
-            let mut open = 1 + usize::from(audio.is_some());
+            let mut open = 1 + audio.count();
             let mut shown = false;
             // The last picture before `start`: the one to show when no other comes after it.
             let mut before = None;
@@ -1252,7 +1264,8 @@ pub(crate) mod mf {
                     }.into();
                 }
                 let Some(s) = sample else { continue };
-                let t = (time - if idx == vidx { late } else { sound_late }) as f64 / 1e7;
+                let time = time - if idx == vidx { late } else { audio.late(idx) };
+                let t = time as f64 / 1e7;
                 if idx == vidx {
                     // (Times are rounded: a picture within 1 ms of the start counts as on it.)
                     if t + 0.001 < start {
@@ -1283,10 +1296,12 @@ pub(crate) mod mf {
                     if !emit(t, out) {
                         return Ok(());
                     }
-                } else if let Some((conv, float)) = audio.as_mut() {
-                    if t >= start && sounds.len() < 512 {
-                        let samples = conv.run(&sound_floats(&s, *float)?);
-                        sounds.push_back((t, Audio { samples, channels: 2, rate: crate::audio::RATE }));
+                } else if t >= start && sounds.len() < 512 {
+                    if let Some((track, first, samples)) = audio.read(idx, &s, time)? {
+                        let mix = mix.get_or_insert_with(|| crate::audio::Mixer::starting(audio.count(), first));
+                        let now = first + samples.len() as u64 / 2;
+                        mix.add(crate::audio::Chunk { track, start: first, samples });
+                        sounds.extend(mixed(mix, now));
                     }
                 }
             }
@@ -1298,6 +1313,7 @@ pub(crate) mod mf {
                     return Ok(());
                 }
             }
+            sounds.extend(mix.as_mut().and_then(|mix| mixed(mix, u64::MAX)));
             for (at, block) in sounds {
                 if !emit(at, Output::Sound(block)) {
                     break;
@@ -1305,6 +1321,13 @@ pub(crate) mod mf {
             }
             Ok(())
         }
+    }
+
+    /// What's complete of the mixed sound at frame `now` (at the end: all that's left), with its time.
+    fn mixed(mix: &mut crate::audio::Mixer, now: u64) -> Option<(f64, crate::playback::Audio)> {
+        let at = mix.at() as f64 / crate::audio::RATE as f64;
+        let samples = if now == u64::MAX { mix.rest() } else { mix.take(now) };
+        (!samples.is_empty()).then(|| (at, crate::playback::Audio { samples, channels: 2, rate: crate::audio::RATE }))
     }
 
     /// The real index of a reader's first stream of a kind.
@@ -1723,7 +1746,7 @@ pub(crate) mod mf {
     }
 
     /// Copy the part of a video from `start` to `end` (100 ns) into a new MP4 without encoding
-    /// anything again: the picture and the first sound track are taken over as they are, so
+    /// anything again: the picture and the sound tracks are taken over as they are, so
     /// nothing is lost. It starts at the key picture at or before `start`. The video's length.
     pub fn remux(from: &std::path::Path, to: &std::path::Path, start: i64, end: i64) -> Result<i64, String> {
         remux_with(from, to, start, end, None)
@@ -1741,14 +1764,14 @@ pub(crate) mod mf {
         unsafe {
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), None).map_err(e)?;
             let writer = MFCreateSinkWriterFromURL(&HSTRING::from(to.as_os_str()), None, None).map_err(|e| format!("Couldn't create the file: {e}"))?;
-            // The first picture and the first sound stream, as they're stored.
+            // The first picture and every sound stream, as they're stored.
             let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
             let mut streams: Vec<(u32, u32, bool)> = Vec::new();
             let mut i = 0u32;
             while let Ok(t) = reader.GetNativeMediaType(i, 0) {
                 let major = t.GetGUID(&MF_MT_MAJOR_TYPE).unwrap_or_default();
                 let video = major == MFMediaType_Video;
-                if (video || major == MFMediaType_Audio) && !streams.iter().any(|s| s.2 == video) {
+                if major == MFMediaType_Audio || video && !streams.iter().any(|s| s.2) {
                     reader.SetStreamSelection(i, true).map_err(e)?;
                     reader.SetCurrentMediaType(i, None, &t).map_err(e)?;
                     let out = writer.AddStream(&t).map_err(|x| format!("this video can't be copied as it is: {x}"))?;
@@ -1760,7 +1783,9 @@ pub(crate) mod mf {
             if !streams.iter().any(|s| s.2) {
                 return Err("no picture found in that file".into());
             }
-            let (late, sound_late) = crate::mp4meta::starts_at(from);
+            let (late, _) = crate::mp4meta::starts_at(from);
+            let starts = crate::mp4meta::sound_starts(from);
+            let sound_late: Vec<(u32, i64)> = streams.iter().filter(|s| !s.2).enumerate().map(|(n, s)| (s.0, starts.get(n).copied().unwrap_or(0))).collect();
             if start > 0 {
                 reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start + late)).map_err(e)?;
             }
@@ -1779,7 +1804,7 @@ pub(crate) mod mf {
                     .ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample))
                     .map_err(e)?;
                 let Some(&(_, out, video)) = streams.iter().find(|s| s.0 == idx) else { continue };
-                let time = time - if video { late } else { sound_late };
+                let time = time - if video { late } else { sound_late.iter().find(|s| s.0 == idx).map_or(0, |s| s.1) };
                 let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (time > end && end > start);
                 if ended {
                     // That stream is done: no more of it.

@@ -295,7 +295,23 @@ impl Mixer {
     const WAIT: u64 = RATE as u64 / 5;
 
     pub fn new(tracks: usize) -> Mixer {
-        Mixer { at: 0, tracks: vec![VecDeque::new(); tracks], limit: Limiter::new() }
+        Mixer::starting(tracks, 0)
+    }
+
+    /// One whose first frame is `at`.
+    pub fn starting(tracks: usize, at: u64) -> Mixer {
+        Mixer { at, tracks: vec![VecDeque::new(); tracks], limit: Limiter::new() }
+    }
+
+    /// The frame the next taken sound begins at.
+    pub fn at(&self) -> u64 {
+        self.at
+    }
+
+    /// Everything that's still held, at the end.
+    pub fn rest(&mut self) -> Vec<i16> {
+        let end = self.tracks.iter().map(|t| self.at + t.len() as u64 / 2).max().unwrap_or(self.at);
+        self.take(end + Self::WAIT)
     }
 
     pub fn add(&mut self, c: Chunk) {

@@ -126,6 +126,8 @@ mod screens;
 mod setsearch;
 mod settings;
 mod sqlite_read;
+#[cfg(windows)]
+mod soundtracks;
 mod squeeze;
 mod stats;
 mod stats_filter;

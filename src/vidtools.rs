@@ -186,6 +186,72 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
 mod tests {
     use super::*;
 
+    /// How strong a tone is in 48 kHz stereo sound (its left channel), 1.0 = full scale.
+    fn tone(samples: &[i16], hz: f64) -> f64 {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (n, s) in samples.iter().step_by(2).enumerate() {
+            let a = std::f64::consts::TAU * hz * n as f64 / 48_000.0;
+            (re, im) = (re + *s as f64 * a.cos(), im + *s as f64 * a.sin());
+        }
+        2.0 * re.hypot(im) / (samples.len() / 2).max(1) as f64 / 32768.0
+    }
+
+    /// A video with a tone on each of two sound tracks, as a recording with a microphone has:
+    /// played, saved and trimmed, both are still there.
+    #[test]
+    fn both_sound_tracks_are_played_and_kept() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-tracks-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("two.mp4");
+        {
+            let _s = mf::Session::start().unwrap();
+            let wr = mf::Writer::new(&src, 320, 240, 30, 4000, 2).unwrap();
+            for i in 0..90u64 {
+                let px = vec![128u8; 320 * 240 * 4];
+                wr.write(&px, i as i64 * 333_333, 333_333).unwrap();
+                for (track, hz) in [(0, 500.0), (1, 2000.0)] {
+                    let tone: Vec<i16> = (i * 1600..(i + 1) * 1600).flat_map(|k| { let v = ((std::f64::consts::TAU * hz * k as f64 / 48_000.0).sin() * 8000.0) as i16; [v, v] }).collect();
+                    wr.write_audio(track, i * 1600, &tone).unwrap();
+                }
+            }
+            wr.finish().unwrap();
+        }
+        let heard = |file: &Path, from: f64| {
+            let mut sound = Vec::new();
+            playback::play(file, from, |_, out| {
+                if let playback::Output::Sound(a) = out {
+                    sound.extend(a.samples);
+                }
+                true
+            })
+            .unwrap();
+            let secs = sound.len() as f64 / 96_000.0;
+            (tone(&sound, 500.0) > 0.1, tone(&sound, 2000.0) > 0.1, secs)
+        };
+        let both = |file: &Path, secs: f64| {
+            let tracks = std::fs::read(file).unwrap().windows(4).filter(|b| *b == b"soun").count();
+            let got = heard(file, 0.0);
+            assert!(tracks == 2 && got.0 && got.1 && (got.2 - secs).abs() < 0.2, "{}: {tracks} tracks, heard {got:?}", file.display());
+        };
+        both(&src, 3.0);
+        let got = heard(&src, 2.0);
+        assert!(got.0 && got.1 && (got.2 - 1.0).abs() < 0.2, "after a jump: {got:?}");
+        let edit = mf::Edit { skip: Some((10_000_000, 15_000_000)), ..Default::default() };
+        both(&export(&src, "mp4", 0.5, 2.5, true, &edit).unwrap(), 1.5);
+        let trimmed = dir.join("trimmed.mp4");
+        trim(&src, &trimmed, 0.0, 3.0).unwrap();
+        both(&trimmed, 3.0);
+        // Kinds that players take one track of get both, mixed.
+        for (name, kind) in [("mixed.wmv", mf::Kind::Windows(mf::Codec::Wmv, 0.4)), ("mixed.webm", mf::Kind::WebM(120))] {
+            let to = dir.join(name);
+            let _s = mf::Session::start().unwrap();
+            mf::transcode(&src, &to, kind, 0, 0, 0, true, &Default::default()).unwrap();
+            let got = heard(&to, 0.0);
+            assert!(got.0 && got.1 && (got.2 - 3.0).abs() < 0.3, "{name}: {got:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A made-up 3-second video with sound: trimmed without encoding again, made into a GIF and a
     /// sheet. Everything off screen in the temp folder.
     #[test]
@@ -597,6 +663,10 @@ pub(crate) mod playback {
         }
         let colours = Yuv::new(says.matrix, says.full_range, says.height as u32);
         let turn = crate::mp4meta::turn(path);
+        // Only Windows' reader mixes several sound tracks. (If Windows fails: one is better than none.)
+        if largest != u32::MAX && reader.tracks().iter().filter(|t| t.codec_params.as_ref().is_some_and(|c| c.audio().is_some())).count() > 1 {
+            return Err("Several sound tracks".into());
+        }
         let audio_track = reader.default_track(TrackType::Audio);
         let mut audio = audio_track.and_then(|t| {
             let params = t.codec_params.as_ref()?.audio()?;

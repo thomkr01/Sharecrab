@@ -105,10 +105,15 @@ fn moov(path: &Path) -> Option<Vec<u8>> {
     }
 }
 
+/// The tracks of a kind.
+fn tracks<'a>(moov: &'a [u8], kind: &'a [u8; 4]) -> impl Iterator<Item = &'a [u8]> {
+    let is = move |trak: &[u8]| inside(trak, b"mdia").and_then(|m| inside(m, b"hdlr")).and_then(|h| h.get(8..12)) == Some(kind);
+    boxes(moov).filter(move |b| b.0 == b"trak" && is(b.1)).map(|b| b.1)
+}
+
 /// The first track of a kind.
-fn track<'a>(moov: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
-    let is = |trak: &[u8]| inside(trak, b"mdia").and_then(|m| inside(m, b"hdlr")).and_then(|h| h.get(8..12)) == Some(kind);
-    boxes(moov).find(|b| b.0 == b"trak" && is(b.1)).map(|b| b.1)
+fn track<'a>(moov: &'a [u8], kind: &'a [u8; 4]) -> Option<&'a [u8]> {
+    tracks(moov, kind).next()
 }
 
 /// How many quarter turns to the right a video's pictures need to be upright: phones store them as
@@ -138,9 +143,18 @@ pub fn starts_at(path: &Path) -> (i64, i64) {
     moov(path).map_or((0, 0), |d| (track_start(&d, b"vide"), track_start(&d, b"soun")))
 }
 
+/// The same for every sound track, in the file's order.
+pub fn sound_starts(path: &Path) -> Vec<i64> {
+    moov(path).map_or(Vec::new(), |d| tracks(&d, b"soun").map(start_of).collect())
+}
+
 /// The start of the first track of a kind, as the movie box says it.
 fn track_start(moov: &[u8], kind: &[u8; 4]) -> i64 {
-    let of = |trak: &[u8]| -> Option<i64> {
+    track(moov, kind).map_or(0, start_of)
+}
+
+fn start_of(trak: &[u8]) -> i64 {
+    let of = || -> Option<i64> {
         let mdhd = inside(inside(trak, b"mdia")?, b"mdhd")?;
         let at = if *mdhd.first()? == 1 { 20 } else { 12 };
         let clock = u32::from_be_bytes(mdhd.get(at..at + 4)?.try_into().ok()?);
@@ -153,7 +167,7 @@ fn track_start(moov: &[u8], kind: &[u8; 4]) -> i64 {
         })?;
         (clock > 0).then(|| (from as i128 * 10_000_000 / clock as i128) as i64)
     };
-    track(moov, kind).and_then(of).unwrap_or(0)
+    of().unwrap_or(0)
 }
 
 /// Clean an MP4 held in memory. Returns how many details were cleared.
