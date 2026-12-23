@@ -4521,7 +4521,7 @@ mod home {
                     in_background(cx, move || Some(index.texts()), move |app, texts, _| app.search.loaded(since, texts));
                 }
             }
-            self.search.find(filter, &[], &self.items, self.items.1)
+            self.search.find(filter, &self.items, self.items.1)
         }
 
         /// How many are shown, of how many.

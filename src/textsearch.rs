@@ -1,7 +1,7 @@
 //! The search in the gallery and the history: which items fit what is typed, and in which order. The
 //! texts come from textindex.rs; the pages only show what is found here.
 
-use crate::history::{Item, Kind};
+use crate::history::Item;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -14,9 +14,6 @@ pub struct Words {
     pub text: String,
 }
 
-/// The kinds of file a list shows. Empty: all.
-pub type Kinds = &'static [Kind];
-
 /// The search as the window uses it. The texts are in memory only as long as they're of use, and what
 /// was found is kept until something changes: it's asked for at every draw.
 #[derive(Default)]
@@ -27,18 +24,18 @@ pub struct Search {
     loading: bool,
     /// How often the texts changed.
     changes: u64,
-    found: Option<((String, Kinds, u64, u64), Rc<Vec<usize>>)>,
+    found: Option<((String, u64, u64), Rc<Vec<usize>>)>,
 }
 
 impl Search {
     /// The places of what is found in `items`, which changed `version` times. Every list of captures that
     /// can be searched asks here.
-    pub fn find(&mut self, search: &str, kinds: Kinds, items: &[Item], version: u64) -> Rc<Vec<usize>> {
-        let this = (search.to_string(), kinds, version, self.changes);
+    pub fn find(&mut self, search: &str, items: &[Item], version: u64) -> Rc<Vec<usize>> {
+        let this = (search.to_string(), version, self.changes);
         match &self.found {
             Some((f, places)) if *f == this => places.clone(),
             _ => {
-                let places = Rc::new(found(search, kinds, items, &self.texts));
+                let places = Rc::new(found(search, items, &self.texts));
                 self.found = Some((this, places.clone()));
                 places
             }
@@ -87,12 +84,12 @@ impl Search {
 /// The items in which every searched word is found. First those it's about: the words are in the window
 /// it was taken of or the date, or are `named` in the file's name or the link. Then those that only have
 /// them in the text on the screen, or elsewhere in the path or the link. Both as they are in `items`.
-fn found(search: &str, kinds: Kinds, items: &[Item], texts: &Texts) -> Vec<usize> {
+fn found(search: &str, items: &[Item], texts: &Texts) -> Vec<usize> {
     let search = simple(search);
     let words: Vec<&str> = search.split_whitespace().collect();
     let (mut about, mut others) = (Vec::new(), Vec::new());
     let none = Words::default();
-    for (n, i) in items.iter().enumerate().filter(|(_, i)| kinds.is_empty() || kinds.contains(&i.kind)) {
+    for (n, i) in items.iter().enumerate() {
         let read = texts.get(&i.id).unwrap_or(&none);
         let (name, url) = (simple(&i.file_name()), simple(&i.url));
         let is_about = |w: &&str| read.window.contains(*w) || i.time.contains(*w) || named(&name, w) || named(&url, w);
@@ -170,7 +167,7 @@ mod tests {
             i.time = format!("2026-12-{:02} 10:00:00", 30 - id);
             i
         };
-        let mut items = [
+        let items = [
             item(1, "C:/Blocks/browser_a.png", ""),
             item(2, "C:/x/javaw_b.png", "https://x.test/one"),
             item(3, "C:/x/browser_c.png", ""),
@@ -199,13 +196,8 @@ mod tests {
             ("2026-12-27 blocks", vec![2]),
             ("blocks nowhere", vec![]),
         ] {
-            assert_eq!(found(search, &[], &items, &texts), ids, "{search}");
+            assert_eq!(found(search, &items, &texts), ids, "{search}");
         }
-        // A list of some kinds only.
-        items[6].kind = Kind::Video;
-        assert_eq!(found("blocks", &[Kind::Video], &items, &texts), [6]);
-        assert_eq!(found("", &[Kind::Video, Kind::Gif], &items, &texts), [6]);
-        assert_eq!(found("blocks", &[Kind::Image], &items, &texts), [1, 3, 5, 0, 2, 4]);
     }
 
     /// Random letters in a name or a link say nothing about the picture.
@@ -223,7 +215,7 @@ mod tests {
         let items = [item(1, "2BuZMcvKE7.png", ""), item(2, "a.png", "https://x.test/aMC4.png"), item(3, "b.png", ""), item(4, "MC_server.png", ""), item(5, "c.png", "")];
         let texts = HashMap::from([(3, words("browser News", "MC")), (5, words("javaw MC 1.21", ""))]);
         // All of them are still found.
-        assert_eq!(found("mc", &[], &items, &texts), [3, 4, 0, 1, 2]);
+        assert_eq!(found("mc", &items, &texts), [3, 4, 0, 1, 2]);
     }
 
     #[test]
@@ -236,7 +228,7 @@ mod tests {
             ("", vec![0, 1]), (" ", vec![0, 1]), ("firefox", vec![0]), ("blabaer", vec![0]), ("rød BLÅBÆR", vec![0]), ("grot firefox", vec![0]),
             ("faktura 2026-12-22", vec![1]), ("café strasse", vec![1]), ("abc", vec![0, 1]), ("blåbær faktura", vec![]),
         ] {
-            assert_eq!(found(search, &[], &items, &texts), ids, "{search}");
+            assert_eq!(found(search, &items, &texts), ids, "{search}");
         }
     }
 
@@ -246,22 +238,22 @@ mod tests {
         let items: Vec<Item> = [1, 2].map(|id| serde_json::from_value(serde_json::json!({"id": id, "kind": "Image", "path": format!("{id}.png"), "unix": 1})).unwrap()).into();
         let texts = || HashMap::from([(1, words("", "secret")), (2, words("other", ""))]);
         let mut s = Search::default();
-        assert!(s.find("secret", &[], &items, 0).is_empty());
+        assert!(s.find("secret", &items, 0).is_empty());
         let since = s.to_load().unwrap();
         assert!(s.to_load().is_none());
         s.loaded(since, texts());
-        assert!(s.to_load().is_none() && *s.find("secret", &[], &items, 0) == [0]);
-        assert!(Rc::ptr_eq(&s.find("secret", &[], &items, 0), &s.find("secret", &[], &items, 0)));
-        assert!(s.find("secret", &[], &items[1..], 1).is_empty());
+        assert!(s.to_load().is_none() && *s.find("secret", &items, 0) == [0]);
+        assert!(Rc::ptr_eq(&s.find("secret", &items, 0), &s.find("secret", &items, 0)));
+        assert!(s.find("secret", &items[1..], 1).is_empty());
         s.stale();
-        assert_eq!(*s.find("secret", &[], &items, 1), [0]);
+        assert_eq!(*s.find("secret", &items, 1), [0]);
         let since = s.to_load().unwrap();
         s.forget(&[1]);
         s.loaded(since, texts());
-        assert!(s.find("secret", &[], &items, 1).is_empty() && *s.find("other", &[], &items, 1) == [1]);
+        assert!(s.find("secret", &items, 1).is_empty() && *s.find("other", &items, 1) == [1]);
         assert!(s.to_load().is_some());
         s.let_go();
-        assert!(s.texts.is_empty() && s.find("other", &[], &items, 1).is_empty());
+        assert!(s.texts.is_empty() && s.find("other", &items, 1).is_empty());
     }
 
     /// Time of one search: cargo test --release -- --ignored text_search_speed --nocapture
@@ -271,7 +263,7 @@ mod tests {
         let items: Vec<Item> = (0..5000).map(|i| serde_json::from_value(serde_json::json!({"id": i, "kind": "Image", "path": format!("C:/Users/x/Documents/Sharecrab/Screenshots/2026-12/firefox_{i}.png"), "unix": 1})).unwrap()).collect();
         let texts: Texts = (0..5000).map(|i| (i, words("browser Some page or other", &format!("Lorem ipsum {i} dolor sit amet ").repeat(100)))).collect();
         let t = Instant::now();
-        let n = found("nowhere dolor", &[], &items, &texts).len();
+        let n = found("nowhere dolor", &items, &texts).len();
         eprintln!("{n} found in {:?}", t.elapsed());
     }
 }
