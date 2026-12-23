@@ -785,7 +785,7 @@ pub(crate) mod mf {
             let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(30u64 << 32 | 1);
             let fps = (((rate >> 32) as f64 / (rate & 0xFFFF_FFFF).max(1) as f64).round() as u32).clamp(1, 240);
             // (A picture that is kept for later also keeps what was true for it.)
-            let mut pictures = std::rc::Rc::new(Pictures::ask(&mut reader, vs, true, crate::marks::of(from).turn).map_err(|x| format!("This video can't be read: {x}"))?);
+            let mut pictures = std::rc::Rc::new(Pictures::ask(&mut reader, vs, true, crate::marks::of(from)).map_err(|x| format!("This video can't be read: {x}"))?);
             let all = pictures.size();
             let part = edit.crop.unwrap_or((0, 0, all.0, all.1));
             let (x, y, w, h) = part;
@@ -1031,6 +1031,8 @@ pub(crate) mod mf {
         /// With who shows it: once nobody does, the next picture goes there.
         used: Vec<(windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, std::sync::Weak<gpui::D3D11Surface>)>,
         colours: [[f32; 4]; 3],
+        /// The colour standard that the file says, see `Marks`.
+        said: Option<u8>,
     }
 
     impl CardFrames {
@@ -1041,11 +1043,12 @@ pub(crate) mod mf {
             use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
             let need = (D3D11_FORMAT_SUPPORT_TEXTURE2D.0 | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE.0 | D3D11_FORMAT_SUPPORT_DECODER_OUTPUT.0) as u32;
             unsafe { device.CheckFormatSupport(DXGI_FORMAT_NV12) }.ok().filter(|has| has & need == need)?;
-            Some(CardFrames { device: device.clone(), used: Vec::new(), colours: Default::default() })
+            Some(CardFrames { device: device.clone(), used: Vec::new(), colours: Default::default(), said: None })
         }
 
         /// Ask for pictures as they were decoded.
-        unsafe fn ask(&mut self, reader: &Reader, stream: u32) -> Result<Pictures, String> {
+        unsafe fn ask(&mut self, reader: &Reader, stream: u32, said: Option<u8>) -> Result<Pictures, String> {
+            self.said = said;
             let e = |e: windows::core::Error| e.to_string();
             let stored = reader.GetNativeMediaType(stream, 0).map_err(e)?;
             // Windows' converter deinterlaces; the decoder alone doesn't, and doesn't say it either.
@@ -1078,7 +1081,7 @@ pub(crate) mod mf {
             }
             let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
             let pictures = Pictures::given(reader, stream, None, 0).map_err(e)?;
-            self.colours = crate::gpu::Yuv::new(stored_matrix(reader, stream).unwrap_or(2), full, pictures.h).matrix();
+            self.colours = crate::gpu::Yuv::new(stored_matrix(reader, stream, self.said).unwrap_or(2), full, pictures.h).matrix();
             Ok(pictures)
         }
 
@@ -1141,12 +1144,12 @@ pub(crate) mod mf {
             }
             let mut reader = Reader::new(MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(|_| "Windows can't read this kind of video.")?);
             let vs = first_pictures(&reader, path).map_err(|_| "There is no picture in this file.")?;
-            let turn = crate::marks::of(path).turn;
+            let marks = crate::marks::of(path);
             // (A picture that is kept for later also keeps what was true for it.)
             let mut pictures = std::rc::Rc::new(match &mut card {
-                Some(_) if turn > 0 => return Err("it's turned".into()),
-                Some(card) => card.ask(&reader, vs)?,
-                None => Pictures::ask(&mut reader, vs, gpu.is_none(), turn).map_err(|_| "Windows has no decoder for this video.")?,
+                Some(_) if marks.turn > 0 => return Err("it's turned".into()),
+                Some(card) => card.ask(&reader, vs, marks.matrix)?,
+                None => Pictures::ask(&mut reader, vs, gpu.is_none(), marks).map_err(|_| "Windows has no decoder for this video.")?,
             });
             let picture = |card: &mut Option<&mut CardFrames>, pictures: &Pictures, s: &IMFSample| -> Result<Output, String> {
                 Ok(match card {
@@ -1983,8 +1986,9 @@ pub(crate) mod mf {
         }
     }
 
-    /// The colour standard a video says it has, as H.264 numbers them.
-    unsafe fn stored_matrix(reader: &IMFSourceReader, stream: u32) -> Option<u8> {
+    /// The colour standard a video says it has, as H.264 numbers them. `said` is what's read from the
+    /// file itself, for what Windows doesn't say.
+    unsafe fn stored_matrix(reader: &IMFSourceReader, stream: u32, said: Option<u8>) -> Option<u8> {
         let stored = reader.GetNativeMediaType(stream, 0).ok()?;
         match stored.GetUINT32(&MF_MT_YUV_MATRIX) {
             Ok(1) => return Some(1),
@@ -1993,12 +1997,16 @@ pub(crate) mod mf {
             Ok(4 | 5) => return Some(9),
             _ => {}
         }
-        // Windows doesn't say it for VP9, only the colours that go with it.
+        // Windows doesn't say it for VP9, only the colours that mostly go with it.
         if stored.GetGUID(&MF_MT_SUBTYPE) == Ok(MFVideoFormat_VP90) {
-            return (stored.GetUINT32(&MF_MT_VIDEO_PRIMARIES) == Ok(MFVideoPrimaries_BT709.0 as u32)).then_some(1);
+            return said.or(says_hd(&stored).then_some(1));
         }
         // Nor for H.264.
-        h264_header(&stored).map(|i| i.matrix)
+        h264_header(&stored).map(|i| i.matrix).filter(|m| *m != 2).or(said)
+    }
+
+    unsafe fn says_hd(stored: &IMFMediaType) -> bool {
+        stored.GetUINT32(&MF_MT_VIDEO_PRIMARIES) == Ok(MFVideoPrimaries_BT709.0 as u32)
     }
 
     unsafe fn h264_header(stored: &IMFMediaType) -> Option<rusty_h264_decoder::StreamInfo> {
@@ -2061,10 +2069,11 @@ pub(crate) mod mf {
         /// Ask for pictures in the screen's colours. Windows' converter on the processor (`soft`)
         /// takes every video for limited range, and one of more than 576 rows for BT.709. Where the
         /// file says something else, the pictures are converted here.
-        unsafe fn ask(reader: &mut Reader, stream: u32, soft: bool, turn: u8) -> windows::core::Result<Pictures> {
+        unsafe fn ask(reader: &mut Reader, stream: u32, soft: bool, marks: crate::marks::Marks) -> windows::core::Result<Pictures> {
+            let turn = marks.turn;
             if let Some((_, h)) = if soft { reader.decodes_here(stream)? } else { None } {
                 let says = h264_header(&reader.GetNativeMediaType(stream, 0)?);
-                let (matrix, full) = (stored_matrix(reader, stream).unwrap_or(2), says.is_some_and(|s| s.full_range));
+                let (matrix, full) = (stored_matrix(reader, stream, marks.matrix).unwrap_or(2), says.is_some_and(|s| s.full_range));
                 return Pictures::given(reader, stream, Some(crate::gpu::Yuv::new(matrix, full, h)), turn);
             }
             let set = |subtype: &GUID, size: Option<u64>| {
@@ -2082,13 +2091,20 @@ pub(crate) mod mf {
                 let h = size as u32;
                 // (Columns on the left or rows at the top that aren't shown: they're cut off here.)
                 let (x, y, ..) = shown_area(reader, stream, &cur, (size >> 32) as u32, h);
-                let matrix = stored_matrix(reader, stream).unwrap_or(2);
+                let matrix = stored_matrix(reader, stream, marks.matrix).unwrap_or(2);
                 let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
                 let known = matches!(matrix, 1 | 2) || (h <= 576 && matches!(matrix, 5 | 6));
                 // (Windows doesn't convert VP9 pictures without the graphics card.)
                 let vp9 = reader.GetNativeMediaType(stream, 0)?.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_VP90;
                 if full || !known || vp9 || x > 0 || y > 0 {
                     return Pictures::given(reader, stream, Some(crate::gpu::Yuv::new(matrix, full, h)), turn);
+                }
+            }
+            if !soft {
+                // The graphics card's converter only goes by what Windows says of VP9 (see `stored_matrix`).
+                let stored = reader.GetNativeMediaType(stream, 0)?;
+                if stored.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_VP90 && marks.matrix.is_some_and(|m| (m == 1) != says_hd(&stored)) {
+                    return Err(MF_E_INVALIDMEDIATYPE.into());
                 }
             }
             set(&MFVideoFormat_RGB32, None)?;
@@ -2315,7 +2331,7 @@ pub(crate) mod mf {
                 }
                 let mut reader = Reader::new(MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(e)?);
                 let stream = first_pictures(&reader, path)?;
-                let mut pictures = Pictures::ask(&mut reader, stream, gpu.is_none(), crate::marks::of(path).turn).map_err(e)?;
+                let mut pictures = Pictures::ask(&mut reader, stream, gpu.is_none(), crate::marks::of(path)).map_err(e)?;
                 if gpu.is_some() {
                     if let Some(want) = room.smaller(pictures.whole_size()) {
                         pictures = pictures.fitted(&reader, stream, Some(want)).or_else(|_| pictures.fitted(&reader, stream, None)).map_err(e)?;
