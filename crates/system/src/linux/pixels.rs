@@ -85,6 +85,30 @@ pub fn picture(
     RgbaImage::from_raw(width, height, pixels)
 }
 
+/// One row, with blue first and nothing in the fourth byte, as video wants it.
+pub fn blue_first(line: &[u8], order: Order, into: &mut [u8]) {
+    match order {
+        Order::BLUE_FIRST => into.copy_from_slice(line),
+        Order::RED_FIRST => {
+            let into = into.as_chunks_mut().0;
+            for (into, &[r, g, b, x]) in into.iter_mut().zip(line.as_chunks().0) {
+                *into = [b, g, r, x];
+            }
+        }
+        _ => {
+            let row = (into.len() / 4) as u32;
+            let read = picture(line, line.len(), (row, 1), order);
+            let into = into.as_chunks_mut().0;
+            for (into, &[r, g, b, x]) in into
+                .iter_mut()
+                .zip(read.iter().flat_map(|row| row.as_raw().as_chunks().0))
+            {
+                *into = [b, g, r, x];
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

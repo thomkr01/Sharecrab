@@ -30,6 +30,6 @@ sharecrab-swap = { path = "../swap" }
 flate2 = "1"
 libc = "0.2"
 memmap2 = "0.9"
-rustix = { version = "1", features = ["event", "fs"] }
+rustix = { version = "1", features = ["event", "fs", "time"] }
 tar = { version = "0.4", default-features = false }
 

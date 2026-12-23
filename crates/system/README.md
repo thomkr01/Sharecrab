@@ -26,6 +26,7 @@ Linux.
 | Part | Functions |
 | --- | --- |
 | `screens` | `can()`, `list()`, `picture()`, `can_follow()`, `part(screen, place)` |
+| `film` | `can()`, `open(screens, pointer)`, then for each screen `look()` and `read(part, into, stride)` |
 | `wheel` | `can()`, `Wheel::new(screen)`, `pointer()`, `point_at(x, y)`, `turn(steps, sideways)`, `held()` |
 | `outline` | `can()`, `Outline::new(screen, colours, thick)`, `show(part)` |
 | `keys` | `can()`, `listen(keys, heard)` |
@@ -56,6 +57,7 @@ because `Clipboard::new()` itself fails if there is none.
 | --- | --- | --- |
 | Pictures | Copy from the compositor, else the desktop portal: `ScreenCast`, else `Screenshot` | `GetImage` |
 | One part of a screen, many times a second | Copy from the compositor | `GetImage` |
+| Film of a screen | Desktop portal: `ScreenCast`, kept open. Not for Sway | Not made |
 | Wheel and pointer | `wlr-virtual-pointer` | `XTEST` |
 | Outline around a part | `wlr-layer-shell` with subsurfaces | Window with a hole (`SHAPE`) |
 | Hotkeys | Desktop portal: `GlobalShortcuts` | `GrabKey` |
@@ -98,6 +100,11 @@ flash, and each screen comes in its own pixels. The answer is kept in
 `~/.local/state/sharecrab/screens`. `Screenshot` is for desktops whose portal
 shares only one screen at a time.
 
+A film is the same sharing, kept open. PipeWire brings a picture only when
+something changed. The newest one stays in the desktop's memory and is copied
+when `read()` asks for it. A film ends with an error if the person stops the
+sharing or if the screen gets another size.
+
 The portal knows an app by its `.desktop` file. The file must have the name
 `io.github.thomkr01.Sharecrab.desktop`, and it must be in
 `~/.local/share/applications` or in a system folder. Without it there are no
@@ -115,6 +122,8 @@ hotkeys on Wayland.
 - GNOME and KDE let no program copy one part of a screen quickly, and they ask
   the person before a program turns the wheel. There `screens::can_follow()` and
   `wheel::can()` are `No`.
+- GNOME does not tell a film that its screen was switched off. The last picture
+  stays. Look at `screens::list()` if that matters.
 - Wayland does not tell which keys are held, or where the pointer is. There
   `Wheel::held()` and `Wheel::pointer()` give `None`.
 - GNOME has a tray only with an extension. Ubuntu has it by default.

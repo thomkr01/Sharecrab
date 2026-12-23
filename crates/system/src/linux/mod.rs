@@ -4,6 +4,7 @@
 pub mod autostart;
 pub mod clipboard;
 pub mod drag;
+pub mod film;
 pub mod folders;
 pub mod front;
 pub mod install;
