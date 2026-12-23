@@ -1456,7 +1456,8 @@ mod tests {
         assert_eq!(run_actions(&s, &file).unwrap(), 1);
         let copy = dir.join("shot 1.png.bak");
         for _ in 0..50 {
-            if copy.is_file() {
+            // (It's there before it is whole.)
+            if std::fs::read(&copy).is_ok_and(|b| b == b"picture") {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
