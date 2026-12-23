@@ -207,9 +207,14 @@ impl Shelf {
         self.base + self.open.len() as u64
     }
 
+    /// The sound is there up to `time`.
+    fn heard(&self, time: i64) -> bool {
+        self.sound_at + self.sound.len() as u64 / 2 >= units(time, RATE)
+    }
+
     /// Pictures and sound are there up to `time`.
     fn covers(&self, time: i64) -> bool {
-        self.until() >= time && self.sound_at + self.sound.len() as u64 / 2 >= units(time, RATE)
+        self.until() >= time && self.heard(time)
     }
 
     /// Bytes in memory: the parts kept, those a save holds, the one being written, and the sound.
@@ -329,14 +334,14 @@ impl Shelf {
         }
     }
 
-    /// Everything a clip of now needs. The parts are shared, not copied.
-    pub fn clip(&self) -> Result<Clip, String> {
+    /// Everything a clip up to `upto` needs. The parts are shared, not copied.
+    pub fn clip(&self, upto: i64) -> Result<Clip, String> {
         if let Some(why) = &self.fault {
             return Err(why.clone());
         }
-        let parts: Vec<_> = self.parts.iter().skip_while(|p| p.key.is_none()).cloned().collect();
+        let parts: Vec<_> = self.parts.iter().skip_while(|p| p.key.is_none()).take_while(|p| p.end <= upto).cloned().collect();
         let Some(key) = parts.first().and_then(|p| p.key) else { return Err("there is nothing to save yet".into()) };
-        let end = self.until();
+        let end = parts.last().map_or(0, |p| p.end);
         let at = |t: i64| (units(t, RATE).saturating_sub(self.sound_at) as usize * 2).min(self.sound.len());
         Ok(Clip { head: self.head.clone(), clock: self.track.clock, key, #[cfg(test)] end, sound: self.sound.range(at(key)..at(end)).copied().collect(), parts })
     }
@@ -961,7 +966,13 @@ impl Saver {
             std::thread::sleep(Duration::from_millis(10));
         }
         self.0.hurry.store(false, Ordering::SeqCst);
-        let clip = open(&kept.shelf).clip()?;
+        // Sound comes a little after the pictures, up to 0.2 s with a silent source (a microphone
+        // that's gone): it's waited for, so the clip doesn't end without it.
+        let end = open(&kept.shelf).until();
+        while !open(&kept.shelf).heard(end) && Instant::now() < until && !self.0.stopped() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let clip = open(&kept.shelf).clip(end)?;
         let path = make(clip, to, others)?;
         Ok(Saved { path, width: kept.size.0, height: kept.size.1 })
     }
@@ -1122,7 +1133,7 @@ mod tests {
     fn keeps_the_asked_length_from_a_key_picture() {
         let s = filled(10, 1 << 20, 100, 500);
         assert_eq!(s.fault, None);
-        let c = s.clip().unwrap();
+        let c = s.clip(i64::MAX).unwrap();
         assert_eq!((c.key, c.begins(), c.length()), (90 * SECOND, 0, 10 * SECOND));
     }
 
@@ -1132,11 +1143,11 @@ mod tests {
             let s = filled(1000, 20_000, n, 3000);
             assert_eq!(s.fault, None);
             assert!(s.used() <= 20_000, "{} bytes after {n}", s.used());
-            assert!(s.clip().unwrap().parts[0].key.is_some());
+            assert!(s.clip(i64::MAX).unwrap().parts[0].key.is_some());
         }
         // What a save still holds counts too, but the newest seconds stay beside it for a while.
         let mut s = filled(1000, 20_000, 10, 3000);
-        let held = s.clip().unwrap();
+        let held = s.clip(i64::MAX).unwrap();
         let kept = held.parts.iter().map(|p| p.bytes.len()).sum::<usize>();
         for i in 10..30 {
             s.at = s.len();
@@ -1165,7 +1176,7 @@ mod tests {
     fn a_clip_starts_at_zero_and_says_where_its_pictures_are() {
         let s = filled(10, 1 << 20, 50, 500);
         let mut file = Vec::new();
-        s.clip().unwrap().write(&mut file).unwrap();
+        s.clip(i64::MAX).unwrap().write(&mut file).unwrap();
         let (mut at, mut second) = (0, 0);
         for (kind, inner) in boxes(&file) {
             if kind == b"moof" {
@@ -1196,7 +1207,7 @@ mod tests {
                 s.write(&p);
             }
         }
-        let c = s.clip().unwrap();
+        let c = s.clip(i64::MAX).unwrap();
         assert_eq!((c.key / SECOND, c.sound.len(), c.sound[0]), (88, 11 * 96_000, 88));
         assert_eq!(s.sound.len(), 12 * 96_000);
         // Without any part it doesn't grow for ever either.
@@ -1215,7 +1226,7 @@ mod tests {
             let p = part(i, true, s.len(), 10);
             s.write(&p);
         }
-        assert_eq!(s.clip().unwrap().parts.last().unwrap().key, Some(4999 * (SECOND + 80)));
+        assert_eq!(s.clip(i64::MAX).unwrap().parts.last().unwrap().key, Some(4999 * (SECOND + 80)));
         assert!(s.times.is_empty());
     }
 
@@ -1227,7 +1238,7 @@ mod tests {
         assert_eq!(s.fault, None, "the head may change");
         s.at = s.base - 10;
         s.write(b"late");
-        assert!(s.fault.is_some() && s.clip().is_err());
+        assert!(s.fault.is_some() && s.clip(i64::MAX).is_err());
     }
 
     /// The whole way in small: pictures through Windows' encoder into memory, the oldest dropped, and
@@ -1253,7 +1264,7 @@ mod tests {
             wr.write(&vec![(i % fps * 8) as u8; (w * h * 4) as usize], at(i), at(i + 1) - at(i)).unwrap();
         }
         wr.finish().unwrap();
-        let clip = shelf.lock().unwrap().clip().unwrap();
+        let clip = shelf.lock().unwrap().clip(i64::MAX).unwrap();
         let (key, begin, length, bytes) = (clip.key, clip.begins(), clip.length(), clip.bytes());
         assert!((2 * SECOND..=4 * SECOND).contains(&length), "{length}");
         let dir = std::env::temp_dir().join(format!("sharecrab-clip-{}", crate::naming::random_u64()));
@@ -1355,7 +1366,7 @@ mod tests {
             println!("head {} bytes, {:?}", s.head.len(), s.track);
             let back: Vec<_> = s.log.windows(2).filter(|w| w[1].0 != w[0].0 + w[0].1 as u64).map(|w| w[1]).collect();
             println!("{} writes, {} of them not after the one before; the first of those: {:?}", s.log.len(), back.len(), &back[..back.len().min(12)]);
-            s.clip().unwrap()
+            s.clip(i64::MAX).unwrap()
         };
         let (begin, length) = (clip.begins(), clip.length());
         wr.finish().unwrap();
