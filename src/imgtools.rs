@@ -48,6 +48,40 @@ pub fn beside(src: &Path, what: &str, ext: &str) -> PathBuf {
     p
 }
 
+/// Make a file beside `src`, named after it and `what`: `make` gets a place for it. It's beside `src`
+/// only when it's whole, also when Sharecrab ends in the middle.
+pub fn make_beside<T>(src: &Path, what: &str, ext: &str, make: impl FnOnce(&Path) -> Result<T, String>) -> Result<(PathBuf, T), String> {
+    let made = crate::sys::files::working_folder().join(format!("{MADE}{:x}.{ext}", crate::naming::random_u64()));
+    // (A file on another drive can't be renamed to it. It's copied under this name first.)
+    let near = src.with_file_name(made.with_extension("tmp").file_name().unwrap_or_default());
+    let place = |file: &Path| {
+        let _only = crate::tasks::Placing::start(src);
+        let to = beside(src, what, ext);
+        std::fs::rename(file, &to).map(|()| to)
+    };
+    let done = make(&made).and_then(|said| {
+        let to = place(&made).or_else(|_| {
+            // (Copies that were cut off, a day ago or more.)
+            for f in near.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
+                let name = f.file_name().to_string_lossy().into_owned();
+                let old = f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 24 * 3600));
+                if old && name.starts_with(MADE) && name.ends_with(".tmp") {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
+            std::fs::copy(&made, &near).and_then(|_| place(&near))
+        }).map_err(|e| format!("Couldn't save it: {e}"))?;
+        Ok((to, said))
+    });
+    for left in [made, near] {
+        let _ = std::fs::remove_file(left);
+    }
+    done
+}
+
+/// How the names of `make_beside`'s working files begin.
+pub const MADE: &str = "sharecrab-made-";
+
 /// The most a decoded picture may take.
 pub(crate) const LIMIT: u64 = 512 * 1024 * 1024;
 

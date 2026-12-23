@@ -103,25 +103,14 @@ pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u3
 /// a second, at most 1280 wide). No other file is changed, and it's there only when it's whole.
 pub fn export(from: &Path, format: Format, sound: bool, edit: &mf::Edit) -> Result<std::path::PathBuf, String> {
     let (Some(&(start, ..)), Some(&(_, end, _))) = (edit.parts.first(), edit.parts.last()) else { return Err("nothing is left to save".into()) };
-    let ext = format.ext();
-    let made = crate::sys::files::working_folder().join(format!("sharecrab-{:x}.{ext}", crate::naming::random_u64()));
-    // (At the converter's "High" quality.)
-    let done = match format.transcoder(2) {
-        None => to_gif(from, &made, start as f64 / S, (end - start) as f64 / S, 15.0, 1280, edit).map(|_| ()),
-        Some(kind) => mf::Session::start().and_then(|_s| mf::transcode(from, &made, kind, 0, start, end, sound, edit).map(|_| ())),
-    };
-    let done = done.and_then(|()| {
-        let to = crate::imgtools::beside(from, "edited", ext);
-        match std::fs::rename(&made, &to).or_else(|_| std::fs::copy(&made, &to).map(|_| ())) {
-            Ok(()) => Ok(to),
-            Err(e) => {
-                let _ = std::fs::remove_file(&to);
-                Err(format!("Couldn't save it: {e}"))
-            }
+    crate::imgtools::make_beside(from, "edited", format.ext(), |made| {
+        // (At the converter's "High" quality.)
+        match format.transcoder(2) {
+            None => to_gif(from, made, start as f64 / S, (end - start) as f64 / S, 15.0, 1280, edit).map(|_| ()),
+            Some(kind) => mf::Session::start().and_then(|_s| mf::transcode(from, made, kind, 0, start, end, sound, edit).map(|_| ())),
         }
-    });
-    let _ = std::fs::remove_file(&made);
-    done
+    })
+    .map(|(to, ())| to)
 }
 
 /// A sheet of pictures from across a video, with their times.
@@ -915,7 +904,7 @@ pub(crate) mod playback {
     }
 
     #[cfg(all(test, windows))]
-    mod tests {
+    pub(crate) mod tests {
         use super::*;
 
         /// A still screen gets a picture every half second. Close to the end, the last one is shown.
@@ -980,25 +969,25 @@ pub(crate) mod playback {
         /// Colours side by side, stored with `matrix` (1: BT.709, 6: BT.601, 2: it doesn't say), which
         /// is `k`, and maybe in full range.
         #[derive(Clone, Copy)]
-        struct Look<'a> {
-            colours: &'a [[u8; 3]],
-            matrix: u32,
-            k: (f64, f64),
-            full: bool,
+        pub(crate) struct Look<'a> {
+            pub colours: &'a [[u8; 3]],
+            pub matrix: u32,
+            pub k: (f64, f64),
+            pub full: bool,
         }
 
         #[derive(Clone, Copy)]
-        struct Kind {
-            bits: u32,
+        pub(crate) struct Kind {
+            pub bits: u32,
             /// Interlaced: each picture is stored as its odd and its even rows.
-            fields: bool,
+            pub fields: bool,
             /// Pairs of rows at the bottom that aren't shown, which are white.
-            hidden: u32,
+            pub hidden: u32,
             /// Pairs of columns on the left and of rows at the top that aren't shown, white too.
-            before: u32,
-            sound: bool,
+            pub before: u32,
+            pub sound: bool,
         }
-        const PLAIN: Kind = Kind { bits: 8, fields: false, hidden: 0, before: 0, sound: false };
+        pub(crate) const PLAIN: Kind = Kind { bits: 8, fields: false, hidden: 0, before: 0, sound: false };
 
         /// An H.264 file of a still picture with exactly these colours in it.
         fn exact_video(file: &Path, w: u32, h: u32, colours: &[[u8; 3]], matrix: u32, k: (f64, f64), full: bool) {
@@ -1006,7 +995,7 @@ pub(crate) mod playback {
         }
 
         /// An H.264 file of these pictures, 30 a second (unpacked blocks, nothing lost).
-        fn exact_pictures(file: &Path, w: u32, h: u32, kind: Kind, looks: &[Look]) {
+        pub(crate) fn exact_pictures(file: &Path, w: u32, h: u32, kind: Kind, looks: &[Look]) {
             use windows::Win32::Media::MediaFoundation::*;
             struct Bits(Vec<u8>, u32);
             impl Bits {
@@ -1177,7 +1166,7 @@ pub(crate) mod playback {
         }
 
         /// A picture on the graphics card as B,G,R,X, with the colours its shader is told to use.
-        fn from_card(p: &gpui::D3D11Surface) -> (u32, Vec<u8>) {
+        pub(crate) fn from_card(p: &gpui::D3D11Surface) -> (u32, Vec<u8>) {
             use windows::Win32::Graphics::Direct3D11::*;
             unsafe {
                 let tex = p.texture().unwrap();
@@ -1264,10 +1253,10 @@ pub(crate) mod playback {
             assert!(wrong.is_empty(), "{wrong:#?}");
         }
 
-        const RED: [[u8; 3]; 1] = [[200, 80, 60]];
-        const HD: Look = Look { colours: &RED, matrix: 1, k: (0.2126, 0.0722), full: false };
+        pub(crate) const RED: [[u8; 3]; 1] = [[200, 80, 60]];
+        pub(crate) const HD: Look = Look { colours: &RED, matrix: 1, k: (0.2126, 0.0722), full: false };
 
-        fn temp(name: &str) -> std::path::PathBuf {
+        pub(crate) fn temp(name: &str) -> std::path::PathBuf {
             std::env::temp_dir().join(format!("sharecrab-{name}-{}.mp4", crate::naming::random_u64()))
         }
 
@@ -1283,7 +1272,7 @@ pub(crate) mod playback {
         }
 
         /// Marks a file's pictures as stored turned, as phones do.
-        fn mark(file: &Path, turn: u8) {
+        pub(crate) fn mark(file: &Path, turn: u8) {
             let mut d = std::fs::read(file).unwrap();
             let at = d.windows(4).position(|b| b == b"tkhd").unwrap() + 4;
             let at = at + if d[at] == 1 { 52 } else { 40 };

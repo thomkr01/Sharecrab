@@ -135,6 +135,8 @@ mod mp4file;
 mod mp4meta;
 mod upload;
 mod videothumb;
+#[cfg(all(test, windows))]
+mod oddvideos;
 mod videoedit;
 mod vidtools;
 mod waves;

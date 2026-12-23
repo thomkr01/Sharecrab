@@ -237,6 +237,16 @@ struct Outcome {
     error: Option<String>,
 }
 
+impl Outcome {
+    /// A file that was made, and what's said about it.
+    fn made(&mut self, made: Result<(PathBuf, String), String>) -> Result<(), String> {
+        let (file, text) = made?;
+        self.files.push(file);
+        self.text = text;
+        Ok(())
+    }
+}
+
 pub struct ToolPage {
     pub tool: Tool,
     files: Vec<PathBuf>,
@@ -1086,17 +1096,11 @@ impl Job {
         let first = self.files.first().ok_or("no file chosen")?;
         match self.tool {
             Tool::VideoTrim => {
-                let to = it::beside(first, "trimmed", "mp4");
-                out.text = crate::vidtools::trim(first, &to, self.from, self.to)?;
-                out.files.push(to);
-                Ok(())
+                out.made(it::make_beside(first, "trimmed", "mp4", |to| crate::vidtools::trim(first, to, self.from, self.to)))
             }
             Tool::VideoGif => {
-                let to = it::beside(first, "GIF", "gif");
                 let secs = if self.to > self.from { self.to - self.from } else { 0.0 };
-                out.text = crate::vidtools::to_gif(first, &to, self.from, secs, self.fps, self.w, &Default::default())?;
-                out.files.push(to);
-                Ok(())
+                out.made(it::make_beside(first, "GIF", "gif", |to| crate::vidtools::to_gif(first, to, self.from, secs, self.fps, self.w, &Default::default())))
             }
             Tool::VideoSheet => {
                 let to = it::beside(first, "sheet", "png");
@@ -1105,10 +1109,7 @@ impl Job {
                 Ok(())
             }
             Tool::GifTrim => {
-                let to = it::beside(first, "trimmed", "gif");
-                out.text = crate::vidtools::gif_trim(first, &to, self.from, self.to)?;
-                out.files.push(to);
-                Ok(())
+                out.made(it::make_beside(first, "trimmed", "gif", |to| crate::vidtools::gif_trim(first, to, self.from, self.to)))
             }
             Tool::Background => {
                 if self.model.0.is_empty() {
@@ -1124,11 +1125,8 @@ impl Job {
             }
             Tool::VideoConvert => {
                 let f = crate::convert::Format::ALL[self.vformat.min(crate::convert::Format::ALL.len() - 1)];
-                let to = it::beside(first, "converted", f.ext());
                 let o = crate::convert::Options { format: f, quality: self.vquality, width: self.vwidth, start: self.from, end: self.to, fps: self.fps, sound: self.sound, ffmpeg: self.ffmpeg.clone() };
-                out.text = crate::convert::convert(first, &to, &o)?;
-                out.files.push(to);
-                Ok(())
+                out.made(it::make_beside(first, "converted", f.ext(), |to| crate::convert::convert(first, to, &o)))
             }
             Tool::Clipboard | Tool::Window | Tool::Network | Tool::Colour | Tool::Shorten | Tool::Borderless => Ok(()),
             Tool::Resize => self.each(out, "resized", None, |i| Some(it::resize(i, self.w, self.h))),

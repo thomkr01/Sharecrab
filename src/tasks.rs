@@ -679,19 +679,20 @@ fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
 
 /// Working files that were left behind (by a crash, for one), once they're a week old. Only those
 /// with Sharecrab's own names for them: captures can be in this place too. (The short videos that try
-/// an encoder are done in seconds, so those go sooner.)
+/// an encoder are done in seconds, so those go sooner, and half a video can be large.)
 pub fn clean_working_files(temp: &Path) {
     use crate::rec_native::mf::TRIED;
     let week = std::time::Duration::from_secs(7 * 24 * 3600);
     let names: [(PathBuf, &[(&str, &str)]); 2] =
         [(temp.to_path_buf(), &[("sharecrab-gif-", ".tmp"), ("Sharecrab-uninstall-", ".exe")]), (temp.join("Sharecrab"), &[("text_", ".txt")])];
     for (dir, names) in names {
-        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
             let ours = names.iter().any(|(start, end)| name.starts_with(start) && name.ends_with(end));
             let old = |by| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > by));
             let tried = name.strip_prefix(TRIED.0).and_then(|n| n.strip_suffix(TRIED.1)).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-            if ours && old(week) || tried && old(std::time::Duration::from_secs(60)) {
+            let half = dir == temp && name.starts_with(crate::imgtools::MADE);
+            if ours && old(week) || half && old(week / 7) || tried && old(std::time::Duration::from_secs(60)) {
                 let _ = std::fs::remove_file(f.path());
             }
         }
@@ -1571,8 +1572,8 @@ mod tests {
             f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(days * 24 * 3600)).unwrap();
             p
         };
-        let gone = [file("sharecrab-gif-1.tmp", 8), file("Sharecrab/text_ab.txt", 8), file("Sharecrab-uninstall-1.exe", 8), file("sharecrab-can-123.mp4", 1)];
-        let kept = [file("sharecrab-gif-2.tmp", 6), file("Sharecrab/2026-12-01.png", 99), file("Sharecrab/a.zip", 99), file("sharecrab-12.mp4", 99), file("sharecrab-can-123.mp4.png", 99), file("sharecrab-can-dance.mp4", 99), file("sharecrab-can-7.mp4", 0), file("other.tmp", 99)];
+        let gone = [file("sharecrab-gif-1.tmp", 8), file("Sharecrab/text_ab.txt", 8), file("Sharecrab-uninstall-1.exe", 8), file("sharecrab-can-123.mp4", 1), file("sharecrab-made-1f.mp4", 2)];
+        let kept = [file("sharecrab-gif-2.tmp", 6), file("Sharecrab/2026-12-01.png", 99), file("Sharecrab/a.zip", 99), file("sharecrab-12.mp4", 99), file("sharecrab-can-123.mp4.png", 99), file("sharecrab-can-dance.mp4", 99), file("sharecrab-can-7.mp4", 0), file("sharecrab-made-2f.mp4", 0), file("other.tmp", 99)];
         clean_working_files(&temp);
         assert!(gone.iter().all(|p| !p.exists()) && kept.iter().all(|p| p.exists()));
         std::fs::remove_dir_all(&temp).unwrap();

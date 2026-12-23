@@ -158,13 +158,6 @@ pub struct Options {
 
 /// Convert `from` into `to`, a new file; says what was made.
 pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
-    // Half a video is no use to anyone.
-    make(from, to, o).inspect_err(|_| {
-        let _ = std::fs::remove_file(to);
-    })
-}
-
-fn make(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
     let transcoded = || again(from, to, o, o.format.transcoder(o.quality).ok_or("Sharecrab can't make this kind that way.")?);
     match o.format {
         Format::H264 | Format::Wmv | Format::Vp9 => transcoded(),
