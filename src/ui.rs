@@ -703,6 +703,9 @@ impl App {
                     _ => {}
                 }
             }
+            Ok("destinations") => app.page = Page::Destinations,
+            Ok("uploader") => app.page = Page::CustomUploader,
+            Ok("general") => app.page = Page::AppSettings,
             Ok("dest-cloud") => {
                 app.page = Page::Destinations;
                 if let Ok(mut s) = app.shared.settings.lock() {
