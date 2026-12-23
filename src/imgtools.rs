@@ -1152,13 +1152,18 @@ pub(crate) mod viewer {
         is_video(path) || is_gif(path)
     }
 
-    fn known(path: &Path) -> bool {
+    pub fn known(path: &Path) -> bool {
         let ext = extension(path);
         IMAGES.iter().chain(VIDEOS).any(|e| ext == *e)
     }
 
     pub fn supported_file(path: &Path) -> bool {
         known(path) && path.is_file()
+    }
+
+    /// A Sharecrab that was started with these arguments is a viewer (see `main`).
+    pub fn is_viewer(args: &[std::ffi::OsString]) -> bool {
+        args.first().is_some_and(|a| a == "--view" || args.len() == 1 && known(Path::new(a)))
     }
 
     /// The pictures and videos in this file's folder, in the order the file manager sorts names. The file
@@ -2001,8 +2006,6 @@ pub(crate) mod viewer {
         }
     }
 
-    /// Held by each viewer that is a program of its own, for as long as it runs.
-    pub const OPEN: &str = "SharecrabViewer";
     pub const SIZE: (f32, f32) = (960., 640.);
     pub const LEAST: (f32, f32) = (600., 390.);
 
@@ -3047,7 +3050,6 @@ pub(crate) mod viewer {
         let mut before = before.split(',').map(|n| n.parse().unwrap_or(0));
         let before: Place = std::array::from_fn(|_| before.next().unwrap_or(0));
         let path = std::path::absolute(&path).unwrap_or(path);
-        crate::updates::only_setup(OPEN);
         crate::icons::run(move |cx: &mut App| {
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

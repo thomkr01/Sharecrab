@@ -129,6 +129,10 @@ pub struct App {
     update_note: Option<String>,
     /// A downloaded version waiting for Install now.
     update_ready: Option<String>,
+    /// The update that installs by itself waits until the viewer of this program is closed.
+    waits_for_viewer: bool,
+    /// When that was looked at.
+    viewer_looked: Option<std::time::Instant>,
     /// Open videos are being closed for the update.
     closing_videos: bool,
     update_checking: bool,

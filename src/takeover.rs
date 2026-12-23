@@ -16,6 +16,12 @@ pub enum Updated {
     Not(String),
 }
 
+/// A viewer runs from this program file as a program of its own (also one whose window is closed, while it
+/// still saves a video). The update waits for these only: another copy of Sharecrab isn't replaced.
+pub fn viewer_open(exe: &Path) -> bool {
+    crate::install::arguments_of(exe).iter().any(|args| crate::viewer::is_viewer(args))
+}
+
 /// How long a new version may take until its window (or its tray icon) is there.
 const COMES_UP: Duration = Duration::from_secs(60);
 /// How long it's watched after that at least, before the old one is deleted.

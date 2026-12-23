@@ -175,30 +175,30 @@ fn running_copies() -> Vec<(u32, PathBuf)> {
 }
 
 /// Seconds that a Sharecrab which was asked to end gets. (A closed viewer can still be saving a video.)
-fn finishing_takes() -> u64 {
-    if crate::updates::held(crate::updates::FINISHING) || crate::updates::held(crate::viewer::OPEN) { crate::updates::FINISHING_TAKES } else { 10 }
+fn finishing_takes(exe: &Path) -> u64 {
+    if crate::updates::held(crate::updates::FINISHING) || takeover::viewer_open(exe) { crate::updates::FINISHING_TAKES } else { 10 }
 }
 
-/// Ask running Sharecrabs to quit, then end any still running after 10 seconds, or after what they
-/// say they finish first. `only`: just the copies of this program file. A viewer doesn't know that
-/// it's asked, and could be saving a video: nothing is closed while one is open.
-fn close_running(only: Option<&Path>) -> Result<(), String> {
+/// Ask the Sharecrabs that run from this program file to quit, then end any still running after 10
+/// seconds, or after what they say they finish first. A viewer doesn't know that it's asked, and could
+/// be saving a video: nothing is closed while one of this program is open.
+fn close_running(exe: &Path) -> Result<(), String> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-    let pick = |c: &(u32, PathBuf)| only.is_none_or(|o| same_path(&c.1, o));
-    if !running_copies().iter().any(pick) {
+    let running = copies_of(exe);
+    if running.is_empty() {
         return Ok(());
     }
-    let viewer = || if crate::updates::held(crate::viewer::OPEN) { Err("Close Sharecrab's viewer first, then try again.".to_string()) } else { Ok(()) };
+    let viewer = || if takeover::viewer_open(exe) { Err("Close Sharecrab's viewer first, then try again.".to_string()) } else { Ok(()) };
     viewer()?;
-    crate::native::ask_to_exit();
+    crate::native::ask_to_exit(&running);
     let since = std::time::Instant::now();
-    while since.elapsed().as_secs() < finishing_takes() && running_copies().iter().any(pick) {
+    while since.elapsed().as_secs() < finishing_takes(exe) && !copies_of(exe).is_empty() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     // (Also one that was opened since. The copy that was asked is gone by now, so the next start works.)
     viewer()?;
-    for (pid, _) in running_copies().into_iter().filter(|c| pick(c)) {
+    for pid in copies_of(exe) {
         unsafe {
             let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
             if !h.is_null() {
@@ -235,6 +235,56 @@ const RECORDER: &str = "recorder";
 
 fn copies_of(exe: &Path) -> Vec<u32> {
     running_copies().into_iter().filter(|c| same_path(&c.1, exe)).map(|c| c.0).collect()
+}
+
+/// What each running copy of this program file was started with.
+pub fn arguments_of(exe: &Path) -> Vec<Vec<std::ffi::OsString>> {
+    copies_of(exe).into_iter().filter_map(started_with).collect()
+}
+
+/// The arguments of a running program, without its own name.
+fn started_with(pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, UNICODE_STRING};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(process: HANDLE, what: i32, into: *mut core::ffi::c_void, size: u32, needs: *mut u32) -> i32;
+    }
+    /// `ProcessCommandLineInformation`: a `UNICODE_STRING`, and its text after it.
+    const COMMAND_LINE: i32 = 60;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut size = 0;
+        NtQueryInformationProcess(h, COMMAND_LINE, std::ptr::null_mut(), 0, &mut size);
+        // (u64: the struct begins with an aligned pointer or number.)
+        let mut buf = vec![0u64; (size as usize).div_ceil(8).max(2)];
+        let ok = NtQueryInformationProcess(h, COMMAND_LINE, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut size) >= 0;
+        CloseHandle(h);
+        let text = &*buf.as_ptr().cast::<UNICODE_STRING>();
+        // (No text: `CommandLineToArgvW` would give this program's own name.)
+        if !ok || text.Buffer.is_null() || text.Length == 0 {
+            return None;
+        }
+        let line: Vec<u16> = std::slice::from_raw_parts(text.Buffer, text.Length as usize / 2).iter().copied().chain([0]).collect();
+        let mut n = 0;
+        let args = CommandLineToArgvW(line.as_ptr(), &mut n);
+        if args.is_null() {
+            return None;
+        }
+        let list = (1..n.max(1) as usize)
+            .map(|i| {
+                let a = *args.add(i);
+                std::ffi::OsString::from_wide(std::slice::from_raw_parts(a, (0..).take_while(|k| *a.add(*k) != 0).count()))
+            })
+            .collect();
+        LocalFree(args.cast());
+        Some(list)
+    }
 }
 
 /// The windows of these programs that hold something, also behind other windows, minimised or on
@@ -318,23 +368,19 @@ fn viewers_leaving(of: &[u32]) -> Option<bool> {
     (!open.is_empty()).then(|| open.iter().all(asks))
 }
 
-/// Close the videos that are open in programs of their own, with their questions. False: one stays.
+/// Close the viewers of this program that are programs of their own, with their questions. False: one stays.
 pub fn close_videos() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
-    let others = || copies_of(&exe).into_iter().filter(|p| *p != std::process::id()).collect::<Vec<_>>();
-    close_viewers(&others());
+    close_viewers(&copies_of(&exe));
     let (mut heard, mut stays) = (std::time::Instant::now(), 0);
-    while crate::updates::held(crate::viewer::OPEN) {
-        let others = others();
-        match viewers_leaving(&others) {
+    while takeover::viewer_open(&exe) {
+        match viewers_leaving(&copies_of(&exe)) {
             Some(true) => (heard, stays) = (std::time::Instant::now(), 0),
             Some(false) => stays += 1,
-            // Another copy of Sharecrab has it open.
-            None if others.is_empty() => stays += 1,
             // Its window is gone, and it finishes its work.
             None => {}
         }
-        if stays > 1 || heard.elapsed().as_secs() > finishing_takes() {
+        if stays > 1 || heard.elapsed().as_secs() > finishing_takes(&exe) {
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -363,7 +409,7 @@ fn close_open(exe: &Path) -> bool {
             // It finishes its work, or it hangs.
             None => {}
         }
-        if stays > 1 || heard.elapsed().as_secs() > finishing_takes() {
+        if stays > 1 || heard.elapsed().as_secs() > finishing_takes(exe) {
             return false;
         }
     }
@@ -519,7 +565,7 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     }
     // The installed copy, if running, is asked to close first (it's replaced). Other copies
     // (the builder's DevSharecrab) are left alone.
-    close_running(Some(&exe))?;
+    close_running(&exe)?;
     save_shortcuts(p)?;
     if new {
         put_in(p)?;
@@ -600,7 +646,7 @@ impl takeover::Place for Taking<'_> {
         prepare(self.p, self.from)
     }
     fn close(&self) -> Result<(), String> {
-        close_running(Some(&self.exe))
+        close_running(&self.exe)
     }
     fn put_in(&self) -> Result<(), String> {
         put_in(self.p)
@@ -639,9 +685,9 @@ pub fn starts(setup: &Path) -> Result<std::process::Command, String> {
     Ok(std::process::Command::new(setup))
 }
 
-/// An open video stops the update: its program can't be replaced.
+/// An open viewer of this program stops the update: its program can't be replaced.
 pub fn held_by_videos() -> bool {
-    crate::updates::held(crate::viewer::OPEN)
+    std::env::current_exe().is_ok_and(|exe| takeover::viewer_open(&exe))
 }
 
 // ---------------------------------------------------------------- uninstall
@@ -655,7 +701,7 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
     if let Some(open) = in_use(&p.exe()) {
         return Err(format!("{open}. Close it first, then try again."));
     }
-    close_running(Some(&p.exe()))?;
+    close_running(&p.exe())?;
     // Keep the uninstaller and the baseline available if a registry write fails.
     if !crate::autostart::remove_installed() || !crate::autostart::give_print_screen_back() ||
         !crate::associations::unregister() {
@@ -765,27 +811,49 @@ mod tests {
         assert_eq!(still_running(&["editor", VIEWER]).as_deref(), Some("The editor and the viewer are still running"));
     }
 
-    /// A viewer could be saving a video: it isn't ended while it's open.
+    /// A viewer could be saving a video: it isn't ended while it's open. The viewer of another copy
+    /// holds nothing up, and runs on.
     #[test]
     fn an_open_viewer_is_not_closed() {
         use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{CreateMutexW, CREATE_NO_WINDOW};
+        use std::process::{Child, Command, Stdio};
         let dir = std::env::temp_dir().join(format!("sharecrab-close-{}", crate::naming::random_u64()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("sharecrab-stand-in.exe");
-        std::fs::copy(r"C:\Windows\System32\PING.EXE", &exe).unwrap();
-        let mut viewer = std::process::Command::new(&exe).args(["-n", "20", "127.0.0.1"]).stdout(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
-        // (Held only for the question: an installed Sharecrab doesn't update while it is.)
-        let name: Vec<u16> = format!("Local\\{}\0", crate::viewer::OPEN).encode_utf16().collect();
-        let open = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-        let refused = close_running(Some(&exe));
-        unsafe { CloseHandle(open) };
-        let runs = viewer.try_wait().unwrap().is_none();
-        let _ = viewer.kill();
-        let _ = viewer.wait();
-        assert!(refused.is_err() && runs);
-        assert!(close_running(Some(&exe)).is_ok(), "nothing runs any more");
+        // (It ignores the arguments it doesn't know, and waits for its input.)
+        let copy = |name: &str| {
+            let exe = dir.join(name).join("sharecrab-stand-in.exe");
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::copy(r"C:\Windows\System32\cmd.exe", &exe).unwrap();
+            exe
+        };
+        let start = |exe: &Path, args: &[&str]| {
+            let no_window = windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+            Command::new(exe).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(no_window).spawn().unwrap()
+        };
+        let runs = |p: &mut Child| p.try_wait().unwrap().is_none();
+        let (installed, other) = (copy("installed"), copy("other"));
+        let mut own = start(&installed, &["--view", r"C:\two words\é.mp4"]);
+        let mut others = start(&other, &["--view", "a.mp4"]);
+        assert_eq!(arguments_of(&installed), [["--view", r"C:\two words\é.mp4"].map(std::ffi::OsString::from)]);
+        let refused = close_running(&installed).is_err() && runs(&mut own);
+        let _ = own.kill();
+        let _ = own.wait();
+        // Only the other copy's viewer is open now. (This one is no viewer. It ends with its input.)
+        let mut tray = start(&installed, &["--tray"]);
+        let input = tray.stdin.take();
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(input);
+        });
+        let closed = close_running(&installed).is_ok() && !runs(&mut tray);
+        let _ = ends.join();
+        let left_alone = runs(&mut others) && takeover::viewer_open(&other);
+        for p in [&mut tray, &mut others] {
+            let _ = p.kill();
+            let _ = p.wait();
+        }
+        assert!(refused, "its own viewer is open");
+        assert!(closed, "only the other copy's viewer is open");
+        assert!(left_alone, "the other copy runs on");
         let _ = std::fs::remove_dir_all(dir);
     }
 

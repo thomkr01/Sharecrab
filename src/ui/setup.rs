@@ -144,6 +144,8 @@ impl App {
             update_note: None,
             update_ready: crate::updates::pending(),
             install_waits: false,
+            waits_for_viewer: false,
+            viewer_looked: None,
             closing_videos: false,
             move_asked: None,
             move_from: Vec::new(),

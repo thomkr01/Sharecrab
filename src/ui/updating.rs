@@ -30,8 +30,7 @@ impl App {
         if crate::updates::started() || !self.updates_itself() || self.update_downloading {
             return;
         }
-        let busy = visible(self.hwnd)
-            || self.at_work()
+        let busy = self.at_work()
             || crate::updates::preparing()
             || self.editor.is_some()
             || self.opening > 0
@@ -44,11 +43,22 @@ impl App {
             || !self.before_view.is_empty()
             || !self.pins.is_empty()
             // Another window of its own, as the viewer's.
-            || cx.windows().len() > 1
-            // A video or GIF, or an edit of one being saved, in a program of its own.
-            || crate::updates::held(crate::viewer::OPEN);
+            || cx.windows().len() > 1;
+        // (It takes some milliseconds to look for viewers, and this can be called for every picture that is drawn.)
+        if busy || self.viewer_looked.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
+            return;
+        }
+        self.viewer_looked = Some(std::time::Instant::now());
+        // A video or GIF, or an edit of one being saved, in a program of its own. (Said on About.)
+        let open = std::env::current_exe().is_ok_and(|exe| crate::takeover::viewer_open(&exe));
+        if open != std::mem::replace(&mut self.waits_for_viewer, open) {
+            if open {
+                crate::applog::line(&format!("The update to {v} waits until the viewer is closed."));
+            }
+            cx.notify();
+        }
         // (A game in front is fine: the install shows nothing and Sharecrab starts again hidden.)
-        if busy {
+        if open || visible(self.hwnd) {
             return;
         }
         // The setup replaces this copy and starts the new one in the tray. (In the background: a package

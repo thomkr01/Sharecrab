@@ -103,6 +103,8 @@ impl App {
             "Downloading the update\u{2026} Sharecrab restarts by itself when it's ready.".to_string()
         } else if self.update_checking {
             "Checking\u{2026}".to_string()
+        } else if let Some(v) = self.update_ready.as_ref().filter(|_| self.waits_for_viewer && self.updates_itself()) {
+            format!("Version {v} is downloaded. It installs by itself once the viewer and this window are closed.")
         } else if let Some(v) = &self.update_ready {
             format!("Version {v} is downloaded. Install now restarts Sharecrab with it.")
         } else if let Some(v) = &offered {

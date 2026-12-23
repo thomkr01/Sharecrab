@@ -46,14 +46,27 @@ const WM_RECORDS: u32 = WM_APP + 12;
 /// The tray icon's picture or tip has changed.
 const WM_RENEW_TRAY: u32 = WM_APP + 11;
 
-/// Ask a running Sharecrab to quit (it finishes recordings first).
-pub fn ask_to_exit() {
-    unsafe {
-        let class = wide(HOST_CLASS);
-        let h = FindWindowW(class.as_ptr(), null());
-        if !h.is_null() {
-            PostMessageW(h, WM_EXIT_APP, 0, 0);
+/// The running Sharecrab, when it's one of these programs.
+fn host_of(of: &[u32]) -> Option<HWND> {
+    let class = wide(HOST_CLASS);
+    let mut h = null_mut();
+    loop {
+        h = unsafe { FindWindowExW(null_mut(), h, class.as_ptr(), null()) };
+        if h.is_null() {
+            return None;
         }
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(h, &mut pid) };
+        if of.contains(&pid) {
+            return Some(h);
+        }
+    }
+}
+
+/// Ask the running Sharecrab to quit when it's one of these programs (it finishes recordings first).
+pub fn ask_to_exit(of: &[u32]) {
+    if let Some(h) = host_of(of) {
+        unsafe { PostMessageW(h, WM_EXIT_APP, 0, 0) };
     }
 }
 
@@ -70,13 +83,9 @@ pub static SOMETHING_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::A
 
 /// Asks the running Sharecrab when it's one of these programs. None: it's none of them, or it doesn't answer.
 fn ask_running(what: usize, of: &[u32]) -> Option<bool> {
-    unsafe {
-        let h = FindWindowW(wide(HOST_CLASS).as_ptr(), null());
-        let mut pid = 0;
-        GetWindowThreadProcessId(h, &mut pid);
-        let mut says = 0;
-        (!h.is_null() && of.contains(&pid) && SendMessageTimeoutW(h, WM_EXIT_APP, what, 0, SMTO_ABORTIFHUNG, 2000, &mut says) != 0).then_some(says == 1)
-    }
+    let h = host_of(of)?;
+    let mut says = 0;
+    (unsafe { SendMessageTimeoutW(h, WM_EXIT_APP, what, 0, SMTO_ABORTIFHUNG, 2000, &mut says) } != 0).then_some(says == 1)
 }
 
 /// Exit as from the menu, with the questions about pictures that aren't saved. Whether it was asked.

@@ -80,7 +80,9 @@ pub fn uninstall(yes: bool) -> Result<(), String> {
 
 /// `all`: its settings and history too.
 fn remove(all: bool) -> Result<(), String> {
-    if !crate::native::end_running() {
+    // (Another copy that runs isn't removed.)
+    let runs = system::program().is_ok_and(|exe| arguments_of(&exe).iter().any(|args| !crate::viewer::is_viewer(args)));
+    if runs && !crate::native::end_running() {
         return Err("Sharecrab is still busy, with an upload for example. Close it, then try again.".into());
     }
     system::uninstall().map_err(|e| format!("Couldn't remove Sharecrab: {e:#}"))?;
@@ -148,6 +150,27 @@ impl Render for Leaving {
         let page = crate::ui::sheet().flex().flex_col().justify_center().p(px(20.0)).child(body);
         window::framed(LEAVE, page, window)
     }
+}
+
+/// What each running copy of this program file was started with, but this one.
+pub fn arguments_of(exe: &Path) -> Vec<Vec<std::ffi::OsString>> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let me = std::process::id().to_string();
+    let programs = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(|p| p.file_name() != *me);
+    programs
+        .filter_map(|p| {
+            let runs = std::fs::read_link(p.path().join("exe")).ok()?;
+            // (Said behind the path of a program whose file was replaced.)
+            let runs = runs.as_os_str().as_bytes();
+            if runs.strip_suffix(b" (deleted)").unwrap_or(runs) != exe.as_os_str().as_bytes() {
+                return None;
+            }
+            // Each one ends with a zero byte, the program's name is the first.
+            let line = std::fs::read(p.path().join("cmdline")).ok()?;
+            Some(line.strip_suffix(&[0]).unwrap_or(&line).split(|b| *b == 0).skip(1).map(|a| std::ffi::OsString::from_vec(a.to_vec())).collect())
+        })
+        .collect()
 }
 
 /// Videos other copies play hold nothing here: a running program's file can be replaced.

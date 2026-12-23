@@ -227,7 +227,7 @@ fn main() -> Ended {
     }
     // A file manager can also launch an executable directly with a single file argument.
     if std::env::args_os().len() == 2 {
-        if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| viewer::supported_file(p)) {
+        if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| viewer::known(p)) {
             viewer::run(path, None, "");
             return Ok(());
         }
