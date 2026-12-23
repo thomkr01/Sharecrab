@@ -2,6 +2,7 @@
 //! actions. Actions wait for the person, so they stay off the thread that draws.
 
 use super::capture::{self, Plane};
+use super::recording;
 use super::scrollui;
 use super::window::{self, MAIN};
 use crate::actions::{self, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
@@ -173,7 +174,7 @@ fn started_again(args: &[String]) {
 }
 
 /// The words for `--capture`, which a key of the desktop can be bound to.
-const CAPTURES: [(&str, Action); 9] = [
+const CAPTURES: [(&str, Action); 18] = [
     ("region", Action::Region),
     ("screen", Action::Fullscreen),
     ("window", Action::ActiveWindow),
@@ -183,6 +184,15 @@ const CAPTURES: [(&str, Action); 9] = [
     ("text", Action::Ocr),
     ("qr", Action::QrScan),
     ("colour", Action::ColorPicker),
+    ("video", Action::RecordVideo),
+    ("gif", Action::RecordGif),
+    ("video-fixed", Action::RecordCustomRegion),
+    ("gif-fixed", Action::RecordGifCustomRegion),
+    ("video-window", Action::RecordActiveWindow),
+    ("gif-window", Action::RecordGifActiveWindow),
+    ("stop", Action::StopRecording),
+    ("pause", Action::PauseRecording),
+    ("discard", Action::AbortRecording),
 ];
 
 /// `--capture <what>`: a capture without the window.
@@ -275,6 +285,7 @@ pub fn spawn(shared: Arc<Shared>) {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
+        recording::finish(&shared);
         drop(icon);
         RUNNING.store(false, Ordering::SeqCst);
     });
@@ -440,8 +451,9 @@ fn tray_icon() -> RgbaImage {
 }
 
 fn tray_tip() -> String {
-    let says = lock(&UPDATE_TIP).clone();
-    if says.is_empty() { crate::APP_NAME.into() } else { format!("{} \u{2014} {says}", crate::APP_NAME) }
+    let says = [recording::tip(), lock(&UPDATE_TIP).clone()];
+    let says = says.iter().filter(|s| !s.is_empty()).map(|s| format!(" \u{2014} {s}"));
+    std::iter::once(crate::APP_NAME.into()).chain(says).collect()
 }
 
 fn tray_menu(shared: &Arc<Shared>) -> Vec<(String, String)> {
@@ -452,23 +464,32 @@ fn tray_menu(shared: &Arc<Shared>) -> Vec<(String, String)> {
         super::offers(action).then(|| (action.id().to_string(), format!("{text}{}", keys.unwrap_or_default())))
     };
     let gap = || Some((String::new(), String::new()));
-    [
+    let recording = if recording::on() {
+        [
+            line(Action::StopRecording, "Stop screen recording"),
+            line(Action::PauseRecording, if recording::paused() { "Resume screen recording" } else { "Pause screen recording" }),
+            line(Action::AbortRecording, "Throw the recording away"),
+        ]
+    } else {
+        [line(Action::RecordVideo, "Screen recording"), line(Action::RecordGif, "Screen recording (GIF)"), None]
+    };
+    let first = [
         line(Action::Region, "Capture region"),
         line(Action::Fullscreen, "Capture entire screen"),
         line(Action::ActiveWindow, "Capture active window"),
         line(Action::LastRegion, "Capture last region"),
         line(Action::Ocr, "Capture text (OCR)"),
         line(Action::AutoCapture, if auto_capture_on() { "Stop auto capture" } else { "Start auto capture" }),
+    ];
+    let rest = [
         gap(),
         line(Action::UploadClipboard, "Upload from clipboard"),
         line(Action::OpenScreenshotsFolder, "Screenshots folder"),
         line(Action::OpenMainWindow, "Open main window"),
         gap(),
         Some(("exit".into(), "Exit".into())),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+    ];
+    first.into_iter().chain(recording).chain(rest).flatten().collect()
 }
 
 /// The tray menu opens where the desktop says, only with a click.
@@ -704,17 +725,16 @@ pub fn take_left() -> bool {
     false
 }
 
-/// Every action of Linux is a general one.
 pub fn own_action(shared: &Arc<Shared>, action: Action, _: bool, _: bool) -> bool {
     let missing = !super::offers(action);
     if missing {
         // (From settings that came over from Windows.)
         shared.send(Event::Failed(format!("{} isn't in Sharecrab for this desktop.", action.label())));
     }
-    missing
+    missing || recording::act(shared, action)
 }
 
-pub fn own_capture(shared: &Arc<Shared>, action: Action, _: &Settings, front: NameInfo, _: bool) {
+pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &Settings, front: NameInfo, _: bool) {
     match action {
         Action::ScrollingCapture => {
             if let Some(Picked { area, picture }) = pick_area(shared, Pick::Scrolling) {
@@ -729,17 +749,14 @@ pub fn own_capture(shared: &Arc<Shared>, action: Action, _: &Settings, front: Na
                 actions::picked_colour(shared, colour);
             }
         }
+        _ if recording::begin(shared, action, settings, front) => {}
         _ => shared.send(Event::Failed(UNREAD.into())),
     }
 }
 
-// Recording isn't made yet for Linux.
-pub fn recording() -> bool {
-    false
-}
-pub fn recording_now() -> bool {
-    false
-}
+pub use recording::on as recording;
+pub use recording::on as recording_now;
+
 pub fn save_replay(_: &Arc<Shared>) {}
 pub fn renew_replay() {}
 

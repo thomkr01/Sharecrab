@@ -21,7 +21,6 @@ pub enum Event {
     /// The update Sharecrab's window was closed for didn't go through: the window comes back and says why.
     UpdateFailed(String),
     Status(String),
-    #[cfg(windows)]
     Recording(bool),
     ShowWindow,
     /// `ask`: about pictures at stake in the editor. Else they're saved.
@@ -145,7 +144,6 @@ impl Shared {
             Event::NotSaved(n) => crate::applog::line(&format!("Error: {}", n.says)),
             Event::Captured(it) => crate::applog::line(&format!("{} saved: {}", it.source, it.path)),
             Event::Uploaded { url, .. } => crate::applog::line(&format!("Upload completed: {url}")),
-            #[cfg(windows)]
             Event::Recording(on) => crate::applog::line(if *on { "Screen recording started." } else { "Screen recording stopped." }),
             _ => {}
         }
@@ -786,7 +784,6 @@ pub enum Held {
     Capture(Box<(RgbaImage, crate::editor::Pending)>, u64),
     /// What there is of a recording: its files, their places in the history (when they can be played)
     /// and what comes after it (copy, upload).
-    #[cfg(windows)]
     Recording { files: Vec<(PathBuf, Option<u64>)>, rest: Box<dyn FnOnce() + Send> },
 }
 
@@ -810,7 +807,6 @@ pub fn room(folder: &Path) -> Option<u64> {
 }
 
 /// There's (almost) no room left on this folder's drive.
-#[cfg(any(windows, test))]
 pub fn nearly_full(folder: &Path) -> bool {
     room(folder).is_some_and(|free| free < LEAST_ROOM)
 }

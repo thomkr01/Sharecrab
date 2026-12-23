@@ -2,7 +2,7 @@
 //! the sound are rec_native.rs.
 
 use crate::capture::{PickedWindow, Rect};
-use crate::history::{self, Item, Kind, REPLAY};
+use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
 use crate::tasks::{Event, Held, NotSaved, Shared};
 use std::path::{Path, PathBuf};
@@ -200,7 +200,7 @@ pub fn save_replay(shared: Arc<Shared>, saver: crate::replay::Saver, mut info: N
                     shared.send(Event::Failed(format!("The replay is in {} instead.", saved.path.parent().unwrap_or(&saved.path).display())));
                 }
                 copy_steps(&s, &saved.path);
-                shared.send(Event::Captured(made(&saved.path, Kind::Video, REPLAY, (saved.width, saved.height), info.window())));
+                shared.send(Event::Captured(made(&saved.path, Kind::Video, history::REPLAY, (saved.width, saved.height), info.window())));
             }
             Err(e) => shared.send(Event::Failed(e)),
         }
@@ -211,7 +211,6 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
     crate::tasks::spawn(move || {
         // One channel per toast. A click can arrive before or after finalization.
         // Dropping the sender on any failure cancels the pending open.
-        #[cfg(windows)]
         let ready = shared.settings().show_notification.then(|| crate::toast::recording(rec.gif));
         let exact_job = rec.native.exact_job();
         if rec.gif {
@@ -256,7 +255,6 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             }
         }
         let item = made(&rec.target, if rec.gif { Kind::Gif } else { Kind::Video }, "Screen recording", rec.size, rec.window.clone());
-        #[cfg(windows)]
         if let Some(tx) = ready {
             let _ = tx.send(rec.target.clone());
         }

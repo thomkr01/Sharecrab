@@ -1,0 +1,240 @@
+//! Frames for a recording: a part of the plane of all screens, at a steady rate.
+
+use super::capture::Plane;
+use crate::capture::Rect;
+use crate::clock::RecClock;
+use crate::rec_native::{ring_place, Extras, Frame, Pace, QUEUE, REFRESH_AT_LEAST};
+use sharecrab_linux::{film, screens, Can, Error, Place, Screen};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Whether this desktop lets its screens be filmed. Asked once: it doesn't change while the desktop runs.
+pub fn can() -> bool {
+    static CAN: OnceLock<bool> = OnceLock::new();
+    *CAN.get_or_init(|| film::can() == Can::Yes)
+}
+
+/// The films of the screens that an area touches.
+struct Films {
+    parts: Vec<(Part, Box<dyn film::Film>)>,
+    /// The frame has places without a screen.
+    gaps: bool,
+}
+
+/// The part of a screen that is in the frame.
+#[derive(Clone)]
+struct Part {
+    screen: Screen,
+    /// In the screen's own pixels.
+    from: Place,
+    /// Where it is in the frame.
+    to: (usize, usize),
+}
+
+fn parts(area: Rect) -> Result<Vec<Part>, Error> {
+    let part = |(screen, at): (&Screen, Rect)| {
+        let p = area.intersect(&at)?;
+        let from = Place { x: p.x - at.x, y: p.y - at.y, width: p.w as u32, height: p.h as u32 };
+        Some(Part { screen: screen.clone(), from, to: ((p.x - area.x) as usize, (p.y - area.y) as usize) })
+    };
+    Ok(Plane::new(screens::list()?).screens().filter_map(part).collect())
+}
+
+impl Films {
+    fn open(area: Rect, parts: Vec<Part>, cursor: bool) -> Result<Films, Error> {
+        let screens: Vec<_> = parts.iter().map(|p| p.screen.clone()).collect();
+        let films = film::open(&screens, cursor)?;
+        let filmed: u64 = parts.iter().map(|p| u64::from(p.from.width) * u64::from(p.from.height)).sum();
+        Ok(Films { parts: parts.into_iter().zip(films).collect(), gaps: filmed < area.w as u64 * area.h as u64 })
+    }
+
+    /// Opens the same parts again after the screens changed. What is where can be another place now,
+    /// so the screens are found by their names.
+    fn open_again(area: Rect, parts: &[Part], cursor: bool) -> Result<Films, Error> {
+        let now = screens::list()?;
+        let still = |p: &Part| {
+            let screen = now.iter().find(|s| s.name == p.screen.name)?;
+            let fits = p.from.x as u32 + p.from.width <= screen.pixels.0 && p.from.y as u32 + p.from.height <= screen.pixels.1;
+            fits.then(|| Part { screen: screen.clone(), ..p.clone() })
+        };
+        Self::open(area, parts.iter().filter_map(still).collect(), cursor)
+    }
+
+    /// When the newest picture was on the screen, if there is a new one.
+    fn look(&mut self) -> Result<Option<Instant>, String> {
+        let mut newest = None;
+        for (_, film) in &mut self.parts {
+            newest = newest.max(film.look().map_err(|e| format!("{e:#}"))?);
+        }
+        Ok(newest)
+    }
+
+    fn read(&mut self, frame: &mut [u8], w: usize) -> Result<(), String> {
+        if self.gaps {
+            frame.fill(0);
+        }
+        for (part, film) in &mut self.parts {
+            let (x, y) = part.to;
+            film.read(part.from, &mut frame[(y * w + x) * 4..], w * 4).map_err(|e| format!("{e:#}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// Opened by `prepare` for the recording that starts now.
+static READY: Mutex<Option<(Rect, bool, Films)>> = Mutex::new(None);
+
+/// Opens the films for a recording before it starts: the desktop can ask the person first.
+pub fn prepare(area: Rect, cursor: bool) -> Result<(), Error> {
+    let films = Films::open(area, parts(area)?, cursor)?;
+    ready().replace((area, cursor, films));
+    Ok(())
+}
+
+/// Closes the films of `prepare` when the recording didn't start.
+pub fn forget() {
+    let films = ready().take();
+    drop(films);
+}
+
+fn ready() -> MutexGuard<'static, Option<(Rect, bool, Films)>> {
+    READY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How often lost screens are looked for again (one was unplugged, or changed its size).
+const TRY_AGAIN: Duration = Duration::from_secs(1);
+
+/// Grabs frames at a steady rate and hands them to the encoder (dropping them when it's behind).
+#[allow(clippy::too_many_arguments)]
+pub fn capture_loop(
+    area: Rect,
+    fps: u32,
+    cursor: bool,
+    _game: bool,
+    stop: Arc<AtomicBool>,
+    dropped: Arc<AtomicU64>,
+    unchanged: Arc<AtomicU64>,
+    frames: SyncSender<Frame>,
+    free: Receiver<Vec<u8>>,
+    clock: Arc<RecClock>,
+    extras: Extras,
+) {
+    let (w, h) = (area.w as usize, area.h as usize);
+    let rings = [crate::webcam::ring(false), crate::webcam::ring(true)];
+    let (mut cam_was, mut ring_was) = (0u64, None);
+    let prepared = ready().take().filter(|r| (r.0, r.1) == (area, cursor)).map(|r| r.2);
+    let mut films = prepared.or_else(|| told(parts(area).and_then(|parts| Films::open(area, parts, cursor))));
+    let mut wanted: Vec<Part> = films.iter().flat_map(|f| &f.parts).map(|(part, _)| part.clone()).collect();
+    let mut tried = Instant::now();
+    // A picture came; the screens' newest one isn't in a frame yet, and is from then.
+    let (mut any, mut waiting) = (false, None::<Instant>);
+    let mut last_taken: Option<Instant> = None;
+    let mut made = 0usize;
+    // The screens in the last frame, and a buffer that wasn't needed.
+    let (mut seen, mut spare) = (Vec::new(), None);
+    clock.begin();
+    let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
+    let mut last_time: i64 = -1;
+    while !stop.load(Ordering::SeqCst) {
+        pace.wait();
+        if films.is_none() && tried.elapsed() >= TRY_AGAIN {
+            if wanted.is_empty() {
+                wanted = told(parts(area)).unwrap_or_default();
+            }
+            films = told(Films::open_again(area, &wanted, cursor));
+            tried = Instant::now();
+        }
+        match films.as_mut().map(Films::look) {
+            Some(Ok(new)) => {
+                any |= new.is_some();
+                waiting = new.or(waiting);
+            }
+            Some(Err(e)) => {
+                lost(&e);
+                (films, any, tried) = (None, false, Instant::now());
+            }
+            None => {}
+        }
+        if films.is_none() && film::is_asked_for() {
+            // The person or the desktop ended it, and the person isn't asked again.
+            crate::tasks::failed("The screen is no longer shared, so the recording ended there. It is being saved.".into());
+            break;
+        }
+        if clock.paused() {
+            last_taken = None;
+            waiting = waiting.map(|_| Instant::now());
+            continue;
+        }
+        let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
+        let cam_now = extras.camera.as_ref().map_or(0, |c| c.seq());
+        let ring_now = ring_place(extras.highlight, (area.x, area.y));
+        if waiting.is_none() && !refresh && cam_now == cam_was && ring_now == ring_was {
+            unchanged.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        let Some(films_now) = films.as_mut().filter(|_| any) else { continue };
+        // A buffer to fill: one the encoder handed back, or a new one while there are few.
+        let mut buf = match spare.take().ok_or(()).or_else(|()| free.try_recv()) {
+            Ok(b) => b,
+            Err(_) if made < QUEUE + 2 => {
+                made += 1;
+                vec![0u8; w * h * 4]
+            }
+            Err(_) => {
+                dropped.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+        };
+        if let Err(e) = films_now.read(&mut buf, w) {
+            lost(&e);
+            (films, any, tried) = (None, false, Instant::now());
+            made -= 1; // that buffer is gone; another may be made
+            continue;
+        }
+        if buf == seen && !refresh && cam_now == cam_was && ring_now == ring_was {
+            // Something changed elsewhere on the screen.
+            waiting = None;
+            spare = Some(buf);
+            unchanged.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        seen.clone_from(&buf);
+        if let Some(cam) = &extras.camera {
+            if let Some(pic) = cam.latest() {
+                crate::webcam::blend(&mut buf, w, &pic, crate::webcam::place(&cam.plan, (pic.w, pic.h), (w as u32, h as u32)));
+            }
+            cam_was = cam_now;
+        }
+        if let Some((at, held)) = ring_now {
+            crate::webcam::blend_clipped(&mut buf, w, h, &rings[held as usize], at);
+        }
+        ring_was = ring_now;
+        // The time when the picture was on the screen, so it's in step with the sound.
+        let age = waiting.take().map_or(Duration::ZERO, |at| at.elapsed());
+        let t = (clock.ticks() - (age.as_nanos() / 100) as i64).max(last_time + 1);
+        last_time = t;
+        last_taken = Some(Instant::now());
+        match frames.try_send(Frame { px: buf, time: t }) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                dropped.fetch_add(1, Ordering::Relaxed);
+                made -= 1;
+            }
+            Err(TrySendError::Disconnected(_)) => break,
+        }
+    }
+    // Where the video ends (the last picture lasts until then), then dropping `frames` tells
+    // the encoder to finish.
+    let end = clock.ticks().max(last_time + 1);
+    let _ = frames.send(Frame { px: Vec::new(), time: end });
+}
+
+fn told<T>(got: Result<T, Error>) -> Option<T> {
+    got.inspect_err(|e| lost(&format!("{e:#}"))).ok()
+}
+
+fn lost(e: &str) {
+    crate::applog::line(&format!("Warning: the screen can't be recorded now: {e}"));
+}

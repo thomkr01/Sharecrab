@@ -32,7 +32,6 @@ impl App {
                 w.captures.push(*c);
                 w.size += size;
             }
-            #[cfg(windows)]
             tasks::Held::Recording { files, rest } => w.files.push(Partial { files, rest }),
         }
         w.open = true;

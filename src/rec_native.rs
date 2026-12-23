@@ -155,11 +155,9 @@ fn h265_works(card: Option<&windows::Win32::Graphics::Direct3D11::ID3D11Device>,
     rx.recv_timeout(Duration::from_secs(3)).unwrap_or(false)
 }
 
-#[cfg(windows)]
 const NO_H265: &str = "no encoder here makes H.265 like this";
 
 impl Extras {
-    #[cfg(windows)]
     fn setup(&self) -> mf::Setup {
         mf::Setup { codec: if self.h265 { mf::Codec::Hevc } else { mf::Codec::H264 }, ..mf::OURS }
     }
@@ -172,7 +170,7 @@ impl Default for Extras {
 }
 
 /// How many frames may wait for the encoder before new ones are dropped.
-const QUEUE: usize = 4;
+pub(crate) const QUEUE: usize = 4;
 
 /// An exact copy that's still being written: how many pictures it lacks, or why there's none.
 pub type ExactJob = JoinHandle<Result<u64, String>>;
@@ -333,9 +331,9 @@ impl NativeRec {
 }
 
 /// A frame on its way to the encoder: top-down B,G,R,X rows and its time (100 ns units).
-struct Frame {
-    px: Vec<u8>,
-    time: i64,
+pub(crate) struct Frame {
+    pub px: Vec<u8>,
+    pub time: i64,
 }
 
 /// Start recording `region` to an MP4 (or, with `gif`, straight to a GIF). Returns once the
@@ -356,7 +354,6 @@ pub fn recorded_area(region: Rect) -> Rect {
 }
 
 /// Everything a recording can have.
-#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 pub fn start_with(
     region: Rect,
@@ -374,6 +371,7 @@ pub fn start_with(
     let area = recorded_area(region);
     let (w, h) = (area.w, area.h);
     // MP4: straight from the graphics card when it can; the processor path otherwise.
+    #[cfg(windows)]
     if !gif && std::env::var_os("SHARECRAB_NO_DIRECT").is_none() {
         match start_direct(area, fps, cursor, game, out.clone(), bitrate_kbps, audio.clone(), extras.clone()) {
             // (H.264 from the card is better than H.265 the slow way, and a stuck encoder is waited for once.)
@@ -391,6 +389,9 @@ pub fn start_with(
     let (free_tx, free_rx) = std::sync::mpsc::channel::<Vec<u8>>();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<String, String>>();
 
+    #[cfg(target_os = "linux")]
+    let round = 0.0;
+    #[cfg(windows)]
     let round = extras.window.and_then(|w| crate::capture::corner_radius(w.hwnd as _)).unwrap_or(0.0);
     let (clock2, discard2, dither, exact_out, exact2, setup) = (clock.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone(), extras.setup());
     let encoder = std::thread::Builder::new()
@@ -417,6 +418,14 @@ pub fn start_with(
         .spawn(move || capture_loop(area, fps, cursor, game, stop2, dropped2, unchanged2, frame_tx, free_rx, clock2, extras))
         .map_err(|e| e.to_string())?;
     Ok(NativeRec { exact, stop, discard, clock, capture: Some(capture), encoder: Some(encoder), dropped, unchanged, encoder_name })
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use crate::sys::{film::capture_loop, mf};
+
+#[cfg(target_os = "linux")]
+fn h265_works(_: Option<()>, _w: u32, _h: u32, _fps: u32, _kbps: u32) -> bool {
+    mf::H265.name().is_some()
 }
 
 #[cfg(windows)]
@@ -3069,8 +3078,7 @@ fn holders(tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D) -> u32 {
 
 /// Where the pointer's ring goes in a recording of the area at `origin` (its top-left corner),
 /// and whether a button is held; None without a highlight.
-#[cfg(windows)]
-fn ring_place(on: bool, origin: (i32, i32)) -> Option<((i32, i32), bool)> {
+pub(crate) fn ring_place(on: bool, origin: (i32, i32)) -> Option<((i32, i32), bool)> {
     if !on {
         return None;
     }
@@ -3576,7 +3584,6 @@ fn capture_loop(
     let _ = frames.send(Frame { px: Vec::new(), time: end });
 }
 
-#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn encode_mp4(
     out: &Path,
@@ -3676,7 +3683,6 @@ fn encode_mp4(
 }
 
 /// Pictures for a GIF, kept as they come; the GIF is written once its colours are known.
-#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn encode_gif(
     out: &Path,

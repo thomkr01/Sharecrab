@@ -1150,7 +1150,6 @@ impl Settings {
     }
 
     /// The bitrate for a recording of this size.
-    #[cfg(any(windows, test))]
     pub fn bitrate_for(&self, w: i32, h: i32, fps: u32) -> u32 {
         if self.auto_bitrate { quality_bitrate_kbps(w, h, fps, self.video_quality) } else { self.native_bitrate_kbps }
     }
@@ -1164,7 +1163,6 @@ impl Settings {
     }
 
     /// The sound a recording should take, from these settings.
-    #[cfg(windows)]
     pub fn audio_plan(&self) -> crate::audio::AudioPlan {
         let mic = match self.record_mic.trim() {
             "" => None,
@@ -1181,7 +1179,6 @@ impl Settings {
     }
 
     /// How recordings show the webcam, when they do.
-    #[cfg(windows)]
     pub fn cam_plan(&self) -> Option<crate::webcam::CamPlan> {
         self.webcam.then(|| crate::webcam::CamPlan {
             device: self.webcam_device.clone(),

@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (589)
+## Libraries (597)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -278,6 +278,13 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [mutate_once](https://github.com/kamadak/mutate_once-rs) | 0.1.2 | BSD-2-Clause | Copyright (c) 2019 KAMADA Ken'ichi |
 | [naga](https://github.com/gfx-rs/wgpu) | 31.0.1 | MIT OR Apache-2.0 | Copyright (c) 2026 The gfx-rs developers |
 | [naga-types](https://github.com/gfx-rs/wgpu) | 31.0.1 | MIT OR Apache-2.0 | Copyright (c) 2026 The gfx-rs developers |
+| [nanocodec](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
+| [nanocodec-analysis](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
+| [nanocodec-common](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
+| [nanocodec-dsp](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
+| [nanocodec-encoder](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
+| [nanocodec-h264](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
+| [nanocodec-rtp](https://github.com/cribbinsb/nanocodec) | 0.14.0 | BSD-3-Clause | Copyright (c) 2026, the nanocodec authors |
 | [nom](https://github.com/Geal/nom) | 7.1.3 | MIT | Copyright (c) 2014-2019 Geoffroy Couprie |
 | [nom](https://github.com/rust-bakery/nom) | 8.0.0 | MIT | Copyright (c) 2014-2019 Geoffroy Couprie |
 | [notify-rust](https://github.com/hoodie/notify-rust) | 4.19.1 | MIT OR Apache-2.0 | Copyright (c) 2017 Hendrik Sollich |
@@ -386,6 +393,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [rustls-pki-types](https://github.com/rustls/pki-types) | 1.16.0 | MIT OR Apache-2.0 | Copyright 2023 Dirkjan Ochtman; Copyright (c) 2023 Dirkjan Ochtman |
 | [rustls-webpki](https://github.com/rustls/webpki) | 0.103.17 | ISC | Copyright 2015 Brian Smith |
 | [rustversion](https://github.com/dtolnay/rustversion) | 1.0.23 | MIT OR Apache-2.0 | The authors of rustversion |
+| [rusty_aac](https://github.com/Remade-With-Rust/remade_ffmpeg_rs) | 2.3.1 | Apache-2.0 | Copyright 2026 Mata Network |
 | [rusty_h264-accel](https://github.com/remade-with-rust/rusty_h264) | 0.19.0 | BSD-2-Clause | Copyright (c) 2026, Mata Network |
 | [rusty_h264-common](https://github.com/remade-with-rust/rusty_h264) | 0.19.0 | BSD-2-Clause | Copyright (c) 2026, Mata Network |
 | [rusty_h264-decoder](https://github.com/remade-with-rust/rusty_h264) | 0.19.0 | BSD-2-Clause | Copyright (c) 2026, Mata Network |

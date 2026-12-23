@@ -3024,6 +3024,78 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanocodec"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "142fa8ac4f39f0b29c440eea949dc8eeef0d22b5d1f3e19272b1ab1af079bc6f"
+dependencies = [
+ "nanocodec-common",
+ "nanocodec-encoder",
+ "nanocodec-h264",
+ "nanocodec-rtp",
+]
+
+[[package]]
+name = "nanocodec-analysis"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73227e555ce5d4e996e24951fb33fe3f61faa6697276884d4c5a1217ece2a0a3"
+dependencies = [
+ "nanocodec-common",
+ "nanocodec-dsp",
+]
+
+[[package]]
+name = "nanocodec-common"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43d02967d1b1e3cd89a6c13bcf4aa7cd50a87df035d81af1b0f464e6cb54a8ca"
+dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "nanocodec-dsp"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35abe623318a1a77e2a99ceb5ffcd34f08f793ef9cb621e022d9bfa5dede9737"
+dependencies = [
+ "nanocodec-common",
+]
+
+[[package]]
+name = "nanocodec-encoder"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6223c47f3a3025a98006ca973d88e335e8b189ff0e7ab16bb4c6986e0e3e374a"
+dependencies = [
+ "nanocodec-analysis",
+ "nanocodec-common",
+ "nanocodec-dsp",
+ "nanocodec-rtp",
+]
+
+[[package]]
+name = "nanocodec-h264"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed715cdff4658f5c4b5d26b4e629824fb4c474e4720987eefb3774971e1f2dd"
+dependencies = [
+ "nanocodec-common",
+ "nanocodec-dsp",
+ "nanocodec-encoder",
+]
+
+[[package]]
+name = "nanocodec-rtp"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3eafc4a3fc0eff02e42875829286b78bf0ea5ae0d875d9817dd51d15d84e3a5"
+dependencies = [
+ "nanocodec-common",
+]
+
+[[package]]
 name = "ndk-sys"
 version = "0.6.0+11769913"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4352,6 +4424,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "rusty_aac"
+version = "2.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad17919c00d7ccf33302170fb417709c4090fd76d4c9e842a94043ca371aa33e"
+
+[[package]]
 name = "rusty_h264-accel"
 version = "0.19.0"
 source = "git+https://github.com/thomkr01/rusty_h264?rev=1a31e1b4f6110cf7ff6300d5ab7679f8e86c1ae4#1a31e1b4f6110cf7ff6300d5ab7679f8e86c1ae4"
@@ -4616,6 +4694,7 @@ dependencies = [
  "lz4_flex",
  "md-5",
  "moxcms",
+ "nanocodec",
  "oxipng",
  "png 0.18.1",
  "qrcode",
@@ -4626,6 +4705,7 @@ dependencies = [
  "rten",
  "rten-tensor",
  "rusqlite",
+ "rusty_aac",
  "rusty_h264-decoder",
  "rusty_webm",
  "serde",

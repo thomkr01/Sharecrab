@@ -27,5 +27,8 @@ pub const KEY_COMMANDS: &[(&str, &str)] = &[
     ("sharecrab --capture text", "Capture text (OCR)"),
     ("sharecrab --capture qr", "Scan a QR code"),
     ("sharecrab --capture colour", "Pick a colour from the screen"),
+    ("sharecrab --capture video", "Record an area, or stop recording"),
+    ("sharecrab --capture gif", "Record an area as a GIF"),
+    ("sharecrab --capture pause", "Pause or resume the recording"),
     ("sharecrab --capture scrolling", "Scrolling capture"),
 ];

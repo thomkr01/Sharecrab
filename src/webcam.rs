@@ -159,6 +159,9 @@ pub fn ring(pressed: bool) -> Picture {
     Picture { px, w: n, h: n }
 }
 
+#[cfg(target_os = "linux")]
+pub use crate::sys::webcam::{cameras, pointer};
+
 /// Where the pointer is on the screen and whether a mouse button is held.
 #[cfg(windows)]
 pub fn pointer() -> Option<((i32, i32), bool)> {
@@ -237,7 +240,6 @@ impl Camera {
     }
 
     /// Start the camera for a recording of `area`; its first picture may come a moment later.
-    #[cfg(windows)]
     pub fn start(plan: CamPlan, area: Rect) -> Result<Camera, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let seq = Arc::new(AtomicU64::new(0));
@@ -248,7 +250,7 @@ impl Camera {
             .name("webcam".into())
             .spawn(move || {
                 let mut told = false;
-                let r = win::read(
+                let r = read(
                     &p,
                     area,
                     &s,
@@ -295,9 +297,15 @@ impl Drop for Camera {
 }
 
 /// The cameras Windows knows, by name (none is switched on for this).
+#[cfg(windows)]
 pub fn cameras() -> Vec<String> {
     win::list().map(|l| l.into_iter().map(|(n, _)| n).collect()).unwrap_or_default()
 }
+
+#[cfg(target_os = "linux")]
+use crate::sys::webcam::read;
+#[cfg(windows)]
+use win::read;
 
 #[cfg(windows)]
 mod win {

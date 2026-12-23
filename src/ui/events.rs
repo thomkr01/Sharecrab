@@ -95,7 +95,6 @@ impl App {
                     self.look_for_files(cx);
                     self.tidy_thumbs(cx);
                 }
-                #[cfg(windows)]
                 Event::Recording(r) => {
                     // (One that's saved now doesn't end the next one.)
                     self.recording = r || crate::native::recording();

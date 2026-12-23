@@ -3,13 +3,11 @@
 
 mod actions;
 mod analyze;
-#[cfg(windows)]
 mod audio;
 mod applog;
 mod backup;
 mod capture;
 mod cloud;
-#[cfg(windows)]
 mod clock;
 mod convert;
 mod colorpick;
@@ -23,8 +21,6 @@ use sys::{autostart, bgremove, dragout, install, native, opener, toast};
 /// The parts that only Windows has.
 #[cfg(windows)]
 use sys::{inspect, livepick, mechcheck, recbar, rulerbar, screens, scrollui};
-#[cfg(target_os = "linux")]
-use sys::{audio, rec_native, webcam};
 use imgtools::viewer;
 #[cfg(windows)]
 use install::setup;
@@ -100,11 +96,9 @@ mod naming;
 mod netmon;
 mod nav;
 mod ocr;
-#[cfg(windows)]
 mod rec_native;
 #[cfg(windows)]
 mod replay;
-#[cfg(windows)]
 mod record;
 mod scroll;
 mod scrollcap;
@@ -132,13 +126,14 @@ mod toolpage;
 mod ui;
 mod updates;
 mod movie;
+#[cfg(target_os = "linux")]
+mod mp4file;
 mod mp4meta;
 mod upload;
 mod videothumb;
 mod videoedit;
 mod vidtools;
 mod waves;
-#[cfg(windows)]
 mod webcam;
 
 use std::path::PathBuf;

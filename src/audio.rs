@@ -11,7 +11,6 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
-#[cfg(windows)]
 use std::time::Instant;
 use crate::clock::RecClock;
 
@@ -138,22 +137,22 @@ pub fn start(plan: &AudioPlan, clock: Arc<RecClock>, tx: Sender<Chunk>, wav_base
 }
 
 /// Keeps one track on the timeline: real sound when it comes, silence where it doesn't.
-struct Track {
+pub struct Track {
     track: usize,
-    clock: Arc<RecClock>,
-    written: u64,
+    pub clock: Arc<RecClock>,
+    pub written: u64,
     tx: Sender<Chunk>,
     wav: Option<Wav>,
     /// For a `Mixer`: it puts silence where nothing is sent.
-    mixed: bool,
+    pub mixed: bool,
 }
 
 impl Track {
-    fn due(&self) -> u64 {
+    pub fn due(&self) -> u64 {
         (self.clock.elapsed().as_secs_f64() * RATE as f64) as u64
     }
 
-    fn send(&mut self, samples: &[f32]) {
+    pub fn send(&mut self, samples: &[f32]) {
         if samples.is_empty() {
             return;
         }
@@ -168,7 +167,7 @@ impl Track {
     }
 
     /// Silence up to `behind` frames before now (a little is left for sound that's on its way).
-    fn fill_silence(&mut self, behind: u64) {
+    pub fn fill_silence(&mut self, behind: u64) {
         let due = self.due().saturating_sub(behind);
         if self.mixed {
             self.written = self.written.max(due);
@@ -179,11 +178,10 @@ impl Track {
     }
 }
 
-#[cfg(windows)]
 fn capture(source: Source, track: usize, clock: Arc<RecClock>, volume: f32, stop: Arc<AtomicBool>, tx: Sender<Chunk>, wav: Option<PathBuf>) {
     let mut t = Track { track, clock, written: 0, tx, wav: wav.and_then(|p| Wav::create(&p)), mixed: false };
     // A source that can't be opened, or stops, still gives a track of the right length: silent.
-    if let Err(e) = unsafe { capture_device(&source, &mut t, volume, &stop) } {
+    if let Err(e) = hear(&source, &mut t, volume, &stop) {
         crate::tasks::failed(format!("The recording goes on without {}: {e}", source.label()));
         while !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(50));
@@ -200,7 +198,6 @@ fn capture(source: Source, track: usize, clock: Arc<RecClock>, volume: f32, stop
 /// `Mixer`. A source that stops is opened again, and so is Windows' default device when it's
 /// another one now. A microphone chosen by name is never replaced by another one. `told`: the
 /// person knows that the microphone is missing (kept by the caller, so it's said once).
-#[cfg(windows)]
 pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chunk>, told: Arc<AtomicBool>) -> Listening {
     let stop = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
@@ -210,7 +207,7 @@ pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chun
             let mut t = Track { track, clock, written: 0, tx, wav: None, mixed: true };
             while !stop.load(Ordering::SeqCst) {
                 let from = Instant::now();
-                let ended = unsafe { capture_device(&source, &mut t, volume, &stop) };
+                let ended = hear(&source, &mut t, volume, &stop);
                 let worked = from.elapsed() > LOOK_AGAIN;
                 if let Source::Microphone(_) = source {
                     if worked {
@@ -264,10 +261,10 @@ pub fn microphone_open() -> bool {
 }
 
 /// Counts an open microphone as long as it's there.
-struct Hearing;
+pub struct Hearing;
 
 impl Hearing {
-    fn new() -> Hearing {
+    pub fn new() -> Hearing {
         MICROPHONES.fetch_add(1, Ordering::SeqCst);
         Hearing
     }
@@ -280,7 +277,6 @@ impl Drop for Hearing {
 }
 
 /// How often replay looks for a missing device, or another default one.
-#[cfg(windows)]
 const LOOK_AGAIN: Duration = Duration::from_secs(3);
 
 /// Makes one track of several: their sounds are added by their place in time, and what doesn't
@@ -389,6 +385,8 @@ unsafe fn friendly_name(d: &windows::Win32::Media::Audio::IMMDevice) -> Option<S
 
 /// The microphones Windows knows (connected ones), by name.
 pub fn microphones() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    return crate::sys::audio::microphones();
     #[cfg(windows)]
     unsafe {
         use windows::Win32::Media::Audio::*;
@@ -402,6 +400,7 @@ pub fn microphones() -> Vec<String> {
 
 /// Whether sound is missing before this packet (Windows sends none while nothing plays), by the
 /// times it gives. `ended`: where the packet before it ended (100 ns), and then where this one does.
+#[cfg(any(windows, test))]
 fn after_a_gap(ended: &mut u64, heard: u64, frames: u32, rate: u32) -> bool {
     let gap = heard.saturating_sub(*ended) > 200_000;
     *ended = heard + u64::from(frames) * 10_000_000 / u64::from(rate.max(1));
@@ -430,12 +429,23 @@ fn since(heard: u64) -> Option<Duration> {
 }
 
 /// The device's own sample format.
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy)]
 enum Sample {
     F32,
     I16,
     I24,
     I32,
+}
+
+#[cfg(target_os = "linux")]
+use crate::sys::audio::hear;
+#[cfg(target_os = "linux")]
+pub(crate) use crate::sys::audio::speaker;
+
+#[cfg(windows)]
+fn hear(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> Result<(), String> {
+    unsafe { capture_device(source, t, volume, stop) }
 }
 
 #[cfg(windows)]
@@ -609,6 +619,7 @@ impl Converter {
 }
 
 /// Device samples to stereo floats.
+#[cfg(any(windows, test))]
 fn to_stereo(bytes: &[u8], frames: usize, channels: usize, kind: Sample, silent: bool, mix: &[[f32; 2]]) -> Vec<f32> {
     let mut out = vec![0f32; frames * 2];
     if silent {
@@ -640,16 +651,16 @@ fn to_stereo(bytes: &[u8], frames: usize, channels: usize, kind: Sample, silent:
 
 /// The volume, with peaks held at full scale instead of cut off: sound that fits passes through
 /// unchanged (at 100 % exactly), too loud moments are turned down and come back within 0.2 s.
-struct Limiter {
+pub struct Limiter {
     gain: f32,
 }
 
 impl Limiter {
-    fn new() -> Limiter {
+    pub fn new() -> Limiter {
         Limiter { gain: 1.0 }
     }
 
-    fn run(&mut self, stereo: &mut [f32], volume: f32) {
+    pub fn run(&mut self, stereo: &mut [f32], volume: f32) {
         let back = 1.0 / (RATE as f32 * 0.2);
         for f in stereo.chunks_exact_mut(2) {
             let (l, r) = (f[0] * volume, f[1] * volume);
@@ -666,7 +677,7 @@ impl Limiter {
 
 /// Any device rate to 48 kHz with a windowed-sinc filter (Kaiser, about 100 dB of rejection), keeping its
 /// place between pieces. 48 kHz sound passes through untouched.
-struct Resampler {
+pub struct Resampler {
     /// 48 kHz positions advance by `num`/`den` device frames.
     num: u64,
     den: u64,
@@ -682,7 +693,7 @@ struct Resampler {
 }
 
 impl Resampler {
-    fn new(rate: u32) -> Resampler {
+    pub fn new(rate: u32) -> Resampler {
         let gcd = |mut a: u64, mut b: u64| {
             while b != 0 {
                 (a, b) = (b, a % b);
@@ -732,7 +743,7 @@ impl Resampler {
         Resampler { num, den, half, phases, hist: vec![0.0; (half - 1) * 2], at: half - 1, part: 0 }
     }
 
-    fn run(&mut self, stereo: &[f32]) -> Vec<f32> {
+    pub fn run(&mut self, stereo: &[f32]) -> Vec<f32> {
         if self.num == self.den {
             return stereo.to_vec();
         }

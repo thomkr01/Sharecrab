@@ -6,8 +6,10 @@ pub mod autostart;
 pub mod bgremove;
 pub mod capture;
 pub mod card;
+pub mod coder;
 pub mod dragout;
 pub mod files;
+pub mod film;
 pub mod fonts;
 pub mod glass;
 pub mod install;
@@ -16,7 +18,7 @@ pub mod native;
 pub mod once;
 pub mod opener;
 pub mod pc;
-pub mod rec_native;
+pub mod recording;
 pub mod scrollui;
 pub mod secrets;
 pub mod toast;
@@ -33,17 +35,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub fn offers(action: Action) -> bool {
     use sharecrab_linux::{front, windows, Can};
     match action {
+        Action::RecordVideo | Action::RecordGif | Action::StopRecording | Action::PauseRecording | Action::AbortRecording | Action::RecordCustomRegion | Action::RecordGifCustomRegion => film::can(),
+        Action::RecordActiveWindow | Action::RecordGifActiveWindow => film::can() && windows::can() == Can::Yes,
         // Not made yet for Linux.
-        Action::RecordVideo
-        | Action::RecordGif
-        | Action::StopRecording
-        | Action::PauseRecording
-        | Action::AbortRecording
-        | Action::RecordCustomRegion
-        | Action::RecordGifCustomRegion
-        | Action::RecordActiveWindow
-        | Action::RecordGifActiveWindow
-        | Action::SaveReplay
+        Action::SaveReplay
         | Action::VideoConverter
         | Action::RegionLive
         | Action::MonitorTest
@@ -103,8 +98,16 @@ pub fn look_for_hotkeys() -> u8 {
 
 /// The settings, steps and tools that don't work here (yet): they are left out everywhere.
 const LEFT_OUT: &[&str] = &[
-    // Nothing is recorded yet, and there is no engine for videos.
-    "Screen recording",
+    // Not made yet for recordings.
+    "HDR screens",
+    "Recording bar",
+    "Replay",
+    "Webcam",
+    "Webcam in recordings",
+    // There is one kind of video here, and no engine to change videos.
+    "Video",
+    "Video converter",
+    "ffmpeg",
     "Trim a video (no quality lost)",
     "Make a GIF from a video",
     "Pictures from across a video (sheet)",
@@ -126,8 +129,6 @@ const LEFT_OUT: &[&str] = &[
     "Window inspector",
     // The desktop chooses what opens a file.
     "Use the built-in viewer",
-    // The desktop gives its pictures without the pointer.
-    "Show the mouse pointer",
     // An update is a new package.
     "Take test versions too",
     "Updates",

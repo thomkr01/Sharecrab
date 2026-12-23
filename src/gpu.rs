@@ -235,7 +235,6 @@ pub fn turned(px: Vec<u8>, w: usize, turn: u8) -> Vec<u8> {
 
 /// The same conversion by the processor (top-down B,G,R,X in, NV12 out), for PCs where the
 /// graphics card can't.
-#[cfg(windows)]
 pub fn to_nv12(px: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut out = vec![0u8; w * h + w * (h / 2)];
     let (ys, uvs) = out.split_at_mut(w * h);

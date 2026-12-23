@@ -8,11 +8,9 @@
 use std::path::Path;
 
 /// Containers whose children are looked into.
-#[cfg(any(windows, test))]
 const CONTAINERS: [&[u8; 4]; 5] = [b"moov", b"trak", b"mdia", b"minf", b"stbl"];
 
 /// Clean the boxes in `d[start..end]`; returns how many were changed.
-#[cfg(any(windows, test))]
 fn clean(d: &mut [u8], start: usize, end: usize, depth: u32) -> usize {
     let mut changed = 0;
     let mut i = start;
@@ -177,14 +175,12 @@ fn start_of(trak: &[u8]) -> i64 {
 }
 
 /// Clean an MP4 held in memory. Returns how many details were cleared.
-#[cfg(any(windows, test))]
 pub fn clean_bytes(d: &mut [u8]) -> usize {
     let n = d.len();
     clean(d, 0, n, 0)
 }
 
 /// Clean an MP4 file in place (its `moov` box only is read and rewritten).
-#[cfg(any(windows, test))]
 pub fn clean_file(path: &Path) -> Result<usize, String> {
     use std::io::{Read, Seek, SeekFrom, Write};
     let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| e.to_string())?;

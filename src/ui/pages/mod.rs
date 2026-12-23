@@ -39,6 +39,9 @@ fn side(n: Num) -> Div {
 
 /// A heading over a group of cards.
 fn heading(title: &str) -> Div {
+    if !crate::sys::shows(title) {
+        return div();
+    }
     setsearch::heading(title);
     strong(title.to_string()).text_size(px(HEADING_SIZE)).mt(px(SPACE_XL)).mb(px(SPACE_S))
 }

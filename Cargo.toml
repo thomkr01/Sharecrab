@@ -98,6 +98,9 @@ sharecrab-linux = { path = "crates/system" }
 sharecrab-picker = { path = "crates/picker" }
 async-channel = "2"
 libc = "0.2"
+# Recordings: the encoders for pictures (H.264) and sound (AAC).
+nanocodec = { version = "0.14", default-features = false, features = ["h264"] }
+rusty_aac = "2.3"
 
 [build-dependencies]
 winresource = "0.1"
