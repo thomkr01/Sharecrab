@@ -1267,6 +1267,11 @@ pub(crate) mod viewer {
         mf::duration(path).map(|t| t as f64 / 1e7).filter(|t| *t > 0.)
     }
 
+    /// The last time of a video that still has a picture, a little before its end.
+    fn last_time(length: f64) -> f64 {
+        (length - 0.05).max(0.)
+    }
+
     struct Video {
         path: PathBuf,
         rx: Receiver<Message>,
@@ -1365,7 +1370,7 @@ pub(crate) mod viewer {
             // (Like the 10 s buttons, it plays on after the end.)
             let play = self.ended || !self.paused;
             if !self.ended && !self.paused {
-                self.control("Play / pause");
+                self.play_pause();
             }
             Scrub::new(to, play)
         }
@@ -1378,7 +1383,7 @@ pub(crate) mod viewer {
         /// Make the picture shown anew, and go on as it was. A video that ended stays at its end.
         fn again(&mut self) {
             let playing = !self.paused && !self.ended;
-            let end = self.length.get().map_or(f64::MAX, |l| (l - 0.05).max(0.));
+            let end = self.length.get().map_or(f64::MAX, |&l| last_time(l));
             let at = if playing || self.waiting { self.time().min(end) } else { self.at };
             let (paused, ended, status) = (self.paused, self.ended, std::mem::take(&mut self.status));
             self.seek(at, playing);
@@ -1394,44 +1399,50 @@ pub(crate) mod viewer {
         fn rest(&mut self) {
             (self.rx, self.pending, self.view.card, self.resting) = (sync_channel(0).1, None, None, true);
         }
+        /// One of the player's buttons.
         fn control(&mut self, action: &str) {
             match action {
-                "Play / pause" if !self.ended => {
-                    self.paused = !self.paused;
-                    // After a jump the clock starts with the first picture.
-                    let waited = std::mem::take(&mut self.waiting);
-                    if self.paused {
-                        self.offset = self.time();
-                        self.started = None;
-                        // Paused before the first picture from here came: it's still shown.
-                        self.waiting = self.pictures == 0;
-                    } else {
-                        // Its pictures are as small as the window from here on.
-                        self.tried = (0, 0);
-                        if self.pictures > 0 && !waited {
-                            self.started = Some(Instant::now());
-                        }
-                    }
-                    if let Some(speaker) = &self.speaker {
-                        speaker.pause(self.paused);
-                    }
-                }
-                "Mute" => {
-                    self.muted = !self.muted;
-                    if self.muted {
-                        self.speaker = None;
-                    }
-                }
-                _ => {
-                    let time = match action {
-                        "-10 s" => (self.time() - 10.).max(0.),
-                        // Not past the end: there is no picture there.
-                        "+10 s" => (self.time() + 10.).min(self.length.get().map_or(f64::MAX, |l| (l - 0.05).max(0.))),
-                        _ => 0.,
-                    };
-                    self.seek(time, !self.paused || self.ended);
+                "Play / pause" => self.play_pause(),
+                "Mute" => self.mute(),
+                "-10 s" => self.skip(-10.),
+                "+10 s" => self.skip(10.),
+                _ => {}
+            }
+        }
+        /// After the end it starts over.
+        fn play_pause(&mut self) {
+            if self.ended {
+                return self.seek(0., true);
+            }
+            self.paused = !self.paused;
+            // After a jump the clock starts with the first picture.
+            let waited = std::mem::take(&mut self.waiting);
+            if self.paused {
+                self.offset = self.time();
+                self.started = None;
+                // Paused before the first picture from here came: it's still shown.
+                self.waiting = self.pictures == 0;
+            } else {
+                // Its pictures are as small as the window from here on.
+                self.tried = (0, 0);
+                if self.pictures > 0 && !waited {
+                    self.started = Some(Instant::now());
                 }
             }
+            if let Some(speaker) = &self.speaker {
+                speaker.pause(self.paused);
+            }
+        }
+        fn mute(&mut self) {
+            self.muted = !self.muted;
+            if self.muted {
+                self.speaker = None;
+            }
+        }
+        /// Jump `by` seconds. A paused video stays paused; after the end it plays again.
+        fn skip(&mut self, by: f64) {
+            let end = self.length.get().map_or(f64::MAX, |&l| last_time(l));
+            self.seek((self.time() + by).min(end).max(0.), !self.paused || self.ended);
         }
         fn picture(&mut self, frame: Shown, at: f64, window: &mut Window) {
             self.pictures += 1;
@@ -1977,7 +1988,7 @@ pub(crate) mod viewer {
                     let Media::Video(video) = &mut view.media else { return };
                     match length {
                         Some(length) => {
-                            let at = if video.ended { 0. } else { video.time().min(length - 0.05) };
+                            let at = if video.ended { 0. } else { video.time().min(last_time(length)) };
                             video.seek(at, false);
                             (view.edit, view.scrub) = (Some(Edit::new(length)), None);
                         }
@@ -1997,7 +2008,7 @@ pub(crate) mod viewer {
                 let inside = !video.ended && at >= edit.start && at < edit.end - 0.05;
                 video.seek(if inside { at } else { edit.start }, true);
             } else {
-                video.control("Play / pause");
+                video.play_pause();
             }
         }
 
@@ -2009,7 +2020,7 @@ pub(crate) mod viewer {
             }
             if !video.waiting {
                 if let Some(t) = edit.want.take() {
-                    video.seek(t.min(edit.length - 0.05).max(0.), false);
+                    video.seek(t.min(last_time(edit.length)).max(0.), false);
                     window.request_animation_frame();
                 }
             }
@@ -2018,7 +2029,7 @@ pub(crate) mod viewer {
             }
             let t = video.time();
             if t >= edit.end {
-                video.control("Play / pause");
+                video.play_pause();
             } else if let Some((_, to)) = edit.cut.filter(|(a, b)| (*a..*b).contains(&t)) {
                 video.seek(to, true);
             }
@@ -2028,7 +2039,7 @@ pub(crate) mod viewer {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
             let Some((width, height)) = video.frame.as_ref().map(Shown::size) else { return };
             if !video.paused && !video.ended {
-                video.control("Play / pause");
+                video.play_pause();
             }
             let units = |t: f64| (t * 1e7) as i64;
             let how = crate::rec_native::mf::Edit {
@@ -2134,7 +2145,7 @@ pub(crate) mod viewer {
             use crate::icons::Press;
             let Media::Video(video) = &mut self.media else { return };
             // Not past the end: there is no picture there.
-            let to = to.min((length - 0.05).max(0.));
+            let to = to.min(last_time(length));
             match press {
                 Press::Down => self.scrub = Some(video.hold(to)),
                 Press::Drag => self.scrub.iter_mut().for_each(|s| s.move_to(to)),
@@ -2205,7 +2216,7 @@ pub(crate) mod viewer {
             }
             match action {
                 "Play / pause" => self.edit_play(),
-                "Mute" => video.control("Mute"),
+                "Mute" => video.mute(),
                 "Cut" => edit.switch_cut(),
                 "Crop" => edit.cropping = true,
                 "Whole picture" => (edit.cropping, edit.crop) = (false, None),
@@ -2302,7 +2313,7 @@ pub(crate) mod viewer {
                 key => {
                     if let Media::Video(video) = &mut self.media {
                         if key == "space" && plain {
-                            video.control("Play / pause");
+                            video.play_pause();
                             cx.notify();
                         }
                     }
