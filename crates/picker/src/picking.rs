@@ -86,6 +86,11 @@ impl Picking {
         self.end
     }
 
+    /// Where the mouse is.
+    pub fn mouse(&self) -> Option<Spot> {
+        self.mouse
+    }
+
     pub fn dragging(&self) -> bool {
         self.start.is_some()
     }

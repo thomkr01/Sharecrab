@@ -316,8 +316,11 @@ pub fn drag_pin(hwnd: isize) {
     later(move |cx| {
         with(hwnd, cx, |window, _| {
             let (start, k) = (window.bounds(), window.scale_factor());
+            // (Where the pointer was at this press or move. It can be further already.)
+            let from = start.origin + window.mouse_position();
+            let from = ((f32::from(from.x) * k).round() as i32, (f32::from(from.y) * k).round() as i32);
             std::thread::spawn(move || {
-                let moved = sharecrab_linux::windows::dragged(|x, y| {
+                let moved = sharecrab_linux::windows::dragged(from, |x, y| {
                     later(move |cx| {
                         with(hwnd, cx, |window, _| {
                             let by = gpui::point(px(x as f32 / k), px(y as f32 / k));

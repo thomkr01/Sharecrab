@@ -167,6 +167,37 @@ pub struct Front {
     pub title: String,
 }
 
+/// A window of another program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherWindow {
+    /// What the system knows it by, as long as it is open.
+    pub id: String,
+    pub program: String,
+    pub title: String,
+    /// It is the one in front.
+    pub front: bool,
+    pub on_top: bool,
+    pub borderless: bool,
+}
+
+/// How a window of ours can lie above all others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Above {
+    /// As a layer of a Wayland desktop.
+    Layer,
+    /// As a window of an X server. A Wayland desktop without layers can have one too.
+    X11,
+}
+
+/// What can be changed about a window of another program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// It stays on top of the others.
+    OnTop,
+    /// It fills its screen, without title bar and edges. The system puts it back as it was.
+    Borderless,
+}
+
 /// How a file was shown in the file manager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {

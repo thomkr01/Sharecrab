@@ -29,6 +29,16 @@ use picking::{End, Picking};
 pub struct Picked {
     pub area: Area,
     pub image: RgbaImage,
+    /// Where the pointer was. Wayland tells that only here.
+    pub pointer: Option<Pointed>,
+}
+
+/// A place on a screen.
+pub struct Pointed {
+    /// The screen's name.
+    pub screen: String,
+    /// How far across the screen and down it, from 0 to 1.
+    pub at: (f32, f32),
 }
 
 /// The windows that a click can take, the front one first. Empty where the
@@ -137,6 +147,16 @@ async fn choose(
     let End::Chosen(area) = end else {
         return Ok(None);
     };
+    let pointer = shared.read_with(cx, |shared, _| {
+        let spot = shared.picking.mouse()?;
+        let screen = shared.picking.desk.screens().get(spot.screen)?;
+        let (width, height) = screen.pixels;
+        let at = (spot.x as f32 / width as f32, spot.y as f32 / height as f32);
+        Some(Pointed {
+            screen: screen.name.clone(),
+            at,
+        })
+    });
     // The windows are gone, so the person does not wait for this.
     let desk =
         desk::Desk::new(shared.read_with(cx, |shared, _| shared.picking.desk.screens().to_vec()));
@@ -149,7 +169,11 @@ async fn choose(
             desk.cut(area, &frames)
         })
         .await;
-    Ok(Some(Picked { area, image }))
+    Ok(Some(Picked {
+        area,
+        image,
+        pointer,
+    }))
 }
 
 /// GPUI draws pixels in the order blue, green, red. The picture is turned in

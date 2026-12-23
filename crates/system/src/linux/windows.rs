@@ -2,9 +2,11 @@
 //! and the keyboard for a window of ours that no window manager looks after.
 //! Only X11 tells and allows that. Wayland desktops keep both to themselves.
 
-use std::{cell::RefCell, time::Duration};
+use std::{cell::RefCell, sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result, bail};
+use wayland_client::Proxy;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 use x11rb::{
     connection::Connection,
     protocol::{
@@ -15,8 +17,8 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-use super::{Session, session};
-use crate::{Can, Place};
+use super::{Session, session, wayland, x11};
+use crate::{Above, Can, Place, Screen};
 
 /// Smaller ones are helpers that nobody sees.
 const SMALLEST: u32 = 5;
@@ -28,11 +30,39 @@ pub fn can() -> Can {
     }
 }
 
+/// How a window of ours can lie above all others, at a place that we choose. `None` where it can't.
+/// It is the same as long as the desktop runs, and is asked only once.
+pub fn above() -> Option<Above> {
+    static ABOVE: OnceLock<Option<Above>> = OnceLock::new();
+    *ABOVE.get_or_init(|| match session()? {
+        Session::X11 => Some(Above::X11),
+        Session::Wayland if wayland::has(&[ZwlrLayerShellV1::interface().name]) => {
+            Some(Above::Layer)
+        }
+        Session::Wayland => x11::is_offered().then_some(Above::X11),
+    })
+}
+
 fn only_x11() -> Result<()> {
     if session() != Some(Session::X11) {
         bail!("only X11 tells where the windows are");
     }
     Ok(())
+}
+
+/// Some Wayland desktops have an X server that knows our own windows on it, and the pointer while it
+/// is over them.
+fn only_ours_on_x11() -> Result<()> {
+    if above() != Some(Above::X11) {
+        bail!("our windows are not on X11");
+    }
+    Ok(())
+}
+
+/// The screens as the X server with our windows has them. On Wayland, it counts in units of its own.
+pub fn screens() -> Result<Vec<Screen>> {
+    only_ours_on_x11()?;
+    x11::screens()
 }
 
 /// The windows that the person sees, the front one first, with their frames.
@@ -74,12 +104,13 @@ pub fn front() -> Result<Option<Place>> {
     }
 }
 
-/// Where the pointer is. The connection stays open for the thread that asks, as it can ask often.
+/// Where the pointer is. On Wayland, where it was over a window of ours the last time.
+/// The connection stays open for the thread that asks, as it can ask often.
 pub fn pointer() -> Result<(i32, i32)> {
     thread_local! {
         static SERVER: RefCell<Option<(RustConnection, usize)>> = const { RefCell::new(None) };
     }
-    only_x11()?;
+    only_ours_on_x11()?;
     SERVER.with_borrow_mut(|server| {
         let (connection, screen) = match server.take() {
             Some(server) => server,
@@ -94,7 +125,7 @@ pub fn pointer() -> Result<(i32, i32)> {
 
 /// Waits for the next press of a mouse button, wherever it is, and tells the place.
 pub fn pressed() -> Result<(i32, i32)> {
-    only_x11()?;
+    only_ours_on_x11()?;
     let (connection, screen) = x11rb::connect(None)?;
     let root = connection.setup().roots[screen].root;
     connection.xinput_xi_query_version(2, 2)?.reply()?;
@@ -110,22 +141,43 @@ pub fn pressed() -> Result<(i32, i32)> {
     Ok((at.root_x.into(), at.root_y.into()))
 }
 
-/// Tells how far the pointer has moved, for as long as the left button is held.
-pub fn dragged(mut moved: impl FnMut(i32, i32)) -> Result<()> {
-    only_x11()?;
+/// Tells each new place of the pointer, wherever it is, until `moved` returns false.
+pub fn pointer_moves(mut moved: impl FnMut(i32, i32) -> bool) -> Result<()> {
+    only_ours_on_x11()?;
     let (connection, screen) = x11rb::connect(None)?;
     let root = connection.setup().roots[screen].root;
-    let start = connection.query_pointer(root)?.reply()?;
-    let mut before = (start.root_x, start.root_y);
+    connection.xinput_xi_query_version(2, 2)?.reply()?;
+    let moves = xinput::EventMask {
+        deviceid: xinput::Device::ALL_MASTER.into(),
+        mask: vec![xinput::XIEventMask::RAW_MOTION],
+    };
+    connection
+        .xinput_xi_select_events(root, &[moves])?
+        .check()?;
+    loop {
+        let at = connection.query_pointer(root)?.reply()?;
+        if !moved(at.root_x.into(), at.root_y.into()) {
+            return Ok(());
+        }
+        connection.wait_for_event()?;
+        // A fast mouse tells more often than a screen can show.
+        std::thread::sleep(Duration::from_millis(8));
+        while connection.poll_for_event()?.is_some() {}
+    }
+}
+
+/// Tells how far the pointer has moved, for as long as the left button is held.
+pub fn dragged(from: (i32, i32), mut moved: impl FnMut(i32, i32)) -> Result<()> {
+    only_ours_on_x11()?;
+    let (connection, screen) = x11rb::connect(None)?;
+    let root = connection.setup().roots[screen].root;
+    let mut before = from;
     loop {
         let now = connection.query_pointer(root)?.reply()?;
-        let at = (now.root_x, now.root_y);
+        let at = (i32::from(now.root_x), i32::from(now.root_y));
         if at != before {
             before = at;
-            moved(
-                i32::from(at.0) - i32::from(start.root_x),
-                i32::from(at.1) - i32::from(start.root_y),
-            );
+            moved(at.0 - from.0, at.1 - from.1);
         }
         if !now.mask.contains(KeyButMask::BUTTON1) {
             return Ok(());
@@ -221,7 +273,7 @@ fn sides(numbers: &[u32]) -> [i32; 4] {
 /// The keyboard goes to this window of ours until the person gives it to another. Without this, a
 /// window that the window manager does not look after gets no keys.
 pub fn focus(window: u32) -> Result<()> {
-    only_x11()?;
+    only_ours_on_x11()?;
     let (connection, _) = x11rb::connect(None)?;
     connection
         .set_input_focus(InputFocus::POINTER_ROOT, window, x11rb::CURRENT_TIME)?
@@ -240,7 +292,7 @@ pub struct Keyboard {
 impl Keyboard {
     /// `window` is the X11 number of a window of ours.
     pub fn give_to(window: u32) -> Result<Self> {
-        only_x11()?;
+        only_ours_on_x11()?;
         let (connection, _) = x11rb::connect(None)?;
         let before = connection.get_input_focus()?.reply()?;
         connection

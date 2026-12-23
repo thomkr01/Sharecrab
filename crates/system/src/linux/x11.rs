@@ -1,6 +1,7 @@
 //! X11: the screen and the keys, asked directly.
 
 use std::{
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -17,15 +18,18 @@ use x11rb::{
         randr::ConnectionExt as _,
         xkb::{self, ConnectionExt as _},
         xproto::{
-            AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode,
-            ImageFormat, ImageOrder, ModMask, Screen as Root, Window, WindowClass,
+            AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask,
+            GetPropertyReply, GrabMode, ImageFormat, ImageOrder, ModMask, Screen as Root, Window,
+            WindowClass,
         },
     },
     rust_connection::{ReplyError, RustConnection},
 };
 
 use super::front;
-use crate::{Bound, Front, Heard, Key, Listening, Picture, Place, Screen};
+use crate::{
+    Bound, Can, Change, Front, Heard, Key, Listening, OtherWindow, Picture, Place, Screen,
+};
 
 pub fn connect() -> Result<(RustConnection, Root)> {
     let (connection, number) = x11rb::connect(None)?;
@@ -60,6 +64,20 @@ fn screens_of(connection: &RustConnection, root: &Root) -> Result<Vec<Screen>> {
         });
     }
     Ok(screens)
+}
+
+/// Whether there is an X server, for programs that know only X11. Looking doesn't connect: Wayland
+/// desktops start theirs with the first program that needs it.
+pub fn is_offered() -> bool {
+    let Some(name) = std::env::var_os("DISPLAY").and_then(|name| name.into_string().ok()) else {
+        return false;
+    };
+    let number = name.strip_prefix(':').map(|name| name.split('.').next());
+    match number.flatten() {
+        Some(number) => Path::new(&format!("/tmp/.X11-unix/X{number}")).exists(),
+        // It is on another computer.
+        None => !name.is_empty(),
+    }
 }
 
 /// Other depths are rare, and `pixels` reads only these.
@@ -370,56 +388,164 @@ pub fn listen(keys: &[Key], heard: impl Fn(Heard) + Send + 'static) -> Result<Li
     })
 }
 
-/// The window in front, as the window manager names it.
-pub fn front() -> Result<Front> {
-    let (connection, root) = connect()?;
-    let atom = |name: &str| -> Result<u32> {
-        Ok(connection
-            .intern_atom(false, name.as_bytes())?
-            .reply()?
-            .atom)
-    };
-    let property = |window: Window, name: u32, kind: u32| -> Result<_> {
-        Ok(connection
-            .get_property(false, window, name, kind, 0, 1024)?
-            .reply()?)
-    };
-    let any: u32 = AtomEnum::ANY.into();
-    let number = |window, name| -> Result<Option<u32>> {
-        Ok(property(window, atom(name)?, any)?
-            .value32()
-            .and_then(|mut values| values.next()))
-    };
-    let text = |window, name: u32| -> Result<String> {
-        let value = property(window, name, any)?.value;
+/// Reads what windows say about themselves.
+struct Asking {
+    connection: RustConnection,
+    root: Window,
+}
+
+impl Asking {
+    fn new() -> Result<Self> {
+        let (connection, root) = connect()?;
+        Ok(Self {
+            connection,
+            root: root.root,
+        })
+    }
+
+    fn atom(&self, name: &str) -> Result<u32> {
+        let atom = self.connection.intern_atom(false, name.as_bytes())?;
+        Ok(atom.reply()?.atom)
+    }
+
+    fn property(&self, window: Window, name: u32) -> Result<GetPropertyReply> {
+        let any = AtomEnum::ANY;
+        let value = self
+            .connection
+            .get_property(false, window, name, any, 0, 1024)?;
+        Ok(value.reply()?)
+    }
+
+    fn numbers(&self, window: Window, name: &str) -> Result<Vec<u32>> {
+        let value = self.property(window, self.atom(name)?)?;
+        Ok(value.value32().map(Iterator::collect).unwrap_or_default())
+    }
+
+    fn number(&self, window: Window, name: &str) -> Result<Option<u32>> {
+        Ok(self.numbers(window, name)?.first().copied())
+    }
+
+    fn text(&self, window: Window, name: u32) -> Result<String> {
+        let value = self.property(window, name)?.value;
         Ok(String::from_utf8_lossy(&value)
             .trim_end_matches('\0')
             .into())
-    };
-    let Some(window) = number(root.root, "_NET_ACTIVE_WINDOW")?.filter(|window| *window != 0)
-    else {
-        return Ok(Front::default());
-    };
-    let mut title = text(window, atom("_NET_WM_NAME")?)?;
-    if title.is_empty() {
-        title = text(window, AtomEnum::WM_NAME.into())?;
     }
-    // The number of the process means something only for a program on this
-    // computer, and not for one in a box of its own (Flatpak), which counts
-    // its processes by itself.
-    let machine = text(window, AtomEnum::WM_CLIENT_MACHINE.into())?;
-    let here = std::fs::read_to_string("/proc/sys/kernel/hostname")?;
-    let pid = number(window, "_NET_WM_PID")?.filter(|_| machine == here.trim());
-    let program = match pid.and_then(front::program_of) {
-        Some(program) => program,
-        // The first of the two names a window carries for its kind.
-        None => text(window, AtomEnum::WM_CLASS.into())?
-            .split('\0')
-            .next()
-            .unwrap_or_default()
-            .into(),
-    };
-    Ok(Front { program, title })
+
+    fn front(&self) -> Result<Option<Window>> {
+        let front = self.number(self.root, "_NET_ACTIVE_WINDOW")?;
+        Ok(front.filter(|window| *window != x11rb::NONE))
+    }
+
+    /// The number of the program's process. It means something only for a program on this
+    /// computer, and not for one in a box of its own (Flatpak), which counts its processes by itself.
+    fn process(&self, window: Window) -> Result<Option<u32>> {
+        let machine = self.text(window, AtomEnum::WM_CLIENT_MACHINE.into())?;
+        let here = std::fs::read_to_string("/proc/sys/kernel/hostname")?;
+        let process = self.number(window, "_NET_WM_PID")?;
+        Ok(process.filter(|_| machine == here.trim()))
+    }
+
+    fn name(&self, window: Window) -> Result<Front> {
+        let mut title = self.text(window, self.atom("_NET_WM_NAME")?)?;
+        if title.is_empty() {
+            title = self.text(window, AtomEnum::WM_NAME.into())?;
+        }
+        let program = match self.process(window)?.and_then(front::program_of) {
+            Some(program) => program,
+            // The first of the two names a window carries for its kind.
+            None => self
+                .text(window, AtomEnum::WM_CLASS.into())?
+                .split('\0')
+                .next()
+                .unwrap_or_default()
+                .into(),
+        };
+        Ok(Front { program, title })
+    }
+
+    /// A window of another program that the person works with, not a panel or the desktop.
+    fn other(&self, window: Window, front: Option<Window>) -> Result<Option<OtherWindow>> {
+        let kinds = self.numbers(window, "_NET_WM_WINDOW_TYPE")?;
+        for kind in ["_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_DOCK"] {
+            if kinds.contains(&self.atom(kind)?) {
+                return Ok(None);
+            }
+        }
+        if self.process(window)? == Some(std::process::id()) {
+            return Ok(None);
+        }
+        let states = self.numbers(window, "_NET_WM_STATE")?;
+        let is = |change| Ok::<_, anyhow::Error>(states.contains(&self.atom(state_of(change))?));
+        let Front { program, title } = self.name(window)?;
+        Ok(Some(OtherWindow {
+            id: window.to_string(),
+            program,
+            title,
+            front: front == Some(window),
+            on_top: is(Change::OnTop)?,
+            borderless: is(Change::Borderless)?,
+        }))
+    }
+}
+
+/// The window in front, as the window manager names it.
+pub fn front() -> Result<Front> {
+    let asking = Asking::new()?;
+    match asking.front()? {
+        Some(window) => asking.name(window),
+        None => Ok(Front::default()),
+    }
+}
+
+/// The windows of other programs, in the window manager's order.
+pub fn others() -> Result<Vec<OtherWindow>> {
+    let asking = Asking::new()?;
+    let front = asking.front()?;
+    let windows = asking.numbers(asking.root, "_NET_CLIENT_LIST")?;
+    // A window can close at any moment, and then only it is missing.
+    let others = windows.into_iter().filter_map(|window| {
+        let other = asking.other(window, front);
+        other.ok().flatten()
+    });
+    Ok(others.collect())
+}
+
+/// What the window manager calls it.
+fn state_of(change: Change) -> &'static str {
+    match change {
+        Change::OnTop => "_NET_WM_STATE_ABOVE",
+        Change::Borderless => "_NET_WM_STATE_FULLSCREEN",
+    }
+}
+
+pub fn can_change(change: Change) -> Can {
+    let known = Asking::new().and_then(|asking| {
+        let known = asking.numbers(asking.root, "_NET_SUPPORTED")?;
+        Ok(known.contains(&asking.atom(state_of(change))?))
+    });
+    if known.unwrap_or(false) {
+        Can::Yes
+    } else {
+        Can::No
+    }
+}
+
+/// Asks the window manager to change a window.
+pub fn change(id: &str, change: Change, on: bool) -> Result<()> {
+    let asking = Asking::new()?;
+    let window = id.parse().context("no window has this number")?;
+    let shown = asking.connection.get_window_attributes(window)?.reply();
+    shown.context("that window is gone")?;
+    // The last number says that the person asks, not a program by itself.
+    let what = [on.into(), asking.atom(state_of(change))?, 0, 2, 0];
+    let message = ClientMessageEvent::new(32, window, asking.atom("_NET_WM_STATE")?, what);
+    let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+    asking
+        .connection
+        .send_event(false, asking.root, mask, message)?
+        .check()?;
+    Ok(())
 }
 
 #[cfg(test)]

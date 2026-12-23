@@ -39,8 +39,8 @@ Linux.
 | `open` | `open(target)`, `show_in_folder(file)` |
 | `trash` | `can()`, `put(file)` |
 | `notices` | `can()`, `show(title, text, picture, clicked)` |
-| `front` | `can()`, `window()` |
-| `windows` | `can()`, `places()`, `front()`, `pointer()`, `pressed()`, `Keyboard::give_to(window)` |
+| `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |
+| `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `pressed()`, `Keyboard::give_to(window)` |
 | `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |
 | `install` | `program()`, `is_installed_copy()`, `install(folder)`, `update(package, sha256)`, `uninstall()` |
 
@@ -70,6 +70,8 @@ because `Clipboard::new()` itself fails if there is none.
 | Recycle bin | Desktop portal: `Trash` | The same |
 | Messages | `org.freedesktop.Notifications` | The same |
 | Window in front | `wlr-foreign-toplevel`, KDE's window list | `_NET_ACTIVE_WINDOW` |
+| Other windows on top or without a border | The same lists | `_NET_WM_STATE` |
+| Our windows above all others | `wlr-layer-shell`, else such windows of the X server of the desktop (GNOME) | Windows without a window manager |
 | One copy | Lock file and socket | The same |
 | Window places, keyboard | Not told | Window manager's list, `SetInputFocus` |
 
