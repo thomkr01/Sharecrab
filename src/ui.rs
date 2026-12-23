@@ -6338,13 +6338,6 @@ mod pages {
             }))
     }
 
-    /// One of several under each other, with a dot at the chosen one.
-    fn radio(id: impl Into<ElementId>, on: bool, s: &str, set: impl Fn(&mut Window, &mut Cx) + 'static) -> Stateful<Div> {
-        let p = pal();
-        let dot = div().flex().flex_none().items_center().justify_center().size(px(16.0)).rounded(px(8.0)).border_1().border_color(if on { p.accent } else { p.weak }).bg(p.field).children(on.then(|| div().size(px(8.0)).rounded(px(4.0)).bg(p.accent)));
-        reach(row().id(id).relative()).gap(px(6.0)).min_h(px(22.0)).cursor_pointer().child(dot).child(text(s.to_string())).on_click(move |_, w, cx| set(w, cx))
-    }
-
     /// Names with values (headers, form fields), under a title that opens and closes them.
     fn kv_list(title: &'static str, list: &[(String, String)], of: fn(&mut Settings) -> &mut Vec<(String, String)>, window: &mut Window, cx: &mut Context<App>) -> Div {
         let open = window.use_keyed_state(title, cx, |_, _| false);
@@ -6391,31 +6384,50 @@ mod pages {
         }
 
         fn destinations(&mut self, s: &Settings, cx: &mut Context<Self>) -> Div {
-            let services = settings::Service::ALL.iter().enumerate().map(|(i, &svc)| setsearch::setting(svc.label(), "", div().relative().child(radio(("service", i), s.service == svc, svc.label(), App::on(cx, move |app, _, cx| app.edit(cx, |s| s.service = svc))))));
-            let more = match s.service {
-                settings::Service::Imgur => col()
-                    .child(row().child("Client ID").child(field("imgur-id", s.imgur_client_id.clone(), App::put(cx, |s, v| s.imgur_client_id = v)).hint("paste your Imgur Client ID").width(270.0)))
-                    .child(small("Imgur gives out no new Client IDs. One you made before still works here."))
-                    .child(check("imgur-unofficial", s.imgur_unofficial, "Without a Client ID, use the one of Imgur's website (unofficial)", App::put(cx, |s, v| s.imgur_unofficial = v)))
-                    .child(small("Imgur didn't give that ID to Sharecrab and can block it at any time. When Imgur refuses it, the file goes to Catbox and Sharecrab tells you.")),
-                settings::Service::Litterbox => col().child(wrap().child("Keep files for").children(["1h", "12h", "24h", "72h"].map(|t| pick(cx, t, s.litterbox_time == t, move |s| s.litterbox_time = t.to_string())))),
-                settings::Service::Catbox => col()
-                    .child(small("Files stay online; anyone with the link can see them."))
-                    .child(row().child("Userhash").child(field("catbox-hash", s.catbox_userhash.clone(), App::put(cx, |s, v| s.catbox_userhash = v)).password().hint("optional").width(270.0)))
-                    .child(small("The userhash of a free Catbox account. With it, uploads go into that account and Sharecrab can delete them. Without it, they can't be deleted.")),
-                settings::Service::Uguu => col().child(small("Files are deleted after about 3 hours.")),
-                settings::Service::Vgyme => col().child(small("For pictures only.")),
-                settings::Service::Custom => col().child(row().child(btn("Custom uploader settings…").click(App::on(cx, |app, _, _| app.go(Page::CustomUploader))))),
-                svc => self.cloud_part(svc, s, cx),
+            let at = settings::Service::ALL.iter().position(|v| *v == s.service);
+            let choose = App::put(cx, |s, i: usize| s.service = settings::Service::ALL[i]);
+            let choice = dropdown("service", settings::Service::ALL.iter().map(|v| v.short()), at, choose).notes(settings::Service::ALL.iter().map(|v| v.note())).width(220.0);
+            let (about, more): (String, Option<Div>) = match s.service {
+                settings::Service::Imgur => (
+                    "Needs a Client ID.".into(),
+                    Some(
+                        col()
+                            .child(row().child("Client ID").child(field("imgur-id", s.imgur_client_id.clone(), App::put(cx, |s, v| s.imgur_client_id = v)).hint("paste your Imgur Client ID").width(270.0)))
+                            .child(small("Imgur gives out no new Client IDs. One you made before still works here."))
+                            .child(check("imgur-unofficial", s.imgur_unofficial, "Without a Client ID, use the one of Imgur's website (unofficial)", App::put(cx, |s, v| s.imgur_unofficial = v)))
+                            .child(small("Imgur didn't give that ID to Sharecrab and can block it at any time. When Imgur refuses it, the file goes to Catbox and Sharecrab tells you.")),
+                    ),
+                ),
+                settings::Service::Litterbox => (
+                    "Files are deleted after the time you choose.".into(),
+                    Some(col().child(wrap().child("Keep files for").children(["1h", "12h", "24h", "72h"].map(|t| pick(cx, t, s.litterbox_time == t, move |s| s.litterbox_time = t.to_string()))))),
+                ),
+                settings::Service::Catbox => (
+                    "Files stay online; anyone with the link can see them.".into(),
+                    Some(
+                        col()
+                            .child(row().child("Userhash").child(field("catbox-hash", s.catbox_userhash.clone(), App::put(cx, |s, v| s.catbox_userhash = v)).password().hint("optional").width(270.0)))
+                            .child(small("The userhash of a free Catbox account. With it, uploads go into that account and Sharecrab can delete them. Without it, they can't be deleted.")),
+                    ),
+                ),
+                settings::Service::Uguu => ("Files are deleted after about 3 hours.".into(), None),
+                settings::Service::Vgyme => ("For pictures only.".into(), None),
+                settings::Service::Custom => (
+                    "Your own server or service.".into(),
+                    Some(col().child(row().child(btn("Custom uploader settings…").click(App::on(cx, |app, _, _| app.go(Page::CustomUploader)))))),
+                ),
+                svc => (format!("Files go into your own {}.", svc.short()), Some(self.cloud_part(svc, s, cx))),
             };
+            let head = row().gap(px(CARD_GAP)).child(card_head("\u{E774}", "Where to upload", &about)).child(row().flex_none().child(choice));
+            let mut card = card_box().child(head).children(more.map(|m| div().mt(px(8.0)).pl(px(CARD_INDENT)).child(m)));
+            // Settings search finds each place by its name.
+            for svc in settings::Service::ALL {
+                card = setsearch::setting(svc.label(), "", card);
+            }
             col()
-                .child(weak("Where captures and files go when they're uploaded."))
-                .child(setsearch::setting("Upload every capture after it's taken", "", div().relative().child(check("upload-all", s.upload_image, "Upload every capture after it's taken", App::put(cx, |s, v| s.upload_image = v)))))
-                .child(gap(0.0))
-                .children(services)
-                .child(rule())
-                .child(more)
-                .child(rule())
+                .gap(px(0.0))
+                .child(toggle(cx, "upload-all", "\u{E898}", "Upload every capture after it's taken", "Each screenshot and recording goes to the place chosen below.", s.upload_image, |s, v| s.upload_image = v))
+                .child(setsearch::setting("Where to upload", "Where captures and files go when they're uploaded.", card))
                 .child(self.test_button(s, cx))
         }
 
@@ -6496,7 +6508,7 @@ mod pages {
                     app.shared.send(done.map_or_else(Event::Failed, Event::Status));
                 });
             });
-            wrap().child(btn(format!("Test {} with a tiny picture", s.service.short())).id("test-upload").click(test)).children(self.upload_test.clone().map(weak))
+            action_row(btn(format!("Test {} with a tiny picture", s.service.short())).id("test-upload").main().large().click(test), self.upload_test.clone())
         }
 
         fn uploader_part(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -6524,30 +6536,35 @@ mod pages {
                         s.uploader = u.clone();
                     }
                 });
-                row().child("Saved uploaders").child(dropdown("custom-list", s.custom_uploaders.iter().map(|u| u.name.clone()), at, pick).width(260.0).says(now.name.clone()))
+                dropdown("custom-list", s.custom_uploaders.iter().map(|u| u.name.clone()), at, pick).width(160.0).says(now.name.clone())
             });
             let url = App::put(cx, |s, v: String| {
                 s.uploader.request_url = v;
             });
-            let wide = 110.0;
+            let wide = 130.0;
             let usable = (s.service != settings::Service::Custom && !now.request_url.is_empty())
-                .then(|| row().child(btn("Use this uploader for uploads").click(App::on(cx, |app, _, cx| app.edit(cx, |s| s.service = settings::Service::Custom)))));
-            col()
-                .child(row().child(btn("📂 Import a ShareX uploader file (.sxcu)…").click(import)))
+                .then(|| btn("Use this uploader for uploads").main().large().click(App::on(cx, |app, _, cx| app.edit(cx, |s| s.service = settings::Service::Custom))));
+            let top = wrap()
+                .child(div().flex_1().min_w(px(230.0)).child(card_head("\u{E753}", "Saved uploaders", "Send captures to your own server or any service that accepts a file upload (HTTP POST).")))
                 .children(saved)
-                .child(gap(0.0))
-                .child(weak("Send captures to your own server or any service that accepts a file upload (HTTP POST)."))
-                .child(check("upload-all", s.upload_image, "Upload every capture after it's taken", App::put(cx, |s, v| s.upload_image = v)))
+                .child(btn("📂 Import a ShareX uploader file (.sxcu)…").click(import));
+            let request = col()
                 .child(line("Name", wide, field("up-name", now.name.clone(), App::put(cx, |s, v| s.uploader.name = v)).width(310.0)))
                 .child(line("Request URL", wide, field("up-url", now.request_url.clone(), url).hint("https://example.com/upload").width(310.0)))
-                .child(line("File form name", wide, field("up-form", now.file_form_name.clone(), App::put(cx, |s, v| s.uploader.file_form_name = v)).width(130.0)))
+                .child(line("File form name", wide, field("up-form", now.file_form_name.clone(), App::put(cx, |s, v| s.uploader.file_form_name = v)).width(130.0)));
+            let answer = col()
                 .child(line("Link from answer", wide, field("up-link", now.url_template.clone(), App::put(cx, |s, v| s.uploader.url_template = v)).width(310.0)))
-                .child(line("Delete link", wide, field("up-delete", now.delete_template.clone(), App::put(cx, |s, v| s.uploader.delete_template = v)).hint("optional").width(310.0)))
-                .child(small("Use {response} for the whole answer, or {json:data.link} to read a field of a JSON answer. The delete link is the page that deletes the upload, for servers that give one."))
+                .child(line("Delete link", wide, field("up-delete", now.delete_template.clone(), App::put(cx, |s, v| s.uploader.delete_template = v)).hint("optional").width(310.0)));
+            let extra = col()
                 .child(kv_list("Headers", &now.headers, |s| &mut s.uploader.headers, window, cx))
-                .child(kv_list("Extra form fields", &now.arguments, |s| &mut s.uploader.arguments, window, cx))
-                .child(rule())
-                .children(usable)
+                .child(kv_list("Extra form fields", &now.arguments, |s| &mut s.uploader.arguments, window, cx));
+            col()
+                .gap(px(0.0))
+                .child(setsearch::setting("Saved uploaders", "Send captures to your own server or any service that accepts a file upload (HTTP POST).", card_box().child(top)))
+                .child(card_below("\u{E774}", "Request", "Where the file is sent.", request))
+                .child(card_below("\u{E71B}", "Answer", "Use {response} for the whole answer, or {json:data.link} to read a field of a JSON answer. The delete link is the page that deletes the upload, for servers that give one.", answer))
+                .child(card_below("\u{E8FD}", "Headers and extra fields", "", extra))
+                .children(usable.map(|b| action_row(b, None)))
                 .children((s.service == settings::Service::Custom).then(|| self.test_button(s, cx)))
         }
 

@@ -2019,6 +2019,11 @@ impl Btn {
         self.tip = s.into();
         self
     }
+    /// The size of a button that answers or does the work: the main one is wider. Call it after `main`.
+    pub fn large(self) -> Self {
+        let w = if self.strong { 140.0 } else { 110.0 };
+        self.size(w, 32.0)
+    }
     pub fn size(mut self, w: f32, h: f32) -> Self {
         self.size = Some((w, h));
         self
@@ -3682,6 +3687,8 @@ pub struct Drop {
     id: SharedString,
     shown: SharedString,
     items: Vec<SharedString>,
+    /// A second line under each item, in the same order; none when empty.
+    notes: Vec<SharedString>,
     at: Option<usize>,
     width: f32,
     set: Set<usize>,
@@ -3689,11 +3696,16 @@ pub struct Drop {
 pub fn dropdown(id: impl Into<SharedString>, items: impl IntoIterator<Item = impl Into<SharedString>>, at: Option<usize>, set: impl Fn(usize, &mut Window, &mut App) + 'static) -> Drop {
     let items: Vec<SharedString> = items.into_iter().map(|i| i.into()).collect();
     let shown = at.and_then(|i| items.get(i)).cloned().unwrap_or_default();
-    Drop { id: id.into(), shown, items, at, width: 130.0, set: Rc::new(set) }
+    Drop { id: id.into(), shown, items, notes: Vec::new(), at, width: 130.0, set: Rc::new(set) }
 }
 impl Drop {
     pub fn width(mut self, w: f32) -> Self {
         self.width = w;
+        self
+    }
+    /// A second line under each choice.
+    pub fn notes(mut self, notes: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.notes = notes.into_iter().map(|n| n.into()).collect();
         self
     }
     /// What the box says (the chosen one unless given).
@@ -3717,7 +3729,7 @@ impl RenderOnce for Drop {
             .cursor_pointer()
             .child(div().flex_1().min_w_0().max_w(px(self.width.max(320.0) - 36.0)).truncate().child(self.shown))
             .child(icon("\u{E70D}", 10.0, p.weak));
-        let (items, at, set) = (self.items, self.at, self.set);
+        let (items, notes, at, set) = (self.items, self.notes, self.at, self.set);
         popup(self.id, face, move |window, cx| {
             let tall = (window.viewport_size().height - px(40.0)).min(px(420.0));
             let h = window.use_keyed_state("dropdown-scroll", cx, |_, _| {
@@ -3736,7 +3748,8 @@ impl RenderOnce for Drop {
                 .track_scroll(&h)
                 .children(items.into_iter().enumerate().map(|(i, s)| {
                     let set = set.clone();
-                    let d = reach(div().id(i).relative()).flex_none().px(px(8.0)).py(px(3.0)).rounded(px(4.0)).whitespace_nowrap().cursor_pointer().child(s);
+                    let note = notes.get(i).map(|n| div().text_size(px(SMALL)).line_height(px(16.0)).text_color(if at == Some(i) { p.text } else { p.weak }).child(n.clone()));
+                    let d = reach(div().id(i).relative()).flex_none().px(px(8.0)).py(px(3.0)).rounded(px(4.0)).whitespace_nowrap().cursor_pointer().child(s).children(note);
                     let d = if at == Some(i) { d.bg(p.select) } else { d.hover(move |s| s.bg(p.button)) };
                     d.on_click(move |_, w, cx| {
                         close_popup(cx);
@@ -3929,8 +3942,8 @@ pub fn ask_buttons(buttons: &[(&'static str, bool)], on: impl Fn(usize, &mut Win
     let on = Rc::new(on);
     row().justify_center().gap(px(10.0)).mt(px(12.0)).children(buttons.iter().enumerate().map(|(k, (s, main))| {
         let on = on.clone();
-        let b = btn(*s).size(if *main { 140.0 } else { 110.0 }, 32.0).click(move |w, cx| on(k, w, cx));
-        if *main { b.main() } else { b }
+        let b = btn(*s).click(move |w, cx| on(k, w, cx));
+        if *main { b.main().large() } else { b.large() }
     }))
 }
 

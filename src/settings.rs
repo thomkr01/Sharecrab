@@ -291,6 +291,19 @@ impl Service {
         }
     }
 
+    /// What the list of destinations says under the name.
+    pub fn note(self) -> &'static str {
+        match self {
+            Service::Catbox => "No account, files are kept",
+            Service::Litterbox => "No account, files are temporary",
+            Service::Imgur => "Needs a Client ID",
+            Service::Uguu => "No account, kept 3 hours",
+            Service::Vgyme => "Pictures only",
+            Service::Custom => "Your own server",
+            Service::Dropbox | Service::OneDrive | Service::GoogleDrive => "Your account",
+        }
+    }
+
     pub fn short(self) -> &'static str {
         match self {
             Service::Catbox => "Catbox",
