@@ -714,8 +714,11 @@ mod tests {
                 assert!(p.1.add(&path, p.1.before(&path).unwrap(), "secret again").unwrap());
                 std::fs::write(&path, "redacted").unwrap();
             });
-            // (It's done by a thread that waits for the other.)
-            std::thread::sleep(Duration::from_millis(500));
+            // (It's done by a thread that waits for the other. On a busy PC that can take a while.)
+            let since = Instant::now();
+            while std::fs::read_to_string(&p.1.file).unwrap().contains("secret") && since.elapsed() < Duration::from_secs(60) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             assert!(!p.anywhere("secret"));
             // Switched off while it's held: said, as it may come back.
             let other = p.1.lock();
