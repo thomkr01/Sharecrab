@@ -1,8 +1,16 @@
 //! Where the screens are on a Wayland desktop. A program may always ask that.
 
+use std::{io::ErrorKind, time::Instant};
+
 use anyhow::{Context, Result};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
+};
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+    backend::WaylandError,
+    delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_output, wl_registry},
 };
@@ -20,6 +28,47 @@ pub struct Output {
 pub fn screens() -> Result<Vec<Screen>> {
     let outputs = outputs(&Connection::connect_to_env()?)?;
     Ok(outputs.into_iter().map(|output| output.screen).collect())
+}
+
+/// Whether the compositor has all of these parts, by the names of their interfaces.
+pub fn has(parts: &[&str]) -> bool {
+    let ask = || -> Result<bool> {
+        let (globals, _) = registry_queue_init::<Found>(&Connection::connect_to_env()?)?;
+        let known = globals.contents().clone_list();
+        let there = |part: &&str| known.iter().any(|global| global.interface == **part);
+        Ok(parts.iter().all(there))
+    };
+    ask().unwrap_or_default()
+}
+
+/// Takes in what the compositor says next. `false` when the time is over.
+pub fn wait<T: 'static>(queue: &mut EventQueue<T>, state: &mut T, end: Instant) -> Result<bool> {
+    if queue.dispatch_pending(state)? > 0 {
+        return Ok(true);
+    }
+    queue.flush()?;
+    let Some(reading) = queue.prepare_read() else {
+        return Ok(true);
+    };
+    let left = end.saturating_duration_since(Instant::now());
+    let left = Timespec::try_from(left)?;
+    let mut ready = [PollFd::from_borrowed_fd(
+        reading.connection_fd(),
+        PollFlags::IN,
+    )];
+    match poll(&mut ready, Some(&left)) {
+        Ok(0) => return Ok(false),
+        Ok(_) => match reading.read() {
+            // Only a part of a message was there.
+            Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
+            read => {
+                read?;
+            }
+        },
+        Err(Errno::INTR) => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(true)
 }
 
 #[derive(Default)]

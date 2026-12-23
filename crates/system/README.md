@@ -25,7 +25,9 @@ Linux.
 
 | Part | Functions |
 | --- | --- |
-| `screens` | `can()`, `list()`, `picture()` |
+| `screens` | `can()`, `list()`, `picture()`, `can_follow()`, `part(screen, place)` |
+| `wheel` | `can()`, `Wheel::new(screen)`, `pointer()`, `point_at(x, y)`, `turn(steps, sideways)`, `held()` |
+| `outline` | `can()`, `Outline::new(screen, colours, thick)`, `show(part)` |
 | `keys` | `can()`, `listen(keys, heard)` |
 | `clipboard` | `Clipboard::new()`, `copy(picture)` |
 | `drag` | `can()`, `offer(files)` |
@@ -53,6 +55,9 @@ because `Clipboard::new()` itself fails if there is none.
 | Part | Wayland | X11 |
 | --- | --- | --- |
 | Pictures | Copy from the compositor, else the desktop portal: `ScreenCast`, else `Screenshot` | `GetImage` |
+| One part of a screen, many times a second | Copy from the compositor | `GetImage` |
+| Wheel and pointer | `wlr-virtual-pointer` | `XTEST` |
+| Outline around a part | `wlr-layer-shell` with subsurfaces | Window with a hole (`SHAPE`) |
 | Hotkeys | Desktop portal: `GlobalShortcuts` | `GrabKey` |
 | Clipboard | `data-control`, else Xwayland | X11 selection |
 | Drag files out | In GPUI | XDND |
@@ -107,6 +112,11 @@ hotkeys on Wayland.
 - KDE reports Ctrl+Shift with a number as bound, but it does not arrive.
 - With `Screenshot`, which is the last way, a screen is not sharp if its scale is not a whole number, or is smaller
   than the largest one.
+- GNOME and KDE let no program copy one part of a screen quickly, and they ask
+  the person before a program turns the wheel. There `screens::can_follow()` and
+  `wheel::can()` are `No`.
+- Wayland does not tell which keys are held, or where the pointer is. There
+  `Wheel::held()` and `Wheel::pointer()` give `None`.
 - GNOME has a tray only with an extension. Ubuntu has it by default.
 - On X11, a hotkey stays on its key when the person changes to another keyboard
   layout. Call `listen()` again to follow the new layout.

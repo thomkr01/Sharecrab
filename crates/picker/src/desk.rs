@@ -173,12 +173,8 @@ impl Desk {
         &self.screens
     }
 
-    /// Pixels in one unit of the desktop. Desktops count scales in steps of
-    /// 1/120. The size in units is rounded, so the plain ratio is a little off.
     fn scale(&self, screen: usize) -> f64 {
-        let screen = &self.screens[screen];
-        let ratio = f64::from(screen.pixels.0) / f64::from(screen.place.width);
-        (ratio * 120.).round() / 120.
+        self.screens[screen].scale()
     }
 
     fn whole_screen(&self, screen: usize) -> Rect {

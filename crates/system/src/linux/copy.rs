@@ -7,7 +7,6 @@
 
 use std::{
     fs::File,
-    io::ErrorKind,
     os::fd::AsFd,
     time::{Duration, Instant},
 };
@@ -15,15 +14,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use image::{RgbaImage, imageops};
 use memmap2::Mmap;
-use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
-    fs::{MemfdFlags, memfd_create},
-    io::Errno,
-};
+use rustix::fs::{MemfdFlags, memfd_create};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
-    backend::WaylandError,
-    delegate_noop,
+    Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
         wl_buffer::WlBuffer,
@@ -68,8 +61,9 @@ pub fn can() -> bool {
     matches!(Asked::new(), Ok(Some(_)))
 }
 
-/// `None` if the compositor hands out no copies. A screen that sleeps is left out.
-pub fn picture() -> Result<Option<Vec<Picture>>> {
+/// All screens, or the one with this name. `None` if the compositor hands out no copies. A screen
+/// that sleeps is left out.
+pub fn picture(only: Option<&str>) -> Result<Option<Vec<Picture>>> {
     let Some(Asked {
         connection,
         mut queue,
@@ -80,7 +74,8 @@ pub fn picture() -> Result<Option<Vec<Picture>>> {
         return Ok(None);
     };
     let handle = queue.handle();
-    let outputs = wayland::outputs(&connection)?;
+    let mut outputs = wayland::outputs(&connection)?;
+    outputs.retain(|output| only.is_none_or(|name| output.screen.name == name));
     let mut taking = Taking {
         shm,
         copies: outputs.iter().map(|_| Copy::default()).collect(),
@@ -98,9 +93,9 @@ pub fn picture() -> Result<Option<Vec<Picture>>> {
         }
     }
     let end = Instant::now() + LONGEST_WAIT;
-    while taking.copies.iter().any(|copy| copy.end.is_none()) && wait(&mut queue, &mut taking, end)?
-    {
-    }
+    while taking.copies.iter().any(|copy| copy.end.is_none())
+        && wayland::wait(&mut queue, &mut taking, end)?
+    {}
     // The connection takes everything with it that was made on it.
     let mut pictures = Vec::new();
     for (
@@ -156,36 +151,6 @@ impl Asked {
             queue,
         }))
     }
-}
-
-/// Takes in what the compositor says next. `false` when the time is over.
-fn wait(queue: &mut EventQueue<Taking>, taking: &mut Taking, end: Instant) -> Result<bool> {
-    if queue.dispatch_pending(taking)? > 0 {
-        return Ok(true);
-    }
-    queue.flush()?;
-    let Some(reading) = queue.prepare_read() else {
-        return Ok(true);
-    };
-    let left = end.saturating_duration_since(Instant::now());
-    let left = Timespec::try_from(left)?;
-    let mut ready = [PollFd::from_borrowed_fd(
-        reading.connection_fd(),
-        PollFlags::IN,
-    )];
-    match poll(&mut ready, Some(&left)) {
-        Ok(0) => return Ok(false),
-        Ok(_) => match reading.read() {
-            // Only a part of a message was there.
-            Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
-            read => {
-                read?;
-            }
-        },
-        Err(Errno::INTR) => {}
-        Err(error) => return Err(error.into()),
-    }
-    Ok(true)
 }
 
 struct Taking {

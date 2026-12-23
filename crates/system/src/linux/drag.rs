@@ -23,7 +23,12 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-use super::{Session, portal::address_of, session, x11::code_of};
+use super::{
+    Session,
+    portal::address_of,
+    session,
+    x11::{code_of, is_down},
+};
 use crate::Can;
 
 const VERSION: u32 = 5;
@@ -105,7 +110,7 @@ impl Drag {
             }
             let pointer = self.connection.query_pointer(self.root)?.reply()?;
             let held = pointer.mask.contains(KeyButMask::BUTTON1);
-            if held && self.is_down(escape)? {
+            if held && is_down(&self.connection, escape)? {
                 self.leave(target.as_ref())?;
                 return Ok(false);
             }
@@ -238,11 +243,6 @@ impl Drag {
             .connection
             .get_property(false, window, name, AtomEnum::ANY, 0, 1)?;
         Ok(asked.reply().ok().and_then(|reply| reply.value32()?.next()))
-    }
-
-    fn is_down(&self, key: Option<u8>) -> Result<bool> {
-        let down = self.connection.query_keymap()?.reply()?.keys;
-        Ok(key.is_some_and(|key| down[usize::from(key / 8)] & (1 << (key % 8)) != 0))
     }
 
     fn enter(&self, window: Window, version: u32, at: (i16, i16)) -> Result<Target> {

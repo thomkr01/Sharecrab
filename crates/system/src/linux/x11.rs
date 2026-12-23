@@ -27,7 +27,7 @@ use x11rb::{
 use super::front;
 use crate::{Bound, Front, Heard, Key, Listening, Picture, Place, Screen};
 
-fn connect() -> Result<(RustConnection, Root)> {
+pub fn connect() -> Result<(RustConnection, Root)> {
     let (connection, number) = x11rb::connect(None)?;
     let root = connection.setup().roots[number].clone();
     Ok((connection, root))
@@ -84,6 +84,12 @@ pub fn picture() -> Result<Vec<Picture>> {
         pictures.push(Picture { screen, image });
     }
     Ok(pictures)
+}
+
+/// A part of the desktop, without holding the server for it.
+pub fn part(place: Place) -> Result<RgbaImage> {
+    let (connection, root) = connect()?;
+    pixels(&connection, &root, place)
 }
 
 fn pixels(connection: &RustConnection, root: &Root, place: Place) -> Result<RgbaImage> {
@@ -204,6 +210,12 @@ pub fn code_of(connection: &RustConnection, name: &str) -> Result<Option<u8>> {
             .map(|(code, _)| *code)
     };
     Ok((0..map.keysyms_per_keycode.into()).find_map(on_level))
+}
+
+/// Whether this key is held now.
+pub fn is_down(connection: &RustConnection, key: Option<u8>) -> Result<bool> {
+    let down = connection.query_keymap()?.reply()?.keys;
+    Ok(key.is_some_and(|key| down[usize::from(key / 8)] & (1 << (key % 8)) != 0))
 }
 
 /// All modifiers a hotkey can have.

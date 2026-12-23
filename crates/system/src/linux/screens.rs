@@ -5,7 +5,7 @@
 //! is for the desktops that share only one screen at a time. There GNOME would
 //! flash, and screens with different scales lose sharpness.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use ashpd::{
     Error,
     desktop::{
@@ -55,7 +55,7 @@ pub fn picture() -> Result<Vec<Picture>> {
     match session().context(NO_DESKTOP)? {
         Session::X11 => x11::picture(),
         Session::Wayland => {
-            match copy::picture() {
+            match copy::picture(None) {
                 Ok(Some(pictures)) => return Ok(pictures),
                 Ok(None) => {}
                 Err(error) => log::warn!("no copy from the compositor: {error:#}"),
@@ -75,6 +75,39 @@ pub fn picture() -> Result<Vec<Picture>> {
         }
     }
 }
+
+/// Whether [`part`] works here.
+pub fn can_follow() -> Can {
+    let can = match session() {
+        Some(Session::X11) => x11::can(),
+        Some(Session::Wayland) => copy::can(),
+        None => false,
+    };
+    if can { Can::Yes } else { Can::No }
+}
+
+/// A part of one screen as it is now, counted in its pixels from its corner. It never asks the person,
+/// and it is quick enough to follow a page that scrolls.
+pub fn part(screen: &Screen, part: Place) -> Result<RgbaImage> {
+    match session().context(NO_DESKTOP)? {
+        Session::X11 => x11::part(part.beside(screen)),
+        Session::Wayland => {
+            let pictures = copy::picture(Some(&screen.name))?.context(NO_COPIES)?;
+            let image = &pictures.first().context("this screen is gone")?.image;
+            let (x, y) = (part.x.try_into()?, part.y.try_into()?);
+            let whole = Place {
+                x: 0,
+                y: 0,
+                width: image.width(),
+                height: image.height(),
+            };
+            ensure!(part.is_in(&whole), "this is not a part of the screen");
+            Ok(imageops::crop_imm(image, x, y, part.width, part.height).to_image())
+        }
+    }
+}
+
+const NO_COPIES: &str = "this desktop hands out no copies of its screens";
 
 /// The whole desktop in one picture.
 async fn whole() -> Result<RgbaImage> {

@@ -11,8 +11,8 @@ mod system;
 compile_error!("this system has no folder yet");
 
 pub use system::{
-    autostart, clipboard, drag, folders, front, install, instance, keys, notices, open, screens,
-    secrets, trash, tray, windows,
+    autostart, clipboard, drag, folders, front, install, instance, keys, notices, open, outline,
+    screens, secrets, trash, tray, wheel, windows,
 };
 
 /// The name the desktop knows Sharecrab by, on Linux the name of its `.desktop` file.
@@ -38,12 +38,40 @@ pub struct Place {
     pub height: u32,
 }
 
+impl Place {
+    /// This place, counted from the corner of a screen, on an X11 desktop, where a unit is a pixel.
+    fn beside(self, screen: &Screen) -> Self {
+        Self {
+            x: self.x + screen.place.x,
+            y: self.y + screen.place.y,
+            ..self
+        }
+    }
+
+    fn is_in(&self, other: &Self) -> bool {
+        let end = |from: i32, length: u32| i64::from(from) + i64::from(length);
+        self.x >= other.x
+            && self.y >= other.y
+            && end(self.x, self.width) <= end(other.x, other.width)
+            && end(self.y, self.height) <= end(other.y, other.height)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
     pub name: String,
     pub place: Place,
     /// The real pixels of the screen.
     pub pixels: (u32, u32),
+}
+
+impl Screen {
+    /// Pixels in one unit of the desktop. Desktops count scales in steps of
+    /// 1/120. The size in units is rounded, so the plain ratio is a little off.
+    pub fn scale(&self) -> f64 {
+        let ratio = f64::from(self.pixels.0) / f64::from(self.place.width.max(1));
+        (ratio * 120.).round() / 120.
+    }
 }
 
 /// One screen, frozen, in its own pixels.
