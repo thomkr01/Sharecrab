@@ -121,6 +121,18 @@ With notifications enabled, stopping a recording shows **Click to open when read
 A click waits for successful encoding and metadata cleanup. The saved-file notification
 still appears on completion.
 
+### Replay
+
+Replay keeps the last 15 seconds, 30 seconds or 1 minute of your main screen, with the sound that the
+PC plays. It is off until you turn it on in **Settings › Screen recording › Replay**. Press
+Ctrl+Shift+F10 to save the last seconds as an MP4. The voice from your microphone is included only when
+**With microphone** is on too.
+
+While replay keeps the screen, the icon in the notification area shows a red dot. Replay stops for a screen
+recording and starts again after it. Sharecrab keeps the video in memory and writes no file until you
+save. But Windows can move memory to its page file, or to the disk when the PC hibernates. Sharecrab
+never uploads a saved replay by itself.
+
 ## Editing
 
 Right-click a picture in the Gallery and select **Edit in image editor**. Draw on the picture, then

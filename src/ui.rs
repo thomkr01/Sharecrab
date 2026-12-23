@@ -51,7 +51,7 @@ const SETTINGS: [SettingsPart; 14] = [
     SettingsPart { icon: "\u{E70F}", name: "After capture", words: "beautify effect actions programs steps", show: Part::Task(1), also: None, gap: false },
     SettingsPart { icon: "\u{E91B}", name: "Image", words: "png jpeg jpg webp quality format gallery smaller", show: Part::Task(2), also: None, gap: false },
     SettingsPart { icon: "\u{E8B7}", name: "Files and folders", words: "screenshots folder subfolder save where file names name pattern random date structure", show: Part::General(2), also: Some((Part::Task(3), "File names")), gap: false },
-    SettingsPart { icon: "\u{E714}", name: "Screen recording", words: "video gif mp4 bitrate fps frame webcam sound microphone audio ffmpeg hdr exact copy", show: Part::Task(6), also: None, gap: false },
+    SettingsPart { icon: "\u{E714}", name: "Screen recording", words: "video gif mp4 bitrate fps frame webcam sound microphone audio ffmpeg hdr exact copy replay", show: Part::Task(6), also: None, gap: false },
     SettingsPart { icon: "\u{E8D2}", name: "Text reading", words: "ocr text language read copy search pictures ai analysis openai ollama openrouter analyse key model", show: Part::Task(5), also: Some((Part::Task(4), "AI analysis")), gap: false },
     SettingsPart { icon: "\u{E90F}", name: "Actions toolbar", words: "toolbar buttons bar", show: Part::General(4), also: None, gap: false },
     SettingsPart { icon: "\u{E81C}", name: "Log and backups", words: "log backup export import restore sharex bring transfer", show: Part::General(5), also: Some((Part::General(6), "ShareX")), gap: false },
@@ -947,6 +947,9 @@ impl App {
         if s.hotkeys != before.hotkeys || s.admin_keys != before.admin_keys {
             crate::native::reload_hotkeys();
         }
+        if (s.replay, s.replay_mic, s.replay_seconds) != (before.replay, before.replay_mic, before.replay_seconds) {
+            crate::native::renew_replay();
+        }
         cx.notify();
     }
 
@@ -1183,7 +1186,9 @@ impl App {
                             }
                         });
                     }
-                    if s.show_notification && item.kind != Kind::File && !toasted {
+                    // A replay is saved in the middle of a game: nothing comes up over it.
+                    let in_a_game = item.source == crate::record::REPLAY && crate::gamecap::fullscreen_foreground().is_some();
+                    if s.show_notification && item.kind != Kind::File && !toasted && !in_a_game {
                         let title = match item.kind {
                             Kind::Image => "Screenshot saved",
                             Kind::Video => "Recording saved",
@@ -6072,6 +6077,8 @@ mod pages {
             .child(card("\u{E71A}", "Stop by itself after", "Recordings end on their own after this long.", length.drag()))
             .child(card("\u{E706}", "HDR screens", "How an HDR screen's highlights become a normal video's colours.", hdr_mode))
             .child(toggle(cx, "exact-copy", "\u{E91B}", "Exact copy", "Also keep each recording as an animated .webp beside it, every pixel 0 of 255 off (no sound; not for fullscreen games).", s.exact_copy, |s, v| s.exact_copy = v))
+            .child(heading("Replay"))
+            .child(replay_cards(s, cx))
             .child(heading("Webcam"))
             .child(card_below("\u{E714}", "Webcam in recordings", "In a corner of videos and GIFs.", webcam_options(s, cx)))
             .child(heading("Sound"))
@@ -6080,6 +6087,23 @@ mod pages {
             .child(video_cards(s, cx))
             .child(heading("GIF"))
             .child(gif_cards(s, cx))
+    }
+
+    /// The last seconds of the main screen, kept to save them afterwards.
+    fn replay_cards(s: &Settings, cx: &mut Context<App>) -> Div {
+        let keys = match s.hotkeys.iter().find(|h| h.action == Action::SaveReplay) {
+            Some(h) if h.key != 0 => Some(h.text()),
+            // (They are added when it's first switched on.)
+            None if !s.replay_hotkey_added => Some(settings::replay_hotkey().text()),
+            _ => None,
+        };
+        let saves = keys.map_or("Choose keys to save them in Settings \u{203A} Hotkeys.".into(), |k| format!("{k} saves them."));
+        let sub = format!("Keeps the last seconds of your main screen and the PC's sound in memory. {saves} Uses up to {} MB.", crate::replay::most_megabytes(s));
+        let lengths = wrap().children([(15, "15 s"), (30, "30 s"), (60, "1 minute")].map(|(n, label)| pick(cx, label, s.replay_seconds == n, move |s| s.replay_seconds = n)));
+        let on = toggle(cx, "replay", "\u{E81C}", "Replay", &sub, s.replay, |s, on| s.set_replay(on, crate::native::hotkey_free));
+        div()
+            .child(on.child(div().mt(px(8.0)).pl(px(40.0)).child(lengths)))
+            .child(toggle(cx, "replay-mic", "\u{E720}", "With microphone", "Also keeps your voice. Listens while replay is on.", s.replay_mic, |s, v| s.replay_mic = v))
     }
 
     /// The built-in recorder's quality: fitted to the recording, or a fixed bitrate.
