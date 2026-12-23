@@ -16,6 +16,7 @@ use x11rb::{
     protocol::{
         ErrorKind, Event,
         randr::ConnectionExt as _,
+        xfixes::{ConnectionExt as _, GetCursorImageReply},
         xkb::{self, ConnectionExt as _},
         xproto::{
             AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask,
@@ -26,7 +27,7 @@ use x11rb::{
     rust_connection::{ReplyError, RustConnection},
 };
 
-use super::front;
+use super::{film, front};
 use crate::{
     Bound, Can, Change, Front, Heard, Key, Listening, OtherWindow, Picture, Place, Screen,
 };
@@ -87,7 +88,7 @@ pub fn can() -> bool {
     })
 }
 
-pub fn picture() -> Result<Vec<Picture>> {
+pub fn picture(pointer: bool) -> Result<Vec<Picture>> {
     let (connection, root) = connect()?;
     // One moment for all screens: nothing else draws while the server is ours.
     // That ends with the connection.
@@ -96,9 +97,15 @@ pub fn picture() -> Result<Vec<Picture>> {
     if screens.is_empty() {
         bail!("no screen is on");
     }
+    let pointer = if pointer {
+        connection.xfixes_query_version(5, 0)?.reply()?;
+        Some(connection.xfixes_get_cursor_image()?.reply()?)
+    } else {
+        None
+    };
     let mut pictures = Vec::new();
     for screen in screens {
-        let image = pixels(&connection, &root, screen.place)?;
+        let image = pixels(&connection, &root, screen.place, pointer.as_ref())?;
         pictures.push(Picture { screen, image });
     }
     Ok(pictures)
@@ -107,10 +114,15 @@ pub fn picture() -> Result<Vec<Picture>> {
 /// A part of the desktop, without holding the server for it.
 pub fn part(place: Place) -> Result<RgbaImage> {
     let (connection, root) = connect()?;
-    pixels(&connection, &root, place)
+    pixels(&connection, &root, place, None)
 }
 
-fn pixels(connection: &RustConnection, root: &Root, place: Place) -> Result<RgbaImage> {
+fn pixels(
+    connection: &RustConnection,
+    root: &Root,
+    place: Place,
+    pointer: Option<&GetCursorImageReply>,
+) -> Result<RgbaImage> {
     let Place {
         x,
         y,
@@ -149,6 +161,11 @@ fn pixels(connection: &RustConnection, root: &Root, place: Place) -> Result<Rgba
         );
     }
     let mut data = image.data;
+    if let Some(pointer) = pointer {
+        let at = (pointer.x, pointer.y);
+        let stride = width as usize * 4;
+        film::x11::draw_pointer(pointer, at, place, &mut data, stride).context("the pointer")?;
+    }
     for pixel in data.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         pixel[3] = 255;

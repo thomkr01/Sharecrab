@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use ashpd::desktop::screencast::CursorMode;
 use image::RgbaImage;
 use pipewire::{
     channel,
@@ -24,9 +25,9 @@ use pipewire::{
             format::{FormatProperties, MediaSubtype, MediaType},
             video::{VideoFormat, VideoInfoRaw},
         },
-        pod::{self, Object, Pod, Property, Value, serialize::PodSerializer},
+        pod::{self, ChoiceValue, Object, Pod, Property, Value, serialize::PodSerializer},
         sys as spa_sys,
-        utils::{Direction, Id, SpaTypes},
+        utils::{Choice, ChoiceEnum, ChoiceFlags, Direction, Id, SpaTypes},
     },
     stream::{Stream, StreamFlags, StreamListener, StreamRc, StreamState},
     sys::pw_buffer,
@@ -49,6 +50,45 @@ pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
 }
 
 pub fn films(screens: &[Screen], pointer: bool) -> Result<Vec<Cast>> {
+    let pointer = if pointer {
+        CursorMode::EMBEDDED
+    } else {
+        CursorMode::HIDDEN
+    };
+    let (shown, running) = start(screens, pointer)?;
+    let end = Instant::now() + LONGEST_WAIT;
+    let films = shown.into_iter().map(|shown| {
+        shown.wait(end)?;
+        Ok(Cast {
+            shown,
+            _running: running.clone(),
+        })
+    });
+    films.collect()
+}
+
+/// The screen that has the pointer, and its place in that screen's picture. `None` if the desktop does
+/// not tell it. The pictures themselves can stay away here: GNOME sends none of a screen on which
+/// nothing but the pointer moves.
+pub fn pointer(screens: &[Screen]) -> Result<Option<(Screen, (i32, i32))>> {
+    let (shown, _running) = start(screens, CursorMode::METADATA)?;
+    let end = Instant::now() + LONGEST_WAIT;
+    while Instant::now() < end {
+        for (screen, shown) in screens.iter().zip(&shown) {
+            let state = shown.state();
+            if let Some(at) = state.pointer {
+                return Ok(Some((screen.clone(), at)));
+            }
+            if let Some(why) = &state.ended {
+                bail!("the shared screen ended: {why}");
+            }
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    Ok(None)
+}
+
+fn start(screens: &[Screen], pointer: CursorMode) -> Result<(Vec<Arc<Shown>>, Arc<Running>)> {
     // The answer is kept for all screens together, so all of them are shared.
     let (streams, shared) = cast::share(&wayland::screens()?, pointer)?;
     let node = |screen: &Screen| {
@@ -64,7 +104,8 @@ pub fn films(screens: &[Screen], pointer: bool) -> Result<Vec<Cast>> {
     let thread = thread::Builder::new().name("film".into()).spawn({
         let shown = shown.clone();
         move || {
-            if let Err(error) = run(shared, &nodes, &shown, stopped) {
+            let told = pointer == CursorMode::METADATA;
+            if let Err(error) = run(shared, &nodes, told, &shown, stopped) {
                 shown.iter().for_each(|shown| shown.end(&error));
             }
         }
@@ -73,15 +114,7 @@ pub fn films(screens: &[Screen], pointer: bool) -> Result<Vec<Cast>> {
         stop,
         thread: Some(thread),
     });
-    let end = Instant::now() + LONGEST_WAIT;
-    let films = shown.into_iter().map(|shown| {
-        shown.wait(end)?;
-        Ok(Cast {
-            shown,
-            _running: running.clone(),
-        })
-    });
-    films.collect()
+    Ok((shown, running))
 }
 
 /// The film of one screen.
@@ -153,6 +186,8 @@ struct State {
     /// Told once.
     new: Option<Instant>,
     size: Option<(u32, u32)>,
+    /// Where the pointer is, if it is on this screen and the desktop was asked to tell it.
+    pointer: Option<(i32, i32)>,
     ended: Option<String>,
 }
 
@@ -273,10 +308,31 @@ unsafe fn made(buffer: *mut pw_buffer) -> Instant {
     age.and_then(|age| now.checked_sub(age)).unwrap_or(now)
 }
 
+/// Where the pointer is on this screen, which the desktop writes beside a picture or without one.
+///
+/// # Safety
+/// `buffer` was just taken from its stream.
+unsafe fn pointer_beside(buffer: *mut pw_buffer) -> Option<(i32, i32)> {
+    // SAFETY: the function looks for a part of this size and kind.
+    let pointer = unsafe {
+        spa_sys::spa_buffer_find_meta_data(
+            (*buffer).buffer,
+            spa_sys::SPA_META_Cursor,
+            size_of::<spa_sys::spa_meta_cursor>(),
+        )
+        .cast::<spa_sys::spa_meta_cursor>()
+        .as_ref()
+    };
+    // Number 0 is no pointer.
+    let pointer = pointer.filter(|pointer| pointer.id != 0)?;
+    Some((pointer.position.x, pointer.position.y))
+}
+
 /// Runs until it is stopped. The sharing ends when `shared` is dropped.
 fn run(
     shared: cast::Shared,
     nodes: &[u32],
+    told: bool,
     shown: &[Arc<Shown>],
     stopped: channel::Receiver<()>,
 ) -> Result<()> {
@@ -291,7 +347,7 @@ fn run(
     let listening: Result<Vec<_>> = nodes
         .iter()
         .zip(shown)
-        .map(|(node, shown)| listen(&core, *node, shown.clone()))
+        .map(|(node, shown)| listen(&core, *node, told, shown.clone()))
         .collect();
     let listening = listening?;
     main_loop.run();
@@ -305,7 +361,8 @@ fn run(
 /// The listener has to go before its stream, and a tuple is dropped in order.
 type Listening = (StreamListener<VideoInfoRaw>, StreamRc);
 
-fn listen(core: &CoreRc, node: u32, shown: Arc<Shown>) -> Result<Listening> {
+/// `told`: the desktop tells the pointer beside the pictures.
+fn listen(core: &CoreRc, node: u32, told: bool, shown: Arc<Shown>) -> Result<Listening> {
     let kind = properties! {
         *keys::MEDIA_TYPE => "Video",
         *keys::MEDIA_CATEGORY => "Capture",
@@ -349,12 +406,14 @@ fn listen(core: &CoreRc, node: u32, shown: Arc<Shown>) -> Result<Listening> {
         })
         .process(move |stream, format| take(stream, format, &shown))
         .register()?;
-    let (format, times) = (wanted_format()?, wanted_times()?);
-    let damaged = "no picture format";
-    let mut wanted = [
-        Pod::from_bytes(&format).context(damaged)?,
-        Pod::from_bytes(&times).context(damaged)?,
-    ];
+    let times = Value::Int(size_of::<spa_sys::spa_meta_header>() as i32);
+    let mut wanted = vec![wanted_format()?, beside(spa_sys::SPA_META_Header, times)?];
+    if told {
+        wanted.push(beside(spa_sys::SPA_META_Cursor, pointer_sizes())?);
+    }
+    let wanted = wanted.iter().map(|bytes| Pod::from_bytes(bytes));
+    let wanted: Option<Vec<_>> = wanted.collect();
+    let mut wanted = wanted.context("no picture format")?;
     let flags = StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS;
     stream.connect(Direction::Input, Some(node), flags, &mut wanted)?;
     Ok((listener, stream))
@@ -377,6 +436,7 @@ fn take(stream: &Stream, format: &VideoInfoRaw, shown: &Shown) {
                 break;
             }
             let at = made(buffer);
+            state.pointer = pointer_beside(buffer);
             let old = match Newest::of(buffer, size, order) {
                 Some(newest) => {
                     state.new = Some(at);
@@ -414,18 +474,30 @@ fn wanted_format() -> Result<Vec<u8>> {
     ))
 }
 
-/// The time of each picture beside it.
-fn wanted_times() -> Result<Vec<u8>> {
-    let size = size_of::<spa_sys::spa_meta_header>() as i32;
+/// The bytes that a pointer takes with its own picture, which is up to 1024 pixels wide and high.
+fn pointer_sizes() -> Value {
+    let size = |edge: i32| {
+        let head = size_of::<spa_sys::spa_meta_cursor>() + size_of::<spa_sys::spa_meta_bitmap>();
+        head as i32 + edge * edge * 4
+    };
+    Value::Choice(ChoiceValue::Int(Choice(
+        ChoiceFlags::empty(),
+        ChoiceEnum::Range {
+            default: size(256),
+            min: size(1),
+            max: size(1024),
+        },
+    )))
+}
+
+/// What the desktop writes beside each picture, such as its time.
+fn beside(kind: u32, size: Value) -> Result<Vec<u8>> {
     bytes(Object {
         type_: SpaTypes::ObjectParamMeta.as_raw(),
         id: ParamType::Meta.as_raw(),
         properties: vec![
-            Property::new(
-                spa_sys::SPA_PARAM_META_type,
-                Value::Id(Id(spa_sys::SPA_META_Header)),
-            ),
-            Property::new(spa_sys::SPA_PARAM_META_size, Value::Int(size)),
+            Property::new(spa_sys::SPA_PARAM_META_type, Value::Id(Id(kind))),
+            Property::new(spa_sys::SPA_PARAM_META_size, size),
         ],
     })
 }

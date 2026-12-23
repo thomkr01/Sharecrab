@@ -17,7 +17,7 @@ use ashpd::{
 use futures_lite::future::block_on;
 use image::{RgbaImage, imageops};
 
-use super::{NO_DESKTOP, Session, cast, copy, portal, session, wayland, x11};
+use super::{NO_DESKTOP, Session, cast, copy, portal, session, wayland, windows, x11};
 use crate::{Can, NoPicture, Picture, Place, Screen};
 
 pub fn can() -> Can {
@@ -50,19 +50,20 @@ pub fn list() -> Result<Vec<Screen>> {
 }
 
 /// Freezes all screens at one moment, without those that sleep. Can wait for the person: the desktop may
-/// ask the first time. Fails with [`NoPicture`] when it isn't allowed.
-pub fn picture() -> Result<Vec<Picture>> {
+/// ask the first time. Fails with [`NoPicture`] when it isn't allowed. `pointer`: with the mouse pointer,
+/// where [`super::film::can`] is `Yes`; the portal's picture of the whole desktop never has it.
+pub fn picture(pointer: bool) -> Result<Vec<Picture>> {
     match session().context(NO_DESKTOP)? {
-        Session::X11 => x11::picture(),
+        Session::X11 => x11::picture(pointer),
         Session::Wayland => {
-            match copy::picture(None) {
+            match copy::picture(None, pointer) {
                 Ok(Some(pictures)) => return Ok(pictures),
                 Ok(None) => {}
                 Err(error) => log::warn!("no copy from the compositor: {error:#}"),
             }
             let screens = wayland::screens()?;
             if cast::can() {
-                match cast::picture(&screens) {
+                match cast::picture(&screens, pointer) {
                     Err(error) if !error.is::<NoPicture>() => {
                         log::warn!("no picture through screen sharing: {error:#}");
                     }
@@ -73,6 +74,25 @@ pub fn picture() -> Result<Vec<Picture>> {
             // The question can have been open for long, so look at the screens again.
             cut(&whole, wayland::screens()?)
         }
+    }
+}
+
+/// The screen that has the mouse pointer, and its place in that screen's picture. `None` where the desktop
+/// does not tell it, such as on Sway. It can ask the person, as [`picture`] does.
+pub fn pointer() -> Result<Option<(Screen, (i32, i32))>> {
+    match session().context(NO_DESKTOP)? {
+        Session::X11 => {
+            let (x, y) = windows::pointer()?;
+            let on_it = |screen: &Screen| {
+                let (left, top) = (x - screen.place.x, y - screen.place.y);
+                let inside = (0..screen.place.width as i32).contains(&left)
+                    && (0..screen.place.height as i32).contains(&top);
+                inside.then(|| (screen.clone(), (left, top)))
+            };
+            Ok(x11::screens()?.iter().find_map(on_it))
+        }
+        Session::Wayland if cast::can() => cast::pointer(&wayland::screens()?),
+        Session::Wayland => Ok(None),
     }
 }
 
@@ -92,7 +112,7 @@ pub fn part(screen: &Screen, part: Place) -> Result<RgbaImage> {
     match session().context(NO_DESKTOP)? {
         Session::X11 => x11::part(part.beside(screen)),
         Session::Wayland => {
-            let pictures = copy::picture(Some(&screen.name))?.context(NO_COPIES)?;
+            let pictures = copy::picture(Some(&screen.name), false)?.context(NO_COPIES)?;
             let image = &pictures.first().context("this screen is gone")?.image;
             let (x, y) = (part.x.try_into()?, part.y.try_into()?);
             let whole = Place {

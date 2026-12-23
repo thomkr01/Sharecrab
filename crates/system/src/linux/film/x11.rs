@@ -171,13 +171,33 @@ impl Film for Eye {
             memory(&image.data).copy(whole, into, stride)?;
         }
         if let Some(Pointer { image, at }) = &self.pointer {
-            let left = i32::from(at.0) - i32::from(image.xhot) - i32::from(x);
-            let top = i32::from(at.1) - i32::from(image.yhot) - i32::from(y);
-            let size = (usize::from(image.width), part.width as i32, part.height as i32);
-            draw(&image.cursor_image, size, (left, top), into, stride).context("the pointer")?;
+            let place = Place {
+                x: x.into(),
+                y: y.into(),
+                ..part
+            };
+            draw_pointer(image, *at, place, into, stride).context("the pointer")?;
         }
         Ok(())
     }
+}
+
+/// Draws the pointer that is `at` this point of the desktop into the picture of `place`, blue first.
+pub fn draw_pointer(
+    image: &GetCursorImageReply,
+    at: (i16, i16),
+    place: Place,
+    into: &mut [u8],
+    stride: usize,
+) -> Option<()> {
+    let left = i32::from(at.0) - i32::from(image.xhot) - place.x;
+    let top = i32::from(at.1) - i32::from(image.yhot) - place.y;
+    let size = (
+        usize::from(image.width),
+        place.width as i32,
+        place.height as i32,
+    );
+    draw(&image.cursor_image, size, (left, top), into, stride)
 }
 
 /// Lays the pointer over the picture. Its colours are already multiplied with its cover.

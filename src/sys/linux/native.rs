@@ -641,7 +641,7 @@ pub fn show_main() {
 pub fn put_away() -> bool {
     if ASK_FIRST.swap(false, Ordering::SeqCst) {
         // For the question only: Sharecrab's window is in this picture.
-        let _ = capture::ask();
+        let _ = capture::ask(false);
     }
     while window::opening() {
         std::thread::sleep(Duration::from_millis(5));
@@ -700,7 +700,7 @@ where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, sharecrab_linux::Error>> + 'static,
 {
-    let Some(pictures) = capture::pictures() else {
+    let Some(pictures) = capture::pictures(false) else {
         shared.send(Event::Failed(why_unread()));
         return None;
     };

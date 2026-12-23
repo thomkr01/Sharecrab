@@ -25,7 +25,7 @@ Linux.
 
 | Part | Functions |
 | --- | --- |
-| `screens` | `can()`, `list()`, `picture()`, `can_follow()`, `part(screen, place)` |
+| `screens` | `can()`, `list()`, `picture(pointer)`, `pointer()`, `can_follow()`, `part(screen, place)` |
 | `film` | `can()`, `open(screens, pointer)`, then for each screen `look()` and `read(part, into, stride)` |
 | `wheel` | `can()`, `Wheel::new(screen)`, `pointer()`, `point_at(x, y)`, `turn(steps, sideways)`, `held()` |
 | `outline` | `can()`, `Outline::new(screen, colours, thick)`, `show(part)` |

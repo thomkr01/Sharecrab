@@ -15,7 +15,7 @@ use crate::{Can, Place, Screen};
 
 pub mod cast;
 mod copy;
-mod x11;
+pub mod x11;
 
 /// The film of one screen.
 pub trait Film: Send {

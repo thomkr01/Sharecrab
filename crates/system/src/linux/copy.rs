@@ -62,8 +62,8 @@ pub fn can() -> bool {
 }
 
 /// All screens, or the one with this name. `None` if the compositor hands out no copies. A screen
-/// that sleeps is left out.
-pub fn picture(only: Option<&str>) -> Result<Option<Vec<Picture>>> {
+/// that sleeps is left out. `pointer`: with the mouse pointer.
+pub fn picture(only: Option<&str>, pointer: bool) -> Result<Option<Vec<Picture>>> {
     let Some(Asked {
         connection,
         mut queue,
@@ -85,10 +85,15 @@ pub fn picture(only: Option<&str>) -> Result<Option<Vec<Picture>>> {
         match &way {
             Way::Standard(sources, copies) => {
                 let source = sources.create_source(output, &handle, ());
-                copies.create_session(&source, Pointer::empty(), &handle, index);
+                let options = if pointer {
+                    Pointer::PaintCursors
+                } else {
+                    Pointer::empty()
+                };
+                copies.create_session(&source, options, &handle, index);
             }
             Way::Old(copies) => {
-                copies.capture_output(0, output, &handle, index);
+                copies.capture_output(i32::from(pointer), output, &handle, index);
             }
         }
     }

@@ -130,6 +130,8 @@ pub fn shows(name: &str) -> bool {
         words::STARTS => autostart::can(),
         // A distribution brings the updates of the copy that it packed.
         "Take test versions too" | "Updates" | "When an update is found" => !install::is_packed(),
+        // (A desktop that is filmed gives its pointer too.)
+        "Show the mouse pointer" => film::can(),
         "Network monitor" => ping::can(),
         "Print" => opener::can_print(),
         "Pin to screen" => offers(Action::PinRegion),

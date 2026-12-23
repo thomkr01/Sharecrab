@@ -110,8 +110,9 @@ fn around(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
 /// The desktop was asked for its pictures. Its question to the person can stay open for ever.
 pub static ASKING: AtomicBool = AtomicBool::new(false);
 
-pub fn ask() -> Result<Vec<Picture>, sharecrab_linux::Error> {
-    asking(screens::picture)
+/// `cursor`: with the mouse pointer.
+pub fn ask(cursor: bool) -> Result<Vec<Picture>, sharecrab_linux::Error> {
+    asking(|| screens::picture(cursor))
 }
 
 /// Does what can bring up that question.
@@ -123,8 +124,8 @@ pub fn asking<T>(what: impl FnOnce() -> T) -> T {
 }
 
 /// All screens as they are now. Never on the thread that draws: the desktop can ask the person first.
-pub fn pictures() -> Option<Vec<Picture>> {
-    match ask() {
+pub fn pictures(cursor: bool) -> Option<Vec<Picture>> {
+    match ask(cursor) {
         Ok(p) if !p.is_empty() => Some(p),
         Ok(_) => None,
         Err(e) => {
@@ -151,9 +152,9 @@ pub fn cursor_monitor() -> Rect {
     there.or(all.first()).map_or(Rect { x: 0, y: 0, w: 0, h: 0 }, |(r, _)| *r)
 }
 
-/// A part of the screens. The pointer isn't in it.
-pub fn grab(r: Rect, _with_cursor: bool) -> Option<RgbaImage> {
-    let pictures = pictures()?;
+/// A part of the screens.
+pub fn grab(r: Rect, with_cursor: bool) -> Option<RgbaImage> {
+    let pictures = pictures(with_cursor)?;
     let plane = Plane::new(pictures.iter().map(|p| p.screen.clone()).collect());
     plane.cut(pictures, r)
 }

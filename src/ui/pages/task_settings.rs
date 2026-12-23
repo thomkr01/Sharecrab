@@ -28,8 +28,7 @@ pub(super) fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {
     let every = num("auto-secs", s.auto_capture_secs as f64, 1.0..=86_400.0, App::put(cx, |s, v: f64| s.auto_capture_secs = v as u32)).suffix(" s").boxed();
     let last = check("auto-last", s.auto_capture_last_region, "last region", App::put(cx, |s, v| s.auto_capture_last_region = v));
     div()
-        // (Linux gives its pictures without the pointer.)
-        .children(cfg!(windows).then(|| toggle(cx, "show-cursor", "\u{E962}", "Show the mouse pointer", "In screenshots.", s.show_cursor, |s, v| s.show_cursor = v)))
+        .child(toggle(cx, "show-cursor", "\u{E962}", "Show the mouse pointer", "In screenshots.", s.show_cursor, |s, v| s.show_cursor = v))
         .child(toggle(
             cx,
             "stay-fullscreen",

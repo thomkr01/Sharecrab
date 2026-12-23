@@ -39,8 +39,8 @@ pub fn can() -> bool {
 }
 
 /// Can wait for the person, the first time and after a change of the screens.
-pub fn picture(screens: &[Screen]) -> Result<Vec<Picture>> {
-    let films = film::cast::films(screens, false)?;
+pub fn picture(screens: &[Screen], pointer: bool) -> Result<Vec<Picture>> {
+    let films = film::cast::films(screens, pointer)?;
     let picture = |(screen, film): (&Screen, film::cast::Cast)| {
         Ok(Picture {
             screen: screen.clone(),
@@ -50,10 +50,24 @@ pub fn picture(screens: &[Screen]) -> Result<Vec<Picture>> {
     screens.iter().zip(films).map(picture).collect()
 }
 
+/// The screen that has the pointer, and its place there. `None` if the desktop does not tell it.
+pub fn pointer(screens: &[Screen]) -> Result<Option<(Screen, (i32, i32))>> {
+    let modes = async {
+        let connection = zbus::Connection::session().await?;
+        let portal = Screencast::with_connection(connection).await?;
+        portal.available_cursor_modes().await
+    };
+    let modes: Result<_, Error> = block_on(modes);
+    if !modes?.contains(CursorMode::METADATA) {
+        return Ok(None);
+    }
+    film::cast::pointer(screens)
+}
+
 /// Asks for all screens, with the answer from last time if the screens are the
 /// same. The sharing ends when the connection is dropped, and that has to be
 /// after the pictures, so it comes along.
-pub fn share(screens: &[Screen], pointer: bool) -> Result<(Vec<Stream>, Shared)> {
+pub fn share(screens: &[Screen], pointer: CursorMode) -> Result<(Vec<Stream>, Shared)> {
     block_on(async {
         let connection = portal::connect().await?;
         portal::unless_gone(&connection, ask(&connection, screens, pointer)).await
@@ -63,7 +77,7 @@ pub fn share(screens: &[Screen], pointer: bool) -> Result<(Vec<Stream>, Shared)>
 async fn ask(
     connection: &zbus::Connection,
     screens: &[Screen],
-    pointer: bool,
+    pointer: CursorMode,
 ) -> Result<(Vec<Stream>, Shared)> {
     // The desktop lists the screens in any order.
     let mut names: Vec<_> = screens.iter().map(|screen| screen.name.as_str()).collect();
@@ -74,15 +88,10 @@ async fn ask(
         .await?;
     let file = answer_file(&names.join(" ")).context("there is no home folder")?;
     let answer = std::fs::read_to_string(&file).ok();
-    let cursor = if pointer {
-        CursorMode::EMBEDDED
-    } else {
-        CursorMode::HIDDEN
-    };
     let wanted = SelectSourcesOptions::default()
         .set_sources(SourceType::MONITOR)
         .set_multiple(true)
-        .set_cursor_mode(cursor)
+        .set_cursor_mode(pointer)
         .set_persist_mode(PersistMode::ExplicitlyRevoked)
         .set_restore_token(answer.as_deref());
     portal.select_sources(&session, wanted).await?.response()?;
