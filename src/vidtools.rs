@@ -9,25 +9,20 @@ use std::path::Path;
 
 const S: f64 = 10_000_000.0;
 
-/// How the name of what `trim` makes ends. A WebM can't be copied into an MP4, so where recordings are
-/// WebM, it's made again as one.
-pub fn trimmed(from: &Path) -> &'static str {
-    let webm = from.extension().is_some_and(|e| e.eq_ignore_ascii_case("webm"));
-    if crate::movie::WEBM_ONLY && webm { "webm" } else { "mp4" }
-}
-
 /// Keep `start`..`end` seconds of a video (0 = to the end).
+/// (The new file is of the kind that `matroska::part_ext` says.)
 pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, String> {
+    let said = |length: f64| format!("Copied without encoding again: no quality lost, sound kept. It's {length:.1} s long and starts at the key picture at or just before {start:.1} s.");
+    if crate::matroska::part_ext(from) != "mp4" {
+        let all = crate::matroska::length(from).unwrap_or(0.).max(0.001);
+        crate::movie::has_room(from, to, (if end > start { end.min(all) } else { all } - start) / all, None)?;
+        return crate::matroska::copy(from, to, start, end).map(said);
+    }
     let _s = mf::Session::start()?;
     let end = if end > start { (end * S) as i64 } else { i64::MAX };
-    if let ("webm", Some(kind)) = (trimmed(from), Format::Vp9.transcoder(3)) {
-        let made = mf::transcode(from, to, kind, 0, (start * S) as i64, end, true, &Default::default())?;
-        return Ok(format!("Made again as WebM, as it can't be copied. It's {:.1} s long and starts exactly at {start:.1} s.", made.length as f64 / S));
-    }
     let all = mf::duration(from).unwrap_or(0).max(1);
     mf::has_room(from, to, (end.min(all) as f64 - start * S) / all as f64, None)?;
-    let length = mf::remux(from, to, (start * S) as i64, end)?;
-    Ok(format!("Copied without encoding again: no quality lost, sound kept. It's {:.1} s long and starts at the key picture at or just before {start:.1} s.", length as f64 / S))
+    Ok(said(mf::remux(from, to, (start * S) as i64, end)? as f64 / S))
 }
 
 /// The pictures of a video, from `start` seconds for `secs` (or to the end), at most `fps` a second,

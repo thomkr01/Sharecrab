@@ -19,17 +19,17 @@ pub fn of(path: &Path) -> Marks {
     crate::mp4meta::marks(path).or_else(|| mkv(path)).unwrap_or_default()
 }
 
-const SEGMENT: u32 = 0x1853_8067;
-const TRACKS: u32 = 0x1654_AE6B;
-const CLUSTER: u32 = 0x1F43_B675;
+pub const SEGMENT: u32 = 0x1853_8067;
+pub const TRACKS: u32 = 0x1654_AE6B;
+pub const CLUSTER: u32 = 0x1F43_B675;
 /// A block with more about it, and a block in one.
-const GROUP: u32 = 0xA0;
-const BLOCK: u32 = 0xA1;
-const SIMPLE_BLOCK: u32 = 0xA3;
+pub const GROUP: u32 = 0xA0;
+pub const BLOCK: u32 = 0xA1;
+pub const SIMPLE_BLOCK: u32 = 0xA3;
 
 /// The number at the start of `d` and its length. The first byte's zeros say how long it is; they
 /// stay in it for an id (`whole`). None for a size that isn't known, too.
-fn number(d: &[u8], whole: bool) -> Option<(u64, usize)> {
+pub fn number(d: &[u8], whole: bool) -> Option<(u64, usize)> {
     let first = *d.first()?;
     let len = first.leading_zeros() as usize + 1;
     let all = d.get(..len).filter(|_| len <= 8)?.iter().fold(0u64, |n, b| n << 8 | u64::from(*b));
@@ -49,7 +49,7 @@ fn head(d: &[u8]) -> Option<(u32, u64, usize)> {
 }
 
 /// The elements in `d`, with what is in them.
-fn elements(mut d: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+pub fn elements(mut d: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
     std::iter::from_fn(move || {
         let (id, size, at) = head(d)?;
         let end = at.checked_add(usize::try_from(size).ok()?)?;
@@ -59,15 +59,15 @@ fn elements(mut d: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
     })
 }
 
-fn inside(d: &[u8], id: u32) -> Option<&[u8]> {
+pub fn inside(d: &[u8], id: u32) -> Option<&[u8]> {
     elements(d).find(|e| e.0 == id).map(|e| e.1)
 }
 
-fn uint(d: &[u8], id: u32) -> Option<u64> {
+pub fn uint(d: &[u8], id: u32) -> Option<u64> {
     inside(d, id).filter(|v| v.len() <= 8).map(|v| v.iter().fold(0, |n, b| n << 8 | u64::from(*b)))
 }
 
-fn float(d: &[u8], id: u32) -> Option<f64> {
+pub fn float(d: &[u8], id: u32) -> Option<f64> {
     let v = inside(d, id)?;
     Some(match v.len() {
         4 => f32::from_be_bytes(v.try_into().ok()?).into(),
@@ -78,7 +78,7 @@ fn float(d: &[u8], id: u32) -> Option<f64> {
 
 /// The first element of an MKV file that is `wanted` (by its id and the start of what's in it), at most
 /// `most` of it. Only what's in a segment or one of `into` is looked at.
-fn first(path: &Path, into: &[u32], wanted: impl Fn(u32, &[u8]) -> bool, most: u64) -> Option<Vec<u8>> {
+pub fn first(path: &Path, into: &[u32], wanted: impl Fn(u32, &[u8]) -> bool, most: u64) -> Option<Vec<u8>> {
     let mut f = std::fs::File::open(path).ok()?;
     let mut at = 0u64;
     // (They come early. A damaged file could have any number of parts before them.)

@@ -1,6 +1,7 @@
 //! Video files for tests, made without any encoder: with exactly known pictures, and with what few
 //! programs write. The same on every system.
 
+pub use crate::matroska::{el, num, real};
 use crate::playback::{Output, View};
 use std::path::{Path, PathBuf};
 use symphonia::core::codecs::{audio::well_known::CODEC_ID_AAC, video::well_known::CODEC_ID_H264, CodecParameters};
@@ -290,22 +291,6 @@ pub fn set_marks(file: &Path, marks: &[[i32; 4]]) {
         }
     }
     std::fs::write(file, d).unwrap();
-}
-
-/// An EBML element: what MKV and WebM files are made of.
-pub fn el(id: u32, body: &[u8]) -> Vec<u8> {
-    let mut out: Vec<u8> = id.to_be_bytes().into_iter().skip_while(|b| *b == 0).collect();
-    out.extend((body.len() as u64 | 1 << 56).to_be_bytes());
-    out.extend(body);
-    out
-}
-
-pub fn num(id: u32, v: u64) -> Vec<u8> {
-    el(id, &v.to_be_bytes())
-}
-
-pub fn real(id: u32, v: f64) -> Vec<u8> {
-    el(id, &v.to_be_bytes())
 }
 
 /// A track for `mkv`: what it is, and its packets with their times in milliseconds.

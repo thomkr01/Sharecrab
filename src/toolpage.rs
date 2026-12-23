@@ -255,8 +255,8 @@ pub struct ToolPage {
     files: Vec<PathBuf>,
     /// The gallery in place of the page, to pick from.
     pub picking: Option<Picking>,
-    /// Size and measures of the files shown, read once.
-    known: std::collections::HashMap<PathBuf, (u64, Option<(u32, u32)>)>,
+    /// Size and measures of the files shown, and the kind of file a part of a video is saved as, read once.
+    known: std::collections::HashMap<PathBuf, (u64, Option<(u32, u32)>, &'static str)>,
     w: u32,
     h: u32,
     format: &'static str,
@@ -465,7 +465,7 @@ impl ToolPage {
         if file.is_dir() {
             return file.display().to_string();
         }
-        let (bytes, size) = *self.known.entry(file.to_path_buf()).or_insert_with(|| (std::fs::metadata(file).map(|m| m.len()).unwrap_or(0), it::size(file)));
+        let (bytes, size, _) = *self.known.entry(file.to_path_buf()).or_insert_with(|| (std::fs::metadata(file).map(|m| m.len()).unwrap_or(0), it::size(file), crate::matroska::part_ext(file)));
         let video = thumbs.facts(&file.to_string_lossy());
         let size = video.map(|v| (v.width, v.height)).or(size);
         let parts = [video.filter(|v| v.seconds > 0.0).map(|v| v.length()), size.map(|(w, h)| format!("{w} \u{00D7} {h}")), Some(human_size(bytes))];
@@ -477,7 +477,7 @@ impl ToolPage {
         let first = self.files.first()?;
         let (what, ext) = match self.tool {
             Tool::VideoConvert => ("converted", crate::convert::Format::ALL.get(self.vformat)?.ext()),
-            Tool::VideoTrim => ("trimmed", crate::vidtools::trimmed(first)),
+            Tool::VideoTrim => ("trimmed", self.known.get(first)?.2),
             Tool::VideoGif => ("GIF", "gif"),
             Tool::VideoSheet => ("sheet", "png"),
             Tool::GifTrim => ("trimmed", "gif"),
@@ -1102,7 +1102,7 @@ impl Job {
         let first = self.files.first().ok_or("no file chosen")?;
         match self.tool {
             Tool::VideoTrim => {
-                out.made(it::make_beside(first, "trimmed", crate::vidtools::trimmed(first), |to| crate::vidtools::trim(first, to, self.from, self.to)))
+                out.made(it::make_beside(first, "trimmed", crate::matroska::part_ext(first), |to| crate::vidtools::trim(first, to, self.from, self.to)))
             }
             Tool::VideoGif => {
                 let secs = if self.to > self.from { self.to - self.from } else { 0.0 };

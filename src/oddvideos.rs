@@ -195,6 +195,48 @@ fn a_part_of_a_file_without_an_index_is_found() {
     [file, tone].iter().for_each(|f| std::fs::remove_file(f).unwrap());
 }
 
+/// A part of a video with VP9 is copied into a file of the same kind, with an index or without, and with AAC
+/// or Opus.
+#[test]
+fn a_part_with_vp9_is_copied() {
+    const COLOURS: [[[u8; 3]; 1]; 3] = [[[200, 80, 60]], [[60, 160, 80]], [[60, 80, 200]]];
+    let _s = mf::Session::start().unwrap();
+    let (file, tone) = (temp("vp9part"), with_a_tone("vp9tone", 1));
+    let looks: Vec<Look> = (0..150).map(|n| Look { colours: &COLOURS[n / 50], ..HD }).collect();
+    exact_pictures(&file, 320, 240, PLAIN, &looks);
+    let webm = made(&file, convert::Format::Vp9, 0);
+    // (The writer here makes each 128th a key picture.)
+    let mut tracks = stored(&webm, &[]);
+    tracks[0].keys = 128;
+    let mut sound = stored(&tone, &[]).into_iter().find(|t| t.packets.len() > 100).unwrap();
+    sound.packets.iter_mut().for_each(|p| p.0 += 2000);
+    sound.packets.retain(|p| p.0 >= 4500);
+    tracks.push(sound);
+    let [said, unsaid] = [5000., 0.].map(|long| {
+        let mkv = file.with_extension(format!("{long}.mkv"));
+        mkv_with(&mkv, &tracks, long, false);
+        mkv
+    });
+    let opus = made(&said, convert::Format::Vp9, 0);
+    for (from, sounds, ext) in [(&webm, 0, "webm"), (&said, 1, "mkv"), (&unsaid, 1, "mkv"), (&opus, 1, "webm")] {
+        let what = from.display();
+        assert_eq!(crate::matroska::part_ext(from), ext);
+        let to = file.with_extension(format!("copy.{ext}"));
+        vidtools::trim(from, &to, 4.4, 4.8).unwrap();
+        let (long, heard, _) = mf::facts(&to).unwrap();
+        assert!((long - 0.533).abs() < 0.04 && heard == sounds, "{what}: {long} {heard}");
+        for (way, pictures) in seen(&to) {
+            assert_eq!(pictures.len(), 16, "{what} {way}");
+            assert!(pictures.iter().all(|p| (0..3).all(|i| at(p, 500, 500)[i].abs_diff(COLOURS[2][0][i]) < 25)), "{what} {way}");
+        }
+        let heard = loud(&to);
+        assert!(heard.len() == sounds && heard.iter().all(|h| (h.0 - 0.233).abs() < 0.07), "{what}: {heard:?}");
+        vidtools::trim(from, &to, 60., 0.).unwrap_err();
+        std::fs::remove_file(to).unwrap();
+    }
+    [file, tone, webm, said, unsaid, opus].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+}
+
 /// A start after the end of an ordinary file is an error, not its last picture.
 #[test]
 fn a_start_after_the_end_is_said() {
