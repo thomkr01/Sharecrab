@@ -1,7 +1,7 @@
 //! What is around the person: the windows of all programs with their places, and the pointer. X11
 //! tells both. On Wayland each desktop has a way of its own, and GNOME has none.
 
-use std::sync::OnceLock;
+use std::{os::unix::net::UnixStream, sync::OnceLock};
 
 use anyhow::{Context, Result};
 
@@ -42,6 +42,11 @@ pub fn can_point() -> Can {
     } else {
         Can::No
     }
+}
+
+/// Whether a Wayland desktop tells each new place of the pointer, without a question.
+pub(super) fn can_follow() -> bool {
+    way() == Some(Way::Kde) || cursor::can()
 }
 
 /// The windows that the person sees, the front one first.
@@ -92,6 +97,19 @@ pub fn screen() -> Result<String> {
     }
     let (screen, _) = screens::pointer()?.context(NO_POINTER)?;
     Ok(screen.name)
+}
+
+/// Tells each new place of the pointer on a Wayland desktop, in the desktop's units, until `stopped`
+/// has something to say or `moved` fails.
+pub(super) fn follow(
+    stopped: &UnixStream,
+    moved: impl FnMut((i32, i32)) -> Result<()>,
+) -> Result<()> {
+    if way() == Some(Way::Kde) {
+        kwin::follow(stopped, moved)
+    } else {
+        cursor::follow(stopped, moved)
+    }
 }
 
 fn x11_front() -> Result<Option<Seen>> {

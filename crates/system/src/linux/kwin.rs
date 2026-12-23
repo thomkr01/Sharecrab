@@ -2,12 +2,13 @@
 //! script knows every window and the pointer.
 
 use std::{
+    os::unix::net::UnixStream,
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
 
 use anyhow::{Context, Result};
-use async_io::Timer;
+use async_io::{Async, Timer};
 use futures_lite::{FutureExt, future::block_on};
 use serde::Deserialize;
 use zbus::{Connection, connection};
@@ -67,7 +68,7 @@ pub struct Look {
 }
 
 pub fn look() -> Result<Look> {
-    let (running, told) = block_on(Running::new())?;
+    let (running, told) = block_on(Running::new(false))?;
     let late = async {
         Timer::after(LONGEST_WAIT).await;
         None
@@ -80,6 +81,20 @@ pub fn look() -> Result<Look> {
         windows: told.windows.into_iter().map(seen).collect(),
         screen: told.screen,
     })
+}
+
+/// Tells each new place of the pointer, until `stopped` has something to say or `moved` fails.
+pub fn follow(stopped: &UnixStream, mut moved: impl FnMut((i32, i32)) -> Result<()>) -> Result<()> {
+    let (_running, told) = block_on(Running::new(true))?;
+    let stopped = Async::new(stopped.try_clone()?)?;
+    let over = async || {
+        let _ = stopped.readable().await;
+        None
+    };
+    while let Some(at) = block_on(over().or(async { told.recv().await.ok() })) {
+        moved(serde_json::from_str(&at)?)?;
+    }
+    Ok(())
 }
 
 fn seen(window: Window) -> Seen {
@@ -126,6 +141,7 @@ struct Ear(async_channel::Sender<String>);
 #[zbus::interface(name = "io.github.thomkr01.Sharecrab.Told")]
 impl Ear {
     async fn told(&self, said: String) {
+        // Not before it was taken: the script waits for this with the next.
         let _ = self.0.send(said).await;
     }
 }
@@ -137,7 +153,7 @@ struct Running {
 }
 
 impl Running {
-    async fn new() -> Result<(Self, async_channel::Receiver<String>)> {
+    async fn new(follow: bool) -> Result<(Self, async_channel::Receiver<String>)> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let (tell, told) = async_channel::bounded(1);
         let connection = connection::Builder::session()
@@ -151,7 +167,7 @@ impl Running {
         // KWin takes a script only as a file. It has read it once it runs.
         let folder = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
         let file = folder.join(format!("{name}.js"));
-        let script = format!("const NAME = \"{own}\";\n{SCRIPT}");
+        let script = format!("const NAME = \"{own}\";\nconst FOLLOW = {follow};\n{SCRIPT}");
         std::fs::write(&file, script)?;
         let running = Self {
             connection: connection.clone(),

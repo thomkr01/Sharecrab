@@ -1,5 +1,5 @@
-// Runs inside KWin and tells Sharecrab what only KWin knows. NAME stands before it.
-const say = (what) => callDBus(NAME, "/Told", "io.github.thomkr01.Sharecrab.Told", "Told", JSON.stringify(what));
+// Runs inside KWin and tells Sharecrab what only KWin knows. NAME and FOLLOW stand before it.
+const say = (what, then) => callDBus(NAME, "/Told", "io.github.thomkr01.Sharecrab.Told", "Told", JSON.stringify(what), then);
 
 const box = (r) => ({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
 
@@ -33,7 +33,28 @@ const shown = (w) => {
     return w.onAllDesktops || !w.desktops || w.desktops.length === 0 || w.desktops.indexOf(here) >= 0;
 };
 
-const order = workspace.stackingOrder || workspace.clientList();
-const windows = order.filter(shown).map(about).reverse();
-const screen = workspace.screenAt ? workspace.screenAt(workspace.cursorPos) : null;
-say({ windows: windows, screen: screen ? screen.name : null });
+if (FOLLOW) {
+    // The next place goes only after the last one was heard: when Sharecrab is gone, nothing goes any more.
+    let busy = false;
+    let last = null;
+    const tell = () => {
+        const at = workspace.cursorPos;
+        const now = [Math.floor(at.x), Math.floor(at.y)];
+        if (busy || (last && last[0] === now[0] && last[1] === now[1])) {
+            return;
+        }
+        busy = true;
+        last = now;
+        say(now, () => {
+            busy = false;
+            tell();
+        });
+    };
+    workspace.cursorPosChanged.connect(tell);
+    tell();
+} else {
+    const order = workspace.stackingOrder || workspace.clientList();
+    const windows = order.filter(shown).map(about).reverse();
+    const screen = workspace.screenAt ? workspace.screenAt(workspace.cursorPos) : null;
+    say({ windows: windows, screen: screen ? screen.name : null });
+}

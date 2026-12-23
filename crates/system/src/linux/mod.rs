@@ -17,6 +17,7 @@ pub mod notices;
 pub mod open;
 pub mod outline;
 pub mod print;
+pub mod ring;
 pub mod screens;
 pub mod secrets;
 pub mod sound;

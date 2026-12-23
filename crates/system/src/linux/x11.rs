@@ -92,6 +92,16 @@ pub fn is_composited(connection: &RustConnection) -> Result<bool> {
     Ok(connection.get_selection_owner(atom)?.reply()?.owner != x11rb::NONE)
 }
 
+/// The scale of the desktop: X11 has one for all screens, as the dots of an inch.
+pub fn scale(connection: &RustConnection) -> f64 {
+    let known = x11rb::resource_manager::new_from_default(connection);
+    let dots = known.ok().and_then(|known| {
+        let dots = known.get_value::<f64>("Xft.dpi", "");
+        dots.ok().flatten()
+    });
+    (dots.unwrap_or(96.) / 96.).clamp(1., 4.)
+}
+
 /// Other depths are rare, and `pixels` reads only these.
 pub fn can() -> bool {
     connect().is_ok_and(|(connection, root)| {

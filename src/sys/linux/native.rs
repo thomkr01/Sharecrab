@@ -20,6 +20,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+pub use super::highlight::highlighter_on;
 pub use super::rulerbar::ruler_open;
 pub use super::toolbar::{toggle_toolbar, toolbar_open, toolbar_place};
 pub use crate::actions::{auto_capture_on, busy, do_action};
@@ -100,6 +101,7 @@ pub fn shutdown() {
         scrollui::finish_running();
         std::thread::sleep(Duration::from_millis(10));
     }
+    super::highlight::end();
     // The desktop gives the hotkeys back.
     drop(lock(&LISTENING).take());
 }
@@ -209,6 +211,7 @@ const COMMANDS: &[(&str, Action)] = &[
     ("sharecrab --show toolbar", Action::ActionsToolbar),
     ("sharecrab --show ruler", Action::RulerBar),
     ("sharecrab --show tray-menu", Action::TrayMenu),
+    ("sharecrab --show pointer", Action::MouseHighlighter),
     ("sharecrab --window on-top", Action::TopMost),
     ("sharecrab --window borderless", Action::Borderless),
 ];
@@ -937,16 +940,17 @@ pub fn take_left() -> bool {
 
 /// The actions that this system does its own way, and those it hasn't. False: it's none of them.
 pub fn own_action(shared: &Arc<Shared>, action: Action, _: bool, _: bool) -> bool {
-    if action == Action::RulerBar && super::offers(action) {
-        super::rulerbar::toggle_ruler();
+    if super::offers(action) {
+        match action {
+            Action::RulerBar => super::rulerbar::toggle_ruler(),
+            Action::MouseHighlighter => super::highlight::toggle(shared),
+            _ => return recording::act(shared, action),
+        }
         return true;
     }
-    let missing = !super::offers(action);
-    if missing {
-        // (From settings that came over from Windows.)
-        shared.send(Event::Failed(format!("{} isn't in Sharecrab for this desktop.", action.label())));
-    }
-    missing || recording::act(shared, action)
+    // (From settings that came over from Windows.)
+    shared.send(Event::Failed(format!("{} isn't in Sharecrab for this desktop.", action.label())));
+    true
 }
 
 pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &Settings, front: NameInfo, _: bool) {
@@ -988,11 +992,6 @@ pub mod adminkeys {
     pub fn possible() -> bool {
         false
     }
-}
-
-// Not made for Linux, and not offered (`sys::offers`).
-pub fn highlighter_on() -> bool {
-    false
 }
 
 pub fn replay_megabytes(_: &Settings) -> usize {

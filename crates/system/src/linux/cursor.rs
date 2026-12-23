@@ -1,7 +1,10 @@
 //! Where the pointer is on a Wayland desktop that lets programs copy the pointer apart from the
 //! screen, as Sway does. It tells the place with it.
 
-use std::time::{Duration, Instant};
+use std::{
+    os::unix::net::UnixStream,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail};
 use wayland_client::{
@@ -42,6 +45,23 @@ pub fn place() -> Result<(i32, i32)> {
         }
     }
     watching.at().context("no screen has the pointer")
+}
+
+/// Tells each new place of the pointer, until `stopped` has something to say or `moved` fails.
+pub fn follow(stopped: &UnixStream, mut moved: impl FnMut((i32, i32)) -> Result<()>) -> Result<()> {
+    let mut watching = Watching::new()?;
+    let mut before = None;
+    loop {
+        // (Off the screens, the last place stays.)
+        let now = watching.at().or(before);
+        if now != before {
+            before = now;
+            now.map(&mut moved).transpose()?;
+        }
+        if !wayland::wait_until(&mut watching.queue, &mut watching.told, stopped)? {
+            return Ok(());
+        }
+    }
 }
 
 struct Watching {

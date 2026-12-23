@@ -1,6 +1,6 @@
 //! Where the screens are on a Wayland desktop. A program may always ask that.
 
-use std::{io::ErrorKind, time::Instant};
+use std::{io::ErrorKind, os::unix::net::UnixStream, time::Instant};
 
 use anyhow::{Context, Result};
 use rustix::{
@@ -43,6 +43,25 @@ pub fn has(parts: &[&str]) -> bool {
 
 /// Takes in what the compositor says next. `false` when the time is over.
 pub fn wait<T: 'static>(queue: &mut EventQueue<T>, state: &mut T, end: Instant) -> Result<bool> {
+    let left = Timespec::try_from(end.saturating_duration_since(Instant::now()))?;
+    wait_with(queue, state, Some(left), None)
+}
+
+/// The same for as long as it takes. `false` when `stopped` has something to say.
+pub fn wait_until<T: 'static>(
+    queue: &mut EventQueue<T>,
+    state: &mut T,
+    stopped: &UnixStream,
+) -> Result<bool> {
+    wait_with(queue, state, None, Some(stopped))
+}
+
+fn wait_with<T: 'static>(
+    queue: &mut EventQueue<T>,
+    state: &mut T,
+    left: Option<Timespec>,
+    stopped: Option<&UnixStream>,
+) -> Result<bool> {
     if queue.dispatch_pending(state)? > 0 {
         return Ok(true);
     }
@@ -50,14 +69,12 @@ pub fn wait<T: 'static>(queue: &mut EventQueue<T>, state: &mut T, end: Instant) 
     let Some(reading) = queue.prepare_read() else {
         return Ok(true);
     };
-    let left = end.saturating_duration_since(Instant::now());
-    let left = Timespec::try_from(left)?;
-    let mut ready = [PollFd::from_borrowed_fd(
-        reading.connection_fd(),
-        PollFlags::IN,
-    )];
-    match poll(&mut ready, Some(&left)) {
+    let connection = PollFd::from_borrowed_fd(reading.connection_fd(), PollFlags::IN);
+    let stopped = stopped.map(|stopped| PollFd::new(stopped, PollFlags::IN));
+    let mut ready: Vec<_> = [connection].into_iter().chain(stopped).collect();
+    match poll(&mut ready, left.as_ref()) {
         Ok(0) => return Ok(false),
+        Ok(_) if ready.get(1).is_some_and(|fd| !fd.revents().is_empty()) => return Ok(false),
         Ok(_) => match reading.read() {
             // Only a part of a message was there.
             Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}

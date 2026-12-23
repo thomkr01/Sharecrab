@@ -138,16 +138,21 @@ pub fn blend(frame: &mut [u8], fw: usize, p: &Picture, at: (u32, u32)) {
 /// The ring drawn around the mouse pointer in recordings (premultiplied B,G,R,A); brighter and
 /// orange while a button is held.
 pub fn ring(pressed: bool) -> Picture {
-    const R: f32 = 22.0;
-    let n = (R * 2.0 + 4.0) as u32;
+    ring_at(pressed, 1.0)
+}
+
+/// The same for a screen with this scale.
+pub fn ring_at(pressed: bool, scale: f32) -> Picture {
+    let r = 22.0 * scale;
+    let n = (24.0 * scale).round() as u32 * 2;
     let c = n as f32 / 2.0;
     let (col, fill): ([f32; 3], f32) = if pressed { ([0.0, 140.0, 255.0], 0.38) } else { ([0.0, 215.0, 255.0], 0.22) };
     let mut px = vec![0u8; (n * n * 4) as usize];
     for y in 0..n {
         for x in 0..n {
             let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
-            let inside = (R - d + 0.5).clamp(0.0, 1.0);
-            let edge = (1.6 - (d - (R - 1.5)).abs()).clamp(0.0, 1.0);
+            let inside = (r - d + 0.5).clamp(0.0, 1.0);
+            let edge = (1.5 * scale + 0.1 - (d - (r - 1.5 * scale)).abs()).clamp(0.0, 1.0);
             let a = (fill * inside).max(0.9 * edge);
             let o = &mut px[((y * n + x) * 4) as usize..][..4];
             for k in 0..3 {
@@ -439,6 +444,16 @@ mod tests {
 
     fn plan() -> CamPlan {
         CamPlan { device: String::new(), corner: Corner::BottomRight, round: false, width: 20, margin: 20, mirror: false }
+    }
+
+    #[test]
+    fn the_ring_grows_with_the_screen() {
+        for (scale, side) in [(1.0, 48), (1.25, 60), (2.0, 96)] {
+            let ring = ring_at(false, scale);
+            assert_eq!((ring.w, ring.h, ring.px.len()), (side, side, (side * side * 4) as usize));
+            let solid = |x: u32| ring.px[((side / 2 * side + x) * 4 + 3) as usize];
+            assert!(solid(0) == 0 && solid((3.4 * scale) as u32) > 200 && (50..60).contains(&solid(side / 2)));
+        }
     }
 
     #[test]

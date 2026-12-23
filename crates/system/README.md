@@ -43,6 +43,7 @@ Linux.
 | `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |
 | `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `pressed()`, `Keyboard::give_to(window)` |
 | `around` | `can()`, `can_point()`, `windows()`, `places()`, `front()`, `screen()` |
+| `ring` | `can()`, `Ring::new(draw, ended)` |
 | `backdrop` | `can()`, `front()` |
 | `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |
 | `install` | `program()`, `is_installed_copy()`, `is_packed()`, `install(folder)`, `prepare(folder)`, `put_in(folder)`, `settle()`, `unpack(package, sha256)`, `remove_unpacked()`, `uninstall()` |
@@ -78,6 +79,7 @@ because `Clipboard::new()` itself fails if there is none.
 | One copy | Lock file and socket | The same |
 | Places of all windows | Sway's socket, a script in KWin | Window manager's list |
 | Pointer, without a window of ours below it | A copy of the pointer (`ext-image-copy-capture`), a script in KWin | `QueryPointer`, `XInput` |
+| Ring around the pointer | `wlr-layer-shell` | A window that clicks go through (`SHAPE`) |
 | Window over white and over black | Not possible | A window right behind it |
 | Keyboard for a window | Not needed | `SetInputFocus` |
 
@@ -152,7 +154,10 @@ hotkeys on Wayland.
 - The recycle bin refuses a file that is read-only and a link. The app then
   asks before it deletes.
 - GNOME on Wayland tells no program which window is in front, where windows are, or
-  each new place of the pointer. There `around` only tells the screen with the pointer.
+  each new place of the pointer. There `around` only tells the screen with the pointer,
+  and `ring` cannot do anything.
+- Wayland does not tell that a mouse button is held in another window. The ring then
+  stays as it is.
 - On Sway and others with the wlroots list, the program name comes from the window's
   own id.
 - A window manager such as Sway starts nothing from the `autostart` folder by

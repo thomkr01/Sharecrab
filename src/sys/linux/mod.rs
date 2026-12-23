@@ -12,6 +12,7 @@ pub mod files;
 pub mod film;
 pub mod fonts;
 pub mod glass;
+pub mod highlight;
 pub mod inspect;
 pub mod install;
 pub mod menu;
@@ -50,12 +51,12 @@ pub fn offers(action: Action) -> bool {
         // Not made yet for Linux.
         Action::SaveReplay
         | Action::VideoConverter
-        | Action::MonitorTest
-        | Action::MouseHighlighter => false,
+        | Action::MonitorTest => false,
         Action::ScrollingCapture => scrollui::can(),
         Action::ActiveWindow => around::can() == Can::Yes,
         Action::ActiveMonitor => around::can_point() == Can::Yes,
         Action::RegionLive => live(),
+        Action::MouseHighlighter => highlight::can(),
         Action::PinRegion | Action::PinClipboard | Action::ClosePins | Action::ActionsToolbar | Action::RulerBar | Action::TrayMenu => over::can(),
         Action::TopMost => native::can_change(Change::OnTop),
         Action::Borderless | Action::BorderlessPicker => native::can_change(Change::Borderless),
