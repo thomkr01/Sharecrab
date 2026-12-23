@@ -248,6 +248,11 @@ fn main() -> Ended {
         }
         return Ok(());
     }
+    // An update starts a new program once with this before it takes the old one's place.
+    if args.iter().any(|a| a == "--version") {
+        println!("{APP_NAME} {VERSION}");
+        return Ok(());
+    }
     if let Some(r) = edit.is_none().then(|| install_or_uninstall(&args)).flatten() {
         return r;
     }
@@ -311,6 +316,9 @@ fn main() -> Ended {
     // Started again by an update, its downloads are cleared whether it worked or not.
     if shot.is_none() && !bench && args.iter().any(|a| a == "--after-update") {
         updates::clear();
+    }
+    if shot.is_none() && !bench {
+        updates::tidy();
     }
 
     // It always opens in the middle of the screen (once closed with X too: see native::show_main).
@@ -401,14 +409,10 @@ fn main() -> Ended {
     Ok(())
 }
 
-/// `--version`, `--install <unpacked package>`, `--uninstall [--yes]` and `--quit`. None: start normally.
+/// `--install <unpacked package>`, `--uninstall [--yes]` and `--quit`. None: start normally.
 #[cfg(target_os = "linux")]
 fn install_or_uninstall(args: &[String]) -> Option<Ended> {
     let has = |a: &str| args.iter().any(|x| x == a);
-    if has("--version") {
-        println!("{APP_NAME} {VERSION}");
-        return Some(Ok(()));
-    }
     if has("--quit") {
         return Some(if native::end_running() { Ok(()) } else { Err("Sharecrab is still running.".into()) });
     }
@@ -428,8 +432,8 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
     let mode = match preview.as_deref() {
         Some("installer" | "installing" | "installed" | "setup-flow") if shot.is_some() => install::Mode::Install,
         Some("uninstaller" | "uninstall-blocked" | "uninstalled") if shot.is_some() => install::Mode::Uninstall,
-        Some("update-installing" | "update-updated") if shot.is_some() => {
-            setup::run_update("0.4.3".into(), || Ok(()), || {}, shot);
+        Some("update-installing") if shot.is_some() => {
+            setup::run_update("0.4.3".into(), |_| install::Updated::Runs, shot);
             return Some(Ok(()));
         }
         _ if has("--uninstall") => {
@@ -452,32 +456,24 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
             install::remove_self_later();
             return Some(r);
         }
-        // A downloaded update installing itself, then starting Sharecrab again. Asked for with
-        // "Install now": on the update card. Installed by itself: unseen, and back in the tray.
+        // A downloaded update puts its program beside the installed one, which runs on.
+        _ if has("--prepare") && !install::is_installed_copy() => {
+            let me = std::env::current_exe().ok()?;
+            return Some(install::prepare(&install::Places::standard(), &me));
+        }
+        // It takes the installed one's place. Asked for with "Install now": on the update card.
+        // Installed by itself: unseen, and back in the tray.
         _ if has("--update") && !install::is_installed_copy() => {
-            if !updates::only_setup(&format!("{APP_NAME}Update")) {
+            if !updates::only_setup(&updates::setup_name()) {
                 return Some(Ok(()));
             }
             let me = std::env::current_exe().ok()?;
-            let (tray, minimized) = (has("--tray"), has("--minimized"));
-            let restart = move || {
-                let exe = install::Places::standard().exe();
-                let mut cmd = std::process::Command::new(&exe);
-                cmd.arg("--after-update");
-                if minimized {
-                    cmd.arg("--minimized");
-                }
-                if tray {
-                    cmd.arg("--tray");
-                }
-                let _ = cmd.current_dir(exe.parent().unwrap_or(std::path::Path::new("."))).spawn();
-            };
+            let (tray, args) = (has("--tray"), ["--minimized", "--tray"].into_iter().filter(|a| has(a)).collect::<Vec<_>>());
             if tray {
-                let _ = update_from(&me);
-                restart();
+                update_from(&me, &args, || {});
             } else {
                 let version = updates::release_of_setup(&me).unwrap_or_else(|| crate::VERSION.into());
-                setup::run_update(version, move || update_from(&me), restart, None);
+                setup::run_update(version, move |up| update_from(&me, &args, up), None);
             }
             return Some(Ok(()));
         }
@@ -494,31 +490,18 @@ fn install_or_uninstall(args: &[String]) -> Option<Ended> {
     Some(wizard(mode, shot))
 }
 
-/// Install the downloaded update `me` over the installed Sharecrab, and remember which release it is.
+/// The downloaded update `me` takes the installed Sharecrab's place.
 #[cfg(windows)]
-fn update_from(me: &std::path::Path) -> Result<(), String> {
-    let places = install::Places::standard();
-    let r = install::install(&places, &install::Options::current(&places), me);
-    // (Something after the program itself, such as a shortcut, can go wrong too.)
-    let installed = r.is_ok() || std::fs::read(places.exe()).is_ok_and(|there| std::fs::read(me).is_ok_and(|new| new == there));
-    // The installed program is this file: remember which release it is.
-    if let (true, Some(tag)) = (installed, updates::release_of_setup(me)) {
-        updates::remember_release(updates::own_sha256(), &tag);
-        autostart::reg::set_string(install::UNINSTALL_KEY, "DisplayVersion", &tag);
-    }
-    let mut s = settings::Settings::load();
-    applog::set_enabled(!s.disable_logging);
-    if !installed {
-        // Not installed: that's what is said, in place of what's new.
-        s.update_failed = updates::release_of_setup(me).or(s.update_installed.take());
-        s.update_installed = None;
-        s.save();
-    }
-    applog::line(&match &r {
-        Ok(_) => format!("Updated to {}.", updates::release_of_setup(me).unwrap_or_else(|| crate::VERSION.into())),
-        Err(e) => format!("Update to {} failed: {e}", crate::VERSION),
+fn update_from(me: &std::path::Path, args: &[&str], up: impl FnOnce()) -> install::Updated {
+    applog::set_enabled(!settings::Settings::load().disable_logging);
+    let version = updates::release_of_setup(me).unwrap_or_else(|| crate::VERSION.into());
+    let done = install::update(&install::Places::standard(), me, args, up);
+    applog::line(&match &done {
+        install::Updated::Runs => format!("Updated to {version}."),
+        install::Updated::PutBack(e) => format!("Error: the update to {version} failed, the version from before is back: {e}"),
+        install::Updated::Not(e) => format!("Error: the update to {version} failed, nothing was changed: {e}"),
     });
-    r.map(|_| ())
+    done
 }
 
 #[cfg(windows)]

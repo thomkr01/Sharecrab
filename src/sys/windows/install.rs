@@ -12,7 +12,9 @@
 //! sign-ins kept in Credential Manager are forgotten, shortcuts and the Apps entry go. Pictures
 //! and recordings are never deleted; settings and history only when asked.
 
+use sharecrab_swap::Swap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Sharecrab";
 /// Sharecrab's own notes in the registry (what Print Screen was before, ...).
@@ -50,7 +52,7 @@ pub struct Options {
 }
 
 impl Options {
-    /// The choices as they are now (for a quiet update, which changes none of them).
+    /// The choices as they are now, for an install over an installed copy.
     pub fn current(p: &Places) -> Options {
         Options { desktop: p.desktop.exists(), autostart: crate::autostart::installed_is_enabled(), print_screen: crate::autostart::print_screen_is_free(), auto_update: crate::settings::Settings::load().auto_install_update }
     }
@@ -186,7 +188,7 @@ fn close_running(only: Option<&Path>) -> Result<(), String> {
     crate::native::ask_to_exit();
     let since = std::time::Instant::now();
     while since.elapsed().as_secs() < finishing_takes() && running_copies().iter().any(pick) {
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
     // (Also one that was opened since. The copy that was asked is gone by now, so the next start works.)
     viewer()?;
@@ -199,7 +201,6 @@ fn close_running(only: Option<&Path>) -> Result<(), String> {
             }
         }
     }
-    std::thread::sleep(std::time::Duration::from_millis(300));
     Ok(())
 }
 
@@ -467,33 +468,60 @@ fn restore_shortcuts(p: &Places) -> Result<(), String> {
 
 // ---------------------------------------------------------------- install
 
-/// Install (or update) Sharecrab from the program file `from`. Returns the installed program.
+/// Put the program `from` beside the installed one and try it there, for the swap in `install` and
+/// `update`. The installed one runs on. Done already: nothing happens.
+pub fn prepare(p: &Places, from: &Path) -> Result<(), String> {
+    std::fs::read(from).and_then(|program| Swap::new(&p.exe()).prepare(&program)).map_err(|e| format!("Couldn't copy Sharecrab into {}: {e}", p.dir.display()))
+}
+
+fn put_in(p: &Places) -> Result<(), String> {
+    Swap::new(&p.exe()).put_in().map_err(|e| format!("Couldn't put the new Sharecrab into {}: {e}", p.dir.display()))
+}
+
+/// Install Sharecrab from the program file `from`, also over an installed one. Returns the installed program.
 pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> {
-    use crate::autostart::reg;
     let exe = p.exe();
+    if crate::updates::held(&crate::updates::setup_name()) {
+        return Err("Sharecrab is being updated right now. Try again in a moment.".into());
+    }
+    let new = !same_path(from, &exe);
     // Over an installed copy: an update, said when Sharecrab's window next opens.
-    let updating = exe.is_file() && !same_path(from, &exe);
+    let updating = new && exe.is_file();
+    if new {
+        prepare(p, from)?;
+    }
     // The installed copy, if running, is asked to close first (it's replaced). Other copies
     // (the builder's DevSharecrab) are left alone.
     close_running(Some(&exe))?;
-    std::fs::create_dir_all(&p.dir).map_err(|e| format!("Couldn't make {}: {e}", p.dir.display()))?;
     save_shortcuts(p)?;
-    if !same_path(from, &exe) {
-        let mut tries = 0;
-        loop {
-            match std::fs::copy(from, &exe) {
-                Ok(_) => break,
-                Err(e) if tries < 20 => {
-                    tries += 1;
-                    let _ = e;
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                }
-                Err(e) => return Err(format!("Couldn't copy Sharecrab into {}: {e}", p.dir.display())),
-            }
-        }
+    if new {
+        put_in(p)?;
     }
+    list(p, o.desktop)?;
+    // Starting with Windows and Print Screen as chosen; the first start then leaves them alone.
+    crate::autostart::set_enabled_for(&exe, o.autostart);
+    if o.print_screen != crate::autostart::print_screen_is_free() {
+        crate::autostart::set_print_screen_free(o.print_screen);
+    }
+    let mut s = crate::settings::Settings::load();
+    s.autostart_listed = true;
+    s.print_screen_claimed = true;
+    s.auto_install_update = o.auto_update;
+    if updating {
+        s.update_installed = Some(crate::updates::release_of_setup(from).unwrap_or_else(|| crate::VERSION.into()));
+        s.update_failed = None;
+    }
+    s.save();
+    let _ = Swap::new(&exe).finish();
+    Ok(exe)
+}
+
+/// The shortcuts, and the entry in Settings › Apps with the version of this program.
+fn list(p: &Places, desktop: bool) -> Result<(), String> {
+    use crate::autostart::reg;
+    let exe = p.exe();
     shortcut(&p.start_menu, &exe, "Screenshots, recordings and uploads")?;
-    if o.desktop {
+    if desktop {
         shortcut(&p.desktop, &exe, "Screenshots, recordings and uploads")?;
     } else if reg::get_dword(OWN_KEY, "DesktopBefore") == Some(1) {
         std::fs::copy(p.dir.join("DesktopBefore"), &p.desktop).map_err(|e| e.to_string())?;
@@ -510,7 +538,7 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     };
     let ok = [
         reg::set_string(k, "DisplayName", "Sharecrab"),
-        reg::set_string(k, "DisplayVersion", crate::VERSION),
+        reg::set_string(k, "DisplayVersion", &crate::updates::shown_version()),
         reg::set_string(k, "Publisher", "Sharecrab"),
         reg::set_string(k, "DisplayIcon", &format!("{},0", exe.display())),
         reg::set_string(k, "InstallLocation", &p.dir.display().to_string()),
@@ -524,22 +552,111 @@ pub fn install(p: &Places, o: &Options, from: &Path) -> Result<PathBuf, String> 
     if ok.iter().any(|x| !x) {
         return Err("Couldn't list Sharecrab in Settings › Apps".into());
     }
-    // Starting with Windows and Print Screen as chosen; the first start then leaves them alone.
-    crate::autostart::set_enabled_for(&exe, o.autostart);
-    if o.print_screen != crate::autostart::print_screen_is_free() {
-        crate::autostart::set_print_screen_free(o.print_screen);
-    }
-    let mut s = crate::settings::Settings::load();
-    s.autostart_listed = true;
-    s.print_screen_claimed = true;
-    s.auto_install_update = o.auto_update;
-    if updating {
-        s.update_installed = Some(crate::updates::release_of_setup(from).unwrap_or_else(|| crate::VERSION.into()));
-        s.update_failed = None;
-    }
-    s.save();
     icons_changed();
-    Ok(exe)
+    Ok(())
+}
+
+// ---------------------------------------------------------------- update
+
+/// What became of an update.
+pub enum Updated {
+    /// The new version runs.
+    Runs,
+    /// The new version didn't start or couldn't be put in: the one from before runs again.
+    PutBack(String),
+    /// Nothing was changed.
+    Not(String),
+}
+
+/// How long a new version may take until its window (or its tray icon) is there.
+const COMES_UP: Duration = Duration::from_secs(60);
+/// How long it's watched after that at least, before the old one is deleted.
+const STAYS_UP: Duration = Duration::from_secs(3);
+/// And how long until its window answers.
+const ANSWERS: Duration = Duration::from_secs(30);
+
+/// Close the installed Sharecrab, put the program `from` in its place and start it with `args`. If it
+/// doesn't come up, the old one is put back and started. `up`: the new one is there.
+pub fn update(p: &Places, from: &Path, args: &[&str], up: impl FnOnce()) -> Updated {
+    let exe = p.exe();
+    if let Err(e) = prepare(p, from) {
+        return Updated::Not(e);
+    }
+    let start = || std::process::Command::new(&exe).arg("--after-update").args(args).current_dir(&p.dir).spawn();
+    if let Err(e) = close_running(Some(&exe)) {
+        // (Closed already, when only a viewer stays open. Else the one that runs stays.)
+        let _ = start();
+        return Updated::Not(e);
+    }
+    let kept = crate::updates::Kept::now();
+    let swap = Swap::new(&exe);
+    let runs = put_in(p).and_then(|()| {
+        crate::updates::note_installed(from);
+        let mut new = start().map_err(|e| format!("The new Sharecrab didn't start: {e}"))?;
+        comes_up(&mut new, &exe).inspect_err(|_| {
+            let _ = new.kill();
+            let _ = new.wait();
+        })?;
+        up();
+        stays_up(&mut new).inspect_err(|_| {
+            let _ = new.kill();
+            let _ = new.wait();
+        })
+    });
+    if let Err(e) = runs {
+        kept.put_back(from);
+        match if swap.unfinished() { swap.put_back() } else { Ok(()) } {
+            Ok(()) => drop(swap.finish()),
+            // (It stays beside the new one.)
+            Err(e) => crate::applog::line(&format!("Error: the Sharecrab from before couldn't be put back: {e}")),
+        }
+        let _ = start();
+        return Updated::PutBack(e);
+    }
+    if let Err(e) = list(p, p.desktop.exists()) {
+        crate::applog::line(&format!("Error: {e}"));
+    }
+    let _ = swap.finish();
+    Updated::Runs
+}
+
+/// Waits until the new Sharecrab says that it's up.
+fn comes_up(new: &mut std::process::Child, exe: &Path) -> Result<(), String> {
+    let since = std::time::Instant::now();
+    while since.elapsed() < COMES_UP {
+        if crate::updates::held(crate::updates::UP) {
+            return Ok(());
+        }
+        if let Ok(Some(status)) = new.try_wait() {
+            // (One that was opened by hand in the same moment is the one that stays.)
+            return if status.success() && !copies_of(exe).is_empty() { Ok(()) } else { Err(format!("The new Sharecrab stopped at its start ({status})")) };
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err("The new Sharecrab didn't open".into())
+}
+
+/// Waits until the new Sharecrab's window has answered for a while. Closed by hand is fine too.
+fn stays_up(new: &mut std::process::Child) -> Result<(), String> {
+    let since = std::time::Instant::now();
+    while since.elapsed() < ANSWERS {
+        match new.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("The new Sharecrab stopped right after its start ({status})")),
+            _ if since.elapsed() >= STAYS_UP && crate::updates::held(crate::updates::ANSWERS) => return Ok(()),
+            _ => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    Err("The new Sharecrab's window doesn't answer".into())
+}
+
+/// An update that was stopped after its swap (the power went) is brought to its end.
+pub fn finish_update() {
+    let p = Places::standard();
+    let swap = Swap::new(&p.exe());
+    if swap.unfinished() && list(&p, p.desktop.exists()).is_ok() {
+        let _ = swap.finish();
+    }
 }
 
 // ---------------------------------------------------------------- uninstall
@@ -576,8 +693,10 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
     let me = std::env::current_exe().ok();
     // Setup owns only its executable. Leave any user-supplied tools or media alone.
     if !me.as_ref().is_some_and(|m| same_path(m, &p.exe())) {
-        let _ = std::fs::remove_file(p.exe());
+        // (Windows can hold a program for a moment after it ended.)
+        let _ = sharecrab_swap::insist(|| std::fs::remove_file(p.exe()));
     }
+    let _ = Swap::new(&p.exe()).finish();
     let _ = std::fs::remove_dir(&p.dir);
     done.push(format!("Program removed from {}", p.dir.display()));
     let cache = crate::updates::folder();
@@ -1028,7 +1147,7 @@ pub(crate) mod setup {
     //! Interactive setup. Silent updates continue to use the same installation routines.
     use crate::{
         associations,
-        install::{self, Mode, Options, Places},
+        install::{self, Mode, Options, Places, Updated},
         settings::Settings,
     };
     use crate::icons::{geo::Color32, lit, pal, set_colour_blind, set_gradients, set_theme};
@@ -1609,66 +1728,47 @@ pub(crate) mod setup {
     /// The update card's size: the same as the one Sharecrab shows while it downloads, so this one takes
     /// its place unseen.
     const UPDATE_CARD: (f32, f32) = (520.0, 250.0);
-    /// Seconds the end of the update stays on the card before Sharecrab starts again.
-    const UPDATED_HOLD: u64 = 1500;
-    const FAILED_HOLD: u64 = 6000;
+    /// How long the card says why nothing was installed.
+    const FAILED_HOLD: std::time::Duration = std::time::Duration::from_secs(6);
 
-    type Work = Box<dyn FnOnce() -> Result<(), String> + Send>;
-    type Jobs = std::rc::Rc<std::cell::RefCell<Option<(Work, Box<dyn FnOnce()>)>>>;
+    /// The update. It calls what it's given when the new Sharecrab is there.
+    type Work = Box<dyn FnOnce(Box<dyn FnOnce()>) -> Updated + Send>;
 
     /// The card while a downloaded update installs, after "Install now".
     struct UpdateCard {
         version: String,
-        /// The install and what follows it, until the card starts them.
-        jobs: Jobs,
-        /// What follows the install, once.
-        then: Option<Box<dyn FnOnce()>>,
-        result: Option<Result<(), String>>,
+        /// Why nothing was installed.
+        failed: Option<String>,
     }
 
     impl UpdateCard {
-        /// The card is on the screen (over the one Sharecrab showed): the install may close that copy now.
-        fn start(&mut self, cx: &mut Context<Self>) {
-            let Some((work, then)) = self.jobs.borrow_mut().take() else { return };
-            self.then = Some(then);
-            let task = cx.background_spawn(async move { work() });
+        /// The card is on the screen (over the one Sharecrab showed): the update may close that copy now.
+        fn start(&mut self, work: Work, hwnd: isize, cx: &mut Context<Self>) {
+            // The new Sharecrab's window takes the card's place at once; what's left to do is unseen.
+            let up = move || unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindowAsync(hwnd as _, windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE);
+            };
+            let done = cx.background_spawn(async move { work(Box::new(up)) });
             cx.spawn(async move |this, cx| {
-                let result = task.await;
-                let hold = if result.is_ok() { UPDATED_HOLD } else { FAILED_HOLD };
-                let _ = this.update(cx, |card, cx| {
-                    card.result = Some(result);
-                    cx.notify();
-                });
-                cx.background_executor().timer(std::time::Duration::from_millis(hold)).await;
-                let _ = this.update(cx, |card, _| card.go_on());
+                if let Updated::Not(e) = done.await {
+                    let _ = this.update(cx, |card, cx| {
+                        card.failed = Some(e);
+                        cx.notify();
+                    });
+                    cx.background_executor().timer(FAILED_HOLD).await;
+                }
                 cx.update(|cx| cx.quit());
             })
             .detach();
-        }
-
-        fn go_on(&mut self) {
-            if let Some(then) = self.then.take() {
-                then();
-            }
-        }
-
-        /// Closed, as with Alt+F4: not while it installs, as that would leave half a program.
-        fn closing(&mut self) -> bool {
-            let done = self.result.is_some();
-            if done {
-                self.go_on();
-            }
-            done
         }
     }
 
     impl Render for UpdateCard {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let hwnd = crate::ui::hwnd_of(window);
-            let (title, line) = match &self.result {
+            let (title, line) = match &self.failed {
                 None => ("Update in progress", format!("Installing {}\u{2026}", self.version)),
-                Some(Ok(())) => ("Sharecrab is updated", format!("Version {} is ready. Sharecrab opens again.", self.version)),
-                Some(Err(e)) => ("The update needs attention", e.clone()),
+                Some(e) => ("The update needs attention", e.clone()),
             };
             let room = window.viewport_size();
             crate::icons::banner(
@@ -1679,7 +1779,7 @@ pub(crate) mod setup {
                     title: Some(title),
                     line: Some(line),
                     progress: Some(1.0),
-                    done: self.result.is_some(),
+                    done: self.failed.is_some(),
                     ..Default::default()
                 },
                 window,
@@ -1689,10 +1789,8 @@ pub(crate) mod setup {
         }
     }
 
-    /// Install a downloaded update on a card, from start to end, then `then` (Sharecrab starts again).
-    /// `shot`: a picture of the card instead (nothing is installed).
-    pub fn run_update(version: String, work: impl FnOnce() -> Result<(), String> + Send + 'static, then: impl FnOnce() + 'static, shot: Option<PathBuf>) {
-        let jobs: Jobs = std::rc::Rc::new(std::cell::RefCell::new((shot.is_none()).then(|| (Box::new(work) as Work, Box::new(then) as Box<dyn FnOnce()>))));
+    /// Do a downloaded update (`work`) on a card. `shot`: a picture of the card instead (nothing is installed).
+    pub fn run_update(version: String, work: impl FnOnce(Box<dyn FnOnce()>) -> Updated + Send + 'static, shot: Option<PathBuf>) {
         crate::icons::run(move |cx: &mut App| {
             let settings = Settings::load();
             set_colour_blind(settings.colour_blind);
@@ -1705,20 +1803,9 @@ pub(crate) mod setup {
                 is_resizable: false,
                 ..Default::default()
             };
-            let card_jobs = jobs.clone();
             let made = cx.open_window(options, move |window, cx| {
                 crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
                 window.set_window_title(UPDATER);
-                let result = match std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() {
-                    Ok("update-updated") if preview => Some(Ok(())),
-                    _ => None,
-                };
-                let card = UpdateCard {
-                    version,
-                    jobs: card_jobs,
-                    then: None,
-                    result,
-                };
                 if let Some(path) = shot {
                     let hwnd = crate::ui::hwnd_of(window);
                     cx.spawn(async move |cx| {
@@ -1731,24 +1818,26 @@ pub(crate) mod setup {
                     })
                     .detach();
                 }
-                let card = cx.new(|_| card);
+                let card = cx.new(|_| UpdateCard { version, failed: None });
                 let weak = card.downgrade();
-                window.on_window_should_close(cx, move |_, cx| weak.update(cx, |card, _| card.closing()).unwrap_or(true));
+                // Closed, as with Alt+F4: not while it installs.
+                window.on_window_should_close(cx, move |_, cx| weak.update(cx, |card, _| card.failed.is_some()).unwrap_or(true));
                 card
             });
             cx.spawn(async move |cx| {
-                let made = made.await;
-                let shown = made.and_then(|card| {
-                    show_card(card.update(cx, |_, window, _| crate::ui::hwnd_of(window))?, UPDATE_CARD, preview);
-                    card.update(cx, |card, _, cx| card.start(cx))
+                let shown = made.await.and_then(|card| {
+                    let hwnd = card.update(cx, |_, window, _| crate::ui::hwnd_of(window))?;
+                    show_card(hwnd, UPDATE_CARD, preview);
+                    Ok((card, hwnd))
                 });
-                if shown.is_err() {
-                    // No card: the update installs all the same.
-                    if let Some((work, then)) = jobs.borrow_mut().take() {
-                        let _ = work();
-                        then();
+                match shown {
+                    _ if preview => {}
+                    Ok((card, hwnd)) => drop(card.update(cx, |card, _, cx| card.start(Box::new(work), hwnd, cx))),
+                    // No card: the update is done all the same.
+                    Err(_) => {
+                        work(Box::new(|| {}));
+                        cx.update(|cx| cx.quit());
                     }
-                    cx.update(|cx| cx.quit());
                 }
             })
             .detach();

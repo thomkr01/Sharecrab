@@ -471,6 +471,7 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
                             *v = Some(r.version.clone());
                         }
                         crate::applog::line(&format!("Update {} downloaded: {}", r.version, f.display()));
+                        prepare(&f);
                         shared.send(Event::UpdateReady(Box::new(r)));
                         return;
                     }
@@ -548,6 +549,96 @@ pub fn start(shared: std::sync::Arc<crate::tasks::Shared>, shown: bool) {
             std::thread::park_timeout(Duration::from_secs(3540));
         }
     });
+}
+
+/// Held by a Sharecrab that an update started, once its window or its tray icon is there.
+#[cfg(windows)]
+pub const UP: &str = "SharecrabUp";
+/// And this one once its window has run for a second.
+#[cfg(windows)]
+pub const ANSWERS: &str = "SharecrabAnswers";
+
+/// The update runs: its setup holds this name.
+pub fn setup_name() -> String {
+    format!("{}Update", crate::APP_NAME)
+}
+
+/// What the new version says before it's known to run, kept for the version from before.
+#[cfg(windows)]
+pub struct Kept {
+    settings: Option<Vec<u8>>,
+    release: Option<Vec<u8>>,
+}
+
+#[cfg(windows)]
+impl Kept {
+    pub fn now() -> Kept {
+        Kept { settings: std::fs::read(settings_file()).ok(), release: std::fs::read(release_file()).ok() }
+    }
+
+    /// As it was, with the note that the release `setup` couldn't be installed. (Not through
+    /// `Settings`: the version from before may write them another way.)
+    pub fn put_back(self, setup: &Path) {
+        if let Some(b) = self.release {
+            let _ = crate::tasks::write_whole(&release_file(), &b);
+        }
+        let Some(mut s) = self.settings.and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).filter(|s| s.is_object()) else { return };
+        s["update_failed"] = release_of_setup(setup).unwrap_or_else(|| crate::VERSION.into()).into();
+        s["update_installed"] = serde_json::Value::Null;
+        if let Ok(text) = serde_json::to_vec_pretty(&s) {
+            let _ = crate::tasks::write_whole(&settings_file(), &text);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn settings_file() -> PathBuf {
+    crate::settings::data_dir().join("settings.json")
+}
+
+/// The program from the setup `from` is the installed one now: which release it is, and what's new,
+/// said when its window opens.
+#[cfg(windows)]
+pub fn note_installed(from: &Path) {
+    let tag = release_of_setup(from);
+    if let Some(tag) = &tag {
+        remember_release(own_sha256(), tag);
+    }
+    let mut s = crate::settings::Settings::load();
+    s.update_installed = Some(tag.unwrap_or_else(|| crate::VERSION.into()));
+    s.update_failed = None;
+    s.save();
+}
+
+/// After a start: once no setup runs any more, what an update left goes.
+pub fn tidy() {
+    if !can_self_update() {
+        return;
+    }
+    // (A setup that still runs can't be deleted. Its fingerprint is gone already: see `clear`.)
+    let left: Vec<PathBuf> = std::fs::read_dir(folder()).into_iter().flatten().flatten().map(|e| e.path()).filter(|f| is_left(f)).collect();
+    std::thread::spawn(move || {
+        for _ in 0..600 {
+            if !held(&setup_name()) {
+                for f in left.iter().filter(|f| is_left(f)) {
+                    let _ = std::fs::remove_file(f);
+                }
+                // (The version from before is deleted only once this one has run for a while.)
+                #[cfg(windows)]
+                {
+                    std::thread::sleep(Duration::from_secs(10));
+                    crate::install::finish_update();
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+/// A setup without its fingerprint: nothing installs it.
+fn is_left(f: &Path) -> bool {
+    f.extension().is_some_and(|e| e == "exe") && !PathBuf::from(format!("{}.sha256", f.display())).exists()
 }
 
 /// Which GitHub release this program is, once known: "<sha256> <tag>" in
@@ -664,32 +755,59 @@ pub use crate::sys::once::{held, only_setup};
 
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The update was started, and its setup hasn't stopped.
+pub fn started() -> bool {
+    STARTED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// The setup stopped before it was done: the update can be started again.
 pub fn stopped() {
     STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Start the waiting update, once: it installs quietly (closing this copy) and starts Sharecrab again.
+/// Have the downloaded setup put its program beside this one and try it, so that the update itself is
+/// only a swap. Not done: the update does it.
+pub fn prepare(setup: &Path) {
+    let mut cmd = std::process::Command::new(setup);
+    cmd.arg("--prepare");
+    // Nobody waits for it.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, windows_sys::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS);
+    let _one = PREPARING.lock();
+    let ready = cmd.status().is_ok_and(|s| s.success());
+    crate::applog::line(if ready { "The update is ready beside this version" } else { "The update isn't ready beside this version yet" });
+}
+
+static PREPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The new version is just being put beside this one: starting the update would wait for it.
+pub fn preparing() -> bool {
+    matches!(PREPARING.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+}
+
+/// Start the waiting update, once: it closes this copy and starts the new one. None: there is none, or
+/// it couldn't start.
 /// `silent`: installed by itself while in the tray; Sharecrab starts again in the tray.
-pub fn apply_pending(silent: bool) -> bool {
+pub fn apply_pending(silent: bool) -> Option<std::process::Child> {
     if !can_self_update() {
-        return false;
+        return None;
     }
+    let _ready = PREPARING.lock();
     let _one = CHOOSING.lock();
-    let Some((v, f)) = pending_in(&folder(), own_sha256()) else { return false };
+    let (v, f) = pending_in(&folder(), own_sha256())?;
     // "Install now" hides the window while its setup starts: that is no quiet moment for a second one.
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return false;
+        return None;
     }
     let mut cmd = std::process::Command::new(&f);
     cmd.arg("--update");
     if silent {
         cmd.arg("--tray");
     }
-    let ok = cmd.spawn().is_ok();
-    STARTED.store(ok, std::sync::atomic::Ordering::SeqCst);
-    crate::applog::line(&format!("Update {v}: {}", if ok { "installing" } else { "couldn't start its setup" }));
-    ok
+    let setup = cmd.spawn().ok();
+    STARTED.store(setup.is_some(), std::sync::atomic::Ordering::SeqCst);
+    crate::applog::line(&format!("Update {v}: {}", if setup.is_some() { "installing" } else { "couldn't start its setup" }));
+    setup
 }
 
 /// The fingerprint in a .sha256 file: the first 64 hex digits ("HASH" or "HASH  name"), small letters.

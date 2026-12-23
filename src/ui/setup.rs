@@ -23,7 +23,17 @@ impl App {
                     raise_window(hwnd);
                 }
             }
+            // The setup of an update waits for this.
+            if std::env::args().any(|a| a == "--after-update") {
+                crate::updates::only_setup(crate::updates::UP);
+            }
         });
+        // Its loop has run for a second by then: the setup of an update may delete the version from before.
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            crate::updates::only_setup(crate::updates::ANSWERS);
+        })
+        .detach();
         self.begin(cx);
         if self.shot.is_some() {
             self.take_picture(window, cx);
@@ -144,7 +154,6 @@ impl App {
             waiting: None,
             looking_for_room: false,
             full_told: None,
-            update_started: false,
             settings_part: 0,
             theme_draft: pages::ThemeDraft::of_settings(&s),
             settings_search: String::new(),

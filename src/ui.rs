@@ -157,8 +157,6 @@ pub struct App {
     looking_for_room: bool,
     /// The full folder that was told about while other folders took the captures: once is enough.
     full_told: Option<PathBuf>,
-    /// The silent update's setup was started (once).
-    update_started: bool,
     /// The part of Settings shown (General and capture parts; others are pages of their own).
     settings_part: usize,
     /// The custom theme being made, shown only in its preview until it is saved.

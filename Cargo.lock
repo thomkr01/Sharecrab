@@ -4606,6 +4606,7 @@ dependencies = [
  "sha2",
  "sharecrab-linux",
  "sharecrab-picker",
+ "sharecrab-swap",
  "symphonia",
  "tiny-skia 0.12.0",
  "unicode-segmentation",
@@ -4661,6 +4662,10 @@ dependencies = [
  "sharecrab-linux",
  "uuid",
 ]
+
+[[package]]
+name = "sharecrab-swap"
+version = "0.1.0"
 
 [[package]]
 name = "shlex"

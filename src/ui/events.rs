@@ -106,7 +106,7 @@ impl App {
                 // The helper has shown it; it's drawn again after this.
                 Event::ShowWindow => {}
                 Event::AskUpdate => {
-                    if self.offered().is_some() && self.page != Page::About && !self.update_downloading && !self.update_started {
+                    if self.offered().is_some() && self.page != Page::About && !self.update_downloading && !crate::updates::started() {
                         self.show_update_window(cx);
                     }
                 }

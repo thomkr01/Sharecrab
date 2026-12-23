@@ -27,13 +27,14 @@ impl App {
     pub(super) fn silent_update(&mut self, cx: &mut Context<Self>) {
         let Some(v) = self.update_ready.clone() else { return };
         // Started once: the setup is already replacing this copy.
-        if self.update_started || !self.updates_itself() || self.update_downloading {
+        if crate::updates::started() || !self.updates_itself() || self.update_downloading {
             return;
         }
         let busy = visible(self.hwnd)
             || self.recording
             || tasks::working()
             || crate::native::busy()
+            || crate::updates::preparing()
             || self.editor.is_some()
             || self.opening > 0
             || OPENING.with_borrow(|o| !o.is_empty())
@@ -52,16 +53,20 @@ impl App {
         if busy {
             return;
         }
-        // Said the next time the window opens; then the setup replaces this copy and starts
-        // the new one in the tray.
-        self.edit(cx, |s| s.update_installed = Some(v.clone()));
-        if crate::updates::apply_pending(true) {
-            self.update_started = true;
-            // (The setup asks this copy to end. When it can't install, this one just stays.)
+        // The setup replaces this copy and starts the new one in the tray.
+        if let Some(mut setup) = crate::updates::apply_pending(true) {
             crate::applog::line(&format!("Updating by itself to {v}"));
+            // Still here when the setup has ended: it couldn't install. Not tried again by itself.
+            let shared = self.shared.clone();
+            std::thread::spawn(move || {
+                let _ = setup.wait();
+                if let Ok(mut s) = shared.settings.lock() {
+                    s.update_failed = Some(v);
+                    s.save();
+                }
+                crate::updates::stopped();
+            });
         } else {
-            // Not installed: no "What's new" waits for it.
-            self.edit(cx, |s| s.update_installed = None);
             self.update_ready = None;
             self.update = None;
         }
@@ -138,31 +143,21 @@ impl App {
         self.open_update_window(cx);
         std::thread::spawn(move || {
             if let Some(r) = download {
-                if let Err(e) = crate::updates::download(&r, &crate::updates::folder()) {
-                    return shared.send(tasks::Event::UpdateFailed(format!("Couldn't download the update: {e}")));
+                match crate::updates::download(&r, &crate::updates::folder()) {
+                    // (While this copy still takes captures.)
+                    Ok(setup) => crate::updates::prepare(&setup),
+                    Err(e) => return shared.send(tasks::Event::UpdateFailed(format!("Couldn't download the update: {e}"))),
                 }
             }
             if let Ok(mut v) = dialogs::UPDATE_INSTALLING.lock() {
                 *v = Some(version.clone());
             }
-            if !crate::updates::apply_pending(false) {
+            let Some(mut setup) = crate::updates::apply_pending(false) else {
                 return shared.send(tasks::Event::UpdateFailed("Couldn't start the update.".into()));
-            }
-            if let Ok(mut s) = shared.settings.lock() {
-                s.update_installed = Some(version);
-                s.save();
-            }
-            // The setup closes this copy once its card is up. Still here long after: the setup stopped
-            // before that, and this copy stays, with its window back.
-            std::thread::sleep(Duration::from_secs(30));
-            // (Or this copy is still finishing its work.)
-            while crate::updates::held(crate::updates::FINISHING) {
-                std::thread::sleep(Duration::from_secs(1));
-            }
-            if let Ok(mut s) = shared.settings.lock() {
-                s.update_installed = None;
-                s.save();
-            }
+            };
+            // The setup closes this copy. When it ends before that, nothing was installed, and this copy
+            // stays, with its window back.
+            let _ = setup.wait();
             crate::updates::stopped();
             shared.send(tasks::Event::UpdateFailed("The update didn't go through. Sharecrab keeps the version it has.".into()));
         });
