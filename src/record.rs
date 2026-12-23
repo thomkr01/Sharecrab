@@ -22,6 +22,8 @@ pub struct Recording {
     full: Arc<AtomicBool>,
     /// A fullscreen game is recorded.
     pub game: bool,
+    /// `NameInfo::window`.
+    window: String,
 }
 
 /// Looks every second if there's still room for a recording. (In a thread of its own: a drive in
@@ -167,7 +169,7 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
         let with = if sound.is_empty() { String::new() } else { format!(", sound: {}", sound.join(" + ")) };
         shared.send(Event::Status(format!("Recording with {}{with}", native.encoder_name)));
     }
-    Ok(Recording { full: watch_room(&target), exact, native, target, gif, size: (w as u32, h as u32), limit: s.record_length_secs as u64, game })
+    Ok(Recording { full: watch_room(&target), exact, native, target, gif, size: (w as u32, h as u32), limit: s.record_length_secs as u64, game, window: info.window() })
 }
 
 /// Record a whole monitor that a fullscreen game is on, without any picker.
@@ -189,7 +191,7 @@ pub fn abort(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()>
 }
 
 /// A finished recording for the history.
-fn made(path: &Path, kind: Kind, source: &str, (width, height): (u32, u32)) -> Item {
+fn made(path: &Path, kind: Kind, source: &str, (width, height): (u32, u32), window: String) -> Item {
     Item {
         id: history::new_id(),
         kind,
@@ -202,6 +204,7 @@ fn made(path: &Path, kind: Kind, source: &str, (width, height): (u32, u32)) -> I
         width,
         height,
         bytes: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        window,
     }
 }
 
@@ -235,7 +238,7 @@ pub fn save_replay(shared: Arc<Shared>, saver: crate::replay::Saver, mut info: N
                     shared.send(Event::Failed(format!("The replay is in {} instead.", saved.path.parent().unwrap_or(&saved.path).display())));
                 }
                 copy_steps(&s, &saved.path);
-                shared.send(Event::Captured(made(&saved.path, Kind::Video, REPLAY, (saved.width, saved.height))));
+                shared.send(Event::Captured(made(&saved.path, Kind::Video, REPLAY, (saved.width, saved.height), info.window())));
             }
             Err(e) => shared.send(Event::Failed(e)),
         }
@@ -290,7 +293,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
                 crate::applog::line(&format!("Recording's file details not cleared: {e}"));
             }
         }
-        let item = made(&rec.target, if rec.gif { Kind::Gif } else { Kind::Video }, "Screen recording", rec.size);
+        let item = made(&rec.target, if rec.gif { Kind::Gif } else { Kind::Video }, "Screen recording", rec.size, rec.window.clone());
         #[cfg(windows)]
         if let Some(tx) = ready {
             let _ = tx.send(rec.target.clone());
@@ -327,7 +330,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
                     if missed > 0 {
                         shared.send(Event::Status(format!("The exact copy is missing {missed} pictures (the PC couldn't keep up); the others are exact.")));
                     }
-                    let item = made(&path, Kind::Gif, "Screen recording (exact copy)", clip);
+                    let item = made(&path, Kind::Gif, "Screen recording (exact copy)", clip, rec.window);
                     files.push((path, Some(item.id)));
                     shared.send(Event::Captured(item));
                 }

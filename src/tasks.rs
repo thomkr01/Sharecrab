@@ -457,6 +457,7 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
             width: 0,
             height: 0,
             bytes: std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
+            window: String::new(),
         };
         shared.send(Event::Captured(item.clone()));
         start_upload(shared.clone(), item);
@@ -1220,6 +1221,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         width: img.width(),
         height: img.height(),
         bytes: bytes.len() as u64,
+        window: info.window(),
     };
     if st.thumbnail && st.save {
         if let Err(e) = save_thumbnail(&img, &path, &s) {
@@ -1296,6 +1298,7 @@ pub fn upload_from_link(shared: Arc<Shared>, link: String) {
                     source: "Link".into(),
                     width: 0,
                     height: 0,
+                    window: String::new(),
                 };
                 shared.send(Event::Captured(item.clone()));
                 start_upload(shared, item);

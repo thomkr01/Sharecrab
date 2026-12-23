@@ -117,6 +117,17 @@ pub struct NameInfo {
     pub height: u32,
     /// When it was taken: it can be saved later. None: now.
     pub at: Option<Taken>,
+    /// The picture was changed in the editor since.
+    pub edited: bool,
+}
+
+impl NameInfo {
+    /// The window's program and title, for the search. The title can hold what was covered in the
+    /// picture, so an edited one goes without it.
+    pub fn window(&self) -> String {
+        let title = if self.edited { "" } else { &self.title };
+        format!("{} {title}", self.process).trim().to_string()
+    }
 }
 
 /// On the clock, and in seconds since 1970.
@@ -262,6 +273,15 @@ mod tests {
             threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
         });
         assert_eq!(all.iter().collect::<std::collections::HashSet<_>>().len(), all.len());
+    }
+
+    /// An edited picture's title can hold what was covered in it.
+    #[test]
+    fn a_window_for_the_search() {
+        let info = NameInfo { process: "browser".into(), title: "A page ".into(), ..Default::default() };
+        assert_eq!(info.window(), "browser A page");
+        assert_eq!(NameInfo { edited: true, ..info }.window(), "browser");
+        assert_eq!(NameInfo::default().window(), "");
     }
 
     #[test]

@@ -1326,7 +1326,7 @@ mod tests {
 
     #[test]
     fn second_copies_count_once() {
-        let it = |path: &str, bytes| Item { id: 1, kind: Kind::Image, path: path.into(), time: "2026-11-24 10:00:00".into(), unix: 5, url: String::new(), uploads: Vec::new(), source: String::new(), width: 0, height: 0, bytes };
+        let it = |path: &str, bytes| Item { id: 1, kind: Kind::Image, path: path.into(), time: "2026-11-24 10:00:00".into(), unix: 5, url: String::new(), uploads: Vec::new(), source: String::new(), width: 0, height: 0, bytes, window: String::new() };
         let r = records(&[it("C:/a/x.png", 10), it("C:/b/X.png", 10), it("C:/b/x.png", 11), it("C:/c/y.png", 0), it("C:/d/y.png", 0)]);
         assert_eq!(r.iter().map(|x| x.copy).collect::<Vec<_>>(), [false, true, false, false, false]);
     }

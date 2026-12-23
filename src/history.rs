@@ -37,6 +37,10 @@ pub struct Item {
     /// into the log.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uploads: Vec<(String, String)>,
+    /// A new capture's window (`NameInfo::window`), on its way to the search (textindex.rs). Never
+    /// written here: the history goes into backups.
+    #[serde(skip)]
+    pub window: String,
 }
 
 fn is_zero32(v: &u32) -> bool {
@@ -276,6 +280,7 @@ pub fn import_previous() -> Vec<Item> {
                 width: 0,
                 height: 0,
                 bytes: len,
+                window: String::new(),
             })
         })
         .collect();

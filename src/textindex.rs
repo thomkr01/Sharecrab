@@ -1,7 +1,8 @@
-//! The text that was read in pictures (textread.rs), kept for the search: one JSON line for each
-//! picture in %LOCALAPPDATA%\Sharecrab\text.jsonl. Not with the history: that is copied into
-//! backups and exports, and may lie in OneDrive.
+//! The text that was read in pictures (textread.rs), and the windows they were taken of, kept for the
+//! search: one JSON line for each picture in %LOCALAPPDATA%\Sharecrab\text.jsonl. Not with the
+//! history: that is copied into backups and exports, and may lie in OneDrive.
 //!
+//! A window's title can hold what is in the picture: what's said of text here is also true of it.
 //! Text that was redacted or removed may be in no file afterwards. So whatever changes or deletes a
 //! picture, or takes it from the history, does it inside `Index::change`: the text goes first, and an
 //! answer that was still on its way is thrown away. What other programs do is seen by `Index::check`.
@@ -9,11 +10,11 @@
 //! The file being there means that the search in pictures is on, for every copy that runs.
 
 use crate::history::{Item, Kind};
-use crate::textsearch::simple;
+use crate::textsearch::{simple, Texts, Words};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{ErrorKind, Read, Result, Seek, Write};
+use std::io::{ErrorKind, Read, Result, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -22,7 +23,12 @@ struct Line {
     id: u64,
     /// When the picture was last changed. Another time now: the text isn't about it any more.
     time: u64,
-    text: String,
+    /// None: it wasn't read yet, or isn't a picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    /// What it was taken of: the window's program and title. Older ones don't know it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    window: String,
 }
 
 /// A picture as it was before it was read.
@@ -155,8 +161,8 @@ impl Index {
         };
         let mut damaged = !bytes.is_empty() && !bytes.ends_with(b"\n");
         let lines = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty());
-        let lines = lines.filter_map(|l| serde_json::from_slice(l).map_err(|_| damaged = true).ok()).collect();
-        Ok((lines, damaged))
+        let lines = lines.filter_map(|l| serde_json::from_slice(l).map_err(|_| damaged = true).ok());
+        Ok((joined(lines), damaged))
     }
 
     /// Keep only the lines that fit. When that can't be written, all text goes: it can be read again.
@@ -235,9 +241,9 @@ impl Index {
         }
         // (Before the lock: a drive that doesn't answer takes long.)
         let items = self.items()?;
+        let seen: HashSet<u64> = items.iter().map(|i| i.id).collect();
         let now: HashMap<u64, Option<u64>> = items
             .iter()
-            .filter(|i| i.kind == Kind::Image)
             .filter_map(|i| match time(Path::new(&i.path)) {
                 Ok(t) => Some((i.id, Some(t))),
                 Err(e) if e.kind() == ErrorKind::NotFound && Path::new(&i.path).ancestors().last().is_some_and(Path::exists) => None,
@@ -246,7 +252,9 @@ impl Index {
             .collect();
         let lock = self.lock();
         lock.held()?;
-        self.keep(&lock, |l| now.get(&l.id).is_some_and(|t| t.is_none_or(|t| t == l.time)))
+        // (Those that came meanwhile weren't looked at.)
+        let new: HashSet<u64> = self.items()?.iter().map(|i| i.id).filter(|id| !seen.contains(id)).collect();
+        self.keep(&lock, |l| new.contains(&l.id) || now.get(&l.id).is_some_and(|t| t.is_none_or(|t| t == l.time)))
     }
 
     // ------------------------------------------------------------- text comes
@@ -265,14 +273,42 @@ impl Index {
             return Ok(false);
         }
         let ids: Vec<u64> = self.items()?.iter().filter(|i| same(&i.path, path)).map(|i| i.id).collect();
-        self.keep(&lock, |l| !ids.contains(&l.id))?;
+        let window = self.lines()?.0.into_iter().find(|l| ids.contains(&l.id) && l.time == before.time && !l.window.is_empty()).map(|l| l.window).unwrap_or_default();
+        // (A new capture's window stays where it is: the file isn't written again for each one.)
+        self.keep(&lock, |l| !ids.contains(&l.id) || l.time == before.time && l.text.is_none())?;
+        self.append(ids.iter().map(|id| Line { id: *id, time: before.time, text: Some(text.trim().to_string()), window: window.clone() }))?;
+        Ok(!ids.is_empty())
+    }
+
+    /// Keep the window of a new capture, which is in the history already.
+    pub fn window(&self, item: &Item) -> Result<()> {
+        if !self.is_on() {
+            return Ok(());
+        }
+        let lock = self.lock();
+        lock.held()?;
+        // (A line that was cut off may not take this one with it. Looked at without reading it all: this
+        // is done at each capture.)
+        let mut last = [b'\n'];
+        let mut f = File::open(&self.file)?;
+        if f.metadata()?.len() > 0 {
+            f.seek(SeekFrom::End(-1))?;
+            f.read_exact(&mut last)?;
+        }
+        drop(f);
+        if last != *b"\n" {
+            self.keep(&lock, |_| true)?;
+        }
+        self.append([Line { id: item.id, time: time(Path::new(&item.path))?, text: None, window: item.window.clone() }].into_iter())
+    }
+
+    fn append(&self, lines: impl Iterator<Item = Line>) -> Result<()> {
         let mut new = Vec::new();
-        for id in &ids {
-            serde_json::to_writer(&mut new, &Line { id: *id, time: before.time, text: text.trim().to_string() })?;
+        for l in lines {
+            serde_json::to_writer(&mut new, &l)?;
             new.push(b'\n');
         }
-        File::options().append(true).open(&self.file)?.write_all(&new)?;
-        Ok(!ids.is_empty())
+        File::options().append(true).open(&self.file)?.write_all(&new)
     }
 
     /// The pictures that weren't read yet, the newest first, and how many there are in all.
@@ -284,7 +320,7 @@ impl Index {
             let _lock = self.lock();
             self.lines()?.0
         };
-        let read: HashMap<u64, u64> = lines.iter().map(|l| (l.id, l.time)).collect();
+        let read: HashMap<u64, u64> = lines.iter().filter(|l| l.text.is_some()).map(|l| (l.id, l.time)).collect();
         let mut seen = HashSet::new();
         let mut items = self.items()?;
         items.sort_by_key(|i| std::cmp::Reverse(i.unix));
@@ -296,14 +332,36 @@ impl Index {
 
     // ------------------------------------------------------------- the search
 
-    /// All texts, as `simple` makes them.
-    pub fn texts(&self) -> HashMap<u64, String> {
+    pub fn texts(&self) -> Texts {
         let lines = {
             let _lock = self.lock();
             self.lines()
         };
-        lines.map(|(l, _)| l.into_iter().map(|l| (l.id, simple(&l.text))).collect()).unwrap_or_default()
+        lines.map(|(l, _)| l.into_iter().map(|l| (l.id, Words { window: simple(&l.window), text: simple(&l.text.unwrap_or_default()) })).collect()).unwrap_or_default()
     }
+}
+
+/// One line for each picture: its window is written when it's taken, its text once it's read. What
+/// was written later counts, and an earlier line only when the picture hasn't changed since.
+fn joined(lines: impl Iterator<Item = Line>) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
+    let mut places = HashMap::new();
+    for mut l in lines {
+        let Some(n) = places.get(&l.id) else {
+            places.insert(l.id, out.len());
+            out.push(l);
+            continue;
+        };
+        let old: &mut Line = &mut out[*n];
+        if old.time == l.time {
+            l.text = l.text.or(old.text.take());
+            if l.window.is_empty() {
+                l.window = std::mem::take(&mut old.window);
+            }
+        }
+        *old = l;
+    }
+    out
 }
 
 /// When a file was last changed.
@@ -406,6 +464,14 @@ mod tests {
             path
         }
 
+        /// A new capture of a window that isn't read yet.
+        fn taken(&self, id: u64, name: &str, window: &str) -> String {
+            let path = self.picture(id, name);
+            let item = Item { window: window.into(), ..self.1.items().unwrap().into_iter().find(|i| i.id == id).unwrap() };
+            self.1.window(&item).unwrap();
+            path
+        }
+
         fn history_without(&self, id: u64) {
             let left: String = std::fs::read_to_string(&self.1.history).unwrap().lines().filter(|l| !l.contains(&format!("\"id\":{id},"))).map(|l| format!("{l}\n")).collect();
             std::fs::write(&self.1.history, left).unwrap();
@@ -414,7 +480,7 @@ mod tests {
         /// Is a word in any file of the folder, and is it found?
         fn anywhere(&self, word: &str) -> bool {
             let file = std::fs::read_dir(&self.0).unwrap().flatten().any(|e| String::from_utf8_lossy(&std::fs::read(e.path()).unwrap_or_default()).contains(word));
-            assert_eq!(file, self.1.texts().values().any(|t| t.contains(word)), "in a file, but not found, or the other way round");
+            assert_eq!(file, self.1.texts().values().any(|t| t.text.contains(word) || t.window.contains(word)), "in a file, but not found, or the other way round");
             file
         }
 
@@ -497,13 +563,62 @@ mod tests {
         std::fs::remove_file(&deleted).unwrap();
         p.history_without(3);
         // A drive that isn't there now: its text stays. (Only Windows has drives.)
-        let away = Line { id: 5, time: 1, text: "away".into() };
+        let away = Line { id: 5, time: 1, text: Some("away".into()), window: String::new() };
         writeln!(File::options().append(true).open(&p.1.file).unwrap(), "{}", serde_json::to_string(&away).unwrap()).unwrap();
         let line = serde_json::json!({"id": 5, "kind": "Image", "path": "Q:\\x\\e.png", "unix": 5});
         writeln!(File::options().append(true).open(&p.1.history).unwrap(), "{line}").unwrap();
         p.1.check().unwrap();
         assert!(!p.anywhere("secret") && p.anywhere("stays"));
         assert!(!cfg!(windows) || p.anywhere("away"));
+    }
+
+    /// A window's title goes wherever text goes, stays when the picture is read, and is never in the history.
+    #[test]
+    fn a_window_is_kept_like_text() {
+        let p = Place::new();
+        let a = p.taken(1, "a.png", "app secret a");
+        let b = p.taken(2, "b.mp4", "app secret b");
+        let c = p.taken(3, "c.png", "app secret c");
+        let d = p.taken(4, "d.png", "app stays");
+        assert!(!std::fs::read_to_string(&p.1.history).unwrap().contains("secret"));
+        let item = Item { window: "secret".into(), ..p.1.items().unwrap().remove(0) };
+        assert!(!serde_json::to_string(&item).unwrap().contains("secret"));
+        // It isn't read by that. Then it is, also for its second place in the history.
+        let unread = |p: &Place| p.1.unread().unwrap().0.iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(p.1.texts().len(), 4);
+        assert!(unread(&p).contains(&4) && unread(&p).contains(&1));
+        p.picture(5, "d.png");
+        assert!(p.1.add(&d, p.1.before(&d).unwrap(), "words").unwrap());
+        let texts = p.1.texts();
+        assert!([4, 5].iter().all(|id| texts[id].window == "app stays" && texts[id].text == "words") && !unread(&p).contains(&4));
+        // Its window written after its text: both stay. Reading it wrote no new file.
+        let n = std::fs::read_to_string(&p.1.file).unwrap().lines().count();
+        p.1.window(&Item { window: "app stays".into(), ..p.1.items().unwrap().into_iter().find(|i| i.id == 4).unwrap() }).unwrap();
+        assert!(n == 6 && p.1.texts()[&4].text == "words" && p.1.texts()[&4].window == "app stays" && !unread(&p).contains(&4));
+        // Redacted, removed from the history, and changed by another program.
+        p.1.change(&[Path::new(&a)], || std::fs::write(&a, "redacted").unwrap());
+        p.1.change(&[Path::new(&b)], || p.history_without(2));
+        p.later(&c);
+        p.1.check().unwrap();
+        assert!(!p.anywhere("secret") && p.anywhere("stays"));
+        // Changed since, and read before anybody looked: the old window isn't taken along.
+        let e = p.taken(6, "e.png", "secret e");
+        p.later(&e);
+        assert!(p.1.add(&e, p.1.before(&e).unwrap(), "new").unwrap() && !p.anywhere("secret"));
+        // Text of the picture as it was before goes from the file too.
+        assert!(p.1.add(&e, p.1.before(&e).unwrap(), "secret text").unwrap());
+        p.later(&e);
+        assert!(p.1.add(&e, p.1.before(&e).unwrap(), "new").unwrap() && !p.anywhere("secret"));
+        // A line that was cut off doesn't take the next one with it.
+        write!(File::options().append(true).open(&p.1.file).unwrap(), "{{\"id\":9,\"text\":\"secret").unwrap();
+        p.taken(7, "f.png", "app seven");
+        assert!(!p.anywhere("secret") && p.anywhere("seven") && p.anywhere("stays"));
+        // A file that isn't there, and switched off: nothing is kept.
+        let gone = Item { path: p.path("none.png"), ..item };
+        assert!(p.1.window(&gone).is_err() && !p.anywhere("secret"));
+        p.1.switch(false).unwrap();
+        p.taken(8, "g.png", "secret g");
+        assert!(!p.1.is_on() && !p.anywhere("secret") && !p.anywhere("stays"));
     }
 
     #[test]

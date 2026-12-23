@@ -365,6 +365,11 @@ impl Editor {
         (*self.original).clone()
     }
 
+    /// Is this the picture as it was opened, or was something in it covered, cut off or drawn on?
+    pub fn is_original(&self, img: &RgbaImage) -> bool {
+        *self.original == *img
+    }
+
     /// Forget the selection and any half-done drag or retyping (the shapes changed under them).
     fn drop_selection(&mut self) {
         self.selected.clear();

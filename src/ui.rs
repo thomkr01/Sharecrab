@@ -804,6 +804,15 @@ impl App {
         }
     }
 
+    /// A new capture's window, for the search.
+    fn keep_window(&mut self, item: &Item) {
+        if !item.window.is_empty() {
+            // (Without it, it's found by its name and its text.)
+            let _ = self.index.window(item);
+            self.search.stale();
+        }
+    }
+
     /// Do something that changes a picture or takes it from the history: its text goes first.
     fn change_picture<T>(&mut self, path: &Path, what: impl FnOnce() -> T) -> T {
         let name = tasks::one_name(path);
@@ -1221,6 +1230,7 @@ impl App {
                         self.full_told = None;
                     }
                     history::append(&item);
+                    self.keep_window(&item);
                     // Saved over one that was there.
                     let same: Vec<String> = self.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&item.path)).map(|i| i.path.clone()).collect();
                     if !same.is_empty() {
@@ -1606,6 +1616,7 @@ impl App {
             width: 0,
             height: 0,
             bytes: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+            window: String::new(),
         };
         history::append(&item);
         self.items.insert(0, item.clone());
@@ -2535,11 +2546,13 @@ impl App {
         use crate::editor::Outcome;
         match out {
             Outcome::Done(img) => {
-                let (pending, source, edited) = {
+                let (pending, source, edited, original) = {
                     let e = ed.read(cx);
-                    (e.pending.clone(), e.source.clone(), e.unsaved())
+                    (e.pending.clone(), e.source.clone(), e.unsaved(), e.is_original(img))
                 };
-                if let Some(p) = pending {
+                if let Some(mut p) = pending {
+                    // (Not `edited`: that's no longer so once a copy was saved or uploaded.)
+                    p.info.edited = !original;
                     // A new capture: now run the rest of the after-capture steps with the drawing in it.
                     self.finish_capture(p, img.clone(), edited);
                     false
@@ -2792,7 +2805,8 @@ impl App {
         }
         loop {
             if let Some(ed) = self.editor.clone().filter(|e| e.read(cx).at_stake()) {
-                let (img, pending) = ed.update(cx, |ed, _| (ed.finish(), ed.pending.clone().unwrap_or_else(|| as_it_is(""))));
+                let (img, mut pending) = ed.update(cx, |ed, _| (ed.finish(), ed.pending.clone().unwrap_or_else(|| as_it_is(""))));
+                pending.info.edited = !ed.read(cx).is_original(&img);
                 self.save_at_exit(img, crate::editor::Pending { source: "Edited".into(), ..pending }, cx);
             }
             if !self.next_editor(cx) {
@@ -2841,8 +2855,10 @@ impl App {
             width: img.width(),
             height: img.height(),
             bytes: bytes.len() as u64,
+            window: info.window(),
         };
         history::append(&item);
+        self.keep_window(&item);
         self.items.insert(0, item.clone());
         Ok((item, says))
     }
@@ -4485,7 +4501,7 @@ mod home {
             search_field("filter", &self.filter, "Search names, text and dates", Some(width), App::with(cx, |app, t, _, _| app.filter = t))
         }
 
-        /// The items the search finds, newest first (their places in the list).
+        /// The items the search finds, as `textsearch::found` puts them (their places in the list).
         fn found(&mut self, cx: &mut Context<Self>) -> std::rc::Rc<Vec<usize>> {
             let filter = self.filter.clone();
             self.found_for(&filter, cx)
@@ -4499,7 +4515,7 @@ mod home {
                     in_background(cx, move || Some(index.texts()), move |app, texts, _| app.search.loaded(since, texts));
                 }
             }
-            self.search.find(filter, &self.items, self.items.1)
+            self.search.find(filter, &[], &self.items, self.items.1)
         }
 
         /// How many are shown, of how many.
@@ -5917,7 +5933,7 @@ mod pages {
                 5 => {
                     let (n, all) = self.read;
                     let read = if s.search_pictures && n < all { format!(" {n} of {all} read.") } else { String::new() };
-                    let search = format!("Read on this PC. Nothing is sent.{read}");
+                    let search = format!("Read and kept on this PC, with the title of a new capture's window. Nothing is sent.{read}");
                     let scale = num("ocr-scale", s.ocr_scale as f64, 1.0..=4.0, App::put(cx, |s, v: f64| s.ocr_scale = v as f32)).step(0.5).suffix("×");
                     div()
                         .child(card("\u{E8D2}", "Language", "Like en, de, fr or ja; empty reads in Windows' own language.", field("ocr-language", s.ocr_language.clone(), App::put(cx, |s, v| s.ocr_language = v)).width(90.0)))
@@ -7440,6 +7456,7 @@ mod dialogs {
                         width: 0,
                         height: 0,
                         bytes: std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0),
+                        window: String::new(),
                     };
                     shared.send(Event::Captured(item.clone()));
                     tasks::start_upload(shared, item);

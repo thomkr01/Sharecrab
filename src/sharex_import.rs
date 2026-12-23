@@ -898,6 +898,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                     width: 0,
                     height: 0,
                     bytes: len,
+                    window: String::new(),
                 });
                 added += 1;
             }
@@ -1125,6 +1126,7 @@ fn read_history(db: &[u8]) -> Result<Vec<Item>, String> {
                 width: 0,
                 height: 0,
                 bytes,
+                window: String::new(),
             });
         }
         Ok(out)
@@ -1306,7 +1308,7 @@ mod tests {
     fn keeps_what_was_done_meanwhile() {
         let item = |id: u64, path: &str, url: &str| Item {
             id, kind: Kind::Image, path: path.into(), time: String::new(), unix: id, url: url.into(),
-            uploads: Vec::new(), source: String::new(), width: 0, height: 0, bytes: 0,
+            uploads: Vec::new(), source: String::new(), width: 0, height: 0, bytes: 0, window: String::new(),
         };
         let from = (Settings::default(), vec![item(3, "c", ""), item(2, "b", ""), item(1, "a", "")]);
         let mut out = Outcome {
