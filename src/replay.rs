@@ -1513,9 +1513,12 @@ mod tests {
             true
         }
         fn draw(&mut self) -> Option<ID3D11Texture2D> {
-            let lit = open(&self.knobs.clock).as_ref().is_some_and(|c| c.ticks() % SECOND < SECOND / 10);
+            // How bright the flash is says how long after its second this picture was taken (1 step
+            // for 2 ms, 255 is on the dot): a busy PC takes some late, and `watch` allows for that.
+            let into = open(&self.knobs.clock).as_ref().map(|c| c.ticks() % SECOND).filter(|t| *t < SECOND / 10);
+            let level = into.map_or(20, |t| 255 - (t / (SECOND / 500)) as u8);
             let (w, h) = self.size;
-            self.painter.upload(&self.picture, &vec![if lit { 255 } else { 20 }; (w * h * 4) as usize], w);
+            self.painter.upload(&self.picture, &vec![level; (w * h * 4) as usize], w);
             let tex = self.painter.video_texture(w, h)?;
             self.painter.to_video(&self.picture, &tex, w, h).then_some(tex)
         }
@@ -1566,13 +1569,11 @@ mod tests {
         let to = dir.join("a.mp4");
         let from = Instant::now();
         let saver = r.saver();
-        let first = std::thread::spawn({
-            let to = to.clone();
-            move || save(&saver, &to)
-        });
-        std::thread::sleep(Duration::from_millis(30));
-        assert!(r.saver().save_or(&to, &[]).unwrap_err().contains("still being saved"));
-        let first = first.join().unwrap();
+        // While one save goes, another is turned away.
+        let going = open(&SAVING);
+        assert!(saver.save_or(&to, &[]).unwrap_err().contains("still being saved"));
+        drop(going);
+        let first = save(&saver, &to);
         println!("saved in {:.2} s", from.elapsed().as_secs_f64());
         assert_eq!((first.path.clone(), first.width, first.height), (to.clone(), 640, 360));
         let s = watch(&to);
@@ -1636,6 +1637,8 @@ mod tests {
         let s = watch(&clip);
         println!("{s:.3?}");
         assert!(s.flashes.len() >= 5 && s.apart < 0.04, "{s:?}");
+        // The PC's sound is there to the end, also with the microphone gone.
+        assert!(s.length - s.heard < 0.05, "{s:?}");
         // How loud it is between the tones (0.3 s to 0.8 s of each second).
         let _session = mf::Session::start().unwrap();
         let mut hum = [0i32; 6];
@@ -1769,25 +1772,30 @@ mod tests {
         flashes: Vec<f64>,
         tones: Vec<f64>,
         apart: f64,
+        /// Where the sound ends.
+        heard: f64,
     }
 
     fn watch(clip: &Path) -> Seen {
-        let mut s = Seen { length: 0.0, pictures: 0, first: 9.0, flashes: Vec::new(), tones: Vec::new(), apart: 0.0 };
+        let mut s = Seen { length: 0.0, pictures: 0, first: 9.0, flashes: Vec::new(), tones: Vec::new(), apart: 0.0, heard: 0.0 };
         let _session = mf::Session::start().unwrap();
         s.length = mf::duration(clip).unwrap() as f64 / 1e7;
-        let (mut lit, mut quiet) = (false, 0usize);
+        let (mut lit, mut quiet, mut late) = (false, 0usize, Vec::new());
         mf::play_for(&Default::default(), clip, 0.0, |t, o| {
             match o {
                 crate::playback::Output::Picture { width, bgra, .. } => {
                     s.pictures += 1;
                     s.first = s.first.min(t);
-                    let now = bgra[(width as usize * 100 + 500) * 4] > 200;
+                    let level = bgra[(width as usize * 100 + 500) * 4];
+                    let now = level > 200;
                     if now && !lit {
                         s.flashes.push(t);
+                        late.push(f64::from(255 - level) * 0.002);
                     }
                     lit = now;
                 }
                 crate::playback::Output::Sound(a) => {
+                    s.heard = s.heard.max(t + (a.samples.len() / 2) as f64 / f64::from(RATE));
                     for (i, v) in a.samples.chunks(2).enumerate() {
                         if v[0].unsigned_abs() > 3000 {
                             if quiet > 24_000 {
@@ -1805,8 +1813,8 @@ mod tests {
         })
         .unwrap();
         // (A flash or a tone the clip begins with has nothing before it.)
-        let off = |f: &f64| s.tones.iter().map(|t| (t - f).abs()).fold(9.0, f64::min);
-        s.apart = s.flashes.iter().filter(|f| **f > 0.6).map(off).fold(0.0, f64::max);
+        let off = |(f, late): (&f64, &f64)| s.tones.iter().map(|t| (t + late - f).abs()).fold(9.0, f64::min);
+        s.apart = s.flashes.iter().zip(&late).filter(|(f, _)| **f > 0.6).map(off).fold(0.0, f64::max);
         s
     }
 }
