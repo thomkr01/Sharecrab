@@ -309,6 +309,51 @@ pub fn working() -> bool {
     WORKING.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
+/// The files something is busy with now: open in the editor, being uploaded, deleted, made smaller or
+/// moved.
+static IN_USE: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+
+/// As long as this is kept, the file isn't moved or made smaller.
+pub struct InUse(u64);
+
+impl InUse {
+    /// Several can use a file at once.
+    pub fn start(file: &Path) -> InUse {
+        Self::add(&mut IN_USE.lock().unwrap_or_else(|e| e.into_inner()), file)
+    }
+
+    /// Only when nothing else uses it.
+    pub fn alone(file: &Path) -> Option<InUse> {
+        let mut list = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
+        let name = one_name(file);
+        (!list.iter().any(|(f, _)| *f == name)).then(|| Self::add(&mut list, file))
+    }
+
+    fn add(list: &mut Vec<(String, u64)>, file: &Path) -> InUse {
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        list.push((one_name(file), id));
+        InUse(id)
+    }
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        IN_USE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, id)| *id != self.0);
+    }
+}
+
+#[cfg(test)]
+pub fn in_use(file: &Path) -> bool {
+    let name = one_name(file);
+    IN_USE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(f, _)| *f == name)
+}
+
+/// The same for each way to write a path: small and capital letters, and both slashes, are alike.
+pub fn one_name(file: &Path) -> String {
+    file.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
 /// Wait for that work, 3 minutes at most.
 pub fn finish_work() {
     let since = std::time::Instant::now();
@@ -1270,7 +1315,9 @@ pub fn start_upload(shared: Arc<Shared>, item: Item) {
 
 /// Upload; `delete_after`: the file is deleted from this PC once it's uploaded.
 pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
+    let used = InUse::start(Path::new(&item.path));
     spawn(move || {
+        let _used = used;
         let s = shared.settings();
         shared.send(Event::Status(format!("Uploading {} to {}…", item.file_name(), s.service.short())));
         match crate::upload::send(&s, Path::new(&item.path)) {
@@ -1338,6 +1385,22 @@ pub fn open_url(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_in_use_until_the_last_is_done() {
+        let file = std::env::temp_dir().join("Sharecrab-In-Use.png");
+        let same = PathBuf::from(file.to_string_lossy().to_uppercase().replace('\\', "/"));
+        assert!(!in_use(&file));
+        let (editor, upload) = (InUse::start(&file), InUse::start(&same));
+        assert!(in_use(&same) && InUse::alone(&file).is_none());
+        drop(editor);
+        assert!(in_use(&file) && InUse::alone(&file).is_none());
+        drop(upload);
+        let alone = InUse::alone(&file);
+        assert!(alone.is_some() && InUse::alone(&same).is_none());
+        drop(alone);
+        assert!(!in_use(&file));
+    }
 
     /// Sharing a link: each of the services gets the link, made safe for an address;
     /// a custom address takes it where {url} is; Pushbullet sends instead of opening a page.

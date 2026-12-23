@@ -2075,6 +2075,7 @@ impl App {
         }
         self.opening += 1;
         let path = p.to_path_buf();
+        let used = tasks::InUse::start(p);
         let job = cx.background_spawn({
             let path = path.clone();
             async move { crate::viewer::still(&path) }
@@ -2086,6 +2087,7 @@ impl App {
                 app.opened(&path, img, cx);
                 cx.notify();
             });
+            drop(used);
         })
         .detach();
     }
@@ -4311,11 +4313,13 @@ mod home {
         pub(super) fn delete_asked(&mut self, yes: bool, cx: &mut Context<Self>) {
             let Some((gone, it)) = self.deleting.take().filter(|_| yes) else { return };
             let (owner, id) = (self.hwnd, it.id);
+            let used = tasks::InUse::start(Path::new(&it.path));
             match gone {
                 Gone::Entry => self.remove_item(id, cx),
                 Gone::Online => self.delete_online(it, cx),
                 // The file leaves the list once it's gone, unless its line holds what deletes its upload.
                 Gone::File => in_background(cx, move || crate::viewer::recycle(Path::new(&it.path), owner).then_some(()), move |app, (), cx| {
+                    drop(used);
                     if app.items.iter().any(|i| i.id == id && !i.deletable()) {
                         app.remove_item(id, cx);
                     }

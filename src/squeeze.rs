@@ -39,7 +39,7 @@ pub fn later(shared: &Arc<Shared>, id: u64, path: &Path) {
     let Ok(mut q) = QUEUE.lock() else { return };
     let tx = q.get_or_insert_with(|| {
         let (tx, rx) = std::sync::mpsc::channel::<(u64, PathBuf)>();
-        let shared = shared.clone();
+        let (shared, again) = (shared.clone(), tx.clone());
         let _ = std::thread::Builder::new().name("squeeze".into()).spawn(move || {
             lowest_priority();
             for (id, path) in rx {
@@ -48,6 +48,11 @@ pub fn later(shared: &Arc<Shared>, id: u64, path: &Path) {
                 while crate::gamecap::fullscreen_foreground().is_some() {
                     std::thread::sleep(Duration::from_secs(5));
                 }
+                // In the editor, or being uploaded or moved: later.
+                let Some(_alone) = crate::tasks::InUse::alone(&path) else {
+                    let _ = again.send((id, path));
+                    continue;
+                };
                 if let Some(bytes) = squeeze_file(&path) {
                     shared.send(Event::Shrunk { id, bytes });
                 }
