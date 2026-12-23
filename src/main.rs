@@ -144,6 +144,7 @@ mod mp4meta;
 #[cfg(windows)]
 mod toast;
 mod upload;
+mod videothumb;
 #[cfg(windows)]
 mod vidtools;
 mod webcam;

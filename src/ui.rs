@@ -4054,6 +4054,9 @@ pub(crate) mod capture_review {
     }
 }
 
+mod parts;
+use parts::with_length;
+
 mod home {
     //! The menu, the gallery, the history and the messages in the corner.
 
@@ -4518,7 +4521,7 @@ mod home {
             let (pic_w, pic_h) = (w - 6.0, h - 29.0);
             let missing = self.gone.contains(&it.path);
             let mut shown = None;
-            if it.kind == Kind::Image && !missing {
+            if matches!(it.kind, Kind::Image | Kind::Video) && !missing {
                 if let Some(Thumb::Ready(pic)) = self.thumbs.get(&it.path, pic_w.max(pic_h) * window.scale_factor()) {
                     let [iw, ih] = pic.size.map(|v| v as f32);
                     let k = (pic_w / iw).min(pic_h / ih);
@@ -4527,7 +4530,7 @@ mod home {
             }
             let inside = div().relative().w(px(pic_w)).h(px(pic_h)).flex().flex_col().items_center().justify_center();
             let inside = match shown {
-                Some(pic) => inside.child(pic),
+                Some(pic) => inside.child(super::with_length(pic, self.thumbs.facts(&it.path))),
                 None => {
                     let (glyph, says) = match it.kind {
                         _ if missing => ("⚠", "File moved or deleted"),

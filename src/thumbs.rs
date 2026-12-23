@@ -1,8 +1,10 @@
 //! Small pictures for the grid, made on a background thread so the window never stalls.
 //! Each one is kept on disk once made (lossless WebP in the data folder's Thumbnails), so
 //! opening the history again reads a small file instead of decoding every full screenshot.
+//! A video's is its first picture, with its length and size kept beside it.
 
 use crate::icons::{Pic, Wake};
+use crate::videothumb::{self, Facts};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
@@ -18,9 +20,16 @@ pub struct Thumbs {
     order: VecDeque<(u32, String)>,
     pixels: usize,
     pending: HashSet<(u32, String)>,
+    /// Of the videos whose picture was made or read.
+    facts: HashMap<String, Facts>,
     tx: Sender<(u32, String)>,
-    rx: Receiver<((u32, String), Option<Pic>)>,
+    /// Videos have a thread of their own: they're slow to read, and one at a time takes little memory.
+    videos: Sender<(u32, String)>,
+    rx: Receiver<Made>,
 }
+
+/// A small picture as a thread made it.
+type Made = ((u32, String), Option<(Pic, Option<Facts>)>);
 
 /// The usual size of the small pictures, and the bigger ones kept for sharp gallery pictures.
 const MAX_SIDE: u32 = 420;
@@ -34,22 +43,57 @@ const MAX_ON_DISK: usize = 3000;
 /// changed since, otherwise made from the file and stored.
 fn make(path: &str, side: u32) -> Option<image::RgbaImage> {
     let cached = cache_file(path, side);
+    let video = videothumb::is_video(path.as_ref());
     if let Some(c) = &cached {
-        if let Ok(i) = image::open(c) {
+        // (A video's counts only with its facts.)
+        if let Some(i) = (!video || kept_facts(c).is_some()).then(|| image::open(c).ok()).flatten() {
             return Some(i.to_rgba8());
         }
     }
-    let full = image::DynamicImage::from(crate::imgtools::open(std::path::Path::new(path)).ok()?);
+    let (full, facts) = if video {
+        let (picture, facts) = videothumb::read(path.as_ref())?;
+        (image::DynamicImage::from(picture), Some(facts))
+    } else {
+        (image::DynamicImage::from(crate::imgtools::open(std::path::Path::new(path)).ok()?), None)
+    };
     // Never bigger than the picture itself; shrunk with a good filter.
     let t = if full.width() <= side && full.height() <= side { full } else { full.resize(side, side, image::imageops::FilterType::Lanczos3) }.into_rgba8();
     if let Some(c) = cached {
-        let _ = store(&c, &t);
+        if store(&c, &t).is_ok() {
+            if let Some(facts) = facts {
+                let _ = std::fs::write(c.with_extension("video"), facts.to_line());
+            }
+        }
         // The picture changed while it was read: this one would never be found again.
         if cache_file(path, side).as_ref() != Some(&c) {
-            let _ = std::fs::remove_file(&c);
+            remove_kept(&c);
         }
     }
     Some(t)
+}
+
+/// The facts kept beside a video's small picture.
+fn kept_facts(picture: &std::path::Path) -> Option<Facts> {
+    Facts::from_line(&std::fs::read_to_string(picture.with_extension("video")).ok()?)
+}
+
+fn remove_kept(picture: &std::path::Path) {
+    let _ = std::fs::remove_file(picture);
+    let _ = std::fs::remove_file(picture.with_extension("video"));
+}
+
+/// A thread that makes the small pictures asked for, one after the other.
+fn maker(name: String, jobs: std::sync::Arc<std::sync::Mutex<Receiver<(u32, String)>>>, done: Sender<Made>, wake: Wake) {
+    std::thread::Builder::new()
+        .name(name)
+        .spawn(move || loop {
+            let job = jobs.lock().ok().and_then(|r| r.recv().ok());
+            let Some((side, path)) = job else { break };
+            let img = make(&path, side).map(|t| (Pic::new(&t), cache_file(&path, side).and_then(|c| kept_facts(&c))));
+            let _ = done.send(((side, path), img));
+            wake.wake();
+        })
+        .ok();
 }
 
 fn cache_dir() -> std::path::PathBuf {
@@ -83,7 +127,7 @@ fn cache_name(path: &str, size: u64, changed: std::time::SystemTime, side: u32) 
 /// Delete the kept small pictures of a file that was there with this size and changed time.
 pub fn forget_kept(path: &str, size: u64, changed: std::time::SystemTime) {
     for side in SIZES {
-        let _ = std::fs::remove_file(cache_dir().join(cache_name(path, size, changed, side)));
+        remove_kept(&cache_dir().join(cache_name(path, size, changed, side)));
     }
 }
 
@@ -99,8 +143,8 @@ pub fn keep_only(paths: &[String]) {
     for e in std::fs::read_dir(cache_dir()).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         // (Only files named as they are here.)
-        let ours = name.split_once('.').is_some_and(|(n, end)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()) && ["webp", "tmp"].contains(&end));
-        if ours && !fit.contains(&name) {
+        let ours = name.split_once('.').filter(|(n, end)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()) && ["webp", "video", "tmp"].contains(end));
+        if ours.is_some_and(|(n, end)| end == "tmp" || !fit.contains(&format!("{n}.webp"))) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -150,25 +194,20 @@ fn pixels(p: &Pic) -> usize {
 impl Thumbs {
     pub fn new(wake: Wake) -> Thumbs {
         let (tx, job_rx) = channel::<(u32, String)>();
+        let (videos, video_rx) = channel::<(u32, String)>();
         let (done_tx, rx) = channel();
         let job_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));
         let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
         for n in 0..workers {
-            let job_rx = job_rx.clone();
-            let done_tx = done_tx.clone();
-            let wake = wake.clone();
-            std::thread::Builder::new()
-                .name(format!("thumbnails-{n}"))
-                .spawn(move || loop {
-                    let job = job_rx.lock().ok().and_then(|r| r.recv().ok());
-                    let Some((side, path)) = job else { break };
-                    let img = make(&path, side).map(|t| Pic::new(&t));
-                    let _ = done_tx.send(((side, path), img));
-                    wake.wake();
-                })
-                .ok();
+            maker(format!("thumbnails-{n}"), job_rx.clone(), done_tx.clone(), wake.clone());
         }
-        Thumbs { map: HashMap::new(), sharp: false, order: VecDeque::new(), pixels: 0, pending: HashSet::new(), tx, rx }
+        maker("video-thumbnails".into(), std::sync::Arc::new(std::sync::Mutex::new(video_rx)), done_tx, wake);
+        Thumbs { map: HashMap::new(), sharp: false, order: VecDeque::new(), pixels: 0, pending: HashSet::new(), facts: HashMap::new(), tx, videos, rx }
+    }
+
+    /// A video's length and size, once its small picture is there.
+    pub fn facts(&self, path: &str) -> Option<Facts> {
+        self.facts.get(path).copied()
     }
 
     /// Take in the ones made since the last time. Not `shown`: nobody looks, they're let go again.
@@ -179,7 +218,10 @@ impl Thumbs {
                 continue;
             }
             let t = match img {
-                Some(pic) => {
+                Some((pic, facts)) => {
+                    if let Some(facts) = facts {
+                        self.facts.insert(key.1.clone(), facts);
+                    }
                     self.pixels += pixels(&pic);
                     Thumb::Ready(pic)
                 }
@@ -203,7 +245,8 @@ impl Thumbs {
         let key = (side, path.to_string());
         if !self.map.contains_key(&key) && !self.pending.contains(&key) {
             self.pending.insert(key.clone());
-            let _ = self.tx.send(key.clone());
+            let to = if videothumb::is_video(path.as_ref()) { &self.videos } else { &self.tx };
+            let _ = to.send(key.clone());
         }
         if self.map.contains_key(&key) {
             return self.map.get(&key);
@@ -224,6 +267,7 @@ impl Thumbs {
     }
 
     pub fn forget(&mut self, path: &str, cx: &mut gpui::App) {
+        self.facts.remove(path);
         for s in SIZES {
             if let Some(Thumb::Ready(old)) = self.map.remove(&(s, path.to_string())) {
                 self.pixels = self.pixels.saturating_sub(pixels(&old));
