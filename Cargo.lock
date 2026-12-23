@@ -3082,6 +3082,7 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "windows",
+ "windows-core",
  "windows-sys 0.60.2",
  "winresource",
  "zip",
