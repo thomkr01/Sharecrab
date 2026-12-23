@@ -1,0 +1,265 @@
+//! A menu at the pointer, over whatever is on the screen. X11 tells where the pointer is, and the menu is
+//! a small window there. Wayland tells it only to a window under the pointer: a see-through one covers
+//! each screen, and the menu is drawn in the one that hears of the pointer.
+
+use super::over;
+use super::window::{for_desktop, pressed_outside, take_keys};
+use crate::icons::{pal, row, text_font, MENU_LINE};
+use crate::style::{ROUND, ROUND_SMALL, SPACE_M, SPACE_S, SPACE_XS};
+use gpui::{canvas, div, point, prelude::*, px, AnyWindowHandle, App, AsyncApp, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, SharedString, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
+use sharecrab_linux::screens;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+type Told = async_channel::Sender<Option<usize>>;
+
+/// The menu that is open.
+static OPEN: Mutex<Option<Told>> = Mutex::new(None);
+
+/// Closes the menu that is open, if there is one, as Esc does. From any thread.
+pub fn call_off() {
+    if let Some(open) = OPEN.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        let _ = open.try_send(None);
+    }
+}
+
+/// How long to wait for the pointer: it can be hidden, or there is none.
+const NO_POINTER: Duration = Duration::from_millis(400);
+
+struct Menu {
+    /// An empty one is a line between the others.
+    lines: Vec<SharedString>,
+    /// Its upper left corner in the window. None: the pointer isn't here.
+    at: Option<Point<Pixels>>,
+    lit: Option<usize>,
+    size: Size<Pixels>,
+    /// The window is no bigger than the menu.
+    fits: bool,
+    told: Told,
+    focus: FocusHandle,
+    /// Looks for clicks elsewhere, until the menu goes.
+    _clicks: Option<gpui::Task<()>>,
+}
+
+const GAP: f32 = 2.0 * SPACE_XS + 1.0;
+
+fn height_of(line: &str) -> f32 {
+    if line.is_empty() { GAP } else { MENU_LINE }
+}
+
+fn size_of(lines: &[SharedString], cx: &App) -> Size<Pixels> {
+    let texts = cx.text_system();
+    let font = texts.resolve_font(&gpui::font(text_font()));
+    let letter = |c| texts.advance(font, px(crate::icons::BODY), c).map_or(0.0, |a| a.width.into());
+    let widest = lines.iter().map(|l| l.chars().map(letter).sum::<f32>()).fold(0.0, f32::max);
+    let around = 2.0 * (SPACE_S + 1.0);
+    let wide = (widest + 2.0 * SPACE_M).ceil().max(150.0);
+    gpui::size(px(wide + around), px(lines.iter().map(|l| height_of(l)).sum::<f32>() + around))
+}
+
+/// Shows these lines and waits for the person. The number of the chosen one, or None. `at`: where the
+/// menu goes instead of to the pointer, in the desktop's units.
+pub async fn choose(lines: Vec<SharedString>, at: Option<(i32, i32)>, cx: &mut AsyncApp) -> Option<usize> {
+    let (told, chosen) = async_channel::bounded(1);
+    *OPEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(told.clone());
+    let opened = if over::on_x11() { at_pointer(lines, at, told, cx).await } else { over_each_screen(lines, told, cx).await };
+    let chosen = match &opened {
+        Ok(_) => chosen.recv().await.ok().flatten(),
+        Err(e) => {
+            crate::applog::line(&format!("Error: the menu couldn't be opened: {e:#}"));
+            None
+        }
+    };
+    for window in opened.unwrap_or_default() {
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+    }
+    chosen
+}
+
+async fn open(lines: Vec<SharedString>, told: Told, options: WindowOptions, at: Option<Point<Pixels>>, cx: &mut AsyncApp) -> gpui::Result<gpui::WindowHandle<Menu>> {
+    let options = WindowOptions { window_background: WindowBackgroundAppearance::Transparent, titlebar: None, is_resizable: false, is_minimizable: false, ..options };
+    cx.open_window(options, move |window, cx| {
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            // (The window went with its screen.)
+            cx.on_release(|menu: &mut Menu, _| {
+                let _ = menu.told.try_send(None);
+            })
+            .detach();
+            Menu { size: size_of(&lines, cx), lines, at, lit: None, fits: at.is_some(), told, focus, _clicks: None }
+        })
+    })
+    .await
+}
+
+async fn at_pointer(lines: Vec<SharedString>, at: Option<(i32, i32)>, told: Told, cx: &mut AsyncApp) -> gpui::Result<Vec<AnyWindowHandle>> {
+    let options = for_desktop(WindowOptions { kind: WindowKind::PopUp, ..Default::default() });
+    let window = open(lines, told, options, Some(Point::default()), cx).await?;
+    let size = window.read_with(cx, |menu, _| menu.size)?;
+    let (x, y) = at.map_or_else(sharecrab_linux::windows::pointer, Ok)?;
+    over::put(window.into(), Some((x, y)), move |_| size, cx, |screen, size, k| {
+        // On the screen, also when the pointer is near its right or lower edge.
+        let s = &screen.place;
+        let most = ((s.x + s.width as i32) as f32 - f32::from(size.width) * k, (s.y + s.height as i32) as f32 - f32::from(size.height) * k);
+        ((x as f32).min(most.0), (y as f32).min(most.1))
+    })
+    .await;
+    window.update(cx, |menu, window, cx| {
+        take_keys(window);
+        // A click anywhere else takes the keys, and the menu goes. (Not before it had them: X11 can
+        // report them as lost while they are still on their way.)
+        let mut had_keys = false;
+        cx.observe_window_activation(window, move |menu, window, _| {
+            if window.is_window_active() {
+                had_keys = true;
+            } else if had_keys {
+                let _ = menu.told.try_send(None);
+            }
+        })
+        .detach();
+        // Nor does a click on a desktop that no program draws take the keys.
+        let (place, scale) = (window.bounds(), window.scale_factor());
+        let place = Bounds { size, ..place };
+        menu._clicks = Some(cx.spawn(async move |menu, cx| {
+            if pressed_outside(place, scale).await {
+                let _ = menu.update(cx, |menu, _| menu.told.try_send(None));
+            }
+        }));
+    })?;
+    Ok(vec![window.into()])
+}
+
+async fn over_each_screen(lines: Vec<SharedString>, told: Told, cx: &mut AsyncApp) -> gpui::Result<Vec<AnyWindowHandle>> {
+    use gpui::layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions};
+    let screens = screens::list()?;
+    let mut windows = Vec::new();
+    for screen in &screens {
+        let display = cx.update(|cx| sharecrab_picker::display_of(screen, cx))?;
+        let layer = LayerShellOptions { namespace: "sharecrab-menu".into(), anchor: Anchor::all(), exclusive_zone: Some(px(-1.0)), keyboard_interactivity: KeyboardInteractivity::Exclusive, ..Default::default() };
+        let options = WindowOptions { kind: WindowKind::LayerShell(layer), window_bounds: Some(WindowBounds::Windowed(Bounds::default())), display_id: Some(display), ..Default::default() };
+        windows.push(open(lines.clone(), told.clone(), options, None, cx).await?);
+    }
+    let all = windows.clone();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(NO_POINTER).await;
+        let has = |w: &gpui::WindowHandle<Menu>, cx: &mut AsyncApp| w.read_with(cx, |menu, _| menu.at.is_some()).unwrap_or(false);
+        if !all.iter().any(|w| has(w, cx)) {
+            if let Some(first) = all.first() {
+                let _ = first.update(cx, |menu, window, cx| {
+                    let (all, own) = (window.viewport_size(), menu.size);
+                    menu.show(point((all.width - own.width) / 2.0, (all.height - own.height) / 2.0), window, cx);
+                });
+            }
+        }
+    })
+    .detach();
+    Ok(windows.into_iter().map(Into::into).collect())
+}
+
+impl Menu {
+    /// The pointer is here. The menu stays where it was first.
+    fn show(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        if self.at.is_none() {
+            let room = window.viewport_size();
+            let within = |at: Pixels, room: Pixels, own: Pixels| at.min(room - own).max(px(0.0)).round();
+            self.at = Some(point(within(at.x, room.width, self.size.width), within(at.y, room.height, self.size.height)));
+            cx.notify();
+        }
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        let count = self.lines.len();
+        let next = |from: usize, step: usize| (1..=count).map(|n| (from + n * step) % count).find(|i| !self.lines[*i].is_empty());
+        match e.keystroke.key.as_str() {
+            "escape" => self.done(None),
+            "enter" | "space" if self.lit.is_some() => self.done(self.lit),
+            "down" => self.lit = next(self.lit.unwrap_or(count - 1), 1),
+            "up" => self.lit = next(self.lit.unwrap_or(0), count - 1),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn done(&self, chosen: Option<usize>) {
+        let _ = self.told.try_send(chosen);
+    }
+
+    fn line(&self, i: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = pal();
+        let line = self.lines[i].clone();
+        if line.is_empty() {
+            return div().flex_none().h(px(1.0)).my(px(SPACE_XS)).bg(p.button_hover).into_any_element();
+        }
+        row()
+            .id(i)
+            .flex_none()
+            .h(px(MENU_LINE))
+            .px(px(SPACE_M))
+            .rounded(px(ROUND_SMALL))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .when(self.lit == Some(i), |d| d.bg(p.button))
+            // The pointer and the keys light the same line.
+            .on_mouse_move(cx.listener(move |menu, _, _, cx| {
+                if menu.lit != Some(i) {
+                    menu.lit = Some(i);
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |menu, _, _, _| menu.done(Some(i))))
+            .child(line)
+            .into_any_element()
+    }
+}
+
+impl Render for Menu {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal();
+        let lines: Vec<_> = (0..self.lines.len()).map(|i| self.line(i, cx)).collect();
+        let menu = self.at.map(|at| {
+            div()
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .w(self.size.width)
+                .h(self.size.height)
+                .occlude()
+                .flex()
+                .flex_col()
+                .p(px(SPACE_S))
+                .bg(p.window)
+                .border_1()
+                .border_color(p.button_hover)
+                // (A window on X11 can have no see-through corners everywhere.)
+                .when(!self.fits, |d| d.rounded(px(ROUND)))
+                .text_color(p.text)
+                .children(lines)
+        });
+        let elsewhere = |button| (button, cx.listener(|menu: &mut Self, _: &gpui::MouseDownEvent, _, _| menu.done(None)));
+        let ((left, on_left), (right, on_right)) = (elsewhere(MouseButton::Left), elsewhere(MouseButton::Right));
+        let this = cx.entity().downgrade();
+        div()
+            .size_full()
+            .font_family(text_font())
+            .text_size(px(crate::icons::BODY))
+            .line_height(px(18.0))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|menu, e, _, cx| menu.key(e, cx)))
+            .on_mouse_down(left, on_left)
+            .on_mouse_down(right, on_right)
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        window.on_mouse_event(move |e: &gpui::MouseMoveEvent, _, window, cx| {
+                            let _ = this.update(cx, |menu, cx| menu.show(e.position, window, cx));
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .children(menu)
+    }
+}

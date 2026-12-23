@@ -3,7 +3,7 @@
 
 pub use crate::replay::most_megabytes as replay_megabytes;
 pub use super::rulerbar::ruler_open;
-pub use super::screens::{highlighter_on, toolbar_open};
+pub use super::screens::{highlighter_on, toggle_toolbar, toolbar_open, toolbar_place};
 use crate::actions::{self, do_action, fixed_region, finish, finish_with, now_or_later, open_main, set_busy, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
 pub use crate::actions::{auto_capture_on, busy};
 use crate::capture::{self, Rect};
@@ -390,7 +390,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
     // The actions toolbar, when it was open last time.
     let s = shared.settings();
     if s.toolbar_open {
-        crate::screens::toggle_toolbar(s.toolbar_actions.clone(), s.toolbar_place);
+        toggle_toolbar(s.toolbar_actions.clone(), s.toolbar_place);
     }
     look_after_replay(true);
 
@@ -1506,17 +1506,6 @@ pub fn own_action(shared: &Arc<Shared>, action: Action, from_ui: bool, recording
             }
             Action::MonitorTest => crate::screens::monitor_test(),
             Action::MouseHighlighter => crate::screens::toggle_highlighter(),
-            Action::ActionsToolbar => {
-                let s = shared.settings();
-                let was = crate::screens::toolbar_place();
-                crate::screens::toggle_toolbar(s.toolbar_actions.clone(), s.toolbar_place);
-                if let Ok(mut st) = shared.settings.lock() {
-                    st.toolbar_open = was.is_none();
-                    if was.is_some() {
-                        st.toolbar_place = was;
-                    }
-                }
-            }
             Action::RulerBar => {
                 if !from_ui && !crate::rulerbar::ruler_open() && crate::gamecap::fullscreen_foreground().is_some() && shared.settings().never_leave_fullscreen {
                     message("Ruler bar", "It opens once the game isn't fullscreen (it would take the game out of fullscreen).");

@@ -1,0 +1,191 @@
+//! Windows that lie over all others: pinned pictures, the actions toolbar and the ruler bar. X11 lets a
+//! window say so itself. On Wayland they are layers, which Sway and KDE have. GNOME hasn't, but it has an
+//! X server for older programs, and such a window of that one lies over all others too.
+//!
+//! The desktop counts in units: pixels on X11, the pixels of a screen at 100 % for layers.
+
+use super::window::for_desktop;
+use gpui::{point, px, App, AsyncApp, Bounds, DisplayId, Pixels, Point, Render, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions};
+use sharecrab_linux::{screens, windows, Above, Can, Screen};
+use sharecrab_picker::Pointed;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+/// Whether this desktop lets a window lie over all others.
+pub fn can() -> bool {
+    windows::above().is_some()
+}
+
+/// Whether they are windows of an X server. It tells where they and the pointer are.
+pub fn on_x11() -> bool {
+    windows::above() == Some(Above::X11)
+}
+
+/// Whether the desktop tells where the pointer is, also over windows of other programs.
+pub fn knows_pointer() -> bool {
+    windows::can() == Can::Yes
+}
+
+/// Where a window goes, in the desktop's units.
+#[derive(Clone, Copy)]
+pub enum Spot {
+    At((i32, i32)),
+    /// In the middle of the screen the person works on, this far down it.
+    Down(fn(&Screen, f32) -> f32),
+}
+
+/// A screen and GPUI's name for it.
+struct On {
+    screen: Screen,
+    display: Option<DisplayId>,
+}
+
+fn screens(cx: &App) -> Vec<On> {
+    let display = |screen: &Screen| if on_x11() { None } else { sharecrab_picker::display_of(screen, cx).ok() };
+    let all = if on_x11() { windows::screens() } else { screens::list() };
+    all.unwrap_or_default().into_iter().map(|screen| On { display: display(&screen), screen }).collect()
+}
+
+fn holds(screen: &Screen, (x, y): (i32, i32)) -> bool {
+    let p = &screen.place;
+    x >= p.x && y >= p.y && x < p.x + p.width as i32 && y < p.y + p.height as i32
+}
+
+/// How many of the desktop's units one of the window's is.
+fn units(window: &Window) -> f32 {
+    if on_x11() { window.scale_factor() } else { 1.0 }
+}
+
+/// Screens of an X server on Wayland, each with how many of its pixels one of the screen's is: all are
+/// as fine as the finest there. Looked up when a window opens.
+static FINER: Mutex<Vec<(Screen, f32)>> = Mutex::new(Vec::new());
+
+fn look_up_screens() {
+    if !on_x11() || knows_pointer() {
+        return;
+    }
+    let real = screens::list().unwrap_or_default();
+    let finer = |s: &Screen| real.iter().find(|r| r.name == s.name && r.pixels.0 > 0).map_or(1.0, |r| s.place.width as f32 / r.pixels.0 as f32);
+    let all = windows::screens().unwrap_or_default().into_iter().map(|s| (finer(&s), s)).map(|(f, s)| (s, f)).collect();
+    *FINER.lock().unwrap_or_else(PoisonError::into_inner) = all;
+}
+
+/// How many pixels of its screen one of the window's is.
+pub fn pixels(window: &Window) -> f32 {
+    let k = window.scale_factor();
+    let middle = window.bounds().center();
+    let at = ((f32::from(middle.x) * k) as i32, (f32::from(middle.y) * k) as i32);
+    let finer = FINER.lock().unwrap_or_else(PoisonError::into_inner);
+    k / finer.iter().find(|(screen, _)| holds(screen, at)).map_or(1.0, |f| f.1)
+}
+
+/// The place in the window's own coordinates: on Wayland they begin at its screen's corner.
+fn inside(screen: &Screen, (x, y): (f32, f32), window: &Window) -> Point<Pixels> {
+    let from = if on_x11() { (0, 0) } else { (screen.place.x, screen.place.y) };
+    let k = units(window);
+    point(px((x - from.0 as f32) / k), px((y - from.1 as f32) / k))
+}
+
+/// The screen the window is on. On X11 a new one goes to the one with this place, else where the pointer is.
+fn screen_of(window: &Window, near: Option<(i32, i32)>, cx: &App) -> Option<Screen> {
+    let all = screens(cx);
+    if on_x11() {
+        let near = near.or_else(|| windows::pointer().ok());
+        let there = near.and_then(|near| all.iter().find(|on| holds(&on.screen, near)));
+        return there.or(all.first()).map(|on| on.screen.clone());
+    }
+    let on = window.display(cx)?.id();
+    all.into_iter().find(|s| s.display == Some(on)).map(|on| on.screen)
+}
+
+/// Where the window is, in the desktop's units.
+pub fn place_of(window: &Window, cx: &App) -> Option<(i32, i32)> {
+    let (at, k) = (window.bounds().origin, units(window));
+    let from = if on_x11() { (0, 0) } else { screen_of(window, None, cx).map(|s| (s.place.x, s.place.y))? };
+    Some((from.0 + (f32::from(at.x) * k).round() as i32, from.1 + (f32::from(at.y) * k).round() as i32))
+}
+
+/// Where the pointer was in the area picker, the last time.
+static POINTED: Mutex<Option<Pointed>> = Mutex::new(None);
+
+pub fn pointed(at: Option<Pointed>) {
+    *POINTED.lock().unwrap_or_else(PoisonError::into_inner) = at;
+}
+
+/// The same place in the desktop's units, else the middle of the first screen: for windows of an X server
+/// that doesn't know where the pointer is, as Wayland's. None: it can be asked.
+pub fn last_pointed() -> Option<(i32, i32)> {
+    if !on_x11() || knows_pointer() {
+        return None;
+    }
+    let screens = windows::screens().ok()?;
+    let pointed = POINTED.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let found = pointed.and_then(|p| screens.iter().find(|s| s.name == p.screen).map(|s| (s, p.at)));
+    let (screen, (across, down)) = found.or(screens.first().map(|s| (s, (0.5, 0.5))))?;
+    let s = &screen.place;
+    Some((s.x + (s.width as f32 * across) as i32, s.y + (s.height as f32 * down) as i32))
+}
+
+/// Opens such a window. The desktop chooses the screen for one without a place, and tells it only once
+/// there is something to show: until then the window is small and see-through. `size` gets how many
+/// pixels of the screen one of the window's is.
+pub async fn open<V: Render>(title: &'static str, spot: Spot, size: impl FnOnce(f32) -> Size<Pixels>, cx: &mut AsyncApp, made: impl FnOnce(&mut Window, &mut App) -> gpui::Entity<V> + 'static) -> gpui::Result<WindowHandle<V>> {
+    let known = cx.update(|cx| match spot {
+        Spot::At(at) => screens(cx).into_iter().find(|on| holds(&on.screen, at)),
+        Spot::Down(_) => None,
+    });
+    let options = WindowOptions {
+        titlebar: Some(gpui::TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+        kind: WindowKind::PopUp,
+        window_background: WindowBackgroundAppearance::Transparent,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id: known.as_ref().and_then(|on| on.display),
+        ..Default::default()
+    };
+    let window = cx.open_window(for_desktop(options), made).await?;
+    let known = known.map(|on| on.screen);
+    let near = match spot {
+        Spot::At(at) => Some(at),
+        Spot::Down(_) => None,
+    };
+    put(window.into(), near, size, cx, move |screen, size, k| match spot {
+        Spot::At((x, y)) if known.is_some() => (x as f32, y as f32),
+        Spot::At(_) => (screen.place.x as f32, screen.place.y as f32),
+        Spot::Down(down) => (screen.place.x as f32 + (screen.place.width as f32 - f32::from(size.width) * k) / 2.0, screen.place.y as f32 + down(screen, k)),
+    })
+    .await;
+    Ok(window)
+}
+
+/// Gives a window that was just opened its size and its place. X11 can choose the screen: the one with
+/// `near`, else the one with the pointer. `at` gets the screen, the size and how
+/// many units one of the window's is.
+pub async fn put(window: gpui::AnyWindowHandle, near: Option<(i32, i32)>, size: impl FnOnce(f32) -> Size<Pixels>, cx: &mut AsyncApp, at: impl FnOnce(&Screen, Size<Pixels>, f32) -> (f32, f32)) {
+    let mut wanted = Some((size, at));
+    cx.background_executor().spawn(async { look_up_screens() }).await;
+    // (A second at most. Then it isn't shown on any screen.)
+    for _ in 0..100 {
+        let done = window.update(cx, |_, window, cx| {
+            let Some(screen) = screen_of(window, near, cx) else { return false };
+            if let Some((size, at)) = wanted.take() {
+                let finer = FINER.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|f| f.0 == screen).map_or(1.0, |f| f.1);
+                let size = size(window.scale_factor() / finer);
+                let origin = inside(&screen, at(&screen, size, units(window)), window);
+                window.set_bounds(Bounds { origin, size }, None);
+            }
+            true
+        });
+        // (Or it was closed again.)
+        if done.unwrap_or(true) {
+            return;
+        }
+        cx.background_executor().timer(Duration::from_millis(10)).await;
+    }
+}
+
+/// Where a window over all others begins: see `open`. Smaller than a point of a screen with a large
+/// scale, GNOME never shows it, also not once it is larger.
+pub fn first_bounds() -> WindowBounds {
+    WindowBounds::Windowed(Bounds { origin: Point::default(), size: gpui::size(px(8.0), px(8.0)) })
+}

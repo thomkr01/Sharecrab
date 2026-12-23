@@ -20,6 +20,8 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+pub use super::rulerbar::ruler_open;
+pub use super::toolbar::{toggle_toolbar, toolbar_open, toolbar_place};
 pub use crate::actions::{auto_capture_on, busy, do_action};
 
 enum Ask {
@@ -85,6 +87,7 @@ pub fn signing_out() -> bool {
 pub fn call_off(since: Instant) -> bool {
     LEAVING.store(true, Ordering::SeqCst);
     sharecrab_picker::call_off();
+    super::menu::call_off();
     capture::ASKING.load(Ordering::SeqCst) && since.elapsed() > Duration::from_secs(3)
 }
 
@@ -162,7 +165,7 @@ fn started_again(args: &[String]) {
         if let Some(shared) = SHARED.get() {
             shared.send(Event::Exit { ask: false });
         }
-    } else if let Some(action) = asked_capture(args) {
+    } else if let Some(action) = asked_action(args) {
         run(action, false);
     } else if let Some(p) = args.iter().position(|a| a == "--edit").and_then(|i| args.get(i + 1)) {
         if let Some(shared) = SHARED.get() {
@@ -173,32 +176,50 @@ fn started_again(args: &[String]) {
     }
 }
 
-/// The words for `--capture`, which a key of the desktop can be bound to.
-const CAPTURES: [(&str, Action); 18] = [
-    ("region", Action::Region),
-    ("screen", Action::Fullscreen),
-    ("window", Action::ActiveWindow),
-    ("monitor", Action::ActiveMonitor),
-    ("last-region", Action::LastRegion),
-    ("scrolling", Action::ScrollingCapture),
-    ("text", Action::Ocr),
-    ("qr", Action::QrScan),
-    ("colour", Action::ColorPicker),
-    ("video", Action::RecordVideo),
-    ("gif", Action::RecordGif),
-    ("video-fixed", Action::RecordCustomRegion),
-    ("gif-fixed", Action::RecordGifCustomRegion),
-    ("video-window", Action::RecordActiveWindow),
-    ("gif-window", Action::RecordGifActiveWindow),
-    ("stop", Action::StopRecording),
-    ("pause", Action::PauseRecording),
-    ("discard", Action::AbortRecording),
+/// What a key of the desktop can be bound to.
+const COMMANDS: &[(&str, Action)] = &[
+    ("sharecrab --capture region", Action::Region),
+    ("sharecrab --capture screen", Action::Fullscreen),
+    ("sharecrab --capture last-region", Action::LastRegion),
+    ("sharecrab --capture window", Action::ActiveWindow),
+    ("sharecrab --capture monitor", Action::ActiveMonitor),
+    ("sharecrab --capture scrolling", Action::ScrollingCapture),
+    ("sharecrab --capture text", Action::Ocr),
+    ("sharecrab --capture qr", Action::QrScan),
+    ("sharecrab --capture colour", Action::ColorPicker),
+    ("sharecrab --capture video", Action::RecordVideo),
+    ("sharecrab --capture gif", Action::RecordGif),
+    ("sharecrab --capture video-fixed", Action::RecordCustomRegion),
+    ("sharecrab --capture gif-fixed", Action::RecordGifCustomRegion),
+    ("sharecrab --capture video-window", Action::RecordActiveWindow),
+    ("sharecrab --capture gif-window", Action::RecordGifActiveWindow),
+    ("sharecrab --capture stop", Action::StopRecording),
+    ("sharecrab --capture pause", Action::PauseRecording),
+    ("sharecrab --capture discard", Action::AbortRecording),
+    ("sharecrab --pin region", Action::PinRegion),
+    ("sharecrab --pin clipboard", Action::PinClipboard),
+    ("sharecrab --pin none", Action::ClosePins),
+    ("sharecrab --show toolbar", Action::ActionsToolbar),
+    ("sharecrab --show ruler", Action::RulerBar),
 ];
 
-/// `--capture <what>`: a capture without the window.
-pub fn asked_capture(args: &[String]) -> Option<Action> {
-    let what = args.get(args.iter().position(|a| a == "--capture")? + 1).map_or("region", String::as_str);
-    CAPTURES.iter().find(|(name, action)| *name == what && super::offers(*action)).map(|c| c.1)
+/// Those that work here, each with what it does.
+pub fn commands() -> &'static [(&'static str, &'static str)] {
+    static HERE: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
+    HERE.get_or_init(|| COMMANDS.iter().filter(|c| super::offers(c.1)).map(|c| (c.0, c.1.label())).collect())
+}
+
+/// Whether a key of the desktop started this: no window comes with it.
+pub fn by_key(args: &[String]) -> bool {
+    args.iter().any(|a| COMMANDS.iter().any(|c| c.0.split(' ').nth(1) == Some(a)))
+}
+
+/// What the command asks for. `--capture` alone is a region.
+pub fn asked_action(args: &[String]) -> Option<Action> {
+    let at = args.iter().position(|a| by_key(std::slice::from_ref(a)))?;
+    let what = args.get(at + 1).map_or("region", String::as_str);
+    let asked = format!("sharecrab {} {what}", args[at]);
+    COMMANDS.iter().find(|(command, action)| *command == asked && super::offers(*action)).map(|c| c.1)
 }
 
 pub struct Alone {
@@ -249,6 +270,11 @@ pub fn spawn(shared: Arc<Shared>) {
     early.iter().for_each(|args| started_again(args));
     let Some(asks) = lock(&ASKS.1).take() else { return };
     RUNNING.store(true, Ordering::SeqCst);
+    let settings = shared.settings();
+    // The actions toolbar, when it was open last time.
+    if settings.toolbar_open && super::offers(Action::ActionsToolbar) {
+        toggle_toolbar(settings.toolbar_actions, settings.toolbar_place);
+    }
     let made = std::thread::Builder::new().name("sharecrab-host".into()).spawn(move || {
         let start = Instant::now();
         let (mut icon, mut looks) = (None, TRAY_AFTER.iter());
@@ -287,6 +313,11 @@ pub fn spawn(shared: Arc<Shared>) {
         }
         recording::finish(&shared);
         drop(icon);
+        // Where the toolbar was, for next time.
+        if let (Some(place), Ok(mut s)) = (toolbar_place(), shared.settings.lock()) {
+            s.toolbar_place = Some(place);
+            s.save();
+        }
         RUNNING.store(false, Ordering::SeqCst);
     });
     if made.is_err() {
@@ -677,7 +708,10 @@ pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
         let windows = if pick == Pick::Area { Vec::new() } else { sharecrab_picker::windows(&cx) };
         Ok((plane, sharecrab_picker::pick(pictures, windows, accent, &mut cx).await?))
     })?;
-    picked.map(|p| Picked { area: plane.rect_of(p.area), picture: p.image })
+    picked.map(|p| {
+        super::over::pointed(p.pointer);
+        Picked { area: plane.rect_of(p.area), picture: p.image }
+    })
 }
 
 /// A picture of the window in front, as it is on the screen.
@@ -715,9 +749,24 @@ pub fn took_from_game(_: &Arc<Shared>, _: Action, _: &Settings, _: &NameInfo) ->
     false
 }
 
-/// There's no menu at the pointer: the steps from the settings are done.
+/// The quick task menu: right after a capture, a menu at the pointer says what to do with
+/// it. None: called off (the capture is dropped).
 pub fn quick_task_menu() -> Option<Steps> {
-    SHARED.get().map(|s| Steps::from(&s.settings()))
+    if !super::over::can() {
+        // (From settings that came over from another desktop.)
+        return SHARED.get().map(|s| Steps::from(&s.settings()));
+    }
+    let tasks = tasks::quick_tasks();
+    let lines = tasks.iter().map(|t| t.0).chain(["", "Cancel"]).map(Into::into).collect();
+    let (tell, told) = channel();
+    window::later(move |cx| {
+        cx.spawn(async move |cx| {
+            let _ = tell.send(super::menu::choose(lines, super::over::last_pointed(), cx).await);
+        })
+        .detach();
+    });
+    let chosen = told.recv().ok().flatten()?;
+    tasks.into_iter().nth(chosen).map(|t| t.1)
 }
 
 /// The person went to another program while an area was picked. The desktop doesn't tell.
@@ -725,7 +774,12 @@ pub fn take_left() -> bool {
     false
 }
 
+/// The actions that this system does its own way, and those it hasn't. False: it's none of them.
 pub fn own_action(shared: &Arc<Shared>, action: Action, _: bool, _: bool) -> bool {
+    if action == Action::RulerBar && super::offers(action) {
+        super::rulerbar::toggle_ruler();
+        return true;
+    }
     let missing = !super::offers(action);
     if missing {
         // (From settings that came over from Windows.)
@@ -771,12 +825,6 @@ pub mod adminkeys {
 pub fn highlighter_on() -> bool {
     false
 }
-pub fn ruler_open() -> bool {
-    false
-}
-pub fn toolbar_open() -> bool {
-    false
-}
 
 pub fn replay_megabytes(_: &Settings) -> usize {
     0
@@ -801,11 +849,11 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_is_asked_for_by_its_word() {
+    fn an_action_is_asked_for_by_its_words() {
         let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        assert!(asked_capture(&args("--capture region")) == Some(Action::Region));
-        assert!(asked_capture(&args("--capture")) == Some(Action::Region));
-        assert!(asked_capture(&args("--capture nothing")).is_none());
-        assert!(asked_capture(&args("--minimized")).is_none());
+        assert!(asked_action(&args("--capture region")) == Some(Action::Region));
+        assert!(asked_action(&args("--capture")) == Some(Action::Region));
+        assert!(asked_action(&args("--capture nothing")).is_none());
+        assert!(asked_action(&args("--minimized")).is_none());
     }
 }

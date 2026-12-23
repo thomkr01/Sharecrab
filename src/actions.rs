@@ -107,6 +107,7 @@ pub fn do_action(shared: Arc<Shared>, action: Action, from_ui: bool) {
             return shared.send(Event::OpenPage(action));
         }
         Action::Exit => return shared.send(Event::Exit { ask: true }),
+        Action::ActionsToolbar if crate::sys::offers(action) => return toggle_toolbar(&shared),
         _ if native::own_action(&shared, action, from_ui, recording) => return,
         _ => {}
     }
@@ -115,6 +116,18 @@ pub fn do_action(shared: Arc<Shared>, action: Action, from_ui: bool) {
         capture_later(&shared, action, from_ui, delay);
     } else {
         capture_now(shared, action, from_ui, false);
+    }
+}
+
+fn toggle_toolbar(shared: &Arc<Shared>) {
+    let s = shared.settings();
+    let was = native::toolbar_place();
+    native::toggle_toolbar(s.toolbar_actions.clone(), s.toolbar_place);
+    if let Ok(mut st) = shared.settings.lock() {
+        st.toolbar_open = was.is_none();
+        if was.is_some() {
+            st.toolbar_place = was;
+        }
     }
 }
 

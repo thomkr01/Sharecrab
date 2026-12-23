@@ -66,111 +66,26 @@ impl Pin {
         .detach();
     }
 
-    /// A menu of our own, in a window at the pointer: it can be bigger than the picture.
+    /// A menu of our own.
     #[cfg(not(windows))]
     fn menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = window.bounds().origin + window.mouse_position();
-        pinmenu::open(cx.entity().downgrade(), window.window_handle(), at, window.scale_factor(), cx);
-    }
-}
-
-#[cfg(not(windows))]
-mod pinmenu {
-    use super::*;
-
-    /// The lines, with the space and the edge around them.
-    const SIZE: (f32, f32) = (170.0, MENU.len() as f32 * MENU_LINE + 2.0 * (SPACE + 1.0));
-    const SPACE: f32 = 6.0;
-
-    struct PinMenu {
-        pin: WeakEntity<Pin>,
-        over: AnyWindowHandle,
-        focus: FocusHandle,
-        /// Looks for clicks elsewhere, until the menu goes.
-        _clicks: gpui::Task<()>,
-    }
-
-    pub(super) fn open(pin: WeakEntity<Pin>, over: AnyWindowHandle, at: Point<Pixels>, scale: f32, cx: &mut Context<Pin>) {
-        // The screen is told in its own pixels, the places of windows are not.
-        let screen = window::screen_of(0);
-        cx.spawn(async move |_, cx| {
-            let opened = cx.update(move |cx| {
-                let size = gpui::size(px(SIZE.0), px(SIZE.1));
-                // On the screen, also when the pointer is near its right or lower edge.
-                let at = gpui::point(at.x.min(px((screen.x + screen.w) as f32 / scale) - size.width), at.y.min(px((screen.y + screen.h) as f32 / scale) - size.height));
-                let options = WindowOptions { titlebar: None, kind: WindowKind::PopUp, window_bounds: Some(WindowBounds::Windowed(Bounds::new(at, size))), is_resizable: false, is_minimizable: false, ..Default::default() };
-                cx.open_window(window::for_desktop(options), move |window, cx| {
-                    window::take_keys(window);
-                    cx.new(move |cx| {
-                        let focus = cx.focus_handle();
-                        window.focus(&focus, cx);
-                        // A click anywhere else takes the keys, and the menu goes. (Not before it had
-                        // them: X11 can report them as lost while they are still on their way.)
-                        let mut had_keys = false;
-                        cx.observe_window_activation(window, move |_, window, _| {
-                            if window.is_window_active() {
-                                had_keys = true;
-                            } else if had_keys {
-                                window.remove_window();
-                            }
-                        })
-                        .detach();
-                        // Nor does a click on a desktop that no program draws take the keys.
-                        let place = window.bounds();
-                        let clicks = cx.spawn_in(window, async move |this, cx| {
-                            if window::pressed_outside(place, scale).await {
-                                let _ = this.update_in(cx, |_, window, _| window.remove_window());
-                            }
-                        });
-                        PinMenu { pin, over, focus, _clicks: clicks }
-                    })
-                })
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = crate::sys::menu::choose(MENU.iter().map(|l| (*l).into()).collect(), None, cx).await;
+            let _ = this.update_in(cx, |pin, window, cx| {
+                window::take_keys(window);
+                pin.chose(chosen.map_or(0, |i| i as i32 + 1), window, cx);
             });
-            if let Err(e) = opened.await {
-                crate::applog::line(&format!("Error: the pinned picture's menu couldn't be opened: {e}"));
-            }
         })
         .detach();
-    }
-
-    /// Closes the menu and tells the picture what was chosen.
-    fn done(pin: &WeakEntity<Pin>, over: AnyWindowHandle, picked: i32, menu: &mut Window, cx: &mut gpui::App) {
-        menu.remove_window();
-        let pin = pin.clone();
-        let _ = over.update(cx, |_, window, cx| {
-            window::take_keys(window);
-            let _ = pin.update(cx, |pin, cx| pin.chose(picked, window, cx));
-        });
-    }
-
-    impl Render for PinMenu {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let over = self.over;
-            let lines = MENU.iter().zip(1..).map(|(label, picked)| {
-                let pin = self.pin.clone();
-                mi(*label, move |menu, cx| done(&pin, over, picked, menu, cx))
-            });
-            let pin = self.pin.clone();
-            sheet()
-                .p(px(SPACE))
-                .border_1()
-                .border_color(pal().sep)
-                .track_focus(&self.focus)
-                .on_key_down(move |e, menu, cx| {
-                    if e.keystroke.key == "escape" {
-                        done(&pin, over, 0, menu, cx);
-                    }
-                })
-                .child(Menu(lines.collect()))
-        }
     }
 }
 
 impl Render for Pin {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // On a screen with another scale Windows resizes it: back to its own pixels.
-        if self.dpi != window.scale_factor() {
-            self.dpi = window.scale_factor();
+        let dpi = window::pixels(window);
+        if self.dpi != dpi {
+            self.dpi = dpi;
             self.resize(cx);
         }
         let size = window.viewport_size();
@@ -256,7 +171,7 @@ impl App {
                         let _ = pin.app.update(cx, |app, _| app.pins.retain(|p| *p != me));
                     })
                     .detach();
-                    Pin { app: this, img, pic, scale: 1.0, dpi: window.scale_factor(), hwnd: hwnd_of(window), held: None, focus: cx.focus_handle() }
+                    Pin { app: this, img, pic, scale: 1.0, dpi: window::pixels(window), hwnd: hwnd_of(window), held: None, focus: cx.focus_handle() }
                 })
             });
             // Placed here, where nothing of the app is in use: the window tells it of its new size.

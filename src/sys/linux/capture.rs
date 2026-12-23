@@ -141,7 +141,7 @@ pub fn virtual_screen() -> Rect {
 /// The screen the pointer is on, where the desktop tells that; else the first one.
 pub fn cursor_monitor() -> Rect {
     let all = monitor_list();
-    let at = windows::pointer().ok();
+    let at = (windows::can() == sharecrab_linux::Can::Yes).then(|| windows::pointer().ok()).flatten();
     let there = at.and_then(|(x, y)| all.iter().find(|(r, _)| r.contains(x, y)));
     there.or(all.first()).map_or(Rect { x: 0, y: 0, w: 0, h: 0 }, |(r, _)| *r)
 }

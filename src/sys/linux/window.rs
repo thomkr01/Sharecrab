@@ -4,7 +4,8 @@
 
 use crate::capture::Rect;
 use crate::icons::{icon, pal, text};
-use gpui::{div, prelude::*, px, AnyElement, AnyWindowHandle, App, AsyncApp, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window, WindowBounds, WindowDecorations, WindowOptions};
+use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+use gpui::{div, prelude::*, px, AnyElement, AnyWindowHandle, App, AsyncApp, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
 use raw_window_handle::RawWindowHandle;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -113,9 +114,29 @@ fn with(hwnd: isize, cx: &mut AsyncApp, act: impl FnOnce(&mut Window, &mut App))
     }
 }
 
+/// Over the panels too, and measured from the corner of the screen.
+fn layer() -> WindowKind {
+    WindowKind::LayerShell(LayerShellOptions {
+        namespace: "sharecrab".into(),
+        layer: Layer::Overlay,
+        anchor: Anchor::TOP | Anchor::LEFT,
+        exclusive_zone: Some(px(-1.0)),
+        keyboard_interactivity: KeyboardInteractivity::OnDemand,
+        ..Default::default()
+    })
+}
+
 /// These options with what a Linux desktop wants to know. The person sees the name of a window that is
 /// ready at once: there is no showing it later.
 pub fn for_desktop(options: WindowOptions) -> WindowOptions {
+    let over = options.kind == WindowKind::PopUp;
+    let layered = over && !super::over::on_x11();
+    let options = WindowOptions {
+        kind: if layered { layer() } else { options.kind },
+        // (Without one, its place comes later, with `over::put`.)
+        window_bounds: options.window_bounds.or_else(|| over.then(super::over::first_bounds)),
+        ..options
+    };
     WindowOptions { focus: true, show: true, app_id: Some(sharecrab_linux::APP_ID.into()), window_decorations: Some(WindowDecorations::Server), icon: icon_for_x11(), ..options }
 }
 
@@ -296,25 +317,45 @@ pub fn screen_of(_: isize) -> Rect {
     crate::capture::cursor_monitor()
 }
 
-pub fn show_pin(hwnd: isize, size: (i32, i32), _aside: bool) {
-    size_pin(hwnd, size);
-}
-
-/// A pinned picture's window gets this size in screen pixels.
-pub fn size_pin(hwnd: isize, (w, h): (i32, i32)) {
+/// In the middle of the screen.
+pub fn show_pin(hwnd: isize, (w, h): (i32, i32), _aside: bool) {
     later(move |cx| {
-        with(hwnd, cx, |window, _| {
-            let k = window.scale_factor();
-            window.resize(gpui::size(px(w as f32 / k), px(h as f32 / k)));
+        cx.spawn(async move |cx| {
+            let Some(window) = cx.update(|cx| cx.windows().into_iter().find(|w| number(*w) == hwnd)) else {
+                return;
+            };
+            super::over::put(window, None, move |k| size_in(k, (w, h)), cx, |screen, size, k| {
+                let s = &screen.place;
+                let middle = |from: i32, room: u32, own: gpui::Pixels| from as f32 + (room as f32 - f32::from(own) * k) / 2.0;
+                (middle(s.x, s.width, size.width), middle(s.y, s.height, size.height))
+            })
+            .await;
         })
+        .detach();
     });
 }
 
-/// The window moves with the pointer until the button is let go. (The desktop doesn't move a window
-/// that lies over all others, so this does.)
+/// This many screen pixels on a screen with this scale.
+fn size_in(scale: f32, (w, h): (i32, i32)) -> gpui::Size<gpui::Pixels> {
+    gpui::size(px(w as f32 / scale), px(h as f32 / scale))
+}
+
+/// How many pixels of its screen one of the window's is.
+pub use super::over::pixels;
+
+/// A pinned picture's window gets this size in screen pixels.
+pub fn size_pin(hwnd: isize, size: (i32, i32)) {
+    later(move |cx| with(hwnd, cx, |window, _| window.resize(size_in(super::over::pixels(window), size))));
+}
+
+/// The window moves with the pointer until the button is let go. (On X11 the desktop doesn't move a
+/// window that lies over all others, so this does.)
 pub fn drag_pin(hwnd: isize) {
     later(move |cx| {
         with(hwnd, cx, |window, _| {
+            if !super::over::on_x11() {
+                return window.start_window_move();
+            }
             let (start, k) = (window.bounds(), window.scale_factor());
             // (Where the pointer was at this press or move. It can be further already.)
             let from = start.origin + window.mouse_position();

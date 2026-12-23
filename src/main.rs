@@ -287,8 +287,8 @@ fn main() -> Ended {
 
     #[cfg(target_os = "linux")]
     {
-        // A key of the desktop takes a capture: no window comes with it.
-        minimized |= args.iter().any(|a| a == "--capture");
+        // A key of the desktop: no window comes with it.
+        minimized |= native::by_key(&args);
     }
     if edit.is_some() {
         minimized = true; // Only the editor's window comes up.
@@ -393,7 +393,7 @@ fn main() -> Ended {
         updates::start(shared.clone(), !minimized);
         viewer::open_here(shared.clone());
         #[cfg(target_os = "linux")]
-        if let Some(action) = native::asked_capture(&args) {
+        if let Some(action) = native::asked_action(&args) {
             native::run(action, false);
         }
     }

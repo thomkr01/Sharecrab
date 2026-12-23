@@ -602,7 +602,6 @@ impl Steps {
 }
 
 /// The quick task menu's choices: words and steps. Adapted from ShareX (its default quick tasks), changed for Rust.
-#[cfg(any(windows, test))]
 pub fn quick_tasks() -> Vec<(&'static str, Steps)> {
     let st = |f: &dyn Fn(&mut Steps)| {
         let mut s = Steps::default();

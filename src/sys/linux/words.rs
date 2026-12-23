@@ -19,16 +19,3 @@ pub const SYSTEM: &str = "Linux";
 pub const PIN_TIP: &str = "Drag to move · scroll to zoom · double-click or Esc to close";
 pub const NO_HOTKEYS: &str = "This desktop gives programs no hotkeys. In its own keyboard settings, bind keys to these commands.";
 pub const HOTKEYS_WHEN_INSTALLED: &str = "This desktop gives hotkeys only to an installed Sharecrab, and this copy isn't installed. Install it, or bind keys to these commands in the desktop's keyboard settings, with the full path of this copy.";
-/// What `--capture` takes, each with what it does. The last one only where it is offered.
-pub const KEY_COMMANDS: &[(&str, &str)] = &[
-    ("sharecrab --capture region", "Capture region"),
-    ("sharecrab --capture screen", "Capture entire screen"),
-    ("sharecrab --capture last-region", "Capture last region"),
-    ("sharecrab --capture text", "Capture text (OCR)"),
-    ("sharecrab --capture qr", "Scan a QR code"),
-    ("sharecrab --capture colour", "Pick a colour from the screen"),
-    ("sharecrab --capture video", "Record an area, or stop recording"),
-    ("sharecrab --capture gif", "Record an area as a GIF"),
-    ("sharecrab --capture pause", "Pause or resume the recording"),
-    ("sharecrab --capture scrolling", "Scrolling capture"),
-];

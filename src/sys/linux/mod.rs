@@ -13,15 +13,19 @@ pub mod film;
 pub mod fonts;
 pub mod glass;
 pub mod install;
+pub mod menu;
 pub mod mf;
 pub mod native;
 pub mod once;
 pub mod opener;
+pub mod over;
 pub mod pc;
 pub mod recording;
+pub mod rulerbar;
 pub mod scrollui;
 pub mod secrets;
 pub mod toast;
+pub mod toolbar;
 pub mod viewplace;
 pub mod webcam;
 pub mod window;
@@ -43,16 +47,15 @@ pub fn offers(action: Action) -> bool {
         | Action::RegionLive
         | Action::MonitorTest
         | Action::MouseHighlighter
-        | Action::ActionsToolbar
-        | Action::RulerBar
         | Action::TopMost
         | Action::Borderless
         | Action::BorderlessPicker
         | Action::TrayMenu => false,
         Action::ScrollingCapture => scrollui::can(),
-        // Only X11 tells where the windows and the pointer are, and lets a window stay in front.
+        // Only X11 tells where the windows and the pointer are.
         Action::ActiveWindow => front::can() != Can::No && windows::can() == Can::Yes,
-        Action::ActiveMonitor | Action::PinRegion | Action::PinClipboard | Action::ClosePins => windows::can() == Can::Yes,
+        Action::ActiveMonitor => windows::can() == Can::Yes,
+        Action::PinRegion | Action::PinClipboard | Action::ClosePins | Action::ActionsToolbar | Action::RulerBar => over::can(),
         _ => true,
     }
 }
@@ -66,14 +69,9 @@ pub fn key_commands() -> Option<KeyCommands> {
     };
     match known {
         SOME => None,
-        WHEN_INSTALLED => Some((words::HOTKEYS_WHEN_INSTALLED, commands())),
-        _ => Some((words::NO_HOTKEYS, commands())),
+        WHEN_INSTALLED => Some((words::HOTKEYS_WHEN_INSTALLED, native::commands())),
+        _ => Some((words::NO_HOTKEYS, native::commands())),
     }
-}
-
-fn commands() -> &'static [(&'static str, &'static str)] {
-    let all = words::KEY_COMMANDS;
-    if offers(Action::ScrollingCapture) { all } else { &all[..all.len() - 1] }
 }
 
 /// What the desktop said last: asking it takes too long for each frame.
@@ -113,8 +111,6 @@ const LEFT_OUT: &[&str] = &[
     "Pictures from across a video (sheet)",
     "Convert a video",
     // Not made for Linux.
-    "Actions toolbar",
-    "Buttons on the toolbar",
     "Borderless windows",
     "Capture windows see-through, with their shadow",
     "Clipboard viewer",
@@ -124,7 +120,6 @@ const LEFT_OUT: &[&str] = &[
     "Never take me out of fullscreen games",
     "Print",
     "Remove the background",
-    "Show the quick task menu (choose each time)",
     "Window",
     "Window inspector",
     // The desktop chooses what opens a file.
@@ -141,6 +136,8 @@ pub fn shows(name: &str) -> bool {
         words::STARTS => autostart::can(),
         "Pin to screen" => offers(Action::PinRegion),
         "Scrolling capture" => offers(Action::ScrollingCapture),
+        "Actions toolbar" | "Buttons on the toolbar" => offers(Action::ActionsToolbar),
+        "Show the quick task menu (choose each time)" => over::can(),
         _ => !LEFT_OUT.contains(&name),
     }
 }

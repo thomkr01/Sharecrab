@@ -160,6 +160,11 @@ pub fn show_pin(hwnd: isize, (w, h): (i32, i32), aside: bool) {
     }
 }
 
+/// How many pixels of its screen one of the window's is.
+pub fn pixels(window: &Window) -> f32 {
+    window.scale_factor()
+}
+
 /// A pinned picture's window gets this size in screen pixels.
 pub fn size_pin(hwnd: isize, (w, h): (i32, i32)) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER};
