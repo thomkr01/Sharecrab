@@ -4,8 +4,8 @@
 use geo::*;
 use gpui::{
     anchored, canvas, deferred, div, point, prelude::*, px, quad, relative, size, AnyElement, App, BorderStyle, Bounds, BoxShadow, ClickEvent, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, GlobalElementId, HitboxBehavior, KeyDownEvent, LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    Pixels, Point, RenderImage, ScrollEvent, ScrollHandle, SharedString, Stateful, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, GlobalElementId, HitboxBehavior, KeyDownEvent, LayoutId, LineCap, LineJoin, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
+    PathStyle, Pixels, Point, RenderImage, ScrollEvent, ScrollHandle, SharedString, Stateful, StrokeOptions, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -1614,6 +1614,12 @@ impl Brush<'_> {
 
     pub fn path(&mut self, pts: &[Pos2], closed: bool, w: f32, c: Color32) {
         self.built(PathBuilder::stroke(px(w)), pts, closed, c);
+    }
+
+    /// A line with round ends and corners.
+    pub fn round_path(&mut self, pts: &[Pos2], closed: bool, w: f32, c: Color32) {
+        let round = StrokeOptions { line_width: w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+        self.built(PathBuilder::stroke(px(w)).with_style(PathStyle::Stroke(round)), pts, closed, c);
     }
 
     pub fn dashed(&mut self, pts: &[Pos2], closed: bool, w: f32, dash: f32, gap: f32, c: Color32) {

@@ -2757,10 +2757,7 @@ fn arrow_parts(a: Pos2, bends: &[Pos2], b: Pos2, width: f32) -> (Vec<Pos2>, [Pos
 /// On screen, scaled.
 fn paint_shape(br: &mut Brush, s: &Shape, to_screen: &dyn Fn(Pos2) -> Pos2, scale: f32) {
     let poly = |r: Rect, a: f32| corners(r, a).map(to_screen);
-    let way = |br: &mut Brush, pts: &[Pos2], w: f32, c: Color32| match pts {
-        [a, b] => br.line(to_screen(*a), to_screen(*b), w, c),
-        _ => br.path(&pts.iter().map(|p| to_screen(*p)).collect::<Vec<_>>(), false, w, c),
-    };
+    let way = |br: &mut Brush, pts: &[Pos2], w: f32, c: Color32| br.round_path(&pts.iter().map(|p| to_screen(*p)).collect::<Vec<_>>(), false, w, c);
     match s {
         Shape::Rect { a, b, color, width, fill, angle } => {
             let r = Rect::from_two_pos(*a, *b);
@@ -2780,7 +2777,7 @@ fn paint_shape(br: &mut Brush, s: &Shape, to_screen: &dyn Fn(Pos2) -> Pos2, scal
                     to_screen(r.center() + rot(vec2(t.x * r.width() / 2.0, t.y * r.height() / 2.0), *angle))
                 })
                 .collect();
-            if *fill { br.poly(&pts, *color) } else { br.path(&pts, true, width * scale, *color) }
+            if *fill { br.poly(&pts, *color) } else { br.round_path(&pts, true, width * scale, *color) }
         }
         Shape::Arrow { a, b, bends, color, width } => {
             let (shaft, head) = arrow_parts(*a, bends, *b, *width);
@@ -2788,10 +2785,7 @@ fn paint_shape(br: &mut Brush, s: &Shape, to_screen: &dyn Fn(Pos2) -> Pos2, scal
             br.poly(&head.map(to_screen), *color);
         }
         Shape::Line { a, b, bends, color, width } => way(br, &curve(*a, bends, *b), width * scale, *color),
-        Shape::Pen { points, color, width } => {
-            let pts: Vec<Pos2> = points.iter().map(|q| to_screen(*q)).collect();
-            br.path(&pts, false, width * scale, *color);
-        }
+        Shape::Pen { points, color, width } => way(br, points, width * scale, *color),
         Shape::Highlight { a, b, color, angle } => br.poly(&poly(Rect::from_two_pos(*a, *b), *angle), highlight_color(*color)),
         Shape::Text { pos, text, color, size, angle } if *angle == 0.0 => {
             let px = size * scale;
