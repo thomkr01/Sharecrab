@@ -2,6 +2,7 @@
 //! through X11. The choice is made here, once for each group.
 
 pub mod autostart;
+pub mod blur;
 pub mod clipboard;
 pub mod drag;
 pub mod film;

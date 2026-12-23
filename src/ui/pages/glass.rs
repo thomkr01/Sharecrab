@@ -53,7 +53,7 @@ impl GlassSamples {
     fn show(&mut self, id: &str, g: &Glass, own: &Palette, (w, h): (f32, f32), window: &Window) -> Div {
         let scale = window.scale_factor();
         let menu = w * 0.36;
-        let mut dress = glass::dress(g, own, menu, scale);
+        let mut dress = glass::dress(&g.drawn(), own, menu, scale);
         // As the window, but smaller: so are the blur and the edges.
         let k = w / 520.0;
         let smaller = |blur: f32| (blur + k.log2()).max(0.0);
@@ -88,6 +88,7 @@ impl GlassSamples {
             .overflow_hidden()
             .bg(own.panel)
             .children(picture.map(|i| gpui::img(i).absolute().inset_0().size_full().rounded(px(5.0))))
+            .children(glass::panes(&dress.look, scale, 5.0))
             .child(col().absolute().left(px(12.0 * u)).top(px(13.0 * u)).gap(px(7.0 * u)).child(row_of(16.0, 0.0)).child(row_of(20.0, 0.4)).child(row_of(13.0, 0.8)))
             .child(
                 col()
@@ -106,7 +107,7 @@ impl GlassSamples {
 /// How solid a glass is. Layered glass has marks to go by, and says their names.
 fn opacity(g: &Glass, set: impl Fn(f64, &mut Window, &mut Cx) + 'static) -> Num {
     let n = num("glass-opacity", g.opacity as f64, 0.0..=100.0, set).suffix(" %");
-    if g.kind != Kind::Layered {
+    if g.drawn().kind != Kind::Layered {
         return n;
     }
     n.marks(MARKS.map(|m| m.0 as f64)).fmt(|v| MARKS.iter().find(|m| m.0 as f64 == v).map_or_else(|| format!("{v:.0} %"), |m| m.1.to_string()))
@@ -187,6 +188,7 @@ impl App {
         let chosen = if READY.iter().any(|r| r.0 == s.glass_kind) || s.glass_kind == OWN { s.glass_kind.as_str() } else { READY[0].0 };
         let ready: Vec<_> = READY
             .iter()
+            .filter(|r| r.2.fits())
             .map(|(id, name, g)| {
                 let set = App::put(cx, move |s, ()| (s.glass_kind, s.glass_solid) = (id.to_string(), None));
                 let picture = self.glass_samples.show(id, g, &own, SMALL_SIZE, window);
@@ -258,6 +260,8 @@ impl App {
             let first = READY.iter().find(|r| file["from"].as_str() == Some(r.0)).unwrap_or(&READY[0]).2;
             s.own_glass = with_glass(&file, first).to_string();
         });
+        // (Where only the tone is Sharecrab's, the values of the blur and the bend change nothing.)
+        let whole = !glass::only_tone();
         let slider = |id: &'static str, label: &str, v: u32, most: u32, unit: &'static str, set: fn(&mut Glass, u32)| {
             row().justify_between().gap(px(SPACE_XL)).child(text(label.to_string())).child(side(num(id, v as f64, 0.0..=most as f64, own_put(cx, move |g, v: f64| set(g, v as u32))).suffix(unit)))
         };
@@ -272,17 +276,17 @@ impl App {
             .flex_1()
             .min_w(px(280.0))
             .gap(px(SPACE_M))
-            .child(slider("glass-blur", "Blur", g.blur, 100, " %", |g, v| g.blur = v))
+            .children(whole.then(|| slider("glass-blur", "Blur", g.blur, 100, " %", |g, v| g.blur = v)))
             .child(row().justify_between().child(text("Tint colour")).child(colour))
             .child(slider("glass-strength", "Tint strength", g.strength, 100, " %", |g, v| g.strength = v))
-            .child(slider("glass-bend", "Edge bend", g.bend, 100, " %", |g, v| g.bend = v))
-            .child(slider("glass-edge", "Edge width", g.edge, WIDEST, " px", |g, v| g.edge = v))
+            .children(whole.then(|| slider("glass-bend", "Edge bend", g.bend, 100, " %", |g, v| g.bend = v)))
+            .children(whole.then(|| slider("glass-edge", "Edge width", g.edge, WIDEST, " px", |g, v| g.edge = v)))
             .child(slider("glass-rim", "Rim brightness", g.rim, 100, " %", |g, v| g.rim = v))
             .child(slider("glass-corners", "Corner roundness", g.corners, ROUNDEST, " px", |g, v| g.corners = v))
-            .child(slider("glass-saturation", "Colour strength", g.saturation, 100, " %", |g, v| g.saturation = v))
+            .children(whole.then(|| slider("glass-saturation", "Colour strength", g.saturation, 100, " %", |g, v| g.saturation = v)))
             // (Layered glass has its own tones.)
-            .children((g.kind != Kind::Layered).then(|| slider("glass-even", "Even brightness", g.even, 100, " %", |g, v| g.even = v)))
-            .child(slider("glass-grain", "Grain", g.grain, 100, " %", |g, v| g.grain = v));
+            .children((whole && g.kind != Kind::Layered).then(|| slider("glass-even", "Even brightness", g.even, 100, " %", |g, v| g.even = v)))
+            .children(whole.then(|| slider("glass-grain", "Grain", g.grain, 100, " %", |g, v| g.grain = v)));
         let picture = self.glass_samples.show("own", g, &palette(glass::dark(s), theme()), LARGE_SIZE, window);
         let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a glass file").add_filter("Sharecrab glass", &["json"]).pick_file(), |app, f, cx| app.open_glass(&f, cx)));
         let share = App::on(cx, |app, _, cx| write_file(cx, "glass", &own_file(&app.shared.settings())));

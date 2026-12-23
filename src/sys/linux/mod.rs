@@ -114,7 +114,6 @@ const LEFT_OUT: &[&str] = &[
     // Not made for Linux.
     "Capture windows see-through, with their shadow",
     "Clipboard viewer",
-    "Glass effect",
     "Play capture sound",
     "Never take me out of fullscreen games",
     "Window",
@@ -137,6 +136,7 @@ pub fn shows(name: &str) -> bool {
         "Scrolling capture" => scrollui::scrolls(),
         "Actions toolbar" | "Buttons on the toolbar" => offers(Action::ActionsToolbar),
         "Recording bar" => over::can(),
+        "Glass effect" => glass::missing().is_none(),
         "Borderless windows" => offers(Action::BorderlessPicker),
         "Show the quick task menu (choose each time)" => over::can(),
         _ => !LEFT_OUT.contains(&name),

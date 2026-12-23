@@ -15,6 +15,8 @@ pub enum Kind {
     Around,
     /// Two layers of blur and measured tones (layered.rs). The opacity goes along its marks.
     Layered,
+    /// Only the tone, over a blur of the desktop (`Glass::drawn`).
+    Tone,
 }
 
 impl Kind {
@@ -69,6 +71,20 @@ pub const ROUNDEST: u32 = 30;
 pub const WIDEST: u32 = 60;
 
 impl Glass {
+    /// Whether what makes this glass special can be seen here.
+    pub fn fits(&self) -> bool {
+        !super::only_tone() || (self.kind == Kind::Plain && self.even == 0)
+    }
+
+    /// The glass as it is drawn here. The values stay as they are, for a system that draws them all.
+    pub fn drawn(self) -> Glass {
+        if super::only_tone() { self.tone() } else { self }
+    }
+
+    fn tone(self) -> Glass {
+        Glass { kind: Kind::Tone, blur: STANDARD.blur, bend: 0, even: 0, grain: 0, ..self }
+    }
+
     /// The glass in a file (docs/themes.md). What is missing or can't be read is as in Standard.
     pub fn of_file(file: &Value) -> Option<Glass> {
         let g = file.get("glass").filter(|g| g.is_object())?;
@@ -157,6 +173,7 @@ impl Ground {
         let tint = (0..=20).map(|i| wanted.lerp_to_gamma(base, i as f32 / 20.0)).find(|c| contrast(end, *c) >= 7.0).unwrap_or(base);
         let own = match g.kind {
             Kind::Layered => layered::pane(g, p.dark),
+            Kind::Tone => Pane { brightness: if p.dark { DIM } else { 1.0 }, saturation: 1.0, ..Default::default() },
             kind => Pane {
                 brightness: if !p.dark { 1.0 } else if kind == Kind::Around { CLEARER_DIM } else { DIM },
                 saturation: colour * g.saturation as f32,
@@ -167,7 +184,7 @@ impl Ground {
         };
         let glass = Pane { tint: [tint.r(), tint.g(), tint.b()].map(|v| v as f32 / 255.0), grain: g.grain as f32 * 0.0007, edge: 1.0, ..own };
         // With its own brightness, nothing is darker than black or brighter than white.
-        let behind = if g.even == 0 && g.kind == Kind::Plain { &STRONGEST[..2] } else { &STRONGEST };
+        let behind = if g.even == 0 && matches!(g.kind, Kind::Plain | Kind::Tone) { &STRONGEST[..2] } else { &STRONGEST };
         let ends = |cover: f32| {
             let pane = Pane { cover, ..glass };
             let grain = pane.grain / 2.0;
@@ -205,7 +222,9 @@ pub fn dress(g: &Glass, p: &Palette, menu_width: f32, scale: f32) -> Dress {
     let share = if layered { g.strength as f32 / 200.0 } else { g.opacity as f32 / 100.0 };
     // The menu lets more through, and both are solid at 100 %.
     let deep = share.powf(2.4);
-    let (mut page, mut menu) = (Ground::new(p, p.panel, 0.03, g, share), Ground::new(p, p.bg, 0.038, g, deep));
+    let mut page = Ground::new(p, p.panel, 0.03, g, share);
+    // (A tone lies on the whole window, so the menu's pane is the same.)
+    let mut menu = if g.kind == Kind::Tone { Ground { ..page } } else { Ground::new(p, p.bg, 0.038, g, deep) };
     let bent = Pane {
         corners: g.corners as f32 * scale,
         edge: g.edge as f32 * scale,
@@ -285,6 +304,18 @@ mod tests {
         [0.0, 1.0].map(|v| colour(pane.over([v; 3])))
     }
 
+    #[test]
+    fn a_tone_can_be_one_colour() {
+        for (dark, g) in [(true, STANDARD), (false, STANDARD), (true, READY[2].2), (false, Glass { opacity: 0, ..STANDARD })] {
+            let pane = dress(&g.tone(), &palette(dark, 0), 214.0, 1.0).look.panes[0];
+            let [r, g, b, covers] = pane.flat();
+            for c in STRONGEST {
+                let flat: [f32; 3] = std::array::from_fn(|i| c[i] * (1.0 - covers) + [r, g, b][i] * covers);
+                assert!(flat.iter().zip(pane.over(c)).all(|(a, b)| (a - b).abs() < 0.002), "{dark} {c:?}");
+            }
+        }
+    }
+
     /// The darkest and the brightest that a pane makes of all kinds of colours, with its grain.
     fn ends(pane: &Pane) -> [Color32; 2] {
         let steps = if pane.even > 0.0 || pane.limit != 0.0 { 5 } else { 2 };
@@ -299,7 +330,7 @@ mod tests {
         let extreme = |opacity, tint| Glass { opacity, tint: Some(tint), strength: 100, ..STANDARD };
         let yellow = Color32::from_rgb(255, 240, 0);
         let navy = Color32::from_rgb(0, 0, 90);
-        let glasses: Vec<Glass> = READY.iter().map(|r| r.2).chain([0, 20, 70, 100].into_iter().flat_map(|o| [extreme(o, yellow), extreme(o, navy), Glass { opacity: o, ..STANDARD }, Glass { even: 60, ..extreme(o, yellow) }, Glass { even: 100, grain: 100, ..extreme(o, navy) }, Glass { opacity: o, ..READY[4].2 }, Glass { opacity: o, saturation: 100, edge: WIDEST, ..READY[5].2 }, Glass { opacity: o, ..READY[6].2 }, Glass { opacity: o, saturation: 100, grain: 100, strength: 50, tint: Some(yellow), ..READY[6].2 }])).collect();
+        let glasses: Vec<Glass> = READY.iter().map(|r| r.2).chain(READY.iter().map(|r| r.2.tone())).chain([0, 20, 70, 100].into_iter().flat_map(|o| [extreme(o, yellow).tone(), extreme(o, navy).tone(), extreme(o, yellow), extreme(o, navy), Glass { opacity: o, ..STANDARD }, Glass { even: 60, ..extreme(o, yellow) }, Glass { even: 100, grain: 100, ..extreme(o, navy) }, Glass { opacity: o, ..READY[4].2 }, Glass { opacity: o, saturation: 100, edge: WIDEST, ..READY[5].2 }, Glass { opacity: o, ..READY[6].2 }, Glass { opacity: o, saturation: 100, grain: 100, strength: 50, tint: Some(yellow), ..READY[6].2 }])).collect();
         for (i, t) in themes().iter().enumerate() {
             for dark in [true, false] {
                 let own = palette(dark, i);

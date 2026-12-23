@@ -11,7 +11,7 @@ mod system;
 compile_error!("this system has no folder yet");
 
 pub use system::{
-    autostart, clipboard, drag, film, folders, front, install, instance, keys, notices, open,
+    autostart, blur, clipboard, drag, film, folders, front, install, instance, keys, notices, open,
     outline, print, screens, secrets, sound, trash, tray, wheel, windows,
 };
 

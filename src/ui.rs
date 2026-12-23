@@ -449,11 +449,11 @@ impl App {
         cx.notify();
     }
 
-    /// The main window's glass, made and let go as the settings say. The colours to draw the window
-    /// in while the glass is there; none: it is solid. (Pictures of the app are too.)
-    fn glass_behind(&mut self, s: &Settings, window: &mut Window) -> Option<Palette> {
+    /// The main window's glass, made and let go as the settings say. The look, and the colours to draw
+    /// the window in, while the glass is there; none: it is solid. (Pictures of the app are too.)
+    fn glass_behind(&mut self, s: &Settings, window: &mut Window) -> Option<crate::glass::Dress> {
         use crate::glass;
-        let dress = (s.glass && self.no_glass.is_none() && self.shot.is_none()).then(|| glass::dress(&glass::in_use(s), &palette(glass::dark(s), theme()), GLASS_MENU - 5.0, window.scale_factor()));
+        let dress = (s.glass && self.no_glass.is_none() && self.shot.is_none()).then(|| glass::dress(&glass::in_use(s).drawn(), &palette(glass::dark(s), theme()), GLASS_MENU - 5.0, window.scale_factor()));
         match (&mut self.glass, &dress) {
             (Some(live), Some(d)) => live.look(d.look.clone()),
             (None, Some(d)) => {
@@ -475,7 +475,7 @@ impl App {
             // Text is drawn the other way from the next frame.
             window.request_animation_frame();
         }
-        dress.filter(|_| on).map(|d| d.palette)
+        dress.filter(|_| on)
     }
 
     /// How wide the menu is now, with the space around it.
@@ -549,7 +549,8 @@ impl Render for App {
         self.look_for_installed();
         let s = self.shared.settings();
         let glass = self.glass_behind(&s, window);
-        let lent = glass.map(|g| lend(g, s.dark_theme));
+        let panes = glass.as_ref().and_then(|g| crate::glass::panes(&g.look, window.scale_factor(), 0.0));
+        let lent = glass.map(|g| lend(g.palette, s.dark_theme));
         let glass = lent.is_some();
         let p = pal();
         if window.focused(cx).is_none() {
@@ -606,6 +607,7 @@ impl Render for App {
                 }
                 cx.notify();
             }))
+            .children(panes)
             .child(
                 div()
                     .relative()

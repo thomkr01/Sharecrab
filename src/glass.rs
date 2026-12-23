@@ -18,13 +18,13 @@ mod layered;
 mod looks;
 
 #[cfg(target_os = "linux")]
-pub use crate::sys::glass::{missing, Live, Sample};
+pub use crate::sys::glass::{missing, only_tone, panes, Live, Sample};
 #[cfg(windows)]
 pub use draw::Sample;
 #[cfg(windows)]
 pub use live::Live;
 pub use layered::MARKS;
-pub use looks::{dark, dress, in_use, Glass, Kind, MENU_GAP, OWN, READY, ROUNDEST, WIDEST};
+pub use looks::{dark, dress, in_use, Dress, Glass, Kind, MENU_GAP, OWN, READY, ROUNDEST, WIDEST};
 
 /// How the glass of a window is doing.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +33,18 @@ pub enum State {
     Waiting,
     Shown,
     Failed(String),
+}
+
+/// Whether the desktop blurs, and only the tone is Sharecrab's. Here the whole glass is.
+#[cfg(windows)]
+pub fn only_tone() -> bool {
+    false
+}
+
+/// What the window itself draws of the glass: nothing, it is on a layer of its own.
+#[cfg(windows)]
+pub fn panes(_: &Look, _: f32, _: f32) -> Option<gpui::AnyElement> {
+    None
 }
 
 /// What to draw: how often the blur doubles, and the panes, from the lowest up.
@@ -107,6 +119,15 @@ impl Pane {
         self
     }
 
+    /// One colour that does the same as brightness, tint and cover when it lies over what is behind:
+    /// red, green, blue and how much it covers.
+    #[cfg(any(target_os = "linux", test))]
+    pub fn flat(&self) -> [f32; 4] {
+        let covers = 1.0 - self.brightness * (1.0 - self.cover);
+        let [r, g, b] = self.tint.map(|v| if covers > 0.0 { v * self.cover / covers } else { 0.0 });
+        [r, g, b, covers]
+    }
+
     /// What it makes of a colour behind it, without the grain (glass.hlsl does the same).
     pub fn over(&self, c: [f32; 3]) -> [f32; 3] {
         let light = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
@@ -152,6 +173,6 @@ pub fn missing() -> Option<&'static str> {
 
 /// Let what lies behind a window's own picture through, or not.
 pub fn open(window: &gpui::Window, on: bool) {
-    use gpui::WindowBackgroundAppearance::{Opaque, Transparent};
-    window.set_background_appearance(if on { Transparent } else { Opaque });
+    use gpui::WindowBackgroundAppearance::{Blurred, Opaque, Transparent};
+    window.set_background_appearance(if !on { Opaque } else if only_tone() { Blurred } else { Transparent });
 }
