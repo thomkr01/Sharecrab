@@ -12,6 +12,7 @@ pub mod files;
 pub mod film;
 pub mod fonts;
 pub mod glass;
+pub mod inspect;
 pub mod install;
 pub mod menu;
 pub mod mf;
@@ -112,11 +113,9 @@ const LEFT_OUT: &[&str] = &[
     "Convert a video",
     // Not made for Linux.
     "Capture windows see-through, with their shadow",
-    "Clipboard viewer",
     "Play capture sound",
     "Never take me out of fullscreen games",
     "Window",
-    "Window inspector",
     // The model that removes a background runs on the processor.
     "Use the graphics card",
     // The desktop chooses what opens a file.
@@ -133,6 +132,7 @@ pub fn shows(name: &str) -> bool {
         "Show the mouse pointer" => film::can(),
         "Network monitor" => ping::can(),
         "Print" => opener::can_print(),
+        "Window inspector" => sharecrab_linux::around::can() == sharecrab_linux::Can::Yes,
         "Pin to screen" => offers(Action::PinRegion),
         "Scrolling capture" => scrollui::scrolls(),
         "Actions toolbar" | "Buttons on the toolbar" => offers(Action::ActionsToolbar),

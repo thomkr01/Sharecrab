@@ -30,7 +30,7 @@ Linux.
 | `wheel` | `can()`, `Wheel::new(screen)`, `pointer()`, `point_at(x, y)`, `turn(steps, sideways)`, `held()` |
 | `outline` | `can()`, `Outline::new(screen, colours, thick)`, `show(part)` |
 | `keys` | `can()`, `listen(keys, heard)` |
-| `clipboard` | `Clipboard::new()`, `copy(picture)` |
+| `clipboard` | `Clipboard::new()`, `copy(picture)`, `formats()` |
 | `drag` | `can()`, `offer(files)` |
 | `tray` | `can()`, `show(icon, tip, menu, chosen)`, `Shown::renew(icon, tip, menu)` |
 | `folders` | `list()` |

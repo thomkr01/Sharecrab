@@ -21,7 +21,7 @@ use editor::photo_edit;
 use sys::{autostart, dragout, install, native, opener, ping, toast};
 /// The parts that only Windows has.
 #[cfg(windows)]
-use sys::{inspect, livepick, mechcheck, recbar, rulerbar, screens, scrollui};
+use sys::{livepick, mechcheck, recbar, rulerbar, screens, scrollui};
 use imgtools::viewer;
 #[cfg(windows)]
 use install::setup;
@@ -90,6 +90,7 @@ mod gpu;
 mod history;
 mod icons;
 mod imgtools;
+mod inspect;
 mod jpegcodes;
 mod keptedits;
 mod movefiles;
