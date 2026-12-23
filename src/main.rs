@@ -93,6 +93,7 @@ mod imgtools;
 mod inspect;
 mod jpegcodes;
 mod keptedits;
+mod monitortest;
 mod movefiles;
 mod naming;
 mod netmon;

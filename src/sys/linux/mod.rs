@@ -29,6 +29,7 @@ pub mod recbar;
 pub mod recording;
 pub mod remux;
 pub mod rulerbar;
+pub mod screentest;
 pub mod scrollui;
 pub mod secrets;
 pub mod toast;
@@ -52,9 +53,7 @@ pub fn offers(action: Action) -> bool {
         Action::RecordVideo | Action::RecordGif | Action::StopRecording | Action::PauseRecording | Action::AbortRecording | Action::RecordCustomRegion | Action::RecordGifCustomRegion => film::can(),
         Action::RecordActiveWindow | Action::RecordGifActiveWindow => film::can() && windows::can() == Can::Yes,
         // Not made yet for Linux.
-        Action::SaveReplay
-        | Action::VideoConverter
-        | Action::MonitorTest => false,
+        Action::SaveReplay | Action::VideoConverter => false,
         Action::ScrollingCapture => scrollui::can(),
         Action::ActiveWindow => around::can() == Can::Yes,
         Action::ActiveMonitor => around::can_point() == Can::Yes,

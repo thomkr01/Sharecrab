@@ -221,6 +221,7 @@ const COMMANDS: &[(&str, Action)] = &[
     ("sharecrab --show ruler", Action::RulerBar),
     ("sharecrab --show tray-menu", Action::TrayMenu),
     ("sharecrab --show pointer", Action::MouseHighlighter),
+    ("sharecrab --show monitor-test", Action::MonitorTest),
     ("sharecrab --window on-top", Action::TopMost),
     ("sharecrab --window borderless", Action::Borderless),
 ];
@@ -959,6 +960,7 @@ pub fn own_action(shared: &Arc<Shared>, action: Action, _: bool, _: bool) -> boo
         match action {
             Action::RulerBar => super::rulerbar::toggle_ruler(),
             Action::MouseHighlighter => super::highlight::toggle(shared),
+            Action::MonitorTest => super::screentest::open(),
             _ => return recording::act(shared, action),
         }
         return true;

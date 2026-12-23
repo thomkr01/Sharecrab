@@ -2,10 +2,12 @@
 //! toolbar (buttons for chosen actions, always at hand) and the pointer highlighter (a ring that
 //! follows the mouse, which clicks go through).
 
+use crate::monitortest::{self, Block, Colour, Test};
 use crate::overlays::{icon, BUTTON, GRIP};
 use crate::settings::Action;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::Mutex;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -43,35 +45,14 @@ fn rgb(r: u8, g: u8, b: u8) -> u32 {
 
 // ---------------------------------------------------------------- monitor test
 
-/// The test's modes and their steps.
-const MODES: [&str; 5] = ["Grey", "Colours", "Gradients", "Patterns", "Motion"];
-static MODE: AtomicU32 = AtomicU32::new(0);
-static STEP: AtomicU32 = AtomicU32::new(0);
+static TEST: Mutex<Test> = Mutex::new(Test::START);
 static TICK: AtomicU32 = AtomicU32::new(0);
-static HELP: AtomicBool = AtomicBool::new(true);
 
-fn steps(mode: u32) -> u32 {
-    match mode {
-        0 => 6,
-        1 => 8,
-        2 => 2,
-        3 => 4,
-        _ => 2,
-    }
-}
-
-/// What the test shows now, in words.
-pub fn test_label(mode: u32, step: u32) -> String {
-    let what = match (mode, step) {
-        (0, s) => ["Black", "20 % grey", "40 % grey", "60 % grey", "80 % grey", "White"][s as usize % 6].to_string(),
-        (1, s) => ["Red", "Green", "Blue", "White", "Black", "Cyan", "Magenta", "Yellow"][s as usize % 8].to_string(),
-        (2, 0) => "Grey and colour gradients (look for bands)".into(),
-        (2, _) => "Dark gradient (look for steps in the shadows)".into(),
-        (3, s) => ["1-pixel checkerboard", "1-pixel lines", "Grid", "Text sharpness"][s as usize % 4].to_string(),
-        (_, 0) => "Moving bar (look for blur and trails)".into(),
-        _ => "Moving squares".into(),
-    };
-    format!("{}: {what}", MODES[mode as usize % 5])
+/// The test as it is after `change`.
+fn test(change: impl FnOnce(&mut Test)) -> Test {
+    let mut t = TEST.lock().unwrap_or_else(|e| e.into_inner());
+    change(&mut t);
+    *t
 }
 
 /// Fill the whole monitor the pointer is on; arrows or clicks go on, Esc closes.
@@ -85,7 +66,7 @@ pub fn monitor_test() {
         mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(mon, &mut mi);
         let r = mi.rcMonitor;
-        (MODE.store(0, Ordering::SeqCst), STEP.store(0, Ordering::SeqCst), HELP.store(true, Ordering::SeqCst));
+        test(|t| *t = Test::START);
         let n = wide("SharecrabMonitorTest");
         let w = CreateWindowExW(WS_EX_TOPMOST, n.as_ptr(), wide("Monitor test").as_ptr(), WS_POPUP | WS_VISIBLE, r.left, r.top, r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         SetForegroundWindow(w);
@@ -95,19 +76,8 @@ pub fn monitor_test() {
 }
 
 unsafe extern "system" fn test_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let next = |d: i32| {
-        let (m, s) = (MODE.load(Ordering::SeqCst), STEP.load(Ordering::SeqCst) as i32 + d);
-        if s < 0 {
-            let m = (m + 4) % 5;
-            MODE.store(m, Ordering::SeqCst);
-            STEP.store(steps(m) - 1, Ordering::SeqCst);
-        } else if s as u32 >= steps(m) {
-            MODE.store((m + 1) % 5, Ordering::SeqCst);
-            STEP.store(0, Ordering::SeqCst);
-        } else {
-            STEP.store(s as u32, Ordering::SeqCst);
-        }
-        HELP.store(false, Ordering::SeqCst);
+    let change = |how: &dyn Fn(&mut Test)| {
+        test(how);
         InvalidateRect(w, null(), 0);
     };
     match msg {
@@ -116,25 +86,22 @@ unsafe extern "system" fn test_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 VK_ESCAPE => {
                     DestroyWindow(w);
                 }
-                VK_LEFT | VK_UP | VK_PRIOR | VK_BACK => next(-1),
-                VK_F1 | 0x48 => {
-                    HELP.fetch_xor(true, Ordering::SeqCst);
-                    InvalidateRect(w, null(), 0);
-                }
-                _ => next(1),
+                VK_LEFT | VK_UP | VK_PRIOR | VK_BACK => change(&|t| t.go(false)),
+                VK_F1 | 0x48 => change(&Test::show_help),
+                _ => change(&|t| t.go(true)),
             }
             0
         }
         WM_LBUTTONUP => {
-            next(1);
+            change(&|t| t.go(true));
             0
         }
         WM_RBUTTONUP => {
-            next(-1);
+            change(&|t| t.go(false));
             0
         }
         WM_TIMER => {
-            if MODE.load(Ordering::SeqCst) == 4 {
+            if test(|_| ()).moves() {
                 TICK.fetch_add(1, Ordering::SeqCst);
                 InvalidateRect(w, null(), 0);
             }
@@ -163,100 +130,42 @@ unsafe extern "system" fn test_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
 }
 
 unsafe fn paint_test(dc: HDC, w: i32, h: i32) {
-    let fill = |x: i32, y: i32, ww: i32, hh: i32, c: u32| {
-        let b = CreateSolidBrush(c);
+    let fill = |[x, y, ww, hh]: Block, [r, g, b]: Colour| {
+        let b = CreateSolidBrush(rgb(r, g, b));
         FillRect(dc, &RECT { left: x, top: y, right: x + ww, bottom: y + hh }, b);
         DeleteObject(b as _);
     };
-    let (mode, step) = (MODE.load(Ordering::SeqCst), STEP.load(Ordering::SeqCst));
-    match mode {
-        0 => {
-            let v = (step * 255 / 5) as u8;
-            fill(0, 0, w, h, rgb(v, v, v));
-        }
-        1 => {
-            let c = [rgb(255, 0, 0), rgb(0, 255, 0), rgb(0, 0, 255), rgb(255, 255, 255), 0, rgb(0, 255, 255), rgb(255, 0, 255), rgb(255, 255, 0)][step as usize % 8];
-            fill(0, 0, w, h, c);
-        }
-        2 => {
-            // Bands of gradients, one column per pixel.
-            let rows: &[[f32; 3]] = if step == 0 { &[[1.0, 1.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] } else { &[[0.15, 0.15, 0.15]] };
-            let band = h / rows.len() as i32;
-            for (i, c) in rows.iter().enumerate() {
-                for x in 0..w {
-                    let t = x as f32 / (w - 1).max(1) as f32 * 255.0;
-                    let v = |k: usize| (t * c[k]).round() as u8;
-                    fill(x, i as i32 * band, 1, band, rgb(v(0), v(1), v(2)));
-                }
-            }
-        }
-        3 => {
-            fill(0, 0, w, h, 0);
-            match step {
-                0 => {
-                    // 1-pixel checkerboard, drawn as a bitmap.
-                    let mut bits = vec![0u32; (w * h) as usize];
-                    for y in 0..h {
-                        for x in 0..w {
-                            bits[(y * w + x) as usize] = if (x + y) % 2 == 0 { 0xFFFFFF } else { 0 };
-                        }
-                    }
-                    let mut bi: BITMAPINFO = std::mem::zeroed();
-                    bi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
-                    StretchDIBits(dc, 0, 0, w, h, 0, 0, w, h, bits.as_ptr() as _, &bi, DIB_RGB_COLORS, SRCCOPY);
-                }
-                1 => {
-                    for y in (0..h).step_by(2) {
-                        fill(0, y, w, 1, rgb(255, 255, 255));
-                    }
-                }
-                2 => {
-                    for x in (0..w).step_by(32) {
-                        fill(x, 0, 1, h, rgb(200, 200, 200));
-                    }
-                    for y in (0..h).step_by(32) {
-                        fill(0, y, w, 1, rgb(200, 200, 200));
-                    }
-                }
-                _ => {
-                    fill(0, 0, w, h, rgb(255, 255, 255));
-                    SetBkMode(dc, TRANSPARENT as _);
-                    SetTextColor(dc, 0);
-                    for (i, size) in [8, 9, 10, 11, 12, 14, 16, 20, 28].iter().enumerate() {
-                        let font = CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
-                        let of = SelectObject(dc, font as _);
-                        let t: Vec<u16> = format!("{size} px  The quick brown fox jumps over the lazy dog 0123456789").encode_utf16().collect();
-                        TextOutW(dc, 40, 40 + i as i32 * 46, t.as_ptr(), t.len() as i32);
-                        SelectObject(dc, of);
-                        DeleteObject(font as _);
-                    }
-                }
-            }
-        }
-        _ => {
-            fill(0, 0, w, h, rgb(40, 40, 40));
-            let t = TICK.load(Ordering::SeqCst) as i32;
-            if step == 0 {
-                let x = (t * 16) % (w + 80) - 80;
-                fill(x, 0, 80, h, rgb(255, 255, 255));
-            } else {
-                for k in 0..6 {
-                    let x = (t * (6 + k * 4)) % (w + 120) - 120;
-                    fill(x, 60 + k * (h - 120) / 6, 120, 120, rgb(255, 255, 255));
-                }
-            }
-        }
+    let font = |size: i32, weight: i32| CreateFontW(-size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+    let t = test(|_| ());
+    for (block, colour) in t.blocks(w, h, TICK.load(Ordering::SeqCst) as i32) {
+        fill(block, colour);
     }
-    if HELP.load(Ordering::SeqCst) {
-        let text = format!("{}\n\nClick or → for the next, right-click or ← for the one before, H shows this again, Esc closes.", test_label(mode, step));
-        let t: Vec<u16> = text.encode_utf16().collect();
-        let font = CreateFontW(-20, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+    if t.checkers() {
+        let bits = monitortest::checkerboard(w as u32, h as u32);
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+        StretchDIBits(dc, 0, 0, w, h, 0, 0, w, h, bits.as_ptr() as _, &bi, DIB_RGB_COLORS, SRCCOPY);
+    }
+    SetBkMode(dc, TRANSPARENT as _);
+    SetTextColor(dc, 0);
+    for (top, size, says) in t.lines() {
+        let font = font(size, 400);
         let of = SelectObject(dc, font as _);
-        fill(w / 2 - 360, h / 2 - 70, 720, 140, rgb(30, 30, 30));
-        SetBkMode(dc, TRANSPARENT as _);
-        SetTextColor(dc, rgb(240, 240, 240));
-        let mut r = RECT { left: w / 2 - 340, top: h / 2 - 54, right: w / 2 + 340, bottom: h / 2 + 60 };
-        DrawTextW(dc, t.as_ptr(), t.len() as i32, &mut r, DT_CENTER | DT_WORDBREAK);
+        let says: Vec<u16> = says.encode_utf16().collect();
+        TextOutW(dc, monitortest::TEXT_LEFT, top, says.as_ptr(), says.len() as i32);
+        SelectObject(dc, of);
+        DeleteObject(font as _);
+    }
+    if let Some(says) = t.help() {
+        let ((bw, bh), (rx, ry), [under, [r, g, b]]) = (monitortest::HELP, monitortest::HELP_ROOM, monitortest::HELP_COLOURS);
+        let (x, y) = (w / 2 - bw / 2, h / 2 - bh / 2);
+        fill([x, y, bw, bh], under);
+        let says: Vec<u16> = says.encode_utf16().collect();
+        let font = font(monitortest::HELP_TEXT, 600);
+        let of = SelectObject(dc, font as _);
+        SetTextColor(dc, rgb(r, g, b));
+        let mut at = RECT { left: x + rx, top: y + ry, right: x + bw - rx, bottom: y + bh };
+        DrawTextW(dc, says.as_ptr(), says.len() as i32, &mut at, DT_CENTER | DT_WORDBREAK);
         SelectObject(dc, of);
         DeleteObject(font as _);
     }
@@ -499,19 +408,5 @@ unsafe extern "system" fn ring_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             0
         }
         _ => DefWindowProcW(w, msg, wp, lp),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn test_steps_have_names() {
-        for m in 0..5 {
-            for s in 0..super::steps(m) {
-                let l = super::test_label(m, s);
-                assert!(l.contains(':') && l.len() > 8, "{l}");
-            }
-        }
-        assert_eq!(super::test_label(1, 2), "Colours: Blue");
     }
 }
