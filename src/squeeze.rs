@@ -4,6 +4,7 @@
 //! (with the `image` crate's own decoder) to exactly the same pixels.
 
 use crate::tasks::{Event, Shared};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -53,7 +54,7 @@ pub fn later(shared: &Arc<Shared>, id: u64, path: &Path) {
                     let _ = again.send((id, path));
                     continue;
                 };
-                if let Some(bytes) = squeeze_file(&path) {
+                if let Some(bytes) = squeeze_file(&path, || ()) {
                     shared.send(Event::Shrunk { id, bytes });
                 }
             }
@@ -63,23 +64,26 @@ pub fn later(shared: &Arc<Shared>, id: u64, path: &Path) {
     let _ = tx.send((id, path.to_path_buf()));
 }
 
-/// Returns the new size when the file was made smaller.
-fn squeeze_file(path: &Path) -> Option<u64> {
-    let before = std::fs::metadata(path).ok()?;
+/// Returns the new size when the file was made smaller. `checked`: for a test, just before the file
+/// gets its place.
+fn squeeze_file(path: &Path, checked: impl FnOnce()) -> Option<u64> {
+    let time = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
     let png = std::fs::read(path).ok()?;
     let out = smaller(&png)?;
     let tmp = path.with_extension("png.tmp");
-    std::fs::write(&tmp, &out).ok()?;
-    // Edited, renamed or replaced meanwhile? Then it's left alone.
-    let now = std::fs::metadata(path).ok();
-    let same = now.is_some_and(|n| n.len() == before.len() && n.modified().ok() == before.modified().ok());
-    if !same || std::fs::rename(&tmp, path).is_err() {
+    // (With the capture's own time.)
+    let made = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(&out).and_then(|()| f.set_modified(time)));
+    let placed = made.is_ok() && {
+        // Edited, renamed or replaced meanwhile? Then it's left alone: what was redacted may not come
+        // back. Nor can that happen between this look and the rename.
+        let _only = crate::tasks::Placing::start(path);
+        let same = std::fs::read(path).is_ok_and(|now| now == png);
+        checked();
+        same && std::fs::rename(&tmp, path).is_ok()
+    };
+    if !placed {
         let _ = std::fs::remove_file(&tmp);
         return None;
-    }
-    // Keep the capture's own time.
-    if let (Ok(f), Ok(t)) = (std::fs::OpenOptions::new().write(true).open(path), before.modified()) {
-        let _ = f.set_modified(t);
     }
     Some(out.len() as u64)
 }
@@ -106,9 +110,27 @@ mod tests {
         assert_eq!(image::load_from_memory(&out).unwrap().to_rgba8().as_raw(), img.as_raw());
         let p = std::env::temp_dir().join(format!("sharecrab-sq-{}.png", crate::naming::random_u64()));
         std::fs::write(&p, &png).unwrap();
-        assert_eq!(squeeze_file(&p), Some(out.len() as u64));
+        assert_eq!(squeeze_file(&p, || ()), Some(out.len() as u64));
         std::fs::write(&p, b"not a png").unwrap();
-        assert_eq!(squeeze_file(&p), None);
+        assert_eq!(squeeze_file(&p, || ()), None);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// A picture that is redacted at the last moment stays redacted.
+    #[test]
+    fn never_over_a_newer_picture() {
+        let p = std::env::temp_dir().join(format!("sharecrab-sq-new-{}.png", crate::naming::random_u64()));
+        let mut png = Vec::new();
+        crate::tasks::png_bytes(&crate::testimage::make(), false, &mut png).unwrap();
+        std::fs::write(&p, &png).unwrap();
+        let mut editor = None;
+        squeeze_file(&p, || {
+            let p = p.clone();
+            editor = Some(std::thread::spawn(move || crate::tasks::write_whole(&p, b"redacted").unwrap()));
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        editor.unwrap().join().unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"redacted");
         let _ = std::fs::remove_file(&p);
     }
 

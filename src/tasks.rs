@@ -710,11 +710,42 @@ fn with_ending(path: PathBuf, ext: &str) -> PathBuf {
     free_path(path.parent().unwrap_or(Path::new("")), &name, ext)
 }
 
+/// As long as this is kept, nothing in this or another copy of Sharecrab puts a new file in the place
+/// of this one.
+pub struct Placing(windows_sys::Win32::Foundation::HANDLE);
+
+impl Placing {
+    pub fn start(file: &Path) -> Placing {
+        use std::hash::{Hash, Hasher};
+        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject, INFINITE};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        one_name(file).hash(&mut h);
+        let name: Vec<u16> = format!("Local\\SharecrabPlacing{:x}\0", h.finish()).encode_utf16().collect();
+        unsafe {
+            let m = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            WaitForSingleObject(m, INFINITE);
+            Placing(m)
+        }
+    }
+}
+
+impl Drop for Placing {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
 /// Write a whole file or nothing: what was there stays until the new one is complete.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // (A name of its own: two threads can write the same file.)
     let tmp = path.with_extension(format!("{}.{:x}.tmp", path.extension().unwrap_or_default().to_string_lossy(), crate::naming::random_u64()));
-    let done = stand_in_full(path).and_then(|()| std::fs::write(&tmp, bytes)).and_then(|()| std::fs::rename(&tmp, path));
+    let done = stand_in_full(path).and_then(|()| std::fs::write(&tmp, bytes)).and_then(|()| {
+        let _only = Placing::start(path);
+        std::fs::rename(&tmp, path)
+    });
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
