@@ -2,10 +2,12 @@
 //! and the keyboard for a window of ours that no window manager looks after.
 //! Only X11 tells and allows that. Wayland desktops keep both to themselves.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result, bail};
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, InputFocus, MapState, Window},
+    protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, InputFocus, KeyButMask, MapState, Window},
     rust_connection::RustConnection,
 };
 
@@ -52,6 +54,53 @@ pub fn places() -> Result<Vec<Place>> {
     }
     places.sort_by_key(|(layer, _)| std::cmp::Reverse(*layer));
     Ok(places.into_iter().map(|(_, place)| place).collect())
+}
+
+/// The place of the window in front. `None` if there is none.
+pub fn front() -> Result<Option<Place>> {
+    only_x11()?;
+    let (connection, screen) = x11rb::connect(None)?;
+    let desk = Desktop {
+        root: connection.setup().roots[screen].root,
+        connection,
+    };
+    match desk.numbers(desk.root, "_NET_ACTIVE_WINDOW")?.first() {
+        Some(window) if *window != x11rb::NONE => desk.place(*window, None),
+        _ => Ok(None),
+    }
+}
+
+/// Where the pointer is.
+pub fn pointer() -> Result<(i32, i32)> {
+    only_x11()?;
+    let (connection, screen) = x11rb::connect(None)?;
+    let root = connection.setup().roots[screen].root;
+    let at = connection.query_pointer(root)?.reply()?;
+    Ok((at.root_x.into(), at.root_y.into()))
+}
+
+/// Tells how far the pointer has moved, for as long as the left button is held.
+pub fn dragged(mut moved: impl FnMut(i32, i32)) -> Result<()> {
+    only_x11()?;
+    let (connection, screen) = x11rb::connect(None)?;
+    let root = connection.setup().roots[screen].root;
+    let start = connection.query_pointer(root)?.reply()?;
+    let mut before = (start.root_x, start.root_y);
+    loop {
+        let now = connection.query_pointer(root)?.reply()?;
+        let at = (now.root_x, now.root_y);
+        if at != before {
+            before = at;
+            moved(
+                i32::from(at.0) - i32::from(start.root_x),
+                i32::from(at.1) - i32::from(start.root_y),
+            );
+        }
+        if !now.mask.contains(KeyButMask::BUTTON1) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
 }
 
 struct Desktop {

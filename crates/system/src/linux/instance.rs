@@ -53,18 +53,8 @@ pub fn claim(
     arguments: &[OsString],
     heard: impl Fn(Vec<OsString>) + Send + 'static,
 ) -> Result<Option<Running>> {
-    // Only this person can enter the folder for running programs.
-    let folder = match dirs::runtime_dir() {
-        Some(folder) => folder,
-        None => super::folders::list()?.state,
-    };
-    fs::create_dir_all(&folder)?;
-    let socket = folder.join(format!("{name}.sock"));
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(folder.join(format!("{name}.lock")))?;
+    let socket = folder()?.join(format!("{name}.sock"));
+    let lock = lock_file(name)?;
     let start = Instant::now();
     loop {
         match lock.try_lock() {
@@ -112,6 +102,35 @@ pub fn claim(
         thread: Some(thread),
         _lock: lock,
     }))
+}
+
+/// Keeps the program with this name from starting until the file is dropped.
+/// `None`: it runs already.
+pub fn keep_out(name: &str) -> Result<Option<File>> {
+    let lock = lock_file(name)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+/// Only this person can enter the folder for running programs.
+fn folder() -> Result<PathBuf> {
+    let folder = match dirs::runtime_dir() {
+        Some(folder) => folder,
+        None => super::folders::list()?.state,
+    };
+    fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
+fn lock_file(name: &str) -> Result<File> {
+    Ok(OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder()?.join(format!("{name}.lock")))?)
 }
 
 /// Each argument ends with a zero byte, which no argument can hold.

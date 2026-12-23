@@ -28,7 +28,7 @@ Linux.
 | `screens` | `can()`, `list()`, `picture()` |
 | `keys` | `can()`, `listen(keys, heard)` |
 | `clipboard` | `Clipboard::new()`, `copy(picture)` |
-| `tray` | `can()`, `show(icon, menu, chosen)` |
+| `tray` | `can()`, `show(icon, tip, menu, chosen)`, `Shown::renew(icon, tip, menu)` |
 | `folders` | `list()` |
 | `autostart` | `can()`, `is_on()`, `set(on, program)` |
 | `secrets` | `can()`, `keep(name, secret)`, `kept(name)`, `forget_all()` |
@@ -36,8 +36,8 @@ Linux.
 | `trash` | `can()`, `put(file)` |
 | `notices` | `can()`, `show(title, text, picture, clicked)` |
 | `front` | `can()`, `window()` |
-| `windows` | `can()`, `places()`, `Keyboard::give_to(window)` |
-| `instance` | `claim(name, arguments, heard)` |
+| `windows` | `can()`, `places()`, `front()`, `pointer()`, `Keyboard::give_to(window)` |
+| `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |
 | `install` | `program()`, `is_installed_copy()`, `install(folder)`, `update(package, sha256)`, `uninstall()` |
 
 `picture()`, `listen()`, `keep()`, `kept()` and `forget_all()` can wait for the

@@ -84,7 +84,8 @@ pub fn install(folder: &Path) -> Result<()> {
         desktop::write(&places.texts.join(name), &text)?;
     }
     let exec = desktop::exec(&places.program, &[])?;
-    // The line that the desktop adds to the right-click menu of the icon.
+    // The lines that the desktop adds to the right-click menu of the icon.
+    let quit = desktop::exec(&places.program, &["--quit"])?;
     let uninstall = desktop::exec(&places.program, &["--uninstall"])?;
     let entry = format!(
         "[Desktop Entry]\n\
@@ -96,7 +97,11 @@ pub fn install(folder: &Path) -> Result<()> {
          Terminal=false\n\
          Categories=Graphics;\n\
          X-KDE-Wayland-Interfaces=org_kde_plasma_window_management\n\
-         Actions=uninstall;\n\
+         Actions=quit;uninstall;\n\
+         \n\
+         [Desktop Action quit]\n\
+         Name=Exit Sharecrab\n\
+         Exec={quit}\n\
          \n\
          [Desktop Action uninstall]\n\
          Name=Uninstall Sharecrab\n\

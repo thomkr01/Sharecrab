@@ -1,6 +1,7 @@
 //! What Sharecrab asks of the system, such as pictures of the screen, hotkeys
 //! and the clipboard. See README.md for the rules that keep systems apart.
 
+pub use anyhow::Error;
 pub use image::RgbaImage;
 
 #[cfg(target_os = "linux")]

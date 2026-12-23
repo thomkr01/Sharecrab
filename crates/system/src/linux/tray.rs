@@ -42,36 +42,53 @@ impl Drop for Shown {
     }
 }
 
+impl Shown {
+    /// Another icon, tip or menu.
+    pub fn renew(&self, icon: &RgbaImage, tip: &str, menu: Vec<(String, String)>) {
+        self.0.update(|entry| {
+            (entry.icon, entry.tip, entry.menu) = (pixels(icon), tip.into(), menu);
+        });
+    }
+}
+
 struct Entry {
     icon: Icon,
+    tip: String,
     menu: Vec<(String, String)>,
     chosen: Box<dyn Fn(&str) + Send>,
 }
 
-/// `menu` holds an action and its text for each line. `chosen` gets the action,
-/// and `open` for a click on the icon itself.
+/// `menu` holds an action and its text for each line, and an empty text for a
+/// line between groups. `chosen` gets the action, and `open` for a click on the
+/// icon itself.
 pub fn show(
     icon: &RgbaImage,
+    tip: &str,
     menu: Vec<(String, String)>,
     chosen: impl Fn(&str) + Send + 'static,
 ) -> Result<Shown> {
-    let data = icon.pixels().flat_map(|pixel| {
-        let [red, green, blue, alpha] = pixel.0;
-        [alpha, red, green, blue]
-    });
-    let icon = Icon {
-        width: icon.width() as i32,
-        height: icon.height() as i32,
-        data: data.collect(),
-    };
     Ok(Shown(
         Entry {
-            icon,
+            icon: pixels(icon),
+            tip: tip.into(),
             menu,
             chosen: Box::new(chosen),
         }
         .spawn()?,
     ))
+}
+
+/// The tray wants the opacity first.
+fn pixels(icon: &RgbaImage) -> Icon {
+    let data = icon.pixels().flat_map(|pixel| {
+        let [red, green, blue, alpha] = pixel.0;
+        [alpha, red, green, blue]
+    });
+    Icon {
+        width: icon.width() as i32,
+        height: icon.height() as i32,
+        data: data.collect(),
+    }
 }
 
 impl Tray for Entry {
@@ -89,7 +106,7 @@ impl Tray for Entry {
 
     fn tool_tip(&self) -> ToolTip {
         ToolTip {
-            title: "Sharecrab".into(),
+            title: self.tip.clone(),
             ..Default::default()
         }
     }
@@ -100,6 +117,9 @@ impl Tray for Entry {
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         let line = |(action, text): &(String, String)| {
+            if text.is_empty() {
+                return ksni::MenuItem::Separator;
+            }
             let action = action.clone();
             StandardItem {
                 label: text.clone(),
