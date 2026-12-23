@@ -453,9 +453,11 @@ pub fn toggle_highlighter() {
 
 /// Put the ring picture (premultiplied, see-through around it) on the window, centred on the pointer.
 unsafe fn draw_ring(w: HWND, held: bool) {
-    let pic = crate::webcam::ring(held);
     let mut p = POINT { x: 0, y: 0 };
     GetCursorPos(&mut p);
+    // It has the scale of the screen the pointer is on.
+    let dpi = super::capture::dpi_of(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST));
+    let pic = crate::webcam::ring_at(held, dpi as f32 / 96.0);
     let screen = GetDC(null_mut());
     let mem = CreateCompatibleDC(screen);
     let mut bi: BITMAPINFO = std::mem::zeroed();

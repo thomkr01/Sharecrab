@@ -122,10 +122,7 @@ unsafe fn run(img: image::RgbaImage, on_click: Box<dyn Fn() + Send>) {
         crate::applog::line("Toast not shown: a fullscreen program is in front.");
         return;
     }
-    let mut dpi_x = 96u32;
-    let mut dpi_y = 96u32;
-    let _ = windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(mon, windows_sys::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
-    let k = dpi_x.max(96) as f32 / 96.0;
+    let k = super::capture::dpi_of(mon).max(96) as f32 / 96.0;
     let ((w, h), bgra) = card(&img, ((400.0 * k) as u32, (225.0 * k) as u32), (2.0 * k).round().max(1.0) as u32);
     let (w, h) = (w as i32, h as i32);
     let margin = (8.0 * k) as i32;

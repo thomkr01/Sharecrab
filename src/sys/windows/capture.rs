@@ -18,14 +18,19 @@ pub fn monitor_list() -> Vec<(Rect, u32)> {
     unsafe extern "system" fn each(m: HMONITOR, _: HDC, r: *mut RECT, lp: LPARAM) -> windows_sys::core::BOOL {
         let out = &mut *(lp as *mut Vec<(Rect, u32)>);
         let r = &*r;
-        let (mut x, mut y) = (96u32, 96u32);
-        let _ = windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(m, windows_sys::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut x, &mut y);
-        out.push((Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }, x.max(1)));
+        out.push((Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }, dpi_of(m)));
         1
     }
     let mut v: Vec<(Rect, u32)> = Vec::new();
     unsafe { EnumDisplayMonitors(null_mut(), null(), Some(each), &mut v as *mut _ as LPARAM) };
     v
+}
+
+/// A monitor's DPI (96 = 100 %).
+pub fn dpi_of(monitor: HMONITOR) -> u32 {
+    let (mut x, mut y) = (96u32, 96u32);
+    let _ = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(monitor, windows_sys::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    x.max(1)
 }
 
 pub fn virtual_screen() -> Rect {
