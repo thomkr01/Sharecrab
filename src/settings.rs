@@ -451,6 +451,7 @@ pub struct Settings {
     pub stats_pinned: Vec<String>,
     pub stats_hidden: Vec<String>,
     pub stats_columns: u32,
+    #[serde(deserialize_with = "known")]
     pub hotkeys: Vec<Hotkey>,
     pub service: Service,
     pub imgur_client_id: String,
@@ -542,6 +543,7 @@ pub struct Settings {
     pub ai_model: String,
     pub ai_prompt: String,
     /// The actions toolbar: its buttons, whether it's open, and where.
+    #[serde(deserialize_with = "known")]
     pub toolbar_actions: Vec<Action>,
     pub toolbar_open: bool,
     pub toolbar_place: Option<(i32, i32)>,
@@ -927,6 +929,13 @@ impl Default for Settings {
             bg_gpu: true,
         }
     }
+}
+
+/// A list from the settings file without what this version can't read, as an action of a later version:
+/// else none of the settings can be read.
+fn known<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(file: D) -> Result<Vec<T>, D::Error> {
+    let all = Vec::<serde_json::Value>::deserialize(file)?;
+    Ok(all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 pub fn default_hotkeys() -> Vec<Hotkey> {
@@ -1442,6 +1451,18 @@ mod tests {
         let back = serde_json::from_value::<Settings>(file).unwrap().from_file();
         assert_eq!((&back.hotkeys, &back.toolbar_actions), (&s.hotkeys, &s.toolbar_actions));
         assert!(back.replay_rows.is_empty() && back.replay_buttons.is_empty());
+    }
+
+    #[test]
+    fn an_action_of_a_later_version_is_left_out() {
+        let s = Settings { jpeg_quality: 61, toolbar_actions: vec![Action::Region, Action::Ocr], ..Default::default() };
+        let mut file = serde_json::to_value(&s).unwrap();
+        let mut row = file["hotkeys"][0].clone();
+        row["action"] = "FromLater".into();
+        file["hotkeys"].as_array_mut().unwrap().insert(1, row);
+        file["toolbar_actions"].as_array_mut().unwrap().insert(0, "FromLater".into());
+        let back: Settings = serde_json::from_str(&file.to_string()).unwrap();
+        assert_eq!((back.jpeg_quality, &back.hotkeys, &back.toolbar_actions), (61, &s.hotkeys, &s.toolbar_actions));
     }
 
     #[test]
