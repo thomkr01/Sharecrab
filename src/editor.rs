@@ -3,6 +3,7 @@
 //! Shapes stay editable vectors until the picture is saved; then they're drawn into it at full
 //! resolution with the same font as on screen.
 
+use crate::stepnumbers::Numbering;
 use crate::icons::{geo::*, *};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, CursorStyle, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton, PathBuilder, Window};
 use crate::imgtools::{adjust, Adjust};
@@ -108,7 +109,7 @@ pub enum Shape {
     Pen { points: Vec<Pos2>, color: Color32, width: f32 },
     Highlight { a: Pos2, b: Pos2, color: Color32, angle: f32 },
     Text { pos: Pos2, text: String, color: Color32, size: f32, angle: f32 },
-    Step { pos: Pos2, n: u32, color: Color32, size: f32 },
+    Step { pos: Pos2, n: u32, series: u32, color: Color32, size: f32 },
 }
 
 /// A capture waiting for its after-capture steps (save, copy, upload…) until "Done".
@@ -143,7 +144,7 @@ fn clip() -> std::sync::MutexGuard<'static, Vec<Shape>> {
     SHAPE_CLIP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-type Snapshot =(Arc<RgbaImage>, Vec<Shape>, u32);
+type Snapshot =(Arc<RgbaImage>, Vec<Shape>, Numbering);
 
 pub struct Editor {
     pub source: Option<PathBuf>,
@@ -160,7 +161,7 @@ pub struct Editor {
     width: f32,
     fill: bool,
     text_size: f32,
-    step: u32,
+    step: Numbering,
     drag_start: Option<Pos2>,
     live: Option<Shape>,
     typing: Option<(Pos2, String)>,
@@ -286,7 +287,7 @@ impl Editor {
             width: 4.0,
             fill: false,
             text_size: 28.0,
-            step: 1,
+            step: Numbering::new(),
             drag_start: None,
             live: None,
             typing: None,
@@ -408,11 +409,19 @@ impl Editor {
         let mut idx = std::mem::take(&mut self.selected);
         idx.sort_unstable();
         idx.dedup();
+        let mut removed = Vec::new();
         for i in idx.into_iter().rev() {
             if i < self.shapes.len() {
-                self.shapes.remove(i);
+                if let Shape::Step { series, n, .. } = self.shapes.remove(i) {
+                    removed.push((series, n));
+                }
             }
         }
+        let kept = self.shapes.iter_mut().filter_map(|s| match s {
+            Shape::Step { series, n, .. } => Some((*series, n)),
+            _ => None,
+        });
+        self.step.close_gaps(&removed, kept);
         self.sel_snapped = false;
     }
 
@@ -455,13 +464,22 @@ impl Editor {
     }
 
     /// Put copies of shapes in, moved by `d`, and select them.
-    fn add_copies(&mut self, shapes: Vec<Shape>, d: Vec2) {
+    fn add_copies(&mut self, mut shapes: Vec<Shape>, d: Vec2) {
         if shapes.is_empty() {
             return;
         }
         self.commit_typing();
         self.sel_drag = None;
         self.snapshot();
+        let here: Vec<_> = self.shapes.iter().filter_map(|s| match s {
+            Shape::Step { series, n, .. } => Some((*series, *n)),
+            _ => None,
+        }).collect();
+        let steps = shapes.iter_mut().filter_map(|s| match s {
+            Shape::Step { series, n, .. } => Some((series, n)),
+            _ => None,
+        });
+        self.step.number_copies(&here, steps);
         let start = self.shapes.len();
         for mut s in shapes {
             shift(&mut s, d);
@@ -1768,9 +1786,9 @@ impl Editor {
             },
             Tool::Step => {
                 let at = self.snap_point(at, &[], self.catch(), mods.alt);
-                let n = self.step;
-                self.commit(Shape::Step { pos: at, n, color: self.color, size: self.text_size });
-                self.step = n + 1;
+                let Numbering { series, next } = self.step;
+                self.commit(Shape::Step { pos: at, n: next, series, color: self.color, size: self.text_size });
+                self.step.next += 1;
             }
             // A click (not a drag) on something drawn picks it.
             Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Line | Tool::Pen | Tool::Highlight => {
@@ -1983,7 +2001,7 @@ impl Editor {
             line = line.child(check("filled", v, "Filled", set));
         }
         if self.tool == Tool::Step && !has_sel {
-            line = line.child(weak(format!("next: {}", self.step))).child(btn("restart at 1").small().click(Self::act(cx, |e| e.step = 1)));
+            line = line.child(weak(format!("next: {}", self.step.next))).child(btn("restart at 1").small().click(Self::act(cx, |e| e.step.restart())));
         }
         let adjust = Self::act(cx, |e| {
             e.adjust_open = !e.adjust_open;
@@ -2812,7 +2830,7 @@ fn paint_shape(br: &mut Brush, s: &Shape, to_screen: &dyn Fn(Pos2) -> Pos2, scal
                 br.window.paint_path(path, *color);
             }
         }
-        Shape::Step { pos, n, color, size } => {
+        Shape::Step { pos, n, color, size, .. } => {
             let c = to_screen(*pos);
             br.dot(c, size * 0.75 * scale, *color);
             br.text(c, At::Mid, &n.to_string(), size * 0.9 * scale, step_text_color(*color));
@@ -2949,7 +2967,7 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
                     pm.fill_rect(r, &paint_of(highlight_color(*color)), turn(*a, *b, *angle), None);
                 }
             }
-            Shape::Step { pos, n, color, size } => {
+            Shape::Step { pos, n, color, size, .. } => {
                 let r = size * 0.75;
                 if let Some(circle) = PathBuilder::from_circle(pos.x, pos.y, r) {
                     pm.fill_path(&circle, &paint_of(*color), FillRule::Winding, id, None);
@@ -3087,7 +3105,7 @@ mod tests {
         e.add_for_test(Shape::Rect { a: Pos2::new(10.0, 10.0), b: Pos2::new(60.0, 50.0), color: red, width: 4.0, fill: false, angle: 0.0 });
         e.add_for_test(Shape::Arrow { a: Pos2::new(80.0, 100.0), b: Pos2::new(180.0, 20.0), bends: vec![], color: red, width: 4.0 });
         e.add_for_test(Shape::Text { pos: Pos2::new(10.0, 70.0), text: "Hi".into(), color: Color32::BLACK, size: 30.0, angle: 0.0 });
-        e.add_for_test(Shape::Step { pos: Pos2::new(150.0, 90.0), n: 3, color: red, size: 24.0 });
+        e.add_for_test(Shape::Step { pos: Pos2::new(150.0, 90.0), n: 3, series: 0, color: red, size: 24.0 });
         let out = e.flatten();
         assert_eq!(out.dimensions(), (200, 120));
         // The box's edge is red, the inside still white.
@@ -3195,6 +3213,34 @@ mod tests {
         assert_eq!(e.shapes.len(), 3);
     }
 
+    /// Deleting or cutting a step closes the gap, and one undo brings back the step and the numbers.
+    #[test]
+    fn deleted_steps_leave_no_gap() {
+        let mut e = white(400, 300);
+        for n in 1..=3 {
+            e.add_for_test(Shape::Step { pos: Pos2::new(60.0 * n as f32, 90.0), n, series: 0, color: COLORS[0], size: 24.0 });
+        }
+        e.step.next = 4;
+        let numbers = |e: &Editor| (e.shapes.iter().filter_map(|s| if let Shape::Step { n, .. } = s { Some(*n) } else { None }).collect::<Vec<_>>(), e.step.next);
+        e.selected = vec![1];
+        e.delete_selected();
+        assert_eq!(numbers(&e), (vec![1, 2], 3));
+        e.undo();
+        assert_eq!(numbers(&e), (vec![1, 2, 3], 4));
+        e.redo();
+        assert_eq!(numbers(&e), (vec![1, 2], 3));
+        // Cut and pasted, a step is the last one.
+        e.selected = vec![0];
+        let cut = e.picked_shapes();
+        e.delete_selected();
+        e.add_copies(cut, vec2(16.0, 16.0));
+        assert_eq!(numbers(&e), (vec![1, 2], 3));
+        e.duplicate_selected();
+        assert_eq!(numbers(&e), (vec![1, 2, 3], 4));
+        e.undo();
+        assert_eq!(numbers(&e), (vec![1, 2], 3));
+    }
+
     /// A click with the Box tool on a drawn box picks it, a drag moves it (one undo step), and a
     /// drag on empty space boxes things in.
     #[test]
@@ -3202,7 +3248,7 @@ mod tests {
         let mut e = white(400, 300);
         e.tool = Tool::Rect;
         e.add_for_test(Shape::Rect { a: Pos2::new(50.0, 50.0), b: Pos2::new(150.0, 120.0), color: COLORS[0], width: 4.0, fill: true, angle: 0.0 });
-        e.add_for_test(Shape::Step { pos: Pos2::new(300.0, 200.0), n: 1, color: COLORS[0], size: 28.0 });
+        e.add_for_test(Shape::Step { pos: Pos2::new(300.0, 200.0), n: 1, series: 0, color: COLORS[0], size: 28.0 });
         // Click on the box.
         let p = Pos2::new(100.0, 85.0);
         drag(&mut e, p, p);

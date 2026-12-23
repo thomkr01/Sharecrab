@@ -129,6 +129,7 @@ mod sqlite_read;
 mod squeeze;
 mod stats;
 mod stats_filter;
+mod stepnumbers;
 mod sharex_import;
 mod tasks;
 mod testimage;
