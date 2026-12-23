@@ -104,7 +104,7 @@ impl App {
             let it = self.items.remove(pos);
             self.thumbs.forget(&it.path, cx);
             self.search.forget(&[id]);
-            self.change_picture(Path::new(&it.path), || history::change(|all| all.retain(|i| i.id != id)));
+            self.change_picture(Path::new(&it.path), || history::change(move |all| all.retain(|i| i.id != id)));
             self.tidy_thumbs(cx);
         }
     }

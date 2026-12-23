@@ -6,7 +6,7 @@
 
 use crate::history::Item;
 use crate::sys::files::{self, one_drive, rename, taken, used};
-use crate::tasks::{one_name, InUse};
+use crate::tasks::{one_name, when_free, InUse};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -247,22 +247,20 @@ fn record_file(data: &Path) -> PathBuf {
 }
 
 fn write_record(data: &Path, r: &Record) -> io::Result<()> {
+    // (The mover has a thread of its own.)
+    write_record_within(Duration::from_secs(5), data, r)
+}
+
+fn write_record_within(wait: Duration, data: &Path, r: &Record) -> io::Result<()> {
     let (file, new) = (record_file(data), data.join("moving.json.tmp"));
     let write = || {
         crate::tasks::stand_in_full(data)?;
-        let mut f = std::fs::File::create(&new)?;
+        let mut f = when_free(wait, files::used_or_refused, || std::fs::File::create(&new))?;
         f.write_all(&serde_json::to_vec(r)?)?;
         f.sync_all()?;
         drop(f);
-        // (On the disk before the picture's own step is. A virus scanner or a sync program can have the one
-        // from before open for a moment.)
-        for _ in 0..50 {
-            match files::replace(&new, &file) {
-                Err(e) if files::used_or_refused(&e) => std::thread::sleep(Duration::from_millis(20)),
-                done => return done,
-            }
-        }
-        files::replace(&new, &file)
+        // (On the disk before the picture's own step is.)
+        when_free(wait, files::used_or_refused, || files::replace(&new, &file))
     };
     write().inspect_err(|_| _ = std::fs::remove_file(&new))
 }
@@ -275,7 +273,7 @@ fn read_record(data: &Path) -> Option<Record> {
 pub fn was_told(data: &Path) -> bool {
     let Some(r) = read_record(data) else { return false };
     if !r.told {
-        let _ = write_record(data, &Record { told: true, ..r });
+        let _ = write_record_within(crate::tasks::SHORT_WAIT, data, &Record { told: true, ..r });
         return false;
     }
     true
@@ -1444,10 +1442,10 @@ mod tests {
         assert_eq!(w.start(), Repaired::Ready { from: vec![w.from.clone(), w.dir.join("Old")], to: w.to.clone(), says: None });
         m.run();
         assert!(was_told(&w.data));
-        // Another program has `moving.json` open for a moment.
+        // Another program has `moving.json` open for a while.
         let open = std::fs::OpenOptions::new().read(true).share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ).open(record_file(&w.data)).unwrap();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_secs(2));
             drop(open);
         });
         write_record(&w.data, &Record { from: Vec::new(), to: w.to.clone(), file: None, told: false }).unwrap();

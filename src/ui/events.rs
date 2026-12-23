@@ -186,7 +186,7 @@ impl App {
                     let was: std::collections::HashMap<u64, String> = self.items.iter().map(|i| (i.id, line(i))).collect();
                     let changed: Vec<Item> = out.items.iter().filter(|i| was.get(&i.id) != Some(&line(i))).cloned().collect();
                     *self.items = out.items;
-                    history::change(|all| history::put(all, changed));
+                    history::change(move |all| history::put(all, changed.clone()));
                     crate::native::reload_hotkeys();
                     self.import = None;
                     self.import_report = Some((out.done, out.skipped));

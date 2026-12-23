@@ -1,9 +1,11 @@
 //! History: one compact JSON line per item, newest at the end of the file.
 
 use crate::sys::files;
+use crate::tasks::{when_free, SHORT_WAIT};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -112,13 +114,25 @@ pub fn path() -> PathBuf {
     crate::settings::data_dir().join("history.jsonl")
 }
 
+/// The text of a history file, empty when there is none. One damaged line doesn't take the others with it.
+fn read(p: &Path) -> std::io::Result<String> {
+    match when_free(SHORT_WAIT, files::used, || std::fs::read(p)) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Loads every item.
 pub fn load() -> Vec<Item> {
-    let Ok(bytes) = std::fs::read(path()) else {
-        return Vec::new();
+    let text = match read(&path()) {
+        Ok(text) => text,
+        // (It stays as it is: each change reads the file again.)
+        Err(e) => {
+            crate::tasks::failed(format!("Couldn't read {}: {e}", path().display()));
+            return Vec::new();
+        }
     };
-    // One damaged line doesn't take the others with it.
-    let text = String::from_utf8_lossy(&bytes);
     let items = parse(&text);
     // A file written before lines were kept small: write it again in the small form once.
     // Later lines replace earlier ones; tidy the file when many have piled up.
@@ -151,20 +165,79 @@ pub fn parse(text: &str) -> Vec<Item> {
     items
 }
 
-/// Whether it was written. When it wasn't, that's said.
-pub fn append(item: &Item) -> bool {
-    let p = path();
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
+/// What is done to a history file.
+enum Change {
+    /// Lines for its end.
+    Lines(String),
+    Edit(Box<dyn Fn(&mut Vec<Item>) + Send>),
+}
+
+/// The changes that couldn't be written, oldest first. They go in, once, before anything newer does.
+static KEPT: Mutex<Vec<Change>> = Mutex::new(Vec::new());
+
+fn kept() -> std::sync::MutexGuard<'static, Vec<Change>> {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn write_kept(p: &Path, kept: &mut Vec<Change>) -> std::io::Result<()> {
+    while let Some(change) = kept.first() {
+        match change {
+            Change::Lines(lines) => add_lines(p, lines, |f, b| f.write_all(b))?,
+            Change::Edit(edit) => change_file(p, edit)?,
+        }
+        kept.remove(0);
     }
+    Ok(())
+}
+
+/// Write what couldn't be written before. Whether nothing is left.
+pub fn write_left() -> bool {
+    write_kept(&path(), &mut kept()).is_ok()
+}
+
+/// Whether it's written. When it isn't, that was said, and it's tried again until it is.
+fn save(change: Change) -> bool {
+    let p = path();
+    let mut kept = kept();
+    // (While others wait, that thread writes them all: the window doesn't stand still for each.)
+    let waits = !kept.is_empty();
+    match (kept.last_mut(), change) {
+        (Some(Change::Lines(all)), Change::Lines(new)) => *all += &new,
+        (_, change) => kept.push(change),
+    }
+    if waits {
+        return false;
+    }
+    let written = crate::backup::check(&p, write_kept(&p, &mut kept));
+    if !written {
+        std::thread::spawn(|| {
+            let mut secs = 2;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                if write_left() {
+                    break;
+                }
+                secs = (secs * 2).min(10);
+            }
+        });
+    }
+    written
+}
+
+/// Whether it was written (see `save`).
+pub fn append(item: &Item) -> bool {
     let Ok(line) = serde_json::to_string(item) else { return false };
-    crate::backup::check(&p, add_lines(&p, &format!("{line}\n"), |f, b| f.write_all(b)))
+    save(Change::Lines(line + "\n"))
 }
 
 /// The items as they are now, all of them or none, on the disk before this returns.
 pub fn append_synced(p: &Path, items: &[Item]) -> std::io::Result<()> {
     let lines = items.iter().map(|i| serde_json::to_string(i).map(|l| l + "\n")).collect::<Result<String, _>>()?;
     crate::tasks::stand_in_full(p)?;
+    let mut kept = kept();
+    if p == path() {
+        write_kept(p, &mut kept)?;
+    }
     add_lines(p, &lines, |f, b| f.write_all(b).and_then(|()| f.sync_all()))
 }
 
@@ -172,8 +245,11 @@ pub fn append_synced(p: &Path, items: &[Item]) -> std::io::Result<()> {
 /// written, and the next line would be glued to that. An end that was left so gets a line of its own.
 /// Another Sharecrab can write too: one at a time.
 fn add_lines(p: &Path, lines: &str, write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let _turn = turn(p)?;
-    let mut f = when_free(|| files::open_alone(p))?;
+    let mut f = when_free(SHORT_WAIT, files::used, || files::open_alone(p))?;
     let end = f.seek(SeekFrom::End(0))?;
     let mut last = [b'\n'];
     if end > 0 {
@@ -204,24 +280,28 @@ fn put_when_free(p: &Path, mut write: impl FnMut() -> std::io::Result<()>) -> st
     // (A file in use and one that can't be written fail alike: opening it tells them apart. It's
     // closed again before the next try, or that would fail on it.)
     #[cfg(windows)]
-    when_free(|| write().or_else(|_| files::open_alone(p).map(drop).and_then(|()| write())))
+    when_free(SHORT_WAIT, files::used, || write().or_else(|_| files::open_alone(p).map(drop).and_then(|()| write())))
 }
 
 /// The turn to write a history file, held until it's dropped. It is a lock on a file beside it,
 /// because a rewrite puts a new history file in the old one's place.
-fn turn(p: &Path) -> std::io::Result<std::fs::File> {
-    when_free(|| files::open_alone(&p.with_extension("lock")))
+fn turn(p: &Path) -> std::io::Result<Turn> {
+    // (Without a queue one could be unlucky at every try. Linux has one in `open_alone`.)
+    #[cfg(windows)]
+    let queue = files::Placing::start(p);
+    let lock = when_free(SHORT_WAIT, files::used, || files::open_alone(&p.with_extension("lock")))?;
+    Ok(Turn {
+        _lock: lock,
+        #[cfg(windows)]
+        _queue: queue,
+    })
 }
 
-/// Do this with a history file, up to a second later when another Sharecrab is writing in it.
-fn when_free<T>(mut what: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
-    for _ in 0..50 {
-        match what() {
-            Err(e) if crate::sys::files::used(&e) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            done => return done,
-        }
-    }
-    what()
+/// (Let go in this order.)
+struct Turn {
+    _lock: std::fs::File,
+    #[cfg(windows)]
+    _queue: files::Placing,
 }
 
 /// Bring over the history of a run that had to use the temporary folder (Documents was on a drive
@@ -231,7 +311,7 @@ pub fn take_over(from: &std::path::Path, to: &std::path::Path) {
     if from == to {
         return;
     }
-    let there = parse(&std::fs::read_to_string(to).unwrap_or_default());
+    let Ok(there) = read(to).map(|t| parse(&t)) else { return };
     let new: String = parse(&text).iter().filter(|i| there.iter().all(|t| t.id != i.id)).filter_map(|i| serde_json::to_string(i).ok()).map(|l| l + "\n").collect();
     let added = add_lines(to, &new, |f, b| f.write_all(b).and_then(|()| f.sync_all()));
     if added.is_ok() {
@@ -242,11 +322,10 @@ pub fn take_over(from: &std::path::Path, to: &std::path::Path) {
 
 /// Change the history (after deletes and imports, and to keep it compact). The file is read again
 /// first, so lines that another Sharecrab wrote stay: `edit` changes only the lines it's about.
-pub fn change(edit: impl FnOnce(&mut Vec<Item>)) {
-    let p = path();
+pub fn change(edit: impl Fn(&mut Vec<Item>) + Send + 'static) {
     // Keep the previous history (and a weekly copy) in Backup\ before it's rewritten.
-    crate::backup::before_save(&p, None);
-    crate::backup::check(&p, change_file(&p, edit));
+    crate::backup::before_save(&path(), None);
+    save(Change::Edit(Box::new(edit)));
 }
 
 fn change_file(p: &Path, edit: impl FnOnce(&mut Vec<Item>)) -> std::io::Result<()> {
@@ -255,11 +334,7 @@ fn change_file(p: &Path, edit: impl FnOnce(&mut Vec<Item>)) -> std::io::Result<(
     }
     let _turn = turn(p)?;
     // (One that can't be read stays as it is.)
-    let bytes = match std::fs::read(p) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        read => read?,
-    };
-    let mut items = parse(&String::from_utf8_lossy(&bytes));
+    let mut items = parse(&read(p)?);
     edit(&mut items);
     // Oldest first, as lines are added.
     items.sort_by_key(|i| i.unix);
@@ -511,6 +586,74 @@ mod tests {
         change_file(&p, |items| assert_eq!(add_missing(items, vec![item(4), same_file, item(5), item(5)]), 1)).unwrap();
         assert_eq!(ids(), [3, 4, 5]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn a_line(id: u32, name: &str) -> String {
+        format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"C:/x/{name}.png\",\"unix\":1}}\n")
+    }
+
+    /// What couldn't be written is kept, and goes in once, before what is newer. Another Sharecrab's lines stay.
+    #[test]
+    fn what_is_kept_is_written_once() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-history-{}", crate::naming::random_u64()));
+        let p = dir.join("history.jsonl");
+        // A folder has the name: nothing can be read or written.
+        std::fs::create_dir_all(&p).unwrap();
+        let edit = |edit: fn(&mut Vec<Item>)| Change::Edit(Box::new(edit));
+        let mut kept = vec![Change::Lines(a_line(1, "one") + &a_line(2, "old")), edit(|all| all.retain(|i| i.id != 1)), Change::Lines(a_line(2, "new"))];
+        assert!(write_kept(&p, &mut kept).is_err());
+        assert_eq!(kept.len(), 3);
+        std::fs::remove_dir(&p).unwrap();
+        // The other one writes first, and again before the next try.
+        for other in [8, 9] {
+            add_lines(&p, &a_line(other, "other"), |f, b| f.write_all(b)).unwrap();
+            write_kept(&p, &mut kept).unwrap();
+            assert!(kept.is_empty());
+        }
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(text, a_line(8, "other") + &a_line(2, "old") + &a_line(2, "new") + &a_line(9, "other"));
+        // One that can't be changed stays the first: what is newer waits behind it.
+        std::fs::remove_file(&p).unwrap();
+        std::fs::create_dir(&p).unwrap();
+        kept.extend([edit(|all| all.clear()), Change::Lines(a_line(3, "three"))]);
+        assert!(write_kept(&p, &mut kept).is_err());
+        assert!(matches!(kept[..], [Change::Edit(_), Change::Lines(_)]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two programs write to one history: every line is there once.
+    #[test]
+    fn a_second_sharecrab_writes_too() {
+        const FILE: &str = "SHARECRAB_TEST_HISTORY";
+        let write = |p: &Path, from: u32| {
+            for n in from..from + 40 {
+                let mut kept = vec![Change::Lines(a_line(n, &n.to_string()))];
+                // (It's kept while the other one has the file.)
+                while write_kept(p, &mut kept).is_err() {}
+                assert!(kept.is_empty());
+            }
+        };
+        if let Some(p) = std::env::var_os(FILE) {
+            return write(Path::new(&p), 100);
+        }
+        let p = std::env::temp_dir().join(format!("sharecrab-history-{}.jsonl", crate::naming::random_u64()));
+        let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "history::tests::a_second_sharecrab_writes_too"])
+            .env(FILE, &p)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // (Both at the same time.)
+        while !p.exists() && other.try_wait().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        write(&p, 200);
+        assert!(other.wait().unwrap().success());
+        let text = std::fs::read_to_string(&p).unwrap();
+        let mut ids: Vec<_> = text.lines().map(|l| serde_json::from_str::<Item>(l).unwrap().id).collect();
+        ids.sort();
+        assert_eq!(ids, (100..140).chain(200..240).collect::<Vec<u64>>());
+        std::fs::remove_file(p).unwrap();
     }
 
     #[test]

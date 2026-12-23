@@ -85,7 +85,8 @@ impl App {
             items = history::import_previous();
             imported = items.len();
             if shot.is_none() {
-                history::change(|all| _ = history::add_missing(all, items.clone()));
+                let found = items.clone();
+                history::change(move |all| _ = history::add_missing(all, found.clone()));
             }
         }
         items.sort_by_key(|i| std::cmp::Reverse(i.unix));

@@ -222,7 +222,7 @@ impl App {
         }
         let added = history::add_missing(&mut self.items, r.history.clone());
         self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
-        history::change(|all| _ = history::add_missing(all, r.history));
+        history::change(move |all| _ = history::add_missing(all, r.history.clone()));
         self.toast(format!("Backup restored: {what}{added} history item{}.", s_of(added)), false);
         self.folder_changed(before, cx);
     }

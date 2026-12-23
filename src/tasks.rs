@@ -712,6 +712,23 @@ fn with_ending(path: PathBuf, ext: &str) -> PathBuf {
 
 pub use crate::sys::files::Placing;
 
+/// How long the window's thread waits for a file; one that nobody waits for can wait longer.
+pub const SHORT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Do this with a file, again for so long while `busy` says that another program (a virus scanner, a
+/// sync program) has it.
+pub fn when_free<T>(wait: std::time::Duration, busy: fn(&std::io::Error) -> bool, mut what: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    // (Counted, so that a busy PC doesn't take the tries away.)
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+    for _ in 0..wait.as_millis() / PAUSE.as_millis() {
+        match what() {
+            Err(e) if busy(&e) => std::thread::sleep(PAUSE),
+            done => return done,
+        }
+    }
+    what()
+}
+
 /// Write a whole file or nothing: what was there stays until the new one is complete.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // (A name of its own: two threads can write the same file.)
