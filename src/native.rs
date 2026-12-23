@@ -34,6 +34,11 @@ pub const WM_LISTEN_KEYS: u32 = WM_APP + 8;
 /// The key helper has started and listens (see adminkeys).
 pub const WM_KEY_HELPER_UP: u32 = WM_APP + 9;
 
+/// Replay was switched, or its microphone.
+const WM_REPLAY: u32 = WM_APP + 10;
+/// The tray icon's picture or tip has changed.
+const WM_RENEW_TRAY: u32 = WM_APP + 11;
+
 /// Ask a running Sharecrab to quit (it finishes recordings first).
 pub fn ask_to_exit() {
     unsafe {
@@ -113,6 +118,8 @@ const AUTO_TIMER: usize = 77;
 const REC_TIMER: usize = 78;
 /// A capture's delay is over.
 const DELAY_TIMER: usize = 79;
+/// While replay is on: look every second if it does what the settings want, and what it does.
+const REPLAY_TIMER: usize = 80;
 static AUTO_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Sharecrab's tray menu is open; a hotkey pressed meanwhile waits until it has closed.
 static IN_TRAY_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -267,6 +274,10 @@ struct Host {
     recording: Option<crate::record::Recording>,
     /// A recording that starts in a moment: its area, GIF or not, when.
     pending: Option<(Planned, std::time::Instant)>,
+    /// Replay while it runs, and what it was started with.
+    replay: Option<(crate::replay::Plan, crate::replay::Replay)>,
+    /// What the settings wanted of it at the last look.
+    replay_wanted: Option<crate::replay::Plan>,
     /// A capture that waits out its delay.
     delayed: Option<Delayed>,
     /// Recordings still being written after they were stopped.
@@ -332,6 +343,8 @@ unsafe fn host_thread(shared: Arc<Shared>) {
             registered: Vec::new(),
             recording: None,
             pending: None,
+            replay: None,
+            replay_wanted: None,
             delayed: None,
             finishing: Vec::new(),
             busy: false,
@@ -351,6 +364,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
     if s.toolbar_open {
         crate::screens::toggle_toolbar(s.toolbar_actions.clone(), s.toolbar_place);
     }
+    look_after_replay(true);
 
     let mut msg: MSG = std::mem::zeroed();
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -534,6 +548,18 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             delay_over();
             0
         }
+        WM_REPLAY => {
+            look_after_replay(true);
+            0
+        }
+        WM_TIMER if wp == REPLAY_TIMER => {
+            look_after_replay(false);
+            0
+        }
+        WM_RENEW_TRAY => {
+            renew_tray();
+            0
+        }
         WM_RELOAD_HOTKEYS => {
             register_hotkeys(hwnd);
             0
@@ -625,6 +651,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                 });
             }
+            stop_replay();
             // A running recording is finished properly before the program ends.
             let waiting = HOST.with(|h| {
                 let mut b = h.borrow_mut();
@@ -861,6 +888,9 @@ unsafe fn close_open_menus() {
     }
 }
 
+/// "Replay" in the tray menu (the others are actions, and Exit).
+const REPLAY_ITEM: usize = 2001;
+
 unsafe fn tray_menu(hwnd: HWND) {
     match_windows_menu_theme();
     let recording = HOST.with(|h| h.borrow().as_ref().map(|x| x.recording.is_some() || x.pending.is_some()).unwrap_or(false));
@@ -890,6 +920,9 @@ unsafe fn tray_menu(hwnd: HWND) {
         add(1000 + Action::RecordVideo.id(), "Screen recording");
         add(1000 + Action::RecordGif.id(), "Screen recording (GIF)");
     }
+    let (replay, listens) = HOST.with(|h| h.borrow().as_ref().map(|x| (x.shared.settings().replay, x.replay.as_ref().is_some_and(|r| r.0.mic.is_some())))).unwrap_or_default();
+    let label = if listens && crate::audio::microphone_open() { "Replay on, microphone listening" } else { "Replay" };
+    AppendMenuW(menu, MF_STRING | if replay { MF_CHECKED } else { MF_UNCHECKED }, REPLAY_ITEM, wide(label).as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     add(1000 + Action::UploadClipboard.id(), "Upload from clipboard");
     add(1000 + Action::OpenScreenshotsFolder.id(), "Screenshots folder");
@@ -924,6 +957,8 @@ unsafe fn tray_menu(hwnd: HWND) {
         if let Some(s) = shared {
             s.send(Event::Exit { ask: true });
         }
+    } else if cmd as usize == REPLAY_ITEM {
+        switch_replay();
     } else if cmd >= 1000 {
         if let Some(a) = Action::from_id(cmd as usize - 1000) {
             do_action(a, false);
@@ -959,14 +994,17 @@ unsafe fn add_tray(hwnd: HWND) {
     Shell_NotifyIconW(NIM_ADD, &nid);
 }
 
-/// What the tray icon's tip tells about: the recording, and a waiting update. Empty: nothing.
-static TIPS: std::sync::Mutex<[String; 2]> = std::sync::Mutex::new([const { String::new() }; 2]);
+/// What the tray icon's tip tells about: the recording, else replay and a waiting update. Empty: nothing.
+static TIPS: std::sync::Mutex<[String; 3]> = std::sync::Mutex::new([const { String::new() }; 3]);
 const RECORDING_TIP: usize = 0;
-const UPDATE_TIP: usize = 1;
+const REPLAY_TIP: usize = 1;
+const UPDATE_TIP: usize = 2;
 
 fn tray_tip() -> String {
     let tips = TIPS.lock().unwrap_or_else(|e| e.into_inner());
-    tips.iter().find(|t| !t.is_empty()).map_or(crate::APP_NAME.into(), |t| format!("{} \u{2014} {t}", crate::APP_NAME))
+    let [recording, rest @ ..] = &*tips;
+    let says = if recording.is_empty() { rest.iter().filter(|t| !t.is_empty()).map(|t| t.as_str()).collect::<Vec<_>>().join("\n") } else { recording.clone() };
+    if says.is_empty() { crate::APP_NAME.into() } else { format!("{} \u{2014} {says}", crate::APP_NAME) }
 }
 
 fn set_tray_tip(which: usize, says: String) {
@@ -1001,11 +1039,15 @@ unsafe fn notify_as(icon: u32, title: &str, text: &str) {
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
-/// The logo in the theme's colours as a Windows icon, each made once; `badge`: with the dot of a
-/// waiting update.
-fn logo_icon(size: u32, badge: bool) -> HICON {
-    static MADE: std::sync::Mutex<Vec<((usize, u32, bool), isize)>> = std::sync::Mutex::new(Vec::new());
-    let key = (crate::icons::theme(), size, badge);
+type Colour = (u8, u8, u8);
+/// The tray icon's dots: replay keeps what's on the screen; an update waits.
+const RED: Colour = (0xE5, 0x40, 0x40);
+const AMBER: Colour = (0xFF, 0xA8, 0x00);
+
+/// The logo in the theme's colours as a Windows icon, each made once; `dot`: with one in this colour.
+fn logo_icon(size: u32, dot: Option<Colour>) -> HICON {
+    static MADE: std::sync::Mutex<Vec<((usize, u32, Option<Colour>), isize)>> = std::sync::Mutex::new(Vec::new());
+    let key = (crate::icons::theme(), size, dot);
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, icon)) = made.iter().find(|(k, _)| *k == key) {
         return *icon as HICON;
@@ -1022,8 +1064,8 @@ fn logo_icon(size: u32, badge: bool) -> HICON {
         });
     }
     let mut picture = crate::icons::logo_rgba(key.0, size).into_raw();
-    if badge {
-        add_dot(&mut picture, size);
+    if let Some(colour) = dot {
+        add_dot(&mut picture, size, colour);
     }
     let icon = unsafe { icon_from_rgba(size, &picture) };
     made.push((key, icon as isize));
@@ -1032,14 +1074,18 @@ fn logo_icon(size: u32, badge: bool) -> HICON {
 
 fn tray_icon() -> HICON {
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) as u32;
-    logo_icon(size, UPDATE_BADGE.load(Ordering::SeqCst))
+    logo_icon(size, dot(REPLAY_KEEPS.load(Ordering::SeqCst), UPDATE_BADGE.load(Ordering::SeqCst)))
+}
+
+fn dot(replay: bool, update: bool) -> Option<Colour> {
+    if replay { Some(RED) } else { update.then_some(AMBER) }
 }
 
 /// The logo in the theme's colours on a window's title bar and its taskbar button.
 pub fn show_logo(hwnd: isize) {
     unsafe {
         for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
-            let icon = logo_icon(GetSystemMetrics(metric).max(16) as u32, false);
+            let icon = logo_icon(GetSystemMetrics(metric).max(16) as u32, None);
             SendMessageW(hwnd as HWND, WM_SETICON, which as WPARAM, icon as LPARAM);
         }
     }
@@ -1052,6 +1098,11 @@ pub fn renew_tray() {
         return;
     }
     unsafe {
+        // Only on the host's thread: of two at once, the older state could come last.
+        if GetWindowThreadProcessId(h, null_mut()) != windows_sys::Win32::System::Threading::GetCurrentThreadId() {
+            PostMessageW(h, WM_RENEW_TRAY, 0, 0);
+            return;
+        }
         let mut nid = tray_data(h);
         nid.uFlags = NIF_ICON | NIF_TIP;
         nid.hIcon = tray_icon();
@@ -1347,6 +1398,10 @@ unsafe fn do_action(action: Action, from_ui: bool) {
     }) else {
         return;
     };
+    // Also while a capture is made: the seconds would be gone after it.
+    if action == Action::SaveReplay {
+        return save_replay(&shared);
+    }
     if busy {
         crate::applog::line(&format!("{} skipped: another capture is still busy.", action.label()));
         return;
@@ -1412,7 +1467,7 @@ unsafe fn do_action(action: Action, from_ui: bool) {
             let rec = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| x.recording.take()));
             if let Some(rec) = rec {
                 recording_over();
-                crate::record::abort(shared.clone(), rec);
+                finish_later(crate::record::abort(shared.clone(), rec));
             }
             return;
         }
@@ -1857,14 +1912,19 @@ unsafe fn stop_recording(shared: &Arc<Shared>) {
     let rec = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| x.recording.take()));
     if let Some(rec) = rec {
         recording_over();
-        let job = crate::record::stop(shared.clone(), rec);
-        HOST.with(|h| {
-            if let Some(host) = h.borrow_mut().as_mut() {
-                host.finishing.retain(|j| !j.is_finished());
-                host.finishing.push(job);
-            }
-        });
+        finish_later(crate::record::stop(shared.clone(), rec));
     }
+}
+
+/// A recording that's still being written after it was stopped: Sharecrab waits for it at its end,
+/// and replay until the screen is free again.
+fn finish_later(job: std::thread::JoinHandle<()>) {
+    HOST.with(|h| {
+        if let Some(host) = h.borrow_mut().as_mut() {
+            host.finishing.retain(|j| !j.is_finished());
+            host.finishing.push(job);
+        }
+    });
 }
 
 /// How a scrolling capture starts.
@@ -2250,6 +2310,10 @@ unsafe fn fixed_region(shared: &Arc<Shared>) -> Option<Rect> {
 
 unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
     let Planned { area, gif, window, game, info } = plan;
+    // Windows lets a program read a screen only once at a time. (It starts again by itself.)
+    if stop_replay() {
+        shared.send(Event::Status("Replay stops for the recording, and starts again after it.".into()));
+    }
     match if game { crate::record::start_game(shared, area, gif, info) } else { crate::record::start(shared, area, gif, window, info) } {
         Ok(rec) => {
             HOST.with(|h| {
@@ -2379,6 +2443,124 @@ unsafe fn pause_recording(shared: &Arc<Shared>) {
         crate::recbar::update(s);
     }
     tell_recording();
+}
+
+// ---------------------------------------------------------------- replay
+
+/// Replay keeps what's on the screen: the tray icon has its dot.
+static REPLAY_KEEPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Do at once what the settings say about replay.
+pub fn renew_replay() {
+    let h = HOST_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe { PostMessageW(h as HWND, WM_REPLAY, 0, 0) };
+    }
+}
+
+/// Start replay, stop it or start it anew, as the settings want it, but never beside a recording.
+/// And tell in the tray what it does. Every start loses what was kept, so without `at_once` it waits
+/// until a setting (a volume that's being dragged) stays the same for a second.
+unsafe fn look_after_replay(at_once: bool) {
+    let Some((wanted, settled, now, may)) = HOST.with(|h| {
+        let mut b = h.borrow_mut();
+        let host = b.as_mut()?;
+        host.finishing.retain(|j| !j.is_finished());
+        let wanted = crate::replay::Plan::of(&host.shared.settings());
+        let settled = at_once || wanted.is_none() || wanted == host.replay_wanted;
+        host.replay_wanted = wanted.clone();
+        Some((wanted, settled, host.replay.take(), host.recording.is_none() && host.finishing.is_empty()))
+    }) else {
+        return;
+    };
+    let on = wanted.is_some();
+    // (Another plan: what was kept goes first.)
+    let now = now.filter(|(plan, _)| may && (!settled || wanted.as_ref() == Some(plan)));
+    let now = now.or_else(|| {
+        let plan = wanted.filter(|_| may)?;
+        crate::replay::Replay::start(plan.clone()).ok().map(|r| (plan, r))
+    });
+    let tip = match &now {
+        Some((plan, r)) => replay_tip(&r.state(), plan.seconds, plan.mic.is_some().then(crate::audio::microphone_open)),
+        None if on && may => "Replay couldn't start".into(),
+        None if on => "Replay waits until the recording is saved".into(),
+        None => String::new(),
+    };
+    let keeps = now.as_ref().is_some_and(|(_, r)| r.state() == crate::replay::State::On);
+    HOST.with(|h| {
+        if let Some(host) = h.borrow_mut().as_mut() {
+            host.replay = now;
+        }
+    });
+    show_replay(keeps, tip);
+    let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
+    if on {
+        SetTimer(h, REPLAY_TIMER, 1000, None);
+    } else {
+        KillTimer(h, REPLAY_TIMER);
+    }
+}
+
+/// Whether it ran. Nothing it kept is left.
+unsafe fn stop_replay() -> bool {
+    // (It ends outside of the borrow: that takes a moment.)
+    let was = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| x.replay.take()));
+    let ran = was.is_some();
+    drop(was);
+    if ran {
+        show_replay(false, String::new());
+    }
+    ran
+}
+
+fn show_replay(keeps: bool, tip: String) {
+    if REPLAY_KEEPS.swap(keeps, Ordering::SeqCst) != keeps {
+        renew_tray();
+    }
+    set_tray_tip(REPLAY_TIP, tip);
+}
+
+/// `mic`: whether the wanted microphone is really open; None when none is wanted.
+fn replay_tip(state: &crate::replay::State, seconds: u32, mic: Option<bool>) -> String {
+    use crate::replay::State;
+    let with = match (state, mic) {
+        (State::Starting, _) => return "Replay starts".into(),
+        (State::Waiting(why), _) => {
+            let mut why = why.chars();
+            return format!("Replay waits. {}{}", why.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), why.as_str());
+        }
+        (State::On, None) => "",
+        (State::On, Some(true)) => ", microphone listening",
+        (State::On, Some(false)) => " without the microphone",
+    };
+    format!("Replay on{with}: last {seconds} s")
+}
+
+/// The tray menu's switch.
+unsafe fn switch_replay() {
+    let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) else { return };
+    let s = {
+        let Ok(mut s) = shared.settings.lock() else { return };
+        let on = !s.replay;
+        s.set_replay(on, hotkey_free);
+        s.clone()
+    };
+    s.save();
+    look_after_replay(true);
+    reload_hotkeys();
+    shared.send(Event::Status(if s.replay { "Replay is on." } else { "Replay is off. What it kept is gone." }.into()));
+}
+
+unsafe fn save_replay(shared: &Arc<Shared>) {
+    let saver = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.replay.as_ref().map(|r| r.1.saver())));
+    match saver {
+        Some(saver) => {
+            crate::record::save_replay(shared.clone(), saver, program_in_front());
+        }
+        None => shared.send(Event::Failed(
+            if shared.settings().replay { "Replay is stopped until the recording is saved: there is nothing to save." } else { "Replay is off. Settings \u{203A} Screen recording switches it on." }.into(),
+        )),
+    }
 }
 
 unsafe fn finish(shared: &Arc<Shared>, img: Option<RgbaImage>, info: NameInfo, window: bool, source: &'static str) {
@@ -2758,8 +2940,8 @@ pub fn update_notice(version: &str, ready: bool, say: bool) {
     set_tray_tip(UPDATE_TIP, format!("update {version} {}", if ready { "ready" } else { "available" }));
 }
 
-/// An amber dot in the lower right corner of an icon, for a waiting update.
-fn add_dot(px: &mut [u8], size: u32) {
+/// A dot in the lower right corner of an icon.
+fn add_dot(px: &mut [u8], size: u32, colour: Colour) {
     let s = size as f32;
     let (cx, cy, r) = (s * 0.76, s * 0.76, s * 0.25);
     for y in 0..size {
@@ -2770,7 +2952,7 @@ fn add_dot(px: &mut [u8], size: u32) {
             let ring = (r + 1.0 - d).clamp(0.0, 1.0);
             let dot = (r - 0.5 - d).clamp(0.0, 1.0);
             if ring > 0.0 {
-                let (cr, cg, cb) = if dot > 0.0 { (0xFF, 0xA8, 0x00) } else { (0x20, 0x20, 0x20) };
+                let (cr, cg, cb) = if dot > 0.0 { colour } else { (0x20, 0x20, 0x20) };
                 let a = ring.max(dot);
                 px[i] = cr;
                 px[i + 1] = cg;
@@ -3499,12 +3681,35 @@ mod tray_tests {
         assert_eq!(recording_tip(true, false, true), "recording paused, microphone on");
     }
 
-    /// A recording comes before a waiting update, which is told again after it.
     #[test]
-    fn a_recording_hides_the_update_for_now() {
+    fn the_tip_tells_what_replay_does() {
+        use crate::replay::State;
+        assert_eq!(replay_tip(&State::On, 30, None), "Replay on: last 30 s");
+        assert_eq!(replay_tip(&State::On, 60, Some(true)), "Replay on, microphone listening: last 60 s");
+        assert_eq!(replay_tip(&State::On, 15, Some(false)), "Replay on without the microphone: last 15 s");
+        // (Whatever the flag says for a moment: nothing is kept then.)
+        assert_eq!(replay_tip(&State::Waiting("The PC is locked.".into()), 30, Some(true)), "Replay waits. The PC is locked.");
+        assert_eq!(replay_tip(&State::Waiting("no graphics card".into()), 30, None), "Replay waits. No graphics card");
+    }
+
+    #[test]
+    fn replays_dot_comes_first() {
+        assert_eq!((dot(true, true), dot(true, false), dot(false, true), dot(false, false)), (Some(RED), Some(RED), Some(AMBER), None));
+        let mut px = vec![0u8; 32 * 32 * 4];
+        add_dot(&mut px, 32, RED);
+        let at = (24 * 32 + 24) * 4;
+        assert_eq!(px[at..at + 4], [0xE5, 0x40, 0x40, 0xFF]);
+    }
+
+    /// A recording comes before the rest, which is told again after it.
+    #[test]
+    fn a_recording_hides_the_rest_for_now() {
         let name = crate::APP_NAME;
         assert_eq!(tray_tip(), name);
         set_tray_tip(UPDATE_TIP, "update 9.9.9 ready".into());
+        set_tray_tip(REPLAY_TIP, "Replay on: last 30 s".into());
+        assert_eq!(tray_tip(), format!("{name} \u{2014} Replay on: last 30 s\nupdate 9.9.9 ready"));
+        set_tray_tip(REPLAY_TIP, String::new());
         set_tray_tip(RECORDING_TIP, "recording".into());
         assert_eq!(tray_tip(), format!("{name} \u{2014} recording"));
         set_tray_tip(RECORDING_TIP, String::new());

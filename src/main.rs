@@ -112,7 +112,6 @@ mod ocr;
 mod opener;
 mod rec_native;
 #[cfg(windows)]
-#[cfg_attr(not(test), allow(dead_code))]
 mod replay;
 #[cfg(windows)]
 mod recbar;
@@ -375,6 +374,12 @@ fn main() -> Ended {
     });
     tasks::is_shared(&shared);
     tasks::spawn(|| tasks::clean_working_files(&std::env::temp_dir()));
+    #[cfg(windows)]
+    if shot.is_none() && !bench && shared.settings().replay_hotkey_added {
+        // (Not work to finish at the end: a folder in the network can take its time.)
+        let s = shared.settings();
+        std::thread::spawn(move || replay::clean_up(&s));
+    }
     if let (true, Some(v)) = (args.iter().any(|a| a == "--after-update"), shared.settings().update_failed) {
         tasks::failed(format!("Sharecrab {v} couldn't be installed. Try it again in Settings \u{203A} About."));
     }

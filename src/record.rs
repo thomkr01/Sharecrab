@@ -384,7 +384,7 @@ pub fn start_game(shared: &Arc<Shared>, monitor: Rect, gif: bool, info: NameInfo
 }
 
 /// Stop and throw the recording away.
-pub fn abort(shared: Arc<Shared>, mut rec: Recording) {
+pub fn abort(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         if let Some(n) = rec.native.take() {
             n.discard();
@@ -399,7 +399,61 @@ pub fn abort(shared: Arc<Shared>, mut rec: Recording) {
         }
         shared.send(Event::Recording(false));
         shared.send(Event::Status("Recording thrown away.".into()));
-    });
+    })
+}
+
+/// A finished recording for the history.
+fn made(path: &Path, kind: Kind, source: &str, (width, height): (u32, u32)) -> Item {
+    Item {
+        id: history::new_id(),
+        kind,
+        path: path.to_string_lossy().into_owned(),
+        time: naming::now().text(),
+        unix: naming::unix_time(),
+        url: String::new(),
+        uploads: Vec::new(),
+        source: source.into(),
+        width,
+        height,
+        bytes: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+    }
+}
+
+/// The recording itself goes to the clipboard, ready to paste into a chat, an e-mail or a folder:
+/// "Copy image to clipboard" means the recording here (there's no picture to copy), as does "Copy
+/// file to clipboard".
+fn copy_steps(s: &crate::settings::Settings, path: &Path) {
+    if s.copy_file || s.copy_image {
+        copy_recording(path);
+    }
+    if s.copy_file_path {
+        crate::tasks::copy_text(&path.to_string_lossy());
+    }
+}
+
+/// `Item::source` of a saved replay.
+#[cfg(windows)]
+pub const REPLAY: &str = "Replay";
+
+/// Save what replay keeps, with what comes after a recording. But it's never uploaded by itself:
+/// everything that was on the screen is in it.
+#[cfg(windows)]
+pub fn save_replay(shared: Arc<Shared>, saver: crate::replay::Saver, mut info: NameInfo) -> std::thread::JoinHandle<()> {
+    crate::tasks::spawn(move || {
+        let s = shared.settings();
+        (info.width, info.height) = saver.size().unwrap_or_default();
+        let to = crate::tasks::new_path(&s, &info, false, "mp4");
+        match saver.save(&to) {
+            Ok(saved) => {
+                if saved.path.parent() != to.parent() {
+                    shared.send(Event::Failed(format!("The replay is in {} instead.", saved.path.parent().unwrap_or(&saved.path).display())));
+                }
+                copy_steps(&s, &saved.path);
+                shared.send(Event::Captured(made(&saved.path, Kind::Video, REPLAY, (saved.width, saved.height))));
+            }
+            Err(e) => shared.send(Event::Failed(e)),
+        }
+    })
 }
 
 pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<()> {
@@ -491,20 +545,7 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
                 crate::applog::line(&format!("Recording's file details not cleared: {e}"));
             }
         }
-        let bytes = std::fs::metadata(&rec.target).map(|m| m.len()).unwrap_or(0);
-        let item = Item {
-            id: history::new_id(),
-            kind: if rec.gif { Kind::Gif } else { Kind::Video },
-            path: rec.target.to_string_lossy().into_owned(),
-            time: naming::now().text(),
-            unix: naming::unix_time(),
-            url: String::new(),
-            uploads: Vec::new(),
-            source: "Screen recording".into(),
-            width: rec.size.0,
-            height: rec.size.1,
-            bytes,
-        };
+        let item = made(&rec.target, if rec.gif { Kind::Gif } else { Kind::Video }, "Screen recording", rec.size);
         #[cfg(windows)]
         if let Some(tx) = ready {
             let _ = tx.send(rec.target.clone());
@@ -513,15 +554,7 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
         let rest = {
             let (shared, item, target) = (shared.clone(), item.clone(), rec.target.clone());
             move || {
-                // The recording itself goes to the clipboard, ready to paste into a chat, an e-mail or
-                // a folder: "Copy image to clipboard" means the recording here (there's no picture to
-                // copy), as does "Copy file to clipboard".
-                if s.copy_file || s.copy_image {
-                    copy_recording(&target);
-                }
-                if s.copy_file_path {
-                    crate::tasks::copy_text(&item.path);
-                }
+                copy_steps(&s, &target);
                 if s.upload_image {
                     crate::tasks::upload_step(&shared, &crate::tasks::Steps::from(&s), item);
                 }
@@ -549,19 +582,7 @@ pub fn stop(shared: Arc<Shared>, mut rec: Recording) -> std::thread::JoinHandle<
                     if missed > 0 {
                         shared.send(Event::Status(format!("The exact copy is missing {missed} pictures (the PC couldn't keep up); the others are exact.")));
                     }
-                    let item = Item {
-                        id: history::new_id(),
-                        kind: Kind::Gif,
-                        bytes: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
-                        path: path.to_string_lossy().into_owned(),
-                        time: naming::now().text(),
-                        unix: naming::unix_time(),
-                        url: String::new(),
-                        uploads: Vec::new(),
-                        source: "Screen recording (exact copy)".into(),
-                        width: clip.0,
-                        height: clip.1,
-                    };
+                    let item = made(&path, Kind::Gif, "Screen recording (exact copy)", clip);
                     files.push((path, Some(item.id)));
                     shared.send(Event::Captured(item));
                 }

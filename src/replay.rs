@@ -23,6 +23,7 @@ use crate::capture::Rect;
 use crate::clock::{RecClock, SLEPT};
 use crate::mp4meta::{boxes, inside};
 use crate::rec_native::{mf, Direct, Extras, Pace, REFRESH_AT_LEAST};
+use crate::settings::Settings;
 
 const SECOND: i64 = 10_000_000;
 
@@ -337,7 +338,7 @@ impl Shelf {
         let Some(key) = parts.first().and_then(|p| p.key) else { return Err("there is nothing to save yet".into()) };
         let end = self.until();
         let at = |t: i64| (units(t, RATE).saturating_sub(self.sound_at) as usize * 2).min(self.sound.len());
-        Ok(Clip { head: self.head.clone(), clock: self.track.clock, key, end, sound: self.sound.range(at(key)..at(end)).copied().collect(), parts })
+        Ok(Clip { head: self.head.clone(), clock: self.track.clock, key, #[cfg(test)] end, sound: self.sound.range(at(key)..at(end)).copied().collect(), parts })
     }
 }
 
@@ -348,6 +349,7 @@ pub struct Clip {
     parts: Vec<Arc<Part>>,
     /// 100 ns: where it begins and ends. What's before the first key picture can't be shown.
     key: i64,
+    #[cfg(test)]
     end: i64,
     /// Its sound, from `key` on.
     pub sound: Vec<i16>,
@@ -355,6 +357,7 @@ pub struct Clip {
 
 impl Clip {
     /// 100 ns.
+    #[cfg(test)]
     pub fn length(&self) -> i64 {
         self.end - self.key
     }
@@ -536,6 +539,7 @@ impl IMFByteStream_Impl for Stream_Impl {
 const WROTE: windows::core::GUID = windows::core::GUID::from_u128(0x5b0f7c52_6f1e_4c0b_9a4e_2f5a0f1c7d31);
 
 /// What replay keeps, and how.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub seconds: u32,
     pub fps: u32,
@@ -547,8 +551,34 @@ pub struct Plan {
     pub volume: f32,
     /// A microphone and how loud it is, None for none. "" is Windows' default one.
     pub mic: Option<(String, f32)>,
-    /// The bitrate (kbit/s) for a width, a height and a picture rate.
-    pub kbps: Box<dyn Fn(i32, i32, u32) -> u32 + Send>,
+}
+
+impl Plan {
+    /// As these settings want it; None while replay is off.
+    pub fn of(s: &Settings) -> Option<Plan> {
+        let sound = s.audio_plan();
+        s.replay.then(|| Plan {
+            seconds: s.replay_seconds.clamp(15, 60),
+            fps: s.record_fps.clamp(1, 120),
+            cursor: s.record_cursor,
+            highlight: s.record_highlight,
+            hdr: s.hdr_mode,
+            volume: sound.desktop_volume,
+            // (None chosen for recordings: Windows' default one.)
+            mic: s.replay_mic.then(|| (sound.mic.unwrap_or_default(), sound.mic_volume)),
+        })
+    }
+}
+
+/// Standard quality, whatever recordings use.
+fn kbps(area: Rect, fps: u32) -> u32 {
+    crate::settings::quality_bitrate_kbps(area.w, area.h, fps, 0)
+}
+
+/// The most memory (in MB) replay keeps of this PC's main screen, with these settings.
+pub fn most_megabytes(s: &Settings) -> usize {
+    let area = crate::rec_native::recorded_area(main_screen().map_or(crate::capture::virtual_screen(), |s| s.0));
+    most_bytes(s.replay_seconds.clamp(15, 60), kbps(area, s.record_fps.clamp(1, 120))).div_ceil(1_000_000)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -595,20 +625,25 @@ fn game_on(screen: Rect) -> bool {
     crate::gamecap::fullscreen_foreground() == Some(screen)
 }
 
+/// The main screen: where it is, and its name.
+pub fn main_screen() -> Option<(Rect, String)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY};
+    unsafe {
+        let mut mi: MONITORINFOEXW = std::mem::zeroed();
+        mi.monitorInfo.cbSize = std::mem::size_of_val(&mi) as u32;
+        let main = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if GetMonitorInfoW(main, &mut mi as *mut _ as _) == 0 {
+            return None;
+        }
+        let r = mi.monitorInfo.rcMonitor;
+        Some((Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }, String::from_utf16_lossy(&mi.szDevice)))
+    }
+}
+
 impl World for Pc {
     fn screen(&self) -> Option<(Rect, String)> {
-        use windows_sys::Win32::Foundation::POINT;
-        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY};
-        unsafe {
-            let mut mi: MONITORINFOEXW = std::mem::zeroed();
-            mi.monitorInfo.cbSize = std::mem::size_of_val(&mi) as u32;
-            let main = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-            if GetMonitorInfoW(main, &mut mi as *mut _ as _) == 0 {
-                return None;
-            }
-            let r = mi.monitorInfo.rcMonitor;
-            Some((Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }, String::from_utf16_lossy(&mi.szDevice)))
-        }
+        main_screen()
     }
 
     fn locked(&self) -> bool {
@@ -731,10 +766,14 @@ impl Replay {
 impl Drop for Replay {
     fn drop(&mut self) {
         self.own.stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        // A stuck driver or sound service must not hold up the caller too: then it ends by itself later.
+        let until = Instant::now() + Duration::from_secs(5);
+        let Some(t) = self.thread.take() else { return };
+        while !t.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
         }
-        crate::applog::line("Replay off.");
+        let ended = t.is_finished() && t.join().is_ok();
+        crate::applog::line(if ended { "Replay off." } else { "Replay off, but its thread has not ended." });
     }
 }
 
@@ -784,7 +823,7 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
     let screen = world.screen().ok_or("There is no main screen.")?;
     let area = crate::rec_native::recorded_area(screen.0);
     let fps = plan.fps.clamp(1, 120);
-    let kbps = (plan.kbps)(area.w, area.h, fps);
+    let kbps = kbps(area, fps);
     let mut eyes = world.open(area, plan)?;
     let shelf = Arc::new(Mutex::new(Shelf::new(plan.seconds, most_bytes(plan.seconds, kbps))));
     let size = (area.w as u32, area.h as u32);
@@ -897,6 +936,11 @@ pub struct Saved {
 pub struct Saver(Arc<Own>);
 
 impl Saver {
+    /// The size of what's kept now.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        open(&self.0.kept).as_ref().map(|k| k.size)
+    }
+
     /// The last seconds as an MP4: `to`, or another free name or folder when that one can't be used.
     /// Takes a moment.
     pub fn save(&self, to: &Path) -> Result<Saved, String> {
@@ -904,8 +948,6 @@ impl Saver {
     }
 
     fn save_or(&self, to: &Path, others: &[PathBuf]) -> Result<Saved, String> {
-        // (Another save would use the same working files, also one from before an off and on.)
-        static SAVING: Mutex<()> = Mutex::new(());
         let _saving = match SAVING.try_lock() {
             Ok(s) => s,
             Err(TryLockError::Poisoned(s)) => s.into_inner(),
@@ -921,18 +963,37 @@ impl Saver {
         self.0.hurry.store(false, Ordering::SeqCst);
         let clip = open(&kept.shelf).clip()?;
         let path = make(clip, to, others)?;
-        crate::applog::line("Replay saved.");
         Ok(Saved { path, width: kept.size.0, height: kept.size.1 })
     }
 }
 
+/// One save at a time: another would use the same working files, also one from before an off and on.
+static SAVING: Mutex<()> = Mutex::new(());
+
 /// The working files of a save, beside its clip.
 const WORKING: [&str; 2] = ["sharecrab-replay-parts.mp4", "sharecrab-replay.mp4"];
 
-/// Delete the working files a crash left in this folder.
-pub fn clean(folder: &Path) {
+fn clean(folder: &Path) {
     for name in WORKING {
         let _ = std::fs::remove_file(folder.join(name));
+    }
+}
+
+/// Delete the working files a crash left where clips go: a clip nobody knows of must not stay.
+pub fn clean_up(s: &Settings) {
+    let root = s.screenshots_root();
+    let now = root.join(crate::naming::expand_folder(&s.subfolder_pattern, None));
+    // As deep as the pattern goes.
+    let mut folders = vec![root.clone()];
+    let mut level = folders.clone();
+    for _ in 0..now.strip_prefix(&root).map_or(1, |p| p.components().count()) {
+        let inside = |f: &PathBuf| std::fs::read_dir(f).into_iter().flatten().flatten();
+        level = level.iter().flat_map(inside).filter(|f| f.file_type().is_ok_and(|t| t.is_dir())).map(|f| f.path()).collect();
+        folders.extend(level.iter().cloned());
+    }
+    for folder in folders.into_iter().chain([now]).chain(crate::tasks::other_folders()) {
+        let _saving = open(&SAVING);
+        clean(&folder);
     }
 }
 
@@ -1014,6 +1075,41 @@ mod tests {
             next = put(&mut s, part(i, i % 2 == 0, next, size));
         }
         s
+    }
+
+    /// The two microphone switches know nothing of each other, and the length has a limit.
+    #[test]
+    fn a_plan_follows_the_settings() {
+        let mut s = Settings { record_mic: "Mine".into(), mic_volume: 50, record_fps: 60, video_quality: 2, ..Default::default() };
+        assert_eq!(Plan::of(&s), None);
+        s.replay = true;
+        let plan = Plan::of(&s).unwrap();
+        assert_eq!((plan.seconds, plan.fps, plan.mic), (30, 60, None));
+        s.replay_mic = true;
+        assert_eq!(Plan::of(&s).unwrap().mic, Some(("Mine".into(), 0.5)));
+        s.record_mic.clear();
+        assert_eq!(Plan::of(&s).unwrap().mic, Some((String::new(), 0.5)));
+        assert!(s.audio_plan().mic.is_none(), "recordings stay without one");
+        s.record_mic = crate::settings::DEFAULT_MIC.into();
+        assert_eq!(Plan::of(&s).unwrap().mic, Some((String::new(), 0.5)));
+        s.replay_seconds = 36_000;
+        assert_eq!(Plan::of(&s).unwrap().seconds, 60);
+    }
+
+    /// What a crash left goes, wherever a clip can be, and nothing else.
+    #[test]
+    fn a_crash_leaves_no_clip() {
+        let root = folder();
+        let month = root.join("26").join("11");
+        std::fs::create_dir_all(&month).unwrap();
+        for f in [&root, &month] {
+            for name in [WORKING[0], WORKING[1], "mine.mp4"] {
+                std::fs::write(f.join(name), "x").unwrap();
+            }
+        }
+        clean_up(&Settings { screenshots_folder: root.display().to_string(), subfolder_pattern: r"%y\%mo".into(), ..Default::default() });
+        assert_eq!((files(&root), files(&month)), (vec!["26".to_string(), "mine.mp4".into()], vec!["mine.mp4".to_string()]));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1409,7 +1505,7 @@ mod tests {
     }
 
     fn plan(seconds: u32) -> Plan {
-        Plan { seconds, fps: 60, cursor: true, highlight: false, hdr: Default::default(), volume: 1.0, mic: None, kbps: Box::new(|_, _, _| 4000) }
+        Plan { seconds, fps: 60, cursor: true, highlight: false, hdr: Default::default(), volume: 1.0, mic: None }
     }
 
     fn until(what: &str, mut is: impl FnMut() -> bool) {
@@ -1630,9 +1726,7 @@ mod tests {
     fn keeps_the_real_screen() {
         let seconds = std::env::var("REPLAY_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
         println!("main screen {:?}, locked {}, {:.0} MB before", Pc::default().screen(), Pc::default().locked(), memory());
-        let mut plan = plan(30);
-        plan.kbps = Box::new(|w, h, fps| crate::settings::quality_bitrate_kbps(w, h, fps, 0));
-        let r = Replay::start(plan).unwrap();
+        let r = Replay::start(plan(30)).unwrap();
         for i in 0..seconds {
             std::thread::sleep(Duration::from_secs(1));
             if i % 10 == 9 {
