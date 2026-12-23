@@ -220,17 +220,9 @@ impl App {
             restored.keep_from(&self.shared.settings());
             self.edit(cx, |s| *s = restored);
         }
-        let mut added = 0;
-        for it in r.history {
-            if !self.items.iter().any(|i| i.id == it.id || i.path.eq_ignore_ascii_case(&it.path)) {
-                self.items.push(it);
-                added += 1;
-            }
-        }
+        let added = history::add_missing(&mut self.items, r.history.clone());
         self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
-        let mut oldest_first = self.items.clone();
-        oldest_first.reverse();
-        history::rewrite(&oldest_first);
+        history::change(|all| _ = history::add_missing(all, r.history));
         self.toast(format!("Backup restored: {what}{added} history item{}.", s_of(added)), false);
         self.folder_changed(before, cx);
     }

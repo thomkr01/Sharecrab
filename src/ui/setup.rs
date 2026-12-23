@@ -71,12 +71,7 @@ impl App {
             items = history::import_previous();
             imported = items.len();
             if shot.is_none() {
-                let mut oldest_first = items.clone();
-                oldest_first.reverse();
-                if let Some(dir) = history::path().parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                history::rewrite(&oldest_first);
+                history::change(|all| _ = history::add_missing(all, items.clone()));
             }
         }
         items.sort_by_key(|i| std::cmp::Reverse(i.unix));

@@ -103,10 +103,8 @@ impl App {
         if let Some(pos) = self.items.iter().position(|i| i.id == id) {
             let it = self.items.remove(pos);
             self.thumbs.forget(&it.path, cx);
-            let mut all = self.items.clone();
-            all.reverse();
             self.search.forget(&[id]);
-            self.change_picture(Path::new(&it.path), || history::rewrite(&all));
+            self.change_picture(Path::new(&it.path), || history::change(|all| all.retain(|i| i.id != id)));
             self.tidy_thumbs(cx);
         }
     }

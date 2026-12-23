@@ -111,7 +111,7 @@ pub fn load() -> Vec<Item> {
     // A file written before lines were kept small: write it again in the small form once.
     // Later lines replace earlier ones; tidy the file when many have piled up.
     if text.lines().count() > items.len() + 50 && !items.is_empty() || text.contains("\"time\":") && !items.is_empty() {
-        rewrite(&items);
+        change(|_| {});
     }
     items
 }
@@ -160,6 +160,7 @@ pub fn append_synced(p: &Path, items: &[Item]) -> std::io::Result<()> {
 /// written, and the next line would be glued to that. An end that was left so gets a line of its own.
 /// Another Sharecrab can write too: one at a time.
 fn add_lines(p: &Path, lines: &str, write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>) -> std::io::Result<()> {
+    let _turn = turn(p)?;
     let mut f = when_free(|| files::open_alone(p))?;
     let end = f.seek(SeekFrom::End(0))?;
     let mut last = [b'\n'];
@@ -194,6 +195,12 @@ fn put_when_free(p: &Path, mut write: impl FnMut() -> std::io::Result<()>) -> st
     when_free(|| write().or_else(|_| files::open_alone(p).map(drop).and_then(|()| write())))
 }
 
+/// The turn to write a history file, held until it's dropped. It is a lock on a file beside it,
+/// because a rewrite puts a new history file in the old one's place.
+fn turn(p: &Path) -> std::io::Result<std::fs::File> {
+    when_free(|| files::open_alone(&p.with_extension("lock")))
+}
+
 /// Do this with a history file, up to a second later when another Sharecrab is writing in it.
 fn when_free<T>(mut what: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     for _ in 0..50 {
@@ -221,19 +228,68 @@ pub fn take_over(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-/// Rewrite the whole file (used after deletes, keeps it compact).
-pub fn rewrite(items: &[Item]) {
+/// Change the history (after deletes and imports, and to keep it compact). The file is read again
+/// first, so lines that another Sharecrab wrote stay: `edit` changes only the lines it's about.
+pub fn change(edit: impl FnOnce(&mut Vec<Item>)) {
     let p = path();
     // Keep the previous history (and a weekly copy) in Backup\ before it's rewritten.
     crate::backup::before_save(&p, None);
+    crate::backup::check(&p, change_file(&p, edit));
+}
+
+fn change_file(p: &Path, edit: impl FnOnce(&mut Vec<Item>)) -> std::io::Result<()> {
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let _turn = turn(p)?;
+    // (One that can't be read stays as it is.)
+    let bytes = match std::fs::read(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        read => read?,
+    };
+    let mut items = parse(&String::from_utf8_lossy(&bytes));
+    edit(&mut items);
+    // Oldest first, as lines are added.
+    items.sort_by_key(|i| i.unix);
     let mut text = String::new();
-    for item in items {
+    for item in &items {
         if let Ok(line) = serde_json::to_string(item) {
             text += &line;
             text.push('\n');
         }
     }
-    crate::backup::check(&p, write_all_of(&p, &text));
+    write_all_of(p, &text)
+}
+
+/// Each of `changed` takes the place of the item with its id, or is added.
+pub fn put(items: &mut Vec<Item>, changed: Vec<Item>) {
+    let mut at: std::collections::HashMap<u64, usize> = items.iter().enumerate().map(|(n, i)| (i.id, n)).collect();
+    for item in changed {
+        match at.get(&item.id) {
+            Some(&n) => items[n] = item,
+            None => {
+                at.insert(item.id, items.len());
+                items.push(item);
+            }
+        }
+    }
+}
+
+/// Add those of `new` whose id and file aren't listed yet. How many were added.
+pub fn add_missing(items: &mut Vec<Item>, new: Vec<Item>) -> usize {
+    let mut ids: std::collections::HashSet<u64> = items.iter().map(|i| i.id).collect();
+    let mut paths: std::collections::HashSet<String> = items.iter().map(|i| i.path.to_ascii_lowercase()).collect();
+    let before = items.len();
+    items.extend(new.into_iter().filter(|i| {
+        let path = i.path.to_ascii_lowercase();
+        let missing = !ids.contains(&i.id) && !paths.contains(&path);
+        if missing {
+            ids.insert(i.id);
+            paths.insert(path);
+        }
+        missing
+    }));
+    items.len() - before
 }
 
 /// First start: list captures made earlier with ShareX (Documents\ShareX\Screenshots, or its
@@ -411,6 +467,44 @@ mod tests {
             assert_eq!((tries, ids()), (2, vec![8]));
         }
         std::fs::remove_file(p).unwrap();
+    }
+
+    /// Two Sharecrabs on the same history: a change by one keeps what the other wrote meanwhile.
+    #[test]
+    fn a_change_keeps_the_other_copys_lines() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-history-{}", crate::naming::random_u64()));
+        let p = dir.join("history.jsonl");
+        let line = |id: u32| format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"C:/x/{id}.png\",\"unix\":{id}}}\n");
+        let item = |id: u32| parse(&line(id)).remove(0);
+        let ids = || parse(&std::fs::read_to_string(&p).unwrap()).iter().map(|i| i.id).collect::<Vec<_>>();
+        let all = |f: &mut std::fs::File, b: &[u8]| f.write_all(b);
+        change_file(&p, |items| put(items, vec![item(2), item(1)])).unwrap();
+        assert_eq!(ids(), [1, 2]);
+        // The other one added a line since this one read the file.
+        add_lines(&p, &line(3), all).unwrap();
+        change_file(&p, |items| items.retain(|i| i.id != 1)).unwrap();
+        assert_eq!(ids(), [2, 3]);
+        // And one that is added while the file is changed waits its turn.
+        let (inside, is_inside) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                change_file(&p, |items| {
+                    inside.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    items.retain(|i| i.id != 2);
+                })
+                .unwrap()
+            });
+            is_inside.recv().unwrap();
+            add_lines(&p, &line(4), all).unwrap();
+        });
+        assert_eq!(ids(), [3, 4]);
+        // A restore adds what's missing; neither a listed id nor a listed file comes twice.
+        let mut same_file = item(9);
+        same_file.path = "c:/X/3.PNG".into();
+        change_file(&p, |items| assert_eq!(add_missing(items, vec![item(4), same_file, item(5), item(5)]), 1)).unwrap();
+        assert_eq!(ids(), [3, 4, 5]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

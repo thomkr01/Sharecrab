@@ -176,10 +176,12 @@ impl App {
                     }
                     out.settings.save();
                     self.themed(&out.settings, cx);
+                    // Only the lines that the import changed or added are written.
+                    let line = |i: &Item| serde_json::to_string(i).unwrap_or_default();
+                    let was: std::collections::HashMap<u64, String> = self.items.iter().map(|i| (i.id, line(i))).collect();
+                    let changed: Vec<Item> = out.items.iter().filter(|i| was.get(&i.id) != Some(&line(i))).cloned().collect();
                     *self.items = out.items;
-                    let mut oldest_first = self.items.clone();
-                    oldest_first.reverse();
-                    history::rewrite(&oldest_first);
+                    history::change(|all| history::put(all, changed));
                     crate::native::reload_hotkeys();
                     self.import = None;
                     self.import_report = Some((out.done, out.skipped));
