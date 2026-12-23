@@ -5,9 +5,12 @@
 //! - `looks`: what a glass is like (the ready-made ones and one's own), and the colours on it.
 //! - `layered`: the values of the glass with two layers of blur.
 //! - `film`: what lies behind the window, from Windows.
+//! - `canvas`: the steps from that to the glass, which every system's own `draw` does.
 //! - `draw`: the glass drawn from that.
 //! - `live`: keeps a window's glass up to date.
 
+#[cfg(windows)]
+pub mod canvas;
 #[cfg(windows)]
 mod draw;
 #[cfg(windows)]
@@ -16,6 +19,8 @@ mod film;
 mod live;
 mod layered;
 mod looks;
+#[cfg(all(test, windows))]
+mod tests;
 
 #[cfg(target_os = "linux")]
 pub use crate::sys::glass::{missing, only_tone, panes, Live, Sample};

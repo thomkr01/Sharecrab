@@ -1,7 +1,8 @@
 //! Keeps a window's glass up to date on a thread of its own. It sleeps until something behind the
 //! window changes or the window does. While nobody sees the window, it holds nothing.
 
-use super::draw::{Drawing, AROUND};
+use super::canvas::AROUND;
+use super::draw::Drawing;
 use super::{film::Film, Look, State};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
