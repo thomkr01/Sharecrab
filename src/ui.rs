@@ -120,6 +120,8 @@ pub struct App {
     after_upload: Option<AfterUploadView>,
     /// A newer release (and whether its window was put away).
     update: Option<crate::updates::Release>,
+    /// "Install now" was chosen, and waits for work that isn't finished.
+    install_waits: bool,
     viewer_checked: bool,
     viewer_restore: Option<String>,
     update_hidden: bool,

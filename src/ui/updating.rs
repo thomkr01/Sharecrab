@@ -31,9 +31,7 @@ impl App {
             return;
         }
         let busy = visible(self.hwnd)
-            || self.recording
-            || tasks::working()
-            || crate::native::busy()
+            || self.at_work()
             || crate::updates::preparing()
             || self.editor.is_some()
             || self.opening > 0
@@ -70,6 +68,11 @@ impl App {
             self.update_ready = None;
             self.update = None;
         }
+    }
+
+    /// A recording, a capture, an upload or a file being saved.
+    fn at_work(&self) -> bool {
+        self.recording || tasks::working() || crate::native::busy()
     }
 
     /// Once the window is open after an update, "Sharecrab is updated" is said there.
@@ -119,6 +122,29 @@ impl App {
     }
 
     pub(super) fn install_now(&mut self, cx: &mut Context<Self>) {
+        // What runs is finished first. (Then again from the start: a picture may be open by then.)
+        if self.at_work() {
+            if !std::mem::replace(&mut self.install_waits, true) {
+                self.update_hidden = true;
+                self.toast("The update starts when Sharecrab has finished what it's doing.", false);
+                cx.spawn(async move |this, cx| loop {
+                    cx.background_executor().timer(Duration::from_millis(300)).await;
+                    let goes_on = this.update(cx, |app, cx| {
+                        let ready = !app.at_work();
+                        if ready {
+                            app.install_waits = false;
+                            app.install_update(cx);
+                        }
+                        !ready
+                    });
+                    if !goes_on.unwrap_or(false) {
+                        break;
+                    }
+                })
+                .detach();
+            }
+            return;
+        }
         let shared = self.shared.clone();
         if !crate::updates::can_self_update() {
             self.update_hidden = true;
@@ -152,6 +178,10 @@ impl App {
             }
             if let Ok(mut v) = dialogs::UPDATE_INSTALLING.lock() {
                 *v = Some(version.clone());
+            }
+            // (Started by a hotkey during the download.)
+            while tasks::working() || crate::native::recording() || crate::native::busy() {
+                std::thread::sleep(Duration::from_millis(100));
             }
             let Some(mut setup) = crate::updates::apply_pending(false) else {
                 return shared.send(tasks::Event::UpdateFailed("Couldn't start the update.".into()));
