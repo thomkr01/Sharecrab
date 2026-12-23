@@ -410,6 +410,35 @@ pub fn microphones() -> Vec<String> {
     Vec::new()
 }
 
+/// Whether sound is missing before this packet (Windows sends none while nothing plays), by the
+/// times it gives. `ended`: where the packet before it ended (100 ns), and then where this one does.
+fn after_a_gap(ended: &mut u64, heard: u64, frames: u32, rate: u32) -> bool {
+    let gap = heard.saturating_sub(*ended) > 200_000;
+    *ended = heard + u64::from(frames) * 10_000_000 / u64::from(rate.max(1));
+    gap
+}
+
+/// Windows' performance counter now, in 100 ns.
+#[cfg(windows)]
+fn counter() -> u64 {
+    use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    let (mut now, mut a_second) = (0i64, 0i64);
+    unsafe {
+        QueryPerformanceCounter(&mut now);
+        QueryPerformanceFrequency(&mut a_second);
+    }
+    (now as u128 * 10_000_000 / a_second.max(1) as u128) as u64
+}
+
+/// How long ago `heard` was, a time of the counter. None: a time that isn't to be trusted.
+#[cfg(windows)]
+fn since(heard: u64) -> Option<Duration> {
+    let now = counter();
+    // (A moment ahead counts as now. Sound doesn't wait a second to be read.)
+    let age = now.saturating_sub(heard);
+    (heard > 0 && heard < now + 1_000_000 && age < 10_000_000).then(|| Duration::from_nanos(age * 100))
+}
+
 /// The device's own sample format.
 #[derive(Clone, Copy)]
 enum Sample {
@@ -463,6 +492,8 @@ unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &Ato
     let mut limit = Limiter::new();
     let block = channels * bits as usize / 8;
     let mut looked = Instant::now();
+    // When the last packet's sound ended, by the device's times.
+    let mut ended = 0u64;
     while !stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(10));
         if t.mixed && looked.elapsed() >= LOOK_AGAIN {
@@ -484,7 +515,8 @@ unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &Ato
             let mut data: *mut u8 = std::ptr::null_mut();
             let mut frames = 0u32;
             let mut fl = 0u32;
-            if cap.GetBuffer(&mut data, &mut frames, &mut fl, None, None).is_err() {
+            let mut heard = 0u64;
+            if cap.GetBuffer(&mut data, &mut frames, &mut fl, None, Some(&mut heard)).is_err() {
                 break;
             }
             let silent = fl & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data.is_null();
@@ -498,8 +530,12 @@ unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &Ato
             if t.mixed && t.written > t.due() + RATE as u64 / 20 {
                 continue;
             }
-            // A source that started late, or paused: catch up with silence first.
-            t.fill_silence(RATE as u64 / 20);
+            // A source that started late, or paused: catch up with silence first. After a gap in
+            // the sound, the packet goes where it was heard. (Not else: a device whose clock is a
+            // little slow would get a hole each time the difference showed.)
+            let timed = fl & (AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32) == 0;
+            let age = (timed && after_a_gap(&mut ended, heard, frames, rate)).then(|| since(heard)).flatten();
+            t.fill_silence(age.map_or(RATE as u64 / 20, |age| (age.as_secs_f64() * RATE as f64) as u64));
             let mut sound = rs.run(&stereo);
             limit.run(&mut sound, volume);
             t.send(&sound);
@@ -919,6 +955,28 @@ mod tests {
         assert!((s[0] - 0.6 * h).abs() < 1e-6 && (s[1] - (0.1 + 0.7 * h)).abs() < 1e-6, "{s:?}");
         let stereo: Vec<u8> = [0.3f32, -0.7].iter().flat_map(|v| v.to_le_bytes()).collect();
         assert_eq!(to_stereo(&stereo, 1, 2, Sample::F32, false, &downmix(2, 0)), vec![0.3, -0.7]);
+    }
+
+    /// After a quiet moment a packet counts as after a gap; one that just follows doesn't, even
+    /// when its time is a few milliseconds off.
+    #[test]
+    fn gaps_in_the_sound_are_told_by_the_packets_times() {
+        let mut ended = 0;
+        let ms = 10_000;
+        assert!(after_a_gap(&mut ended, 1_000 * ms, 480, 48_000), "the first one");
+        for (heard, gap) in [(1_010, false), (1_022, false), (1_029, false), (1_300, true), (1_310, false)] {
+            assert_eq!(after_a_gap(&mut ended, heard * ms, 480, 48_000), gap, "at {heard} ms");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn packet_times_are_read_on_the_counter() {
+        let ms = Duration::from_millis;
+        let age = since(counter() - 100_000).unwrap();
+        assert!(age >= ms(10) && age < ms(900), "{age:?}");
+        assert_eq!(since(counter() + 500_000), Some(Duration::ZERO));
+        assert_eq!((since(0), since(counter() + 20_000_000), since(counter() - 20_000_000)), (None, None, None));
     }
 
     /// The PC slept for a minute: no minute of silence comes, for a recording or for replay.
