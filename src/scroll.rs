@@ -241,6 +241,52 @@ fn period(rows: &[Row]) -> Option<usize> {
     (1..=rows.len() / 2).find(|by| rows.iter().zip(&rows[*by..]).all(|(a, b)| a.parts == b.parts))
 }
 
+/// The places in these pictures where one row and the next differ. One that comes again somewhere, like the
+/// lines of a table, tells no distance: it fits at each of them.
+struct Edges<'a> {
+    a: &'a [Row],
+    b: &'a [Row],
+    count: std::collections::HashMap<[&'a [u64; PARTS]; 2], [usize; 2]>,
+}
+
+impl<'a> Edges<'a> {
+    fn new(a: &'a [Row], b: &'a [Row]) -> Edges<'a> {
+        let mut count = std::collections::HashMap::new();
+        for (n, rows) in [a, b].into_iter().enumerate() {
+            for r in rows.windows(2).filter(|r| r[0].parts != r[1].parts) {
+                count.entry([&r[0].parts, &r[1].parts]).or_insert([0; 2])[n] += 1;
+            }
+        }
+        Edges { a, b, count }
+    }
+
+    /// This row and the next differ like this once in each of the pictures.
+    fn once(&self, r: &'a [Row]) -> bool {
+        self.count.get(&[&r[0].parts, &r[1].parts]) == Some(&[1, 1])
+    }
+
+    /// The same for colours that are only alike: in one part across, an edge that both have once, at this
+    /// distance.
+    fn tells(&self, dy: i32) -> bool {
+        let pair = |r: &[Row], p: usize| [r[0].tone[p], r[1].tone[p]];
+        let alike = |x: [u16; 2], y: [u16; 2]| x[0].abs_diff(y[0]) <= 10 && x[1].abs_diff(y[1]) <= 10;
+        let both: Vec<_> = (0..self.b.len()).filter_map(|i| Some((self.a.get(usize::try_from(i as i32 + dy).ok()?)?, &self.b[i], &self.a[i]))).collect();
+        (0..PARTS).any(|p| {
+            // (Of the rows that changed: a part that stays, such as a list at the side, tells nothing.)
+            let moved: Vec<_> = both.iter().filter(|(_, now, before)| now.parts[p] != before.parts[p]).collect();
+            let fit = moved.iter().filter(|(from, now, _)| from.tone[p].abs_diff(now.tone[p]) <= 10).count();
+            fit * 10 >= moved.len() * 9 && self.b.windows(2).enumerate().any(|(i, r)| {
+                let edge = pair(r, p);
+                let only = |rows: &[Row], at: i32| {
+                    let mut there = rows.windows(2).enumerate().filter(|(_, x)| alike(pair(x, p), edge)).map(|(i, _)| i as i32);
+                    there.next() == Some(at) && there.next().is_none()
+                };
+                edge[0].abs_diff(edge[1]) > 24 && only(self.b, i as i32) && only(self.a, i as i32 + dy)
+            })
+        })
+    }
+}
+
 /// Signed change in page position. Compare both directions using the same row hashes.
 fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
     let Some((top, bottom)) = fixed(ra, rb) else {
@@ -251,13 +297,15 @@ fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
     if let Some((dy, true)) = anchor {
         return Some((top, bottom, dy));
     }
-    if let Some(dy) = soft_shift(&ra[lo..hi], &rb[lo..hi]) {
+    let edges = Edges::new(ra, rb);
+    if let Some(dy) = soft_shift(&ra[lo..hi], &rb[lo..hi]).filter(|dy| edges.tells(*dy)) {
         return Some((top, bottom, dy));
     }
-    if let Some((dy, _)) = anchor {
+    // (With few rows in both pictures, a few that are alike by chance are enough votes.)
+    if let Some((dy, _)) = anchor.filter(|(dy, _)| dy.unsigned_abs() as usize * 4 <= (hi - lo) * 3) {
         return Some((top, bottom, dy));
     }
-    full_shift(&ra[lo..hi], &rb[lo..hi]).map(|dy| (top, bottom, dy))
+    full_shift(&ra[lo..hi], &rb[lo..hi], &edges).map(|dy| (top, bottom, dy))
 }
 
 /// How well two pictures fit when the page moved by `dy`.
@@ -266,9 +314,11 @@ struct Fit {
     /// Rows with something in them that are the same, of those that were looked at.
     agree: usize,
     looked: usize,
-    /// Places where one row and the next differ, in the same way in both pictures. Only they tell the
-    /// distance: inside an even area (a bar, a gradient from side to side) each distance fits.
+    /// Places where one row and the next differ, in the same way in both pictures.
     pinned: usize,
+    /// One of them is nowhere else. Only that tells the distance: inside an even area (a bar, a gradient
+    /// from side to side) and between lines that repeat, more than one distance fits.
+    tells: bool,
 }
 
 impl Fit {
@@ -279,7 +329,7 @@ impl Fit {
 
 /// Tries each distance with all rows. None if none fits, or if another one fits as well: a page that is
 /// joined at the wrong place is worse than one that isn't joined.
-fn full_shift(a: &[Row], b: &[Row]) -> Option<i32> {
+fn full_shift<'a>(a: &'a [Row], b: &'a [Row], edges: &Edges<'a>) -> Option<i32> {
     let h = a.len();
     let need = (h / 10).clamp(8, 24);
     let changes = |rows: &[Row]| -> Vec<bool> { rows.windows(2).map(|r| r[0].parts != r[1].parts).collect() };
@@ -288,7 +338,7 @@ fn full_shift(a: &[Row], b: &[Row]) -> Option<i32> {
     for (a, b, changes_a, changes_b, sign) in [(a, b, &changes_a, &changes_b, 1), (b, a, &changes_b, &changes_a, -1)] {
         for dy in 1..h {
             // Row i of the new picture is row i + dy of the old one.
-            let mut fit = Fit { dy: sign * dy as i32, agree: 0, looked: 0, pinned: 0 };
+            let mut fit = Fit { dy: sign * dy as i32, agree: 0, looked: 0, pinned: 0, tells: false };
             let mut before = false;
             for i in 0..h - dy {
                 let equal = same(&b[i], &a[i + dy]);
@@ -299,6 +349,7 @@ fn full_shift(a: &[Row], b: &[Row]) -> Option<i32> {
                 }
                 if before && equal && (changes_b[i - 1] || changes_a[i + dy - 1]) {
                     fit.pinned += 1;
+                    fit.tells = fit.tells || b[i - 1].parts == a[i + dy - 1].parts && b[i].parts == a[i + dy].parts && edges.once(&b[i - 1..]);
                 }
                 before = equal;
             }
@@ -307,7 +358,7 @@ fn full_shift(a: &[Row], b: &[Row]) -> Option<i32> {
             }
         }
     }
-    let best = fits.iter().filter(|fit| fit.looked >= need && fit.pinned > 0).max_by(|a, b| a.quality().total_cmp(&b.quality()))?;
+    let best = fits.iter().filter(|fit| fit.looked >= need && fit.tells).max_by(|a, b| a.quality().total_cmp(&b.quality()))?;
     let as_good = |other: &Fit| other.dy != best.dy && other.quality() > best.quality() - 0.04 && (other.pinned * 2 >= best.pinned || other.agree == other.looked);
     (!fits.iter().any(as_good)).then_some(best.dy)
 }
@@ -832,6 +883,31 @@ mod tests {
             }
         }
         assert!(joined > left, "{joined} joined, {left} not");
+    }
+
+    /// The lines of a table come again and again, and only few of its rows hold text: they alone tell the
+    /// distance.
+    #[test]
+    fn the_lines_of_a_table_are_no_distance() {
+        let page = RgbaImage::from_fn(400, 1500, |x, y| {
+            let (row, line) = (y / 30, y % 30);
+            // Text of uneven length in every fifth row, another one each time.
+            let text = row % 5 == 2 && (8..20).contains(&line) && (60..60 + row * 7 % 90 + 60).contains(&x) && (x * (row + 3) / 7 + line * row) % 5 < 2;
+            image::Rgba(if text { [30, 30, 30, 255] } else if line == 0 { [200, 200, 200, 255] } else { [255; 4] })
+        });
+        let at = |y: u32| image::imageops::crop_imm(&page, 0, y, 400, 150).to_image();
+        let mut found = 0;
+        for y in (0..1200).step_by(10) {
+            for dy in [10, 30, 60, 90, 120] {
+                let (a, b) = (at(y), at(y + dy));
+                // (The same picture is asked for its surroundings.)
+                if let Some((.., d)) = movement(&rows(&a), &rows(&b)).filter(|_| a != b) {
+                    assert_eq!(d, dy as i32, "from row {y}");
+                    found += 1;
+                }
+            }
+        }
+        assert!(found > 150, "{found}");
     }
 
     /// An area that is the same after a scroll, as it is even or its lines repeat: what is around it
