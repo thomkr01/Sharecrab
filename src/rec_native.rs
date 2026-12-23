@@ -3569,6 +3569,17 @@ mod tests {
         assert!(worst <= 4, "a colour is off by {worst}");
     }
 
+    /// Files that go when the test ends, also when it fails: they show the screen.
+    struct Gone([PathBuf; 2]);
+
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            for file in &self.0 {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
     /// The exact copy of a real recording: all its pictures together are what was on screen, and
     /// it lasts as long as the video. (The area is small; nothing is kept.)
     #[test]
@@ -3591,6 +3602,7 @@ mod tests {
             let id = crate::naming::random_u64();
             let out = std::env::temp_dir().join(format!("sharecrab-ec-{id}.{}", if gif { "gif" } else { "mp4" }));
             let exact = out.with_extension("webp");
+            let _gone = Gone([out.clone(), exact.clone()]);
             // A made-up camera changes the picture all the time, so there are many frames.
             let plan = crate::webcam::CamPlan { device: String::new(), corner: crate::webcam::Corner::TopLeft, round: true, width: 30, margin: 8, mirror: false };
             let cam = crate::webcam::Camera::made_up(plan, (320, 200), |i| ([(i * 9) as u8, 200, 30, 255].repeat(160 * 90), 160, 90));
@@ -3632,8 +3644,6 @@ mod tests {
             } else {
                 eprintln!("something on screen kept moving there: not compared with it");
             }
-            let _ = std::fs::remove_file(&out);
-            let _ = std::fs::remove_file(&exact);
         }
     }
 
