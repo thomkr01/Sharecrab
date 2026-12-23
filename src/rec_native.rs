@@ -1766,25 +1766,26 @@ pub(crate) mod mf {
             let writer = MFCreateSinkWriterFromURL(&HSTRING::from(to.as_os_str()), None, None).map_err(|e| format!("Couldn't create the file: {e}"))?;
             // The first picture and every sound stream, as they're stored.
             let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
-            let mut streams: Vec<(u32, u32, bool)> = Vec::new();
-            let mut i = 0u32;
-            while let Ok(t) = reader.GetNativeMediaType(i, 0) {
-                let major = t.GetGUID(&MF_MT_MAJOR_TYPE).unwrap_or_default();
-                let video = major == MFMediaType_Video;
-                if major == MFMediaType_Audio || video && !streams.iter().any(|s| s.2) {
-                    reader.SetStreamSelection(i, true).map_err(e)?;
-                    reader.SetCurrentMediaType(i, None, &t).map_err(e)?;
-                    let out = writer.AddStream(&t).map_err(|x| format!("this video can't be copied as it is: {x}"))?;
-                    writer.SetInputMediaType(out, &t, None).map_err(|x| format!("this video can't be copied as it is: {x}"))?;
-                    streams.push((i, out, video));
-                }
-                i += 1;
+            let starts = crate::mp4meta::sound_starts(from);
+            let mut picture = 0;
+            while reader.GetNativeMediaType(picture, 0).is_ok_and(|t| t.GetGUID(&MF_MT_MAJOR_TYPE).ok() != Some(MFMediaType_Video)) {
+                picture += 1;
             }
-            if !streams.iter().any(|s| s.2) {
+            if reader.GetNativeMediaType(picture, 0).is_err() {
                 return Err("no picture found in that file".into());
             }
+            // (The sound in the file's order, so that the copy keeps it.)
+            let wanted = std::iter::once(picture).chain(crate::soundtracks::in_file_order(&reader, !starts.is_empty()));
+            let mut streams: Vec<(u32, u32, bool)> = Vec::new();
+            for i in wanted {
+                let t = reader.GetNativeMediaType(i, 0).map_err(e)?;
+                reader.SetStreamSelection(i, true).map_err(e)?;
+                reader.SetCurrentMediaType(i, None, &t).map_err(e)?;
+                let out = writer.AddStream(&t).map_err(|x| format!("this video can't be copied as it is: {x}"))?;
+                writer.SetInputMediaType(out, &t, None).map_err(|x| format!("this video can't be copied as it is: {x}"))?;
+                streams.push((i, out, i == picture));
+            }
             let (late, _) = crate::mp4meta::starts_at(from);
-            let starts = crate::mp4meta::sound_starts(from);
             let sound_late: Vec<(u32, i64)> = streams.iter().filter(|s| !s.2).enumerate().map(|(n, s)| (s.0, starts.get(n).copied().unwrap_or(0))).collect();
             if start > 0 {
                 reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start + late)).map_err(e)?;

@@ -196,6 +196,30 @@ mod tests {
         2.0 * re.hypot(im) / (samples.len() / 2).max(1) as f64 / 32768.0
     }
 
+    /// Which of the two tones each sound track of `file` has, in the file's order.
+    fn in_order(file: &Path) -> Vec<(bool, bool)> {
+        use symphonia::core::{formats::probe::Hint, io::MediaSourceStream};
+        let source = MediaSourceStream::new(Box::new(std::fs::File::open(file).unwrap()), Default::default());
+        let mut reader = symphonia::default::get_probe().probe(&Hint::new(), source, Default::default(), Default::default()).unwrap();
+        let mut tracks: Vec<_> = reader
+            .tracks()
+            .iter()
+            .filter_map(|t| {
+                let decoder = symphonia::default::get_codecs().make_audio_decoder(t.codec_params.as_ref()?.audio()?, &Default::default()).unwrap();
+                Some((t.id, decoder, Vec::<i16>::new()))
+            })
+            .collect();
+        while let Ok(Some(packet)) = reader.next_packet() {
+            let Some((_, decoder, sound)) = tracks.iter_mut().find(|t| t.0 == packet.track_id) else { continue };
+            if let Ok(buf) = decoder.decode(&packet) {
+                let mut samples = vec![0i16; buf.samples_interleaved()];
+                buf.copy_to_slice_interleaved(&mut samples);
+                sound.extend(samples);
+            }
+        }
+        tracks.iter().map(|t| (tone(&t.2, 500.0) > 0.1, tone(&t.2, 2000.0) > 0.1)).collect()
+    }
+
     /// A video with a tone on each of two sound tracks, as a recording with a microphone has:
     /// played, saved and trimmed, both are still there.
     #[test]
@@ -231,6 +255,7 @@ mod tests {
         let both = |file: &Path, secs: f64| {
             let tracks = std::fs::read(file).unwrap().windows(4).filter(|b| *b == b"soun").count();
             let got = heard(file, 0.0);
+            assert_eq!(in_order(file), [(true, false), (false, true)], "{}", file.display());
             assert!(tracks == 2 && got.0 && got.1 && (got.2 - secs).abs() < 0.2, "{}: {tracks} tracks, heard {got:?}", file.display());
         };
         both(&src, 3.0);

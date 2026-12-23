@@ -16,24 +16,36 @@ struct Track {
     next: Option<u64>,
 }
 
+/// The reader's sound streams in the file's order. Windows' reader of MP4 (`mp4`) lists the tracks
+/// from the file's last to its first.
+pub unsafe fn in_file_order(reader: &IMFSourceReader, mp4: bool) -> Vec<u32> {
+    let mut streams = Vec::new();
+    let mut stream = 0;
+    while let Ok(kind) = reader.GetNativeMediaType(stream, 0) {
+        if kind.GetGUID(&MF_MT_MAJOR_TYPE).ok() == Some(MFMediaType_Audio) {
+            streams.push(stream);
+        }
+        stream += 1;
+    }
+    if mp4 {
+        streams.reverse();
+    }
+    streams
+}
+
 #[derive(Default)]
 pub struct Tracks(Vec<Track>);
 
 impl Tracks {
     /// Every sound track of `reader` (of the file at `path`) that Windows can read, in the file's
-    /// order. They are selected for reading.
+    /// order, which needn't be the reader's. They are selected for reading.
     pub unsafe fn open(reader: &IMFSourceReader, path: &Path) -> Tracks {
         let late = crate::mp4meta::sound_starts(path);
         let mut tracks = Vec::new();
-        let (mut stream, mut nth) = (0, 0);
-        while let Ok(kind) = reader.GetNativeMediaType(stream, 0) {
-            if kind.GetGUID(&MF_MT_MAJOR_TYPE).ok() == Some(MFMediaType_Audio) {
-                if let Some((converter, float)) = mf::sound_reader(reader, stream) {
-                    tracks.push(Track { stream, converter, float, late: late.get(nth).copied().unwrap_or(0), next: None });
-                }
-                nth += 1;
+        for (nth, stream) in in_file_order(reader, !late.is_empty()).into_iter().enumerate() {
+            if let Some((converter, float)) = mf::sound_reader(reader, stream) {
+                tracks.push(Track { stream, converter, float, late: late.get(nth).copied().unwrap_or(0), next: None });
             }
-            stream += 1;
         }
         Tracks(tracks)
     }
