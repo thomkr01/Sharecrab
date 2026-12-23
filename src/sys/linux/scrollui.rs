@@ -56,8 +56,9 @@ pub fn finish_running() -> bool {
     running
 }
 
-/// The page under the area, `first` as it was picked. None: cancelled, or it couldn't be made, which is said.
-pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage) -> Option<RgbaImage> {
+/// The page under the area, `first` as it was picked. `turned`: the turn of the wheel that asked for it
+/// (above 0 is up), and the person goes on scrolling. None: cancelled, or it couldn't be made, which is said.
+pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage, turned: Option<i32>) -> Option<RgbaImage> {
     let refused = |why: String| {
         shared.send(Event::Failed(why));
         None
@@ -79,14 +80,20 @@ pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage) -> Option<Rgb
     press(None);
     ASKED_AGAIN.store(false, Ordering::SeqCst);
     RUNNING.store(true, Ordering::SeqCst);
-    // The picker can still be on the screen for a moment.
+    // The picker can still be on the screen for a moment. A picture that changes is the page, which the
+    // person scrolls already.
+    let mut before = None;
     for _ in 0..20 {
-        if scrollcap::System::grab(&system, area).as_ref() == Some(&first) {
+        let now = scrollcap::System::grab(&system, area);
+        if now.as_ref() == Some(&first) || turned.is_some() && system.wheel.is_some() && before.as_ref().is_some_and(|before| *before != now) {
             break;
         }
+        before = Some(now);
         std::thread::sleep(Duration::from_millis(15));
     }
-    let long = scrollcap::capture(&system, shared, area, Start { first: Some(first), ..Default::default() });
+    // Where the desktop doesn't tell when the button is let go, the bar or the message ends it.
+    let start = Start { first: Some(first), by_hand: turned.is_some(), hold: turned.is_some() && system.held().is_some(), wheel: turned.unwrap_or(0) * NOTCH };
+    let long = scrollcap::capture(&system, shared, area, start);
     RUNNING.store(false, Ordering::SeqCst);
     long
 }
@@ -312,8 +319,8 @@ fn text_width(cx: &App) -> i32 {
     let fonts = cx.text_system();
     let (font, size) = (fonts.resolve_font(&gpui::font(icons::text_font())), px(bar::TEXT_SIZE as f32));
     let wide = |text: String| text.chars().map(|c| fonts.advance(font, size, c).map_or(size, |a| a.width)).fold(px(0.0), |a, b| a + b);
-    let longest = [(true, false), (false, false), (true, true)].map(|(auto, gap)| f32::from(wide(format!("\u{2193} {}", bar::status(auto, 30_000, 999, gap)))));
-    let text = longest.into_iter().fold(0.0, f32::max).ceil() as i32;
+    let texts = [bar::status(true, 30_000, 999, false), bar::status(false, 30_000, 999, false), bar::status(true, 30_000, 999, true), bar::holding(30_000)];
+    let text = texts.map(|text| f32::from(wide(format!("\u{2193} {text}")))).into_iter().fold(0.0, f32::max).ceil() as i32;
     bar::TEXT_W.max(text + bar::TEXT_GAP.0 + bar::TEXT_GAP.1)
 }
 

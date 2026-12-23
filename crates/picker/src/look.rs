@@ -36,6 +36,8 @@ pub const LABEL_PAD_Y: f32 = 4.;
 pub const SIZE_ABOVE: f32 = 30.;
 /// A label stays so far away from the edge of the screen.
 pub const EDGE: f32 = 4.;
+/// The shortest side of an area whose page can be scrolled, in pixels.
+pub const WHEEL_AREA: i32 = 16;
 /// From the top of the screen to the help.
 pub const HELP_TOP: f32 = 16.;
 
@@ -46,6 +48,7 @@ pub const STEP: i32 = 1;
 pub const STEP_FAR: i32 = 10;
 
 pub const HELP_DRAG: &str = "Drag to select an area";
+pub const HELP_WHEEL: &str = "turn the wheel while you drag to scroll the page";
 pub const HELP_WINDOW: &str = "click a window to take it";
 pub const HELP_KEYS: &str = "arrow keys = one pixel";
 pub const HELP_WHOLE: &str = "Enter = whole screen";

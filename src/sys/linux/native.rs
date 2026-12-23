@@ -725,13 +725,20 @@ where
     }
 }
 
+thread_local! {
+    /// The turn of the wheel that ended the last pick, and with it asked for a scrolling capture.
+    static TURNED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 /// An area of the frozen screens, picked by the person. None: called off, or the screens can't be read.
 pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
+    let wheel = pick == Pick::Scrolling && super::offers(Action::ScrollingCapture);
     let (plane, picked) = on_frozen_screens(shared, move |pictures, accent, mut cx| async move {
         let plane = Plane::new(pictures.iter().map(|p| p.screen.clone()).collect());
         let windows = if pick == Pick::Area { Vec::new() } else { sharecrab_picker::windows(&cx) };
-        Ok((plane, sharecrab_picker::pick(pictures, windows, accent, &mut cx).await?))
+        Ok((plane, sharecrab_picker::pick(pictures, windows, wheel, accent, &mut cx).await?))
     })?;
+    TURNED.set(picked.as_ref().and_then(|p| p.turned));
     picked.map(|p| {
         super::over::pointed(p.pointer);
         Picked { area: plane.rect_of(p.area), picture: p.image }
@@ -763,9 +770,11 @@ pub fn window_alone(_: Rect, _: bool) -> Option<Box<dyn FnOnce() -> Option<RgbaI
     None
 }
 
-/// The picker starts no scrolling capture here.
-pub fn scroll_if_asked(_: &Arc<Shared>, _: Rect, crop: RgbaImage) -> Result<Option<RgbaImage>, RgbaImage> {
-    Err(crop)
+/// The wheel was turned while an area was picked: a scrolling capture of it, with `crop` as its first
+/// picture. Else `crop` is given back.
+pub fn scroll_if_asked(shared: &Arc<Shared>, sel: Rect, crop: RgbaImage) -> Result<Option<RgbaImage>, RgbaImage> {
+    let Some(turned) = TURNED.take() else { return Err(crop) };
+    Ok(scrollui::capture(shared, sel, crop, Some(turned)))
 }
 
 /// The desktop doesn't tell whether a game has the screen to itself.
@@ -883,7 +892,7 @@ pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &Settings, fr
     match action {
         Action::ScrollingCapture => {
             if let Some(Picked { area, picture }) = pick_area(shared, Pick::Scrolling) {
-                if let Some(long) = scrollui::capture(shared, area, picture) {
+                if let Some(long) = scrollui::capture(shared, area, picture, TURNED.take()) {
                     actions::finish(shared, Some(long), picked_info(area, front), false, "Scrolling capture");
                 }
             }

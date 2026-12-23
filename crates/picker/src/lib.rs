@@ -31,6 +31,8 @@ pub struct Picked {
     pub image: RgbaImage,
     /// Where the pointer was. Wayland tells that only here.
     pub pointer: Option<Pointed>,
+    /// The turn of the wheel that ended the drag, if one did: above 0 is up.
+    pub turned: Option<i32>,
 }
 
 /// A place on a screen.
@@ -54,16 +56,18 @@ pub fn windows(cx: &AsyncApp) -> Vec<Place> {
 }
 
 /// Shows the pictures of all screens and waits until the person has chosen.
-/// `None` if they called it off. `accent` is the colour of the frame.
+/// `None` if they called it off. With `wheel`, turning the wheel during a drag
+/// takes the area. `accent` is the colour of the frame.
 pub async fn pick(
     pictures: Vec<Picture>,
     windows: Vec<Place>,
+    wheel: bool,
     accent: u32,
     cx: &mut AsyncApp,
 ) -> Result<Option<Picked>> {
     choose(
         pictures,
-        move |screens| Picking::new(screens, windows),
+        move |screens| Picking::new(screens, windows).with_wheel(wheel),
         accent,
         cx,
     )
@@ -158,8 +162,11 @@ async fn choose(
         })
     });
     // The windows are gone, so the person does not wait for this.
-    let desk =
-        desk::Desk::new(shared.read_with(cx, |shared, _| shared.picking.desk.screens().to_vec()));
+    let (screens, turned) = shared.read_with(cx, |shared, _| {
+        let picking = &shared.picking;
+        (picking.desk.screens().to_vec(), picking.turned())
+    });
+    let desk = desk::Desk::new(screens);
     let image = background
         .spawn(async move {
             let frames: Vec<_> = frames
@@ -173,6 +180,7 @@ async fn choose(
         area,
         image,
         pointer,
+        turned,
     }))
 }
 

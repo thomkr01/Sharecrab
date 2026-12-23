@@ -5,9 +5,12 @@ It gives back the chosen area and its picture.
 
     let pictures = sharecrab_linux::screens::picture()?;  // not on the drawing thread
     let windows = sharecrab_picker::windows(cx);
-    let picked = sharecrab_picker::pick(pictures, windows, accent, cx).await?;
+    let picked = sharecrab_picker::pick(pictures, windows, wheel, accent, cx).await?;
 
 `None` means that the person called it off.
+
+With `wheel`, a turn of the wheel during a drag takes the area at once. The
+result then has the direction of that turn, for a scrolling capture.
 
 `pick_colour` shows the same pictures and gives back the colour of one pixel:
 a click or Enter takes the pixel that the arrow keys or the mouse point at.
@@ -54,5 +57,4 @@ does not ask for the name of the desktop.
 
 ## Not in this version
 
-The wheel does not start a scrolling capture. The place of a click is not given
-back.
+The place of a click is not given back.

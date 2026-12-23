@@ -5,8 +5,8 @@ use std::sync::Arc;
 use gpui::{
     App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Entity, FocusHandle,
     FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render, RenderImage, ShapedLine, SharedString, TextAlign, TextRun,
-    Window, black, canvas, div, fill, point, prelude::*, px, rgb,
+    MouseUpEvent, Pixels, Render, RenderImage, ScrollEvent, ShapedLine, SharedString, TextAlign,
+    TextRun, Window, black, canvas, div, fill, point, prelude::*, px, rgb,
 };
 
 use crate::{
@@ -182,6 +182,7 @@ fn point_at(
 /// The mouse. During a drag its events come to the window where the drag
 /// began, also from other screens.
 fn listen(shared: Entity<Shared>, parts: Vec<Part>, window: &mut Window) {
+    let turned = shared.clone();
     let act = move |at, window: &Window, cx: &mut App, then: fn(&mut Picking, i32)| {
         point_at(&shared, &parts, at, window, cx, then);
     };
@@ -199,6 +200,16 @@ fn listen(shared: Entity<Shared>, parts: Vec<Part>, window: &mut Window) {
             if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
                 act(event.position, window, cx, |picking, _| picking.press());
             }
+        }
+    });
+    window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+        if phase == DispatchPhase::Bubble {
+            let up = f32::from(event.delta.pixel_delta(px(1.)).y);
+            let turn = i32::from(up > 0.) - i32::from(up < 0.);
+            turned.update(cx, |shared, cx| {
+                shared.picking.turn(turn);
+                cx.notify();
+            });
         }
     });
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
@@ -233,6 +244,9 @@ impl Brush {
             vec![look::HELP_COLOUR, look::HELP_KEYS, look::HELP_CANCEL]
         } else {
             let mut help = vec![look::HELP_DRAG];
+            if state.picking.takes_wheel() {
+                help.push(look::HELP_WHEEL);
+            }
             if state.picking.can_take_windows() {
                 help.push(look::HELP_WINDOW);
             }

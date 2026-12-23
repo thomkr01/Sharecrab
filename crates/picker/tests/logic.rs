@@ -145,6 +145,28 @@ fn escape_calls_off_the_drag_first_and_then_the_picker() {
 }
 
 #[test]
+fn the_wheel_takes_the_area_of_a_drag() {
+    let turned = |wheel, to, turn| {
+        let mut picking = dragged(one(), at(0, 10, 20), to).with_wheel(wheel);
+        picking.turn(turn);
+        // The button goes up later, and that must not choose another area.
+        picking.point(at(0, 500, 500), SLACK);
+        (picking.end(), picking.turned())
+    };
+    let to = at(0, 409, 319);
+    let taken = Some(End::Chosen(area(0, 10, 20, 400, 300)));
+    assert_eq!(turned(true, to, -1), (taken, Some(-1)));
+    assert_eq!(turned(true, to, 1), (taken, Some(1)));
+    assert_eq!(turned(true, to, 0), (None, None), "sideways");
+    assert_eq!(turned(false, to, -1), (None, None), "not offered");
+    assert_eq!(turned(true, at(0, 24, 319), -1), (None, None), "too small");
+    let mut picking = Picking::new(one(), Vec::new()).with_wheel(true);
+    picking.point(at(0, 10, 10), SLACK);
+    picking.turn(-1);
+    assert_eq!((picking.end(), picking.turned()), (None, None), "no drag");
+}
+
+#[test]
 fn the_first_end_counts() {
     let mut picking = dragged(one(), at(0, 10, 10), at(0, 200, 200));
     picking.release(SLACK);

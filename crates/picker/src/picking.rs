@@ -27,6 +27,10 @@ pub struct Picking {
     end: Option<End>,
     /// One pixel is chosen, not an area.
     one_pixel: bool,
+    /// The wheel ends a drag.
+    wheel: bool,
+    /// The turn of the wheel that ended it: above 0 is up.
+    turned: Option<i32>,
 }
 
 /// What the arrow keys did.
@@ -52,6 +56,8 @@ impl Picking {
             keyed: Keyed::default(),
             end: None,
             one_pixel: false,
+            wheel: false,
+            turned: None,
         }
     }
 
@@ -60,6 +66,32 @@ impl Picking {
         Self {
             one_pixel: true,
             ..Self::new(screens, Vec::new())
+        }
+    }
+
+    /// The wheel ends a drag and takes its area.
+    pub fn with_wheel(self, wheel: bool) -> Self {
+        Self { wheel, ..self }
+    }
+
+    pub fn takes_wheel(&self) -> bool {
+        self.wheel
+    }
+
+    /// The turn of the wheel that ended the drag, if one did: above 0 is up.
+    pub fn turned(&self) -> Option<i32> {
+        self.turned
+    }
+
+    /// The wheel was turned. Only a drag that is large enough ends by it.
+    pub fn turn(&mut self, turn: i32) {
+        if !self.wheel || !self.dragging() || turn == 0 || self.end.is_some() {
+            return;
+        }
+        let large = |area: &Area| area.part.width.min(area.part.height) >= look::WHEEL_AREA;
+        if let Some(area) = self.area().filter(large) {
+            self.turned = Some(turn);
+            self.end = Some(End::Chosen(area));
         }
     }
 

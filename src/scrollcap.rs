@@ -151,7 +151,7 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
         }
         if has_bar {
             let text = if start.hold && !gap && !auto {
-                format!("Keep holding and scroll \u{00B7} {} px \u{00B7} let go to finish", stitch.height())
+                bar::holding(stitch.height())
             } else {
                 bar::status(auto, stitch.height(), stitch.shots, gap)
             };
@@ -370,6 +370,11 @@ pub mod bar {
     /// The buttons' words.
     pub fn labels(auto: bool) -> [&'static str; 4] {
         [if auto { "I'll scroll" } else { "Scroll for me" }, "Done", "Cancel", "Reverse"]
+    }
+
+    /// The text while the button is held.
+    pub fn holding(height: u32) -> String {
+        format!("Keep holding and scroll \u{00B7} {height} px \u{00B7} let go to finish")
     }
 
     /// The text on the bar.
