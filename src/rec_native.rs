@@ -1375,10 +1375,10 @@ pub(crate) mod mf {
             _ => {}
         }
         // Windows doesn't say it for H.264, but hands over the part of the file that does.
-        use rust_h264::nal::{parse_annex_b, parse_sps_info};
         let mut head = vec![0; stored.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()? as usize];
         stored.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut head, None).ok()?;
-        parse_annex_b(&head).iter().find_map(|n| parse_sps_info(n).ok()).map(|i| i.matrix)
+        let at = head.windows(4).position(|b| b[..3] == [0, 0, 1] && b[3] & 0x1F == 7)?;
+        rusty_h264_decoder::StreamInfo::parse(&head[at + 3..]).ok().map(|i| i.matrix)
     }
 
     /// No other frame rate than the file's own pictures. The graphics card's converter makes as many

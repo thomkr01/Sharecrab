@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (362)
+## Libraries (366)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -232,7 +232,6 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [rten-simd](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
 | [rten-tensor](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
 | [rten-vecmath](https://github.com/robertknight/rten) | 0.28.0 | MIT OR Apache-2.0 | Copyright (c) 2026 RTen project contributors |
-| [rust_h264](https://github.com/roticv/rust_h264) | 0.6.1 | MIT OR Apache-2.0 | Copyright 2025 roticv; Copyright (c) 2025 roticv |
 | [rustc-demangle](https://github.com/rust-lang/rustc-demangle) | 0.1.28 | MIT OR Apache-2.0 | Copyright (c) 2014 Alex Crichton |
 | [rustc-hash](https://github.com/rust-lang/rustc-hash) | 2.1.3 | Apache-2.0 OR MIT | The authors of rustc-hash |
 | [rustc_version](https://github.com/djc/rustc-version-rs) | 0.4.1 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
@@ -240,7 +239,11 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [rustls-pki-types](https://github.com/rustls/pki-types) | 1.16.0 | MIT OR Apache-2.0 | Copyright 2023 Dirkjan Ochtman; Copyright (c) 2023 Dirkjan Ochtman |
 | [rustls-webpki](https://github.com/rustls/webpki) | 0.103.17 | ISC | Copyright 2015 Brian Smith |
 | [rustversion](https://github.com/dtolnay/rustversion) | 1.0.23 | MIT OR Apache-2.0 | The authors of rustversion |
+| [rusty_h264-accel](https://github.com/remade-with-rust/rusty_h264) | 0.19.0 | BSD-2-Clause | Copyright (c) 2026, Mata Network |
+| [rusty_h264-common](https://github.com/remade-with-rust/rusty_h264) | 0.19.0 | BSD-2-Clause | Copyright (c) 2026, Mata Network |
+| [rusty_h264-decoder](https://github.com/remade-with-rust/rusty_h264) | 0.19.0 | BSD-2-Clause | Copyright (c) 2026, Mata Network |
 | [rustybuzz](https://github.com/harfbuzz/rustybuzz) | 0.20.1 | MIT | Copyright (c) HarfBuzz developers; Copyright (c) 2020 Yevhenii Reizner |
+| [safe_arch](https://github.com/Lokathor/safe_arch) | 0.7.4 | Zlib OR Apache-2.0 OR MIT | Copyright (c) 2020 Daniel "Lokathor" Gee; Copyright (c) 2023 Daniel "Lokathor" Gee |
 | [schemars](https://github.com/GREsau/schemars) | 1.2.3 | MIT | Copyright (c) 2019 Graham Esau |
 | [schemars_derive](https://github.com/GREsau/schemars) | 1.2.3 | MIT | Copyright (c) 2019 Graham Esau |
 | [scopeguard](https://github.com/bluss/scopeguard) | 1.2.0 | MIT OR Apache-2.0 | Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers |
@@ -331,6 +334,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [webpki-roots](https://github.com/rustls/webpki-roots) | 1.0.12 | CDLA-Permissive-2.0 | The authors of webpki-roots |
 | [weezl](https://github.com/image-rs/weezl) | 0.1.12 | MIT OR Apache-2.0 | Copyright (c) HeroicKatora 2020 |
 | [which](https://github.com/harryfei/which-rs.git) | 8.0.7 | MIT | Copyright (c) 2015 fangyuanziti |
+| [wide](https://github.com/Lokathor/wide) | 0.7.33 | Zlib OR Apache-2.0 OR MIT | Copyright (c) 2020 Daniel "Lokathor" Gee |
 | [windows](https://github.com/microsoft/windows-rs) | 0.62.2 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
 | [windows-collections](https://github.com/microsoft/windows-rs) | 0.3.2 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
 | [windows-core](https://github.com/microsoft/windows-rs) | 0.62.2 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
