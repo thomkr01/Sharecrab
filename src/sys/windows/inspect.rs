@@ -164,6 +164,9 @@ pub fn front() -> HWND {
 mod tests {
     #[test]
     fn reports() {
+        if crate::capture::no_screen("reports") {
+            return;
+        }
         let list = super::windows();
         assert!(list.lines().count() > 3, "{list}");
         let me = super::window(super::front());

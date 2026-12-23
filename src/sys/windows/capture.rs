@@ -737,6 +737,27 @@ pub fn window_list() -> Vec<(isize, String)> {
     v
 }
 
+/// For tests: whether they run where nothing is on a screen (another desktop than the one that is shown, or
+/// a locked PC). Says so, also when the test passes.
+#[cfg(test)]
+pub fn no_screen(test: &str) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetThreadDesktop(thread: u32) -> *mut c_void;
+        fn GetUserObjectInformationW(object: *mut c_void, index: i32, info: *mut c_void, length: u32, needed: *mut u32) -> i32;
+    }
+    const UOI_IO: i32 = 6;
+    let mut shown = 1i32;
+    // (Not known: the test runs, so that a real fault shows.)
+    let known = unsafe { GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_IO, (&raw mut shown).cast(), 4, null_mut()) } != 0;
+    let none = known && shown == 0;
+    if none {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{test}: skipped, this desktop is not on a screen");
+    }
+    none
+}
+
 pub fn monitors() -> Vec<Rect> {
     unsafe extern "system" fn cb(_m: HMONITOR, _dc: HDC, rc: *mut RECT, lp: LPARAM) -> windows_sys::core::BOOL {
         let v = &mut *(lp as *mut Vec<Rect>);
@@ -771,6 +792,9 @@ mod tests {
 
     #[test]
     fn grabs_the_screen() {
+        if no_screen("grabs_the_screen") {
+            return;
+        }
         let v = virtual_screen();
         assert!(v.w > 0 && v.h > 0);
         let r = Rect { x: v.x, y: v.y, w: 64.min(v.w), h: 48.min(v.h) };

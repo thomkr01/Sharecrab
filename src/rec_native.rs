@@ -4482,6 +4482,9 @@ mod tests {
     /// it lasts as long as the video. (The area is small; nothing is kept.)
     #[test]
     fn recordings_get_an_exact_copy() {
+        if crate::capture::no_screen("recordings_get_an_exact_copy") {
+            return;
+        }
         let _turn = one_at_a_time();
         use image::AnimationDecoder;
         let m = crate::capture::cursor_monitor();
