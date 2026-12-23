@@ -1,0 +1,278 @@
+//! What a glass is like, and the colours of what lies on it.
+
+use super::{Look, Pane};
+use crate::icons::{contrast, geo::Color32, Palette};
+use crate::settings::Settings;
+use serde_json::{json, Value};
+
+/// A glass, in numbers from 0 to 100 (the corners in pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glass {
+    pub blur: u32,
+    pub opacity: u32,
+    /// None: the theme's accent.
+    pub tint: Option<Color32>,
+    pub strength: u32,
+    pub bend: u32,
+    pub rim: u32,
+    pub corners: u32,
+}
+
+const STANDARD: Glass = Glass { blur: 60, opacity: 42, tint: None, strength: 0, bend: 80, rim: 50, corners: 16 };
+
+/// The ready-made ones: id, name, and what they are like.
+pub const READY: [(&str, &str, Glass); 4] = [
+    ("standard", "Standard", STANDARD),
+    ("clear", "Clear", Glass { blur: 28, opacity: 16, rim: 60, ..STANDARD }),
+    ("tinted", "Tinted", Glass { opacity: 62, strength: 30, ..STANDARD }),
+    ("frosted", "Frosted", Glass { blur: 95, opacity: 52, bend: 25, rim: 25, ..STANDARD }),
+];
+
+/// The id of a glass of one's own (settings: own_glass).
+pub const OWN: &str = "own";
+
+/// The largest corner radius.
+pub const ROUNDEST: u32 = 30;
+
+impl Glass {
+    /// The glass in a file (docs/themes.md). What is missing or can't be read is as in Standard.
+    pub fn of_file(file: &Value) -> Option<Glass> {
+        let g = file.get("glass").filter(|g| g.is_object())?;
+        let n = |key: &str, or: u32| g[key].as_f64().map_or(or, |v| v.round().clamp(0.0, 100.0) as u32);
+        Some(Glass {
+            blur: n("blur", STANDARD.blur),
+            opacity: n("opacity", STANDARD.opacity),
+            tint: g["tint"].as_str().and_then(crate::colorpick::parse).map(|c| Color32::from_rgb(c.r(), c.g(), c.b())),
+            strength: n("tint_strength", STANDARD.strength),
+            bend: n("bend", STANDARD.bend),
+            rim: n("rim", STANDARD.rim),
+            corners: n("corners", STANDARD.corners).min(ROUNDEST),
+        })
+    }
+
+    pub fn to_file(self, name: &str) -> Value {
+        let mut f = json!({ "name": name, "glass": { "blur": self.blur, "opacity": self.opacity, "tint_strength": self.strength, "bend": self.bend, "rim": self.rim, "corners": self.corners } });
+        if let Some(c) = self.tint {
+            f["glass"]["tint"] = crate::colorpick::hex(c).into();
+        }
+        f
+    }
+}
+
+/// The glass that is chosen in the settings; Standard when it can't be read.
+pub fn in_use(s: &Settings) -> Glass {
+    if s.glass_kind == OWN {
+        return serde_json::from_str(&s.own_glass).ok().and_then(|f| Glass::of_file(&f)).unwrap_or(STANDARD);
+    }
+    let g = READY.iter().find(|r| r.0 == s.glass_kind).map_or(STANDARD, |r| r.2);
+    Glass { opacity: s.glass_solid.unwrap_or(g.opacity).min(100), ..g }
+}
+
+/// Whether the glass is dark: as Sharecrab is, or as it was chosen.
+pub fn dark(s: &Settings) -> bool {
+    match s.glass_tone.as_str() {
+        "light" => false,
+        "dark" => true,
+        _ => s.dark_theme,
+    }
+}
+
+/// How a glass is drawn with a theme, and the theme's colours as they are on it.
+pub struct Dress {
+    pub look: Look,
+    pub palette: Palette,
+}
+
+/// How bright what is behind may be, at most, on dark glass.
+const DIM: f32 = 0.44;
+/// Space around the menu's pane, and how wide the pane is.
+pub const MENU_GAP: f32 = 8.0;
+
+/// One surface of the glass: its colour, how much of it covers what is behind, and the darkest and the
+/// brightest it can get.
+struct Ground {
+    tint: Color32,
+    cover: f32,
+    ends: [Color32; 2],
+}
+
+impl Ground {
+    /// `share`: from as much as shows through while text can still be read (0) to solid (1).
+    fn new(p: &Palette, base: Color32, g: &Glass, share: f32) -> Ground {
+        let end = if p.dark { Color32::WHITE } else { Color32::BLACK };
+        let wanted = base.lerp_to_gamma(g.tint.unwrap_or(p.accent), g.strength as f32 / 100.0 * 0.8);
+        // As much of the tint as text allows.
+        let tint = (0..=20).map(|i| wanted.lerp_to_gamma(base, i as f32 / 20.0)).find(|c| contrast(end, *c) >= 7.0).unwrap_or(base);
+        let ends = |cover: f32| {
+            let v = if p.dark { (DIM * 255.0) as u8 } else { 255 };
+            [Color32::BLACK, Color32::from_rgb(v, v, v)].map(|c| c.lerp_to_gamma(tint, cover))
+        };
+        let least = (0..=100).map(|i| i as f32 / 100.0).find(|c| ends(*c).iter().all(|e| contrast(end, *e) >= if p.dark { 4.75 } else { 5.5 })).unwrap_or(1.0);
+        let cover = least + (1.0 - least) * share;
+        Ground { tint, cover, ends: ends(cover) }
+    }
+}
+
+/// `scale`: the window's, 1 at 100 %.
+pub fn dress(g: &Glass, p: &Palette, menu_width: f32, scale: f32) -> Dress {
+    let share = g.opacity as f32 / 100.0;
+    // The menu lets more through, and both are solid at 100 %.
+    let deep = share.powf(2.4);
+    let (mut page, mut menu) = (Ground::new(p, p.panel, g, share), Ground::new(p, p.bg, g, deep));
+    let pane = |on: &Ground, saturation: f32| Pane {
+        tint: [on.tint.r(), on.tint.g(), on.tint.b()].map(|v| v as f32 / 255.0),
+        cover: on.cover,
+        brightness: if p.dark { DIM } else { 1.0 },
+        saturation,
+        edge: 1.0,
+        ..Default::default()
+    };
+    let look = Look {
+        blur: (g.blur as f32 / 20.0 + scale.log2()).clamp(0.0, 5.0),
+        panes: vec![
+            pane(&page, 1.5),
+            Pane {
+                area: [MENU_GAP * scale, MENU_GAP * scale, menu_width * scale, -MENU_GAP * scale],
+                corners: g.corners as f32 * scale,
+                edge: 26.0 * scale,
+                bend: g.bend as f32 * scale,
+                rim: g.rim as f32 / if p.dark { 50.0 } else { 42.0 },
+                sharp: 0.1,
+                shadow: if p.dark { 0.35 } else { 0.18 },
+                ..pane(&menu, 1.9)
+            },
+        ],
+    };
+
+    // What the ends don't have: the pane's shadow on the page beside it, and the light inside its rim.
+    if p.dark {
+        menu.ends[1] = menu.ends[1].lerp_to_gamma(Color32::WHITE, look.panes[1].rim * 0.05);
+    } else {
+        page.ends[0] = page.ends[0].lerp_to_gamma(Color32::BLACK, look.panes[1].shadow * 0.25);
+    }
+
+    // Cards let some of the glass through.
+    let card = 0.5 + 0.5 * deep;
+    let mut on = *p;
+    let (hover, more) = ((card - 0.1).max(0.0), (card + 0.12).min(1.0));
+    let mut under = page.ends.to_vec();
+    for e in page.ends {
+        let tile = e.lerp_to_gamma(p.tile, card);
+        under.extend([tile, e.lerp_to_gamma(p.tile_hover, more), e.lerp_to_gamma(p.field, more), e.lerp_to_gamma(p.button, more), tile.lerp_to_gamma(p.field, more), tile.lerp_to_gamma(p.button, more)]);
+    }
+    under.extend(page.ends.map(|e| e.lerp_to_gamma(p.hover, hover)));
+    // Menus and dialogs stay solid.
+    under.extend([p.window, p.field, p.button, p.tile, p.hover]);
+    for (c, part) in [(&mut on.tile, card), (&mut on.tile_hover, more), (&mut on.hover, hover), (&mut on.field, more), (&mut on.button, more)] {
+        *c = c.gamma_multiply(part);
+    }
+    // On the menu's pane lie only ordinary text and marks: its icons, arrows and the bar of the open
+    // page. A mark can be told from what is under it at a contrast of 3.
+    let menu: Vec<Color32> = menu.ends.iter().flat_map(|e| [*e, e.lerp_to_gamma(p.hover, hover)]).collect();
+    // What can be read already keeps its colour.
+    let over = |c: Color32, least: f32, under: &[Color32]| if under.iter().all(|u| contrast(c, *u) >= least) { c } else { p.clear_over(c, least + 0.05, under) };
+    let clear = |c: Color32| over(over(c, 4.54, &under), 3.0, &menu);
+    on.text = over(clear(p.text), 4.54, &menu);
+    on.weak = clear(p.weak);
+    on.accent = clear(p.accent);
+    on.red = clear(p.red);
+    on.green = clear(p.green);
+    on.solid = clear(p.solid);
+    on.icons = p.icons.map(clear);
+    Dress { look, palette: on }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::icons::{palette, themes};
+
+    /// What a pane makes of something black and something white behind it.
+    fn shown(pane: &Pane) -> [Color32; 2] {
+        [0.0, 1.0].map(|v| {
+            let c = pane.tint.map(|t| ((v * pane.brightness * (1.0 - pane.cover) + t * pane.cover) * 255.0).round() as u8);
+            Color32::from_rgb(c[0], c[1], c[2])
+        })
+    }
+
+    #[test]
+    fn everything_can_be_read_on_every_glass() {
+        let extreme = |opacity, tint| Glass { opacity, tint: Some(tint), strength: 100, ..STANDARD };
+        let yellow = Color32::from_rgb(255, 240, 0);
+        let navy = Color32::from_rgb(0, 0, 90);
+        let glasses: Vec<Glass> = READY.iter().map(|r| r.2).chain([0, 20, 70, 100].into_iter().flat_map(|o| [extreme(o, yellow), extreme(o, navy), Glass { opacity: o, ..STANDARD }])).collect();
+        for (i, t) in themes().iter().enumerate() {
+            for dark in [true, false] {
+                let own = palette(dark, i);
+                for g in &glasses {
+                    let d = dress(g, &own, 214.0, 1.0);
+                    let p = d.palette;
+                    let ok = |what: &str, c: Color32, under: Color32, least: f32| {
+                        let is = contrast(c, under);
+                        assert!(is >= least, "{} {dark} {g:?}: {what} {is:.2}", t.name);
+                    };
+                    let over = |under: Color32, c: Color32| {
+                        let [r, g, b, a] = c.to_srgba_unmultiplied();
+                        under.lerp_to_gamma(Color32::from_rgb(r, g, b), a as f32 / 255.0)
+                    };
+                    for e in shown(&d.look.panes[0]) {
+                        for under in [e, over(e, p.tile), over(e, p.tile_hover), over(e, p.hover), over(over(e, p.tile), p.field), over(over(e, p.tile), p.button), p.window] {
+                            for (what, c) in [("text", p.text), ("small text", p.weak), ("accent", p.accent), ("red", p.red), ("green", p.green), ("icon", p.solid), ("first icon", p.icons[0]), ("last icon", p.icons[16])] {
+                                ok(what, c, under, 4.5);
+                            }
+                        }
+                    }
+                    for e in shown(&d.look.panes[1]) {
+                        for under in [e, over(e, p.hover)] {
+                            ok("menu text", p.text, under, 4.5);
+                            ok("menu arrow", p.weak, under, 2.95);
+                            p.icons.into_iter().chain([p.solid]).for_each(|c| ok("menu icon", c, under, 2.95));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_opacity_goes_from_as_clear_as_can_be_read_to_solid() {
+        for dark in [true, false] {
+            let own = palette(dark, 0);
+            let at = |opacity| dress(&Glass { opacity, ..STANDARD }, &own, 214.0, 1.0);
+            let covers: Vec<[f32; 2]> = (0..=100).map(|o| at(o)).map(|d| [d.look.panes[0].cover, d.look.panes[1].cover]).collect();
+            assert!(covers.windows(2).all(|c| c[0][0] < c[1][0] && c[0][1] <= c[1][1]) && covers[0][0] < 0.6);
+            let solid = at(100);
+            assert_eq!(covers[100], [1.0, 1.0]);
+            assert_eq!(shown(&solid.look.panes[0]), [own.panel; 2]);
+            assert_eq!(shown(&solid.look.panes[1]), [own.bg; 2]);
+            assert!(solid.palette.tile == own.tile && solid.palette.text == own.text && solid.palette.weak == own.weak);
+        }
+    }
+
+    #[test]
+    fn glass_files() {
+        let g = Glass { blur: 5, tint: Some(Color32::from_rgb(1, 2, 3)), corners: 30, ..STANDARD };
+        assert_eq!(Glass::of_file(&g.to_file("x")), Some(g));
+        assert_eq!(Glass::of_file(&json!({ "name": "a theme" })), None);
+        // What is missing, wrong or too much.
+        assert_eq!(Glass::of_file(&json!({ "glass": {} })), Some(STANDARD));
+        let odd = Glass::of_file(&json!({ "glass": { "blur": -7, "opacity": 1e9, "bend": "much", "corners": 99, "tint": "nothing" } })).unwrap();
+        assert_eq!(odd, Glass { blur: 0, opacity: 100, corners: ROUNDEST, ..STANDARD });
+        // The example in the guide.
+        let example = include_str!("../../docs/themes.md").split("```json").nth(2).and_then(|s| s.split("```").next()).unwrap();
+        let example = Glass::of_file(&serde_json::from_str(example).unwrap()).unwrap();
+        assert_eq!(example, Glass { tint: Some(Color32::from_rgb(0x1a, 0x2b, 0x3c)), strength: 20, ..STANDARD });
+        // The settings: a ready-made one, as solid as it was made or as chosen; Standard for what can't be read.
+        let mut s = Settings { glass_kind: "clear".into(), ..Default::default() };
+        assert_eq!(in_use(&s), READY[1].2);
+        s.glass_solid = Some(70);
+        assert_eq!(in_use(&s), Glass { opacity: 70, ..READY[1].2 });
+        s.glass_kind = OWN.into();
+        assert_eq!(in_use(&s), STANDARD);
+        s.own_glass = g.to_file("x").to_string();
+        assert_eq!(in_use(&s), g);
+        assert!(!s.glass && dark(&s) == s.dark_theme);
+        s.glass_tone = "light".into();
+        assert!(!dark(&s));
+    }
+}

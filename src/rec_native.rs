@@ -2416,6 +2416,12 @@ pub(crate) fn film(
     Ok((device, pool, session, size))
 }
 
+/// A graphics device of one's own.
+#[cfg(windows)]
+pub(crate) fn graphics() -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext)> {
+    Duplicator::device(None, false)
+}
+
 #[cfg(windows)]
 impl WindowPictures {
     fn new(window: PickedWindow, device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> windows::core::Result<WindowPictures> {

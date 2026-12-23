@@ -1212,8 +1212,12 @@ impl Palette {
     /// `c` moved toward white (dark look) or black as far as it takes to a contrast of `least` on
     /// everything text is shown on.
     fn clear(&self, c: Color32, least: f32) -> Color32 {
+        self.clear_over(c, least, &self.under_text())
+    }
+
+    /// The same, on other surfaces.
+    pub fn clear_over(&self, c: Color32, least: f32, under: &[Color32]) -> Color32 {
         let end = if self.dark { Color32::WHITE } else { Color32::BLACK };
-        let under = self.under_text();
         (0..=50).map(|i| c.lerp_to_gamma(end, i as f32 / 50.0)).find(|c| under.iter().all(|u| contrast(*c, *u) >= least)).unwrap_or(end)
     }
 
@@ -1296,6 +1300,13 @@ pub fn pal() -> Palette {
 
 pub fn set_theme(dark: bool) {
     PAL.with(|p| p.set(palette(dark, theme())));
+}
+
+/// Other colours for the window that is being drawn. The element, its last child, sets those of all
+/// windows again once the window is painted.
+pub fn lend(p: Palette, dark: bool) -> Div {
+    PAL.with(|old| old.set(p));
+    div().absolute().size_0().child(gpui::canvas(|_, _, _| (), move |_, _, _, _| set_theme(dark)))
 }
 
 /// Another colour theme, from now on: its id, and the custom theme's file.
@@ -1388,7 +1399,7 @@ pub fn frames_to_show(frames: Vec<image::Frame>) -> Arc<RenderImage> {
 }
 
 /// GPUI keeps pictures as blue, green, red.
-fn render_image(mut img: image::RgbaImage) -> Arc<RenderImage> {
+pub fn render_image(mut img: image::RgbaImage) -> Arc<RenderImage> {
     for p in img.pixels_mut() {
         p.0.swap(0, 2);
     }

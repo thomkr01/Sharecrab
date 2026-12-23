@@ -48,7 +48,7 @@ const SETTINGS: [SettingsPart; 14] = [
     SettingsPart { icon: "\u{E909}", name: "Destinations", words: "upload imgur catbox litterbox share link", show: Part::Page(Page::Destinations), also: None, gap: false },
     SettingsPart { icon: "\u{E753}", name: "Custom uploader", words: "sxcu custom upload server", show: Part::Page(Page::CustomUploader), also: None, gap: false },
     // Then the rest.
-    SettingsPart { icon: "\u{E790}", name: "Appearance", words: "theme dark light look colour custom file opacity transparent glass gallery", show: Part::General(1), also: None, gap: true },
+    SettingsPart { icon: "\u{E790}", name: "Appearance", words: "theme dark light look colour custom file opacity transparent blur tint glass gallery", show: Part::General(1), also: None, gap: true },
     SettingsPart { icon: "\u{E722}", name: "Capture", words: "pointer cursor mouse delay fullscreen game window see-through shadow fixed region scrolling auto", show: Part::Task(0), also: None, gap: false },
     SettingsPart { icon: "\u{E70F}", name: "After capture", words: "beautify effect actions programs steps", show: Part::Task(1), also: None, gap: false },
     SettingsPart { icon: "\u{E91B}", name: "Image", words: "png jpeg jpg webp quality format smaller", show: Part::Task(2), also: None, gap: false },
@@ -66,6 +66,8 @@ fn in_settings(p: Page) -> bool {
 }
 
 pub const MENU_WIDTH: f32 = 205.0;
+/// With glass, the menu is a pane of its own with space around it.
+const GLASS_MENU: f32 = MENU_WIDTH + 14.0;
 /// The menu's width as last laid out, in pixels.
 pub static MENU_SHOWN_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const TILE_W: f32 = 205.0;
@@ -203,9 +205,12 @@ pub struct App {
     ticking: bool,
     /// Made for the tray: its first frame, which nobody sees, stays empty and takes no memory.
     unseen: bool,
-    /// Whether glass lies behind the window, and why Windows shows none.
-    glass: bool,
+    /// The glass behind the window, whether it is there now, and why there can be none.
+    glass: Option<crate::glass::Live>,
+    on_glass: bool,
     no_glass: Option<&'static str>,
+    /// Draws the small pictures of the glasses while they are shown.
+    glass_samples: pages::GlassSamples,
     recording: bool,
     hotkey_problems: Vec<String>,
     takeover: Option<Takeover>,
@@ -510,7 +515,7 @@ impl App {
         })
         .detach();
         // Windows went dark or light, and GPUI with it: the glass keeps the theme's own look.
-        cx.observe_window_appearance(window, |app, window, _| style_title_bar(hwnd_of(window), app.shared.settings().dark_theme)).detach();
+        cx.observe_window_appearance(window, |app, window, _| style_title_bar(hwnd_of(window), app.window_dark())).detach();
         // Back from another program, which may have moved or deleted files.
         cx.observe_window_activation(window, |app, window, cx| {
             if window.is_window_active() {
@@ -539,8 +544,10 @@ impl App {
             failure_told: None,
             ticking: false,
             unseen: false,
-            glass: false,
+            glass: None,
+            on_glass: false,
             no_glass: crate::glass::missing(),
+            glass_samples: Default::default(),
             recording: false,
             hotkey_problems: Vec::new(),
             takeover: None,
@@ -854,7 +861,14 @@ impl App {
 
     fn woken(&mut self, cx: &mut Context<Self>) {
         self.no_glass = crate::glass::missing();
-        self.thumbs.poll(self.shot.is_some() || visible(self.hwnd), cx);
+        if self.on_glass != self.glass.as_ref().is_some_and(|g| g.state() == crate::glass::State::Shown) {
+            cx.notify();
+        }
+        let shown = self.shot.is_some() || visible(self.hwnd);
+        if !shown {
+            self.glass_samples.tidy(false, cx);
+        }
+        self.thumbs.poll(shown, cx);
         self.handle_events(cx);
         if self.looked != (self.items.len(), self.items.first().map(|i| i.id)) {
             self.look_for_files(cx);
@@ -956,7 +970,7 @@ impl App {
             }
             *g = s.clone();
         }
-        if (s.dark_theme, &s.colour_theme, &s.custom_theme, s.gradients, s.colour_blind) != (before.dark_theme, &before.colour_theme, &before.custom_theme, before.gradients, before.colour_blind) {
+        if (s.dark_theme, &s.colour_theme, &s.custom_theme, s.gradients, s.colour_blind, &s.glass_tone) != (before.dark_theme, &before.colour_theme, &before.custom_theme, before.gradients, before.colour_blind, &before.glass_tone) {
             self.themed(&s, cx);
         }
         if self.shot.is_none() {
@@ -979,9 +993,50 @@ impl App {
         cx.notify();
     }
 
+    /// The main window's glass, made and let go as the settings say. The colours to draw the window
+    /// in while the glass is there; none: it is solid. (Pictures of the app are too.)
+    fn glass_behind(&mut self, s: &Settings, window: &mut Window) -> Option<Palette> {
+        use crate::glass;
+        let dress = (s.glass && self.no_glass.is_none() && self.shot.is_none()).then(|| glass::dress(&glass::in_use(s), &palette(glass::dark(s), theme()), GLASS_MENU - 5.0, window.scale_factor()));
+        match (&mut self.glass, &dress) {
+            (Some(live), Some(d)) => live.look(d.look.clone()),
+            (None, Some(d)) => {
+                let wake = self.shared.wake.clone();
+                self.glass = glass::Live::new(self.hwnd, d.look.clone(), move || wake.wake());
+            }
+            (_, None) => {
+                // (Its layer goes only after the window was drawn solid.)
+                if let Some(old) = self.glass.take() {
+                    window.on_next_frame(move |_, _| drop(old));
+                }
+            }
+        }
+        let on = self.glass.as_ref().is_some_and(|g| g.state() == glass::State::Shown);
+        if on != self.on_glass {
+            self.on_glass = on;
+            glass::open(window, on);
+            style_title_bar(self.hwnd, self.window_dark());
+            // Text is drawn the other way from the next frame.
+            window.request_animation_frame();
+        }
+        dress.filter(|_| on).map(|d| d.palette)
+    }
+
+    /// How wide the menu is now, with the space around it.
+    fn menu_width(&self) -> f32 {
+        if self.on_glass { GLASS_MENU } else { MENU_WIDTH }
+    }
+
+    /// Whether the main window is dark: its glass can be other than Sharecrab.
+    fn window_dark(&self) -> bool {
+        let s = self.shared.settings();
+        if self.on_glass { crate::glass::dark(&s) } else { s.dark_theme }
+    }
+
     /// Every window in this theme.
     fn themed(&mut self, s: &Settings, cx: &mut Context<Self>) {
         let dark = s.dark_theme;
+        let (main, main_dark) = (self.hwnd, self.window_dark());
         set_colours(&s.colour_theme, &s.custom_theme);
         set_gradients(s.gradients);
         set_colour_blind(s.colour_blind);
@@ -989,7 +1044,7 @@ impl App {
         crate::native::renew_tray();
         cx.defer(move |cx| {
             for w in cx.windows() {
-                let _ = w.update(cx, |_, window, _| style_title_bar(hwnd_of(window), dark));
+                let _ = w.update(cx, |_, window, _| style_title_bar(hwnd_of(window), if hwnd_of(window) == main { main_dark } else { dark }));
             }
             cx.refresh_windows();
         });
@@ -1985,6 +2040,9 @@ impl Render for App {
         self.check_viewer(window, cx);
         self.look_for_installed();
         let s = self.shared.settings();
+        let glass = self.glass_behind(&s, window);
+        let lent = glass.map(|g| lend(g, s.dark_theme));
+        let glass = lent.is_some();
         let p = pal();
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
@@ -2001,16 +2059,8 @@ impl Render for App {
             })
             .detach();
         }
-        // (Pictures of the app are of the solid window.)
-        let glass = s.glass_opacity < 100 && self.no_glass.is_none() && self.shot.is_none();
-        if glass != self.glass {
-            self.glass = glass;
-            crate::glass::lay(window, glass);
-            // Text is drawn the other way from the next frame.
-            window.request_animation_frame();
-        }
-        // On glass the page and the menu each lie on it alone; else the page is under all.
-        let (page, side) = if glass { crate::glass::covers(s.glass_opacity, p.dark) } else { (0.0, 1.0) };
+        let samples = s.glass && self.no_glass.is_none() && self.page == Page::AppSettings && SETTINGS.get(self.settings_index()).is_some_and(|c| c.show == Part::General(1));
+        self.glass_samples.tidy(samples, cx);
         let menu = self.menu(&s, window, cx);
         let central = self.central(&s, window, cx);
         let dialogs = self.dialogs(&s, window, cx);
@@ -2022,8 +2072,7 @@ impl Render for App {
             .id("app")
             .relative()
             .flex()
-            .border_t_1()
-            .border_color(p.sep)
+            .when(!glass, |d| d.border_t_1().border_color(p.sep))
             .track_focus(&self.focus)
             .capture_key_down(|e, w, cx| {
                 if walk(e, w, cx) {
@@ -2053,14 +2102,20 @@ impl Render for App {
                 div()
                     .relative()
                     .flex_none()
-                    .w(px(MENU_WIDTH))
+                    .w(px(self.menu_width()))
                     .h_full()
-                    .child(div().size_full().bg(p.bg.gamma_multiply(side)).border_r_1().border_color(p.edge).pl(px(6.0)).pr(px(1.0)).py(px(8.0)).child(menu))
+                    .child(
+                        div()
+                            .size_full()
+                            .map(|d| if glass { d.pl(px(16.0)).pr(px(7.0)).py(px(16.0)) } else { d.bg(p.bg).border_r_1().border_color(p.edge).pl(px(6.0)).pr(px(1.0)).py(px(8.0)) })
+                            .child(menu),
+                    )
                     .child(measure.absolute().inset_0()),
             )
-            .child(div().flex_1().min_w_0().h_full().bg(p.panel.gamma_multiply(page)).pl(px(8.0)).pr(px(4.0)).pt(px(8.0)).pb(px(4.0)).child(central))
+            .child(div().flex_1().min_w_0().h_full().when(!glass, |d| d.bg(p.panel)).pl(px(8.0)).pr(px(4.0)).pt(px(8.0)).pb(px(4.0)).child(central))
             .children(dialogs)
             .child(toasts)
+            .children(lent)
             .into_any_element()
     }
 }
@@ -4378,7 +4433,7 @@ mod home {
             let found = self.found(cx);
             self.thumbs.sharp = s.sharp_gallery;
             // Beside the menu, without the page's edges and the scroll bar.
-            let room = f32::from(window.viewport_size().width) - MENU_WIDTH - 24.0;
+            let room = f32::from(window.viewport_size().width) - self.menu_width() - 24.0;
             let w = tile_width(room);
             let n = self.counted(found.len());
             let bar = wrap()
@@ -4855,7 +4910,7 @@ mod home {
                         .rounded(px(6.0))
                         .border_1()
                         .border_color(p.sep)
-                        .bg(if t.error { Color32::from_rgb(0x6B, 0x1F, 0x1F) } else { p.tile_hover })
+                        .bg(if t.error { Color32::from_rgb(0x6B, 0x1F, 0x1F) } else if self.on_glass { p.window } else { p.tile_hover })
                         .text_color(if t.error { Color32::WHITE } else { p.text })
                         .child(t.text.clone())
                 }))
@@ -4943,6 +4998,9 @@ mod pages {
     use super::*;
     use crate::settings::{Hotkey, ImageFormat};
 
+    mod glass;
+    pub(super) use glass::GlassSamples;
+
     /// One of several to choose from, side by side.
     fn pick(cx: &Context<App>, label: impl Into<SharedString>, on: bool, set: impl Fn(&mut Settings) + 'static) -> Btn {
         let set = App::put(cx, move |s, ()| set(s));
@@ -5005,7 +5063,7 @@ mod pages {
         true
     }
 
-    /// Read a file that somebody made.
+    /// Read a theme or glass file that somebody made.
     fn read_file(path: &std::path::Path, what: &str) -> Result<serde_json::Value, String> {
         use std::io::Read;
         let mut text = String::new();
@@ -5017,7 +5075,7 @@ mod pages {
         serde_json::from_str(text.trim_start_matches('\u{FEFF}')).map_err(|_| format!("It isn't a {what} file."))
     }
 
-    /// Ask where to save a file, and save it there.
+    /// Ask where to save a theme or glass file, and save it there.
     fn write_file(cx: &mut Context<App>, what: &'static str, file: &serde_json::Value) {
         let text = serde_json::to_string_pretty(file).unwrap_or_default();
         let name: String = file_name(file).chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
@@ -5122,12 +5180,12 @@ mod pages {
         s.saved_themes.iter().any(|t| serde_json::from_str(t).is_ok_and(|t| Theme::as_saved(&t) == *file))
     }
 
-    /// A file's name as the list shows it.
+    /// A theme or glass file's name as the list shows it.
     fn file_name(file: &serde_json::Value) -> String {
         Some(file["name"].as_str().unwrap_or_default().trim()).filter(|n| !n.is_empty()).unwrap_or("Custom").to_string()
     }
 
-    /// The most files of a kind that are kept.
+    /// The most custom themes, or own glasses, that are kept.
     const MOST_KEPT: usize = 30;
 
     /// Changes to a custom theme being made are undone and done again in order; changes to one thing
@@ -5567,17 +5625,6 @@ mod pages {
             d.into_any_element()
         }
 
-        fn opacity_card(&self, s: &Settings, cx: &mut Context<Self>) -> Div {
-            let mut says = "How solid the main window is. Below 100 %, what is behind it shows through, blurred. With high contrast or energy saver, Windows shows a plain colour instead.".to_string();
-            if let Some(why) = self.no_glass {
-                says += &format!(" {why}");
-            } else if !crate::glass::readable(&pal(), s.glass_opacity) {
-                says += " At this value, some text can be hard to read over a bright or dark window.";
-            }
-            let n = num("opacity", s.glass_opacity.clamp(crate::glass::LOWEST, 100) as f64, crate::glass::LOWEST as f64..=100.0, App::put(cx, |s, v: f64| s.glass_opacity = v as u32)).suffix(" %");
-            card("\u{E790}", "Opacity", &says, side(n))
-        }
-
         fn general_part(&mut self, part: usize, s: &Settings, window: &Window, cx: &mut Context<Self>) -> Div {
             match part {
                 0 => self.start_part(s, cx),
@@ -5598,7 +5645,7 @@ mod pages {
                 .children(self.theme_draft.as_ref().map(|d| custom_colours(s, d, cx, window)))
                 .child(toggle(cx, "gradients", "\u{E790}", "Gradients", "Icons go along the logo's colours. Off: one colour, the theme's accent.", s.gradients, |s, v| s.gradients = v))
                 .child(toggle(cx, "colour-blind", "\u{E7B3}", "Colour-blind friendly", "The logo and icons step clearly from dark to light, so their colours are told apart without red and green.", s.colour_blind, |s, v| s.colour_blind = v))
-                .child(self.opacity_card(s, cx))
+                .child(self.glass_card(s, window, cx))
                 .child(toggle(cx, "sharp-gallery", "\u{E71E}", "Sharper pictures in the gallery", "Its small pictures kept as big as shown (up to 1920 pixels); the cache uses more disk space.", s.sharp_gallery, |s, v| s.sharp_gallery = v))
                 }
                 2 => {

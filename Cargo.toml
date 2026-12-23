@@ -45,9 +45,11 @@ rusty_h264-decoder = { git = "https://github.com/thomkr01/rusty_h264", rev = "1a
 # WebM: the VP9 encoder and the file.
 rusty_webm = { git = "https://github.com/thomkr01/rusty_vp9", rev = "b35dc8b313a2c2d3791c5d28dfd0eefc22e1e431" }
 symphonia = {version="0.6.1",default-features=false,features=["aac","mkv","isomp4","mp3","pcm","alac","flac","vorbis"]}
-windows = { version = "0.62.2", features = ["Media_Ocr", "AI_MachineLearning", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation", "Foundation_Collections", "Win32_System_WinRT", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Devices_Display", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Media_Audio", "Win32_Devices_FunctionDiscovery", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell", "Win32_System_Variant", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture"] }
+windows = { version = "0.62.2", features = ["Media_Ocr", "AI_MachineLearning", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation", "Foundation_Collections", "Win32_System_WinRT", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Devices_Display", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Media_Audio", "Win32_Devices_FunctionDiscovery", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell", "Win32_System_Variant", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "UI", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
 # `windows` makes its own objects (replay.rs) through this one.
 windows-core = "0.62.2"
+# A list of windows for Windows (glass/film.rs).
+windows-collections = "0.3.2"
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -115,10 +117,11 @@ overflow-checks = false
 # oxipng compresses with libdeflate (C). This stand-in does the same job in Rust.
 [patch.crates-io]
 libdeflater = { path = "crates/libdeflater" }
-# GPUI as of 22 December 2026 (newer than 0.3.0), with two changes for Windows: the graphics card is
-# let go of while no window is shown, and it draws video pictures that are on it already.
-gpui = { git = "https://github.com/thomkr01/gpui", rev = "a502bda8251667d9f264d5701b063b68b0d041eb" }
-gpui_platform_windows = { git = "https://github.com/thomkr01/gpui", rev = "a502bda8251667d9f264d5701b063b68b0d041eb" }
+# GPUI as of 22 December 2026 (newer than 0.3.0), with three changes for Windows: the graphics card is
+# let go of while no window is shown, it draws video pictures that are on it already, and the lower
+# of a window's two layers is free (glass/draw.rs).
+gpui = { git = "https://github.com/thomkr01/gpui", rev = "5c9e98085c38c6f081dff93b69a1ba0593b75c62" }
+gpui_platform_windows = { git = "https://github.com/thomkr01/gpui", rev = "5c9e98085c38c6f081dff93b69a1ba0593b75c62" }
 
 [dev-dependencies]
 # Only to check Sharecrab's own SQLite reader against SQLite itself; not in the program.

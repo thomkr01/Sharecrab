@@ -83,3 +83,47 @@ A theme with one look has only `dark` or only `light`.
 
 A theme with its own logo has `logo_picture` in place of `logo`: a PNG picture of 256 × 256 pixels,
 in base64. Sharecrab writes it when you save a theme with your own logo.
+
+# Make a glass
+
+With **Glass effect** on, the main window lets the screen behind it through. This needs Windows 11,
+version 24H2 or later. You can use one of the ready-made glasses, or make your own and share it as a
+glass file. **Light or dark** below the glasses is a setting of Sharecrab and is not in the file.
+
+1. Open **Settings › Appearance** and set **Glass effect** to on.
+2. Click **Custom** after the glasses. Your glass starts as a copy of the glass that you used before.
+3. Move the sliders, or type the numbers. The window shows each change immediately.
+4. Type a name and click **Save** to keep the glass in the list. You can keep 30 glasses.
+
+Text stays readable on every glass: if a value would make it too hard to read, Sharecrab shows less of
+the screen or changes the colour of the text.
+
+A glass file is a JSON file of at most 512 KB:
+
+```json
+{
+  "name": "My glass",
+  "glass": {
+    "blur": 60,
+    "opacity": 42,
+    "tint": "#1a2b3c",
+    "tint_strength": 20,
+    "bend": 80,
+    "rim": 50,
+    "corners": 16
+  }
+}
+```
+
+| Name | What it sets |
+| --- | --- |
+| `blur` | How soft the screen behind is, from 0 to 100 |
+| `opacity` | How solid the window is, from 0 to 100 |
+| `tint` | The colour of the glass. Without it, the glass uses the accent of your theme |
+| `tint_strength` | How much of that colour the glass has, from 0 to 100 |
+| `bend` | How far the edge of the menu bends what is behind it, from 0 to 100 |
+| `rim` | How bright the edge of the menu is, from 0 to 100 |
+| `corners` | How round the corners of the menu are, in pixels |
+
+Sharecrab uses the value of **Standard** for a number that is missing or is not a number. A number that
+is too small or too large becomes the nearest permitted one.

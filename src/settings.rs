@@ -365,8 +365,18 @@ pub struct Settings {
     pub gradients_off_applied: bool,
     /// Sharecrab's themes in colours that are told apart without red and green.
     pub colour_blind: bool,
-    /// How solid the main window is, in percent (glass.rs).
-    pub glass_opacity: u32,
+    /// The main window is glass (glass.rs).
+    pub glass: bool,
+    /// Which glass: a ready-made one's id, or the own one's.
+    pub glass_kind: String,
+    /// "light" or "dark": the glass is always that. Else: as Sharecrab is.
+    pub glass_tone: String,
+    /// A ready-made glass as solid as this, in percent; none: as it was made.
+    pub glass_solid: Option<u32>,
+    /// The own glass, as a glass file (docs/themes.md).
+    pub own_glass: String,
+    /// Own glasses kept under their names, as files.
+    pub saved_glasses: Vec<String>,
     pub close_to_tray: bool,
     pub show_notification: bool,
     /// The capture's picture in the corner of the screen for a few seconds;
@@ -762,7 +772,12 @@ impl Default for Settings {
             gradients: false,
             gradients_off_applied: true,
             colour_blind: false,
-            glass_opacity: crate::glass::START,
+            glass: false,
+            glass_kind: String::new(),
+            glass_tone: String::new(),
+            glass_solid: None,
+            own_glass: String::new(),
+            saved_glasses: Vec::new(),
             close_to_tray: true,
             show_notification: true,
             toast_preview: true,
