@@ -96,6 +96,7 @@ mod naming;
 mod netmon;
 mod nav;
 mod ocr;
+mod overlays;
 mod rec_native;
 #[cfg(windows)]
 mod replay;

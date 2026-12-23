@@ -2,6 +2,7 @@
 //! toolbar (buttons for chosen actions, always at hand) and the pointer highlighter (a ring that
 //! follows the mouse, which clicks go through).
 
+use crate::overlays::{icon, BUTTON, GRIP};
 use crate::settings::Action;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
@@ -265,37 +266,6 @@ unsafe fn paint_test(dc: HDC, w: i32, h: i32) {
 
 static BAR: AtomicIsize = AtomicIsize::new(0);
 static BAR_ACTIONS: std::sync::Mutex<Vec<Action>> = std::sync::Mutex::new(Vec::new());
-const BUTTON: i32 = 40;
-const GRIP: i32 = 14;
-
-/// The icon each action shows on the toolbar.
-pub fn icon(a: Action) -> &'static str {
-    match a {
-        Action::Region => "\u{F407}",
-        Action::Fullscreen => "\u{E7F4}",
-        Action::ActiveWindow => "\u{E737}",
-        Action::ActiveMonitor => "\u{E7F8}",
-        Action::LastRegion => "\u{E72C}",
-        Action::RecordVideo => "\u{E714}",
-        Action::RecordGif => "\u{E786}",
-        Action::Ocr => "\u{E8D2}",
-        Action::ColorPicker => "\u{E790}",
-        Action::QrScan => "\u{ED14}",
-        Action::UploadClipboard => "\u{E898}",
-        Action::OpenMainWindow => "\u{E80F}",
-        Action::OpenScreenshotsFolder => "\u{E8B7}",
-        Action::ScrollingCapture => "\u{E8CB}",
-        Action::Ruler | Action::RulerBar => "\u{ECC6}",
-        Action::RegionLive => "\u{F407}",
-        Action::ClipboardPreview => "\u{E77F}",
-        Action::VideoConverter => "\u{E8AB}",
-        Action::SaveReplay => "\u{E81C}",
-        Action::PinRegion => "\u{E718}",
-        Action::AnalyzeImage => "\u{E9D9}",
-        _ => "\u{E700}",
-    }
-}
-
 pub fn toolbar_open() -> bool {
     BAR.load(Ordering::SeqCst) != 0
 }

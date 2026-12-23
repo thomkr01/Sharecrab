@@ -3,6 +3,7 @@
 //! flat, the arrow keys move it a pixel (Shift: 10), the mouse wheel makes it longer or shorter,
 //! Ctrl+C copies the distance, Esc or the menu closes it.
 
+use crate::overlays::{mark, LENGTH, SHORTEST, THICK};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
 use windows_sys::Win32::Foundation::*;
@@ -14,7 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 static RULER: AtomicIsize = AtomicIsize::new(0);
 static UPRIGHT: AtomicBool = AtomicBool::new(false);
 /// Length in screen pixels.
-static LEN: AtomicI32 = AtomicI32::new(600);
+static LEN: AtomicI32 = AtomicI32::new(LENGTH);
 /// The pointer when last drawn.
 static SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
 
@@ -48,7 +49,7 @@ pub fn toggle_ruler() {
         let wc = WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: GetModuleHandleW(null()), lpszClassName: n.as_ptr(), hCursor: LoadCursorW(null_mut(), IDC_SIZEALL), ..std::mem::zeroed() };
         RegisterClassW(&wc);
         let mon = crate::capture::cursor_monitor();
-        let len = LEN.load(Ordering::SeqCst).clamp(100, mon.w.max(mon.h).max(200));
+        let len = LEN.load(Ordering::SeqCst).clamp(SHORTEST, mon.w.max(mon.h).max(200));
         LEN.store(len, Ordering::SeqCst);
         UPRIGHT.store(false, Ordering::SeqCst);
         let t = thick();
@@ -73,7 +74,7 @@ pub fn toggle_ruler() {
 /// How thick the bar is, in screen pixels.
 fn thick() -> i32 {
     let k = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() }.max(96) as i32;
-    64 * k / 96
+    THICK as i32 * k / 96
 }
 
 /// Where the pointer is along the ruler (pixels from its start), and the ruler's place.
@@ -104,7 +105,7 @@ unsafe fn nudge(w: HWND, dx: i32, dy: i32) {
 
 unsafe fn longer(w: HWND, by: i32) {
     let most = crate::capture::virtual_screen();
-    let v = (LEN.load(Ordering::SeqCst) + by).clamp(100, most.w.max(most.h));
+    let v = (LEN.load(Ordering::SeqCst) + by).clamp(SHORTEST, most.w.max(most.h));
     LEN.store(v, Ordering::SeqCst);
     reshape(w);
 }
@@ -212,7 +213,7 @@ unsafe fn paint(w: HWND, dc: HDC) {
     let (len, t) = if up { (r.bottom, r.right) } else { (r.right, r.bottom) };
     // (along, across) to the window's (x, y).
     let at = |a: i32, b: i32| if up { (b, a) } else { (a, b) };
-    let k = t as f32 / 64.0;
+    let k = t as f32 / THICK;
     let px = |v: f32| (v * k).round() as i32;
     let font = CreateFontW(-px(11.0), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
     let of = SelectObject(mem, font as _);
@@ -227,15 +228,7 @@ unsafe fn paint(w: HWND, dc: HDC) {
     // Marks every 2 pixels, longer every 10, 50 and 100, numbers every 100 (50 when there's room).
     let mut a = 0;
     while a < len {
-        let size = if a % 100 == 0 {
-            px(22.0)
-        } else if a % 50 == 0 {
-            px(16.0)
-        } else if a % 10 == 0 {
-            px(10.0)
-        } else {
-            px(5.0)
-        };
+        let size = px(mark(a));
         let (x1, y1) = at(a, 0);
         let (x2, y2) = at(a, size);
         MoveToEx(mem, x1, y1, null_mut());
