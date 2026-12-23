@@ -279,6 +279,9 @@ unsafe extern "system" fn asks_at_sign_out(w: windows_sys::Win32::Foundation::HW
     DefSubclassProc(w, msg, wp, lp)
 }
 
+/// (Windows are reached directly here.)
+pub fn start(_: &mut gpui::App) {}
+
 /// These options with what the desktop wants to know.
 pub fn for_desktop(options: gpui::WindowOptions) -> gpui::WindowOptions {
     options

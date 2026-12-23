@@ -32,6 +32,7 @@ Linux.
 | `wheel` | `can()`, `Wheel::new(screen)`, `pointer()`, `point_at(x, y)`, `turn(steps, sideways)`, `held()` |
 | `outline` | `can()`, `Outline::new(screen, colours, thick)`, `show(part)` |
 | `keys` | `can()`, `listen(keys, heard)` |
+| `leave` | `listen(leaver)`, `hold(why)` |
 | `clipboard` | `Clipboard::new()`, `copy(picture)`, `formats()` |
 | `drag` | `can()`, `offer(files)` |
 | `tray` | `can()`, `show(icon, tip, menu, chosen)`, `Shown::renew(icon, tip, menu)` |
@@ -86,6 +87,15 @@ because `Clipboard::new()` itself fails if there is none.
 | Ring around the pointer | `wlr-layer-shell` | A window that clicks go through (`SHAPE`) |
 | Window over white and over black | Not possible | A window right behind it |
 | Keyboard for a window | Not needed | `SetInputFocus` |
+| End of the session | Session manager of GNOME, `XSMP` (KDE), else logind; signals | The same (Xfce has `XSMP`) |
+
+## The end of the session
+
+A sign-out is held in the way that the session manager has. GNOME and its
+relatives show the reasons of all programs and let the person choose. With `XSMP`
+the program calls the sign-out off. Where no session manager is, such as on Sway,
+logind refuses a shutdown and names the reason, but signing out just ends the
+session: the program then has only the time until it is stopped.
 
 ## The package
 

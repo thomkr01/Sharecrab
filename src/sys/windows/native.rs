@@ -673,12 +673,12 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_QUERYENDSESSION => {
             // (Windows ends a program that says no without a window on the screen.)
             if actions::delay_runs() && lp as u32 & ENDSESSION_CRITICAL == 0 && IsWindowVisible(main_window()) != 0 {
-                windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide("Your delayed capture isn't taken yet.").as_ptr());
+                windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide(actions::DELAY_RUNS).as_ptr());
                 return 0;
             }
             let busy = tasks::working() || HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.recording.is_some() || x.starting.is_some()));
             if busy {
-                windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide("Saving your recording").as_ptr());
+                windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide(actions::RECORDS).as_ptr());
             }
             1
         }

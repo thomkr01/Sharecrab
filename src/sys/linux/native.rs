@@ -87,9 +87,11 @@ pub fn still_runs() -> (&'static str, &'static str) {
     ("Sharecrab is still running", "Hotkeys keep working. Start it again for its window; right-click its icon among your programs to exit.")
 }
 
-/// (The desktop doesn't tell.)
-pub fn signing_out() -> bool {
-    false
+pub use super::leaving::signing_out;
+
+/// End without a question, once everything is saved. False: this isn't the program with the window.
+pub fn exit_now() -> bool {
+    SHARED.get().map(|s| s.send(Event::Exit { ask: false })).is_some()
 }
 
 /// On the way out `since` then: an area that is still being picked is called off. Whether the desktop
@@ -179,9 +181,7 @@ fn started_again(args: &[String]) {
     }
     drop(early);
     if args.iter().any(|a| a == "--quit") {
-        if let Some(shared) = SHARED.get() {
-            shared.send(Event::Exit { ask: false });
-        }
+        exit_now();
     } else if let Some(action) = asked_action(args) {
         run(action, false);
     } else if let Some(p) = args.iter().position(|a| a == "--edit").and_then(|i| args.get(i + 1)) {
@@ -275,10 +275,12 @@ const fn place_of_timer(timer: Timer) -> usize {
 pub fn start_timer(timer: Timer, ms: u32) {
     let every = Duration::from_millis(ms.into());
     lock(&TIMERS)[place_of_timer(timer)] = Some((Instant::now() + every, every));
+    super::leaving::settle();
 }
 
 pub fn stop_timer(timer: Timer) {
     lock(&TIMERS)[place_of_timer(timer)] = None;
+    super::leaving::settle();
 }
 
 /// Right after sign-in the desktop's tray can come later than Sharecrab.
@@ -298,6 +300,7 @@ pub fn spawn(shared: Arc<Shared>) {
     if settings.toolbar_open && super::offers(Action::ActionsToolbar) {
         toggle_toolbar(settings.toolbar_actions, settings.toolbar_place);
     }
+    super::leaving::listen();
     let made = std::thread::Builder::new().name("sharecrab-host".into()).spawn(move || {
         let start = Instant::now();
         let (mut icon, mut looks) = (None, TRAY_AFTER.iter());
@@ -334,6 +337,8 @@ pub fn spawn(shared: Arc<Shared>) {
                 Ok(Ask::Quit) => ends = true,
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            // (Such as a recording that began or ended.)
+            super::leaving::settle();
         }
         recording::finish(&shared);
         drop(icon);

@@ -386,8 +386,11 @@ pub fn at_work() -> bool {
     native::recording() || tasks::working() || busy()
 }
 
+/// Why signing out waits, for the desktop to show.
+pub const DELAY_RUNS: &str = "Your delayed capture isn't taken yet.";
+pub const RECORDS: &str = "Saving your recording";
+
 /// A capture waits out its delay, and nothing else is being captured.
-#[cfg(windows)]
 pub fn delay_runs() -> bool {
     DELAYED.load(Ordering::SeqCst) && !capturing()
 }

@@ -324,7 +324,8 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
 /// The app is there without a window: each time it's shown it gets a new one.
 #[cfg(not(windows))]
 fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>, opens: Opens) {
-    window::start(cx);
+    // Sharecrab goes on without a window.
+    cx.set_quit_mode(gpui::QuitMode::Explicit);
     if let Opens::At(p, _) = &opens {
         window::open_at(p);
     }

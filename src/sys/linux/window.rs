@@ -45,9 +45,14 @@ pub fn later(job: impl FnOnce(&mut AsyncApp) + Send + 'static) {
     let _ = JOBS.0.try_send(Box::new(job));
 }
 
-/// Start doing what is asked with `later`. Sharecrab goes on without a window.
+/// Start doing what is asked with `later`.
 pub fn start(cx: &mut App) {
-    cx.set_quit_mode(gpui::QuitMode::Explicit);
+    cx.on_window_closed(|_, id| {
+        let hwnd = id.as_u64() as isize;
+        super::leaving::let_go(hwnd);
+        CLOSING.with_borrow_mut(|c| c.remove(&hwnd));
+    })
+    .detach();
     cx.spawn(async move |cx| {
         while let Ok(job) = JOBS.1.recv().await {
             job(cx);
@@ -255,7 +260,17 @@ pub fn on_closing(window: &mut Window, cx: &mut App, asked: impl Fn(&mut Window,
     window.on_window_should_close(cx, move |window, cx| asked(window, cx));
 }
 
-pub fn hold_sign_out(_: isize, _: Option<&str>, _: bool) {}
+pub use super::leaving::hold as hold_sign_out;
+
+/// Do what the window's close button does.
+pub fn close_asked(hwnd: isize, cx: &mut AsyncApp) {
+    let asked = CLOSING.with_borrow(|c| c.get(&hwnd).cloned());
+    with(hwnd, cx, |window, cx| {
+        if asked.is_none_or(|asked| asked(window, cx)) {
+            window.remove_window();
+        }
+    });
+}
 
 /// What a window shows, under a title bar of Sharecrab's own where the desktop gives it none (GNOME).
 pub fn framed(title: &str, content: impl IntoElement, window: &Window) -> AnyElement {

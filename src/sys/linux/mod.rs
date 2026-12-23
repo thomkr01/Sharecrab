@@ -15,6 +15,7 @@ pub mod glass;
 pub mod highlight;
 pub mod inspect;
 pub mod install;
+pub mod leaving;
 pub mod menu;
 pub mod mf;
 pub mod native;

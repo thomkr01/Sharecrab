@@ -21,6 +21,7 @@ pub fn run(start: impl FnOnce(&mut App) + 'static) {
         // The pointer stays in sight while typing.
         cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
         crate::sys::fonts::add(cx);
+        crate::sys::window::start(cx);
         start(cx)
     });
 }
