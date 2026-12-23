@@ -287,7 +287,9 @@ impl App {
     }
 
     pub(super) fn workflow_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
-        let mut out: Vec<Mi> = self.shared.settings().hotkeys.iter().map(|hk| runs(cx, &format!("{}    {}", hk.action.label(), hk.text()), hk.action)).collect();
+        let keyed = crate::sys::key_commands().is_none();
+        let name = |hk: &crate::settings::Hotkey| if keyed { format!("{}    {}", hk.action.label(), hk.text()) } else { hk.action.label().to_string() };
+        let mut out: Vec<Mi> = self.shared.settings().hotkeys.iter().map(|hk| runs(cx, &name(hk), hk.action)).collect();
         out.extend([Mi::Line, line(cx, "Edit hotkeys…", |app, _| app.go(Page::Hotkeys))]);
         out
     }

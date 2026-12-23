@@ -107,15 +107,20 @@ impl App {
 
     pub(super) fn empty_state(&mut self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
+        // What to press, or where the desktop gives no hotkeys, what to bind keys to.
+        let (shown, wide): (Vec<(SharedString, &str)>, f32) = match crate::sys::key_commands() {
+            Some(commands) => (commands.iter().take(3).map(|&(command, does)| (command.into(), does)).collect(), 520.0),
+            None => (s.hotkeys.iter().map(|hk| (hk.text().into(), hk.action.label())).collect(), 400.0),
+        };
         let keys = row()
             .items_start()
             .gap(px(28.0))
-            .w(px(400.0))
+            .w(px(wide))
             .p(px(SPACE_XXL))
             .rounded(px(ROUND_LARGE))
             .bg(p.tile)
-            .child(col().flex_none().gap(px(SPACE_M)).children(s.hotkeys.iter().map(|hk| strong(hk.text()).text_color(p.accent).whitespace_nowrap())))
-            .child(col().min_w_0().gap(px(SPACE_M)).children(s.hotkeys.iter().map(|hk| text(hk.action.label()).truncate())));
+            .child(col().flex_none().gap(px(SPACE_M)).children(shown.iter().map(|(press, _)| strong(press.clone()).text_color(p.accent).whitespace_nowrap())))
+            .child(col().min_w_0().gap(px(SPACE_M)).children(shown.iter().map(|(_, does)| text(*does).truncate())));
         let buttons = row()
             .child(btn("Capture region").size(150.0, 32.0).click(App::on(cx, |app, _, _| app.run(Action::Region))))
             .child(btn("Entire screen").size(150.0, 32.0).click(App::on(cx, |app, _, _| app.run(Action::Fullscreen))))

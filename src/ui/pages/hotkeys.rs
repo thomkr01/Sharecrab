@@ -33,6 +33,10 @@ pub(super) fn print_screen_card(cx: &Context<App>) -> Div {
 }
 
 pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Context<App>) -> Div {
+    #[cfg(target_os = "linux")]
+    if let Some(commands) = crate::sys::key_commands() {
+        return commands_panel(commands);
+    }
     let taken = (!problems.is_empty()).then(|| {
         col()
             .mb(px(SPACE_M))
@@ -98,4 +102,15 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
                 |s, v| s.admin_keys = v,
             )
         }))
+}
+
+/// Where the desktop gives programs no hotkeys: the commands to bind keys to, in its own settings.
+#[cfg(target_os = "linux")]
+fn commands_panel(commands: &[(&'static str, &'static str)]) -> Div {
+    let rows = div()
+        .flex()
+        .gap(px(SPACE_XXL))
+        .child(col().flex_none().gap(px(SPACE_M)).children(commands.iter().map(|c| strong(c.0).whitespace_nowrap())))
+        .child(col().min_w_0().gap(px(SPACE_M)).children(commands.iter().map(|c| text(c.1).truncate())));
+    div().child(panel("\u{E765}", "Your hotkeys", words::NO_HOTKEYS, rows))
 }

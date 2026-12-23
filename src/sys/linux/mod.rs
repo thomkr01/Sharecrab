@@ -25,6 +25,7 @@ pub mod window;
 pub mod words;
 
 use crate::settings::Action;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Whether an action works here: one that can't isn't offered anywhere.
 pub fn offers(action: Action) -> bool {
@@ -58,6 +59,30 @@ pub fn offers(action: Action) -> bool {
         Action::ActiveMonitor | Action::PinRegion | Action::PinClipboard | Action::ClosePins => windows::can() == Can::Yes,
         _ => true,
     }
+}
+
+/// Where the desktop gives programs no hotkeys (Sway and others): the commands the person binds keys
+/// to instead, each with what it does. None where Sharecrab has its hotkeys.
+pub fn key_commands() -> Option<&'static [(&'static str, &'static str)]> {
+    let hotkeys = match HOTKEYS.load(Ordering::SeqCst) {
+        UNKNOWN => look_for_hotkeys(),
+        known => known == SOME,
+    };
+    (!hotkeys).then_some(words::KEY_COMMANDS)
+}
+
+/// What the desktop said last: asking it takes too long for each frame.
+static HOTKEYS: AtomicU8 = AtomicU8::new(UNKNOWN);
+const UNKNOWN: u8 = 0;
+const SOME: u8 = 1;
+const NONE: u8 = 2;
+
+/// Asks the desktop if it has hotkeys for programs. Right after sign-in that part of it can come later
+/// than Sharecrab, so this is asked again each time the hotkeys are.
+pub fn look_for_hotkeys() -> bool {
+    let some = sharecrab_linux::keys::can() != sharecrab_linux::Can::No;
+    HOTKEYS.store(if some { SOME } else { NONE }, Ordering::SeqCst);
+    some
 }
 
 /// The settings, steps and tools that don't work here (yet): they are left out everywhere.

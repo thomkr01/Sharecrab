@@ -59,7 +59,8 @@ pub fn works_unseen() -> bool {
 /// What to say the first time the window is closed and Sharecrab goes on.
 pub fn still_runs() -> (&'static str, &'static str) {
     if IN_TRAY.load(Ordering::SeqCst) {
-        return ("Still running in the tray", "Hotkeys keep working. Right-click the tray icon for the menu or to exit.");
+        let how = if super::key_commands().is_some() { "Right-click the tray icon for the menu or to exit." } else { "Hotkeys keep working. Right-click the tray icon for the menu or to exit." };
+        return ("Still running in the tray", how);
     }
     ("Sharecrab is still running", "Hotkeys keep working. Start it again for its window; right-click its icon among your programs to exit.")
 }
@@ -279,6 +280,7 @@ pub fn reload_hotkeys() {
     let _ = std::thread::Builder::new().name("sharecrab-keys".into()).spawn(move || {
         let _one = lock(&ASKING);
         drop(lock(&LISTENING).take());
+        super::look_for_hotkeys();
         if keys::can() != Can::Yes {
             crate::applog::line("Hotkeys: this desktop has none for Sharecrab (as it was started)");
             return;
@@ -412,7 +414,8 @@ fn tray_tip() -> String {
 }
 
 fn tray_menu(shared: &Arc<Shared>) -> Vec<(String, String)> {
-    let hotkeys = shared.settings().hotkeys;
+    // (Without hotkeys, the menu names none.)
+    let hotkeys = super::key_commands().map_or_else(|| shared.settings().hotkeys, |_| Vec::new());
     let line = |action: Action, text: &str| {
         let keys = hotkeys.iter().find(|h| h.key != 0 && h.action == action).map(|h| format!("   {}", h.text().replace(" + ", "+")));
         super::offers(action).then(|| (action.id().to_string(), format!("{text}{}", keys.unwrap_or_default())))

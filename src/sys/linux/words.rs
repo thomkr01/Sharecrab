@@ -17,3 +17,12 @@ pub const KEYS_KEPT: &str = "Kept in the desktop's password store, never in a fi
 pub const OWN_LANGUAGE: &str = "Like en, de, fr or ja; empty reads in the system's own language.";
 pub const SYSTEM: &str = "Linux";
 pub const PIN_TIP: &str = "Drag to move · scroll to zoom · double-click to close";
+pub const NO_HOTKEYS: &str = "This desktop gives programs no hotkeys. In its own keyboard settings, bind keys to these commands.";
+/// What `--capture` takes, each with what it does.
+pub const KEY_COMMANDS: &[(&str, &str)] = &[
+    ("sharecrab --capture region", "Capture region"),
+    ("sharecrab --capture screen", "Capture entire screen"),
+    ("sharecrab --capture last-region", "Capture last region"),
+    ("sharecrab --capture text", "Capture text (OCR)"),
+    ("sharecrab --capture qr", "Scan a QR code"),
+];
