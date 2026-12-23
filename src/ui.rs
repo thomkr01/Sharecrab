@@ -1628,8 +1628,7 @@ impl App {
     /// Open a page in the main area (the menu item's own place).
     /// The tools page with this video chosen for the converter.
     fn convert_video(&mut self, video: PathBuf) {
-        self.tool_page.tool = crate::toolpage::Tool::VideoConvert;
-        self.tool_page.picking = None;
+        self.tool_page.set_tool(crate::toolpage::Tool::VideoConvert);
         self.tool_page.set_files(vec![video]);
         self.go(Page::Tools);
     }
@@ -1649,6 +1648,7 @@ impl App {
         if page == self.page {
             return;
         }
+        self.tool_page.picking = None;
         if !matches!(page, Page::Destinations | Page::CustomUploader) {
             self.upload_test = None;
         }
@@ -1696,6 +1696,12 @@ impl App {
 
     /// The mouse's back and forward buttons, Alt+Left and Alt+Right and the keyboard's back key.
     fn turn(&mut self, forward: bool, cx: &mut Context<Self>) {
+        // Back, with the picker up, closes it.
+        if !forward && self.picking_files() {
+            self.tool_page.picking = None;
+            cx.notify();
+            return;
+        }
         // An open menu is only closed; a question or result open over the page stays.
         if close_popup(cx) || self.dialog_open() {
             return;

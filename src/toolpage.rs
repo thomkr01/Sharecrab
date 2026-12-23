@@ -157,7 +157,7 @@ impl Tool {
             Tool::Watermark => "Writes your text on copies of pictures.",
             Tool::Effects => "Saves copies with an effect on them.",
             Tool::Beautify => "Puts a picture on a background with round corners and a shadow.",
-            Tool::Compare => "Shows where two pictures of the same size differ.",
+            Tool::Compare => "Shows where two pictures differ. Choose two of the same size.",
             Tool::Icon => "Saves a picture as a Windows icon.",
             Tool::Metadata => "Shows what a file says about itself.",
             Tool::Strip => "Saves copies without the hidden details of a picture.",
@@ -221,6 +221,10 @@ struct Outcome {
     files: Vec<PathBuf>,
     /// The size of each result's original, when each file gave one result.
     before: Vec<u64>,
+    /// The size of each result.
+    sizes: Vec<u64>,
+    /// Just made: small pictures of a file that had the same name are let go.
+    fresh: bool,
     text: String,
     error: Option<String>,
 }
@@ -323,6 +327,8 @@ impl Default for ToolPage {
 impl ToolPage {
     /// The page: the chosen tool, its files, its choices, the button and the results.
     pub fn show(&mut self, s: &Settings, wake: &Wake, thumbs: &mut Thumbs, window: &mut Window, cx: &mut Context<App>) -> AnyElement {
+        // The page itself is up: a picker left open for another tool is gone.
+        self.picking = None;
         let mut page = col().w_full().child(self.tool_card(cx));
         let live = matches!(self.tool, Tool::Network | Tool::Colour | Tool::Shorten | Tool::Borderless);
         if !live && !self.tool.no_files() {
@@ -335,16 +341,14 @@ impl ToolPage {
         if matches!(self.tool, Tool::Network | Tool::Colour | Tool::Borderless) {
             return page.into_any_element();
         }
-        let Ok(d) = self.done.lock() else { return page.into_any_element() };
+        let Ok(mut d) = self.done.lock() else { return page.into_any_element() };
+        if std::mem::take(&mut d.fresh) {
+            d.files.iter().for_each(|f| thumbs.forget(&f.to_string_lossy(), cx));
+        }
         // (Shorten has its own button.)
         if self.tool != Tool::Shorten {
             let w = wake.clone();
-            let old = d.files.clone();
-            let go = App::on(cx, move |app, _, cx| {
-                // A result may get the name an earlier, deleted one had: its picture is read anew.
-                old.iter().for_each(|f| app.thumbs.forget(&f.to_string_lossy(), cx));
-                app.tool_page.run(w.clone());
-            });
+            let go = act(cx, move |t| t.run(w.clone()));
             let ready = !d.running && (!self.files.is_empty() || self.tool.no_files());
             let button = btn(self.tool.verb()).id("run-tool").main().size(110.0, 32.0).enabled(ready).click(go);
             page = page.child(action_row(button, self.saves()));
@@ -368,20 +372,25 @@ impl ToolPage {
             Tool::ALL.map(Tool::label),
             Tool::ALL.iter().position(|t| *t == self.tool),
             put(cx, |t, i: usize| {
-                if t.tool == Tool::ALL[i] {
-                    return;
-                }
-                t.tool = Tool::ALL[i];
-                if let Ok(mut d) = t.done.lock() {
-                    if !d.running {
-                        *d = Outcome::default();
-                    }
-                }
+                t.set_tool(Tool::ALL[i]);
             }),
         )
         .says("Change tool")
         .width(130.0);
         card_box().child(row().gap(px(CARD_GAP)).child(card_head(self.tool.icon(), self.tool.label(), self.tool.about())).child(which))
+    }
+
+    /// Another tool; what the last one made goes from the page.
+    pub fn set_tool(&mut self, tool: Tool) {
+        if self.tool == tool {
+            return;
+        }
+        self.tool = tool;
+        if let Ok(mut d) = self.done.lock() {
+            if !d.running {
+                *d = Outcome::default();
+            }
+        }
     }
 
     /// The chosen files, and the two ways to choose: from the gallery and from the disk.
@@ -407,7 +416,7 @@ impl ToolPage {
             }
             n => {
                 let mut card = card_box().child(row().gap(px(CARD_GAP)).child(card_head(tool.icon(), &format!("{n} files"), "In the order they're listed.")).child(buttons));
-                for (i, file) in self.files.clone().into_iter().take(8).enumerate() {
+                for (i, file) in self.files.clone().into_iter().take(PICTURED).enumerate() {
                     let facts = self.facts(&file, thumbs);
                     let picture = preview(thumbs, &file, 56.0, 32.0, scale, tool.icon());
                     let name = div().flex_1().min_w_0().truncate().child(file_name(&file));
@@ -418,7 +427,7 @@ impl ToolPage {
                     }));
                     card = card.child(row().mt(px(6.0)).gap(px(12.0)).child(picture).child(name).child(small(facts).flex_none()).child(drop));
                 }
-                card.children((n > 8).then(|| small(format!("\u{2026} and {} more", n - 8)).mt(px(6.0))))
+                card.children((n > PICTURED).then(|| small(format!("\u{2026} and {} more", n - PICTURED)).mt(px(CARD_ROUND))))
             }
         }
     }
@@ -593,7 +602,6 @@ impl ToolPage {
             Tool::Watermark => ("Text", "What to write, how large and how strong."),
             Tool::Effects => ("Effect", "What to do to the pictures."),
             Tool::Beautify => ("Look", "The room around the picture, its corners and the background colours."),
-            Tool::Compare => ("Two pictures", "They must be of the same size."),
             Tool::Hash => ("Expected fingerprint", "Optional: paste one to check the file against it."),
             Tool::VideoTrim | Tool::GifTrim => ("Part to keep", "In seconds."),
             Tool::VideoGif => ("Part and size", "Width 0 keeps the size."),
@@ -675,8 +683,7 @@ impl ToolPage {
                 .child(text("Width"))
                 .child(whole("width", self.w, 0.0..=20_000.0, |t| &mut t.w))
                 .child(text("Height"))
-                .child(whole("height", self.h, 0.0..=20_000.0, |t| &mut t.h))
-                .child(small("0 keeps the shape").text_color(pal().text)),
+                .child(whole("height", self.h, 0.0..=20_000.0, |t| &mut t.h)),
             Tool::Convert => line.children(["png", "jpg", "webp", "bmp", "gif"].map(|f| btn(f.to_uppercase()).choice(self.format == f).click(act(cx, move |t| t.format = f)))),
             Tool::Combine => line
                 .child(btn("Below each other").choice(self.vertical).click(act(cx, |t| t.vertical = true)))
@@ -708,8 +715,7 @@ impl ToolPage {
                     let face = div().w(px(40.0)).h(px(18.0)).rounded(px(3.0)).bg(c).border_1().border_color(pal().button).cursor_pointer();
                     popup(("colour", i), face, move |_, _| picker("pick", c, set).into_any_element())
                 })),
-            Tool::Compare => line.child(text("Choose exactly two pictures of the same size.")),
-            Tool::Hash => line.child(text("Expected (optional)")).child(field("expected", self.expected.clone(), put(cx, |t, v| t.expected = v)).width(280.0)),
+            Tool::Hash => line.child(field("expected", self.expected.clone(), put(cx, |t, v| t.expected = v)).width(280.0)),
             Tool::VideoTrim | Tool::GifTrim => span(line, from, to, cx),
             Tool::VideoGif => span(line, from, to, cx).child(text("Frames a second")).child(fps(50.0)).child(text("Width (0 = as it is)")).child(whole("width", self.w, 0.0..=4000.0, |t| &mut t.w)),
             Tool::Window => line
@@ -724,6 +730,7 @@ impl ToolPage {
             self.files.clear();
         }
         self.files.extend(files);
+        self.picking = None;
         self.keep_one();
     }
 
@@ -735,10 +742,10 @@ impl ToolPage {
         self.keep_one();
     }
 
-    /// A tool for one file keeps the last one given.
+    /// A tool for one file takes the first of those given.
     fn keep_one(&mut self) {
-        if self.tool.one_file() && self.files.len() > 1 {
-            self.files.drain(..self.files.len() - 1);
+        if self.tool.one_file() {
+            self.files.truncate(1);
         }
     }
 
@@ -791,6 +798,8 @@ impl ToolPage {
             if out.files.len() == sizes.len() {
                 out.before = sizes;
             }
+            out.sizes = out.files.iter().map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).collect();
+            out.fresh = true;
             if let Ok(mut d) = done.lock() {
                 *d = out;
             }
@@ -813,6 +822,9 @@ fn act(cx: &Context<App>, f: impl Fn(&mut ToolPage) + 'static) -> impl Fn(&mut W
 fn put<T: 'static>(cx: &Context<App>, f: impl Fn(&mut ToolPage, T) + 'static) -> impl Fn(T, &mut Window, &mut Cx) + 'static {
     App::with(cx, move |app, v, _, _| f(&mut app.tool_page, v))
 }
+
+/// So many files are shown with their small pictures.
+const PICTURED: usize = 8;
 
 const MONO: f32 = 13.0;
 /// Letters of one width.
@@ -838,9 +850,10 @@ fn result_card(d: &Outcome, thumbs: &mut Thumbs, scale: f32) -> Div {
     let mut copy = copy;
     for (i, f) in d.files.iter().enumerate() {
         let (a, b) = (f.clone(), f.clone());
-        let size = std::fs::metadata(f).map(|m| human_size(m.len())).unwrap_or_default();
+        let size = d.sizes.get(i).map(|s| human_size(*s)).unwrap_or_default();
         let size = d.before.get(i).map_or(size.clone(), |was| format!("{} \u{2192} {size}", human_size(*was)));
-        let picture = preview(thumbs, f, 96.0, 54.0, scale, "\u{E8A5}");
+        // (A picture for each of hundreds would be read again and again: they don't all fit.)
+        let picture = if i < PICTURED { preview(thumbs, f, 96.0, 54.0, scale, "\u{E8A5}") } else { div() };
         let buttons = row()
             .flex_none()
             .child(btn("Open").id(("open", i)).click(move |_, _| crate::tasks::open_path(&a)))
