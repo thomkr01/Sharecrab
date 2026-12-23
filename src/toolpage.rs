@@ -659,13 +659,14 @@ impl ToolPage {
         let fps = |most: f64| num("fps", rate, 1.0..=most, put(cx, |t, v| t.fps = v)).tenths().boxed();
         Some(match self.tool {
             Tool::Background => {
+                const GPU: &str = "Use the graphics card";
                 self.model = (s.bg_model.trim().to_string(), s.bg_gpu);
                 let choose = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().add_filter("Model", &["onnx"]).pick_file(), |app, f, cx| app.edit(cx, |s| s.bg_model = f.display().to_string())));
                 let model = line
                     .child(text("Model"))
                     .child(field("model", s.bg_model.clone(), App::put(cx, |s, v| s.bg_model = v)).hint("an .onnx file").width(300.0))
                     .child(btn("Choose\u{2026}").click(choose))
-                    .child(check("gpu", s.bg_gpu, "Use the graphics card", App::put(cx, |s, v| s.bg_gpu = v)));
+                    .children(crate::sys::shows(GPU).then(|| check("gpu", s.bg_gpu, GPU, App::put(cx, |s, v| s.bg_gpu = v))));
                 let model = {
                     let download = App::on(cx, |_, _, cx| {
                         crate::ui::in_background(cx, || Some(crate::bgremove::download_small()), |app, got, cx| match got {

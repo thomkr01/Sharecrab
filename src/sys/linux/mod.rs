@@ -117,9 +117,10 @@ const LEFT_OUT: &[&str] = &[
     "Play capture sound",
     "Never take me out of fullscreen games",
     "Print",
-    "Remove the background",
     "Window",
     "Window inspector",
+    // The model that removes a background runs on the processor.
+    "Use the graphics card",
     // The desktop chooses what opens a file.
     "Use the built-in viewer",
 ];

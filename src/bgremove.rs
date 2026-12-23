@@ -1,0 +1,114 @@
+//! Background remover: an image-segmentation model (ONNX, chosen by the person) says for each pixel
+//! how much it belongs to what the picture shows. That becomes the picture's transparency. Each system
+//! runs the model in its own way (`sys::bgremove::answer`).
+
+use image::RgbaImage;
+use std::path::Path;
+
+/// Where to get a small, free model (U²-Netp, Apache-2.0, 4.6 MB, from the rembg project).
+pub const SMALL_MODEL: &str = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx";
+
+pub fn model_dir() -> std::path::PathBuf {
+    crate::settings::data_dir().join("Models")
+}
+
+/// Fetch the small model into Sharecrab's Models folder.
+pub fn download_small() -> Result<std::path::PathBuf, String> {
+    use std::io::Read;
+    let mut r = crate::cloud::agent().get(SMALL_MODEL).header("User-Agent", "Sharecrab").call().map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    r.body_mut().as_reader().take(64 << 20).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    if data.len() < 1_000_000 {
+        return Err("the download was too small to be the model".into());
+    }
+    std::fs::create_dir_all(model_dir()).map_err(|e| e.to_string())?;
+    let to = model_dir().join("u2netp.onnx");
+    std::fs::write(&to, data).map_err(|e| e.to_string())?;
+    Ok(to)
+}
+
+/// What a model says about a picture, in rows: the higher the number, the more of it is kept.
+pub struct Answer {
+    pub mask: Vec<f32>,
+    pub shape: Vec<i64>,
+}
+
+/// The size of the picture that a model takes, from its shape [1, 3, height, width]. Models that leave
+/// the size open get 320 × 320.
+pub fn size_of(shape: &[i64]) -> Result<(u32, u32), String> {
+    let side = |v: i64| if v > 0 { v as u32 } else { 320 };
+    match shape[..] {
+        [_, 3, h, w] => Ok((side(w), side(h))),
+        _ => Err(format!("the model takes {shape:?}, not a picture of [1, 3, height, width]")),
+    }
+}
+
+/// The picture with its background made see-through; `gpu` false runs on the processor only.
+pub fn remove(img: &RgbaImage, model: &Path, gpu: bool) -> Result<RgbaImage, String> {
+    let mut size = (0, 0);
+    let answer = crate::sys::bgremove::answer(model, gpu, |w, h| {
+        size = (w, h);
+        numbers(img, w, h)
+    })?;
+    Ok(cut_out(img, answer, size))
+}
+
+/// The picture as a model of this size takes it: all red, then all green, then all blue.
+fn numbers(img: &RgbaImage, w: u32, h: u32) -> Vec<f32> {
+    // Bigger models (like RMBG 1024) expect -0.5..0.5; the U²-Net family the ImageNet colours.
+    let (mean, std) = if w >= 1024 { ([0.5f32; 3], [1.0f32; 3]) } else { ([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]) };
+    let small = image::imageops::resize(img, w, h, image::imageops::FilterType::Triangle);
+    let plane = (w * h) as usize;
+    let mut data = vec![0f32; plane * 3];
+    for (i, p) in small.pixels().enumerate() {
+        for c in 0..3 {
+            data[c * plane + i] = (p[c] as f32 / 255.0 - mean[c]) / std[c];
+        }
+    }
+    data
+}
+
+/// `asked`: the size of the picture that the model got.
+fn cut_out(img: &RgbaImage, Answer { mut mask, shape }: Answer, asked: (u32, u32)) -> RgbaImage {
+    let (mw, mh) = match shape[..] {
+        [.., h, w] if h > 0 && w > 0 && (h * w) as usize <= mask.len() => (w as u32, h as u32),
+        _ => asked,
+    };
+    mask.truncate((mh * mw) as usize);
+    // Stretch the answer to 0..1 (some models aren't exactly in that range).
+    let (lo, hi) = mask.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+    let span = (hi - lo).max(1e-6);
+    let gray = image::GrayImage::from_fn(mw, mh, |x, y| image::Luma([(((mask[(y * mw + x) as usize] - lo) / span) * 255.0).round().clamp(0.0, 255.0) as u8]));
+    let alpha = image::imageops::resize(&gray, img.width(), img.height(), image::imageops::FilterType::Triangle);
+    let mut out = img.clone();
+    for (p, a) in out.pixels_mut().zip(alpha.pixels()) {
+        p[3] = ((p[3] as u32 * a[0] as u32 + 127) / 255) as u8;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    /// With the small model (fetched for the tests into target\models): a bright square on a plain
+    /// background keeps the square and drops the background.
+    #[test]
+    fn background_goes() {
+        let model = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("models").join("u2netp.onnx");
+        if !model.is_file() {
+            eprintln!("no test model here");
+            return;
+        }
+        let img = image::RgbaImage::from_fn(400, 300, |x, y| {
+            let inside = (120..280).contains(&x) && (70..230).contains(&y);
+            if inside { image::Rgba([230, 60, 40, 255]) } else { image::Rgba([235, 235, 235, 255]) }
+        });
+        for gpu in if cfg!(windows) { &[false, true][..] } else { &[false] } {
+            let t = std::time::Instant::now();
+            let out = super::remove(&img, &model, *gpu).unwrap();
+            let (middle, corner) = (out.get_pixel(200, 150)[3], out.get_pixel(10, 10)[3]);
+            eprintln!("graphics card {gpu}: {} ms, middle {middle}, corner {corner}", t.elapsed().as_millis());
+            assert!(middle > 200 && corner < 40, "middle {middle}, corner {corner}");
+            assert_eq!(&out.get_pixel(200, 150).0[..3], &[230, 60, 40]);
+        }
+    }
+}
