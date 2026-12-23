@@ -181,6 +181,11 @@ pub fn local_folder() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Sharecrab"))
 }
 
+/// For files that are needed for a while. (It's the person's own.)
+pub fn working_folder() -> std::path::PathBuf {
+    std::env::temp_dir()
+}
+
 /// Open for writing, while others can only read.
 pub fn open_alone(p: &Path) -> std::io::Result<File> {
     let mut how = std::fs::OpenOptions::new();

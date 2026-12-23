@@ -109,7 +109,7 @@ pub fn shorten(url: &str) -> Result<String, String> {
 }
 
 fn temp_dir() -> PathBuf {
-    let d = std::env::temp_dir().join("Sharecrab");
+    let d = crate::sys::files::working_folder().join("Sharecrab");
     let _ = std::fs::create_dir_all(&d);
     d
 }

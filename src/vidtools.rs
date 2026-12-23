@@ -104,7 +104,7 @@ pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u3
 pub fn export(from: &Path, format: Format, sound: bool, edit: &mf::Edit) -> Result<std::path::PathBuf, String> {
     let (Some(&(start, ..)), Some(&(_, end, _))) = (edit.parts.first(), edit.parts.last()) else { return Err("nothing is left to save".into()) };
     let ext = format.ext();
-    let made = std::env::temp_dir().join(format!("sharecrab-{:x}.{ext}", crate::naming::random_u64()));
+    let made = crate::sys::files::working_folder().join(format!("sharecrab-{:x}.{ext}", crate::naming::random_u64()));
     // (At the converter's "High" quality.)
     let done = match format.transcoder(2) {
         None => to_gif(from, &made, start as f64 / S, (end - start) as f64 / S, 15.0, 1280, edit).map(|_| ()),

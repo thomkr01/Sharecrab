@@ -370,7 +370,7 @@ fn main() -> Ended {
         wake: Default::default(),
     });
     tasks::is_shared(&shared);
-    tasks::spawn(|| tasks::clean_working_files(&std::env::temp_dir()));
+    tasks::spawn(|| tasks::clean_working_files(&sys::files::working_folder()));
     #[cfg(windows)]
     if shot.is_none() && !bench && shared.settings().replay_hotkey_added {
         // (Not work to finish at the end: a folder in the network can take its time.)

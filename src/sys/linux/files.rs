@@ -3,7 +3,7 @@
 use std::ffi::CString;
 use std::fs::{File, FileTimes, Metadata, OpenOptions};
 use std::io;
-use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+use std::os::unix::{ffi::OsStrExt, fs::{DirBuilderExt, MetadataExt}};
 use std::path::{Path, PathBuf};
 
 /// Where Sharecrab keeps its own files.
@@ -14,6 +14,17 @@ pub fn own_folder() -> Option<PathBuf> {
 /// What belongs to this computer only and can be made again.
 pub fn local_folder() -> Option<PathBuf> {
     sharecrab_linux::folders::list().ok().map(|f| f.state)
+}
+
+/// For files that are needed for a while. Others can read what is in the system's own folder for them,
+/// and that is often kept in memory.
+pub fn working_folder() -> PathBuf {
+    let made = || -> std::io::Result<PathBuf> {
+        let folder = sharecrab_linux::folders::list().map_err(std::io::Error::other)?.cache.join("working");
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
+        Ok(folder)
+    };
+    made().unwrap_or_else(|_| std::env::temp_dir())
 }
 
 /// Where captures go unless the person chooses another folder.

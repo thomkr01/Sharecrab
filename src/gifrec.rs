@@ -152,7 +152,7 @@ impl GifRecorder {
     fn with(w: u32, h: u32, colours: bool) -> Result<GifRecorder, String> {
         let stored = Arc::new(AtomicU64::new(0));
         let stored2 = stored.clone();
-        let path = std::env::temp_dir().join(format!("sharecrab-gif-{}.tmp", crate::naming::random_u64()));
+        let path = crate::sys::files::working_folder().join(format!("sharecrab-gif-{}.tmp", crate::naming::random_u64()));
         let mut file = BufWriter::with_capacity(1 << 20, std::fs::File::create(&path).map_err(|e| e.to_string())?);
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(3);
         let (spare_tx, spare) = std::sync::mpsc::channel();
