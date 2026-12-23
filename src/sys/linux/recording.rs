@@ -2,7 +2,7 @@
 //! after it (its start delay, its longest length, the tip in the tray), as the helper thread can be
 //! waiting for the person.
 
-use super::capture::{self, PickedWindow};
+use super::capture;
 use super::{film, native};
 use crate::actions::{self, Pick, Picked};
 use crate::capture::Rect;
@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 struct Planned {
     area: Rect,
     gif: bool,
-    window: Option<PickedWindow>,
     info: NameInfo,
     /// Recording stops by itself after this many seconds (0 = not).
     limit: u64,
@@ -107,7 +106,7 @@ pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: N
         _ => return false,
     };
     let Some(area) = area else { return true };
-    let plan = Planned { area, gif, window: None, info: front, limit: settings.record_length_secs as u64 };
+    let plan = Planned { area, gif, info: front, limit: settings.record_length_secs as u64 };
     match settings.record_delay_secs.min(60) as u64 {
         0 => start(shared, plan),
         wait => {
@@ -119,14 +118,14 @@ pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: N
     true
 }
 
-fn start(shared: &Arc<Shared>, Planned { area, gif, window, info, .. }: Planned) {
+fn start(shared: &Arc<Shared>, Planned { area, gif, info, .. }: Planned) {
     now().starting = true;
     let cursor = shared.settings().record_cursor;
     let started = film::prepare(crate::rec_native::recorded_area(area), cursor).map_err(|e| {
         native::unread(&e);
         native::why_unread()
     });
-    let started = started.and_then(|()| record::start(shared, area, gif, window, info));
+    let started = started.and_then(|()| record::start(shared, area, gif, info));
     if started.is_err() {
         film::forget();
     }

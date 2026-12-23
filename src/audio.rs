@@ -980,6 +980,12 @@ mod tests {
         assert!((s[0] - 0.6 * h).abs() < 1e-6 && (s[1] - (0.1 + 0.7 * h)).abs() < 1e-6, "{s:?}");
         let stereo: Vec<u8> = [0.3f32, -0.7].iter().flat_map(|v| v.to_le_bytes()).collect();
         assert_eq!(to_stereo(&stereo, 1, 2, Sample::F32, false, &downmix(2, 0)), vec![0.3, -0.7]);
+        // Whole numbers of 24 and 32 bits: a half up, a quarter down.
+        let (half, quarter) = (1i32 << 30, -(1i32 << 29));
+        let whole: Vec<u8> = [half, quarter].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let short: Vec<u8> = [half, quarter].iter().flat_map(|v| v.to_le_bytes()[1..].to_vec()).collect();
+        assert_eq!(to_stereo(&whole, 1, 2, Sample::I32, false, &downmix(2, 0)), vec![0.5, -0.25]);
+        assert_eq!(to_stereo(&short, 1, 2, Sample::I24, false, &downmix(2, 0)), vec![0.5, -0.25]);
     }
 
     /// After a quiet moment a packet counts as after a gap; one that just follows doesn't, even

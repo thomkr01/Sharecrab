@@ -22,8 +22,6 @@ thread_local! {
 /// What happened to a drag.
 pub enum Outcome {
     Copied,
-    Linked,
-    OnItself,
     Cancelled,
 }
 

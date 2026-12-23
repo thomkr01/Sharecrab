@@ -342,10 +342,11 @@ mod tests {
         trim(&src, &trimmed, 0.0, 3.0).unwrap();
         both(&trimmed, 3.0);
         // Kinds that players take one track of get both, mixed.
-        for (name, kind) in [("mixed.webm", mf::Kind::WebM(120)), ("mixed.wmv", mf::Kind::Windows(mf::Codec::Wmv, 0.4))] {
-            if name == "mixed.wmv" && !Format::Wmv.possible(|| {}) {
-                continue;
-            }
+        for (name, kind) in [
+            ("mixed.webm", mf::Kind::WebM(120)),
+            #[cfg(windows)]
+            ("mixed.wmv", mf::Kind::Windows(mf::Codec::Wmv, 0.4)),
+        ] {
             let to = dir.join(name);
             let _s = mf::Session::start().unwrap();
             mf::transcode(&src, &to, kind, 0, 0, 0, true, &Default::default()).unwrap();
@@ -394,8 +395,11 @@ mod tests {
         .unwrap();
         assert!(shown.is_some_and(|t| (2.59..2.64).contains(&t)), "{shown:?}");
         // What the decoder here can't read is played by Windows, from any time, and can be edited.
-        let (wmv, kind) = if Format::Wmv.possible(|| {}) { ("other.wmv", mf::Kind::Windows(mf::Codec::Wmv, 0.4)) } else { ("other.webm", mf::Kind::WebM(120)) };
-        let wmv = dir.join(wmv);
+        #[cfg(windows)]
+        let (name, kind) = ("other.wmv", mf::Kind::Windows(mf::Codec::Wmv, 0.4));
+        #[cfg(target_os = "linux")]
+        let (name, kind) = ("other.webm", mf::Kind::WebM(120));
+        let wmv = dir.join(name);
         {
             let _s = mf::Session::start().unwrap();
             mf::transcode(&src, &wmv, kind, 0, 0, 0, true, &Default::default()).unwrap();
@@ -459,7 +463,9 @@ pub(crate) mod playback {
     //! Content probing, track selection and decoding. The output sink supplies the
     //! clock and device, keeping the codecs independent of the window and OS.
     use crate::gpu::Yuv;
-    pub use crate::sys::card::{Card, Surface};
+    pub use crate::sys::card::Card;
+    #[cfg(windows)]
+    pub use crate::sys::card::Surface;
     use rusty_h264_decoder::{Decoder16, StreamDecoder, StreamInfo, YuvFrame, YuvFrame16};
     use std::{collections::VecDeque, path::Path};
     use symphonia::core::{
@@ -526,6 +532,7 @@ pub(crate) mod playback {
         /// `whole` is its size in the file, when it was made smaller.
         Picture { width: u32, height: u32, bgra: Vec<u8>, whole: (u32, u32) },
         /// A picture that stays on the graphics card.
+        #[cfg(windows)]
         Card(std::sync::Arc<Surface>),
         Sound(Audio),
         SilentTrack,
@@ -846,7 +853,7 @@ pub(crate) mod playback {
     pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
         let shown = std::cell::Cell::new(false);
         let mut emit = |t, out| {
-            shown.set(shown.get() || matches!(out, Output::Picture { .. } | Output::Card(_)));
+            shown.set(shown.get() || !matches!(out, Output::Sound(_) | Output::SilentTrack | Output::Progress));
             emit(t, out)
         };
         if view.levels.is_some() {
@@ -1072,12 +1079,6 @@ pub(crate) mod playback {
             let _ = std::fs::remove_file(&file);
         }
 
-        /// (Nothing stays on the graphics card here.)
-        #[cfg(target_os = "linux")]
-        pub(crate) fn from_card(_: &crate::playback::Surface) -> (u32, Vec<u8>) {
-            unreachable!()
-        }
-
         /// A picture on the graphics card as B,G,R,X, with the colours its shader is told to use.
         #[cfg(windows)]
         pub(crate) fn from_card(p: &gpui::D3D11Surface) -> (u32, Vec<u8>) {
@@ -1141,6 +1142,7 @@ pub(crate) mod playback {
                         let mut one = |how: &str, out| {
                             let (width, bgra) = match out {
                                 Output::Picture { width, bgra, .. } => (width, bgra),
+                                #[cfg(windows)]
                                 Output::Card(p) => from_card(&p),
                                 _ => return true,
                             };
@@ -1216,6 +1218,7 @@ pub(crate) mod playback {
                                     check(what, &bgra, (width, height), of);
                                     seen += 1;
                                 }
+                                #[cfg(windows)]
                                 Output::Card(p) => {
                                     assert!(turn == 0, "{what} {turn}: left on the card");
                                     let (w, px) = from_card(&p);
@@ -1372,6 +1375,7 @@ pub(crate) mod playback {
             let (mut pictures, mut sounds) = (Vec::new(), Vec::new());
             let played = mf::play_for(&view, &file, 0., |t, out| {
                 match &out {
+                    #[cfg(windows)]
                     Output::Card(_) => panic!("not deinterlaced"),
                     Output::Sound(_) => sounds.push(t),
                     Output::Picture { .. } => pictures.push((t, off(&out, RED[0]).unwrap())),

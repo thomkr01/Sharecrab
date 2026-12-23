@@ -2,7 +2,9 @@
 
 use crate::convert;
 use crate::icons::Room;
-use crate::playback::{tests::from_card, Output, View};
+#[cfg(windows)]
+use crate::playback::tests::from_card;
+use crate::playback::{Output, View};
 use crate::rec_native::mf;
 use crate::testvideos::*;
 use crate::vidtools;
@@ -16,6 +18,7 @@ fn seen(file: &Path) -> Vec<(&'static str, Vec<Seen>)> {
         let done = run(&mut |t, out| {
             match out {
                 Output::Picture { width, height, bgra, .. } => pictures.push((t, width, height, bgra)),
+                #[cfg(windows)]
                 Output::Card(p) => {
                     let (w, px) = from_card(&p);
                     pictures.push((t, w, px.len() as u32 / 4 / w, px));
@@ -89,7 +92,7 @@ fn sound_after_a_gap_keeps_its_time() {
     sound.packets.retain(|p| !(1000..2000).contains(&p.0));
     let gap = file.with_extension("mkv");
     mkv(&gap, &tracks);
-    let files: Vec<PathBuf> = [convert::Format::H264, convert::Format::Vp9, convert::Format::Wmv].into_iter().filter(|f| f.possible(|| {})).map(|f| made(&gap, f, 0)).collect();
+    let files: Vec<PathBuf> = convert::Format::ALL.iter().copied().filter(|f| f.transcoder(0).is_some() && ![convert::Format::H265, convert::Format::Av1].contains(f)).filter(|f| f.possible(|| {})).map(|f| made(&gap, f, 0)).collect();
     for f in [&gap].into_iter().chain(&files) {
         let heard = loud(f);
         let near = |t: f64, at: f64| (t - at).abs() < 0.07;

@@ -1,7 +1,9 @@
 //! A recording from start to stop: where its file goes, and what comes after it. The pictures and
 //! the sound are rec_native.rs.
 
-use crate::capture::{PickedWindow, Rect};
+#[cfg(windows)]
+use crate::capture::PickedWindow;
+use crate::capture::Rect;
 use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
 use crate::tasks::{Event, Held, NotSaved, Shared};
@@ -20,6 +22,7 @@ pub struct Recording {
     /// Why the drive takes no more (`watch_room`).
     full: Arc<OnceLock<&'static str>>,
     /// A fullscreen game is recorded.
+    #[cfg(windows)]
     pub game: bool,
     /// `NameInfo::window`.
     window: String,
@@ -85,15 +88,15 @@ pub fn copy_recording(path: &Path) -> bool {
 }
 
 /// `window`: record only this window; `region` is its frame.
-pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, window: Option<PickedWindow>, info: NameInfo) -> Result<Recording, String> {
+/// `game`: a fullscreen game is on this whole monitor.
+pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, #[cfg(windows)] game: bool, #[cfg(windows)] window: Option<PickedWindow>, info: NameInfo) -> Result<Recording, String> {
+    #[cfg(target_os = "linux")]
+    let game = false;
     // Else the screen would be recorded where the window was.
+    #[cfg(windows)]
     if window.is_some_and(|w| !w.shown()) {
         return Err("The window was closed or minimised before the recording started.".into());
     }
-    start_with(shared, region, gif, false, window, info)
-}
-
-fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window: Option<PickedWindow>, info: NameInfo) -> Result<Recording, String> {
     let s = shared.settings();
     if crate::tasks::nearly_full(&s.screenshots_root()) {
         return Err("There's no room for a recording.".into());
@@ -129,7 +132,17 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
     // Lossless pictures of a game would be gigabytes a minute.
     let exact = (s.exact_copy && !game).then(|| target.with_extension("webp")).filter(|p| !p.exists());
     let start = |h265: bool| {
-        let extras = crate::rec_native::Extras { camera: camera.clone(), hdr: s.hdr_mode, gif_dither: s.gif_dither != "none", exact: exact.clone(), highlight: s.record_highlight, window, h265 };
+        let extras = crate::rec_native::Extras {
+            camera: camera.clone(),
+            #[cfg(windows)]
+            hdr: s.hdr_mode,
+            gif_dither: s.gif_dither != "none",
+            exact: exact.clone(),
+            highlight: s.record_highlight,
+            #[cfg(windows)]
+            window,
+            h265,
+        };
         crate::rec_native::start_with(region, fps, s.record_cursor, game, target.clone(), s.bitrate_for(w, h, fps), gif, plan.clone(), extras)
     };
     let wanted = !gif && s.video_codec == crate::settings::H265;
@@ -143,12 +156,18 @@ fn start_with(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, window:
         let with = if sound.is_empty() { String::new() } else { format!(", sound: {}", sound.join(" + ")) };
         shared.send(Event::Status(format!("Recording with {}{with}", native.encoder_name)));
     }
-    Ok(Recording { full: watch_room(&target), exact, native, target, gif, size: (w as u32, h as u32), limit: s.record_length_secs as u64, game, window: info.window() })
-}
-
-/// Record a whole monitor that a fullscreen game is on, without any picker.
-pub fn start_game(shared: &Arc<Shared>, monitor: Rect, gif: bool, info: NameInfo) -> Result<Recording, String> {
-    start_with(shared, monitor, gif, true, None, info)
+    Ok(Recording {
+        full: watch_room(&target),
+        exact,
+        native,
+        target,
+        gif,
+        size: (w as u32, h as u32),
+        limit: s.record_length_secs as u64,
+        #[cfg(windows)]
+        game,
+        window: info.window(),
+    })
 }
 
 /// Stop and throw the recording away.

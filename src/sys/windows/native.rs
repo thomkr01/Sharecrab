@@ -1929,7 +1929,7 @@ unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
     std::thread::spawn(move || {
         // Windows lets a program read a screen only once at a time. (Replay starts again by itself.)
         drop(replay);
-        let rec = if game { crate::record::start_game(&shared, area, gif, info) } else { crate::record::start(&shared, area, gif, window, info) };
+        let rec = crate::record::start(&shared, area, gif, game, window, info);
         let _ = done.send(rec);
         PostMessageW(HOST_HWND.load(Ordering::SeqCst) as HWND, WM_RECORDS, 0, 0);
     });

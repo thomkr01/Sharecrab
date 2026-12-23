@@ -46,7 +46,7 @@ impl Facts {
 }
 
 /// Where to look, in seconds, while the picture before is black.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const LOOKS: [f64; 3] = [0.0, 1.0, 3.0];
 /// Video times are counted in 100 ns.
 #[cfg(windows)]

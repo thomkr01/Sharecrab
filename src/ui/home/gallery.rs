@@ -312,8 +312,11 @@ impl App {
             let _ = this.update(cx, |app, cx| {
                 match done {
                     Ok(Outcome::Copied) => app.toast(format!("{name} copied where you dropped it"), false),
+                    #[cfg(windows)]
                     Ok(Outcome::Linked) => app.toast(format!("Shortcut to {name} made where you dropped it"), false),
-                    Ok(Outcome::OnItself | Outcome::Cancelled) => {}
+                    #[cfg(windows)]
+                    Ok(Outcome::OnItself) => {}
+                    Ok(Outcome::Cancelled) => {}
                     Err(e) => app.toast(format!("Couldn't drag it out: {e}"), true),
                 }
                 cx.notify();

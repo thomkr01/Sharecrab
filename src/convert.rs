@@ -47,6 +47,7 @@ pub fn find_ffmpeg(setting: &str) -> Option<PathBuf> {
 pub enum Format {
     H264,
     H265,
+    #[cfg(windows)]
     Wmv,
     Gif,
     WebP,
@@ -74,6 +75,7 @@ impl Format {
         match self {
             Format::H264 => "MP4 (H.264)",
             Format::H265 => "MP4 (H.265 / HEVC, smaller)",
+            #[cfg(windows)]
             Format::Wmv => "WMV (Windows Media)",
             Format::Gif => "GIF",
             Format::WebP => "WebP (animated, every colour exact)",
@@ -86,6 +88,7 @@ impl Format {
     pub fn ext(self) -> &'static str {
         match self {
             Format::H264 | Format::H265 | Format::Av1 => "mp4",
+            #[cfg(windows)]
             Format::Wmv => "wmv",
             Format::Gif => "gif",
             Format::WebP => "webp",
@@ -117,8 +120,6 @@ impl Format {
     pub fn possible(self, then: impl FnOnce() + Send + 'static) -> bool {
         match self {
             Format::H265 => mf::H265.ask(then) != Some(None),
-            // (Only Windows has an encoder for it.)
-            Format::Wmv => cfg!(windows),
             _ => true,
         }
     }
@@ -129,6 +130,7 @@ impl Format {
         Some(match self {
             Format::H264 => mf::Kind::Windows(mf::Codec::H264, bpp),
             Format::H265 => mf::Kind::Windows(mf::Codec::Hevc, bpp),
+            #[cfg(windows)]
             Format::Wmv => mf::Kind::Windows(mf::Codec::Wmv, bpp),
             Format::Av1 => mf::Kind::Windows(mf::Codec::Av1, bpp),
             Format::Vp9 => mf::Kind::WebM(vp9),
@@ -177,7 +179,9 @@ pub struct Options {
 pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
     let transcoded = || again(from, to, o, o.format.transcoder(o.quality).ok_or("Sharecrab can't make this kind that way.")?);
     match o.format {
-        Format::H264 | Format::Wmv | Format::Vp9 => transcoded(),
+        Format::H264 | Format::Vp9 => transcoded(),
+        #[cfg(windows)]
+        Format::Wmv => transcoded(),
         Format::H265 => transcoded().map_err(|why| if mf::H265.name().is_some() { why } else { "Windows can't make H.265 on this PC. Choose MP4 (H.264).".into() }),
         Format::Av1 if mf::AV1.name().is_some() => transcoded().or_else(|why| match o.ffmpeg {
             Some(_) => with_ffmpeg(from, to, o),
@@ -324,7 +328,7 @@ mod tests {
             eprintln!("{f:?}: {said} ({} bytes)", std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0));
             assert!(std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0) > 500, "{f:?}");
             match f {
-                Format::H264 | Format::H265 | Format::Vp9 | Format::Wmv | Format::Av1 if f != Format::Av1 || cfg!(target_os = "linux") => {
+                _ if f.transcoder(1).is_some() && (f != Format::Av1 || cfg!(target_os = "linux")) => {
                     let _s = mf::Session::start().unwrap();
                     let mut first = None;
                     let mut n = 0;

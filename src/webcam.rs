@@ -226,7 +226,7 @@ impl Camera {
     }
 
     /// A camera whose pictures come from the test itself.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn made_up(plan: CamPlan, rec: (u32, u32), mut next: impl FnMut(u64) -> (Vec<u8>, u32, u32) + Send + 'static) -> Camera {
         let stop = Arc::new(AtomicBool::new(false));
         let seq = Arc::new(AtomicU64::new(0));

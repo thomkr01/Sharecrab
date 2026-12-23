@@ -11,6 +11,7 @@ pub enum Codec {
     /// AV1, MP4 (only with a graphics card that makes it).
     Av1,
     /// Windows Media Video 9 with Windows Media Audio, WMV.
+    #[cfg(windows)]
     Wmv,
 }
 

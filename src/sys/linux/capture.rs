@@ -188,19 +188,6 @@ pub fn window_rect(w: Window) -> Option<Rect> {
     plane.rect_of_place(place).intersect(&plane.whole())
 }
 
-/// A window that was picked: no window can be on Linux yet.
-#[derive(Clone, Copy)]
-pub struct PickedWindow {
-    pub hwnd: isize,
-    pub offset: (i32, i32),
-}
-
-impl PickedWindow {
-    pub fn shown(&self) -> bool {
-        true
-    }
-}
-
 /// The windows of the last list, each with what the desktop knows it by.
 static LISTED: Mutex<Option<(Instant, Vec<(String, String)>)>> = Mutex::new(None);
 

@@ -5,9 +5,12 @@
 //!   card when it has one).
 //! - GIF: straight from the recorded pictures (no video in between), see gifrec.rs.
 
-use crate::capture::{PickedWindow, Rect};
+#[cfg(windows)]
+use crate::capture::PickedWindow;
+use crate::capture::Rect;
 use crate::clock::RecClock;
 use crate::gifrec::GifRecorder;
+#[cfg(windows)]
 use crate::gpu::HdrMode;
 use crate::webcam::Camera;
 use std::path::{Path, PathBuf};
@@ -84,6 +87,7 @@ pub fn encode_and_measure(frames: &[image::RgbaImage], fps: u32, kbps: u32, shar
 }
 
 /// Write given B,G,R,X frames as a GIF with the recorder's own GIF encoder (for the comparison).
+#[cfg(windows)]
 pub fn encode_gif_frames(frames: &[Vec<u8>], w: u32, h: u32, fps: u32, out: &Path) -> Result<(), String> {
     let mut rec = GifRecorder::new(w, h)?;
     let d = 10_000_000 / fps as i64;
@@ -107,6 +111,7 @@ pub fn last_frame(path: &Path) -> Option<image::RgbaImage> {
 #[derive(Clone)]
 pub struct Extras {
     pub camera: Option<Arc<Camera>>,
+    #[cfg(windows)]
     pub hdr: HdrMode,
     /// Mix GIF colours with a fixed pattern where there are more than 255.
     pub gif_dither: bool,
@@ -115,6 +120,7 @@ pub struct Extras {
     /// A ring around the mouse pointer.
     pub highlight: bool,
     /// Only this window, not what's behind it or in front of it.
+    #[cfg(windows)]
     pub window: Option<PickedWindow>,
     /// The video in H.265 instead of H.264.
     pub h265: bool,
@@ -165,7 +171,17 @@ impl Extras {
 
 impl Default for Extras {
     fn default() -> Self {
-        Extras { camera: None, hdr: HdrMode::default(), gif_dither: true, exact: None, highlight: false, window: None, h265: false }
+        Extras {
+            camera: None,
+            #[cfg(windows)]
+            hdr: HdrMode::default(),
+            gif_dither: true,
+            exact: None,
+            highlight: false,
+            #[cfg(windows)]
+            window: None,
+            h265: false,
+        }
     }
 }
 
@@ -266,6 +282,7 @@ pub struct NativeRec {
     capture: Option<JoinHandle<()>>,
     encoder: Option<JoinHandle<Result<Written, String>>>,
     dropped: Arc<AtomicU64>,
+    #[cfg(windows)]
     unchanged: Arc<AtomicU64>,
     /// Which encoder Windows picked, e.g. "NVIDIA H.264 Encoder MFT (graphics card)".
     pub encoder_name: String,
@@ -291,6 +308,7 @@ pub struct Done {
     pub cut: Option<String>,
     pub dropped: u64,
     /// Moments nothing in the area changed: no picture taken, nothing encoded.
+    #[cfg(windows)]
     pub unchanged: u64,
 }
 
@@ -326,7 +344,13 @@ impl NativeRec {
             Some(h) => h.join().unwrap_or_else(|_| Err("the recorder stopped unexpectedly".into()))?,
             None => (0, None),
         };
-        Ok(Done { frames, cut, dropped: self.dropped.load(Ordering::SeqCst), unchanged: self.unchanged.load(Ordering::SeqCst) })
+        Ok(Done {
+            frames,
+            cut,
+            dropped: self.dropped.load(Ordering::SeqCst),
+            #[cfg(windows)]
+            unchanged: self.unchanged.load(Ordering::SeqCst),
+        })
     }
 }
 
@@ -338,11 +362,13 @@ pub(crate) struct Frame {
 
 /// Start recording `region` to an MP4 (or, with `gif`, straight to a GIF). Returns once the
 /// encoder is ready, or with the reason it couldn't start.
+#[cfg(windows)]
 pub fn start(region: Rect, fps: u32, cursor: bool, game: bool, out: PathBuf, bitrate_kbps: u32, gif: bool) -> Result<NativeRec, String> {
     start_av(region, fps, cursor, game, out, bitrate_kbps, gif, crate::audio::AudioPlan::default())
 }
 
 /// Like `start`, with sound: the plan's sources become the MP4's sound tracks (GIFs have none).
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 pub fn start_av(region: Rect, fps: u32, cursor: bool, game: bool, out: PathBuf, bitrate_kbps: u32, gif: bool, audio: crate::audio::AudioPlan) -> Result<NativeRec, String> {
     start_with(region, fps, cursor, game, out, bitrate_kbps, gif, audio, Extras::default())
@@ -417,7 +443,18 @@ pub fn start_with(
         .name("recorder-capture".into())
         .spawn(move || capture_loop(area, fps, cursor, game, stop2, dropped2, unchanged2, frame_tx, free_rx, clock2, extras))
         .map_err(|e| e.to_string())?;
-    Ok(NativeRec { exact, stop, discard, clock, capture: Some(capture), encoder: Some(encoder), dropped, unchanged, encoder_name })
+    Ok(NativeRec {
+        exact,
+        stop,
+        discard,
+        clock,
+        capture: Some(capture),
+        encoder: Some(encoder),
+        dropped,
+        #[cfg(windows)]
+        unchanged,
+        encoder_name,
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -3222,6 +3259,7 @@ impl Pace {
 }
 
 /// Frames handed to the encoder at once (each a picture on the graphics card).
+#[cfg(windows)]
 const GPU_POOL: usize = 8;
 
 /// The direct path for MP4: the picture never leaves the graphics card. The driver's newest

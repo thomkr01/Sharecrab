@@ -1008,7 +1008,7 @@ fn map_job(job: &str) -> Option<Action> {
 }
 
 /// Which Sharecrab action a ShareX action becomes (for the comparison's checks).
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn map_job_pub(job: &str) -> Option<Action> {
     map_job(job)
 }

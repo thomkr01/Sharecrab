@@ -1,6 +1,6 @@
 //! Makes a video of another one: a part of it, smaller, of another kind.
 
-use super::mf::{Codec, Edit, Kind, Setup, Shown, Transcoded, Writer, EDGE, OURS};
+use super::mf::{Edit, Kind, Setup, Shown, Transcoded, Writer, EDGE, OURS};
 use crate::movie::has_room;
 use super::reader::{Next, Picture, Reader};
 use crate::audio::{Chunk, Mixer, RATE};
@@ -116,7 +116,6 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
     let count = reader.sounds();
     let mut kbps = 0;
     let (mut writer, tracks) = match kind {
-        Kind::Windows(Codec::Wmv, _) => return Err("WMV files can only be made on Windows. Choose MP4 or WebM.".into()),
         Kind::Windows(codec, bpp) => {
             kbps = ((f64::from(ow) * f64::from(oh) * f64::from(fps) * bpp / 1000.0).round() as u32).clamp(300, 200_000);
             let whole = facts.map_or(0, |f| f.length);

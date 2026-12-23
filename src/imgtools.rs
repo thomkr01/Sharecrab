@@ -1369,7 +1369,9 @@ pub(crate) mod viewer {
 
     const BAR: f32 = 60.;
     use crate::playback::{Audio, Output, View};
-    use crate::sys::card::{is_gone, Card, Surface};
+    use crate::sys::card::{is_gone, Card};
+    #[cfg(windows)]
+    use crate::sys::card::Surface;
     use crate::sys::viewplace::{place_now, say_it_closes, take_place};
     use crate::frames::{Follower, STAYS};
     use crate::speaker::Speaker;
@@ -1393,6 +1395,7 @@ pub(crate) mod viewer {
         /// With its size in the file: it can have been made smaller for the window.
         Memory(Fitted, (u32, u32)),
         /// It never leaves the graphics card, which also makes it the right size.
+        #[cfg(windows)]
         Card(Arc<Surface>),
     }
 
@@ -1401,6 +1404,7 @@ pub(crate) mod viewer {
         fn size(&self) -> (u32, u32) {
             match self {
                 Shown::Memory(_, whole) => *whole,
+                #[cfg(windows)]
                 Shown::Card(p) => crate::sys::card::size(p),
             }
         }
@@ -1409,6 +1413,7 @@ pub(crate) mod viewer {
         fn uploaded(&self) -> Option<Arc<RenderImage>> {
             match self {
                 Shown::Memory(p, _) => Some(p.drawn().clone()),
+                #[cfg(windows)]
                 Shown::Card(_) => None,
             }
         }
@@ -1417,6 +1422,7 @@ pub(crate) mod viewer {
         fn too_small(&self, room: &Room) -> bool {
             match self {
                 Shown::Memory(p, whole) => p.size().0 < room.smaller(*whole).unwrap_or(*whole).0,
+                #[cfg(windows)]
                 Shown::Card(_) => false,
             }
         }
@@ -1444,6 +1450,7 @@ pub(crate) mod viewer {
                             let full = crate::icons::frames_to_show(vec![Frame::new(pixels)]);
                             Part::Picture(Shown::Memory(if slow.load(Relaxed) { Fitted::plain(full) } else { Fitted::by(&mut tool, full, room) }, whole))
                         }
+                        #[cfg(windows)]
                         Output::Card(p) => Part::Picture(Shown::Card(p)),
                         Output::Sound(a) => Part::Sound(a),
                         Output::SilentTrack => Part::SilentTrack,
@@ -2764,6 +2771,7 @@ pub(crate) mod viewer {
                     if let Some(frame) = &video.frame {
                         stage = stage.child(match frame {
                             Shown::Memory(p, _) => img(p.drawn().clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                            #[cfg(windows)]
                             Shown::Card(p) => crate::sys::card::drawn(p.clone()),
                         });
                     } else {
