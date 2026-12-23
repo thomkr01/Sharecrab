@@ -2584,6 +2584,14 @@ pub fn set_on_top(w: isize, on: bool) -> Result<(), String> {
     })
 }
 
+/// The screen that is picked on isn't the same any more (a game in front changed it, or one was
+/// plugged in): the picker goes, and this says why.
+pub fn screen_changed() {
+    if let Some(shared) = shared() {
+        shared.send(Event::Failed("The screen changed while you were picking on it. Try again.".into()));
+    }
+}
+
 /// Pick one point on a frozen picture of the screen (colour picker). Screen coordinates.
 unsafe fn pick_point(img: &RgbaImage, origin: Rect) -> Option<(i32, i32)> {
     PICK.with(|p| p.set(true));
@@ -2999,6 +3007,9 @@ unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         // Alt+F4, or a screen came, went or changed its size: called off. (The window goes once the
         // picking has ended.)
         WM_CLOSE | WM_DISPLAYCHANGE => {
+            if msg == WM_DISPLAYCHANGE {
+                screen_changed();
+            }
             REGION.with(|r| {
                 if let Some(st) = r.borrow_mut().as_mut() {
                     st.result = None;

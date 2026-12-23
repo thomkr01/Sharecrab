@@ -524,6 +524,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         // Alt+F4, or a screen came, went or changed its size: called off. (The window goes once the
         // picking has ended.)
         WM_CLOSE | WM_DISPLAYCHANGE => {
+            if msg == WM_DISPLAYCHANGE {
+                crate::native::screen_changed();
+            }
             with(&mut |st| {
                 st.result = None;
                 st.done = true;
