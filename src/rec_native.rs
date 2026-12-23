@@ -1543,7 +1543,7 @@ pub fn from_reader(screen: Rect, part: Rect, wait: Duration) -> Option<Vec<u8>> 
     }
     let (reply, answer) = std::sync::mpsc::channel();
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    ASKS.lock().ok()?.push(Ask { id, screen, part, reply });
+    ASKS.lock().ok()?.push(Ask { id, screen, part, look, reply });
     let got = answer.recv_timeout(wait).ok();
     if let Ok(mut asks) = ASKS.lock() {
         asks.retain(|a| a.id != id);
@@ -1585,6 +1585,8 @@ impl WindowPictures {
     fn new(window: PickedWindow, device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> windows::core::Result<WindowPictures> {
         use windows::core::Interface;
         use windows::Graphics::Capture::*;
+    /// How an HDR screen becomes normal colours: the mode, and whether it's a game.
+    look: (HdrMode, bool),
         use windows::Graphics::DirectX::DirectXPixelFormat;
         use windows::Win32::Graphics::Dxgi::IDXGIDevice;
         use windows::Win32::System::WinRT::{Direct3D11::CreateDirect3D11DeviceFromDXGIDevice, Graphics::Capture::IGraphicsCaptureItemInterop};
@@ -1598,6 +1600,12 @@ impl WindowPictures {
             // No coloured frame around the window on the screen (Windows 10 always shows it). We draw
             // the pointer ourselves.
             let _ = session.SetIsBorderRequired(false);
+    ask_reader(screen, part, wait, (HdrMode::Auto, false))
+}
+
+/// The same with a chosen conversion for a screen showing HDR.
+#[cfg(windows)]
+fn ask_reader(screen: Rect, part: Rect, wait: Duration, look: (HdrMode, bool)) -> Option<Vec<u8>> {
             session.SetIsCursorCaptureEnabled(false)?;
             session.StartCapture()?;
             Ok(WindowPictures { window, device, pool, session, size })
@@ -1834,10 +1842,13 @@ impl Duplicator {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                     // Nothing new on the screen: a screenshot inside the recorded area has its picture.
-                    if self.has_copy {
+                    if self.has_copy && self.asked() {
                         let a = self.area;
                         let (x, y) = self.origin;
-                        self.answer_asks(&self.latest, Rect { x, y, w: a.w, h: a.h });
+                        // (On an HDR screen `latest` has the recording's colours: its source has all of them.)
+                        let source = if self.screen_hdr.is_some() { self.painter.as_ref().and_then(|p| p.last_hdr()) } else { None };
+                        let newest = source.unwrap_or_else(|| self.latest.clone());
+                        self.answer_asks(&newest, Rect { x, y, w: a.w, h: a.h });
                     }
                     return Some(false);
                 }
@@ -1887,10 +1898,9 @@ impl Duplicator {
     }
 
     /// Give the screenshots asked of this screen (see `from_reader`) whose part `tex` holds their
-    /// picture: `tex` shows `shows` (on the desktop), the whole screen or the recorded area. A screen
-    /// showing HDR isn't given: its picture needs the screenshot's own colour conversion.
-    unsafe fn answer_asks(&self, tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, shows: Rect) {
-        use windows::Win32::Graphics::Direct3D11::*;
+    /// picture: `tex` shows `shows` (on the desktop), the whole screen or the recorded area. One of
+    /// a screen showing HDR gets the screenshot's own colour conversion.
+    unsafe fn answer_asks(&mut self, tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, shows: Rect) {
         let Some(screen) = self.screen else { return };
         let held = |a: &Ask| a.screen == screen && a.part.x >= shows.x && a.part.y >= shows.y && a.part.x + a.part.w <= shows.x + shows.w && a.part.y + a.part.h <= shows.y + shows.h;
         let asks: Vec<Ask> = match ASKS.lock() {
@@ -1901,39 +1911,14 @@ impl Duplicator {
             }
             _ => return,
         };
-        let mut td = D3D11_TEXTURE2D_DESC::default();
-        tex.GetDesc(&mut td);
-        if td.Format != windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM {
-            return;
-        }
+        let (white, peak) = self.screen_hdr.unwrap_or((200.0, 1000.0));
+        let (device, ctx) = (self.device.clone(), self.ctx.clone());
         for a in asks {
             let at = Rect { x: a.part.x - shows.x, y: a.part.y - shows.y, w: a.part.w, h: a.part.h };
-            if at.x < 0 || at.y < 0 || at.w <= 0 || at.h <= 0 || at.x + at.w > td.Width as i32 || at.y + at.h > td.Height as i32 {
-                continue;
+            let tone = crate::gpu::Tone::new(a.look.0, a.look.1, white, peak);
+            if let Some(px) = cut_out(&device, &ctx, tex, at, tone, || self.painter()) {
+                let _ = a.reply.send(px);
             }
-            let bx = D3D11_BOX { left: at.x as u32, top: at.y as u32, front: 0, right: (at.x + at.w) as u32, bottom: (at.y + at.h) as u32, back: 1 };
-            let sd = D3D11_TEXTURE2D_DESC { Width: at.w as u32, Height: at.h as u32, MipLevels: 1, ArraySize: 1, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..td };
-            let mut staging: Option<ID3D11Texture2D> = None;
-            if self.device.CreateTexture2D(&sd, None, Some(&mut staging)).is_err() {
-                continue;
-            }
-            let Some(staging) = staging else { continue };
-            self.ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, tex, 0, Some(&bx));
-            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            if self.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).is_err() {
-                continue;
-            }
-            let (row, pitch) = (at.w as usize * 4, m.RowPitch as usize);
-            let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * (at.h as usize - 1) + row);
-            let mut out = Vec::with_capacity(row * at.h as usize);
-            for line in src.chunks(pitch) {
-                out.extend_from_slice(&line[..row]);
-            }
-            self.ctx.Unmap(&staging, 0);
-            for p in out.chunks_exact_mut(4) {
-                p[3] = 255;
-            }
-            let _ = a.reply.send(out);
         }
     }
 
@@ -1998,6 +1983,11 @@ impl Duplicator {
         let Some(mut g) = crate::capture::GdiGrabber::new(self.area.w, self.area.h) else { return false };
         let px = g.grab(self.origin.0, self.origin.1, false);
         if self.screen_hdr.is_some() {
+    /// A screenshot waits for this screen's picture (see `from_reader`).
+    fn asked(&self) -> bool {
+        self.screen.is_some_and(|s| ASKS.lock().is_ok_and(|a| a.iter().any(|a| a.screen == s)))
+    }
+
             crate::applog::line("Recording: nothing moves, so the first picture has Windows' normal colours instead of HDR.");
         }
         unsafe { self.ctx.UpdateSubresource(&self.latest, 0, None, px.as_ptr() as *const _, self.area.w as u32 * 4, 0) };
@@ -2070,7 +2060,12 @@ pub fn hdr_parts(area: Rect, mode: HdrMode, game: bool) -> Vec<(Rect, Vec<u8>)> 
     let screens = known.as_ref().map(|(_, v)| v.clone()).unwrap_or_default();
     drop(known);
     let mut out = Vec::new();
-    for part in screens.iter().filter_map(|s| s.intersect(&area)) {
+    for (screen, part) in screens.iter().filter_map(|s| Some((*s, s.intersect(&area)?))) {
+        // A recording that reads this screen has its picture: a second reader can't start.
+        if let Some(px) = ask_reader(screen, part, Duration::from_millis(500), (mode, game)) {
+            out.push((part, px));
+            continue;
+        }
         let Some(mut d) = Duplicator::new(part, false) else { continue };
         d.hdr = mode;
         d.game = game;
@@ -2191,6 +2186,56 @@ const GPU_POOL: usize = 8;
 fn start_direct(area: Rect, fps: u32, cursor: bool, game: bool, out: PathBuf, bitrate_kbps: u32, audio: crate::audio::AudioPlan, extras: Extras) -> Result<NativeRec, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let clock = Arc::new(RecClock::default());
+/// The part `at` of a screen's picture as B,G,R,255 rows. A picture with HDR's range (from a
+/// screen showing HDR) is converted with `tone`, on the graphics card.
+#[cfg(windows)]
+unsafe fn cut_out<'a>(
+    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    at: Rect,
+    tone: crate::gpu::Tone,
+    painter: impl FnOnce() -> Option<&'a mut crate::gpu::Painter>,
+) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT};
+    let mut td = D3D11_TEXTURE2D_DESC::default();
+    tex.GetDesc(&mut td);
+    if at.x < 0 || at.y < 0 || at.w <= 0 || at.h <= 0 || at.x + at.w > td.Width as i32 || at.y + at.h > td.Height as i32 {
+        return None;
+    }
+    let (w, h) = (at.w as u32, at.h as u32);
+    let bx = D3D11_BOX { left: at.x as u32, top: at.y as u32, front: 0, right: at.x as u32 + w, bottom: at.y as u32 + h, back: 1 };
+    let sd = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..td };
+    let mut staging: Option<ID3D11Texture2D> = None;
+    device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()?;
+    let staging = staging?;
+    match td.Format {
+        DXGI_FORMAT_B8G8R8A8_UNORM => ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, tex, 0, Some(&bx)),
+        DXGI_FORMAT_R16G16B16A16_FLOAT => {
+            let normal = gpu_texture(device, w, h, false)?;
+            if !painter()?.tone_apart(tex, &bx, &normal, tone) {
+                return None;
+            }
+            ctx.CopyResource(&staging, &normal);
+        }
+        _ => return None,
+    }
+    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+    ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).ok()?;
+    let (row, pitch) = (w as usize * 4, m.RowPitch as usize);
+    let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * (h as usize - 1) + row);
+    let mut out = Vec::with_capacity(row * h as usize);
+    for line in src.chunks(pitch) {
+        out.extend_from_slice(&line[..row]);
+    }
+    ctx.Unmap(&staging, 0);
+    for p in out.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    Some(out)
+}
+
     let clock2 = clock.clone();
     let discard = Arc::new(AtomicBool::new(false));
     let exact: ExactSlot = Default::default();
@@ -2363,6 +2408,9 @@ fn record_direct(
                             if let Ok(dc) = s.GetDC(false) {
                                 crate::capture::draw_cursor_on(dc.0 as isize, d.origin.0 + px, d.origin.1 + py);
                                 let _ = s.ReleaseDC(None);
+            if d.asked() {
+                d.poll(cursor);
+            }
                             }
                         }
                         let back = D3D11_BOX { left: 0, top: 0, front: 0, right: pw as u32, bottom: ph as u32, back: 1 };
@@ -2522,6 +2570,9 @@ fn capture_loop(
         if !filled && game {
             // Nothing from the driver yet: try the older way once rather than nothing.
             if let Some(g) = gdi.as_mut() {
+            if let Some(d) = dupe.as_mut().filter(|d| d.asked()) {
+                d.poll(cursor);
+            }
                 buf.copy_from_slice(&g.grab(area.x, area.y, cursor)[..len]);
                 filled = true;
             }
@@ -3067,6 +3118,53 @@ mod tests {
             GdiFlush();
         };
         // Layered: Windows keeps what is painted outside the screens too.
+    /// The same from a screen showing HDR: the part asked for is, to the last bit, what the whole
+    /// picture gives with that conversion, and the recording's own source picture stays. Made up, so
+    /// no HDR screen is needed.
+    #[test]
+    fn hdr_screenshot_during_a_recording() {
+        use windows::Win32::Graphics::Direct3D11::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let Some((device, ctx)) = Duplicator::device(None, false) else { return };
+        let (w, h) = (300u32, 200u32);
+        // Half floats: 0x3C00 is 1.0; up to about 12 here, so far above white.
+        let px: Vec<u16> = (0..w * h).flat_map(|i| [0x3000 + (i * 7 % 0x1A00) as u16, 0x3000 + (i * 13 % 0x1A00) as u16, 0x3000 + (i % 0x1A00) as u16, 0x3C00]).collect();
+        let d = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        let init = D3D11_SUBRESOURCE_DATA { pSysMem: px.as_ptr() as _, SysMemPitch: w * 8, SysMemSlicePitch: 0 };
+        let mut screen = None;
+        unsafe { device.CreateTexture2D(&d, Some(&init), Some(&mut screen)).unwrap() };
+        let screen = screen.unwrap();
+        let mut painter = crate::gpu::Painter::new(&device).unwrap();
+        let all = Rect { x: 0, y: 0, w: w as i32, h: h as i32 };
+        let part = Rect { x: 40, y: 30, w: 120, h: 77 };
+        // The recording converts it its own way first.
+        let latest = gpu_texture(&device, w, h, false).unwrap();
+        let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
+        assert!(painter.tone(&screen, &bx, &latest, crate::gpu::Tone::new(HdrMode::Bright, true, 200.0, 1000.0)));
+        let tone = crate::gpu::Tone::new(HdrMode::Auto, false, 200.0, 1000.0);
+        for source in [&screen, &painter.last_hdr().unwrap()] {
+            let mut cut = |at| unsafe { cut_out(&device, &ctx, source, at, tone, || Some(&mut painter)) };
+            let whole = cut(all).unwrap();
+            let got = cut(part).unwrap();
+            assert_eq!(got.len(), 120 * 77 * 4);
+            for y in 0..77 {
+                let from = ((y + 30) * 300 + 40) * 4;
+                assert_eq!(got[y * 480..][..480], whole[from..][..480], "row {y}");
+            }
+            assert!(cut(Rect { x: 200, ..part }).is_none(), "not all of it is on the screen");
+        }
+        let normal = unsafe { cut_out(&device, &ctx, &latest, part, tone, || None) }.unwrap();
+        assert_ne!(normal, unsafe { cut_out(&device, &ctx, &screen, part, tone, || Some(&mut painter)) }.unwrap());
+    }
+
         unsafe { SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA) };
         unsafe { ShowWindow(w, SW_SHOWNOACTIVATE) };
         paint(0x0000FF);

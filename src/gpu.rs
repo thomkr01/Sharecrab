@@ -387,10 +387,26 @@ mod win {
                 self.hdr = self.texture(w, h, d.Format).map(|t| (t, w, h));
             }
             let Some((copy, _, _)) = self.hdr.clone() else { return false };
+            self.tone_through(&copy, src, bx, dst, t)
+        }
+
+        /// The same with a copy of its own: the last picture of `tone` stays (see `last_hdr`).
+        pub fn tone_apart(&self, src: &ID3D11Texture2D, bx: &D3D11_BOX, dst: &ID3D11Texture2D, t: Tone) -> bool {
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            unsafe { src.GetDesc(&mut d) };
+            self.texture(bx.right - bx.left, bx.bottom - bx.top, d.Format).is_some_and(|copy| self.tone_through(&copy, src, bx, dst, t))
+        }
+
+        fn tone_through(&self, copy: &ID3D11Texture2D, src: &ID3D11Texture2D, bx: &D3D11_BOX, dst: &ID3D11Texture2D, t: Tone) -> bool {
             unsafe {
-                self.ctx.CopySubresourceRegion(&copy, 0, 0, 0, 0, src, 0, Some(bx));
-                self.draw(&self.tone, &copy, dst, (0, 0, w, h), [t.scale, t.peak, t.knee, 0.0], false)
+                self.ctx.CopySubresourceRegion(copy, 0, 0, 0, 0, src, 0, Some(bx));
+                self.draw(&self.tone, copy, dst, (0, 0, bx.right - bx.left, bx.bottom - bx.top), [t.scale, t.peak, t.knee, 0.0], false)
             }
+        }
+
+        /// The HDR picture `tone` converted last, as it came from the screen.
+        pub fn last_hdr(&self) -> Option<ID3D11Texture2D> {
+            self.hdr.as_ref().map(|h| h.0.clone())
         }
 
         /// A video picture (NV12) the encoder can take and the card can draw into.
