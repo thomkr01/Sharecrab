@@ -44,6 +44,7 @@ Linux.
 | `trash` | `can()`, `put(file)` |
 | `notices` | `can()`, `show(title, text, picture, clicked)`, `offer(title, text, buttons, pressed)` |
 | `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |
+| `viewer` | `is_offered()`, `is_offered_for(kinds)`, `offer(kinds)` |
 | `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `Presses`, `Keyboard::give_to(window)` |
 | `around` | `can()`, `can_point()`, `windows()`, `places()`, `front()`, `picture(pointer)`, `list()`, `raise(id)` |
 | `ring` | `can()`, `Ring::new(draw, ended)` |
@@ -88,6 +89,7 @@ because `Clipboard::new()` itself fails if there is none.
 | Window over white and over black | Not possible | A window right behind it |
 | Keyboard for a window | Not needed | `SetInputFocus` |
 | End of the session | Session manager of GNOME, `XSMP` (KDE), else logind; signals | The same (Xfce has `XSMP`) |
+| Files from the file manager | A second `.desktop` file, with their kinds | The same |
 
 ## The end of the session
 

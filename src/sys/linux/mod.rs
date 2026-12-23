@@ -137,8 +137,6 @@ const LEFT_OUT: &[&str] = &[
     "Never take me out of fullscreen games",
     // The model that removes a background runs on the processor.
     "Use the graphics card",
-    // The desktop chooses what opens a file.
-    "Use the built-in viewer",
 ];
 
 /// Whether a setting, a step or a tool with this name works here.

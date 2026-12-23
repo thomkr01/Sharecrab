@@ -108,9 +108,9 @@ impl App {
     /// General: the window, the viewer, starting with Windows, what's shown after a capture.
     pub(super) fn start_part(&mut self, s: &Settings, cx: &mut Context<Self>) -> Div {
         let help = if crate::install::is_installed_copy() {
-            "Open images and videos here. Turn on to choose file types in Windows. Turn off to remove the viewer from Open with."
+            words::VIEWER_HOW
         } else {
-            "Open images and videos here. Install Sharecrab to use this switch for Windows defaults."
+            words::VIEWER_WHEN_INSTALLED
         };
         let viewer = App::with(cx, |app, on: bool, _, cx| {
             let guide = if !on && crate::install::is_installed_copy() { crate::associations::restore_guide() } else { None };
@@ -118,7 +118,7 @@ impl App {
                 app.viewer_restore = guide;
                 app.edit(cx, |s| s.internal_viewer = on);
             } else {
-                app.toast("Windows could not update the viewer registration. Try again.", true);
+                app.toast(words::VIEWER_TROUBLE, true);
             }
         });
         let guide = self.viewer_restore.as_ref().map(|guide| {

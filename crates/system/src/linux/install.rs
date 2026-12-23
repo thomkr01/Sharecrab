@@ -15,7 +15,7 @@ use ashpd::zbus::{self, Variant, wire::OwnedObjectPath};
 use sha2::{Digest, Sha256};
 use sharecrab_swap::Swap;
 
-use super::{autostart, desktop, folders, secrets};
+use super::{autostart, desktop, folders, secrets, viewer};
 use crate::NoStore;
 
 /// A distribution that packs Sharecrab adds an empty file with this name, seen from
@@ -264,6 +264,7 @@ pub fn uninstall() -> Result<()> {
         return Err(error.context("the sign-ins are still kept, so nothing was removed"));
     }
     autostart::set(false, &places.program)?;
+    viewer::offer(&[])?;
     remove_folder(&places.texts)?;
     remove_folder(&folders.cache)?;
     remove_folder(&folders.state)?;
@@ -279,7 +280,7 @@ fn remove_folder(folder: &Path) -> Result<()> {
     ignore_missing(fs::remove_dir_all(folder))
 }
 
-fn ignore_missing(done: io::Result<()>) -> Result<()> {
+pub fn ignore_missing(done: io::Result<()>) -> Result<()> {
     match done {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),

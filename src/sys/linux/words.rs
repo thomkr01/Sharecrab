@@ -28,3 +28,6 @@ pub const SCROLL_NOW: &str = "Scroll through the page now";
 pub const SCROLL_LET_GO: &str = "Let go of the button and scroll through the page";
 pub const SCROLL_HOTKEY: &str = "When you're done, press the same hotkey again or click here.";
 pub const SCROLL_COMMAND: &str = "When you're done, start the same capture again or click here.";
+pub const VIEWER_HOW: &str = "Open images and videos here. Turn on to find it under Open with in your file manager, where you choose what opens a file. Turn off to remove it there.";
+pub const VIEWER_WHEN_INSTALLED: &str = "Open images and videos here. Install Sharecrab to find the viewer under Open with too.";
+pub const VIEWER_TROUBLE: &str = "The viewer couldn't be added to Open with, or removed from it. Try again.";

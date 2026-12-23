@@ -240,18 +240,79 @@ pub fn finish_update() {
 }
 
 pub mod associations {
-    //! Opening pictures and videos from the file manager: the desktop's own settings do that.
+    //! Opening pictures and videos from the file manager: Sharecrab is offered for them, and the person
+    //! chooses there, or in the desktop's settings.
+    use crate::viewer::{IMAGES, VIDEOS};
+    use sharecrab_linux::viewer;
+
+    /// The desktop's names for the kinds of files the viewer opens.
+    fn kinds() -> Vec<&'static str> {
+        let mut all: Vec<_> = IMAGES.iter().chain(VIDEOS).flat_map(|ext| kinds_of(ext)).copied().collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// (As they stand in the list that desktops share, shared-mime-info.)
+    fn kinds_of(ext: &str) -> &'static [&'static str] {
+        match ext {
+            "png" => &["image/png"],
+            "apng" => &["image/apng", "image/vnd.mozilla.apng"],
+            "jpg" | "jpeg" | "jfif" => &["image/jpeg"],
+            "bmp" => &["image/bmp"],
+            "gif" => &["image/gif"],
+            "webp" => &["image/webp"],
+            "tif" | "tiff" => &["image/tiff"],
+            "ico" => &["image/vnd.microsoft.icon"],
+            "tga" => &["image/x-tga"],
+            "ppm" => &["image/x-portable-pixmap"],
+            "pgm" => &["image/x-portable-graymap"],
+            "pbm" => &["image/x-portable-bitmap"],
+            "pam" | "pnm" => &["image/x-portable-anymap"],
+            "qoi" => &["image/qoi"],
+            "hdr" => &["image/vnd.radiance"],
+            "exr" => &["image/x-exr"],
+            "dds" => &["image/x-dds"],
+            "svg" => &["image/svg+xml"],
+            "mp4" | "m4v" => &["video/mp4"],
+            "mov" => &["video/quicktime"],
+            "mkv" => &["video/x-matroska"],
+            "3gp" => &["video/3gpp"],
+            "webm" => &["video/webm"],
+            "wmv" => &["video/x-ms-wmv"],
+            "avi" => &["video/vnd.avi", "video/x-msvideo"],
+            "mpg" | "mpeg" => &["video/mpeg"],
+            "m2ts" => &["video/mp2t"],
+            // Desktops have no name for the others ("ff").
+            _ => &[],
+        }
+    }
 
     pub fn registered() -> bool {
-        false
+        viewer::is_offered()
     }
+
     pub fn needs_upgrade() -> bool {
-        false
+        !viewer::is_offered_for(&kinds())
     }
-    pub fn toggle(_: bool) -> bool {
-        true
+
+    /// (Only the installed program can be started from the file manager.)
+    pub fn toggle(on: bool) -> bool {
+        if !super::is_installed_copy() {
+            return true;
+        }
+        let done = viewer::offer(&if on { kinds() } else { Vec::new() });
+        done.inspect_err(|e| crate::applog::line(&format!("Error: the viewer couldn't be offered for files: {e:#}"))).is_ok()
     }
+
     pub fn restore_guide() -> Option<String> {
         None
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn each_kind_of_file_has_a_name() {
+        let without: Vec<_> = IMAGES.iter().chain(VIDEOS).filter(|ext| kinds_of(ext).is_empty()).collect();
+        assert_eq!(without, [&"ff"]);
     }
 }

@@ -25,6 +25,7 @@ pub mod secrets;
 pub mod sound;
 pub mod trash;
 pub mod tray;
+pub mod viewer;
 pub mod wheel;
 pub mod windows;
 
