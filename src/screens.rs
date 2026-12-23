@@ -289,6 +289,7 @@ pub fn icon(a: Action) -> &'static str {
         Action::RegionLive => "\u{F407}",
         Action::ClipboardPreview => "\u{E77F}",
         Action::VideoConverter => "\u{E8AB}",
+        Action::SaveReplay => "\u{E81C}",
         Action::PinRegion => "\u{E718}",
         Action::AnalyzeImage => "\u{E9D9}",
         _ => "\u{E700}",

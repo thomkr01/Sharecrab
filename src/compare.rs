@@ -1884,8 +1884,8 @@ mod tests {
     fn feature_list_is_sharexs_whole_list() {
         // ShareX 22.4's HotkeyType has 85 values: None plus these 84.
         assert_eq!(FEATURES.len(), 84);
-        // Every action Sharecrab can put on a hotkey is mapped from ShareX's.
-        for a in crate::settings::Action::ALL {
+        // Every action Sharecrab can put on a hotkey is mapped from ShareX's, but for its own.
+        for a in crate::settings::Action::ALL.into_iter().filter(|a| *a != crate::settings::Action::SaveReplay) {
             let mapped = FEATURES
                 .iter()
                 .filter(|f| f.1 == Has::Hotkey)

@@ -69,10 +69,11 @@ pub enum Action {
     ClipboardPreview,
     BorderlessPicker,
     VideoConverter,
+    SaveReplay,
 }
 
 impl Action {
-    pub const ALL: [Action; 47] = [
+    pub const ALL: [Action; 48] = [
         Action::Region,
         Action::Fullscreen,
         Action::ActiveWindow,
@@ -120,6 +121,7 @@ impl Action {
         Action::ClipboardPreview,
         Action::BorderlessPicker,
         Action::VideoConverter,
+        Action::SaveReplay,
     ];
 
     pub fn label(self) -> &'static str {
@@ -171,6 +173,7 @@ impl Action {
             Action::ClipboardPreview => "Upload from clipboard, shown first",
             Action::BorderlessPicker => "Choose windows to make borderless",
             Action::VideoConverter => "Video converter",
+            Action::SaveReplay => "Save the replay (the last seconds)",
         }
     }
 
@@ -432,6 +435,18 @@ pub struct Settings {
     /// Wait this long before recording, and stop by itself after this long (0 = off).
     pub record_delay_secs: u32,
     pub record_length_secs: u32,
+    /// Replay: the last seconds of the main screen stay in memory, to save them afterwards.
+    pub replay: bool,
+    /// How many: 15, 30 or 60.
+    pub replay_seconds: u32,
+    /// Replay hears the microphone too. (One chosen for recordings doesn't switch this on.)
+    pub replay_mic: bool,
+    /// Replay's hotkey was added, the first time it was switched on.
+    pub replay_hotkey_added: bool,
+    /// Only in the file: where replay's action stands in `hotkeys` and `toolbar_actions`. A Sharecrab
+    /// from before replay reads nothing of settings with an action it doesn't know.
+    pub replay_rows: Vec<(usize, Hotkey)>,
+    pub replay_buttons: Vec<usize>,
     /// Stats page: diagrams shown first (in this order), not shown, and columns (0 = as many as fit).
     pub stats_pinned: Vec<String>,
     pub stats_hidden: Vec<String>,
@@ -804,6 +819,12 @@ impl Default for Settings {
             record_bar: true,
             record_delay_secs: 0,
             record_length_secs: 0,
+            replay: false,
+            replay_seconds: 30,
+            replay_mic: false,
+            replay_hotkey_added: false,
+            replay_rows: Vec::new(),
+            replay_buttons: Vec::new(),
             stats_pinned: Vec::new(),
             stats_hidden: Vec::new(),
             stats_columns: 0,
@@ -921,6 +942,10 @@ pub fn default_hotkeys() -> Vec<Hotkey> {
 
 fn text_hotkey() -> Hotkey {
     Hotkey::new(Action::Ocr, true, true, false, VK_SNAPSHOT)
+}
+
+pub fn replay_hotkey() -> Hotkey {
+    Hotkey::new(Action::SaveReplay, true, false, true, 0x79) // F10
 }
 
 /// The folder is Sharecrab's own screenshots folder, or a link (junction) that leads there.
@@ -1058,7 +1083,7 @@ impl Settings {
     /// The settings in a file and its text. If the file is missing or damaged, the
     /// last good copy.
     fn read(path: &Path) -> Option<(Settings, String)> {
-        let parsed = |t: String| serde_json::from_str::<Settings>(&t).ok().map(|s| (s, t));
+        let parsed = |t: String| serde_json::from_str::<Settings>(&t).ok().map(|s| (s.from_file(), t));
         std::fs::read_to_string(path).ok().and_then(parsed).or_else(|| crate::backup::last_good(path).and_then(parsed))
     }
 
@@ -1138,6 +1163,20 @@ impl Settings {
         true
     }
 
+    /// Switch replay on or off. The first time on, its hotkey is added: without keys when they are in
+    /// use, here or in another program (`free` asks Windows).
+    pub fn set_replay(&mut self, on: bool, free: fn(&Hotkey) -> bool) {
+        self.replay = on;
+        if !on || std::mem::replace(&mut self.replay_hotkey_added, true) || self.hotkeys.iter().any(|h| h.action == Action::SaveReplay) {
+            return;
+        }
+        let mut new = replay_hotkey();
+        if self.hotkeys.iter().any(|h| h.combo() == new.combo()) || !free(&new) {
+            new.key = 0;
+        }
+        self.hotkeys.push(new);
+    }
+
     /// The custom uploader in use was edited: its entry among the saved ones follows, so another one
     /// can be picked and this one again without losing it.
     pub fn keep_uploader(&mut self, before: &Uploader) {
@@ -1181,12 +1220,32 @@ impl Settings {
         self.write(&Self::path());
     }
 
+    /// With replay's action in the fields of its own.
+    fn for_file(mut self) -> Settings {
+        let new = |a: Action| a == Action::SaveReplay;
+        self.replay_rows = self.hotkeys.iter().cloned().enumerate().filter(|(_, h)| new(h.action)).collect();
+        self.replay_buttons = self.toolbar_actions.iter().enumerate().filter(|(_, a)| new(**a)).map(|(i, _)| i).collect();
+        self.hotkeys.retain(|h| !new(h.action));
+        self.toolbar_actions.retain(|a| !new(*a));
+        self
+    }
+
+    fn from_file(mut self) -> Settings {
+        for (i, h) in std::mem::take(&mut self.replay_rows) {
+            self.hotkeys.insert(i.min(self.hotkeys.len()), h);
+        }
+        for i in std::mem::take(&mut self.replay_buttons) {
+            self.toolbar_actions.insert(i.min(self.toolbar_actions.len()), Action::SaveReplay);
+        }
+        self
+    }
+
     /// Whether the file holds them now.
     fn write(&self, path: &Path) -> bool {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let Ok(text) = serde_json::to_string_pretty(self) else { return false };
+        let Ok(text) = serde_json::to_string_pretty(&self.clone().for_file()) else { return false };
         let old = std::fs::read_to_string(path).unwrap_or_default();
         if old == text {
             return true; // nothing changed
@@ -1345,6 +1404,44 @@ mod tests {
         // Settings saved by the version with 6,000: automatic now, and 10,000 again without it.
         let old: Settings = serde_json::from_str(r#"{"native_bitrate_kbps": 6000}"#).unwrap();
         assert!(old.auto_bitrate && !old.bitrate_restored);
+    }
+
+    /// Nothing listens or records until it's switched on, also with settings from before.
+    #[test]
+    fn replay_is_off_until_it_is_switched_on() {
+        let old: Settings = serde_json::from_str(r#"{"record_mic": "My microphone", "record_desktop_audio": true}"#).unwrap();
+        for mut s in [Settings::default(), old] {
+            assert!(!s.replay && !s.replay_mic && s.replay_seconds == 30);
+            let before = s.hotkeys.clone();
+            s.set_replay(false, |_| true);
+            assert_eq!(s.hotkeys, before);
+            s.set_replay(true, |_| true);
+            assert!(s.replay && !s.replay_mic);
+            assert_eq!(s.hotkeys.last().map(|h| h.text()), Some("Ctrl + Shift + F10".into()));
+            // Removed later, it stays away.
+            s.hotkeys.pop();
+            s.set_replay(false, |_| true);
+            s.set_replay(true, |_| true);
+            assert_eq!(s.hotkeys, before);
+        }
+        // Keys that do something else keep doing it: replay's are to be chosen.
+        let mut s = Settings::default();
+        s.set_replay(true, |_| false);
+        assert_eq!(s.hotkeys.last().map(|h| (h.action, h.key)), Some((Action::SaveReplay, 0)));
+    }
+
+    /// An older Sharecrab can still read the file, and nothing changes its place in this one.
+    #[test]
+    fn replays_action_is_kept_apart_in_the_file() {
+        let mut s = Settings::default();
+        s.hotkeys.insert(1, replay_hotkey());
+        s.toolbar_actions.insert(0, Action::SaveReplay);
+        s.toolbar_actions.push(Action::SaveReplay);
+        let file = serde_json::to_value(s.clone().for_file()).unwrap();
+        assert!(!format!("{}{}", file["hotkeys"], file["toolbar_actions"]).contains("SaveReplay"));
+        let back = serde_json::from_value::<Settings>(file).unwrap().from_file();
+        assert_eq!((&back.hotkeys, &back.toolbar_actions), (&s.hotkeys, &s.toolbar_actions));
+        assert!(back.replay_rows.is_empty() && back.replay_buttons.is_empty());
     }
 
     #[test]
