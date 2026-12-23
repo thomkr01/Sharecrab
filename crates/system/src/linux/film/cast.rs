@@ -663,7 +663,7 @@ fn beside(kind: u32, size: Value) -> Result<Vec<u8>> {
     })
 }
 
-fn bytes(object: Object) -> Result<Vec<u8>> {
+pub fn bytes(object: Object) -> Result<Vec<u8>> {
     let bytes = std::io::Cursor::new(Vec::new());
     Ok(PodSerializer::serialize(bytes, &Value::Object(object))?
         .0

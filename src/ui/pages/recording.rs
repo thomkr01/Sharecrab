@@ -4,7 +4,7 @@ use super::*;
 
 // ------------------------------------------------------------- screen recording
 
-/// Cameras Windows knows, kept for this run (looked up when the webcam is switched on; no camera
+/// Cameras the system knows, kept for this run (looked up when the webcam is switched on; no camera
 /// is started for that).
 pub(super) static CAMS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
 

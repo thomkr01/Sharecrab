@@ -1,6 +1,7 @@
-//! The webcam in recordings, through Windows' own video system (Media Foundation). One thread
-//! reads the camera and shrinks its newest picture to the size it's shown at (averaging all the
-//! pixels that fall together, so nothing is thrown away); the recorder lays it over each frame.
+//! The webcam in recordings: on Windows through its own video system (Media Foundation), on Linux
+//! through sys/linux/webcam.rs. One thread reads the camera and shrinks its newest picture to the
+//! size it's shown at (averaging all the pixels that fall together, so nothing is thrown away); the
+//! recorder lays it over each frame.
 
 use crate::capture::Rect;
 use crate::settings::Corner;
@@ -51,6 +52,19 @@ pub fn place(plan: &CamPlan, size: (u32, u32), rec: (u32, u32)) -> (u32, u32) {
     let x = if matches!(plan.corner, Corner::TopLeft | Corner::BottomLeft) { near(rec.0, size.0) } else { far(rec.0, size.0) };
     let y = if matches!(plan.corner, Corner::TopLeft | Corner::TopRight) { near(rec.1, size.1) } else { far(rec.1, size.1) };
     (x, y)
+}
+
+/// Which of a camera's modes (width, height, pictures a second) is used for a recording of `area`:
+/// fluid first (24 a second or more), then the smallest that's at least as big as it's shown, or the
+/// biggest there is. Of equal ones the first.
+pub fn best_mode(plan: &CamPlan, area: Rect, modes: impl IntoIterator<Item = (u32, u32, f64)>) -> Option<usize> {
+    let want = shown_size(plan, (16, 9), (area.w as u32, area.h as u32)).0;
+    let rank = |(w, h, fps): (u32, u32, f64)| {
+        let (big, pixels) = (w >= want, w as i64 * h as i64);
+        (fps >= 23.9, big, if big { -pixels } else { pixels })
+    };
+    let ranks = modes.into_iter().map(rank).enumerate();
+    ranks.reduce(|best, next| if next.1 > best.1 { next } else { best }).map(|(at, _)| at)
 }
 
 /// The camera's picture (top-down B,G,R,X) as it's shown.
@@ -404,24 +418,16 @@ mod win {
         }
         let reader = MFCreateSourceReaderFromMediaSource(source, attrs.as_ref())?;
         let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-        // The camera mode: fluid first (24 a second or more), then the smallest that's at least
-        // as big as it's shown, or the biggest there is.
-        let want = shown_size(plan, (16, 9), (area.w as u32, area.h as u32)).0;
-        let mut best: Option<((bool, bool, i64), IMFMediaType)> = None;
+        let (mut modes, mut types) = (Vec::new(), Vec::new());
         let mut i = 0;
         while let Ok(t) = reader.GetNativeMediaType(stream, i) {
             i += 1;
             let (Ok(size), Ok(rate)) = (t.GetUINT64(&MF_MT_FRAME_SIZE), t.GetUINT64(&MF_MT_FRAME_RATE)) else { continue };
-            let (w, h) = ((size >> 32) as i64, (size & 0xFFFF_FFFF) as i64);
-            let fps = (rate >> 32) as f64 / ((rate & 0xFFFF_FFFF) as f64).max(1.0);
-            let big = w >= want as i64;
-            let rank = (fps >= 23.9, big, if big { -(w * h) } else { w * h });
-            if best.as_ref().is_none_or(|(b, _)| rank > *b) {
-                best = Some((rank, t));
-            }
+            modes.push(((size >> 32) as u32, size as u32, (rate >> 32) as f64 / (rate as u32 as f64).max(1.0)));
+            types.push(t);
         }
-        if let Some((_, t)) = &best {
-            let _ = reader.SetCurrentMediaType(stream, None, t);
+        if let Some(at) = best_mode(plan, area, modes) {
+            let _ = reader.SetCurrentMediaType(stream, None, &types[at]);
         }
         let out = MFCreateMediaType()?;
         out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -484,6 +490,20 @@ mod tests {
                 assert!(s.0 + a.0 <= rec.0 && s.1 + a.1 <= rec.1, "{s:?} at {a:?} in {rec:?}");
             }
         }
+    }
+
+    #[test]
+    fn camera_modes() {
+        let area = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let best = |width: u32, modes: &[(u32, u32, f64)]| best_mode(&CamPlan { width, ..plan() }, area, modes.iter().copied());
+        // Shown 384 pixels wide: the smallest that's enough, and fluid before sharp.
+        let modes = [(1920, 1080, 30.0), (640, 480, 30.0), (640, 360, 30.0), (320, 240, 30.0), (480, 270, 10.0)];
+        assert_eq!(best(20, &modes), Some(2));
+        assert_eq!(best(100, &modes), Some(0));
+        // None is enough: the biggest. Equal ones: the first.
+        assert_eq!(best(100, &modes[1..]), Some(0));
+        assert_eq!(best(20, &[(640, 480, 5.0), (640, 480, 30.0), (640, 480, 60.0)]), Some(1));
+        assert_eq!(best(20, &[]), None);
     }
 
     #[test]

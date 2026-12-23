@@ -6,6 +6,7 @@ pub mod autostart;
 pub mod backdrop;
 pub mod behind;
 pub mod blur;
+pub mod camera;
 pub mod clipboard;
 pub mod drag;
 pub mod film;

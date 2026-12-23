@@ -29,6 +29,7 @@ Linux.
 | `film` | `can()`, `open(screens, pointer)`, then for each screen `look()` and `read(part, into, stride)` |
 | `behind` | `can()`, `Watch::new(window, around, waker)`, then `next()` |
 | `blur` | `can()` |
+| `camera` | `names()`, `read(name, best, stop, each)` |
 | `wheel` | `can()`, `Wheel::new(screen)`, `pointer()`, `point_at(x, y)`, `turn(steps, sideways)`, `held()` |
 | `outline` | `can()`, `Outline::new(screen, colours, thick)`, `show(part)` |
 | `keys` | `can()`, `listen(keys, heard)` |
@@ -68,6 +69,7 @@ because `Clipboard::new()` itself fails if there is none.
 | Film of a screen | Desktop portal: `ScreenCast`, kept open. Not for Sway | Not made |
 | What is behind our window | KDE from Plasma 6.6: `zkde_screencast`, without our own windows. Sway from 1.12: `ext-image-copy-capture` of each window, and the wallpaper | Pictures of the windows (`Composite`, `Damage`, `RENDER`) |
 | Blur behind our window | From the desktop, where it has it | Not made |
+| Camera | The kernel (V4L2), else PipeWire | The same |
 | Wheel and pointer | `wlr-virtual-pointer` | `XTEST` |
 | Outline around a part | `wlr-layer-shell` with subsurfaces | Window with a hole (`SHAPE`) |
 | Hotkeys | Desktop portal: `GlobalShortcuts` | `GrabKey` |
@@ -145,6 +147,13 @@ The portal knows an app by its `.desktop` file. The file must have the name
 `io.github.thomkr01.Sharecrab.desktop`, and it must be in
 `~/.local/share/applications` or in a system folder. Without it there are no
 hotkeys on Wayland.
+
+Most cameras are read from the kernel. That works on every desktop, without a
+service, and the kernel says why a camera cannot be opened. The desktop portal
+has a way too, but it gives the same pictures with fewer answers. Some laptops
+have a camera of which the kernel gives only the raw data of the sensor.
+PipeWire makes pictures of that, so its cameras are used for these. A camera is
+on only while `read()` runs.
 
 ## Limits
 

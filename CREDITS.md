@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (604)
+## Libraries (606)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -256,6 +256,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [libspa-sys](https://gitlab.freedesktop.org/pipewire/pipewire-rs) | 0.10.1 | MIT | The authors of libspa-sys |
 | [linebender_resource_handle](https://github.com/linebender/raw_resource_handle) | 0.1.1 | Apache-2.0 OR MIT | The authors of linebender_resource_handle |
 | [linux-raw-sys](https://github.com/sunfishcode/linux-raw-sys) | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | The authors of linux-raw-sys |
+| [linuxvideo](https://github.com/SludgePhD/LinuxVideo.git) | 0.3.5 | 0BSD | The authors of linuxvideo |
 | [litemap](https://github.com/unicode-org/icu4x) | 0.8.3 | Unicode-3.0 | Copyright © 2020-2024 Unicode, Inc |
 | [litrs](https://github.com/LukasKalbertodt/litrs) | 1.1.0 | MIT OR Apache-2.0 | Copyright (c) 2020 Project Developers |
 | [lock_api](https://github.com/Amanieu/parking_lot) | 0.4.14 | MIT OR Apache-2.0 | Copyright (c) 2016 The Rust Project Developers |
@@ -509,6 +510,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [unicode-vo](https://github.com/RazrFalcon/unicode-vo) | 0.1.0 | MIT OR Apache-2.0 | Copyright (c) 2018 Reizner Evgeniy |
 | [unicode-width](https://github.com/unicode-rs/unicode-width) | 0.2.3 | MIT OR Apache-2.0 | Copyright (c) 2015 The Rust Project Developers |
 | [untrusted](https://github.com/briansmith/untrusted) | 0.9.0 | ISC | Copyright 2015-2016 Brian Smith |
+| [uoctl](https://github.com/SludgePhD/uoctl) | 1.0.2 | 0BSD | The authors of uoctl |
 | [ureq](https://github.com/algesten/ureq) | 3.5.2 | MIT OR Apache-2.0 | Copyright (c) 2019 Martin Algesten |
 | [ureq-proto](https://github.com/algesten/ureq-proto) | 0.7.1 | MIT OR Apache-2.0 | Copyright 2022 Martin Algesten |
 | [url](https://github.com/servo/rust-url) | 2.5.9 | MIT OR Apache-2.0 | Copyright (c) 2013-2025 The rust-url developers |

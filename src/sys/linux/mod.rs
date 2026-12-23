@@ -127,8 +127,6 @@ const LEFT_OUT: &[&str] = &[
     // Not made yet for recordings.
     "HDR screens",
     "Replay",
-    "Webcam",
-    "Webcam in recordings",
     // There is one kind of video here: no H.265 to choose.
     #[cfg(not(feature = "hevc"))]
     "Video",
