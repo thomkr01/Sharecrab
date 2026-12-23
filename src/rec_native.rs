@@ -433,7 +433,22 @@ pub(crate) mod mf {
         /// Turns pictures from memory into video pictures on the graphics card.
         feeder: Option<std::cell::RefCell<Feeder>>,
         /// The graphics card handed to Windows' video pipeline (kept alive with it).
-        _gpu: Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, IMFDXGIDeviceManager)>,
+        _gpu: Option<IMFDXGIDeviceManager>,
+        _trim: Option<Trim>,
+    }
+
+    /// Give the graphics driver's spare memory back when this is dropped: after the last encoder it
+    /// would keep some 250 MB until the program ends. (Keep it as a struct's last field: what used
+    /// the device has to be gone by then.)
+    pub struct Trim(pub windows::Win32::Graphics::Direct3D11::ID3D11Device);
+
+    impl Drop for Trim {
+        fn drop(&mut self) {
+            use windows::core::Interface;
+            if let Ok(d) = self.0.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>() {
+                unsafe { d.Trim() };
+            }
+        }
     }
 
     /// Pictures from memory, converted on the graphics card.
@@ -1029,6 +1044,8 @@ pub(crate) mod mf {
             audio_tracks: usize,
             setup: Setup,
         ) -> Result<Writer, String> {
+            // (First, so that it's last to go when the encoder can't start.)
+            let trim = gpu.as_ref().map(|g| Trim(g.0.clone()));
             unsafe {
                 let mut attrs: Option<IMFAttributes> = None;
                 MFCreateAttributes(&mut attrs, 5).map_err(|e| e.to_string())?;
@@ -1080,7 +1097,7 @@ pub(crate) mod mf {
                 }
                 writer.BeginWriting().map_err(|e| e.to_string())?;
                 let feeder = gpu.as_ref().and_then(|(d, _)| Feeder::new(d, w, h)).map(std::cell::RefCell::new);
-                Ok(Writer { writer, stream, w, h, audio, name, feeder, _gpu: gpu })
+                Ok(Writer { writer, stream, w, h, audio, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim })
             }
         }
 
@@ -2446,7 +2463,6 @@ fn record_direct(
 /// the graphics card and become a video picture there. Recordings and replay use it.
 #[cfg(windows)]
 pub struct Direct {
-    d: Duplicator,
     size: (u32, u32),
     cursor: bool,
     highlight: bool,
@@ -2462,6 +2478,8 @@ pub struct Direct {
     ring_held: Option<bool>,
     stood_in: bool,
     stand_in_at: Option<Instant>,
+    d: Duplicator,
+    _trim: mf::Trim,
 }
 
 /// The pointer is drawn into a square of this size.
@@ -2492,7 +2510,6 @@ impl Direct {
             return Err("the graphics card can't make video pictures here".into());
         }
         Ok(Direct {
-            d,
             size: (w, h),
             cursor,
             highlight: extras.highlight,
@@ -2507,6 +2524,8 @@ impl Direct {
             ring_held: None,
             stood_in: false,
             stand_in_at: None,
+            _trim: mf::Trim(d.device.clone()),
+            d,
         })
     }
 
