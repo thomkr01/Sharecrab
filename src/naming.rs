@@ -79,20 +79,28 @@ pub fn unix_time() -> u64 {
 static SEED: AtomicU64 = AtomicU64::new(0);
 
 pub fn random_u64() -> u64 {
-    let mut s = SEED.load(Ordering::Relaxed);
-    if s == 0 {
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0x9E3779B97F4A7C15);
-        s = t ^ (std::process::id() as u64).rotate_left(32) ^ 0x9E3779B97F4A7C15;
-    }
     // xorshift64*
-    s ^= s >> 12;
-    s ^= s << 25;
-    s ^= s >> 27;
-    SEED.store(s, Ordering::Relaxed);
-    s.wrapping_mul(0x2545F4914F6CDD1D)
+    let next = |mut s: u64| {
+        if s == 0 {
+            let t = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0x9E3779B97F4A7C15);
+            s = t ^ (std::process::id() as u64).rotate_left(32) ^ 0x9E3779B97F4A7C15;
+        }
+        s ^= s >> 12;
+        s ^= s << 25;
+        s ^ (s >> 27)
+    };
+    // (Taken and put back in one step: else two threads can get the same number.)
+    let mut s = SEED.load(Ordering::Relaxed);
+    loop {
+        let n = next(s);
+        match SEED.compare_exchange_weak(s, n, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return n.wrapping_mul(0x2545F4914F6CDD1D),
+            Err(now) => s = now,
+        }
+    }
 }
 
 fn random_from(set: &[u8], n: usize) -> String {
@@ -245,6 +253,16 @@ pub fn expand_folder(pattern: &str, at: Option<Taken>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two threads that ask at the same time don't get the same number: names and ids are made of it.
+    #[test]
+    fn random_on_several_threads() {
+        let all: Vec<u64> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..8).map(|_| s.spawn(|| (0..10_000).map(|_| random_u64()).collect::<Vec<_>>())).collect();
+            threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(all.iter().collect::<std::collections::HashSet<_>>().len(), all.len());
+    }
 
     #[test]
     fn random_names() {
