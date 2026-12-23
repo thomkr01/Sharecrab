@@ -121,8 +121,14 @@ pub fn picture(pointer: bool) -> Result<Vec<Picture>> {
         bail!("no screen is on");
     }
     let pointer = if pointer {
-        connection.xfixes_query_version(5, 0)?.reply()?;
-        Some(connection.xfixes_get_cursor_image()?.reply()?)
+        let read = || -> Result<GetCursorImageReply> {
+            connection.xfixes_query_version(5, 0)?.reply()?;
+            Ok(connection.xfixes_get_cursor_image()?.reply()?)
+        };
+        // (A server can be without one, such as for touch only.)
+        read()
+            .inspect_err(|error| log::info!("a picture without the pointer: {error:#}"))
+            .ok()
     } else {
         None
     };
