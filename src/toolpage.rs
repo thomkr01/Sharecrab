@@ -1,4 +1,4 @@
-//! The Image and file tools page: pick a tool, pick files, run.
+//! The Image and file tools page: pick a tool, pick files (from the gallery or the disk), run.
 //! The work happens on a background thread; results are saved as new files beside the originals.
 //! The page is made of the same cards as Settings.
 
@@ -7,7 +7,7 @@ use crate::icons::{geo::*, *};
 use crate::imgtools as it;
 use crate::settings::Settings;
 use crate::thumbs::Thumbs;
-use crate::ui::{action_row, ask, card_below, card_box, card_head, card_switch, file_line, human_size, preview, App, CARD_GAP, CARD_INDENT, CARD_ROUND};
+use crate::ui::{action_row, ask, card_below, card_box, card_head, card_switch, file_line, human_size, preview, App, Picking, CARD_GAP, CARD_INDENT, CARD_ROUND};
 use gpui::{canvas, div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App as Cx, Context, Div, ElementId, MouseButton, Window};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
@@ -121,6 +121,19 @@ impl Tool {
         }
     }
 
+    /// What it works on, as in "Pick a video".
+    pub(crate) fn takes_name(self) -> &'static str {
+        if self.video() {
+            "a video"
+        } else if self == Tool::GifTrim {
+            "a GIF"
+        } else if self.one_file() {
+            "a file"
+        } else {
+            "pictures"
+        }
+    }
+
     fn icon(self) -> &'static str {
         if self.video() || self == Tool::GifTrim {
             "\u{E714}"
@@ -215,6 +228,8 @@ struct Outcome {
 pub struct ToolPage {
     pub tool: Tool,
     files: Vec<PathBuf>,
+    /// The gallery in place of the page, to pick from.
+    pub picking: Option<Picking>,
     /// Size and measures of the files shown, read once.
     known: std::collections::HashMap<PathBuf, (u64, Option<(u32, u32)>)>,
     w: u32,
@@ -265,6 +280,7 @@ impl Default for ToolPage {
         ToolPage {
             tool: Tool::Resize,
             files: Vec::new(),
+            picking: None,
             known: Default::default(),
             w: 1280,
             h: 0,
@@ -368,11 +384,14 @@ impl ToolPage {
         card_box().child(row().gap(px(CARD_GAP)).child(card_head(self.tool.icon(), self.tool.label(), self.tool.about())).child(which))
     }
 
-    /// The chosen files, and the button to choose them.
+    /// The chosen files, and the two ways to choose: from the gallery and from the disk.
     fn file_card(&mut self, thumbs: &mut Thumbs, scale: f32, cx: &mut Context<App>) -> Div {
         let tool = self.tool;
         let folder = tool == Tool::FolderList;
-        let buttons = row().flex_none().child(self.choose(cx));
+        let pick = (!folder).then(|| {
+            btn("Pick from gallery").click(act(cx, ToolPage::pick))
+        });
+        let buttons = row().flex_none().children(pick).child(self.choose(cx));
         match self.files.len() {
             0 => {
                 let title = if folder { "No folder chosen" } else if tool.one_file() { "No file chosen" } else { "No files chosen" };
@@ -711,6 +730,7 @@ impl ToolPage {
     /// The files to work on, in place of those chosen before.
     pub fn set_files(&mut self, files: Vec<PathBuf>) {
         self.files = files;
+        self.picking = None;
         self.known.clear();
         self.keep_one();
     }
@@ -720,6 +740,11 @@ impl ToolPage {
         if self.tool.one_file() && self.files.len() > 1 {
             self.files.drain(..self.files.len() - 1);
         }
+    }
+
+    /// The gallery comes up in place of the page.
+    pub fn pick(&mut self) {
+        self.picking = Some(Picking { tool: self.tool, filter: String::new(), chosen: Vec::new() });
     }
 
     pub fn run(&mut self, wake: Wake) {

@@ -697,12 +697,14 @@ impl App {
                 if let Some(t) = p[6..].parse::<usize>().ok().and_then(|i| crate::toolpage::Tool::ALL.get(i)) {
                     app.tool_page.tool = *t;
                 }
-                // With files chosen ("a;b"), or with the button pressed.
+                // With files chosen ("a;b"), the gallery up to pick from, or the button pressed.
                 if let Ok(f) = std::env::var("SHARECRAB_PREVIEW_FILES") {
                     app.tool_page.set_files(f.split(';').map(PathBuf::from).collect());
                 }
-                if std::env::var("SHARECRAB_PREVIEW_LOOK").as_deref() == Ok("run") {
-                    app.tool_page.run(app.shared.wake.clone());
+                match std::env::var("SHARECRAB_PREVIEW_LOOK").as_deref() {
+                    Ok("pick") => app.tool_page.pick(),
+                    Ok("run") => app.tool_page.run(app.shared.wake.clone()),
+                    _ => {}
                 }
             }
             Ok("dest-cloud") => {
@@ -1612,6 +1614,14 @@ impl App {
     // ------------------------------------------------------------- right side
 
     /// Open a page in the main area (the menu item's own place).
+    /// The tools page with this video chosen for the converter.
+    fn convert_video(&mut self, video: PathBuf) {
+        self.tool_page.tool = crate::toolpage::Tool::VideoConvert;
+        self.tool_page.picking = None;
+        self.tool_page.set_files(vec![video]);
+        self.go(Page::Tools);
+    }
+
     fn go(&mut self, page: Page) {
         if page == self.page {
             return;
@@ -1702,6 +1712,10 @@ impl App {
         match k.key.as_str() {
             "left" | "right" if k.modifiers.alt => self.turn(k.key == "right", cx),
             "browserback" | "back" => self.turn(false, cx),
+            "escape" if self.picking_files() => {
+                self.tool_page.picking = None;
+                cx.notify();
+            }
             "escape" if self.page != Page::Home && !self.dialog_open() => {
                 self.go_back();
                 cx.notify();
@@ -1909,7 +1923,13 @@ impl App {
             let stop = btn("Stop").id("stop-moving").enabled(!stops).click(move |_, _| c.stop.store(true, Relaxed));
             row().flex_none().justify_between().px(px(12.0)).py(px(4.0)).mr(px(8.0)).mb(px(8.0)).rounded(px(6.0)).bg(p.tile).child(text(says)).child(stop)
         });
-        let body = if self.page == Page::Home { self.gallery(s, window, cx) } else { self.page_view(s, window, cx) };
+        let body = if self.page == Page::Home {
+            self.gallery(s, window, cx)
+        } else if self.picking_files() {
+            self.pick_view(s, window, cx)
+        } else {
+            self.page_view(s, window, cx)
+        };
         div().flex().flex_col().size_full().min_h_0().children(stop).children(waits).children(moves).child(div().flex_1().min_h_0().w_full().child(body)).into_any_element()
     }
 
@@ -4048,7 +4068,9 @@ pub(crate) mod capture_review {
     }
 }
 
+mod gallerypick;
 mod parts;
+pub use gallerypick::Picking;
 use parts::{bar_button, page_bar, under_bar, with_length};
 pub(crate) use parts::{action_row, file_line, preview};
 
@@ -4702,6 +4724,7 @@ mod home {
                 does("Pin to screen", |app, it, cx| app.pin_file(Path::new(&it.path), cx)).enabled(picture),
                 does("Show link as QR code", |app, it, cx| app.show_qr(QrView::new(it.url.clone(), false), cx)).enabled(online),
                 does("Read text (OCR)", |app, it, cx| app.ocr_file(Path::new(&it.path), cx)).enabled(picture),
+                does("Convert\u{2026}", |app, it, _| app.convert_video(PathBuf::from(&it.path))).enabled(exists && crate::videothumb::is_video(Path::new(&it.path))),
                 does("Copy file path", |app, it, _| { app.copy(&it.path, "File path copied"); }),
                 does(if online { "Copy link" } else { "Copy link (file location)" }, |app, it, _| { app.copy(if it.url.is_empty() { &it.path } else { &it.url }, "Link copied"); }).enabled(online || exists),
                 does(if online { "Open link" } else { "Open link (show in folder)" }, |_, it, _| if it.url.is_empty() { tasks::show_in_folder(Path::new(&it.path)) } else { tasks::open_url(&it.url) }).enabled(online || exists),
