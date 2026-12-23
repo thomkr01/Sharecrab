@@ -208,6 +208,7 @@ const COMMANDS: &[(&str, Action)] = &[
     ("sharecrab --pin none", Action::ClosePins),
     ("sharecrab --show toolbar", Action::ActionsToolbar),
     ("sharecrab --show ruler", Action::RulerBar),
+    ("sharecrab --show tray-menu", Action::TrayMenu),
     ("sharecrab --window on-top", Action::TopMost),
     ("sharecrab --window borderless", Action::Borderless),
 ];
@@ -464,7 +465,13 @@ fn add_tray(shared: &Arc<Shared>) -> Option<tray::Shown> {
     if tray::can() != Can::Yes {
         return None;
     }
-    let shown = tray::show(&tray_icon(), &tray_tip(), tray_menu(shared), |chosen| match chosen {
+    let shown = tray::show(&tray_icon(), &tray_tip(), tray_menu(shared), chosen);
+    shown.inspect_err(|e| crate::applog::line(&format!("Error: no tray icon: {e:#}"))).ok()
+}
+
+/// A line of the tray menu was chosen.
+fn chosen(id: &str) {
+    match id {
         "open" => run(Action::OpenMainWindow, false),
         "exit" => run(Action::Exit, false),
         id => {
@@ -472,8 +479,7 @@ fn add_tray(shared: &Arc<Shared>) -> Option<tray::Shown> {
                 run(action, false);
             }
         }
-    });
-    shown.inspect_err(|e| crate::applog::line(&format!("Error: no tray icon: {e:#}"))).ok()
+    }
 }
 
 fn renew(shared: &Arc<Shared>, icon: &Option<tray::Shown>) {
@@ -543,12 +549,34 @@ fn tray_menu(shared: &Arc<Shared>) -> Vec<(String, String)> {
     first.into_iter().chain(recording).chain(rest).flatten().collect()
 }
 
-/// The tray menu opens where the desktop says, only with a click.
+static IN_TRAY_MENU: AtomicBool = AtomicBool::new(false);
+
+/// The tray menu is open at the pointer. (The one of the tray icon is the desktop's.)
 pub fn in_tray_menu() -> bool {
-    false
+    IN_TRAY_MENU.load(Ordering::SeqCst)
 }
 
-pub fn show_tray_menu() {}
+/// The same menu at the pointer; once more closes it.
+pub fn show_tray_menu() {
+    let Some(shared) = SHARED.get().filter(|_| super::offers(Action::TrayMenu)) else { return };
+    if IN_TRAY_MENU.swap(true, Ordering::SeqCst) {
+        return super::menu::call_off();
+    }
+    let lines = tray_menu(shared);
+    window::later(move |cx| {
+        cx.spawn(async move |cx| {
+            let texts = lines.iter().map(|l| l.1.clone().into()).collect();
+            let line = super::menu::choose(texts, super::over::last_pointed(), cx).await;
+            IN_TRAY_MENU.store(false, Ordering::SeqCst);
+            if let Some((id, _)) = line.and_then(|i| lines.get(i)) {
+                // The window that had the keyboard before the menu is in front again first.
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                chosen(id);
+            }
+        })
+        .detach();
+    });
+}
 
 // ---------------------------------------------------------------- notices
 
