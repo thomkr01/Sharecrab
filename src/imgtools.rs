@@ -114,7 +114,7 @@ pub(crate) fn is_photo(path: &Path) -> bool {
 /// An iPhone photo as `open` gives it.
 fn photo(path: &Path) -> Result<RgbaImage, String> {
     let (img, colours) = crate::photos::read(path, LIMIT)?;
-    Ok(if matches!(img, DynamicImage::ImageRgba32F(_)) { from_light(img) } else { on_screen(img, colours.as_ref()) })
+    Ok(if matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_)) { from_light(img) } else { on_screen(img, colours.as_ref()) })
 }
 
 /// `open`, in this program and for the kinds the picture library knows.
@@ -185,15 +185,19 @@ pub(crate) fn on_screen(img: DynamicImage, colours: Option<&ColorProfile>) -> Rg
 
 /// Light values (1 is white) as the screen's colours. What's brighter keeps its detail.
 fn from_light(img: DynamicImage) -> RgbaImage {
-    let img = img.into_rgba32f();
-    let peak = img.pixels().flat_map(|p| [p[0], p[1], p[2]]).filter(|v| v.is_finite()).fold(1.0, f32::max);
+    let (w, h) = (img.width(), img.height());
+    // (Without transparency it stays so: a large photo has no room for more.)
+    let (light, step) = match img {
+        DynamicImage::ImageRgb32F(img) => (img.into_raw(), 3),
+        img => (img.into_rgba32f().into_raw(), 4),
+    };
+    let peak = light.chunks_exact(step).flat_map(|p| [p[0], p[1], p[2]]).filter(|v| v.is_finite()).fold(1.0, f32::max);
     let tone = crate::gpu::Tone::picture(peak);
-    let mut out = RgbaImage::new(img.width(), img.height());
-    let row = img.width() as usize * 4;
-    in_bands(&img, &mut out, (row, row), |a, b| {
-        for (a, b) in a.chunks_exact(4).zip(b.chunks_exact_mut(4)) {
+    let mut out = RgbaImage::new(w, h);
+    in_bands(&light, &mut out, (w as usize * step, w as usize * 4), |a, b| {
+        for (a, b) in a.chunks_exact(step).zip(b.chunks_exact_mut(4)) {
             let [r, g, b2] = tone.apply([a[0], a[1], a[2]].map(|v| v.min(peak)));
-            b.copy_from_slice(&[r, g, b2, a[3]].map(|v| (v * 255.0).round() as u8));
+            b.copy_from_slice(&[r, g, b2, a.get(3).map_or(1.0, |a| *a)].map(|v| (v * 255.0).round() as u8));
         }
     });
     out

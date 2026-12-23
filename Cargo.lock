@@ -4710,6 +4710,7 @@ dependencies = [
  "gpui_platform_linux",
  "gpui_platform_windows",
  "heifer",
+ "heifer-hevc-dec",
  "heifer-isobmff",
  "image",
  "jpeg-encoder",

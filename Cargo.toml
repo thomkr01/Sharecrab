@@ -48,10 +48,11 @@ sharecrab-swap = { path = "crates/swap" }
 # Reads iPhone photos (HEIC) where the system can't. The newest version isn't taken by itself.
 heifer = { version = "=1.9.0", default-features = false, features = ["heic"], optional = true }
 heifer-isobmff = { version = "=1.9.0", optional = true }
+heifer-hevc-dec = { version = "=1.9.0", optional = true }
 
 [features]
 # HEIC holds a patented format (HEVC). Without this, nothing of that reader is in the program.
-heic = ["dep:heifer", "dep:heifer-isobmff"]
+heic = ["dep:heifer", "dep:heifer-isobmff", "dep:heifer-hevc-dec"]
 
 [target.'cfg(windows)'.dependencies]
 # WebM: the VP9 encoder and the file.
