@@ -94,7 +94,7 @@ unsafe fn release(obj: *mut c_void) {
 
 /// Drag these files from window `hwnd` until they're dropped somewhere (copied there) or the drag
 /// is called off. Runs Windows' own drag loop, so it returns once the drag is over.
-pub fn files(hwnd: isize, paths: &[PathBuf]) -> Result<Outcome, String> {
+pub async fn files(hwnd: isize, paths: &[PathBuf]) -> Result<Outcome, String> {
     if paths.is_empty() {
         return Err("nothing to drag".into());
     }

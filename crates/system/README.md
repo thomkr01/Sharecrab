@@ -28,6 +28,7 @@ Linux.
 | `screens` | `can()`, `list()`, `picture()` |
 | `keys` | `can()`, `listen(keys, heard)` |
 | `clipboard` | `Clipboard::new()`, `copy(picture)` |
+| `drag` | `can()`, `offer(files)` |
 | `tray` | `can()`, `show(icon, tip, menu, chosen)`, `Shown::renew(icon, tip, menu)` |
 | `folders` | `list()` |
 | `autostart` | `can()`, `is_on()`, `set(on, program)` |
@@ -54,6 +55,7 @@ because `Clipboard::new()` itself fails if there is none.
 | Pictures | Copy from the compositor, else the desktop portal: `ScreenCast`, else `Screenshot` | `GetImage` |
 | Hotkeys | Desktop portal: `GlobalShortcuts` | `GrabKey` |
 | Clipboard | `data-control`, else Xwayland | X11 selection |
+| Drag files out | In GPUI | XDND |
 | Tray | `StatusNotifierItem` | `StatusNotifierItem` |
 | Start with the system | File in `~/.config/autostart` | The same |
 | Secrets | Secret Service (GNOME Keyring, KWallet) | The same |

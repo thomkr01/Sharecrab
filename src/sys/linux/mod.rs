@@ -134,8 +134,6 @@ pub fn shows(name: &str) -> bool {
     match name {
         words::STARTS => autostart::can(),
         "Pin to screen" => offers(Action::PinRegion),
-        // Only a Wayland desktop (`dragout`).
-        "Drag files out" => dragout::can(),
         _ => !LEFT_OUT.contains(&name),
     }
 }

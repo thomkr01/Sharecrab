@@ -185,7 +185,7 @@ fn symbol(name: &str) -> Option<u32> {
     })
 }
 
-fn code_of(connection: &RustConnection, name: &str) -> Result<Option<u8>> {
+pub fn code_of(connection: &RustConnection, name: &str) -> Result<Option<u8>> {
     let symbol = symbol(name).with_context(|| format!("{name} is no key name"))?;
     let (first, last) = (
         connection.setup().min_keycode,

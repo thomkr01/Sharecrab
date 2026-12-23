@@ -234,7 +234,7 @@ impl App {
             it.time,
             human_size(it.bytes),
             if it.url.is_empty() { String::new() } else { format!("\n{}", it.url) },
-            if missing || !crate::sys::shows("Drag files out") { "" } else { "\nDrag it out to copy it into a folder, a chat or anywhere else" }
+            if missing { "" } else { "\nDrag it out to copy it into a folder, a chat or anywhere else" }
         );
         let (this, id, path) = (cx.weak_entity(), it.id, PathBuf::from(&it.path));
         let touch = pad(
@@ -274,7 +274,7 @@ impl App {
             Press::Down if t.button == MouseButton::Right => self.selected = Some(id),
             Press::Drag if self.seen.pressed.is_some_and(|from| (t.at - from).length() > 6.0) => {
                 self.seen.pressed = None;
-                if path.exists() && crate::sys::shows("Drag files out") {
+                if path.exists() {
                     self.drag_out(path.to_path_buf(), cx);
                 }
             }
@@ -289,14 +289,14 @@ impl App {
         cx.notify();
     }
 
-    /// Windows' own drag: dropped on a folder or a program, the file is copied there. It lasts
-    /// until it's dropped and the window is drawn meanwhile, so it starts once the app is free.
+    /// The system's drag: dropped on a folder or a program, the file is copied there. On Windows it
+    /// lasts until it's dropped and the window is drawn meanwhile, so it starts once the app is free.
     pub(super) fn drag_out(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         use crate::dragout::Outcome;
         let hwnd = self.hwnd;
         cx.spawn(async move |this, cx| {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let done = crate::dragout::files(hwnd, &[path]);
+            let done = crate::dragout::files(hwnd, &[path]).await;
             let _ = this.update(cx, |app, cx| {
                 match done {
                     Ok(Outcome::Copied) => app.toast(format!("{name} copied where you dropped it"), false),
