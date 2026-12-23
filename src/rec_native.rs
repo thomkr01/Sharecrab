@@ -522,10 +522,23 @@ pub(crate) mod mf {
     /// profile and low latency, through the same Windows encoder.
     pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false };
 
-    /// Encoder settings for files made without hurry; SHARECRAB_ENC ("qvs=100,b=2,rc=3,q=70,gop=60")
-    /// overrides them for measuring.
-    fn encoder_params() -> Option<IMFAttributes> {
-        let spec = std::env::var("SHARECRAB_ENC").unwrap_or_else(|_| TUNED.to_string());
+    /// The encoder's settings; SHARECRAB_ENC ("qvs=100,b=2,rc=3,q=70,gop=60") overrides them for
+    /// measuring.
+    ///
+    /// A rate that varies freely makes a clip of a screen 30-40 % smaller at the same quality
+    /// (measured on an NVIDIA card); a clip where everything moves stays the same. Fewer key
+    /// pictures save more, but only the converter has them: a recording of a still screen gets two
+    /// pictures a second, so its key pictures would be too far apart to cut at.
+    fn encoder_params(setup: Setup, fps: u32) -> Option<IMFAttributes> {
+        let spec = std::env::var("SHARECRAB_ENC").unwrap_or_else(|_| match (setup.codec, setup.tuned) {
+            (Codec::H264 | Codec::Hevc, true) => format!("{TUNED},rc=2,gop={}", fps * 2),
+            (Codec::Hevc, false) => "rc=2".into(),
+            (_, true) => TUNED.into(),
+            _ => String::new(),
+        });
+        if spec.is_empty() {
+            return None;
+        }
         unsafe {
             let mut a: Option<IMFAttributes> = None;
             MFCreateAttributes(&mut a, 6).ok()?;
@@ -1278,11 +1291,11 @@ pub(crate) mod mf {
                 .map_err(|e| format!("Couldn't create the video file: {e}"))?;
                 // H.264 ends at 4096 pixels a side; bigger recordings are H.265.
                 let big = w.max(h) > 4096 || w as u64 * h as u64 > 9_437_184;
+                let setup = if big && setup.codec == Codec::H264 { Setup { codec: Codec::Hevc, ..setup } } else { setup };
                 let (kind, name, profile) = match setup.codec {
                     Codec::Wmv => (&MFVideoFormat_WMV3, "WMV 9", None),
                     Codec::Hevc => (&MFVideoFormat_HEVC, "H.265", Some(1)),
                     Codec::Av1 => (&MFVideoFormat_AV1, "AV1", None),
-                    Codec::H264 if big => (&MFVideoFormat_HEVC, "H.265", Some(1)),
                     Codec::H264 => (&MFVideoFormat_H264, "H.264", Some(setup.profile)),
                 };
                 let out = video_type(kind, w, h, fps).map_err(|e| e.to_string())?;
@@ -1297,9 +1310,11 @@ pub(crate) mod mf {
                 let input = video_type(&MFVideoFormat_NV12, w, h, fps).map_err(|e| e.to_string())?;
                 input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w).map_err(|e| e.to_string())?;
                 // Encoder settings (ICodecAPI values handed over by the sink writer).
-                let params = if setup.tuned { encoder_params() } else { None };
+                let params = encoder_params(setup, fps);
                 writer
                     .SetInputMediaType(stream, &input, params.as_ref())
+                    // (Not every maker's encoder knows them.)
+                    .or_else(|e| if params.is_some() { writer.SetInputMediaType(stream, &input, None) } else { Err(e) })
                     .map_err(|e| format!("The encoder doesn't accept this size ({w}x{h}): {e}"))?;
                 let mut audio = Vec::new();
                 for _ in 0..audio_tracks {
