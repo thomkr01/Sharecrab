@@ -126,6 +126,7 @@ mod stats_filter;
 mod sharex_import;
 mod tasks;
 mod testimage;
+mod textindex;
 mod thumbs;
 mod toolpage;
 mod ui;
