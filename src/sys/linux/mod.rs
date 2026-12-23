@@ -98,7 +98,6 @@ const LEFT_OUT: &[&str] = &[
     "Borderless windows",
     "Capture windows see-through, with their shadow",
     "Clipboard viewer",
-    "Drag files out",
     "Glass effect",
     "Network monitor",
     "Play capture sound",
@@ -124,6 +123,8 @@ pub fn shows(name: &str) -> bool {
     match name {
         words::STARTS => autostart::can(),
         "Pin to screen" => offers(Action::PinRegion),
+        // Only a Wayland desktop (`dragout`).
+        "Drag files out" => dragout::can(),
         _ => !LEFT_OUT.contains(&name),
     }
 }

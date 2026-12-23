@@ -47,6 +47,12 @@ pub enum Outcome {
 /// and are ignored.
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 
+/// Windows' own drag starts when the pointer has moved with the button down (`files`), so nothing is
+/// set up on what is dragged.
+pub fn source(face: gpui::Stateful<gpui::Div>, _: &std::path::Path) -> gpui::Stateful<gpui::Div> {
+    face
+}
+
 /// True when files just dropped on Sharecrab are its own drag coming back.
 pub fn take_own_drop() -> bool {
     DRAGGING.load(Ordering::SeqCst)
