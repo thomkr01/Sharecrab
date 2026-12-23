@@ -6,7 +6,7 @@ use super::*;
 pub(super) fn table(wide: &[f32], rows: impl Iterator<Item = Vec<AnyElement>>) -> Div {
     div().flex().flex_col().children(rows.enumerate().map(|(i, cells)| {
         let cells = cells.into_iter().zip(wide).map(|(c, w)| div().w(gpui::relative(*w)).min_w_0().child(c));
-        row().gap(px(14.0)).px(px(4.0)).py(px(3.0)).bg(if i % 2 == 1 { pal().tile } else { Color32::TRANSPARENT }).children(cells)
+        row().gap(px(14.0)).px(px(SPACE_XS)).py(px(3.0)).bg(if i % 2 == 1 { pal().tile } else { Color32::TRANSPARENT }).children(cells)
     }))
 }
 
@@ -52,7 +52,7 @@ pub(super) fn compare_chart(c: &crate::compare::Chart, green: Color32) -> Div {
             .child(div().flex_1().min_w(px(40.0)).h(px(16.0)).rounded(px(3.0)).bg(p.weak.gamma_multiply(0.12)).child(bar))
             .child(value.flex_none().w(px(90.0)).whitespace_nowrap())
     });
-    col().max_w(px(720.0)).my(px(4.0)).child(wrap().child(strong(c.title.clone())).child(small(format!("{} · {hint}", c.area)))).children(bars)
+    col().max_w(px(720.0)).my(px(SPACE_XS)).child(wrap().child(strong(c.title.clone())).child(small(format!("{} · {hint}", c.area)))).children(bars)
 }
 
 impl App {
@@ -211,7 +211,7 @@ impl App {
         let unverified = fold("cmp-unverified", format!("Not verified yet ({})", crate::compare::UNVERIFIED.len()), true, window, cx, || {
             col().children(crate::compare::UNVERIFIED.iter().map(|(what, why)| flowing(&[(what, p.text, true), (why, p.weak, false)])))
         });
-        let all = col().child(features).child(unverified.mt(px(6.0))).children(report.notes.iter().map(|n| small(n.clone())));
+        let all = col().child(features).child(unverified.mt(px(SPACE_S))).children(report.notes.iter().map(|n| small(n.clone())));
         let standing = col().children(crate::compare::STANDING.iter().map(|(what, v, why)| {
             let col = match *v {
                 "better" => green,

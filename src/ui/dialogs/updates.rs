@@ -85,7 +85,7 @@ impl App {
         let said = format!("Version {version} is out; you have {}. Your settings and pictures are kept.", crate::updates::shown_version());
         let mut body = col().child(ask_head("\u{E896}", "Sharecrab has a new version", said));
         if !notes.trim().is_empty() {
-            body = body.child(div().flex().flex_col().min_h_0().mt(px(6.0)).child(scroll("update-notes", crate::icons::notes(&notes).text_size(px(SMALL))).most(110.0)));
+            body = body.child(div().flex().flex_col().min_h_0().mt(px(SPACE_S)).child(scroll("update-notes", crate::icons::notes(&notes).text_size(px(SMALL))).most(110.0)));
         }
         let answer = App::with(cx, |app, k: usize, _, cx| if k == 1 { app.install_update(cx) } else { app.update_hidden = true });
         Some(body.child(ask_buttons(&[("Later", false), ("Install now", true)], answer)))
@@ -146,13 +146,13 @@ impl App {
         };
         let mut body = col().child(ask_head("\u{E930}", format!("What's new in {v}"), format!("Sharecrab {v} is installed. Your settings and pictures are kept.")));
         if let Some(h) = new.highlight {
-            body = body.child(strong(h).text_center().mt(px(10.0)));
+            body = body.child(strong(h).text_center().mt(px(SPACE_L)));
         }
         let (mut list, mut shown) = (col(), None);
         for (group, text) in new.changes {
             if shown != Some(group) {
                 shown = Some(group);
-                list = list.child(strong(group).mt(px(12.0)).mb(px(6.0)));
+                list = list.child(strong(group).mt(px(SPACE_XL)).mb(px(SPACE_S)));
             }
             let i = match group {
                 "New" => "\u{E710}",

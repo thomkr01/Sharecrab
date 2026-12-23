@@ -15,7 +15,7 @@ pub(super) const HISTORY_PICTURE: (f32, f32) = (48.0, 30.0);
 /// A row of the history, every other one a shade lighter.
 pub(super) fn history_row(n: usize, cells: [AnyElement; 5]) -> Stateful<Div> {
     let shade = Color32::from_rgba_unmultiplied(255, 255, 255, if n % 2 == 1 { 5 } else { 0 });
-    div().id(n).flex().items_center().w_full().h(px(HISTORY_ROW)).px(px(12.0)).gap(px(10.0)).bg(shade).whitespace_nowrap().children(cells.into_iter().enumerate().map(|(i, c)| {
+    div().id(n).flex().items_center().w_full().h(px(HISTORY_ROW)).px(px(SPACE_XL)).gap(px(SPACE_L)).bg(shade).whitespace_nowrap().children(cells.into_iter().enumerate().map(|(i, c)| {
         let d = div().child(c);
         match HISTORY_COLS.get(i) {
             Some(w) => d.flex_none().w(px(*w)),
@@ -67,10 +67,10 @@ impl App {
             .flex_col()
             .size_full()
             .min_h_0()
-            .gap(px(8.0))
-            .pr(px(8.0))
-            .pb(px(8.0))
-            .child(row().flex_none().gap(px(12.0)).child(self.search_box(260.0, cx)).child(small(format!("{items}, newest first. Double-click a name to open it."))))
+            .gap(px(SPACE_M))
+            .pr(px(SPACE_M))
+            .pb(px(SPACE_M))
+            .child(row().flex_none().gap(px(SPACE_XL)).child(self.search_box(260.0, cx)).child(small(format!("{items}, newest first. Double-click a name to open it."))))
             .child(table)
             .into_any_element()
     }
@@ -92,7 +92,7 @@ impl App {
                 tasks::open_path(Path::new(&open));
             }
         });
-        let name = row().w_full().gap(px(10.0)).child(picture).child(words).id("named");
+        let name = row().w_full().gap(px(SPACE_L)).child(picture).child(words).id("named");
         // Where the picture is kept: its online link, or its folder on this PC.
         let place = if !it.url.is_empty() {
             hyperlink(&format!("🌐 {}", short_link(&it.url)), &it.url).tip(it.url.clone()).into_any_element()

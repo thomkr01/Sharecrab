@@ -99,7 +99,7 @@ impl App {
         };
         let there = v.item.exists();
         let buttons = wrap()
-            .mt(px(6.0))
+            .mt(px(SPACE_S))
             .child(button("Copy link", |app, _, url| { app.copy(url, "Link copied"); }))
             .child(button("Open link", |_, _, url| tasks::open_url(url)))
             .child(button("QR code", |app, _, url| app.qr = Some(QrView::new(url.into(), false))))
@@ -240,7 +240,7 @@ impl App {
             }
         });
         let buttons = row()
-            .mt(px(8.0))
+            .mt(px(SPACE_M))
             .child(btn("Upload").main().large().click(upload))
             .child(btn("Cancel").large().click(App::on(cx, |app, _, _| app.clip = None)))
             .child(small(format!("to {}", self_dest(&self.shared))));
@@ -277,7 +277,7 @@ impl App {
         });
         let body = col().child(weak(said)).child(field("ocr-text", v.text.clone(), typed).rows(8, 16)).child(
             row()
-                .mt(px(6.0))
+                .mt(px(SPACE_S))
                 .child(btn("Copy text").main().large().click(copy))
                 .child(dropdown("ocr-link", crate::ocr::SERVICE_LINKS.map(|l| l.0), Some(v.link), pick).width(160.0))
                 .child(btn("Open").click(open)),

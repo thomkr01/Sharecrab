@@ -39,8 +39,8 @@ impl App {
         });
         let buttons = row()
             .justify_between()
-            .mt(px(12.0))
-            .child(row().gap(px(10.0)).child(btn("Open folder").large().click(move |_, _| tasks::open_path(&folder))).child(btn("Change folder").main().large().click(change)))
+            .mt(px(SPACE_XL))
+            .child(row().gap(px(SPACE_L)).child(btn("Open folder").large().click(move |_, _| tasks::open_path(&folder))).child(btn("Change folder").main().large().click(change)))
             .children(discard);
         let title = if w.full { "The drive is full" } else { "Not saved yet" };
         Some(dialog("not-saved", title, 520.0, App::on(cx, |app, _, cx| app.close_waiting(cx)), col().child(text(says)).child(buttons)).into_any_element())

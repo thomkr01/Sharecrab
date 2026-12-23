@@ -108,7 +108,7 @@ impl App {
         let p = pal();
         let cur = self.settings_index();
         let searching = !self.settings_search.trim().is_empty();
-        let mut list = col().gap(px(2.0));
+        let mut list = col().gap(px(SPACE_XXS));
         for (i, c) in SETTINGS.iter().enumerate() {
             if c.gap {
                 list = list.child(separator());
@@ -130,11 +130,11 @@ impl App {
             setsearch::top();
             let mut body = col().child(self.settings_part(part.show, s, window, cx));
             if let Some((more, heading)) = part.also {
-                body = body.child(strong(heading).text_size(px(16.0)).mt(px(12.0)).mb(px(6.0))).child(self.settings_part(more, s, window, cx));
+                body = body.child(strong(heading).text_size(px(HEADING_SIZE)).mt(px(SPACE_XL)).mb(px(SPACE_S))).child(self.settings_part(more, s, window, cx));
             }
             body
         };
-        let body = body.gap(px(0.0)).max_w(px(760.0)).pt(px(4.0)).pb(px(16.0));
+        let body = body.gap(px(0.0)).max_w(px(760.0)).pt(px(SPACE_XS)).pb(px(SPACE_XXL));
         // Results start at the top; each part keeps its own place.
         let right = if searching { scroll("settings-results", body) } else { scroll(format!("settings-{cur}"), body).handle(&self.seen.down[cur]) };
         let search = search_field("settings-search", &self.settings_search, "Search settings", None, App::with(cx, |app, t, _, _| app.settings_search = t));
@@ -147,16 +147,16 @@ impl App {
                     .flex_none()
                     .w(px(196.0))
                     .h_full()
-                    .px(px(6.0))
-                    .py(px(8.0))
-                    .gap(px(8.0))
+                    .px(px(SPACE_S))
+                    .py(px(SPACE_M))
+                    .gap(px(SPACE_M))
                     .border_r_1()
                     .border_color(p.sep)
-                    .child(text("Settings").text_size(px(22.0)).line_height(px(28.0)))
+                    .child(text("Settings").text_size(px(LARGE_TEXT)).line_height(px(28.0)))
                     .child(search)
                     .child(scroll("settings-list", list)),
             )
-            .child(div().flex_1().min_w_0().h_full().pl(px(16.0)).child(under_bar(top).child(div().relative().flex_1().min_h_0().w_full().child(right).child(scrollbar("settings-sideways", &self.seen.sideways).sideways()))))
+            .child(div().flex_1().min_w_0().h_full().pl(px(SPACE_XXL)).child(under_bar(top).child(div().relative().flex_1().min_h_0().w_full().child(right).child(scrollbar("settings-sideways", &self.seen.sideways).sideways()))))
             .into_any_element()
     }
 }

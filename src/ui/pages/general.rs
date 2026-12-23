@@ -74,7 +74,7 @@ impl App {
                 });
                 div()
                     .child(card("\u{E90F}", "Actions toolbar", "A small bar of buttons that stays on top; drag it by its dots, right-click closes it.", btn(if crate::screens::toolbar_open() { "Hide it" } else { "Show it" }).click(show)))
-                    .child(card_below("\u{E700}", "Buttons on the toolbar", "Changes show the next time the toolbar opens.", div().flex().flex_wrap().gap_y(px(4.0)).children(ticks)))
+                    .child(card_below("\u{E700}", "Buttons on the toolbar", "Changes show the next time the toolbar opens.", div().flex().flex_wrap().gap_y(px(SPACE_XS)).children(ticks)))
             }
             5 => self.backup_part(s, cx),
             _ => {
@@ -122,7 +122,7 @@ impl App {
             }
         });
         let guide = self.viewer_restore.as_ref().map(|guide| {
-            col().mb(px(6.0)).children(guide.lines().map(|l| text(l.to_string())))
+            col().mb(px(SPACE_S)).children(guide.lines().map(|l| text(l.to_string())))
         });
         // Read every time: Task Manager's Startup apps switch changes the same setting.
         let starts = App::with(cx, |_, on, _, _| crate::autostart::set_enabled(on));
@@ -133,7 +133,7 @@ impl App {
                     .child(heading("Sharecrab Viewer"))
                     .child(card_switch("viewer", "\u{E8B9}", "Use the built-in viewer", help, s.internal_viewer, viewer))
                     .children(guide)
-                    .child(rule().my(px(8.0)))
+                    .child(rule().my(px(SPACE_M)))
                     .child(card_switch("autostart", "\u{E7E8}", "Start with Windows", "It's also in Task Manager › Startup apps, where it can be switched too.", crate::autostart::is_enabled(), starts))
                     .child(toggle(cx, "start-in-tray", "\u{E921}", "Start in the tray", "When it starts with Windows: quietly by the clock. Off: the window opens, in the middle of the screen.", s.start_in_tray, |s, v| s.start_in_tray = v))
             })

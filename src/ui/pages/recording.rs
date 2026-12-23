@@ -104,7 +104,7 @@ pub(super) fn replay_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     let sub = format!("Keeps the last seconds of your main screen and the PC's sound in memory. {saves} Uses up to {} MB.", crate::replay::most_megabytes(s));
     let lengths = wrap().children([(15, "15 s"), (30, "30 s"), (60, "1 minute")].map(|(n, label)| pick(cx, label, s.replay_seconds == n, move |s| s.replay_seconds = n)));
     let on = toggle(cx, "replay", "\u{E81C}", "Replay", &sub, s.replay, |s, on| s.set_replay(on, crate::native::hotkey_free));
-    div().child(on.child(div().mt(px(8.0)).pl(px(40.0)).child(lengths)))
+    div().child(on.child(div().mt(px(SPACE_M)).pl(px(CARD_INDENT)).child(lengths)))
 }
 
 /// The quality of recordings: fitted to the recording, or a fixed bitrate.
@@ -149,8 +149,8 @@ pub(super) fn webcam_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     let edge = num("webcam-margin", s.webcam_margin as f64, 0.0..=500.0, App::put(cx, |s, v: f64| s.webcam_margin = v as u32)).suffix(" px").boxed();
     let wide = 130.0;
     let options = col()
-        .ml(px(8.0))
-        .pl(px(10.0))
+        .ml(px(SPACE_M))
+        .pl(px(SPACE_L))
         .border_l_1()
         .border_color(pal().sep)
         .child(line("Camera", wide, camera))
@@ -158,7 +158,7 @@ pub(super) fn webcam_cards(s: &Settings, cx: &mut Context<App>) -> Div {
         .child(line("Shape", wide, shape))
         .child(line("Size", wide, size))
         .child(line("Distance to the edge", wide, row().child(edge)));
-    on.child(div().mt(px(8.0)).pl(px(40.0)).child(options))
+    on.child(div().mt(px(SPACE_M)).pl(px(CARD_INDENT)).child(options))
 }
 
 pub(super) fn sound_cards(s: &Settings, cx: &mut Context<App>) -> Div {
@@ -197,7 +197,7 @@ pub(super) fn sound_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     div()
         .child(toggle(cx, "desktop-sound", "\u{E767}", "Record desktop sound", "What the computer plays, in recordings. Replay always keeps it.", s.record_desktop_audio, |s, v| s.record_desktop_audio = v))
         .children(desktop)
-        .child(card_below("\u{E720}", "Microphone", "In recordings, its own track in the MP4 beside the desktop sound.", col().gap(px(6.0)).child(microphone).children(volume).child(replay)))
+        .child(card_below("\u{E720}", "Microphone", "In recordings, its own track in the MP4 beside the desktop sound.", col().gap(px(SPACE_S)).child(microphone).children(volume).child(replay)))
         .child(card_switch("wav-files", "\u{E74E}", "Each sound as its own file too", "Saved as .wav beside the recording. GIFs have no sound.", s.audio_wav_files, wav))
 }
 

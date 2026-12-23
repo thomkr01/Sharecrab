@@ -4,6 +4,7 @@
 //! resolution with the same font as on screen.
 
 use crate::stepnumbers::Numbering;
+use crate::style::*;
 use crate::icons::{geo::*, *};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, CursorStyle, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton, PathBuilder, Window};
 use crate::imgtools::{adjust, Adjust};
@@ -1937,7 +1938,7 @@ impl Editor {
                 e.guides = !e.guides;
                 Outcome::Remember
             }));
-        wrap().flex_none().gap_x(px(4.0)).children(tools).child(split_line()).child(guides)
+        wrap().flex_none().gap_x(px(SPACE_XS)).children(tools).child(split_line()).child(guides)
     }
 
     fn set_color(&mut self, c: Color32) {
@@ -2174,7 +2175,7 @@ impl Editor {
         use std::f32::consts::FRAC_PI_2;
         let p = pal();
         let line = |on: bool, label: &'static str, keys: &'static str, act: Act| {
-            let r = row().id(label).relative().h(px(26.0)).px(px(8.0)).gap(px(24.0)).rounded(px(4.0)).justify_between().whitespace_nowrap().child(label).child(small(keys));
+            let r = row().id(label).relative().h(px(26.0)).px(px(SPACE_M)).gap(px(SPACE_WIDE)).rounded(px(ROUND_SMALL)).justify_between().whitespace_nowrap().child(label).child(small(keys));
             if !on {
                 return r.text_color(p.text.gamma_multiply(0.4));
             }
@@ -2184,7 +2185,7 @@ impl Editor {
             })
         };
         let item = |on: bool, label: &'static str, keys: &'static str, f: fn(&mut Self)| line(on, label, keys, Rc::new(Self::act(cx, f)));
-        let between = || div().flex_none().h(px(1.0)).my(px(4.0)).bg(p.button_hover);
+        let between = || div().flex_none().h(px(1.0)).my(px(SPACE_XS)).bg(p.button_hover);
         let paste = item(!clip().is_empty(), "Paste here", "Ctrl+V", |e| e.paste(e.menu_at));
         let all = item(!self.shapes.is_empty(), "Select all", "Ctrl+A", Self::select_all);
         let menu = col().gap(px(0.0)).min_w(px(190.0));
@@ -2275,7 +2276,7 @@ impl Editor {
         if !over {
             self.pointer = None;
         }
-        b.fill(canvas, 4.0, Color32::from_gray(18));
+        b.fill(canvas, ROUND_SMALL, Color32::from_gray(18));
         b.clip(canvas, |b| self.paint_inside(b));
     }
 
@@ -2346,7 +2347,7 @@ impl Editor {
                 let label = format!("{}°", (turned.to_degrees().round() as i32 + 360) % 360);
                 let size = b.measure(&label, 13.0);
                 let at = p + vec2(16.0, -16.0 - size.y);
-                b.fill(Rect::from_min_size(at, size).expand(4.0), 4.0, Color32::from_black_alpha(190));
+                b.fill(Rect::from_min_size(at, size).expand(4.0), ROUND_SMALL, Color32::from_black_alpha(190));
                 b.text(at, At::LeftTop, &label, 13.0, Color32::WHITE);
             }
             if self.turning() {
@@ -2424,7 +2425,7 @@ impl Render for Editor {
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(SPACE_S))
             .capture_key_down(cx.listener(move |e, k: &KeyDownEvent, window, cx| {
                 if !text_keys.is_focused(window) {
                     return;

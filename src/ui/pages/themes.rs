@@ -10,10 +10,10 @@ pub(super) fn tile(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .relative()
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(SPACE_M))
         .w(px(116.0))
-        .p(px(8.0))
-        .rounded(px(6.0))
+        .p(px(SPACE_M))
+        .rounded(px(ROUND))
         .border_1()
         .border_color(if on { p.accent } else { p.sep })
         .bg(if on { p.hover } else { p.tile })
@@ -28,7 +28,7 @@ pub(super) fn cross(id: String, name: &str, delete: impl Fn(&mut Window, &mut Cx
         .id(SharedString::from(id))
         .flex_none()
         .px(px(3.0))
-        .rounded(px(4.0))
+        .rounded(px(ROUND_SMALL))
         .hover(move |d| d.bg(p.button_hover))
         .tip(format!("Delete \u{201C}{name}\u{201D}"))
         .child(icon("\u{E711}", 11.0, p.weak))
@@ -164,10 +164,10 @@ pub(super) fn theme_list(s: &Settings, draft: Option<&ThemeDraft>, cx: &Context<
         reach(tile(themes().len() + 1 + n, on).w(px(176.0)).child(mark).child(div().flex_1().min_w_0().truncate().child(name)).child(cross)).on_click(move |_, w, cx| choose(w, cx))
     });
     col()
-        .gap(px(10.0))
-        .child(div().flex().flex_wrap().gap(px(8.0)).children(own))
+        .gap(px(SPACE_L))
+        .child(div().flex().flex_wrap().gap(px(SPACE_M)).children(own))
         .child(small("CUSTOM THEMES").text_color(p.weak))
-        .child(div().flex().flex_wrap().gap(px(8.0)).children(saved).child(reach(custom).on_click(move |_, w, cx| make(w, cx))))
+        .child(div().flex().flex_wrap().gap(px(SPACE_M)).children(saved).child(reach(custom).on_click(move |_, w, cx| make(w, cx))))
 }
 
 /// Whether this theme file is in the list of custom themes, as it is.
@@ -330,7 +330,7 @@ pub(super) fn custom_colours(s: &Settings, draft: &ThemeDraft, cx: &Context<App>
             None => small(crate::colorpick::hex(c)).text_color(p.weak),
         };
         row()
-            .gap(px(10.0))
+            .gap(px(SPACE_L))
             .w(px(172.0))
             .child(colour_square(id, c, s, cx, set))
             .child(col().min_w_0().child(div().truncate().child(label.to_string())).child(under))
@@ -344,7 +344,7 @@ pub(super) fn custom_colours(s: &Settings, draft: &ThemeDraft, cx: &Context<App>
         };
         chip(label, c, vec![which.into(), key.into()], readable)
     };
-    let group = |title: &str, chips: Vec<Div>| col().gap(px(8.0)).child(small(title.to_uppercase()).text_color(p.weak)).child(div().flex().flex_wrap().gap_x(px(12.0)).gap_y(px(10.0)).children(chips));
+    let group = |title: &str, chips: Vec<Div>| col().gap(px(SPACE_M)).child(small(title.to_uppercase()).text_color(p.weak)).child(div().flex().flex_wrap().gap_x(px(SPACE_XL)).gap_y(px(SPACE_L)).children(chips));
     let groups = col()
         .flex_1()
         .gap(px(18.0))
@@ -361,7 +361,7 @@ pub(super) fn custom_colours(s: &Settings, draft: &ThemeDraft, cx: &Context<App>
         ));
     let logos = {
         let chosen = draft.theme.logo_from().clone();
-        let tile = |id: String, on: bool| div().id(SharedString::from(id)).p(px(5.0)).rounded(px(8.0)).border_1().border_color(if on { p.accent } else { Color32::TRANSPARENT }).bg(if on { p.hover } else { Color32::TRANSPARENT }).hover(move |d| d.bg(p.tile_hover)).cursor_pointer();
+        let tile = |id: String, on: bool| div().id(SharedString::from(id)).p(px(5.0)).rounded(px(ROUND_LARGE)).border_1().border_color(if on { p.accent } else { Color32::TRANSPARENT }).bg(if on { p.hover } else { Color32::TRANSPARENT }).hover(move |d| d.bg(p.tile_hover)).cursor_pointer();
         let presets = themes().iter().enumerate().map(|(i, t)| {
             let set = custom_put(cx, "logo".into(), |f, id: String| {
                 if let Some(f) = f.as_object_mut() {
@@ -385,15 +385,15 @@ pub(super) fn custom_colours(s: &Settings, draft: &ThemeDraft, cx: &Context<App>
             tile("logo-own".into(), true).tip("Your own logo").child(div().size(px(26.0)).child(gpui::img(picture).size_full()))
         });
         col()
-            .gap(px(8.0))
+            .gap(px(SPACE_M))
             .child(small("LOGO").text_color(p.weak))
-            .child(div().flex().flex_wrap().gap(px(4.0)).items_center().children(presets).children(mine).child(div().ml(px(8.0)).child(btn("Your own\u{2026}").tip("An SVG drawing or a picture (PNG, JPEG, WebP or BMP), made square").click(upload))))
+            .child(div().flex().flex_wrap().gap(px(SPACE_XS)).items_center().children(presets).children(mine).child(div().ml(px(SPACE_M)).child(btn("Your own\u{2026}").tip("An SVG drawing or a picture (PNG, JPEG, WebP or BMP), made square").click(upload))))
     };
     let body = col()
         .gap(px(18.0))
         .child(
             row()
-                .gap(px(8.0))
+                .gap(px(SPACE_M))
                 .child(field("custom-name", file["name"].as_str().unwrap_or_default().to_string(), custom_put(cx, "name".into(), |f, v: String| f["name"] = v.into())).hint("Name").width(200.0))
                 .child(btn("Save and use").tip("Ctrl+S. Keeps it under its name in Custom themes, in place of one of the same name, and Sharecrab takes its colours.").click(App::on(cx, |app, _, cx| app.save_draft(cx))))
                 .child(dropdown("custom-start", themes().iter().map(|t| t.name.clone()), None, {
@@ -410,7 +410,7 @@ pub(super) fn custom_colours(s: &Settings, draft: &ThemeDraft, cx: &Context<App>
                 .width(150.0))
                 .child(dropdown("custom-looks", ["Dark and light", "Always dark", "Always light"], Some(draft.theme.only.map_or(0, |dark| if dark { 1 } else { 2 })), custom_put(cx, "looks".into(), set_looks)).width(130.0)),
         )
-        .child(row().items_start().gap(px(24.0)).child(groups).child(theme_preview(own)))
+        .child(row().items_start().gap(px(SPACE_WIDE)).child(groups).child(theme_preview(own)))
         .child(logos)
         .child(theme_files(cx));
     card_below(
@@ -435,33 +435,33 @@ pub(super) fn read_logo(path: &std::path::Path) -> Result<String, String> {
 /// A small window in the custom theme's colours: the menu, a card, text, buttons and a text box.
 pub(super) fn theme_preview(c: Palette) -> Div {
     let item = |glyph: &str, name: &str, at: f32, chosen: bool| {
-        let r = row().relative().gap(px(7.0)).h(px(24.0)).px(px(8.0)).rounded(px(4.0)).child(icon(glyph, 13.0, c.icon_at(at))).child(div().text_size(px(SMALL)).text_color(c.text).child(name.to_string()));
+        let r = row().relative().gap(px(7.0)).h(px(24.0)).px(px(SPACE_M)).rounded(px(ROUND_SMALL)).child(icon(glyph, 13.0, c.icon_at(at))).child(div().text_size(px(SMALL)).text_color(c.text).child(name.to_string()));
         if chosen { r.bg(c.hover).child(div().absolute().left_0().top(px(6.0)).w(px(3.0)).h(px(12.0)).rounded(px(2.0)).bg(c.accent)) } else { r }
     };
-    let menu = col().w(px(96.0)).h_full().flex_none().bg(c.bg).border_r_1().border_color(c.edge).p(px(6.0)).gap(px(2.0)).child(item("\u{E91B}", "Gallery", 0.0, false)).child(item("\u{E722}", "Capture", 0.33, true)).child(item("\u{E898}", "Upload", 0.66, false)).child(item("\u{E713}", "Settings", 1.0, false));
-    let button = |label: &str, back: Color32, ink: Color32| div().px(px(10.0)).h(px(24.0)).flex().items_center().rounded(px(4.0)).bg(back).text_color(ink).text_size(px(SMALL)).child(label.to_string());
+    let menu = col().w(px(96.0)).h_full().flex_none().bg(c.bg).border_r_1().border_color(c.edge).p(px(SPACE_S)).gap(px(SPACE_XXS)).child(item("\u{E91B}", "Gallery", 0.0, false)).child(item("\u{E722}", "Capture", 0.33, true)).child(item("\u{E898}", "Upload", 0.66, false)).child(item("\u{E713}", "Settings", 1.0, false));
+    let button = |label: &str, back: Color32, ink: Color32| div().px(px(SPACE_L)).h(px(24.0)).flex().items_center().rounded(px(ROUND_SMALL)).bg(back).text_color(ink).text_size(px(SMALL)).child(label.to_string());
     let card = col()
-        .gap(px(2.0))
-        .p(px(8.0))
-        .rounded(px(6.0))
+        .gap(px(SPACE_XXS))
+        .p(px(SPACE_M))
+        .rounded(px(ROUND))
         .bg(c.tile)
         .child(div().text_size(px(SMALL)).text_color(c.text).child("A card"))
         .child(div().text_size(px(11.0)).text_color(c.weak).child("Small text under it"));
     let page = col()
         .flex_1()
         .h_full()
-        .gap(px(8.0))
-        .p(px(10.0))
+        .gap(px(SPACE_M))
+        .p(px(SPACE_L))
         .bg(c.panel)
         .child(div().text_color(c.text).child("Settings"))
         .child(card)
-        .child(div().h(px(24.0)).px(px(8.0)).flex().items_center().rounded(px(4.0)).bg(c.field).border_1().border_color(c.sep).text_size(px(SMALL)).text_color(c.weak).child("Text box"))
-        .child(row().gap(px(6.0)).child(button("Save", c.accent, c.on_accent())).child(button("Cancel", c.button, c.text)));
+        .child(div().h(px(24.0)).px(px(SPACE_M)).flex().items_center().rounded(px(ROUND_SMALL)).bg(c.field).border_1().border_color(c.sep).text_size(px(SMALL)).text_color(c.weak).child("Text box"))
+        .child(row().gap(px(SPACE_S)).child(button("Save", c.accent, c.on_accent())).child(button("Cancel", c.button, c.text)));
     col()
         .flex_none()
-        .gap(px(8.0))
+        .gap(px(SPACE_M))
         .child(small("PREVIEW").text_color(pal().weak))
-        .child(row().items_start().w(px(260.0)).h(px(200.0)).bg(c.panel).rounded(px(8.0)).overflow_hidden().border_1().border_color(c.edge).child(menu).child(page))
+        .child(row().items_start().w(px(260.0)).h(px(200.0)).bg(c.panel).rounded(px(ROUND_LARGE)).overflow_hidden().border_1().border_color(c.edge).child(menu).child(page))
 }
 
 /// Open, save and the guide for theme files.
@@ -473,8 +473,8 @@ pub(super) fn theme_files(cx: &Context<App>) -> Div {
     });
     let guide = |_: &mut Window, _: &mut Cx| tasks::open_url(&format!("{}/blob/main/docs/themes.md", env!("CARGO_PKG_REPOSITORY").trim_end_matches('/')));
     row()
-        .gap(px(8.0))
-        .pt(px(12.0))
+        .gap(px(SPACE_M))
+        .pt(px(SPACE_XL))
         .border_t_1()
         .border_color(pal().sep)
         .child(weak("Share it as a file:"))

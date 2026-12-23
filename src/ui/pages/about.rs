@@ -21,13 +21,13 @@ impl App {
             ("credits", "\u{E8FD}", "Third-party licences", "The open-source libraries in Sharecrab and their licences. The HyperGlass style is after RustyFiles, Copyright (c) 2026 \u{D6}zer G\u{FC}zel (gelenmedya), MIT.", format!("{repo}/blob/main/CREDITS.md")),
         ];
         div()
-            .child(div().mt(px(8.0)).mb(px(14.0)).child(self.about_mark(window, cx)))
+            .child(div().mt(px(SPACE_M)).mb(px(14.0)).child(self.about_mark(window, cx)))
             .child({
                 // This version's changes again, when it has notes.
                 let new = crate::updates::NOTES.filter(|n| !crate::updates::whats_new(n).changes.is_empty()).map(|_| {
                     btn("What's new").id("whats-new").click(App::on(cx, |app, _, _| app.installed_note = Some(crate::updates::shown_version())))
                 });
-                card("\u{E8B7}", crate::APP_NAME, &about, row().gap(px(8.0)).children(new).child(btn("Copy").click(copy)))
+                card("\u{E8B7}", crate::APP_NAME, &about, row().gap(px(SPACE_M)).children(new).child(btn("Copy").click(copy)))
             })
             .child(self.update_card(cx))
             .child({

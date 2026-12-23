@@ -82,7 +82,7 @@ impl App {
                 k.filter = t;
             }
         }));
-        let top = wrap().flex_none().mb(px(6.0)).child(search).child(weak(count));
+        let top = wrap().flex_none().mb(px(SPACE_S)).child(search).child(weak(count));
         let page = under_bar(bar).child(top);
         if found.is_empty() {
             let why = if filter.trim().is_empty() { "Nothing in the gallery that this tool can use." } else { "Nothing matches the search." };

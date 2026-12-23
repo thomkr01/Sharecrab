@@ -228,7 +228,7 @@ impl App {
         let body = if whole {
             div().flex_1().min_h_0().w_full().child(body).into_any_element()
         } else {
-            scroll(format!("page-{}", page.title()), div().max_w(px(760.0)).pt(px(4.0)).pb(px(16.0)).child(body)).into_any_element()
+            scroll(format!("page-{}", page.title()), div().max_w(px(760.0)).pt(px(SPACE_XS)).pb(px(SPACE_XXL)).child(body)).into_any_element()
         };
         under_bar(bar).child(body).into_any_element()
     }
@@ -272,7 +272,7 @@ impl App {
             let (c, stops) = (m.control.clone(), m.control.stop.load(Relaxed));
             let says = if stops { "Stopping\u{2026}".into() } else { format!("Moving {} of {}", c.done.load(Relaxed), c.total.load(Relaxed)) };
             let stop = btn("Stop").id("stop-moving").enabled(!stops).click(move |_, _| c.stop.store(true, Relaxed));
-            row().flex_none().justify_between().px(px(12.0)).py(px(4.0)).mr(px(8.0)).mb(px(8.0)).rounded(px(6.0)).bg(p.tile).child(text(says)).child(stop)
+            row().flex_none().justify_between().px(px(SPACE_XL)).py(px(SPACE_XS)).mr(px(SPACE_M)).mb(px(SPACE_M)).rounded(px(ROUND)).bg(p.tile).child(text(says)).child(stop)
         });
         let body = if self.page == Page::Home {
             self.gallery(s, window, cx)

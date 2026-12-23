@@ -1,5 +1,6 @@
 use super::{aftercapture, hwnd_of, sheet};
 use crate::icons::{pal, set_gradients, set_theme, Fitted, Room};
+use crate::style::*;
 use crate::tasks::Steps;
 use gpui::{div, img, prelude::*, px, size, App, Context, ObjectFit, StyledImage, Window, WindowOptions};
 use image::{Frame, RgbaImage};
@@ -132,7 +133,7 @@ impl Render for Review {
             }
             window.remove_window();
         });
-        sheet().p(px(16.)).child(aftercapture::view(
+        sheet().p(px(SPACE_XXL)).child(aftercapture::view(
             picture.into_any_element(),
             (self.w, self.h),
             &self.steps,

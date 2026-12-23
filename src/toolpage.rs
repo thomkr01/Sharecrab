@@ -6,8 +6,9 @@ use crate::colorpick::{from_hsva, to_hsva};
 use crate::icons::{geo::*, *};
 use crate::imgtools as it;
 use crate::settings::Settings;
+use crate::style::*;
 use crate::thumbs::Thumbs;
-use crate::ui::{action_row, ask, card_below, card_box, card_head, card_switch, file_line, human_size, preview, App, Picking, CARD_GAP, CARD_INDENT, CARD_ROUND};
+use crate::ui::{action_row, ask, card_below, card_box, card_head, card_switch, file_line, human_size, preview, App, Picking};
 use gpui::{canvas, div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App as Cx, Context, Div, ElementId, MouseButton, Window};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
@@ -425,7 +426,7 @@ impl ToolPage {
                             t.files.remove(i);
                         }
                     }));
-                    card = card.child(row().mt(px(6.0)).gap(px(12.0)).child(picture).child(name).child(small(facts).flex_none()).child(drop));
+                    card = card.child(row().mt(px(SPACE_S)).gap(px(SPACE_XL)).child(picture).child(name).child(small(facts).flex_none()).child(drop));
                 }
                 card.children((n > PICTURED).then(|| small(format!("\u{2026} and {} more", n - PICTURED)).mt(px(CARD_ROUND))))
             }
@@ -547,8 +548,8 @@ impl ToolPage {
                             }
                         });
                         row()
-                            .gap(px(12.0))
-                            .px(px(4.0))
+                            .gap(px(SPACE_XL))
+                            .px(px(SPACE_XS))
                             .py(px(3.0))
                             .bg(if i % 2 == 1 { pal().tile } else { Color32::TRANSPARENT })
                             .child(row().id(("window", id)).flex_1().min_w_0().child(div().min_w_0().truncate().child(shown)).children((!process.is_empty()).then(|| small(process.clone()).flex_none())).tip(title.clone()))
@@ -885,7 +886,7 @@ fn watched(w: crate::netmon::Watch) -> Div {
         |_, _, _| {},
         move |r, _, window, cx| {
             let (mut b, r) = (Brush { window, cx }, Rect::from(r));
-            b.fill(r, 4.0, pal().field);
+            b.fill(r, ROUND_SMALL, pal().field);
             // A bar a second, red where nothing came back.
             let shown = &w.answers[w.answers.len().saturating_sub(120)..];
             let top = shown.iter().flatten().fold(20.0f32, |a, b| a.max(*b)) * 1.1;
@@ -900,7 +901,7 @@ fn watched(w: crate::netmon::Watch) -> Div {
             }
         },
     );
-    col().w_full().mt(px(6.0)).child(strong(says)).child(chart.w_full().max_w(px(600.0)).h(px(46.0)))
+    col().w_full().mt(px(SPACE_S)).child(strong(says)).child(chart.w_full().max_w(px(600.0)).h(px(46.0)))
 }
 
 /// A colour to choose: its red, green and blue, a square of its shades, and the hues.

@@ -8,6 +8,8 @@ use crate::icons::{geo::*, *};
 use crate::movefiles::{self, Repaired};
 use crate::setsearch::{self, Hit};
 use crate::settings::{self, Action, Settings};
+use crate::style::*;
+pub(crate) use crate::style::CARD_ROUND;
 use crate::tasks::{self, Event, Shared};
 use crate::thumbs::Thumbs;
 use gpui::{
@@ -568,12 +570,12 @@ impl Render for App {
                     .child(
                         div()
                             .size_full()
-                            .map(|d| if glass { d.pl(px(16.0)).pr(px(7.0)).py(px(16.0)) } else { d.bg(p.bg).border_r_1().border_color(p.edge).pl(px(6.0)).pr(px(1.0)).py(px(8.0)) })
+                            .map(|d| if glass { d.pl(px(SPACE_XXL)).pr(px(7.0)).py(px(SPACE_XXL)) } else { d.bg(p.bg).border_r_1().border_color(p.edge).pl(px(SPACE_S)).pr(px(1.0)).py(px(SPACE_M)) })
                             .child(menu),
                     )
                     .child(measure.absolute().inset_0()),
             )
-            .child(div().flex_1().min_w_0().h_full().when(!glass, |d| d.bg(p.panel)).pl(px(8.0)).pr(px(4.0)).pt(px(8.0)).pb(px(4.0)).child(central))
+            .child(div().flex_1().min_w_0().h_full().when(!glass, |d| d.bg(p.panel)).pl(px(SPACE_M)).pr(px(SPACE_XS)).pt(px(SPACE_M)).pb(px(SPACE_XS)).child(central))
             .children(dialogs)
             .child(toasts)
             .children(lent)

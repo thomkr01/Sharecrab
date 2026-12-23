@@ -25,14 +25,14 @@ impl App {
         let mut body = col()
             .items_center()
             .text_center()
-            .child(strong("Hotkeys taken by another program").text_size(px(16.0)))
-            .child(icon("\u{E765}", 34.0, p.accent).my(px(4.0)))
+            .child(strong("Hotkeys taken by another program").text_size(px(HEADING_SIZE)))
+            .child(icon("\u{E765}", 34.0, p.accent).my(px(SPACE_XS)))
             .child(strong("These shortcuts can't be used right now:"))
             .children(self.hotkey_problems.iter().map(|s| text(s.clone()).text_color(p.accent)))
-            .child(weak(why).max_w_full().mt(px(6.0)));
+            .child(weak(why).max_w_full().mt(px(SPACE_S)));
         if t.tried {
             body = body
-                .child(text("Some keys are still taken. Windows may only free Print Screen after you sign out once, or switch this setting off:").max_w_full().text_color(pal().red).mt(px(4.0)))
+                .child(text("Some keys are still taken. Windows may only free Print Screen after you sign out once, or switch this setting off:").max_w_full().text_color(pal().red).mt(px(SPACE_XS)))
                 .child(reach(div().id("setting").relative()).max_w_full().text_color(p.accent).cursor_pointer().hover(|d| d.underline()).child(PRINT_SCREEN_SETTING).on_click(move |_, w, cx| settings(w, cx)).tip("Opens this page in Windows Settings"));
         }
         let wide = if t.tried { 104.0 } else { 130.0 };
@@ -47,7 +47,7 @@ impl App {
             app.go(Page::Hotkeys);
             app.takeover = None;
         });
-        let mut buttons = row().justify_center().mt(px(10.0)).child(btn("Take them over").main().size(wide, 30.0).click(take));
+        let mut buttons = row().justify_center().mt(px(SPACE_L)).child(btn("Take them over").main().size(wide, 30.0).click(take));
         if t.tried {
             buttons = buttons.child(btn("Windows settings").size(wide, 30.0).tip(format!("Opens {PRINT_SCREEN_SETTING}.\nSwitch it off so Print Screen is free for Sharecrab.")).click(settings));
         }

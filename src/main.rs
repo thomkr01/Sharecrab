@@ -138,6 +138,7 @@ mod strip;
 mod stats;
 mod stats_filter;
 mod stepnumbers;
+mod style;
 mod sharex_import;
 mod tasks;
 mod testimage;

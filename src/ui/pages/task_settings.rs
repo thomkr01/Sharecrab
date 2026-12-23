@@ -119,7 +119,7 @@ pub(super) fn after_part(s: &Settings, cx: &mut Context<App>) -> Div {
 /// saturation and brightness together.
 pub(super) fn colour(id: impl Into<ElementId>, c: [u8; 3], set: impl Fn([u8; 3], &mut Window, &mut Cx) + 'static) -> Popup {
     let now = Color32::from_rgb(c[0], c[1], c[2]);
-    let face = div().w(px(40.0)).h(px(22.0)).rounded(px(4.0)).border_1().border_color(pal().weak).bg(now).cursor_pointer();
+    let face = div().w(px(40.0)).h(px(22.0)).rounded(px(ROUND_SMALL)).border_1().border_color(pal().weak).bg(now).cursor_pointer();
     popup(id, face, move |window, cx| {
         const W: f32 = 220.0;
         let set = std::rc::Rc::new(set);
@@ -166,7 +166,7 @@ pub(super) fn colour(id: impl Into<ElementId>, c: [u8; 3], set: impl Fn([u8; 3],
         let rainbow = (0..6).map(|i| div().flex_1().h_full().bg(fade(90.0, hue(i as f32 / 6.0), hue((i + 1) as f32 / 6.0))));
         col()
             .w(px(W))
-            .child(row().gap(px(4.0)).children(parts).child(btn("📋").small().tip("Click to copy color values").click(move |_, _| { tasks::copy_text(&format!("{}, {}, {}", c[0], c[1], c[2])); })))
+            .child(row().gap(px(SPACE_XS)).children(parts).child(btn("📋").small().tip("Click to copy color values").click(move |_, _| { tasks::copy_text(&format!("{}, {}, {}", c[0], c[1], c[2])); })))
             .child(div().h(px(20.0)).rounded(px(3.0)).bg(now))
             .child(div().relative().h(px(18.0)).flex().children(rainbow).child(div().absolute().inset_0().child(slide("hue", (h, 0.5), |[_, s, v, a], x, _| [x, s, v, a]))))
             .child(

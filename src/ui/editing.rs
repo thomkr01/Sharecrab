@@ -30,7 +30,7 @@ impl Render for EditorWindow {
                     cx.stop_propagation();
                 }
             })
-            .child(div().size_full().pl(px(10.0)).pr(px(8.0)).pt(px(8.0)).pb(px(6.0)).child(page))
+            .child(div().size_full().pl(px(SPACE_L)).pr(px(SPACE_M)).pt(px(SPACE_M)).pb(px(SPACE_S)).child(page))
             .children(question)
     }
 }
@@ -280,7 +280,7 @@ impl App {
         let s = self.shared.settings();
         ed.update(cx, |ed, _| ed.bg_model = (!s.bg_model.trim().is_empty()).then(|| (PathBuf::from(s.bg_model.trim()), s.bg_gpu)));
         let title = ed.read(cx).title();
-        div().flex().flex_col().size_full().min_h_0().gap(px(4.0)).child(weak(title).flex_none()).child(div().flex_1().min_h_0().w_full().child(ed)).into_any_element()
+        div().flex().flex_col().size_full().min_h_0().gap(px(SPACE_XS)).child(weak(title).flex_none()).child(div().flex_1().min_h_0().w_full().child(ed)).into_any_element()
     }
 
     /// What was chosen in the editor.

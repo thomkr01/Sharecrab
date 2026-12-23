@@ -40,7 +40,7 @@ impl App {
             let mut lines = self.capture_menu(cx);
             lines.extend(self.upload_menu(cx));
             let p = pal();
-            return div().flex().child(div().min_w(px(252.0)).p(px(6.0)).rounded(px(6.0)).bg(p.window).border_1().border_color(p.button_hover).child(Menu(lines))).into_any_element();
+            return div().flex().child(div().min_w(px(252.0)).p(px(SPACE_S)).rounded(px(ROUND)).bg(p.window).border_1().border_color(p.button_hover).child(Menu(lines))).into_any_element();
         }
         if self.items.is_empty() {
             return self.empty_state(s, cx);
@@ -58,7 +58,7 @@ impl App {
         let n = self.counted(found.len());
         let bar = wrap()
             .flex_none()
-            .mb(px(6.0))
+            .mb(px(SPACE_S))
             .child(self.search_box((room - 120.0).clamp(150.0, 260.0), cx))
             .child(weak(n));
         let page = div().flex().flex_col().size_full().min_h_0().child(bar);
@@ -111,11 +111,11 @@ impl App {
             .items_start()
             .gap(px(28.0))
             .w(px(400.0))
-            .p(px(16.0))
-            .rounded(px(8.0))
+            .p(px(SPACE_XXL))
+            .rounded(px(ROUND_LARGE))
             .bg(p.tile)
-            .child(col().flex_none().gap(px(8.0)).children(s.hotkeys.iter().map(|hk| strong(hk.text()).text_color(p.accent).whitespace_nowrap())))
-            .child(col().min_w_0().gap(px(8.0)).children(s.hotkeys.iter().map(|hk| text(hk.action.label()).truncate())));
+            .child(col().flex_none().gap(px(SPACE_M)).children(s.hotkeys.iter().map(|hk| strong(hk.text()).text_color(p.accent).whitespace_nowrap())))
+            .child(col().min_w_0().gap(px(SPACE_M)).children(s.hotkeys.iter().map(|hk| text(hk.action.label()).truncate())));
         let buttons = row()
             .child(btn("Capture region").size(150.0, 32.0).click(App::on(cx, |app, _, _| app.run(Action::Region))))
             .child(btn("Entire screen").size(150.0, 32.0).click(App::on(cx, |app, _, _| app.run(Action::Fullscreen))))
@@ -128,11 +128,11 @@ impl App {
             .items_center()
             .pt(px(40.0))
             .child(icon("\u{E722}", 54.0, p.accent))
-            .child(strong("No captures yet").text_size(px(22.0)).line_height(px(28.0)).mt(px(12.0)))
-            .child(weak("Your screenshots and recordings will appear here.").mt(px(10.0)).mb(px(18.0)))
+            .child(strong("No captures yet").text_size(px(LARGE_TEXT)).line_height(px(28.0)).mt(px(SPACE_XL)))
+            .child(weak("Your screenshots and recordings will appear here.").mt(px(SPACE_L)).mb(px(18.0)))
             .child(keys.flex_none())
-            .child(buttons.flex_none().mt(px(18.0)).mb(px(10.0)))
-            .child(weak("You can also drop files here to upload them.").text_size(px(13.0)))
+            .child(buttons.flex_none().mt(px(18.0)).mb(px(SPACE_L)))
+            .child(weak("You can also drop files here to upload them.").text_size(px(LINE_SIZE)))
             .into_any_element()
     }
 
@@ -160,7 +160,7 @@ impl App {
                     Kind::File => ("\u{E8A5}", "File"),
                     Kind::Image => ("…", ""),
                 };
-                let says = weak(says).text_size(px(12.0)).h(px(15.0)).line_height(px(15.0));
+                let says = weak(says).text_size(px(NOTE_SIZE)).h(px(15.0)).line_height(px(15.0));
                 inside.rounded(px(2.0)).bg(p.bg.gamma_multiply(0.9)).pt(px(6.5)).gap(px(7.5)).child(icon(glyph, 30.0, p.weak)).child(says)
             }
         };
@@ -205,7 +205,7 @@ impl App {
                 .right(px(NAME_SIDE))
                 .w(px(LINK_W))
                 .h(px(NAME_H))
-                .rounded(px(4.0))
+                .rounded(px(ROUND_SMALL))
                 .bg(p.accent)
                 .hover(move |d| d.bg(lit(p.accent, p.on_accent())))
                 .flex()

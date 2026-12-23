@@ -24,14 +24,14 @@ pub(super) fn kv_list(title: &'static str, list: &[(String, String)], of: fn(&mu
             }
         });
         row()
-            .gap(px(6.0))
+            .gap(px(SPACE_S))
             .child(field(format!("{title}-name-{i}"), k.clone(), name).hint("name").width(160.0))
             .child(field(format!("{title}-value-{i}"), v.clone(), value).hint("value").width(250.0))
             .child(btn("✖").id(SharedString::from(format!("{title}-remove-{i}"))).click(App::on(cx, move |app, _, cx| app.edit(cx, |s| if i < of(s).len() { of(s).remove(i); }))))
     });
     let body = shown.then(|| {
         let add = btn("➕ Add").id(SharedString::from(format!("{title}-add"))).small().click(App::on(cx, move |app, _, cx| app.edit(cx, |s| of(s).push((String::new(), String::new())))));
-        col().pl(px(18.0)).gap(px(4.0)).children(rows).child(row().child(add))
+        col().pl(px(18.0)).gap(px(SPACE_XS)).children(rows).child(row().child(add))
     });
     col().child(head).children(body)
 }
@@ -73,7 +73,7 @@ impl App {
             svc => (format!("Files go into your own {}.", svc.short()), Some(self.cloud_part(svc, s, cx))),
         };
         let head = row().gap(px(CARD_GAP)).child(card_head("\u{E774}", "Where to upload", &about)).child(row().flex_none().child(choice));
-        let mut card = card_box().child(head).children(more.map(|m| div().mt(px(8.0)).pl(px(CARD_INDENT)).child(m)));
+        let mut card = card_box().child(head).children(more.map(|m| div().mt(px(SPACE_M)).pl(px(CARD_INDENT)).child(m)));
         // Settings search finds each place by its name.
         for svc in settings::Service::ALL {
             card = setsearch::setting(svc.label(), "", card);

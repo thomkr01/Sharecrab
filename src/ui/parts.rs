@@ -10,10 +10,10 @@ pub(crate) fn page_bar(i: &str, title: String, right: Vec<AnyElement>) -> Div {
     wrap()
         .flex_none()
         .min_h(px(32.0))
-        .pl(px(2.0))
-        .pr(px(8.0))
+        .pl(px(SPACE_XXS))
+        .pr(px(SPACE_M))
         .child(icon(i, 20.0, pal().accent))
-        .child(text(title).text_size(px(22.0)).line_height(px(28.0)).flex_1().min_w(px(130.0)).truncate())
+        .child(text(title).text_size(px(LARGE_TEXT)).line_height(px(28.0)).flex_1().min_w(px(130.0)).truncate())
         .children(right)
 }
 
@@ -23,19 +23,19 @@ pub(crate) fn bar_button(id: &'static str, i: &str, label: String) -> Stateful<D
     reach(row().id(id).relative())
         .flex_none()
         .h(px(28.0))
-        .px(px(12.0))
+        .px(px(SPACE_XL))
         .rounded(px(CARD_ROUND))
         .bg(p.tile)
         .hover(move |d| d.bg(p.tile_hover))
         .cursor_pointer()
-        .text_size(px(13.0))
+        .text_size(px(LINE_SIZE))
         .child(icon(i, 12.0, p.text))
         .child(label)
 }
 
 /// A page: its top row, a line under it, and below that what the caller adds.
 pub(crate) fn under_bar(bar: Div) -> Div {
-    div().flex().flex_col().size_full().min_h_0().child(bar).child(div().flex_none().h(px(1.0)).my(px(4.0)).mr(px(8.0)).bg(pal().sep))
+    div().flex().flex_col().size_full().min_h_0().child(bar).child(div().flex_none().h(px(1.0)).my(px(SPACE_XS)).mr(px(SPACE_M)).bg(pal().sep))
 }
 
 /// A video's length, in the corner of its small picture.
@@ -78,10 +78,10 @@ pub(crate) fn file_line(picture: Div, name: String, details: String, buttons: im
 
 /// A card with an icon and a title over what the caller adds.
 pub(crate) fn panel(i: &str, title: &str, sub: &str, body: impl IntoElement) -> Div {
-    card_box().child(card_head(i, title, sub)).child(div().mt(px(8.0)).pl(px(CARD_INDENT)).child(body))
+    card_box().child(card_head(i, title, sub)).child(div().mt(px(SPACE_M)).pl(px(CARD_INDENT)).child(body))
 }
 
 /// Under the cards: the button that does the work, and what it's about to do.
 pub(crate) fn action_row(button: impl IntoElement, note: Option<String>) -> Div {
-    wrap().gap(px(12.0)).child(button).children(note.map(small))
+    wrap().gap(px(SPACE_XL)).child(button).children(note.map(small))
 }

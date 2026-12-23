@@ -6,7 +6,7 @@ use super::*;
 
 /// A line between groups of the menu.
 pub(super) fn separator() -> Div {
-    div().flex_none().h(px(1.0)).my(px(5.0)).ml(px(6.0)).mr(px(8.0)).bg(pal().sep)
+    div().flex_none().h(px(1.0)).my(px(5.0)).ml(px(SPACE_S)).mr(px(SPACE_M)).bg(pal().sep)
 }
 
 /// A row of the menu, at a place from 0 (top) to 1 (end), which gives its icon's colour; `more`
@@ -19,10 +19,10 @@ pub(super) fn menu_row(id: impl Into<ElementId>, at: f32, i: &str, label: &str, 
         .flex_none()
         .w_full()
         .h(px(30.0))
-        .pl(px(10.0))
-        .pr(px(8.0))
-        .gap(px(10.0))
-        .rounded(px(4.0))
+        .pl(px(SPACE_L))
+        .pr(px(SPACE_M))
+        .gap(px(SPACE_L))
+        .rounded(px(ROUND_SMALL))
         .cursor_pointer()
         .hover(move |d| d.bg(p.hover))
         .child(icon(i, 16.0, p.icon_at(at)))
@@ -37,28 +37,13 @@ pub(super) fn page_row(id: impl Into<ElementId>, at: f32, i: &str, label: &str, 
     if current { r.bg(p.hover).child(div().absolute().left_0().top(px(7.0)).w(px(3.0)).h(px(16.0)).rounded(px(2.0)).bg(p.accent)) } else { r }
 }
 
-/// The size of the icons on cards: one of the sizes Windows' icon font is designed on (as Windows'
-/// own settings cards use), so its lines fall on whole pixels.
-pub(super) const CARD_ICON: f32 = 20.0;
-
-/// A card's rounding, the room between its parts, its title's size, and where controls under the
-/// title start.
-pub(crate) const CARD_ROUND: f32 = 6.0;
-
-pub(crate) const CARD_GAP: f32 = 16.0;
-pub(crate) const CARD_TITLE: f32 = 14.5;
-pub(crate) const CARD_INDENT: f32 = 40.0;
-
-/// A gallery tile's rounding.
-pub(super) const TILE_ROUND: f32 = 4.0;
-
 pub(crate) fn card_box() -> Div {
     let p = pal();
-    div().relative().flex_none().w_full().mb(px(CARD_ROUND)).px(px(CARD_GAP)).py(px(12.0)).rounded(px(CARD_ROUND)).bg(p.tile).border_1().border_color(p.sep)
+    div().relative().flex_none().w_full().mb(px(CARD_ROUND)).px(px(CARD_GAP)).py(px(SPACE_XL)).rounded(px(CARD_ROUND)).bg(p.tile).border_1().border_color(p.sep)
 }
 
 pub(crate) fn card_head(i: &str, title: &str, sub: &str) -> Div {
-    head(icon(i, CARD_ICON, pal().text).ml(px(2.0)), title, sub)
+    head(icon(i, CARD_ICON, pal().text).ml(px(SPACE_XXS)), title, sub)
 }
 
 pub(super) fn head(first: impl IntoElement, title: &str, sub: &str) -> Div {

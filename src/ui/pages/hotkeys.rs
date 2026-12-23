@@ -29,7 +29,7 @@ pub(super) fn print_screen_card(cx: &Context<App>) -> Div {
 pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Context<App>) -> Div {
     let taken = (!problems.is_empty()).then(|| {
         col()
-            .mb(px(8.0))
+            .mb(px(SPACE_M))
             .child(label(&format!("⚠ Taken by another program: {}", problems.join(", ")), pal().red))
     });
     /// Changes one row (it's still there when the change comes).
@@ -58,7 +58,7 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
             check(("win", i), hk.win, "Win", at(cx, i, |h, v| h.win = v)).into_any_element(),
             key.into_any_element(),
             remove.into_any_element(),
-            div().id(("hotkey-same", i)).text_size(px(12.0)).line_height(px(13.0)).children(same.is_some().then(|| label(&clash, pal().red))).tip(clash).into_any_element(),
+            div().id(("hotkey-same", i)).text_size(px(NOTE_SIZE)).line_height(px(13.0)).children(same.is_some().then(|| label(&clash, pal().red))).tip(clash).into_any_element(),
         ];
         columns = std::array::from_fn({
             let mut pairs = columns.into_iter().zip(cells);
@@ -70,8 +70,8 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
     let reset = App::on(cx, |app, _, cx| app.edit(cx, |s| s.hotkeys = settings::default_hotkeys()));
     let rows = div()
         .children(taken)
-        .child(div().flex().gap(px(6.0)).children(columns))
-        .child(row().mt(px(6.0)).child(btn("➕ Add").click(add)).child(btn("Reset to defaults").click(reset)));
+        .child(div().flex().gap(px(SPACE_S)).children(columns))
+        .child(row().mt(px(SPACE_S)).child(btn("➕ Add").click(add)).child(btn("Reset to defaults").click(reset)));
     div()
         .child(panel("\u{E765}", "Your hotkeys", "What each key combination does.", rows))
         // The test build changes nothing in Windows.

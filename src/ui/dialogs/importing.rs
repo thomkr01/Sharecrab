@@ -41,9 +41,9 @@ impl App {
         let (done, skipped) = self.import_report.as_ref()?;
         let mut list = col().children(done.iter().map(|d| label(&format!("✔ {d}"), pal().text)));
         if !skipped.is_empty() {
-            list = list.child(strong("Not brought over:").mt(px(6.0))).children(skipped.iter().map(|k| weak(format!("• {k}"))));
+            list = list.child(strong("Not brought over:").mt(px(SPACE_S))).children(skipped.iter().map(|k| weak(format!("• {k}"))));
         }
-        let body = col().child(scroll("import-report-list", list).most(360.0)).child(row().justify_center().mt(px(6.0)).child(btn("Done").large().click(App::on(cx, |app, _, _| app.import_report = None))));
+        let body = col().child(scroll("import-report-list", list).most(360.0)).child(row().justify_center().mt(px(SPACE_S)).child(btn("Done").large().click(App::on(cx, |app, _, _| app.import_report = None))));
         Some(dialog("import-report", "Your ShareX setup is here", 480.0, App::on(cx, |app, _, _| app.import_report = None), body).into_any_element())
     }
 
@@ -67,9 +67,9 @@ impl App {
             }))
         };
         let mut body = col()
-            .child(strong("Bring over your ShareX setup?").text_size(px(16.0)))
+            .child(strong("Bring over your ShareX setup?").text_size(px(HEADING_SIZE)))
             .child(weak(format!("Found ShareX at {}", f.label)))
-            .child(text(format!("It has: {}.", f.summary())).mb(px(6.0)))
+            .child(text(format!("It has: {}.", f.summary())).mb(px(SPACE_S)))
             .child(tick("import-settings", f.app.is_some(), c.settings, "Settings: capture, image, file names, recording, text reading", |c, v| c.settings = v));
         body = if moving_shots {
             body.child(label(&format!("✔ New captures go to Sharecrab's folder ({}), together with your moved ShareX screenshots", c.own_folder.display()), p.accent))
@@ -116,9 +116,9 @@ impl App {
             }
         }
         body = if im.running {
-            body.child(row().mt(px(8.0)).child(spinner(window)).child("Bringing it over…"))
+            body.child(row().mt(px(SPACE_M)).child(spinner(window)).child("Bringing it over…"))
         } else {
-            let mut buttons = row().justify_center().mt(px(8.0)).child(btn("Bring it over").main().large().click(App::on(cx, |app, _, _| app.bring_over()))).child(btn("Not now").large().click(App::on(cx, |app, _, _| app.import = None)));
+            let mut buttons = row().justify_center().mt(px(SPACE_M)).child(btn("Bring it over").main().large().click(App::on(cx, |app, _, _| app.bring_over()))).child(btn("Not now").large().click(App::on(cx, |app, _, _| app.import = None)));
             if im.automatic {
                 buttons = buttons.child(btn("Don't ask again").large().click(App::on(cx, |app, _, cx| {
                     app.edit(cx, |s| s.sharex_import_asked = true);

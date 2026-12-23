@@ -1,7 +1,8 @@
 //! The after-capture question: the capture and its steps, one card for each group. The window of
 //! its own and the question over the main window both show it.
 
-use super::{card_box, card_head, CARD_ICON};
+use super::{card_box, card_head};
+use crate::style::*;
 use crate::icons::{ask_buttons, check, col, icon, pal, row, text, weak};
 use crate::tasks::Steps;
 use gpui::{div, prelude::*, px, relative, rgb, AnyElement, App, Div, Window};
@@ -34,8 +35,8 @@ pub(super) fn view(
 
     let header = row()
         .flex_none()
-        .gap(px(12.0))
-        .pb(px(8.0))
+        .gap(px(SPACE_XL))
+        .pb(px(SPACE_M))
         .border_b_1()
         .border_color(p.sep)
         .child(icon("\u{E70F}", CARD_ICON, p.accent))
@@ -46,8 +47,8 @@ pub(super) fn view(
         .h_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .child(div().relative().flex_1().min_h_0().rounded(px(4.0)).overflow_hidden().bg(p.field).child(picture))
+        .gap(px(SPACE_M))
+        .child(div().relative().flex_1().min_h_0().rounded(px(ROUND_SMALL)).overflow_hidden().bg(p.field).child(picture))
         .child(weak(format!("{} × {} pixels", size.0, size.1)));
     let groups = GROUPS.iter().map(|&(glyph, title, places)| {
         let cells = places.iter().map(|&i| {
@@ -55,13 +56,13 @@ pub(super) fn view(
             let tick = tick.clone();
             div().w(relative(0.5)).child(check(("step", i), on, name, move |_, w, cx| tick(i, w, cx)))
         });
-        card_box().py(px(8.0)).child(card_head(glyph, title, "")).child(div().flex().flex_wrap().mt(px(2.0)).pl(px(40.0)).children(cells))
+        card_box().py(px(SPACE_M)).child(card_head(glyph, title, "")).child(div().flex().flex_wrap().mt(px(SPACE_XXS)).pl(px(CARD_INDENT)).children(cells))
     });
     let right = div().id("steps").flex_1().min_w_0().h_full().overflow_y_scroll().children(groups);
     let warning = rgb(if p.dark { 0xffb792 } else { 0xa33c00 });
     let footer = row()
         .flex_none()
-        .gap(px(8.0))
+        .gap(px(SPACE_M))
         .child(weak(format!("{enabled} selected for this capture")))
         .children(delete.then(|| weak("·")))
         .children(delete.then(|| text("Deletes local file after upload").text_color(warning)))
@@ -70,9 +71,9 @@ pub(super) fn view(
 
     col()
         .size_full()
-        .gap(px(10.0))
+        .gap(px(SPACE_L))
         .child(header)
-        .child(div().flex_1().min_h_0().flex().gap(px(12.0)).child(left).child(right))
+        .child(div().flex_1().min_h_0().flex().gap(px(SPACE_XL)).child(left).child(right))
         .child(footer)
 }
 

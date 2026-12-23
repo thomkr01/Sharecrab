@@ -138,13 +138,13 @@ impl App {
             Some(_) => small("Not available").into_any_element(),
             None => switch("glass", s.glass, App::put(cx, |s, v| s.glass = v)).into_any_element(),
         };
-        let top = row().gap(px(16.0)).child(card_head("\u{E727}", "Glass effect", &says)).child(row().flex_none().child(right));
+        let top = row().gap(px(SPACE_XXL)).child(card_head("\u{E727}", "Glass effect", &says)).child(row().flex_none().child(right));
         let body = on.then(|| {
             let g = glass::in_use(s);
             let only = with_theme(theme(), |t| t.only);
             let tone = |id: &'static str, label: &str, on: bool| pick(cx, label.to_string(), on, move |s| s.glass_tone = id.into()).enabled(only.is_none());
             let known = ["light", "dark"].contains(&s.glass_tone.as_str());
-            let tones = row().gap(px(6.0)).child(tone("", "Same as Sharecrab", !known)).child(tone("light", "Light", s.glass_tone == "light")).child(tone("dark", "Dark", s.glass_tone == "dark"));
+            let tones = row().gap(px(SPACE_S)).child(tone("", "Same as Sharecrab", !known)).child(tone("light", "Light", s.glass_tone == "light")).child(tone("dark", "Dark", s.glass_tone == "dark"));
             let solid = App::put(cx, |s, v: f64| {
                 if s.glass_kind == OWN {
                     s.own_glass = with_glass(&own_file(s), Glass { opacity: v as u32, ..glass::in_use(s) }).to_string();
@@ -154,7 +154,7 @@ impl App {
             });
             let line = |label: &str, right: AnyElement| row().justify_between().child(text(label.to_string())).child(right);
             col()
-                .mt(px(12.0))
+                .mt(px(SPACE_XL))
                 .pl(px(CARD_INDENT))
                 .gap(px(14.0))
                 .child(self.glass_list(s, window, cx))
@@ -169,7 +169,7 @@ impl App {
     fn glass_list(&mut self, s: &Settings, window: &Window, cx: &mut Context<Self>) -> Div {
         let own = palette(glass::dark(s), theme());
         let weak = pal().weak;
-        let tall = |id: String, on: bool| tile(SharedString::from(id), on).w_auto().flex_col().items_start().gap(px(6.0)).p(px(6.0));
+        let tall = |id: String, on: bool| tile(SharedString::from(id), on).w_auto().flex_col().items_start().gap(px(SPACE_S)).p(px(SPACE_S));
         let chosen = if READY.iter().any(|r| r.0 == s.glass_kind) || s.glass_kind == OWN { s.glass_kind.as_str() } else { READY[0].0 };
         let ready: Vec<_> = READY
             .iter()
@@ -216,7 +216,7 @@ impl App {
             div().flex().items_center().justify_center().w(px(SMALL_SIZE.0)).h(px(SMALL_SIZE.1)).child(icon("\u{E710}", 20.0, weak))
         };
         let custom = reach(tall("glass-own".into(), new).child(inside).child(small("Custom"))).on_click(move |_, w, cx| if !new { make((), w, cx) });
-        div().flex().flex_wrap().gap(px(8.0)).children(ready).children(kept).child(custom)
+        div().flex().flex_wrap().gap(px(SPACE_M)).children(ready).children(kept).child(custom)
     }
 
     /// The own glass: its name, its values beside a picture of it, and files.
@@ -245,10 +245,10 @@ impl App {
             s.own_glass = with_glass(&file, first).to_string();
         });
         let slider = |id: &'static str, label: &str, v: u32, most: u32, unit: &'static str, set: fn(&mut Glass, u32)| {
-            row().justify_between().gap(px(12.0)).child(text(label.to_string())).child(side(num(id, v as f64, 0.0..=most as f64, own_put(cx, move |g, v: f64| set(g, v as u32))).suffix(unit)))
+            row().justify_between().gap(px(SPACE_XL)).child(text(label.to_string())).child(side(num(id, v as f64, 0.0..=most as f64, own_put(cx, move |g, v: f64| set(g, v as u32))).suffix(unit)))
         };
         let colour = row()
-            .gap(px(8.0))
+            .gap(px(SPACE_M))
             .child(btn("Theme's accent").choice(g.tint.is_none()).click({
                 let set = own_put(cx, |g, ()| g.tint = None);
                 move |w, cx| set((), w, cx)
@@ -257,7 +257,7 @@ impl App {
         let values = col()
             .flex_1()
             .min_w(px(280.0))
-            .gap(px(8.0))
+            .gap(px(SPACE_M))
             .child(slider("glass-blur", "Blur", g.blur, 100, " %", |g, v| g.blur = v))
             .child(row().justify_between().child(text("Tint colour")).child(colour))
             .child(slider("glass-strength", "Tint strength", g.strength, 100, " %", |g, v| g.strength = v))
@@ -272,20 +272,20 @@ impl App {
         let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a glass file").add_filter("Sharecrab glass", &["json"]).pick_file(), |app, f, cx| app.open_glass(&f, cx)));
         let share = App::on(cx, |app, _, cx| write_file(cx, "glass", &own_file(&app.shared.settings())));
         col()
-            .gap(px(12.0))
-            .p(px(12.0))
+            .gap(px(SPACE_XL))
+            .p(px(SPACE_XL))
             .rounded(px(CARD_ROUND))
             .border_1()
             .border_color(p.sep)
             .child(
                 row()
-                    .gap(px(8.0))
+                    .gap(px(SPACE_M))
                     .child(field("glass-name", name, rename).hint("Name").width(170.0))
                     .child(btn("Save").tip("Keeps it under its name, in place of one of the same name").click(save))
                     .child(btn("Reset").tip("Back to the glass it started from").click(move |w, cx| reset((), w, cx))),
             )
-            .child(div().flex().flex_wrap().items_start().gap(px(24.0)).child(values).child(picture))
-            .child(row().gap(px(8.0)).child(weak("Share it as a file:")).child(btn("Save as a glass file\u{2026}").click(share)).child(btn("Open a glass file\u{2026}").click(open)))
+            .child(div().flex().flex_wrap().items_start().gap(px(SPACE_WIDE)).child(values).child(picture))
+            .child(row().gap(px(SPACE_M)).child(weak("Share it as a file:")).child(btn("Save as a glass file\u{2026}").click(share)).child(btn("Open a glass file\u{2026}").click(open)))
     }
 
     /// A glass file becomes the own glass, when it can be read.

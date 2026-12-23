@@ -39,7 +39,7 @@ fn side(n: Num) -> Div {
 /// A heading over a group of cards.
 fn heading(title: &str) -> Div {
     setsearch::heading(title);
-    strong(title.to_string()).text_size(px(16.0)).mt(px(12.0)).mb(px(6.0))
+    strong(title.to_string()).text_size(px(HEADING_SIZE)).mt(px(SPACE_XL)).mb(px(SPACE_S))
 }
 
 #[cfg(test)]
