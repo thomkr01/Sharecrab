@@ -36,6 +36,7 @@ pub mod secrets;
 pub mod toast;
 pub mod toolbar;
 pub mod transcode;
+pub mod turns;
 pub mod viewplace;
 pub mod webcam;
 pub mod window;

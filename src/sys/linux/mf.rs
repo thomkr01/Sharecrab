@@ -1,7 +1,7 @@
 //! Reading and writing videos, with the names that `rec_native::mf` has on Windows.
 
 pub use crate::movie::*;
-use super::coder::{self, Coder};
+use super::coder::{self, Coded, Coder};
 use super::remux;
 pub use super::transcode::transcode;
 use super::reader::{self, Next, Picture, Reader};
@@ -44,6 +44,8 @@ pub struct Writer(RefCell<Writing>);
 struct Writing {
     file: Mp4<File>,
     coder: Box<dyn Coder>,
+    /// When the pictures end that aren't done yet (100 ns).
+    ends: VecDeque<i64>,
     size: (u32, u32),
     /// Where the video is now, in the file's time.
     at: u64,
@@ -106,6 +108,24 @@ impl Voice {
     }
 }
 
+impl Writing {
+    /// Writes pictures that are done.
+    fn put(&mut self, done: Vec<Coded>) -> Answer<()> {
+        for coded in done {
+            // (Counted from the file's beginning, so nothing adds up.)
+            let end = video_time(self.ends.pop_front().unwrap_or(coded.time)).max(self.at + 1);
+            let stays = u32::try_from(end - self.at).map_err(|_| "a picture stayed too long")?;
+            if coded.data.is_empty() {
+                self.file.longer(0, stays);
+            } else {
+                self.file.add(0, &coded.data, stays, coded.key).map_err(|e| e.to_string())?;
+            }
+            self.at = end;
+        }
+        Ok(())
+    }
+}
+
 impl Writer {
     #[cfg(test)]
     pub fn new(path: &Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize) -> Answer<Writer> {
@@ -120,7 +140,7 @@ impl Writer {
         let mut tracks = vec![video((b"avc1", Vec::new()), (w, h))];
         tracks.extend(sounds.iter().map(Voice::holds));
         let file = Mp4::new(file, tracks).map_err(|e| e.to_string())?;
-        Ok(Writer(RefCell::new(Writing { file, coder, size: (w, h), at: 0, sounds })))
+        Ok(Writer(RefCell::new(Writing { file, coder, ends: VecDeque::new(), size: (w, h), at: 0, sounds })))
     }
 
     pub fn encoder_name(&self) -> String {
@@ -133,17 +153,11 @@ impl Writer {
         let now = &mut *now;
         let (w, h) = now.size;
         let px = bgrx.get(..(w * h * 4) as usize).ok_or("frame too small")?;
-        let coded = now.coder.picture(&crate::gpu::to_nv12(px, w as usize, h as usize), time)?;
-        // (Counted from the file's beginning, so nothing adds up.)
-        let end = video_time(time + duration).max(now.at + 1);
-        let stays = u32::try_from(end - now.at).map_err(|_| "a picture stayed too long")?;
-        if coded.data.is_empty() {
-            now.file.longer(0, stays);
-        } else {
-            now.file.add(0, &coded.data, stays, coded.key).map_err(|e| e.to_string())?;
-        }
-        now.at = end;
-        Ok(())
+        let mut nv12 = now.coder.spare();
+        crate::gpu::to_nv12_in(px, w as usize, h as usize, &mut nv12);
+        now.ends.push_back(time + duration);
+        let done = now.coder.picture(nv12, time)?;
+        now.put(done)
     }
 
     /// A piece of sound track `track`: interleaved 48 kHz stereo 16-bit samples starting at
@@ -167,14 +181,16 @@ impl Writer {
     /// Finishes a recording: when no more could be written, what's before that is saved. Then this says why.
     pub fn end(self) -> Answer<Option<String>> {
         let mut now = self.0.into_inner();
+        let (done, why) = now.coder.rest();
+        let why = now.put(done).err().or(why);
         for (i, sound) in now.sounds.iter_mut().enumerate() {
             // (The file itself knows when it takes no more.)
             let _ = sound.end(i + 1, &mut now.file);
         }
-        let config = now.coder.config().ok_or("there was no picture")?;
+        let Some(config) = now.coder.config() else { return Err(why.unwrap_or_else(|| "there was no picture".into())) };
         now.file.describe(0, video(config, now.size));
         let (_, short) = now.file.finish().map_err(|e| format!("Couldn't finish the video: {e}"))?;
-        Ok(short.map(|e| e.to_string()))
+        Ok(short.map(|e| e.to_string()).or(why))
     }
 }
 

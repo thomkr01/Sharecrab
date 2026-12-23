@@ -2,6 +2,7 @@
 //! graphics card's encoder, or another kind of video, is added there.
 
 use super::reader::av1_units;
+use super::turns::{Encode, Turns};
 use crate::movie::Codec;
 use crate::mp4file::{avc_config, sized};
 use nanocodec::encoder::TimingSignal;
@@ -9,11 +10,7 @@ use nanocodec::common::colour::{ColourDescription, ColourInfo};
 use nanocodec::{av1::Av1Backend, h264::H264Backend, preset_params, CodecBackend, Encoder, EncoderConfig, FrameRate, RateControlConfig, RawFrame, StreamSignal};
 
 /// One picture as it goes into a file.
-pub struct Coded {
-    /// Its units, as an MP4 has them. Empty: it's the same picture as before.
-    pub data: Vec<u8>,
-    pub key: bool,
-}
+pub use super::turns::Done as Coded;
 
 /// What describes a video: what holds for all of it, and what holds for its pictures.
 #[derive(Default, Debug, PartialEq)]
@@ -27,8 +24,15 @@ struct Sets {
 pub trait Coder {
     fn name(&self) -> String;
 
-    /// The next picture (NV12) and its time in 100 ns.
-    fn picture(&mut self, nv12: &[u8], time: i64) -> Result<Coded, String>;
+    /// The next picture (NV12) and its time in 100 ns. Gives those that are done by now, in order: some of the
+    /// ones before it, with their units as an MP4 has them. (No data: it's the same picture as before.)
+    fn picture(&mut self, nv12: Vec<u8>, time: i64) -> Result<Vec<Coded>, String>;
+
+    /// Waits for all that aren't done yet, and says why some are missing, if any are.
+    fn rest(&mut self) -> (Vec<Coded>, Option<String>);
+
+    /// A buffer for a picture, which can be one from before.
+    fn spare(&mut self) -> Vec<u8>;
 
     /// The next picture becomes a key picture: a video can begin there.
     fn key_picture(&mut self);
@@ -41,10 +45,10 @@ pub trait Coder {
 /// A coder for pictures of this size.
 pub fn best(codec: Codec, w: u32, h: u32, fps: u32, kbps: u32) -> Result<Box<dyn Coder>, String> {
     match codec {
-        Codec::H264 => Ok(Box::new(Built::<H264Backend>::new(nanocodec::Codec::H264, w, h, fps, kbps)?)),
-        Codec::Av1 => Ok(Box::new(Built::<Av1Backend>::new(nanocodec::Codec::Av1, w, h, fps, kbps)?)),
+        Codec::H264 => Ok(Box::new(Built::new::<H264Backend>(nanocodec::Codec::H264, w, h, fps, kbps)?)),
+        Codec::Av1 => Ok(Box::new(Built::new::<Av1Backend>(nanocodec::Codec::Av1, w, h, fps, kbps)?)),
         #[cfg(feature = "hevc")]
-        Codec::Hevc => Ok(Box::new(Built::<nanocodec::hevc::HevcBackend>::new(nanocodec::Codec::Hevc, w, h, fps, kbps)?)),
+        Codec::Hevc => Ok(Box::new(Built::new::<nanocodec::hevc::HevcBackend>(nanocodec::Codec::Hevc, w, h, fps, kbps)?)),
         _ => Err("Nothing here makes this kind of video".into()),
     }
 }
@@ -57,38 +61,62 @@ pub fn makes(codec: Codec) -> Option<String> {
 /// Seconds from one key picture to the next. (A video is cut at them without loss, and playing jumps to them.)
 const KEYS: u32 = 2;
 
-/// Our own encoders.
-struct Built<B: CodecBackend> {
-    encoder: Encoder<B>,
+/// Our own encoders, several of the same kind for one video when it needs them.
+struct Built {
+    turns: Turns,
     codec: nanocodec::Codec,
-    size: (usize, usize),
+    key_wanted: bool,
     sets: Sets,
 }
 
-impl<B: CodecBackend> Built<B> {
-    fn new(codec: nanocodec::Codec, w: u32, h: u32, fps: u32, kbps: u32) -> Result<Self, String> {
-        let bt709 = ColourDescription::BT709;
-        let config = EncoderConfig {
-            codec,
-            width: w as usize,
-            height: h as usize,
-            frame_rate: FrameRate { num: fps, den: 1 },
-            quantizer: 28,
-            intra_period: fps * KEYS,
-            // (The largest blocks: 16 pixels in H.264, 64 in the newer ones.)
-            block_log2: if codec == nanocodec::Codec::H264 { 4 } else { 6 },
-            key_qp_offset: None,
-            temporal_layers: 1,
-            signal: StreamSignal { colour: ColourInfo { description: Some(bt709), full_range: false }, timing: TimingSignal::Variable },
-            params: preset_params(codec, 1, if codec == nanocodec::Codec::Hevc { "faster" } else { "veryfast" }).map_err(|e| e.to_string())?,
-        };
-        let mut encoder = Encoder::new(config).map_err(|e| format!("The video encoder doesn't accept this size ({w}x{h}): {e}"))?;
-        encoder.set_rate_control(RateControlConfig::new(u64::from(kbps) * 1000)).map_err(|e| e.to_string())?;
-        Ok(Built { encoder, codec, size: (w as usize, h as usize), sets: Sets::default() })
+impl Built {
+    fn new<B: CodecBackend + 'static>(codec: nanocodec::Codec, w: u32, h: u32, fps: u32, kbps: u32) -> Result<Self, String> {
+        let turns = Turns::new(move || encoder::<B>(codec, w, h, fps, kbps), (w * h) as usize * 3 / 2, 10_000_000 / i64::from(fps), (fps * KEYS) as usize)?;
+        Ok(Built { turns, codec, key_wanted: false, sets: Sets::default() })
+    }
+
+    /// The pictures as a file has them.
+    fn whole(&mut self, mut done: Vec<Coded>) -> Vec<Coded> {
+        for c in &mut done {
+            (c.data, c.key) = match self.codec {
+                nanocodec::Codec::Av1 => av1_picture(&c.data, &mut self.sets),
+                codec => units_with_lengths(&c.data, &mut self.sets, codec == nanocodec::Codec::H264),
+            };
+        }
+        done
     }
 }
 
-impl<B: CodecBackend> Coder for Built<B> {
+/// One encoder for pictures of this size.
+fn encoder<B: CodecBackend + 'static>(codec: nanocodec::Codec, w: u32, h: u32, fps: u32, kbps: u32) -> Result<Encode, String> {
+    let bt709 = ColourDescription::BT709;
+    let config = EncoderConfig {
+        codec,
+        width: w as usize,
+        height: h as usize,
+        frame_rate: FrameRate { num: fps, den: 1 },
+        quantizer: 28,
+        intra_period: fps * KEYS,
+        // (The largest blocks: 16 pixels in H.264, 64 in the newer ones.)
+        block_log2: if codec == nanocodec::Codec::H264 { 4 } else { 6 },
+        key_qp_offset: None,
+        temporal_layers: 1,
+        signal: StreamSignal { colour: ColourInfo { description: Some(bt709), full_range: false }, timing: TimingSignal::Variable },
+        params: preset_params(codec, 1, if codec == nanocodec::Codec::Hevc { "faster" } else { "veryfast" }).map_err(|e| e.to_string())?,
+    };
+    let mut encoder = Encoder::<B>::new(config).map_err(|e| format!("The video encoder doesn't accept this size ({w}x{h}): {e}"))?;
+    encoder.set_rate_control(RateControlConfig::new(u64::from(kbps) * 1000)).map_err(|e| e.to_string())?;
+    Ok(Box::new(move |nv12, time, key| {
+        if key {
+            encoder.request_keyframe();
+        }
+        let raw = RawFrame::packed_nv12(nv12, w as usize, h as usize).map_err(|e| e.to_string())?;
+        let coded = encoder.encode_raw_at(&raw, time / 10).map_err(|e| e.to_string())?;
+        Ok((coded.data, coded.metadata.frame_type == nanocodec::FrameType::Key))
+    }))
+}
+
+impl Coder for Built {
     fn name(&self) -> String {
         let kind = match self.codec {
             nanocodec::Codec::H264 => "H.264",
@@ -98,19 +126,23 @@ impl<B: CodecBackend> Coder for Built<B> {
         format!("Sharecrab's own {kind} encoder")
     }
 
-    fn picture(&mut self, nv12: &[u8], time: i64) -> Result<Coded, String> {
-        let (w, h) = self.size;
-        let raw = RawFrame::packed_nv12(nv12, w, h).map_err(|e| e.to_string())?;
-        let coded = self.encoder.encode_raw_at(&raw, time / 10).map_err(|e| e.to_string())?;
-        let (data, key) = match self.codec {
-            nanocodec::Codec::Av1 => av1_picture(&coded.data, &mut self.sets),
-            codec => units_with_lengths(&coded.data, &mut self.sets, codec == nanocodec::Codec::H264),
-        };
-        Ok(Coded { data, key })
+    fn picture(&mut self, nv12: Vec<u8>, time: i64) -> Result<Vec<Coded>, String> {
+        let key = std::mem::take(&mut self.key_wanted);
+        let done = self.turns.put(nv12, time, key)?;
+        Ok(self.whole(done))
+    }
+
+    fn rest(&mut self) -> (Vec<Coded>, Option<String>) {
+        let (done, why) = self.turns.rest();
+        (self.whole(done), why)
+    }
+
+    fn spare(&mut self) -> Vec<u8> {
+        self.turns.spare()
     }
 
     fn key_picture(&mut self) {
-        self.encoder.request_keyframe();
+        self.key_wanted = true;
     }
 
     fn config(&self) -> Option<(&'static [u8; 4], Vec<u8>)> {
@@ -251,5 +283,20 @@ mod tests {
         units_with_lengths(&stream, &mut sets, true);
         assert_eq!((sets.sequence.len(), sets.picture.len()), (1, 2));
         assert_eq!(units_with_lengths(&[], &mut sets, true), (vec![], false));
+    }
+
+    #[test]
+    fn a_video_with_missing_pictures_has_a_key_picture_every_two_seconds() {
+        // 25 pictures a second where 30 are expected: the encoder's own key pictures and ours are the same ones.
+        let mut coder = best(Codec::H264, 64, 64, 30, 500).unwrap();
+        let mut done = Vec::new();
+        for i in 0..175u32 {
+            let px = (0..64 * 64 * 3 / 2).map(|p| (p * i >> 4) as u8).collect();
+            done.extend(coder.picture(px, i64::from(i) * 400_000).unwrap());
+        }
+        done.extend(coder.rest().0);
+        let keys: Vec<i64> = done.iter().filter(|d| d.key).map(|d| d.time).collect();
+        assert!(keys.len() >= 4 && keys.windows(2).all(|k| k[1] - k[0] > 4_000_000), "{keys:?}");
+        assert!(keys.windows(2).all(|k| k[1] - k[0] <= 20_000_000), "{keys:?}");
     }
 }
