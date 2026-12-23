@@ -39,7 +39,7 @@ Linux.
 | `open` | `open(target)`, `show_in_folder(file)` |
 | `print` | `can()`, `picture(title, image)` |
 | `trash` | `can()`, `put(file)` |
-| `notices` | `can()`, `show(title, text, picture, clicked)`, `offer(title, text, button, pressed)` |
+| `notices` | `can()`, `show(title, text, picture, clicked)`, `offer(title, text, buttons, pressed)` |
 | `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |
 | `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `pressed()`, `Keyboard::give_to(window)` |
 | `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |

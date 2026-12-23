@@ -52,7 +52,8 @@ fn ask(what: Ask) {
 
 /// Ask the helper thread to run an action. `from_ui` hides the main window first.
 pub fn run(action: Action, from_ui: bool) {
-    if action == Action::ScrollingCapture && scrollui::finish_running() {
+    // (A scrolling capture can start in the picker for an area too.)
+    if matches!(action, Action::ScrollingCapture | Action::Region | Action::LastRegion) && scrollui::finish_running() {
         return;
     }
     ask(Ask::Run(action, from_ui));

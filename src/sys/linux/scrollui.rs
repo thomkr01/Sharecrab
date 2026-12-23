@@ -30,11 +30,18 @@ pub fn can() -> bool {
     // (Right after sign-in, that part of the desktop can come later than Sharecrab.)
     static SHARED: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
     scrolls() || {
+        let film = || (film::can() == Can::Yes, Instant::now());
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-        match *shared {
-            Some((can, asked)) if can || asked.elapsed() < Duration::from_secs(10) => can,
-            _ => shared.insert((film::can() == Can::Yes, Instant::now())).0,
+        let (can, asked) = *shared.get_or_insert_with(film);
+        if !can && asked.elapsed() > Duration::from_secs(10) {
+            // Asked again beside this, as the desktop can take long to answer and this can be the thread that draws.
+            *shared = Some((can, Instant::now()));
+            std::thread::spawn(move || {
+                let told = film();
+                *SHARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(told);
+            });
         }
+        can
     }
 }
 
@@ -76,7 +83,7 @@ pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage, turned: Optio
         (Ok(wheel), Ok(film)) => (wheel, film.map(RefCell::new)),
         (Err(e), _) | (_, Err(e)) => return refused(format!("The page can't be scrolled: {e:#}.")),
     };
-    let system = Scrolling { screen: screen.clone(), on, wheel, film, offer: RefCell::default(), area, plane };
+    let system = Scrolling { screen: screen.clone(), on, wheel, film, offer: RefCell::default(), area, plane, held: turned.is_some() };
     press(None);
     ASKED_AGAIN.store(false, Ordering::SeqCst);
     RUNNING.store(true, Ordering::SeqCst);
@@ -92,14 +99,14 @@ pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage, turned: Optio
         std::thread::sleep(Duration::from_millis(15));
     }
     // Where the desktop doesn't tell when the button is let go, the bar or the message ends it.
-    let start = Start { first: Some(first), by_hand: turned.is_some(), hold: turned.is_some() && system.held().is_some(), wheel: turned.unwrap_or(0) * NOTCH };
+    let start = Start { first: Some(first), by_hand: turned.is_some(), hold: turned.is_some() && system.keys().is_some(), wheel: turned.unwrap_or(0) * NOTCH };
     let long = scrollcap::capture(&system, shared, area, start);
     RUNNING.store(false, Ordering::SeqCst);
     long
 }
 
 fn film_of(screen: &Screen) -> Result<Box<dyn film::Film>, sharecrab_linux::Error> {
-    film::open(std::slice::from_ref(screen), false)?.pop().ok_or_else(|| sharecrab_linux::Error::msg("the screen isn't shared"))
+    capture::asking(|| film::open(std::slice::from_ref(screen), false))?.pop().ok_or_else(|| sharecrab_linux::Error::msg("the screen isn't shared"))
 }
 
 struct Scrolling<'a> {
@@ -114,6 +121,8 @@ struct Scrolling<'a> {
     /// The message to end it with, where no bar can be beside the page.
     offer: RefCell<Option<notices::Offer>>,
     area: Rect,
+    /// Started in the picker, with the button held.
+    held: bool,
 }
 
 fn middle(r: Rect) -> (i32, i32) {
@@ -130,7 +139,7 @@ fn worked(done: Result<(), sharecrab_linux::Error>) -> bool {
 }
 
 impl Scrolling<'_> {
-    fn held(&self) -> Option<wheel::Held> {
+    fn keys(&self) -> Option<wheel::Held> {
         self.wheel.as_ref()?.held()
     }
 }
@@ -182,19 +191,19 @@ impl scrollcap::System for Scrolling<'_> {
     }
 
     fn shift_held(&self) -> bool {
-        self.held().is_some_and(|held| held.shift)
+        self.keys().is_some_and(|held| held.shift)
     }
 
     fn esc_held(&self) -> bool {
-        self.held().is_some_and(|held| held.escape)
+        self.keys().is_some_and(|held| held.escape)
     }
 
     fn hears_esc(&self) -> bool {
-        self.held().is_some()
+        self.keys().is_some()
     }
 
     fn main_button_held(&self) -> bool {
-        self.held().is_some_and(|held| held.left_button)
+        self.keys().is_some_and(|held| held.left_button)
     }
 
     fn asked_again(&self) -> bool {
@@ -215,11 +224,11 @@ impl scrollcap::System for Scrolling<'_> {
         });
         let shown = told.recv().unwrap_or(false);
         if !shown && self.wheel.is_none() {
-            let done = || {
-                press(Some(Command::Done));
+            let done = |button| {
+                press(Some(if button == 0 { Command::Done } else { Command::Cancel }));
             };
             let how = if super::key_commands().is_some() { words::SCROLL_COMMAND } else { words::SCROLL_HOTKEY };
-            match notices::offer(words::SCROLL_NOW, how, "Done", done) {
+            match notices::offer(if self.held { words::SCROLL_LET_GO } else { words::SCROLL_NOW }, how, &["Done", "Cancel"], done) {
                 Ok(offer) => *self.offer.borrow_mut() = Some(offer),
                 Err(e) => crate::applog::line(&format!("Error: a message couldn't be shown: {e:#}")),
             }

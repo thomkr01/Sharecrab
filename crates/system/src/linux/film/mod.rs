@@ -1,6 +1,6 @@
 //! Moving pictures of the screens. A film stays open and says when its screen
-//! changed, so a screen that stands still costs nothing. The ways are those of
-//! `screens`: the compositor's copies, else screen sharing, and X11 directly.
+//! changed, so a screen that stands still costs nothing. The way is screen sharing, on
+//! the desktops that share all their screens together (GNOME and KDE).
 
 use std::{sync::OnceLock, time::Instant};
 
@@ -67,6 +67,8 @@ impl Memory<'_> {
         let row = part.width as usize * 4;
         let (left, top) = (usize::try_from(part.x)?, usize::try_from(part.y)?);
         ensure!(row > 0 && stride >= row, "a part without a size");
+        let needs = stride * (part.height as usize).saturating_sub(1) + row;
+        ensure!(into.len() >= needs, "too little memory");
         let rows = into.chunks_mut(stride).take(part.height as usize);
         for (down, into) in rows.enumerate() {
             let from = (top + down) * self.stride + left * self.order.bytes;

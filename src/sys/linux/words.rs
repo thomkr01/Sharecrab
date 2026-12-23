@@ -24,5 +24,7 @@ pub const HOTKEYS_WHEN_INSTALLED: &str = "This desktop gives hotkeys only to an 
 pub const RECORDING_BAR: &str = "A small bar with the time, pause and stop. It stays beside the recorded area, as recordings and screenshots show every window. With no room beside it, there is no bar.";
 /// Where only the person can scroll, and no bar can be beside the page.
 pub const SCROLL_NOW: &str = "Scroll through the page now";
+/// Started with the button held: GNOME gives the page no wheel before it is let go.
+pub const SCROLL_LET_GO: &str = "Let go of the button and scroll through the page";
 pub const SCROLL_HOTKEY: &str = "When you're done, press the same hotkey again or click here.";
 pub const SCROLL_COMMAND: &str = "When you're done, start the same capture again or click here.";

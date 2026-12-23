@@ -111,8 +111,13 @@ fn around(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
 pub static ASKING: AtomicBool = AtomicBool::new(false);
 
 pub fn ask() -> Result<Vec<Picture>, sharecrab_linux::Error> {
+    asking(screens::picture)
+}
+
+/// Does what can bring up that question.
+pub fn asking<T>(what: impl FnOnce() -> T) -> T {
     ASKING.store(true, Ordering::SeqCst);
-    let told = screens::picture();
+    let told = what();
     ASKING.store(false, Ordering::SeqCst);
     told
 }

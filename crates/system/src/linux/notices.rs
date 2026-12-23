@@ -60,31 +60,37 @@ pub fn show(
     Ok(())
 }
 
-/// A message with a button, which stays until it is answered or this is dropped.
+/// A message with buttons, which stays until it is answered or this is dropped.
 pub struct Offer {
     id: u32,
 }
 
-/// Shows such a message. `pressed` is called for the button and for a click on the message itself, on
-/// a thread of its own. As with [`show`], do not call it on the thread that draws.
+/// Shows such a message. `pressed` is told which of the buttons it was, on a thread of its own. A click
+/// on the message itself is the first one. As with [`show`], do not call it on the thread that draws.
 pub fn offer(
     title: &str,
     text: &str,
-    button: &str,
-    pressed: impl FnOnce() + Send + 'static,
+    buttons: &[&str],
+    pressed: impl FnOnce(usize) + Send + 'static,
 ) -> Result<Offer> {
-    let shown = notice(title, text)
-        .action("default", button)
-        .action("button", button)
-        .timeout(Timeout::Never)
-        .show()?;
+    let mut message = notice(title, text);
+    message.timeout(Timeout::Never);
+    if let Some(first) = buttons.first() {
+        message.action("default", first);
+    }
+    for (index, button) in buttons.iter().enumerate() {
+        message.action(&index.to_string(), button);
+    }
+    let shown = message.show()?;
     let id = shown.id();
     std::thread::Builder::new()
         .name("notice".into())
         .spawn(move || {
             shown.wait_for_action(|action| {
-                if matches!(action, "default" | "button") {
-                    pressed();
+                if action == "default" {
+                    pressed(0);
+                } else if let Ok(index) = action.parse() {
+                    pressed(index);
                 }
             });
         })?;

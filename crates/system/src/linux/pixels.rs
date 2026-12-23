@@ -85,7 +85,7 @@ pub fn picture(
     RgbaImage::from_raw(width, height, pixels)
 }
 
-/// One row, with blue first and nothing in the fourth byte, as video wants it.
+/// One row, with blue first, as video wants it. The fourth byte means nothing.
 pub fn blue_first(line: &[u8], order: Order, into: &mut [u8]) {
     match order {
         Order::BLUE_FIRST => into.copy_from_slice(line),
