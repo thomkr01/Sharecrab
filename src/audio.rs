@@ -1068,6 +1068,18 @@ pub(crate) mod speaker {
                 format: (rate, channels),
             })
         }
+        /// Whether this sound can go to the device as it was opened.
+        pub fn fits(&self, audio: &Audio) -> bool {
+            self.format == (audio.rate, audio.channels)
+        }
+        /// Forget what is still to be heard. The device stays open and ready: opening it can take a second.
+        pub fn empty(&mut self) {
+            unsafe {
+                waveOutReset(self.device);
+                waveOutRestart(self.device);
+            }
+            self.reclaim();
+        }
         pub fn pause(&self, paused: bool) {
             unsafe {
                 if paused {
@@ -1086,10 +1098,11 @@ pub(crate) mod speaker {
                 self.queue.pop_front();
             }
         }
-        pub fn write(&mut self, mut audio: Audio) {
+        /// False: the device is gone.
+        pub fn write(&mut self, mut audio: Audio) -> bool {
             self.reclaim();
-            if self.queue.len() >= 64 || self.format != (audio.rate, audio.channels) || audio.samples.is_empty() {
-                return;
+            if self.queue.len() >= 64 || !self.fits(&audio) || audio.samples.is_empty() {
+                return true;
             }
             let header = WAVEHDR {
                 lpData: audio.samples.as_mut_ptr().cast(),
@@ -1102,11 +1115,15 @@ pub(crate) mod speaker {
             });
             unsafe {
                 if waveOutPrepareHeader(self.device, &raw mut b.header, SIZE) != 0 {
-                    return;
+                    return false;
                 }
-                waveOutWrite(self.device, &raw mut b.header, SIZE);
+                if waveOutWrite(self.device, &raw mut b.header, SIZE) != 0 {
+                    waveOutUnprepareHeader(self.device, &raw mut b.header, SIZE);
+                    return false;
+                }
             }
             self.queue.push_back(b);
+            true
         }
     }
     impl Drop for Speaker {
@@ -1123,5 +1140,25 @@ pub(crate) mod speaker {
                 waveOutClose(self.device);
             }
         }
+    }
+
+    /// Paused and emptied, as at a jump, it plays what comes next. (Silence, on the real device.)
+    #[test]
+    fn goes_on_after_a_jump() {
+        let silence = |ms: usize| Audio { samples: vec![0; 96 * ms], channels: 2, rate: 48_000 };
+        let Some(mut speaker) = Speaker::new(&silence(1)) else { return };
+        speaker.write(silence(5000));
+        speaker.pause(true);
+        speaker.empty();
+        assert!(speaker.queue.is_empty());
+        speaker.write(silence(50));
+        for _ in 0..300 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            speaker.reclaim();
+            if speaker.queue.is_empty() {
+                return;
+            }
+        }
+        panic!("it stands still");
     }
 }

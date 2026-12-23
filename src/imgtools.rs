@@ -1546,6 +1546,10 @@ pub(crate) mod viewer {
             let mut next = Self::open_at(self.path.clone(), time, &self.view.room, self.slow.clone(), self.view.card.clone(), self.view.levels.clone());
             next.frame = self.frame.take();
             next.muted = self.muted;
+            next.speaker = self.speaker.take();
+            if let Some(speaker) = &mut next.speaker {
+                speaker.empty();
+            }
             next.length = self.length.clone();
             (next.paused, next.waiting) = (!play, !play);
             *self = next;
@@ -1815,11 +1819,13 @@ pub(crate) mod viewer {
                         self.picture(frame, pts, window);
                     }
                     Part::Sound(audio) if !self.muted => {
-                        if self.speaker.is_none() {
+                        if !self.speaker.as_ref().is_some_and(|s| s.fits(&audio)) {
                             self.speaker = Speaker::new(&audio);
                         }
                         if let Some(speaker) = &mut self.speaker {
-                            speaker.write(audio);
+                            if !speaker.write(audio) {
+                                self.speaker = None;
+                            }
                         } else {
                             self.status = "No audio output".into();
                         }

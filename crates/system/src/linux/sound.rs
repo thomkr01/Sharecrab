@@ -420,15 +420,23 @@ impl Speaker {
         Ok(Self(player))
     }
 
-    /// Puts sound behind what is there. More than some seconds is not kept.
-    pub fn write(&self, samples: &[i16]) {
+    /// Puts sound behind what is there. More than some seconds is not kept. False: the
+    /// speakers are gone.
+    pub fn write(&self, samples: &[i16]) -> bool {
         let mut playing = self.0.playing();
-        if playing.ended || playing.sound.len() > self.0.rate * 5 {
-            return;
+        if !playing.ended && playing.sound.len() <= self.0.rate * 5 {
+            let bytes = samples.iter().flat_map(|sample| sample.to_le_bytes());
+            playing.sound.extend(bytes);
+            playing.feed();
         }
-        let bytes = samples.iter().flat_map(|sample| sample.to_le_bytes());
-        playing.sound.extend(bytes);
-        playing.feed();
+        !playing.ended
+    }
+
+    /// Forgets what is still to be heard, and stays ready.
+    pub fn empty(&self) {
+        let mut playing = self.0.playing();
+        playing.sound.clear();
+        playing.say(|channel| Command::FlushPlaybackStream(channel));
     }
 
     pub fn pause(&self, paused: bool) {
@@ -540,11 +548,15 @@ impl Playing {
     }
 
     fn cork(&mut self) {
+        let cork = self.paused;
+        self.say(|channel| Command::CorkPlaybackStream(CorkStreamParams { channel, cork }));
+    }
+
+    fn say(&mut self, command: impl FnOnce(u32) -> Command) {
         let Some(line) = &mut self.line else {
             return;
         };
-        let (channel, cork) = (line.channel, self.paused);
-        let command = Command::CorkPlaybackStream(CorkStreamParams { channel, cork });
+        let command = command(line.channel);
         self.ended |= send(&mut line.socket, 0, &command, line.version).is_err();
     }
 }

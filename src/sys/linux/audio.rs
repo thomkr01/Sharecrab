@@ -120,10 +120,19 @@ pub(crate) mod speaker {
             self.out.pause(paused);
         }
 
-        pub fn write(&mut self, audio: Audio) {
-            if self.format == (audio.rate, audio.channels) {
-                self.out.write(&audio.samples);
-            }
+        /// Whether this sound can go to the server as it was opened.
+        pub fn fits(&self, audio: &Audio) -> bool {
+            self.format == (audio.rate, audio.channels)
+        }
+
+        /// Forget what is still to be heard. It stays ready.
+        pub fn empty(&mut self) {
+            self.out.empty();
+        }
+
+        /// False: the speakers are gone.
+        pub fn write(&mut self, audio: Audio) -> bool {
+            !self.fits(&audio) || self.out.write(&audio.samples)
         }
     }
 }
