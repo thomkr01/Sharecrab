@@ -108,6 +108,8 @@ pub fn do_action(shared: Arc<Shared>, action: Action, from_ui: bool) {
         }
         Action::Exit => return shared.send(Event::Exit { ask: true }),
         Action::ActionsToolbar if crate::sys::offers(action) => return toggle_toolbar(&shared),
+        Action::TopMost if crate::sys::offers(action) => return toggle_top_most(&shared),
+        Action::Borderless if crate::sys::offers(action) => return toggle_borderless(&shared),
         _ if native::own_action(&shared, action, from_ui, recording) => return,
         _ => {}
     }
@@ -129,6 +131,26 @@ fn toggle_toolbar(shared: &Arc<Shared>) {
             st.toolbar_place = was;
         }
     }
+}
+
+fn toggle_top_most(shared: &Arc<Shared>) {
+    let Some(w) = native::other_in_front() else { return };
+    let on = !native::is_on_top(w);
+    shared.send(match native::set_on_top(w, on) {
+        Err(e) => Event::Failed(e),
+        Ok(()) if on => Event::Status("That window stays on top now.".into()),
+        Ok(()) => Event::Status("That window is normal again.".into()),
+    });
+}
+
+fn toggle_borderless(shared: &Arc<Shared>) {
+    let Some(w) = native::other_in_front() else { return };
+    let on = !native::is_borderless(w);
+    shared.send(match native::set_borderless(w, on) {
+        Err(e) => Event::Failed(e),
+        Ok(()) if on => Event::Status("That window is borderless now; the same again puts it back.".into()),
+        Ok(()) => Event::Status("That window has its border again.".into()),
+    });
 }
 
 /// A colour was picked from the screen: it's copied as #RRGGBB and said.

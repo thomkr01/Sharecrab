@@ -13,7 +13,7 @@ use crate::tasks::{self, Event, Shared, Steps};
 use crate::updates::{held, FINISHING, FINISHING_TAKES};
 use gpui::AsyncApp;
 use image::RgbaImage;
-use sharecrab_linux::{front, instance, keys, notices, tray, Bound, Can, Heard, Key, Listening, NoPicture, Picture};
+use sharecrab_linux::{front, instance, keys, notices, tray, Bound, Can, Change, Heard, Key, Listening, NoPicture, OtherWindow, Picture};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -201,6 +201,8 @@ const COMMANDS: &[(&str, Action)] = &[
     ("sharecrab --pin none", Action::ClosePins),
     ("sharecrab --show toolbar", Action::ActionsToolbar),
     ("sharecrab --show ruler", Action::RulerBar),
+    ("sharecrab --window on-top", Action::TopMost),
+    ("sharecrab --window borderless", Action::Borderless),
 ];
 
 /// Those that work here, each with what it does.
@@ -767,6 +769,73 @@ pub fn quick_task_menu() -> Option<Steps> {
     });
     let chosen = told.recv().ok().flatten()?;
     tasks.into_iter().nth(chosen).map(|t| t.1)
+}
+
+// ---------------------------------------------------------------- windows of other programs
+
+pub fn can_change(what: Change) -> bool {
+    static CAN: OnceLock<[Can; 2]> = OnceLock::new();
+    let [top, border] = CAN.get_or_init(|| [Change::OnTop, Change::Borderless].map(front::can_change));
+    *(if what == Change::OnTop { top } else { border }) == Can::Yes
+}
+
+/// The windows as they were listed last, each with its number for Sharecrab.
+static OTHERS: Mutex<Vec<(isize, OtherWindow)>> = Mutex::new(Vec::new());
+
+fn list_others() {
+    let now = front::list().unwrap_or_else(|e| {
+        crate::applog::line(&format!("Error: the windows couldn't be listed: {e:#}"));
+        Vec::new()
+    });
+    let mut known = lock(&OTHERS);
+    let before = std::mem::take(&mut *known);
+    // (The numbers of closed windows aren't given again.)
+    static NEXT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(1);
+    let number = |w: &OtherWindow| before.iter().find(|(_, b)| b.id == w.id).map_or_else(|| NEXT.fetch_add(1, Ordering::SeqCst), |b| b.0);
+    *known = now.into_iter().map(|w| (number(&w), w)).collect();
+}
+
+/// The windows of other programs: number, title and program.
+pub fn other_windows() -> Vec<(isize, String, String)> {
+    list_others();
+    lock(&OTHERS).iter().map(|(n, w)| (*n, w.title.clone(), w.program.clone())).collect()
+}
+
+/// The window in front, if it's another program's.
+pub fn other_in_front() -> Option<isize> {
+    list_others();
+    lock(&OTHERS).iter().find(|(_, w)| w.front).map(|w| w.0)
+}
+
+fn other<T>(w: isize, of: impl FnOnce(&mut OtherWindow) -> T) -> Option<T> {
+    lock(&OTHERS).iter_mut().find(|(n, _)| *n == w).map(|(_, window)| of(window))
+}
+
+fn set_other(w: isize, what: Change, on: bool) -> Result<(), String> {
+    let id = other(w, |w| w.id.clone()).ok_or("That window is gone.")?;
+    front::change(&id, what, on).map_err(|e| format!("The desktop couldn't change that window: {e:#}."))?;
+    other(w, |w| *(if what == Change::OnTop { &mut w.on_top } else { &mut w.borderless }) = on);
+    Ok(())
+}
+
+/// Whether a window stays on top of the others.
+pub fn is_on_top(w: isize) -> bool {
+    other(w, |w| w.on_top).unwrap_or(false)
+}
+
+/// Keep any program's window on top, or not.
+pub fn set_on_top(w: isize, on: bool) -> Result<(), String> {
+    set_other(w, Change::OnTop, on)
+}
+
+/// Whether a window fills its screen without a border.
+pub fn is_borderless(w: isize) -> bool {
+    other(w, |w| w.borderless).unwrap_or(false)
+}
+
+/// Make any program's window borderless, filling its screen; the desktop puts it back as it was.
+pub fn set_borderless(w: isize, on: bool) -> Result<(), String> {
+    set_other(w, Change::Borderless, on)
 }
 
 /// The person went to another program while an area was picked. The desktop doesn't tell.

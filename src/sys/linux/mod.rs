@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Whether an action works here: one that can't isn't offered anywhere.
 pub fn offers(action: Action) -> bool {
-    use sharecrab_linux::{front, windows, Can};
+    use sharecrab_linux::{front, windows, Can, Change};
     match action {
         Action::RecordVideo | Action::RecordGif | Action::StopRecording | Action::PauseRecording | Action::AbortRecording | Action::RecordCustomRegion | Action::RecordGifCustomRegion => film::can(),
         Action::RecordActiveWindow | Action::RecordGifActiveWindow => film::can() && windows::can() == Can::Yes,
@@ -47,15 +47,14 @@ pub fn offers(action: Action) -> bool {
         | Action::RegionLive
         | Action::MonitorTest
         | Action::MouseHighlighter
-        | Action::TopMost
-        | Action::Borderless
-        | Action::BorderlessPicker
         | Action::TrayMenu => false,
         Action::ScrollingCapture => scrollui::can(),
         // Only X11 tells where the windows and the pointer are.
         Action::ActiveWindow => front::can() != Can::No && windows::can() == Can::Yes,
         Action::ActiveMonitor => windows::can() == Can::Yes,
         Action::PinRegion | Action::PinClipboard | Action::ClosePins | Action::ActionsToolbar | Action::RulerBar => over::can(),
+        Action::TopMost => native::can_change(Change::OnTop),
+        Action::Borderless | Action::BorderlessPicker => native::can_change(Change::Borderless),
         _ => true,
     }
 }
@@ -111,7 +110,6 @@ const LEFT_OUT: &[&str] = &[
     "Pictures from across a video (sheet)",
     "Convert a video",
     // Not made for Linux.
-    "Borderless windows",
     "Capture windows see-through, with their shadow",
     "Clipboard viewer",
     "Glass effect",
@@ -137,6 +135,7 @@ pub fn shows(name: &str) -> bool {
         "Pin to screen" => offers(Action::PinRegion),
         "Scrolling capture" => offers(Action::ScrollingCapture),
         "Actions toolbar" | "Buttons on the toolbar" => offers(Action::ActionsToolbar),
+        "Borderless windows" => offers(Action::BorderlessPicker),
         "Show the quick task menu (choose each time)" => over::can(),
         _ => !LEFT_OUT.contains(&name),
     }

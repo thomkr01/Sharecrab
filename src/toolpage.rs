@@ -274,11 +274,8 @@ pub struct ToolPage {
     colour: Color32,
     link: String,
     /// Borderless windows: the windows (handle, title, program), when listed, and a problem.
-    #[cfg(windows)]
     wins: Vec<(isize, String, String)>,
-    #[cfg(windows)]
     wins_at: Option<std::time::Instant>,
-    #[cfg(windows)]
     wins_note: Option<String>,
     /// Video converter: format and quality (indexes), width, sound, and ffmpeg when needed.
     vformat: usize,
@@ -322,11 +319,8 @@ impl Default for ToolPage {
             net: Default::default(),
             colour: pal().accent,
             link: String::new(),
-            #[cfg(windows)]
             wins: Vec::new(),
-            #[cfg(windows)]
             wins_at: None,
-            #[cfg(windows)]
             wins_note: None,
             vformat: 0,
             vquality: 2,
@@ -529,11 +523,10 @@ impl ToolPage {
                 let beside = col().items_start().children(ways).child(row().child(text("Type a colour")).child(field("hex", hex, typed).width(90.0))).children(pick);
                 page.child(wrap().items_start().child(picker("colour", self.colour, put(cx, |t, c| t.colour = c))).child(beside))
             }
-            #[cfg(windows)]
             Tool::Borderless => {
                 // The list follows the windows that open and close.
                 if self.wins_at.is_none_or(|t| t.elapsed().as_secs_f32() > 2.0) {
-                    self.wins = crate::capture::window_list().into_iter().map(|(h, t)| (h, t, crate::capture::window_info(h as _).process)).collect();
+                    self.wins = crate::native::other_windows();
                     self.wins_at = Some(std::time::Instant::now());
                     cx.spawn(async move |app, cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(2100)).await;
@@ -566,7 +559,7 @@ impl ToolPage {
                             .bg(if i % 2 == 1 { pal().tile } else { Color32::TRANSPARENT })
                             .child(row().id(("window", id)).flex_1().min_w_0().child(div().min_w_0().truncate().child(shown)).children((!process.is_empty()).then(|| small(process.clone()).flex_none())).tip(title.clone()))
                             .child(row().flex_none().w(px(150.0)).child(btn(if on { "Put the border back" } else { "Make borderless" }).id(("border", id)).click(border)))
-                            .child(check(("top", id), crate::native::is_on_top(hw), "Keep on top", top))
+                            .children(crate::sys::offers(crate::settings::Action::TopMost).then(|| check(("top", id), crate::native::is_on_top(hw), "Keep on top", top)))
                     })
                     .collect();
                 page.child(text("Borderless fills the window's monitor without its title bar and edges (good for games and videos in a window); Put the border back returns it exactly as it was."))

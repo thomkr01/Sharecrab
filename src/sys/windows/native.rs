@@ -1523,8 +1523,6 @@ pub fn own_action(shared: &Arc<Shared>, action: Action, from_ui: bool, recording
                     finish_later(crate::record::abort(shared.clone(), rec));
                 }
             }
-            Action::TopMost => toggle_top_most(shared),
-            Action::Borderless => toggle_borderless(shared),
             _ => return false,
         }
     }
@@ -2270,6 +2268,16 @@ pub fn name_info(w: HWND) -> NameInfo {
     NameInfo { process: if named { wi.process } else { String::new() }, title: wi.title, ..Default::default() }
 }
 
+/// The windows of other programs: handle, title and program.
+pub fn other_windows() -> Vec<(isize, String, String)> {
+    capture::window_list().into_iter().map(|(h, t)| (h, t, capture::window_info(h as _).process)).collect()
+}
+
+/// The window in front, if it's another program's.
+pub fn other_in_front() -> Option<isize> {
+    unsafe { active_program() }.map(|w| w as isize)
+}
+
 /// Those of the program in front.
 pub fn program_in_front() -> NameInfo {
     unsafe { active_program() }.map(name_info).unwrap_or_default()
@@ -2278,26 +2286,6 @@ pub fn program_in_front() -> NameInfo {
 /// Those of the window that was picked; for another area, of the program that was in front.
 pub fn picked_info(sel: Rect, front: NameInfo) -> NameInfo {
     capture::window_picked(sel, &[HOST_HWND.load(Ordering::SeqCst)]).map(|w| name_info(w)).unwrap_or(front)
-}
-
-unsafe fn toggle_top_most(shared: &Arc<Shared>) {
-    let Some(w) = active_program() else { return };
-    let on = !is_on_top(w as isize);
-    shared.send(match set_on_top(w as isize, on) {
-        Err(e) => Event::Failed(e),
-        Ok(()) if on => Event::Status("That window stays on top now.".into()),
-        Ok(()) => Event::Status("That window is normal again.".into()),
-    });
-}
-
-unsafe fn toggle_borderless(shared: &Arc<Shared>) {
-    let Some(w) = active_program() else { return };
-    let on = !is_borderless(w as isize);
-    shared.send(match set_borderless(w as isize, on) {
-        Err(e) => Event::Failed(e),
-        Ok(()) if on => Event::Status("That window is borderless now; the same again puts it back.".into()),
-        Ok(()) => Event::Status("That window has its border again.".into()),
-    });
 }
 
 const NOT_ALLOWED: &str = "That window doesn't allow it (it may run as administrator).";
