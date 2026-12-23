@@ -6,7 +6,7 @@ use crate::history::{Item, Kind};
 use crate::icons::{check, col, geo::*, icon, pad, pal, row, scroll, small, strong, text_font, weak, wrap, At, Brush, Press, Tipped, SMALL};
 use crate::settings::Settings;
 use crate::stats_filter::{does, host_name, menu, size_of, Change, Filter, Pick};
-use crate::ui::{human_size, App, Palette};
+use crate::ui::{human_size, App, Palette, CARD_ROUND};
 use gpui::{
     anchored, canvas, deferred, div, linear_color_stop, linear_gradient, point, prelude::*, px, quad, relative, AnyElement, App as Cx, BorderStyle, Bounds, Context, Corners, CursorStyle, Div, ElementId, MouseButton, ScrollHandle,
     SharedString, Stateful, Task, Window,
@@ -941,8 +941,10 @@ impl View {
                 .gap(px(0.0))
                 .px(px(12.0))
                 .pt(px(8.0))
-                .rounded(px(8.0))
+                .rounded(px(CARD_ROUND))
                 .bg(p.tile)
+                .border_1()
+                .border_color(p.sep)
                 .child(div().truncate().text_size(px(18.0)).line_height(px(22.0)).child(big.clone()))
                 .child(div().truncate().text_size(px(11.5)).line_height(px(17.0)).text_color(p.weak).child(*below))
         };
@@ -1011,8 +1013,10 @@ impl View {
             .h(px(h))
             .px(px(12.0))
             .py(px(10.0))
-            .rounded(px(8.0))
+            .rounded(px(CARD_ROUND))
             .bg(p.tile)
+            .border_1()
+            .border_color(p.sep)
             .on_hover(move |on, window, _| {
                 if *on || pointer.card.get() == Some(c) {
                     pointer.card.set(on.then_some(c));
