@@ -134,7 +134,6 @@ const LEFT_OUT: &[&str] = &[
     // Sharecrab makes AV1 itself.
     "ffmpeg",
     // Not made for Linux.
-    "Play capture sound",
     "Never take me out of fullscreen games",
     // The model that removes a background runs on the processor.
     "Use the graphics card",

@@ -62,3 +62,14 @@ pub fn name() -> String {
     }
     format!("{product} {display} (build {build}, {})", std::env::consts::ARCH)
 }
+
+/// Plays a short sound of one channel, without waiting for it. (The same one each time: Windows reads it
+/// while it plays.)
+pub fn play(samples: &'static [i16], rate: u32) {
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+    static WAV: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let wav = WAV.get_or_init(|| crate::extras::wav(samples, rate));
+    unsafe {
+        PlaySoundW(wav.as_ptr() as _, std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+    }
+}

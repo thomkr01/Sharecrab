@@ -6,25 +6,18 @@ use std::path::{Path, PathBuf};
 
 /// A short camera-shutter click made in code (no sound file shipped), played without waiting.
 pub fn play_capture_sound() {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-        static WAV: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        let wav = WAV.get_or_init(shutter_wav);
-        unsafe {
-            PlaySoundW(wav.as_ptr() as _, std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
-        }
-    }
+    static CLICK: std::sync::OnceLock<Vec<i16>> = std::sync::OnceLock::new();
+    crate::sys::pc::play(CLICK.get_or_init(shutter), RATE);
 }
 
-#[cfg(any(windows, test))]
-fn shutter_wav() -> Vec<u8> {
-    let rate = 44_100u32;
-    let n = (rate as f32 * 0.12) as usize;
+const RATE: u32 = 44_100;
+
+fn shutter() -> Vec<i16> {
+    let n = (RATE as f32 * 0.12) as usize;
     let mut seed = 0x1234_5678u32;
     let mut samples = Vec::with_capacity(n);
     for i in 0..n {
-        let t = i as f32 / rate as f32;
+        let t = i as f32 / RATE as f32;
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
@@ -34,6 +27,12 @@ fn shutter_wav() -> Vec<u8> {
         let tone = (t * 2.0 * std::f32::consts::PI * 1800.0).sin() * 0.3;
         samples.push(((noise * 0.7 + tone) * env * 0.5 * i16::MAX as f32) as i16);
     }
+    samples
+}
+
+/// One channel of sound as a .wav file.
+#[cfg(any(windows, test))]
+pub fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut w = Vec::with_capacity(44 + data_len as usize);
     w.extend_from_slice(b"RIFF");
@@ -163,7 +162,7 @@ mod tests {
 
     #[test]
     fn sound_is_a_wav() {
-        let w = super::shutter_wav();
+        let w = super::wav(&super::shutter(), super::RATE);
         assert_eq!(&w[..4], b"RIFF");
         assert!(w.len() > 5000);
     }

@@ -53,6 +53,18 @@ pub fn print_is_taken() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|n| n.eq_ignore_ascii_case("gnome")))
 }
 
+/// Plays a short sound of one channel, without waiting for it.
+pub fn play(samples: &'static [i16], rate: u32) {
+    std::thread::spawn(move || match sharecrab_linux::sound::Speaker::new(rate, 1) {
+        Ok(speaker) => {
+            speaker.write(samples);
+            // (It ends with the speaker, and the sound server takes a moment to begin.)
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        Err(e) => crate::applog::line(&format!("Error: no sound: {e:#}")),
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
