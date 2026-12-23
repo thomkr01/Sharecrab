@@ -1919,7 +1919,7 @@ pub(crate) mod mf {
         let _s = Session::start().ok()?;
         unsafe {
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).ok()?;
-            let length = reader_length(&reader)? as f64 / 1e7;
+            let length = reader_length(&reader).filter(|l| *l > 0).map(|l| l as f64 / 1e7).or_else(|| crate::matroska::length(path))?;
             let (mut stream, mut sounds, mut rate) = (0, 0, 0u64);
             while let Ok(kind) = reader.GetNativeMediaType(stream, 0) {
                 let major = kind.GetGUID(&MF_MT_MAJOR_TYPE).ok();

@@ -196,7 +196,7 @@ fn a_part_of_a_file_without_an_index_is_found() {
 }
 
 /// A part of a video with VP9 is copied into a file of the same kind, with an index or without, and with AAC
-/// or Opus.
+/// or Opus. What doesn't say its length can be edited, too.
 #[test]
 fn a_part_with_vp9_is_copied() {
     const COLOURS: [[[u8; 3]; 1]; 3] = [[[200, 80, 60]], [[60, 160, 80]], [[60, 80, 200]]];
@@ -232,6 +232,19 @@ fn a_part_with_vp9_is_copied() {
         let heard = loud(&to);
         assert!(heard.len() == sounds && heard.iter().all(|h| (h.0 - 0.233).abs() < 0.07), "{what}: {heard:?}");
         vidtools::trim(from, &to, 60., 0.).unwrap_err();
+        std::fs::remove_file(to).unwrap();
+    }
+    let (long, sounds, _) = mf::facts(&unsaid).unwrap();
+    assert!((long - 5.).abs() < 0.04 && sounds == 1, "{long} {sounds}");
+    for format in [convert::Format::H264, convert::Format::Vp9, convert::Format::Gif] {
+        let edit = mf::Edit { parts: vec![(5_000_000, 10_000_000, 0), (42_000_000, 48_000_000, 0)], volumes: vec![1.], ..Default::default() };
+        let to = vidtools::export(&unsaid, format, true, &edit).unwrap();
+        if format != convert::Format::Gif {
+            let pictures = &seen(&to)[3].1;
+            assert!(pictures.len().abs_diff(33) < 3, "{format:?}: {}", pictures.len());
+            let heard = loud(&to);
+            assert!(heard.len() == 1 && (heard[0].0 - 0.8).abs() < 0.07, "{format:?}: {heard:?}");
+        }
         std::fs::remove_file(to).unwrap();
     }
     [file, tone, webm, said, unsaid, opus].iter().for_each(|f| std::fs::remove_file(f).unwrap());
