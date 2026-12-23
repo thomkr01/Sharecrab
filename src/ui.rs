@@ -46,7 +46,7 @@ const SETTINGS: [SettingsPart; 14] = [
     SettingsPart { icon: "\u{E909}", name: "Destinations", words: "upload imgur catbox litterbox share link", show: Part::Page(Page::Destinations), also: None, gap: false },
     SettingsPart { icon: "\u{E753}", name: "Custom uploader", words: "sxcu custom upload server", show: Part::Page(Page::CustomUploader), also: None, gap: false },
     // Then the rest.
-    SettingsPart { icon: "\u{E790}", name: "Appearance", words: "theme dark light look colour custom file", show: Part::General(1), also: None, gap: true },
+    SettingsPart { icon: "\u{E790}", name: "Appearance", words: "theme dark light look colour custom file opacity transparent glass", show: Part::General(1), also: None, gap: true },
     SettingsPart { icon: "\u{E722}", name: "Capture", words: "pointer cursor mouse delay fullscreen game window see-through shadow fixed region scrolling auto", show: Part::Task(0), also: None, gap: false },
     SettingsPart { icon: "\u{E70F}", name: "After capture", words: "beautify effect actions programs steps", show: Part::Task(1), also: None, gap: false },
     SettingsPart { icon: "\u{E91B}", name: "Image", words: "png jpeg jpg webp quality format gallery smaller", show: Part::Task(2), also: None, gap: false },
@@ -201,6 +201,9 @@ pub struct App {
     ticking: bool,
     /// Made for the tray: its first frame, which nobody sees, stays empty and takes no memory.
     unseen: bool,
+    /// Whether glass lies behind the window, and why Windows shows none.
+    glass: bool,
+    no_glass: Option<&'static str>,
     recording: bool,
     hotkey_problems: Vec<String>,
     takeover: Option<Takeover>,
@@ -502,6 +505,8 @@ impl App {
             });
         })
         .detach();
+        // Windows went dark or light, and GPUI with it: the glass keeps the theme's own look.
+        cx.observe_window_appearance(window, |app, window, _| style_title_bar(hwnd_of(window), app.shared.settings().dark_theme)).detach();
         // Back from another program, which may have moved or deleted files.
         cx.observe_window_activation(window, |app, window, cx| {
             if window.is_window_active() {
@@ -530,6 +535,8 @@ impl App {
             failure_told: None,
             ticking: false,
             unseen: false,
+            glass: false,
+            no_glass: crate::glass::missing(),
             recording: false,
             hotkey_problems: Vec::new(),
             takeover: None,
@@ -820,6 +827,7 @@ impl App {
     }
 
     fn woken(&mut self, cx: &mut Context<Self>) {
+        self.no_glass = crate::glass::missing();
         self.thumbs.poll(self.shot.is_some() || visible(self.hwnd), cx);
         self.handle_events(cx);
         if self.looked != (self.items.len(), self.items.first().map(|i| i.id)) {
@@ -1884,6 +1892,16 @@ impl Render for App {
             })
             .detach();
         }
+        // (Pictures of the app are of the solid window.)
+        let glass = s.glass_opacity < 100 && self.no_glass.is_none() && self.shot.is_none();
+        if glass != self.glass {
+            self.glass = glass;
+            crate::glass::lay(window, glass);
+            // Text is drawn the other way from the next frame.
+            window.request_animation_frame();
+        }
+        // On glass the page and the menu each lie on it alone; else the page is under all.
+        let (page, side) = if glass { crate::glass::covers(s.glass_opacity, p.dark) } else { (0.0, 1.0) };
         let menu = self.menu(&s, window, cx);
         let central = self.central(&s, window, cx);
         let dialogs = self.dialogs(&s, window, cx);
@@ -1891,6 +1909,7 @@ impl Render for App {
         // As laid out (in pixels), for the values check (mechanics).
         let measure = gpui::canvas(|b, window, _| MENU_SHOWN_PX.store((f32::from(b.size.width) * window.scale_factor()).round() as u32, std::sync::atomic::Ordering::Relaxed), |_, _, _, _| {});
         sheet()
+            .when(glass, |d| d.bg(Color32::TRANSPARENT))
             .id("app")
             .relative()
             .flex()
@@ -1927,10 +1946,10 @@ impl Render for App {
                     .flex_none()
                     .w(px(MENU_WIDTH))
                     .h_full()
-                    .child(div().size_full().bg(p.bg).border_r_1().border_color(p.edge).pl(px(6.0)).pr(px(1.0)).py(px(8.0)).child(menu))
+                    .child(div().size_full().bg(p.bg.gamma_multiply(side)).border_r_1().border_color(p.edge).pl(px(6.0)).pr(px(1.0)).py(px(8.0)).child(menu))
                     .child(measure.absolute().inset_0()),
             )
-            .child(div().flex_1().min_w_0().h_full().pl(px(8.0)).pr(px(4.0)).pt(px(8.0)).pb(px(4.0)).child(central))
+            .child(div().flex_1().min_w_0().h_full().bg(p.panel.gamma_multiply(page)).pl(px(8.0)).pr(px(4.0)).pt(px(8.0)).pb(px(4.0)).child(central))
             .children(dialogs)
             .child(toasts)
             .into_any_element()
@@ -5464,6 +5483,17 @@ mod pages {
             d.into_any_element()
         }
 
+        fn opacity_card(&self, s: &Settings, cx: &mut Context<Self>) -> Div {
+            let mut says = "How solid the main window is. Below 100 %, what is behind it shows through, blurred. With high contrast or energy saver, Windows shows a plain colour instead.".to_string();
+            if let Some(why) = self.no_glass {
+                says += &format!(" {why}");
+            } else if !crate::glass::readable(&pal(), s.glass_opacity) {
+                says += " At this value, some text can be hard to read over a bright or dark window.";
+            }
+            let n = num("opacity", s.glass_opacity.clamp(crate::glass::LOWEST, 100) as f64, crate::glass::LOWEST as f64..=100.0, App::put(cx, |s, v: f64| s.glass_opacity = v as u32)).suffix(" %");
+            card("\u{E790}", "Opacity", &says, side(n))
+        }
+
         fn general_part(&mut self, part: usize, s: &Settings, window: &Window, cx: &mut Context<Self>) -> Div {
             match part {
                 0 => self.start_part(s, cx),
@@ -5484,6 +5514,7 @@ mod pages {
                 .children(self.theme_draft.as_ref().map(|d| custom_colours(s, d, cx, window)))
                 .child(toggle(cx, "gradients", "\u{E790}", "Gradients", "Icons go along the logo's colours. Off: one colour, the theme's accent.", s.gradients, |s, v| s.gradients = v))
                 .child(toggle(cx, "colour-blind", "\u{E7B3}", "Colour-blind friendly", "The logo and icons step clearly from dark to light, so their colours are told apart without red and green.", s.colour_blind, |s, v| s.colour_blind = v))
+                .child(self.opacity_card(s, cx))
                 }
                 2 => {
                     let browse = App::on(cx, |_, _, cx| {

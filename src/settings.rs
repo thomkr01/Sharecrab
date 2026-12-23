@@ -346,6 +346,8 @@ pub struct Settings {
     pub gradients: bool,
     /// Sharecrab's themes in colours that are told apart without red and green.
     pub colour_blind: bool,
+    /// How solid the main window is, in percent (glass.rs).
+    pub glass_opacity: u32,
     pub close_to_tray: bool,
     pub show_notification: bool,
     /// The capture's picture in the corner of the screen for a few seconds;
@@ -744,6 +746,7 @@ impl Default for Settings {
             saved_themes: Vec::new(),
             gradients: false,
             colour_blind: false,
+            glass_opacity: crate::glass::START,
             close_to_tray: true,
             show_notification: true,
             toast_preview: true,
