@@ -179,12 +179,15 @@ pub fn call_off_delay() {
 
 /// On the way out: wait for the capture that is being made or waits out its delay.
 pub fn all_done() {
-    if let Some(d) = waiting().as_mut() {
-        // (The window doesn't come back after it.)
-        d.hidden = false;
-    }
     let since = std::time::Instant::now();
+    let mut delayed = false;
     while busy() && since.elapsed().as_secs() < 180 {
+        // (The window doesn't come back after it.)
+        delayed |= waiting().as_mut().map(|d| d.hidden = false).is_some();
+        // (An area for one that waited out its delay is still picked.)
+        if !delayed && native::call_off(since) {
+            break;
+        }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
@@ -322,6 +325,12 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// A capture is being made, or waits out its delay.
 pub fn busy() -> bool {
     capturing() || DELAYED.load(Ordering::SeqCst)
+}
+
+/// A recording, a capture, an upload or a file being saved: Sharecrab doesn't end, and isn't updated,
+/// before it's done.
+pub fn at_work() -> bool {
+    native::recording() || tasks::working() || busy()
 }
 
 /// A capture waits out its delay, and nothing else is being captured.

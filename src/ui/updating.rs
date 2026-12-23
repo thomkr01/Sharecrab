@@ -71,8 +71,8 @@ impl App {
     }
 
     /// A recording, a capture, an upload or a file being saved.
-    fn at_work(&self) -> bool {
-        self.recording || tasks::working() || crate::native::busy()
+    pub(super) fn at_work(&self) -> bool {
+        self.recording || crate::actions::at_work()
     }
 
     /// Once the window is open after an update, "Sharecrab is updated" is said there.
@@ -180,7 +180,7 @@ impl App {
                 *v = Some(version.clone());
             }
             // (Started by a hotkey during the download.)
-            while tasks::working() || crate::native::recording() || crate::native::busy() {
+            while crate::actions::at_work() {
                 std::thread::sleep(Duration::from_millis(100));
             }
             let Some(mut setup) = crate::updates::apply_pending(false) else {

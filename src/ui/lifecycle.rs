@@ -45,7 +45,7 @@ impl App {
             return cx.quit();
         }
         self.shared.settings().save();
-        if self.recording || tasks::working() {
+        if self.at_work() {
             crate::updates::only_setup(crate::updates::FINISHING);
         }
         self.end(cx);

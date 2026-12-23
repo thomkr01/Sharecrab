@@ -133,9 +133,15 @@ impl App {
                     });
                 }
                 Event::Exit { ask: false } => {
+                    // (On the way out already, and it waits for an answer.)
+                    let asks = self.quitting && self.waiting.is_some();
                     self.forced = true;
                     self.save_all(cx);
                     self.quit(cx);
+                    if asks {
+                        hide(self.hwnd);
+                        self.end(cx);
+                    }
                 }
                 Event::Analysis(r) => match r {
                     Ok(text) => {

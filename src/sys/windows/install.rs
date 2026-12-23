@@ -167,10 +167,9 @@ fn running_copies() -> Vec<(u32, PathBuf)> {
     out
 }
 
-/// Seconds that a Sharecrab which was asked to end gets. (A recording and the work after it may take
-/// 3 minutes each. A closed viewer can still be saving a video.)
+/// Seconds that a Sharecrab which was asked to end gets. (A closed viewer can still be saving a video.)
 fn finishing_takes() -> u64 {
-    if crate::updates::held(crate::updates::FINISHING) || crate::updates::held(crate::viewer::OPEN) { 370 } else { 10 }
+    if crate::updates::held(crate::updates::FINISHING) || crate::updates::held(crate::viewer::OPEN) { crate::updates::FINISHING_TAKES } else { 10 }
 }
 
 /// Ask running Sharecrabs to quit, then end any still running after 10 seconds, or after what they

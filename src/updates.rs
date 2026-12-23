@@ -748,8 +748,10 @@ pub fn clear() {
     }
 }
 
-/// Held by a Sharecrab that was asked to exit and still finishes a recording or an upload.
+/// Held by a Sharecrab that was asked to exit and still finishes a recording, a capture or an upload.
 pub const FINISHING: &str = "SharecrabFinishing";
+/// Seconds that it gets. (A capture, a recording and the work after them may take 3 minutes each.)
+pub const FINISHING_TAKES: u64 = 550;
 
 pub use crate::sys::once::{held, only_setup};
 

@@ -8,6 +8,7 @@ use crate::capture::Rect;
 use crate::naming::NameInfo;
 use crate::settings::{Action, Hotkey, Settings};
 use crate::tasks::{self, Event, Shared, Steps};
+use crate::updates::{held, FINISHING, FINISHING_TAKES};
 use gpui::AsyncApp;
 use image::RgbaImage;
 use sharecrab_linux::{front, instance, keys, notices, tray, Bound, Can, Heard, Key, Listening, NoPicture, Picture};
@@ -73,15 +74,20 @@ pub fn signing_out() -> bool {
     false
 }
 
-pub fn shutdown() {
+/// On the way out `since` then: an area that is still being picked is called off. Whether the desktop
+/// asks something, which isn't waited for: a picture itself takes far less than 3 seconds. (The question
+/// goes with the program.)
+pub fn call_off(since: Instant) -> bool {
     LEAVING.store(true, Ordering::SeqCst);
+    sharecrab_picker::call_off();
+    capture::ASKING.load(Ordering::SeqCst) && since.elapsed() > Duration::from_secs(3)
+}
+
+pub fn shutdown() {
     ask(Ask::Quit);
     let since = Instant::now();
-    // (A picture itself takes far less. What is open longer is a question, and it goes with the program.)
-    let asks = || capture::ASKING.load(Ordering::SeqCst) && since.elapsed() > Duration::from_secs(3);
-    while running() && !asks() {
-        // The helper thread waits for an area that is still being picked.
-        sharecrab_picker::call_off();
+    // The helper thread waits for an area that is still being picked.
+    while running() && !call_off(since) && since.elapsed().as_secs() < 180 {
         std::thread::sleep(Duration::from_millis(10));
     }
     // The desktop gives the hotkeys back.
@@ -125,15 +131,16 @@ pub fn edit_in_running(_: &Path) -> bool {
     HANDED_OVER.load(Ordering::SeqCst)
 }
 
-/// Ask the other copy to end, and wait a while for that: it still saves its settings. Whether it's gone.
+/// Ask the other copy to end, and wait a while for that: it still saves its settings, or what it says
+/// it finishes first. Whether it's gone.
 pub fn end_running() -> bool {
-    (0..50).any(|_| match instance::claim(NAMES[NAME], &["--quit".into()], |_| {}) {
-        Ok(None) => {
-            std::thread::sleep(Duration::from_millis(200));
-            false
+    let since = Instant::now();
+    loop {
+        match instance::claim(NAMES[NAME], &["--quit".into()], |_| {}) {
+            Ok(None) if since.elapsed().as_secs() < if held(FINISHING) { FINISHING_TAKES } else { 10 } => std::thread::sleep(Duration::from_millis(200)),
+            gone => return matches!(gone, Ok(Some(_))),
         }
-        gone => gone.is_ok(),
-    })
+    }
 }
 
 /// What later starts asked for while this one was still starting.
@@ -230,7 +237,9 @@ pub fn spawn(shared: Arc<Shared>) {
         let start = Instant::now();
         let (mut icon, mut looks) = (None, TRAY_AFTER.iter());
         let mut look_at = Some(start);
-        loop {
+        let mut ends = false;
+        // (A capture that waits out its delay is still made.)
+        while !ends || busy() {
             if icon.is_none() && look_at.is_some_and(|at| at <= Instant::now()) {
                 icon = add_tray(&shared);
                 IN_TRAY.store(icon.is_some(), Ordering::SeqCst);
@@ -256,7 +265,8 @@ pub fn spawn(shared: Arc<Shared>) {
                 Ok(Ask::ShowMain) => actions::open_main(&shared),
                 Ok(Ask::Tray) => renew(&shared, &icon),
                 Err(RecvTimeoutError::Timeout) => {}
-                Ok(Ask::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(Ask::Quit) => ends = true,
+                Err(RecvTimeoutError::Disconnected) => break,
             }
         }
         drop(icon);

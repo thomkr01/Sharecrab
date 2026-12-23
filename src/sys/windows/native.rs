@@ -207,6 +207,11 @@ pub fn reload_hotkeys() {
     }
 }
 
+/// (An area that is being picked is waited for.)
+pub fn call_off(_: std::time::Instant) -> bool {
+    false
+}
+
 pub fn shutdown() {
     let h = HOST_HWND.load(Ordering::SeqCst);
     if h != 0 {

@@ -133,6 +133,10 @@ impl App {
         if self.shot.is_some() {
             return self.opened(p, crate::viewer::still(p), cx);
         }
+        // (What is drawn now would be lost.)
+        if self.quitting {
+            return;
+        }
         self.opening += 1;
         let path = p.to_path_buf();
         let used = tasks::InUse::start(p);
