@@ -108,6 +108,8 @@ mod replay;
 mod record;
 #[cfg(windows)]
 mod scroll;
+#[cfg(windows)]
+mod scrollcap;
 mod setsearch;
 mod settings;
 mod sqlite_read;

@@ -4,24 +4,15 @@
 //! and the mouse wheel), and can be dragged by its text.
 
 use crate::capture::Rect;
+use crate::scrollcap::{bar::{self, labels, status, BUTTONS, H, TEXT_W}, step, turned, Command, EDGE, EDGE_LINE};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-
-/// What the person asked for with the bar's buttons.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Command {
-    /// Switch between Sharecrab scrolling and scrolling yourself.
-    Switch,
-    Reverse,
-    Done,
-    Cancel,
-}
 
 static PRESSED: AtomicU8 = AtomicU8::new(0);
 
@@ -45,28 +36,8 @@ thread_local! {
     static SHOWN: RefCell<Shown> = const { RefCell::new(Shown { text: String::new(), auto: false }) };
 }
 
-const H: i32 = 38;
-const TEXT_W: i32 = 300;
-const BUTTONS: [i32; 4] = [126, 70, 76, 86];
-
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-/// The buttons' words.
-pub fn labels(auto: bool) -> [&'static str; 4] {
-    [if auto { "I'll scroll" } else { "Scroll for me" }, "Done", "Cancel", "Reverse"]
-}
-
-/// The text on the bar.
-pub fn status(auto: bool, height: u32, shots: usize, gap: bool) -> String {
-    if gap {
-        "Lost the join: scroll back to where it was".into()
-    } else if auto {
-        format!("Scrolling for you \u{00B7} {height} px, {shots} pictures")
-    } else {
-        format!("Scroll the page yourself \u{00B7} {height} px, {shots} pictures")
-    }
 }
 
 unsafe fn scale(hwnd: HWND) -> f32 {
@@ -109,63 +80,9 @@ pub unsafe fn show(area: Rect, auto: bool) -> Option<HWND> {
     Some(hwnd)
 }
 
-/// The outline around the area being captured, as a picked window is outlined: a blue frame just
-/// outside the area, left out of every picture (Windows keeps it out) and letting clicks and the
-/// mouse wheel through to the page. It has its own thread, so it glides at the screen's own pace
-/// however long joining a picture takes. Dropped: gone.
-pub struct Outline {
-    goal: Arc<Mutex<Rect>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-/// How thick the frame is.
-const EDGE: i32 = 3;
-/// How long the frame takes to cover about two thirds of the way to where it's going.
-const GLIDE: f32 = 0.07;
-
-/// Rows and columns swapped: what's said here about up and down then holds for left and right.
-pub fn turned(r: Rect) -> Rect {
-    Rect { x: r.y, y: r.x, w: r.h, h: r.w }
-}
-
-/// `sideways`: its left and right edges move instead of the top and bottom.
-pub fn outline(area: Rect, monitor: Rect, sideways: bool) -> Option<Outline> {
-    if area.w <= 0 || area.h <= 0 {
-        return None;
-    }
-    let goal = Arc::new(Mutex::new(area));
-    let stop = Arc::new(AtomicBool::new(false));
-    let (g, s) = (goal.clone(), stop.clone());
-    let thread = std::thread::Builder::new().name("scroll outline".into()).spawn(move || unsafe { glide(area, monitor, sideways, &g, &s) }).ok()?;
-    Some(Outline { goal, stop, thread: Some(thread) })
-}
-
-impl Outline {
-    /// Glide to this area (only the edges it was made for move).
-    pub fn go(&self, to: Rect) {
-        *self.goal.lock().unwrap_or_else(|e| e.into_inner()) = to;
-    }
-}
-
-impl Drop for Outline {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
-/// One edge a moment later: part of the way there, and exactly there once it's close.
-fn step(now: f32, goal: f32, dt: f32) -> f32 {
-    let next = now + (goal - now) * (1.0 - (-dt / GLIDE).exp());
-    if (goal - next).abs() < 0.5 { goal } else { next }
-}
-
-/// The outline's thread. Its window covers all the room the frame can grow into and never moves;
-/// only the rows that change are drawn again.
-unsafe fn glide(area: Rect, monitor: Rect, sideways: bool, goal: &Mutex<Rect>, stop: &AtomicBool) {
+/// The outline's thread. Its window is left out of every picture (Windows keeps it out), covers all the
+/// room the frame can grow into and never moves; only the rows that change are drawn again.
+pub unsafe fn glide(area: Rect, monitor: Rect, sideways: bool, goal: &Mutex<Rect>, stop: &AtomicBool) {
     let turn = |r: Rect| if sideways { turned(r) } else { r };
     let (area, monitor) = (turn(area), turn(monitor));
     let top = monitor.y.min(area.y - EDGE);
@@ -283,20 +200,11 @@ unsafe fn glide(area: Rect, monitor: Rect, sideways: bool, goal: &Mutex<Rect>, s
     DestroyWindow(hwnd);
 }
 
-/// Where the captured part of the page is on the screen: it moves with the page, as far as the
-/// page shows (`page`, its first row and the one after its last). `above` and `below` are the
-/// captured rows now beyond the area's top and bottom.
-pub fn extent(area: Rect, page: (i32, i32), above: i32, below: i32) -> Rect {
-    let end = area.y + area.h;
-    let top = (area.y - above).max(page.0.min(area.y));
-    let bottom = (end + below).min(page.1.max(end));
-    Rect { y: top, h: bottom - top, ..area }
-}
-
 /// Draw a part of the outline's window (premultiplied BGRA, `w` wide): `EDGE` pixels of `frame`
 /// around a clear middle, nothing outside it.
 fn paint_frame(px: &mut [u8], w: i32, frame: Rect, part: Rect) {
     let accent = crate::livepick::accent();
+    let [r, g, b] = EDGE_LINE;
     for y in part.y..part.y + part.h {
         let row = &mut px[(y * w * 4) as usize..][..(w * 4) as usize];
         let dy = (y - frame.y).min(frame.y + frame.h - 1 - y);
@@ -304,7 +212,7 @@ fn paint_frame(px: &mut [u8], w: i32, frame: Rect, part: Rect) {
             let d = (x - frame.x).min(frame.x + frame.w - 1 - x).min(dy);
             // Outermost pixel dark (seen on light pages), the rest the accent colour.
             let colour = match d {
-                0 => [0x20, 0x20, 0x20, 255],
+                0 => [b, g, r, 255],
                 1..EDGE => accent,
                 _ => [0; 4],
             };
@@ -390,12 +298,12 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
     let mem = CreateCompatibleDC(dc);
     let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
     let old = SelectObject(mem, bmp as _);
-    let rgb = |r: u8, g: u8, b: u8| r as u32 | (g as u32) << 8 | (b as u32) << 16;
-    let bg = CreateSolidBrush(rgb(0x26, 0x26, 0x28));
+    let rgb = |[r, g, b]: [u8; 3]| r as u32 | (g as u32) << 8 | (b as u32) << 16;
+    let bg = CreateSolidBrush(rgb(bar::BACK));
     FillRect(mem, &r, bg);
     DeleteObject(bg as _);
     let px = |v: i32| (v as f32 * k) as i32;
-    let font = CreateFontW(-px(14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+    let font = CreateFontW(-px(bar::TEXT_SIZE), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
     let of = SelectObject(mem, font as _);
     SetBkMode(mem, TRANSPARENT as _);
     let (text, auto) = SHOWN.with(|s| {
@@ -407,16 +315,17 @@ unsafe fn paint(dc: HDC, r: RECT, k: f32) {
         let v: Vec<u16> = t.encode_utf16().collect();
         DrawTextW(mem, v.as_ptr(), v.len() as i32, &mut rc, flags | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     };
-    draw(&text, RECT { left: px(12), top: 0, right: px(TEXT_W - 6), bottom: r.bottom }, rgb(0xEE, 0xEE, 0xEE), DT_LEFT | DT_END_ELLIPSIS);
+    draw(&text, RECT { left: px(bar::TEXT_GAP.0), top: 0, right: px(TEXT_W - bar::TEXT_GAP.1), bottom: r.bottom }, rgb(bar::TEXT), DT_LEFT | DT_END_ELLIPSIS);
     let main = crate::icons::screen_palette().select;
     let mut left = px(TEXT_W);
     for (i, (label, bw)) in labels(auto).iter().zip(BUTTONS).enumerate() {
         let right = left + px(bw);
-        let cell = RECT { left: left + px(3), top: px(5), right: right - px(3), bottom: r.bottom - px(5) };
-        let fill = CreateSolidBrush(if i == 1 { rgb(main.r(), main.g(), main.b()) } else { rgb(0x3A, 0x3A, 0x3E) });
+        let (beside, above) = bar::BUTTON_GAP;
+        let cell = RECT { left: left + px(beside), top: px(above), right: right - px(beside), bottom: r.bottom - px(above) };
+        let fill = CreateSolidBrush(if i == bar::MAIN { rgb([main.r(), main.g(), main.b()]) } else { rgb(bar::BUTTON) });
         FillRect(mem, &cell, fill);
         DeleteObject(fill as _);
-        draw(label, cell, rgb(0xFF, 0xFF, 0xFF), DT_CENTER);
+        draw(label, cell, rgb(bar::BUTTON_TEXT), DT_CENTER);
         left = right;
     }
     SelectObject(mem, of);
@@ -432,19 +341,6 @@ mod tests {
     use super::*;
 
     /// The outline: a frame around a clear middle (the captured area shows through untouched).
-    #[test]
-    fn moving_edge_tracks_scroll() {
-        let area = Rect { x: 40, y: 300, w: 400, h: 300 };
-        let page = (100, 900);
-        let edges = |above, below| { let r = extent(area, page, above, below); (r.y, r.y + r.h) };
-        assert_eq!(edges(0, 0), (300, 600));
-        assert_eq!(edges(120, 0), (180, 600), "scrolled down: the start goes up with the page");
-        assert_eq!(edges(5000, 0), (100, 600), "and stays where the page ends");
-        assert_eq!(edges(0, 120), (300, 720), "scrolled up: the end goes down");
-        assert_eq!(edges(0, 5000), (300, 900));
-        assert_eq!(extent(area, (300, 600), 50, 50), area, "nothing known beyond the area");
-    }
-
     #[test]
     fn outline_frames_a_clear_middle() {
         let (w, h) = (40, 30);
@@ -477,30 +373,8 @@ mod tests {
         }
     }
 
-    /// The frame nears its goal in small, ever shorter steps, never past it, and arrives.
     #[test]
-    fn glides_to_its_goal() {
-        let (mut at, mut last_step) = (0.0f32, f32::MAX);
-        for _ in 0..60 {
-            let next = step(at, 100.0, 1.0 / 60.0);
-            assert!(next >= at && next <= 100.0);
-            if next < 100.0 {
-                assert!(next - at < last_step);
-                last_step = next - at;
-            }
-            at = next;
-        }
-        assert_eq!(at, 100.0);
-        assert!(step(0.0, 100.0, 1.0 / 60.0) < 25.0, "no jump");
-    }
-
-    #[test]
-    fn words_and_buttons() {
-        assert_eq!(labels(true)[0], "I'll scroll");
-        assert_eq!(labels(false)[0], "Scroll for me");
-        assert!(status(false, 2400, 3, false).contains("2400 px"));
-        assert!(status(true, 0, 1, true).contains("scroll back"));
-        // Buttons follow the text, left to right.
+    fn buttons_follow_the_text() {
         assert_eq!(button_at(TEXT_W + 1, 1.0), Some(0));
         assert_eq!(button_at(TEXT_W + BUTTONS[0] + 1, 1.0), Some(1));
         assert_eq!(button_at(TEXT_W + BUTTONS[0] + BUTTONS[1] + 1, 1.0), Some(2));

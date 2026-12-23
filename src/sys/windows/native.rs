@@ -1551,7 +1551,7 @@ pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &crate::setti
                 if let Some(Picked { area: sel, picture }) = pick_area(shared, Pick::Scrolling) {
                     let info = picked_info(sel, front);
                     let wheel = SCROLL_ASKED.with(|a| a.take()).unwrap_or(0);
-                    let start = ScrollStart { first: Some(picture), by_hand: wheel != 0, hold: wheel != 0, wheel };
+                    let start = crate::scrollcap::Start { first: Some(picture), by_hand: wheel != 0, hold: wheel != 0, wheel };
                     if let Some(img) = scrolling_capture(shared, sel, start) {
                         finish(shared, Some(img), info, false, "Scrolling capture");
                     }
@@ -1582,7 +1582,7 @@ pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &crate::setti
                     std::thread::sleep(std::time::Duration::from_millis(60));
                     if let Some(wheel) = crate::livepick::take_scroll() {
                         // The wheel turned while dragging: a scrolling capture of the area.
-                        let start = ScrollStart { first: None, by_hand: true, hold: true, wheel };
+                        let start = crate::scrollcap::Start { first: None, by_hand: true, hold: true, wheel };
                         if let Some(img) = scrolling_capture(shared, sel, start) {
                             finish(shared, Some(img), info, false, "Scrolling capture");
                         }
@@ -1631,8 +1631,8 @@ pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
 pub fn scroll_if_asked(shared: &Arc<Shared>, sel: Rect, crop: RgbaImage) -> Result<Option<RgbaImage>, RgbaImage> {
     let Some(wheel) = SCROLL_ASKED.with(|a| a.take()) else { return Err(crop) };
     // Keep the pre-wheel frame even if the page is already moving.
-    let start = ScrollStart { first: Some(crop), by_hand: true, hold: true, wheel };
-    Ok(unsafe { scrolling_capture(shared, sel, start) })
+    let start = crate::scrollcap::Start { first: Some(crop), by_hand: true, hold: true, wheel };
+    Ok(scrolling_capture(shared, sel, start))
 }
 
 /// A fullscreen game is in front, and the capture was made from it. False: none is.
@@ -1749,285 +1749,94 @@ fn finish_later(job: std::thread::JoinHandle<()>) {
     });
 }
 
-/// How a scrolling capture starts.
-#[derive(Default)]
-struct ScrollStart {
-    /// The area as it was before scrolling (from the region picker's picture).
-    first: Option<RgbaImage>,
-    /// The person scrolls (else the setting decides).
-    by_hand: bool,
-    /// Started by holding the button and turning the wheel: letting go finishes it.
-    hold: bool,
-    /// The wheel turn that started it, passed on to the page (0 = none).
-    wheel: i32,
-}
-
 /// Is the main mouse button held (physically; swapped buttons count right).
 unsafe fn main_button_held() -> bool {
     let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
     GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0
 }
 
-/// Scroll the page under an area and join its pictures into one long one. Stops at the end of the
-/// page, when Esc is pressed, or at 30,000 pixels. The pointer is put over the area to scroll it
-/// and put back afterwards.
-unsafe fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: ScrollStart) -> Option<RgbaImage> {
-    // Shift and the wheel scroll sideways: then everything below is done with rows and columns
-    // swapped. Known from the page's first move on.
-    let sideways = std::cell::Cell::new(false);
-    let turn = |r: Rect| if sideways.get() { crate::scrollui::turned(r) } else { r };
-    // Use the same capture path as the picker, including DirectComposition windows.
-    let take = |r: Rect| capture::grab(r, false).map(|p| if sideways.get() { crate::scroll::turned(&p) } else { p });
-    let grab = || take(area);
-    let shift_held = || GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000 != 0;
-    let mut shift = shift_held();
-    let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
-    let mut auto = !start.by_hand && !shared.settings().scroll_yourself;
-    let mut back = POINT { x: 0, y: 0 };
-    GetCursorPos(&mut back);
-    let mut moved_pointer = false;
-    // The pointer over the page, so the wheel turns reach it (only when Sharecrab scrolls).
-    let mut point_at_page = |moved: &mut bool| {
-        if !*moved {
-            let mut p = POINT { x: 0, y: 0 };
-            GetCursorPos(&mut p);
-            back = p;
-            *moved = true;
-        }
-        SetCursorPos(area.x + area.w / 2, area.y + area.h / 2);
-        std::thread::sleep(std::time::Duration::from_millis(150));
-    };
-    if auto {
-        point_at_page(&mut moved_pointer);
-    }
-    let Some(first) = start.first.or_else(grab) else {
-        shared.send(Event::Failed("Nothing could be captured there.".into()));
-        return None;
-    };
-    let mut stitch = crate::scroll::Stitch::new(first);
-    stitch.upward = start.wheel > 0;
-    let monitor = crate::capture::monitors().into_iter()
-        .find(|r| r.contains(area.x + area.w / 2, area.y + area.h / 2))
-        .unwrap_or_else(crate::capture::cursor_monitor);
-    // How far the page reaches beyond the area, seen as it moves (for the outline). First looked
-    // at before anything scrolls, with Shift also from side to side.
-    let around = || take(turn(Rect { y: turn(monitor).y, h: turn(monitor).h, ..turn(area) }));
-    let mut page = (area.y, area.y + area.h);
-    let mut seen = around();
-    let mut seen_across = None;
-    if shift {
-        sideways.set(true);
-        seen_across = around();
-        sideways.set(false);
-    }
-    let mut look_at = std::time::Instant::now();
-    if start.wheel != 0 {
-        // The turn that started it goes on to the page under the pointer.
-        let mut wheel: INPUT = std::mem::zeroed();
-        wheel.r#type = INPUT_MOUSE;
-        wheel.Anonymous.mi.dwFlags = MOUSEEVENTF_WHEEL;
-        wheel.Anonymous.mi.mouseData = start.wheel as u32;
-        SendInput(1, &wheel, std::mem::size_of::<INPUT>() as i32);
-    }
-    let mut released_at: Option<std::time::Instant> = None;
-    // The bar: progress and buttons, left out of the pictures. Without it, Esc and hotkeys still work.
-    let bar = crate::scrollui::show(area, auto);
-    // The area outlined while it's captured, so it's clear what is being taken.
-    let mut outline = crate::scrollui::outline(area, monitor, false);
-    shared.send(Event::Status("Scrolling capture: scroll for yourself or let Sharecrab scroll; Done or the same hotkey finishes, Esc keeps what's joined, Cancel throws it away.".into()));
-    let scroll_hotkeys: Vec<usize> = shared.settings().hotkeys.iter().enumerate().filter(|(_, k)| k.action == Action::ScrollingCapture).map(|(i, _)| i + 1).collect();
-    let (mut notches, mut still) = (1i32, 0);
-    let mut gap = false;
-    let mut last_wheel = std::time::Instant::now();
-    let mut last_move = last_wheel;
-    let mut waiting = false;
-    let mut travel = 0u32;
-    let mut cancelled = false;
-    // Frequent intermediate frames need not shorten the maximum page length.
-    while stitch.height() < LONGEST_SCROLL {
-        if crate::scrollui::pump().iter().any(|i| scroll_hotkeys.contains(i)) {
-            break;
-        }
-        if let Some(b) = bar {
-            let text = if start.hold && !gap && !auto {
-                format!("Keep holding and scroll \u{00B7} {} px \u{00B7} let go to finish", stitch.height())
-            } else {
-                crate::scrollui::status(auto, stitch.height(), stitch.shots, gap)
-            };
-            let direction = match (sideways.get(), stitch.upward) {
-                (false, true) => "↑",
-                (false, false) => "↓",
-                (true, true) => "←",
-                (true, false) => "→",
-            };
-            crate::scrollui::update(b, &format!("{direction} {text}"), auto);
-        }
-        if let Some(o) = &outline {
-            let (above, below) = stitch.beyond();
-            if (above, below) != (0, 0) && std::time::Instant::now() >= look_at {
-                let began = std::time::Instant::now();
-                let now = around();
-                let screen = turn(monitor);
-                if let Some((first, end)) = seen.as_ref().zip(now.as_ref()).and_then(|(a, b)| crate::scroll::page_rows(a, b)) {
-                    // (Inside the screen by the frame's own width, so it stays in sight.)
-                    page = (page.0.min((screen.y + first).max(screen.y + 3)), page.1.max((screen.y + end).min(screen.y + screen.h - 3)));
-                }
-                seen = now;
-                // A big area takes longer to look at: then less often, so no scrolling is missed.
-                look_at = std::time::Instant::now() + (began.elapsed() * 10).max(std::time::Duration::from_millis(100));
-            }
-            o.go(turn(crate::scrollui::extent(turn(area), page, above, below)));
-        }
-        match crate::scrollui::take() {
-            Some(crate::scrollui::Command::Done) => break,
-            Some(crate::scrollui::Command::Cancel) => {
-                cancelled = true;
-                break;
-            }
-            Some(crate::scrollui::Command::Reverse) => {
-                stitch.upward = !stitch.upward;
-                auto = true;
-                (still, notches) = (0, 1);
-                waiting = false;
-                point_at_page(&mut moved_pointer);
-                continue;
-            }
-            Some(crate::scrollui::Command::Switch) => {
-                auto = !auto;
-                still = 0;
-                waiting = false;
-                if auto {
-                    point_at_page(&mut moved_pointer);
-                }
-                continue;
-            }
-            None => {}
-        }
-        if GetAsyncKeyState(VK_ESCAPE as i32) as u16 & 0x8000 != 0 {
-            break;
-        }
-        if start.hold && !auto {
-            // Let go (for a moment, not a flicker) and it's done, with what's on screen now.
-            if main_button_held() {
-                released_at = None;
-            } else if released_at.get_or_insert_with(std::time::Instant::now).elapsed().as_millis() >= 120 {
-                break;
-            }
-        }
-        // Sample throughout each wheel gesture. A single settled frame can be a
-        // whole viewport away, even when the intermediate frames overlap.
-        if auto && !waiting {
-            let mut wheel: INPUT = std::mem::zeroed();
-            wheel.r#type = INPUT_MOUSE;
-            // (A sideways wheel counts the other way: to the right is more.)
-            wheel.Anonymous.mi.dwFlags = if sideways.get() { MOUSEEVENTF_HWHEEL } else { MOUSEEVENTF_WHEEL };
-            wheel.Anonymous.mi.mouseData = (if stitch.upward != sideways.get() { 120 * notches } else { -120 * notches }) as u32;
-            if SendInput(1, &wheel, std::mem::size_of::<INPUT>() as i32) != 1 {
-                auto = false;
-                gap = true;
-                if bar.is_none() { break; }
-                continue;
-            }
-            last_wheel = std::time::Instant::now();
-            waiting = true;
-            travel = 0;
-        }
-        pause(22);
-        shift |= shift_held();
-        let Some(now) = grab() else { gap = true; break };
-        if &now == stitch.last() {
-            gap = false;
-        } else {
-            let joined = stitch.join(now, shift);
-            if stitch.sideways && !sideways.replace(true) {
-                page = (area.x, area.x + area.w);
-                outline = crate::scrollui::outline(area, monitor, true);
-                seen = seen_across.take().or_else(around);
-            }
-            match joined {
-                Some(dy) => {
-                    gap = false;
-                    if dy != 0 {
-                        last_move = std::time::Instant::now();
-                        travel += dy;
-                    }
-                }
-                None => gap = true,
-            }
-        }
-        if !auto || last_wheel.elapsed().as_millis() < 220 || last_move.elapsed().as_millis() < 100 {
-            continue;
-        }
-        waiting = false;
-        if gap {
-            // Do not issue more wheel events after a missed join. They only widen the gap.
-            auto = false;
-            if bar.is_none() { break; }
-        } else if travel == 0 {
-            still += 1;
-            if still >= 2 {
-                auto = false;
-                still = 0;
-                if bar.is_none() { break; }
-            }
-        } else {
-            still = 0;
-            let length = turn(area).h as u32;
-            if travel < length / 5 {
-                notches = (notches + 1).min(3);
-            } else if travel > length / 2 {
-                notches = 1;
-            }
-        }
-    }
-    // Done, the hotkey and mouse release can all precede the final animation frames.
-    if !cancelled && stitch.height() < LONGEST_SCROLL {
-        let mut quiet = 0;
-        for _ in 0..12 {
-            pause(25);
-            let Some(frame) = grab() else { gap = true; break };
-            if &frame == stitch.last() {
-                gap = false;
-                quiet += 1;
-                if quiet >= 4 { break; }
-            } else {
-                quiet = 0;
-                gap = stitch.join(frame, shift).is_none();
-                sideways.set(stitch.sideways);
-            }
-            if stitch.height() >= LONGEST_SCROLL { break; }
-        }
-    }
-    drop(outline);
-    if let Some(b) = bar {
-        DestroyWindow(b);
-    }
-    if moved_pointer {
-        SetCursorPos(back.x, back.y);
-    }
-    if cancelled {
-        shared.send(Event::Status("Scrolling capture cancelled.".into()));
-        return None;
-    }
-    if stitch.shots == 1 && !gap {
-        // Nothing scrolled (a short page, or stopped right away): the selection is still a capture.
-        shared.send(Event::Status("The page didn't scroll, so the selected area was saved.".into()));
-        return Some(stitch.finish());
-    }
-    if stitch.shots == 1 {
-        shared.send(Event::Failed("No scrolling overlap found. Select a taller area inside the page and scroll in smaller steps.".into()));
-        return None;
-    }
-    if stitch.height() >= LONGEST_SCROLL {
-        shared.send(Event::Status(format!("The scrolling capture stopped at its limit: {LONGEST_SCROLL} pixels.")));
-    } else if gap {
-        shared.send(Event::Status("Only the continuous part of the scrolling capture could be joined.".into()));
-    }
-    Some(stitch.finish())
+/// Windows, as a scrolling capture sees it (`scrollcap`). Used on the helper thread.
+struct Scrolling {
+    /// The hotkeys of the scrolling capture, by their numbers.
+    hotkeys: Vec<usize>,
+    bar: std::cell::Cell<HWND>,
 }
 
-/// A scrolling capture ends at this many pixels.
-const LONGEST_SCROLL: u32 = 30_000;
+impl crate::scrollcap::System for Scrolling {
+    fn grab(&self, r: Rect) -> Option<RgbaImage> {
+        // Use the same capture path as the picker, including DirectComposition windows.
+        capture::grab(r, false)
+    }
+
+    fn monitor_of(&self, area: Rect) -> Rect {
+        capture::monitors().into_iter()
+            .find(|r| r.contains(area.x + area.w / 2, area.y + area.h / 2))
+            .unwrap_or_else(capture::cursor_monitor)
+    }
+
+    fn pointer(&self) -> (i32, i32) {
+        let mut p = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut p) };
+        (p.x, p.y)
+    }
+
+    fn point_at(&self, x: i32, y: i32) {
+        unsafe { SetCursorPos(x, y) };
+    }
+
+    fn wheel(&self, turn: i32, sideways: bool) -> bool {
+        unsafe {
+            let mut wheel: INPUT = std::mem::zeroed();
+            wheel.r#type = INPUT_MOUSE;
+            wheel.Anonymous.mi.dwFlags = if sideways { MOUSEEVENTF_HWHEEL } else { MOUSEEVENTF_WHEEL };
+            wheel.Anonymous.mi.mouseData = turn as u32;
+            SendInput(1, &wheel, std::mem::size_of::<INPUT>() as i32) == 1
+        }
+    }
+
+    fn shift_held(&self) -> bool {
+        unsafe { GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000 != 0 }
+    }
+
+    fn esc_held(&self) -> bool {
+        unsafe { GetAsyncKeyState(VK_ESCAPE as i32) as u16 & 0x8000 != 0 }
+    }
+
+    fn main_button_held(&self) -> bool {
+        unsafe { main_button_held() }
+    }
+
+    fn asked_again(&self) -> bool {
+        unsafe { crate::scrollui::pump() }.iter().any(|i| self.hotkeys.contains(i))
+    }
+
+    fn show_bar(&self, area: Rect, auto: bool) -> bool {
+        let bar = unsafe { crate::scrollui::show(area, auto) };
+        self.bar.set(bar.unwrap_or(null_mut()));
+        bar.is_some()
+    }
+
+    fn update_bar(&self, text: &str, auto: bool) {
+        unsafe { crate::scrollui::update(self.bar.get(), text, auto) };
+    }
+
+    fn hide_bar(&self) {
+        unsafe { DestroyWindow(self.bar.get()) };
+    }
+
+    fn pressed(&self) -> Option<crate::scrollcap::Command> {
+        crate::scrollui::take()
+    }
+
+    fn glide(area: Rect, monitor: Rect, sideways: bool, goal: &std::sync::Mutex<Rect>, stop: &std::sync::atomic::AtomicBool) {
+        unsafe { crate::scrollui::glide(area, monitor, sideways, goal, stop) };
+    }
+}
+
+fn scrolling_capture(shared: &Arc<Shared>, area: Rect, start: crate::scrollcap::Start) -> Option<RgbaImage> {
+    let hotkeys = shared.settings().hotkeys.iter().enumerate().filter(|(_, k)| k.action == Action::ScrollingCapture).map(|(i, _)| i + 1).collect();
+    crate::scrollcap::capture(&Scrolling { hotkeys, bar: std::cell::Cell::new(null_mut()) }, shared, area, start)
+}
 
 /// The window with see-through corners and its shadow: it's photographed over white and over
 /// black (a plain window put right behind it for a moment), and the difference gives how
