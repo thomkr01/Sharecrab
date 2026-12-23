@@ -2,9 +2,9 @@
 //! changed, so a screen that stands still costs nothing. The ways are those of
 //! `screens`: the compositor's copies, else screen sharing, and X11 directly.
 
-use std::time::Instant;
+use std::{sync::OnceLock, time::Instant};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 use super::{
     NO_DESKTOP, Session,
@@ -14,6 +14,8 @@ use super::{
 use crate::{Can, Place, Screen};
 
 pub mod cast;
+mod copy;
+mod x11;
 
 /// The film of one screen.
 pub trait Film: Send {
@@ -29,18 +31,27 @@ pub trait Film: Send {
 
 pub fn can() -> Can {
     let can = match session() {
-        Some(Session::Wayland) => super::cast::can(),
-        _ => false,
+        Some(Session::X11) => super::x11::can(),
+        Some(Session::Wayland) => copy::can() || super::cast::can(),
+        None => false,
     };
     if can { Can::Yes } else { Can::No }
+}
+
+/// Whether the desktop asks the person before a film, and shows them that it runs. They can end it there.
+pub fn is_asked_for() -> bool {
+    // Asked once: it doesn't change while the desktop runs.
+    static ASKED_FOR: OnceLock<bool> = OnceLock::new();
+    *ASKED_FOR.get_or_init(|| session() == Some(Session::Wayland) && !copy::can())
 }
 
 /// Films these screens, in this order. The first picture can take a moment.
 pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
     ensure!(!screens.is_empty(), "no screen to film");
     match session().context(NO_DESKTOP)? {
-        Session::X11 => bail!("X11 has no screen sharing"),
-        Session::Wayland => cast::open(screens, pointer),
+        Session::X11 => x11::open(screens, pointer),
+        Session::Wayland if is_asked_for() => cast::open(screens, pointer),
+        Session::Wayland => copy::open(screens, pointer),
     }
 }
 

@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (586)
+## Libraries (589)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -118,6 +118,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [either](https://github.com/rayon-rs/either) | 1.19.0 | MIT OR Apache-2.0 | Copyright (c) 2015 |
 | [encoding_rs](https://github.com/hsivonen/encoding_rs) | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | Copyright (c) WHATWG (Apple, Google, Mozilla, Microsoft) |
 | [endi](https://github.com/zeenix/endi) | 1.1.1 | MIT | The authors of endi |
+| [enum-primitive-derive](https://gitlab.com/cardoe/enum-primitive-derive) | 0.3.0 | MIT | Copyright (c) 2017 Doug Goldstein |
 | [enumflags2](https://github.com/meithecatte/enumflags2) | 0.7.12 | MIT OR Apache-2.0 | Copyright (c) 2017-2023 Maik Klein, Maja Kądziołka |
 | [enumflags2_derive](https://github.com/meithecatte/enumflags2) | 0.7.12 | MIT OR Apache-2.0 | Copyright (c) 2017 Maik Klein |
 | [enumn](https://github.com/dtolnay/enumn) | 0.1.14 | MIT OR Apache-2.0 | The authors of enumn |
@@ -269,6 +270,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [minimal-lexical](https://github.com/Alexhuszagh/minimal-lexical) | 0.2.1 | MIT OR Apache-2.0 | Copyright (c) 2009 The Go Authors |
 | [miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | 0.8.9 | MIT OR Zlib OR Apache-2.0 | Copyright 2013-2014 RAD Game Tools and Valve Software; Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC; Copyright (c) 2017 Frommi; Copyright (c) 2017-2024 oyvindln; Copyright (c) 2020 Frommi |
 | [miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) | 0.9.1 | MIT OR Zlib OR Apache-2.0 | Copyright 2013-2014 RAD Game Tools and Valve Software; Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC; Copyright (c) 2017 Frommi; Copyright (c) 2017-2024 oyvindln; Copyright (c) 2020 Frommi |
+| [mio](https://github.com/tokio-rs/mio) | 1.2.6 | MIT | Copyright (c) 2014 Carl Lerche and other MIO contributors |
 | [moxcms](https://github.com/awxkee/moxcms.git) | 0.8.1 | BSD-3-Clause OR Apache-2.0 | Copyright 2024 Radzivon Bartoshyk; Copyright (c) Radzivon Bartoshyk |
 | [multiversion](https://github.com/calebzulawski/multiversion) | 0.8.1 | MIT OR Apache-2.0 | Copyright 2019 Caleb Zulawski |
 | [multiversion-macros](https://github.com/calebzulawski/multiversion) | 0.8.1 | MIT OR Apache-2.0 | Copyright 2019 Caleb Zulawski |
@@ -335,6 +337,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [proc-macro2](https://github.com/dtolnay/proc-macro2) | 1.0.107 | MIT OR Apache-2.0 | The authors of proc-macro2 |
 | [profiling](https://github.com/aclysma/profiling) | 1.0.18 | MIT OR Apache-2.0 | The authors of profiling |
 | [profiling-procmacros](https://github.com/aclysma/profiling) | 1.0.18 | MIT OR Apache-2.0 | The authors of profiling-procmacros |
+| [pulseaudio](https://github.com/colinmarc/pulseaudio-rs) | 0.3.2 | MIT | Copyright 2023 Colin Marc |
 | [pxfm](https://github.com/awxkee/pxfm) | 0.1.30 | BSD-3-Clause OR Apache-2.0 | Copyright 2024 Radzivon Bartoshyk; Copyright (c) Radzivon Bartoshyk |
 | [qoi](https://github.com/aldanor/qoi-rust) | 0.4.1 | MIT OR Apache-2.0 | Copyright (c) 2022 Ivan Smirnov |
 | [qrcode](https://github.com/kennytm/qrcode-rust) | 0.15.0 | MIT OR Apache-2.0 | Copyright (c) 2016 kennytm |

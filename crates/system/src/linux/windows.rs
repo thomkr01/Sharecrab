@@ -2,7 +2,7 @@
 //! and the keyboard for a window of ours that no window manager looks after.
 //! Only X11 tells and allows that. Wayland desktops keep both to themselves.
 
-use std::time::Duration;
+use std::{cell::RefCell, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use x11rb::{
@@ -74,13 +74,22 @@ pub fn front() -> Result<Option<Place>> {
     }
 }
 
-/// Where the pointer is.
+/// Where the pointer is. The connection stays open for the thread that asks, as it can ask often.
 pub fn pointer() -> Result<(i32, i32)> {
+    thread_local! {
+        static SERVER: RefCell<Option<(RustConnection, usize)>> = const { RefCell::new(None) };
+    }
     only_x11()?;
-    let (connection, screen) = x11rb::connect(None)?;
-    let root = connection.setup().roots[screen].root;
-    let at = connection.query_pointer(root)?.reply()?;
-    Ok((at.root_x.into(), at.root_y.into()))
+    SERVER.with_borrow_mut(|server| {
+        let (connection, screen) = match server.take() {
+            Some(server) => server,
+            None => x11rb::connect(None)?,
+        };
+        let root = connection.setup().roots[screen].root;
+        let at = connection.query_pointer(root)?.reply()?;
+        *server = Some((connection, screen));
+        Ok((at.root_x.into(), at.root_y.into()))
+    })
 }
 
 /// Waits for the next press of a mouse button, wherever it is, and tells the place.

@@ -243,7 +243,7 @@ fn upright(mut image: RgbaImage, turned: Transform) -> RgbaImage {
 }
 
 /// The order of colours in a format of Wayland.
-fn order(format: WEnum<Format>) -> Option<(Format, Order)> {
+pub fn order(format: WEnum<Format>) -> Option<(Format, Order)> {
     let format = format.into_result().ok()?;
     let order = match format {
         Format::Xrgb8888 | Format::Argb8888 => Order::BLUE_FIRST,

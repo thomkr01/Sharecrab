@@ -12,7 +12,7 @@ compile_error!("this system has no folder yet");
 
 pub use system::{
     autostart, clipboard, drag, film, folders, front, install, instance, keys, notices, open,
-    outline, screens, secrets, trash, tray, wheel, windows,
+    outline, screens, secrets, sound, trash, tray, wheel, windows,
 };
 
 /// The name the desktop knows Sharecrab by, on Linux the name of its `.desktop` file.
@@ -185,3 +185,39 @@ impl std::fmt::Display for NoStore {
 }
 
 impl std::error::Error for NoStore {}
+
+/// What to listen to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listen {
+    /// What the computer plays.
+    Played,
+    /// The microphone with this name, or the one that is chosen in the desktop's settings.
+    Microphone(Option<String>),
+}
+
+/// Listens until it is dropped.
+pub struct Ear(system::sound::Hearing);
+
+impl Ear {
+    /// How many samples of a channel come in one second.
+    pub fn rate(&self) -> u32 {
+        self.0.rate()
+    }
+
+    /// Waits this long at most. An error means that nothing more comes.
+    pub fn next(&mut self, wait: std::time::Duration) -> Result<Sensed<'_>, Error> {
+        self.0.next(wait)
+    }
+}
+
+/// What an `Ear` hears.
+pub enum Sensed<'a> {
+    /// Left and right in turn. The last sample was heard `age` ago.
+    Sound {
+        samples: &'a [f32],
+        age: std::time::Duration,
+    },
+    Nothing,
+    /// The person chose another device. Listen again to hear that one.
+    AnotherIsChosen,
+}

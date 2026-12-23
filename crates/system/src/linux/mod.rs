@@ -15,6 +15,7 @@ pub mod open;
 pub mod outline;
 pub mod screens;
 pub mod secrets;
+pub mod sound;
 pub mod trash;
 pub mod tray;
 pub mod wheel;
