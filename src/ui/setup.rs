@@ -12,13 +12,16 @@ impl App {
             // (What it shows is drawn once it's opened.)
             cx.notify();
         }
+        if let Opens::At(_, Some(page)) = &opens {
+            self.open_named(page);
+        }
         outside(cx, move || {
             window::center_sized(hwnd, (w, h));
             match opens {
                 Opens::Hidden => {}
                 _ if aside => show_aside(hwnd),
                 Opens::Centered => raise_window(hwnd),
-                Opens::At(p) => {
+                Opens::At(p, _) => {
                     crate::native::put_back(hwnd, &p);
                     raise_window(hwnd);
                 }

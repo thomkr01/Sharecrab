@@ -112,7 +112,8 @@ impl App {
             return;
         }
         let place = crate::native::place_of(self.hwnd);
-        self.edit(cx, |s| s.after_update_window = place);
+        let page = format!("{:?}", self.page);
+        self.edit(cx, |s| (s.after_update_window, s.after_update_page) = (place, Some(page)));
         self.leave_all(Leave::Install, cx);
         cx.notify();
     }

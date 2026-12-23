@@ -34,6 +34,9 @@ pub(super) enum Page {
 }
 
 impl Page {
+    /// The pages that need nothing else open. (Not the editor's: it needs its picture.)
+    const KEPT: [Page; 9] = [Page::AppSettings, Page::TaskSettings, Page::Hotkeys, Page::Destinations, Page::CustomUploader, Page::History, Page::Stats, Page::About, Page::Tools];
+
     pub(super) fn title(self) -> &'static str {
         match self {
             Page::Home => "Gallery",
@@ -77,6 +80,13 @@ impl App {
             return;
         }
         self.go_now(page);
+    }
+
+    /// The page with this name (its `Debug` name, kept over an update).
+    pub(super) fn open_named(&mut self, name: &str) {
+        if let Some(page) = Page::KEPT.into_iter().find(|p| format!("{p:?}") == name) {
+            self.page = page;
+        }
     }
 
     pub(super) fn ask_leave(&mut self, l: Leave) {

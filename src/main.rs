@@ -329,7 +329,7 @@ fn main() -> Ended {
         // Restarted by "Install now": open where the window was, at the same size.
         let mut s = settings::Settings::load();
         if let Some(p) = s.after_update_window.take().filter(|p| p.len() >= 5 && p[2] >= 200.0 && p[3] >= 150.0) {
-            opens = ui::Opens::At(p);
+            opens = ui::Opens::At(p, s.after_update_page.take());
             s.save();
         }
     }

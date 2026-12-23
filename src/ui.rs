@@ -215,8 +215,8 @@ pub enum Opens {
     Centered,
     /// For the tray: made, not shown.
     Hidden,
-    /// Where it was before an update: x, y, width, height, maximised.
-    At(Vec<f32>),
+    /// Where it was before an update (x, y, width, height, maximised), and its page.
+    At(Vec<f32>, Option<String>),
 }
 
 /// What every window starts from: the theme's colours and the text's font and size.
@@ -322,7 +322,7 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
 fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>, opens: Opens) {
     window::start(cx);
     // Its size comes back after an update; the desktop chooses the place.
-    let size = if let Opens::At(p) = &opens { (p[2], p[3]) } else { size };
+    let size = if let Opens::At(p, _) = &opens { (p[2], p[3]) } else { size };
     let app = cx.new(|cx| App::new(window::MAIN, cx, shared, rx, shot));
     let kept = app.clone();
     let opened = move |window: &mut Window, cx: &mut Cx| {
@@ -330,6 +330,9 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
         kept.clone()
     };
     window::keep_main(move |cx| main_window(size, cx), opened);
+    if let Opens::At(_, Some(page)) = &opens {
+        app.update(cx, |app, _| app.open_named(page));
+    }
     app.update(cx, |app, cx| app.begin(cx));
     if matches!(opens, Opens::Hidden) {
         window::ask_for_hotkeys();

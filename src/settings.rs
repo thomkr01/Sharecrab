@@ -648,6 +648,8 @@ pub struct Settings {
     /// Where the window was when "Install now" restarted Sharecrab (x, y, width, height in points,
     /// 1 when maximised): the updated Sharecrab opens there, then this is cleared.
     pub after_update_window: Option<Vec<f32>>,
+    /// The page that was open then.
+    pub after_update_page: Option<String>,
     /// owner/name of the GitHub repository releases come from (empty: the one it was built from).
     pub update_repo: String,
     /// The local log (Documents\\Sharecrab\\Logs) switched off.
@@ -949,6 +951,7 @@ impl Default for Settings {
             update_failed: None,
             at_next_start: Vec::new(),
             after_update_window: None,
+            after_update_page: None,
             update_repo: String::new(),
             disable_logging: false,
             told_about_tray: false,
