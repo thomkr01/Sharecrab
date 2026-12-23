@@ -58,44 +58,21 @@ fn black(img: &RgbaImage) -> bool {
     img.pixels().step_by(97).all(|p| p[0].max(p[1]).max(p[2]) < 24)
 }
 
-/// The picture of a video at `at` seconds, at most `width` wide (0 = as it is).
-#[cfg(windows)]
-pub fn frame(path: &Path, at: f64, width: u32) -> Option<RgbaImage> {
-    use crate::rec_native::mf;
-    let _s = mf::Session::start().ok()?;
-    let from = (at.max(0.0) * S) as i64;
-    let mut picture = None;
-    mf::decode_from(path, from, |mut rgba, w, h, t| {
-        // (The reader starts at the key picture before.)
-        if t + 10_000 < from {
-            return true;
-        }
-        rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
-        picture = RgbaImage::from_raw(w, h, rgba);
-        false
-    })
-    .ok()?;
-    let picture = picture?;
-    let (w, h) = picture.dimensions();
-    if width == 0 || w <= width {
-        return Some(picture);
-    }
-    let height = (h as u64 * width as u64 / w as u64).max(1) as u32;
-    Some(image::imageops::resize(&picture, width, height, image::imageops::FilterType::Lanczos3))
-}
-
 /// The picture to show for a video, with the video's facts.
 #[cfg(windows)]
 pub fn read(path: &Path) -> Option<(RgbaImage, Facts)> {
     use crate::rec_native::mf;
     let _s = mf::Session::start().ok()?;
     let seconds = mf::duration(path).map(|t| t as f64 / S).unwrap_or(0.0).max(0.0);
+    let mut frames = crate::frames::Frames::plain(path).ok()?;
     let mut found: Option<RgbaImage> = None;
     for at in LOOKS {
         if at > 0.0 && at >= seconds {
             break;
         }
-        let Some(picture) = frame(path, at, 0) else { break };
+        let Ok(mut picture) = frames.at(at) else { break };
+        picture.bgra.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        let Some(picture) = RgbaImage::from_raw(picture.width, picture.height, picture.bgra) else { break };
         let dark = black(&picture);
         // All of them black: the first stays.
         if !dark || found.is_none() {

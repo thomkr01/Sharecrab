@@ -48,6 +48,8 @@ fn way(before: i64, last: Option<i64>, want: i64) -> Way {
     match last {
         Some(last) if before < want - SAME && last >= want - SAME => Way::Keep,
         Some(last) if last < want - SAME && want - last <= NEAR => Way::Read,
+        // (Just opened, it stands at the start: some files can't jump.)
+        None if before == i64::MIN && want <= SAME => Way::Read,
         _ => Way::Jump,
     }
 }
@@ -55,7 +57,17 @@ fn way(before: i64, last: Option<i64>, want: i64) -> Way {
 impl Frames {
     /// Pictures no larger than `room`, where the graphics card can make them so.
     pub fn open(path: &std::path::Path, room: &Room) -> Result<Frames, String> {
-        Ok(Frames { video: mf::Stills::open(path, true, room)?, last: None, before: i64::MIN })
+        Self::on(path, true, room)
+    }
+
+    /// For a picture or two: without the graphics card, which takes longer to get ready and more memory.
+    #[cfg(windows)]
+    pub fn plain(path: &std::path::Path) -> Result<Frames, String> {
+        Self::on(path, false, &Room::default())
+    }
+
+    fn on(path: &std::path::Path, card: bool, room: &Room) -> Result<Frames, String> {
+        Ok(Frames { video: mf::Stills::open(path, card, room)?, last: None, before: i64::MIN })
     }
 
     /// The picture at `at` seconds: the first that starts there or later, as a player that jumps
@@ -158,7 +170,8 @@ mod tests {
 
     #[test]
     fn reads_on_when_near_and_jumps_when_not() {
-        assert_eq!(way(i64::MIN, None, 0), Way::Jump);
+        assert_eq!(way(i64::MIN, None, 0), Way::Read);
+        assert_eq!(way(i64::MIN, None, 20_000_000), Way::Jump);
         assert_eq!(way(i64::MIN, Some(0), 0), Way::Keep);
         // Between two pictures: the later one is the answer, and still is.
         assert_eq!(way(0, Some(333_333), 100_000), Way::Keep);
