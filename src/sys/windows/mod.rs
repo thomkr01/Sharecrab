@@ -31,7 +31,7 @@ pub fn offers(_: crate::settings::Action) -> bool {
 }
 
 /// Sharecrab listens for its hotkeys itself here, so there are no commands to bind keys to.
-pub fn key_commands() -> Option<&'static [(&'static str, &'static str)]> {
+pub fn key_commands() -> Option<super::KeyCommands> {
     None
 }
 

@@ -24,6 +24,7 @@ pub mod webcam;
 pub mod window;
 pub mod words;
 
+use super::KeyCommands;
 use crate::settings::Action;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -60,14 +61,18 @@ pub fn offers(action: Action) -> bool {
     }
 }
 
-/// Where the desktop gives programs no hotkeys (Sway and others): the commands the person binds keys
-/// to instead, each with what it does. None where Sharecrab has its hotkeys.
-pub fn key_commands() -> Option<&'static [(&'static str, &'static str)]> {
-    let hotkeys = match HOTKEYS.load(Ordering::SeqCst) {
+/// Where Sharecrab gets no hotkeys (Sway and others, or it isn't installed): the commands the person
+/// binds keys to instead, each with what it does, after the reason. None where Sharecrab has its hotkeys.
+pub fn key_commands() -> Option<KeyCommands> {
+    let known = match HOTKEYS.load(Ordering::SeqCst) {
         UNKNOWN => look_for_hotkeys(),
-        known => known == SOME,
+        known => known,
     };
-    (!hotkeys).then_some(words::KEY_COMMANDS)
+    match known {
+        SOME => None,
+        WHEN_INSTALLED => Some((words::HOTKEYS_WHEN_INSTALLED, words::KEY_COMMANDS)),
+        _ => Some((words::NO_HOTKEYS, words::KEY_COMMANDS)),
+    }
 }
 
 /// What the desktop said last: asking it takes too long for each frame.
@@ -75,13 +80,19 @@ static HOTKEYS: AtomicU8 = AtomicU8::new(UNKNOWN);
 const UNKNOWN: u8 = 0;
 const SOME: u8 = 1;
 const NONE: u8 = 2;
+const WHEN_INSTALLED: u8 = 3;
 
 /// Asks the desktop if it has hotkeys for programs. Right after sign-in that part of it can come later
 /// than Sharecrab, so this is asked again each time the hotkeys are.
-pub fn look_for_hotkeys() -> bool {
-    let some = sharecrab_linux::keys::can() != sharecrab_linux::Can::No;
-    HOTKEYS.store(if some { SOME } else { NONE }, Ordering::SeqCst);
-    some
+pub fn look_for_hotkeys() -> u8 {
+    use sharecrab_linux::Can;
+    let now = match sharecrab_linux::keys::can() {
+        Can::Yes => SOME,
+        Can::No => NONE,
+        Can::WhenInstalled => WHEN_INSTALLED,
+    };
+    HOTKEYS.store(now, Ordering::SeqCst);
+    now
 }
 
 /// The settings, steps and tools that don't work here (yet): they are left out everywhere.

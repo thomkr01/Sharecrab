@@ -108,8 +108,10 @@ impl App {
     pub(super) fn empty_state(&mut self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         // What to press, or where the desktop gives no hotkeys, what to bind keys to.
-        let (shown, wide): (Vec<(SharedString, &str)>, f32) = match crate::sys::key_commands() {
-            Some(commands) => (commands.iter().take(3).map(|&(command, does)| (command.into(), does)).collect(), 520.0),
+        let commands = crate::sys::key_commands();
+        let why = commands.map(|(why, _)| weak(why).text_size(px(LINE_SIZE)).w(px(520.0)).text_center().mt(px(SPACE_M)));
+        let (shown, wide): (Vec<(SharedString, &str)>, f32) = match commands {
+            Some((_, commands)) => (commands.iter().take(3).map(|&(command, does)| (command.into(), does)).collect(), 520.0),
             None => (s.hotkeys.iter().map(|hk| (hk.text().into(), hk.action.label())).collect(), 400.0),
         };
         let keys = row()
@@ -136,6 +138,7 @@ impl App {
             .child(strong("No captures yet").text_size(px(LARGE_TEXT)).line_height(px(28.0)).mt(px(SPACE_XL)))
             .child(weak("Your screenshots and recordings will appear here.").mt(px(SPACE_L)).mb(px(18.0)))
             .child(keys.flex_none())
+            .children(why)
             .child(buttons.flex_none().mt(px(18.0)).mb(px(SPACE_L)))
             .child(weak("You can also drop files here to upload them.").text_size(px(LINE_SIZE)))
             .into_any_element()

@@ -11,3 +11,6 @@ pub use self::windows::*;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use self::linux::*;
+
+/// Why there are no hotkeys, and the commands to bind keys to instead, each with what it does.
+pub type KeyCommands = (&'static str, &'static [(&'static str, &'static str)]);
