@@ -1874,12 +1874,19 @@ pub(crate) mod mf {
                 }
             }
             set(&MFVideoFormat_RGB32, None)?;
-            // The graphics card's converter offers the size of a turned picture.
-            let size = reader.GetCurrentMediaType(stream)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
-            let stored = reader.GetNativeMediaType(stream, 0)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
-            let wide = |size: u64| (size >> 32).cmp(&(size & 0xFFFF_FFFF));
-            if wide(size) == wide(stored).reverse() && wide(size).is_ne() {
-                set(&MFVideoFormat_RGB32, Some(size.rotate_left(32)))?;
+            if !soft {
+                // The graphics card's converter offers the size of a turned picture. And it leaves out
+                // rows that aren't shown, but offers the size with them: there would be bars instead.
+                let cur = reader.GetCurrentMediaType(stream)?;
+                let offered = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
+                let stored = reader.GetNativeMediaType(stream, 0)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
+                let wide = |size: u64| (size >> 32).cmp(&(size & 0xFFFF_FFFF));
+                let size = if wide(offered) == wide(stored).reverse() { offered.rotate_left(32) } else { offered };
+                let (_, _, w, h) = shown_area(reader, stream, &cur, (size >> 32) as u32, size as u32);
+                let size = u64::from(w) << 32 | u64::from(h);
+                if size != offered {
+                    set(&MFVideoFormat_RGB32, Some(size))?;
+                }
             }
             every_picture(reader, stream);
             Pictures::given(reader, stream, None, turn)

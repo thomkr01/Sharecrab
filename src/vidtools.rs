@@ -1115,14 +1115,17 @@ pub(crate) mod playback {
                     exact_pictures(&file, w, h + 2 * hidden, Kind { hidden, ..PLAIN }, &[Look { colours: &colours, ..HD }; 12]);
                     mark(&file, turn);
                     let size = crate::gpu::turned_size((w, h), turn);
-                    // Red, green and blue, from the side that was stored on the left.
+                    // Red, green and blue, from the side that was stored on the left, up to the edges.
                     let check = |what: &str, bgra: &[u8], (pw, ph): (u32, u32), of: (u32, u32)| {
                         assert!((pw as f64 / ph as f64 - of.0 as f64 / of.1 as f64).abs() < 0.02, "{what} {turn}: {pw} x {ph}");
                         for n in 0..3 {
                             let along = |side: u32, back: bool| side * if back { 5 - 2 * n } else { 1 + 2 * n } / 6;
-                            let (x, y) = if turn % 2 == 0 { (along(pw, turn == 2), ph / 3) } else { (pw / 3, along(ph, turn == 3)) };
-                            let p = &bgra[((y * pw + x) * 4) as usize..][..3];
-                            assert!((0..3).all(|c| p[2 - c].abs_diff(colours[n as usize][c]) < 25), "{what} {turn}: {p:?} at {x}, {y}");
+                            for part in [0, 1, 2] {
+                                let across = |side: u32| 1 + (side - 3) * part / 2;
+                                let (x, y) = if turn % 2 == 0 { (along(pw, turn == 2), across(ph)) } else { (across(pw), along(ph, turn == 3)) };
+                                let p = &bgra[((y * pw + x) * 4) as usize..][..3];
+                                assert!((0..3).all(|c| p[2 - c].abs_diff(colours[n as usize][c]) < 25), "{what} {turn}: {p:?} at {x}, {y}");
+                            }
                         }
                     };
                     let shown = |what: &str, file: &Path, view: &View, of: (u32, u32), windows: bool| {
@@ -1180,6 +1183,17 @@ pub(crate) mod playback {
                             shown(ext, &to, &View::default(), (narrow, (narrow * size.1 / size.0) & !1), false);
                         }
                         let _ = std::fs::remove_file(&to);
+                    }
+                    // H.265 has rows that aren't shown, which Windows doesn't say at first.
+                    if mf::H265.name().is_some() {
+                        let (from, to) = (temp("stored"), made("mp4"));
+                        std::fs::copy(&file, &from).unwrap();
+                        mark(&from, 0);
+                        convert::convert(&from, &to, &convert::Options { format: convert::Format::H265, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }).unwrap();
+                        std::fs::remove_file(&from).unwrap();
+                        mark(&to, turn);
+                        shown("H.265", &to, &View::default(), size, true);
+                        shown("H.265 made smaller", &to, &View::new(None, Room::of(200., 200.)), size, true);
                     }
                     // The third that is red, and a part of its other side.
                     let third = size.0.max(size.1) / 3 & !1;
