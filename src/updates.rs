@@ -1,6 +1,6 @@
 //! Checking for a newer Sharecrab:
 //! ask GitHub's public API for the project's releases (api.github.com/repos/<owner>/<repo>/releases)
-//! and offer the most recently published one (pre-releases are test versions, only taken with "Take
+//! and offer the newest one (pre-releases are test versions, only taken with "Take
 //! test versions too") when it isn't this program: its Sharecrab-Setup.exe fingerprint differs from
 //! this program's own and it was published after this program was built. (Linux: its package, see
 //! `install::SETUP`. Each system only sees its own file of a release.) Only that request is made: GitHub sees an ordinary visit from this
@@ -80,10 +80,10 @@ fn is_this_version(v: &str) -> bool {
     crate::install::PACKED && (v == crate::VERSION.trim_start_matches(['v', 'V']) || v == shown_version())
 }
 
-/// `r` is a newer Sharecrab than this one: it isn't this very program (by fingerprint) and was
-/// published after this program was built.
-pub fn is_newer(r: &Release, own_sha: &str, built_at: &str) -> bool {
-    if is_this_one(r, own_sha) {
+/// `r` is a newer Sharecrab than this one (`own`): no older version, not this very program (by
+/// fingerprint), and published after this program was built.
+pub fn is_newer(r: &Release, own: &str, own_sha: &str, built_at: &str) -> bool {
+    if newer(own, &r.version) || is_this_one(r, own_sha) {
         return false;
     }
     r.published.as_str() > built_at
@@ -168,6 +168,11 @@ pub fn newer(a: &str, b: &str) -> bool {
             false
         }
     }
+}
+
+/// Two releases, each a version and a date, in order: the date counts only for one version.
+fn in_order(a: (&str, &str), b: (&str, &str)) -> std::cmp::Ordering {
+    newer(a.0, b.0).cmp(&newer(b.0, a.0)).then(a.1.cmp(b.1))
 }
 
 /// The setup for this PC (and its .sha256) among a release's files: (lower-case name, address).
@@ -374,7 +379,8 @@ fn between<'a>(s: &'a str, a: &str, b: &str) -> Option<&'a str> {
     Some(&s[i..j])
 }
 
-/// The releases in GitHub's releases.atom feed: (tag, when, notes), newest first.
+/// The releases in GitHub's releases.atom feed: (tag, when, notes), the newest version first.
+/// (`when` is its last change: a file taken off an old release makes that the latest.)
 fn feed_entries(feed: &str) -> Vec<(String, String, String)> {
     let mut out: Vec<(String, String, String)> = feed
         .split("<entry>")
@@ -386,7 +392,7 @@ fn feed_entries(feed: &str) -> Vec<(String, String, String)> {
             Some((tag, when, notes))
         })
         .collect();
-    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out.sort_by(|a, b| in_order((&b.0, &b.1), (&a.0, &a.1)));
     out
 }
 
@@ -414,10 +420,10 @@ fn from_pages(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Relea
         if prerelease && !pre {
             continue;
         }
-        let files = get_text(agent, &format!("https://github.com/{repo}/releases/expanded_assets/{tag}"));
-        let (setup, checksum) = pick_setup(&page_assets(files.as_deref().unwrap_or_default(), repo, &tag));
+        let files = get_text(agent, &format!("https://github.com/{repo}/releases/expanded_assets/{tag}"))?;
+        let (setup, checksum) = pick_setup(&page_assets(&files, repo, &tag));
         // Made for another system only.
-        if setup.is_none() && files.is_ok() {
+        if setup.is_none() {
             continue;
         }
         return Ok(Some(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), page: page_url, setup, checksum, notes, prerelease, published: when, sha256: None }));
@@ -425,7 +431,7 @@ fn from_pages(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Relea
     Ok(None)
 }
 
-/// The most recently published release of a list that has a file for this system: drafts left out,
+/// The newest release of a list that has a file for this system: drafts left out,
 /// pre-releases (test versions) only when `pre`.
 fn newest_of(list: &serde_json::Value, pre: bool) -> Option<Release> {
     list.as_array()?
@@ -433,19 +439,19 @@ fn newest_of(list: &serde_json::Value, pre: bool) -> Option<Release> {
         .filter(|r| !r["draft"].as_bool().unwrap_or(false))
         .filter_map(release_from)
         .filter(|r| r.setup.is_some() && (pre || !r.prerelease))
-        .reduce(|best, r| if r.published > best.published { r } else { best })
+        .max_by(|a, b| in_order((&a.version, &a.published), (&b.version, &b.published)))
 }
 
 /// Is there a newer release than this program?
 pub fn check(s: &crate::settings::Settings) -> Result<Found, String> {
     let repo = repository(s).ok_or("no GitHub repository set (Settings \u{203A} Updates)")?;
-    let own = own_sha256();
+    let (own, version) = (own_sha256(), shown_version());
     Ok(match latest(&repo, s.check_prerelease)? {
-        Some(r) if is_newer(&r, own, BUILT_AT) => Found::Newer(r),
+        Some(r) if is_newer(&r, &version, own, BUILT_AT) => Found::Newer(r),
         Some(r) => Found::UpToDate { this_one: is_this_one(&r, own), newest: r.version },
         None => {
             let t = if s.check_prerelease { None } else { latest(&repo, true)? };
-            Found::NoRelease { newer_test: t.filter(|r| is_newer(r, own, BUILT_AT)).map(|r| r.version) }
+            Found::NoRelease { newer_test: t.filter(|r| is_newer(r, &version, own, BUILT_AT)).map(|r| r.version) }
         }
     })
 }
@@ -699,7 +705,7 @@ fn version_of(name: &str) -> Option<String> {
 /// The downloaded update waiting to be installed, if there is one: intact (checked again against
 /// the fingerprint saved with it; a changed file is thrown away) and not this very program. The
 /// newest version wins; of one version, the latest download.
-pub fn pending_in(dir: &Path, own_sha: &str) -> Option<(String, PathBuf)> {
+pub fn pending_in(dir: &Path, own: &str, own_sha: &str) -> Option<(String, PathBuf)> {
     let mut best: Option<(String, PathBuf, std::time::SystemTime)> = None;
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
@@ -711,7 +717,7 @@ pub fn pending_in(dir: &Path, own_sha: &str) -> Option<(String, PathBuf)> {
             let _ = std::fs::remove_file(&f);
             continue;
         }
-        if got.as_deref() == Some(own_sha) || is_this_version(&v) {
+        if got.as_deref() == Some(own_sha) || is_this_version(&v) || newer(own, &v) {
             continue;
         }
         let when = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
@@ -723,7 +729,7 @@ pub fn pending_in(dir: &Path, own_sha: &str) -> Option<(String, PathBuf)> {
 }
 
 pub fn pending() -> Option<String> {
-    can_self_update().then(|| pending_in(&folder(), own_sha256()).map(|(v, _)| v)).flatten()
+    can_self_update().then(|| pending_in(&folder(), &shown_version(), own_sha256()).map(|(v, _)| v)).flatten()
 }
 
 /// Held while a downloaded setup is chosen and started, and while older ones are deleted.
@@ -809,7 +815,7 @@ pub fn apply_pending(silent: bool) -> Option<std::process::Child> {
     }
     let _ready = PREPARING.lock();
     let _one = CHOOSING.lock();
-    let (v, f) = pending_in(&folder(), own_sha256())?;
+    let (v, f) = pending_in(&folder(), &shown_version(), own_sha256())?;
     // "Install now" hides the window while its setup starts: that is no quiet moment for a second one.
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return None;
@@ -995,7 +1001,7 @@ mod tests {
     }
 
     /// The person's repository has only pre-releases (test versions): they count only with "Take
-    /// test versions too", and the most recently published one is taken.
+    /// test versions too", and the newest one is taken.
     #[test]
     fn only_test_versions() {
         let list = serde_json::json!([
@@ -1010,17 +1016,22 @@ mod tests {
         let r = newest_of(&list, true).unwrap();
         assert_eq!(r.version, "0.1-beta2", "the most recent one for this system");
         assert!(r.checksum.is_some_and(|c| c.ends_with(".sha256")));
+        // An old version that was published again isn't the newest.
+        let one = |v: &str, when: &str| serde_json::json!({"tag_name": v, "published_at": when, "assets": [{"name": FILES[0], "browser_download_url": "https://e/x"}]});
+        let list = serde_json::json!([one("v0.3.4", "2026-12-24T00:00:00Z"), one("v0.4.10", "2026-12-23T00:00:00Z"), one("v0.4.9", "2026-12-22T00:00:00Z")]);
+        assert_eq!(newest_of(&list, false).unwrap().version, "0.4.10");
     }
 
     /// Newer means published after this program was built, unless it's this very program.
     #[test]
     fn newer_by_date() {
         let mut r = Release { version: "0.1-beta3".into(), page: String::new(), setup: None, checksum: None, notes: String::new(), prerelease: true, published: "2026-12-03T10:00:00Z".into(), sha256: Some("aa".into()) };
-        assert!(is_newer(&r, "bb", "2026-12-02T21:00:00Z"), "published after this was built");
-        assert!(!is_newer(&r, "aa", "2026-12-02T21:00:00Z"), "the same program (installed from this release)");
-        assert!(!is_newer(&r, "bb", "2026-12-03T11:00:00Z"), "this was built after it");
+        assert!(is_newer(&r, "0.1-beta2", "bb", "2026-12-02T21:00:00Z"), "published after this was built");
+        assert!(!is_newer(&r, "0.1-beta2", "aa", "2026-12-02T21:00:00Z"), "the same program (installed from this release)");
+        assert!(!is_newer(&r, "0.1-beta2", "bb", "2026-12-03T11:00:00Z"), "this was built after it");
         r.sha256 = None;
-        assert!(is_newer(&r, "bb", "2026-12-02T21:00:00Z"), "no fingerprint: by date");
+        assert!(is_newer(&r, "0.1-beta2", "bb", "2026-12-02T21:00:00Z"), "no fingerprint: by date");
+        assert!(!is_newer(&r, "0.1", "bb", "2026-12-02T21:00:00Z"), "an older version, whatever its date");
         assert!(BUILT_AT.len() == 20 && BUILT_AT.ends_with('Z'), "{BUILT_AT}");
     }
 
@@ -1080,12 +1091,12 @@ mod tests {
         };
         let me = b"MZ this program";
         put("0.1-beta2", me, &sha256_hex(me));
-        assert_eq!(pending_in(&d, &sha256_hex(me)), None, "already this program");
+        assert_eq!(pending_in(&d, "0.1-beta2", &sha256_hex(me)), None, "already this program");
         put("0.1-beta3", b"MZ other", "0000000000000000000000000000000000000000000000000000000000000000");
-        assert_eq!(pending_in(&d, &sha256_hex(me)), None, "fingerprint doesn't match");
+        assert_eq!(pending_in(&d, "0.1-beta2", &sha256_hex(me)), None, "fingerprint doesn't match");
         assert!(!d.join(setup_file("0.1-beta3")).exists(), "a changed file is thrown away");
         put("0.1-beta4", b"MZ newer", &sha256_hex(b"MZ newer"));
-        assert_eq!(pending_in(&d, &sha256_hex(me)).map(|(v, _)| v).as_deref(), Some("0.1-beta4"));
+        assert_eq!(pending_in(&d, "0.1-beta2", &sha256_hex(me)).map(|(v, _)| v).as_deref(), Some("0.1-beta4"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1116,9 +1127,9 @@ mod tests {
         assert!(get("/other", "/sum").unwrap_err().contains("isn't"));
         assert!(get("/good", "/wrong").unwrap_err().contains("fingerprint"));
         assert!(get("/good", "").unwrap_err().contains("no SHA-256"));
-        assert_eq!(pending_in(&d, ""), None);
+        assert_eq!(pending_in(&d, "0.4.5", ""), None);
         assert_eq!(get("/good", "/sum").unwrap(), d.join(setup_file("9.0")));
-        assert_eq!(pending_in(&d, "").map(|(v, _)| v).as_deref(), Some("9.0"));
+        assert_eq!(pending_in(&d, "0.4.5", "").map(|(v, _)| v).as_deref(), Some("9.0"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1149,7 +1160,7 @@ mod tests {
         put("0.4.8");
         assert!(download(&release("0.4.8"), &d).is_ok());
         assert_eq!(left(), ["Sharecrab-Setup-0.4.6.exe", "Sharecrab-Setup-0.4.6.exe.sha256", "Sharecrab-Setup-0.4.8.exe", "Sharecrab-Setup-0.4.8.exe.sha256", "other.txt"]);
-        assert_eq!(pending_in(&d, "").map(|(v, _)| v).as_deref(), Some("0.4.8"));
+        assert_eq!(pending_in(&d, "0.4.5", "").map(|(v, _)| v).as_deref(), Some("0.4.8"));
         drop(runs);
         assert!(download(&release("0.4.8"), &d).is_ok());
         assert_eq!(left(), ["Sharecrab-Setup-0.4.8.exe", "Sharecrab-Setup-0.4.8.exe.sha256", "other.txt"]);
@@ -1178,6 +1189,10 @@ SHA256: B06F&lt;/p&gt;</content></entry><entry>
         let e = feed_entries(feed);
         assert_eq!(e[0].0, "v0.1-beta4", "newest first");
         assert_eq!(e[1].2, "Font change.\nSHA256: B06F");
+        // The old ones were changed after the newest came out.
+        let entry = |v: &str, when: &str| format!("<entry><id>tag:github.com,2008:Repository/1/{v}</id><updated>2026-12-23T{when}Z</updated></entry>");
+        let feed = entry("v0.3.4", "22:12:40") + &entry("v0.4.8", "21:51:16") + &entry("v0.4.10", "21:50:00") + &entry("v0.4.7", "22:12:08");
+        assert_eq!(feed_entries(&feed).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["v0.4.10", "v0.4.8", "v0.4.7", "v0.3.4"]);
         let made = html_text("&lt;h2&gt;What&#39;s new&lt;/h2&gt;\n&lt;ul&gt;\n&lt;li&gt;\n&lt;p&gt;&lt;strong&gt;A&lt;/strong&gt; &amp;amp; b &amp;lt; c&lt;/p&gt;\n&lt;/li&gt;\n&lt;li&gt;&lt;a class=&quot;x&quot; href=&quot;https://a.b/c&quot;&gt;&lt;tt&gt;v1&lt;/tt&gt;&lt;/a&gt;&lt;/li&gt;\n&lt;/ul&gt;");
         let lines: Vec<&str> = made.lines().filter(|l| !l.is_empty()).collect();
         assert_eq!(lines, ["## What's new", "- **A** & b < c", "- [v1](https://a.b/c)"]);
