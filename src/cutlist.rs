@@ -7,7 +7,7 @@
 /// The shortest piece there is, and the shortest result.
 pub const SHORT: f64 = 0.1;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Piece {
     /// From and to, in source time.
     pub from: f64,
@@ -17,7 +17,7 @@ pub struct Piece {
 }
 
 /// One sound track, over the whole video.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Row {
     /// 1 is as it is.
     pub volume: f32,
@@ -36,7 +36,7 @@ impl Row {
 }
 
 /// All that undo takes back.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pieces: Vec<Piece>,
     /// Where the result starts and ends, in source time.
@@ -89,6 +89,21 @@ impl CutList {
             crop: None,
         };
         CutList { now, undo: Vec::new(), redo: Vec::new(), held: None }
+    }
+
+    /// What to keep of an edit that isn't saved.
+    pub fn state(&self) -> &State {
+        &self.now
+    }
+
+    /// Go on with a kept edit of the same video, as one step that undo takes back. Whether it fits.
+    pub fn go_on(&mut self, kept: State) -> bool {
+        let (whole, end) = (kept.rows.len() == self.now.rows.len(), self.now.end + SHORT);
+        let fits = whole && !kept.pieces.is_empty() && kept.pieces.iter().all(|p| p.from >= 0. && p.from < p.to && p.to <= end) && kept.start < kept.end;
+        if fits {
+            self.change(|s| *s = kept);
+        }
+        fits
     }
 
     pub fn pieces(&self) -> &[Piece] {

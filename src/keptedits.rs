@@ -1,0 +1,131 @@
+//! A video edit that wasn't saved when Windows ended Sharecrab: its cuts are kept in a small file of
+//! its own, the next start says so, and the video's editor goes on with them.
+
+use crate::cutlist::State;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub const FOLDER: &str = "Unsaved edits";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    video: PathBuf,
+    /// How the video was then: size and time.
+    was: (u64, SystemTime),
+    /// A start said that it's there.
+    told: bool,
+    cuts: State,
+}
+
+fn as_it_is(video: &Path) -> std::io::Result<(u64, SystemTime)> {
+    let m = std::fs::metadata(video)?;
+    Ok((m.len(), m.modified()?))
+}
+
+impl Kept {
+    /// It still fits its video. None: that can't be read now (its drive can be away).
+    fn fits(&self) -> Option<bool> {
+        match as_it_is(&self.video) {
+            Ok(now) => Some(now == self.was),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.video.parent().is_some_and(Path::is_dir) => Some(false),
+            Err(_) => None,
+        }
+    }
+}
+
+/// All that are kept, and their files.
+fn all(data: &Path) -> impl Iterator<Item = (PathBuf, Kept)> {
+    let files = std::fs::read_dir(data.join(FOLDER)).into_iter().flatten().flatten().map(|f| f.path());
+    // (Not one that's being written.)
+    files.filter(|f| f.extension().is_some_and(|e| e == "json")).filter_map(|f| {
+        let kept = serde_json::from_slice(&std::fs::read(&f).ok()?).ok()?;
+        Some((f, kept))
+    })
+}
+
+fn write(file: &Path, kept: &Kept) -> std::io::Result<()> {
+    crate::tasks::write_whole(file, &serde_json::to_vec(kept)?)
+}
+
+pub fn keep(data: &Path, video: &Path, cuts: &State) {
+    take(data, video);
+    let made = || {
+        let kept = Kept { video: video.into(), was: as_it_is(video)?, told: false, cuts: cuts.clone() };
+        std::fs::create_dir_all(data.join(FOLDER))?;
+        write(&data.join(FOLDER).join(format!("{:016x}.json", crate::naming::random_u64())), &kept)
+    };
+    if let Err(e) = made() {
+        crate::applog::line(&format!("Error: an unsaved video edit wasn't kept: {e}"));
+    }
+}
+
+/// The cuts that were kept for a video. They are the editor's from now on.
+pub fn take(data: &Path, video: &Path) -> Option<State> {
+    let name = crate::tasks::one_name(video);
+    let (file, kept) = all(data).find(|(_, k)| crate::tasks::one_name(&k.video) == name)?;
+    let _ = std::fs::remove_file(file);
+    kept.fits()?.then_some(kept.cuts)
+}
+
+/// What to say at a start, once for each edit. One whose video is gone or changed is let go.
+pub fn news(data: &Path) -> Vec<String> {
+    let new = all(data).filter(|(file, k)| {
+        let fits = k.fits();
+        if fits == Some(false) {
+            let _ = std::fs::remove_file(file);
+        }
+        fits == Some(true) && !k.told
+    });
+    new.map(|(file, mut k)| {
+        k.told = true;
+        let _ = write(&file, &k);
+        // (With its folder: the log leaves the name out then.)
+        format!("Your edit of {} wasn't saved, but its cuts are kept. Open the video and choose Edit video to go on.", k.video.display())
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cutlist::CutList;
+
+    #[test]
+    fn an_unsaved_edit_comes_back_once() {
+        let data = std::env::temp_dir().join(format!("sharecrab-kept-{:x}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&data).unwrap();
+        let (a, b) = (data.join("a.mp4"), data.join("b.mp4"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let mut l = CutList::new(10., 1);
+        assert!(l.split(4.) && l.delete(0));
+        l.set_crop(Some([0., 0., 0.5, 1.]));
+        keep(&data, &a, l.state());
+        keep(&data, &b, l.state());
+        // This one is another video by now.
+        std::fs::write(&b, "changed").unwrap();
+        let says = news(&data);
+        assert!(says.len() == 1 && says[0].contains("a.mp4"), "{says:?}");
+        assert!(news(&data).is_empty(), "said once");
+        assert_eq!(std::fs::read_dir(data.join(FOLDER)).unwrap().count(), 1);
+        assert_eq!(take(&data, &b), None);
+        // The folder of a third one isn't there now.
+        let away = data.join("away");
+        std::fs::create_dir(&away).unwrap();
+        std::fs::write(away.join("c.mp4"), "c").unwrap();
+        keep(&data, &away.join("c.mp4"), l.state());
+        std::fs::rename(&away, data.join("back")).unwrap();
+        assert!(news(&data).is_empty());
+        std::fs::rename(data.join("back"), &away).unwrap();
+        assert_eq!(news(&data).len(), 1, "it waited");
+        let back = take(&data, &a).unwrap();
+        assert_eq!(take(&data, &a), None);
+        let mut l2 = CutList::new(10., 1);
+        assert!(l2.go_on(back.clone()) && l2.changed());
+        assert_eq!((l2.kept(), l2.crop()), (l.kept(), l.crop()));
+        assert!(l2.undo() && !l2.changed(), "undo gives the whole video back");
+        assert!(!CutList::new(10., 2).go_on(back.clone()), "another number of sound tracks");
+        assert!(!CutList::new(5., 1).go_on(back), "another length");
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+}

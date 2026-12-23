@@ -671,7 +671,8 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         // Windows is about to sign out or shut down. It gives a program with a reason more time.
         WM_QUERYENDSESSION => {
-            if actions::delay_runs() && lp as u32 & ENDSESSION_CRITICAL == 0 {
+            // (Windows ends a program that says no without a window on the screen.)
+            if actions::delay_runs() && lp as u32 & ENDSESSION_CRITICAL == 0 && IsWindowVisible(main_window()) != 0 {
                 windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide("Your delayed capture isn't taken yet.").as_ptr());
                 return 0;
             }

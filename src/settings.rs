@@ -1029,7 +1029,7 @@ pub fn remove_own_files() -> PathBuf {
     for name in ["settings.json", "history.jsonl", "moving.json"] {
         let _ = std::fs::remove_file(d.join(name));
     }
-    for dir in ["Thumbnails", "Backup", "ShareX comparison"] {
+    for dir in ["Thumbnails", "Backup", "ShareX comparison", crate::keptedits::FOLDER] {
         let _ = std::fs::remove_dir_all(d.join(dir));
     }
     let _ = std::fs::remove_file(d.join("Models").join("u2netp.onnx"));

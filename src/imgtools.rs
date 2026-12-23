@@ -2144,7 +2144,10 @@ pub(crate) mod viewer {
             let path = self.path.clone();
             let job = cx.background_spawn({
                 let path = path.clone();
-                async move { crate::rec_native::mf::facts(&path).filter(|f| f.0 > SHORTEST) }
+                async move {
+                    let facts = crate::rec_native::mf::facts(&path).filter(|f| f.0 > SHORTEST)?;
+                    Some((facts, crate::keptedits::take(&crate::settings::data_dir(), &path)))
+                }
             });
             cx.spawn_in(window, async move |this, cx| {
                 let facts = job.await;
@@ -2154,11 +2157,14 @@ pub(crate) mod viewer {
                     }
                     let Media::Video(video) = &mut view.media else { return };
                     match facts {
-                        Some((length, sounds, step)) => {
+                        Some(((length, sounds, step), kept)) => {
                             let at = if video.ended { 0. } else { video.time().min(last_time(length)) };
                             let size = video.frame.as_ref().map_or((16, 9), Shown::size);
                             let mut edit = VideoEdit::new(path.clone(), length, sounds, size.0 as f32 / size.1.max(1) as f32, step);
                             edit.head = at;
+                            if let Some(kept) = kept {
+                                edit.go_on(kept);
+                            }
                             video.view.levels = Some(edit.levels.clone());
                             video.seek(at, false);
                             (view.edit, view.scrub) = (Some(edit), None);
@@ -2280,7 +2286,11 @@ pub(crate) mod viewer {
             let work = crate::tasks::Work::start();
             let job = cx.background_spawn(async move {
                 let _work = work;
-                crate::vidtools::export(&from, format, sound, &how)
+                let done = crate::vidtools::export(&from, format, sound, &how);
+                if done.is_ok() {
+                    crate::keptedits::take(&crate::settings::data_dir(), &from);
+                }
+                done
             });
             cx.spawn_in(window, async move |this, cx| {
                 let done = job.await;
@@ -2492,6 +2502,16 @@ pub(crate) mod viewer {
         /// Windows waits for what is at stake. One that's being saved needs no answer.
         fn hold_sign_out(&self, window: &Window) {
             crate::sys::window::hold_sign_out(crate::ui::hwnd_of(window), self.at_stake(), !self.edit.as_ref().is_some_and(|e| e.saving.is_some()));
+        }
+
+        /// Windows signs out: a video that's being saved is finished, and an edit that isn't is kept.
+        fn cut_off(&mut self, _: &mut Context<Self>) -> std::future::Ready<()> {
+            // (Its saving has ended when no work is left.)
+            if let Some(edit) = self.edit.as_ref().filter(|e| e.list.changed() && (e.saving.is_none() || crate::tasks::working())) {
+                crate::keptedits::keep(&crate::settings::data_dir(), &self.path, edit.list.state());
+            }
+            crate::tasks::finish_work();
+            std::future::ready(())
         }
 
         /// Leave the editor without saving: the video plays as it is in the file.
@@ -2902,12 +2922,6 @@ pub(crate) mod viewer {
         let path = std::path::absolute(&path).unwrap_or(path);
         crate::updates::only_setup(OPEN);
         crate::icons::run(move |cx: &mut App| {
-            // Windows signs out while a video is still being saved.
-            cx.on_app_quit(|_| {
-                crate::tasks::finish_work();
-                async {}
-            })
-            .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     crate::tasks::finish_work();
@@ -2924,7 +2938,10 @@ pub(crate) mod viewer {
             };
             let made = cx.open_window(crate::sys::window::for_desktop(options), move |window, cx| {
                 crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
-                cx.new(|cx| Viewer::new(path, false, window, cx))
+                cx.new(|cx| {
+                    cx.on_app_quit(Viewer::cut_off).detach();
+                    Viewer::new(path, false, window, cx)
+                })
             });
             cx.spawn(async move |cx| {
                 let made = made.await;

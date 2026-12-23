@@ -265,10 +265,11 @@ fn held_for(hwnd: isize) -> Option<String> {
     held.then(|| String::from_utf16_lossy(why.split(|c| *c == 0).next().unwrap_or_default()))
 }
 
+/// (Windows ends a program that says no without a window on the screen. Its reason still gives it time.)
 unsafe extern "system" fn asks_at_sign_out(w: windows_sys::Win32::Foundation::HWND, msg: u32, wp: usize, lp: isize, _: usize, asks: usize) -> isize {
     use windows_sys::Win32::UI::Shell::DefSubclassProc;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, ENDSESSION_CRITICAL, WM_CLOSE, WM_QUERYENDSESSION};
-    if msg == WM_QUERYENDSESSION && lp as u32 & ENDSESSION_CRITICAL == 0 && held_for(w as isize).is_some() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, PostMessageW, ENDSESSION_CRITICAL, WM_CLOSE, WM_QUERYENDSESSION};
+    if msg == WM_QUERYENDSESSION && lp as u32 & ENDSESSION_CRITICAL == 0 && held_for(w as isize).is_some() && IsWindowVisible(w) != 0 {
         if asks != 0 {
             PostMessageW(w, WM_CLOSE, 0, 0);
         }

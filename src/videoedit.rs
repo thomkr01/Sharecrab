@@ -2,7 +2,7 @@
 //! track, the playhead and the trim handles; what a press on them does; and the edit's own buttons'
 //! work (split, delete, undo). It doesn't play anything: it says where the player should be.
 
-use crate::cutlist::{CutList, Levels, Row, SHORT};
+use crate::cutlist::{CutList, Levels, Row, State, SHORT};
 use crate::icons::{geo::*, pad, pal, At, Brush, Press, Touch};
 use crate::strip::Strip;
 use crate::timeline::{self as tl, clock, View, GAP, HANDLE, NAMES, PICTURES, RULER, SIDE, SMALL_TEXT, SOUND};
@@ -138,6 +138,14 @@ impl VideoEdit {
             saving: None,
             note: String::new(),
             drawn: Default::default(),
+        }
+    }
+
+    /// Go on with an edit that Windows ended Sharecrab over.
+    pub fn go_on(&mut self, kept: State) {
+        if self.list.go_on(kept) {
+            self.changed();
+            self.note = "Your unsaved cuts are back. Undo gives the whole video.".into();
         }
     }
 
