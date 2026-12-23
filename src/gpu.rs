@@ -291,8 +291,46 @@ pub fn turned(px: Vec<u8>, w: usize, turn: u8) -> Vec<u8> {
 /// The same conversion by the processor (top-down B,G,R,X in, NV12 out), for PCs where the
 /// graphics card can't.
 pub fn to_nv12(px: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let mut out = vec![0u8; w * h + w * (h / 2)];
+    let mut out = Vec::new();
+    to_nv12_in(px, w, h, &mut out);
+    out
+}
+
+/// The same in a buffer that can be used again.
+pub fn to_nv12_in(px: &[u8], w: usize, h: usize, out: &mut Vec<u8>) {
+    out.resize(w * h + w * (h / 2), 0);
     let (ys, uvs) = out.split_at_mut(w * h);
+    // One core is too slow for 4K at 60 pictures a second, so two make half of the picture each.
+    if w * h > 4_000_000 {
+        let half = h / 4 * 2;
+        let ((y1, y2), (uv1, uv2)) = (ys.split_at_mut(w * half), uvs.split_at_mut(w * half / 2));
+        std::thread::scope(|s| {
+            s.spawn(|| nv12_rows(px, w, half, y1, uv1));
+            nv12_rows(&px[w * half * 4..], w, h - half, y2, uv2);
+        });
+    } else {
+        nv12_rows(px, w, h, ys, uvs);
+    }
+}
+
+fn nv12_rows(px: &[u8], w: usize, h: usize, ys: &mut [u8], uvs: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has AVX2.
+        return unsafe { nv12_avx2(px, w, h, ys, uvs) };
+    }
+    nv12_any(px, w, h, ys, uvs)
+}
+
+/// The same code, built for processors that do eight pixels at a time.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn nv12_avx2(px: &[u8], w: usize, h: usize, ys: &mut [u8], uvs: &mut [u8]) {
+    nv12_any(px, w, h, ys, uvs)
+}
+
+#[inline(always)]
+fn nv12_any(px: &[u8], w: usize, h: usize, ys: &mut [u8], uvs: &mut [u8]) {
     // 16.16 fixed point.
     let f = |v: f64| (v * 65536.0).round() as i32;
     let (yr, yg, yb) = (f(0.2126 * 219.0 / 255.0), f(0.7152 * 219.0 / 255.0), f(0.0722 * 219.0 / 255.0));
@@ -320,7 +358,6 @@ pub fn to_nv12(px: &[u8], w: usize, h: usize) -> Vec<u8> {
             o[1] = m(&v);
         }
     }
-    out
 }
 
 #[cfg(windows)]
@@ -625,6 +662,40 @@ mod win {
     }
 }
 
+#[cfg(test)]
+mod conversion {
+    use super::*;
+
+    /// The processor's conversion gives what the formulas say.
+    #[test]
+    fn video_conversion_is_exact() {
+        for c in [[30u8, 200, 20], [255, 0, 255], [255, 255, 255], [0, 0, 0], [12, 99, 240]] {
+            let px = [c[2], c[1], c[0], 255].repeat(16);
+            let n = to_nv12(&px, 4, 4);
+            let [r, g, b] = c.map(|v| v as f64 / 255.0);
+            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let want = [16.0 + 219.0 * y, 128.0 + 224.0 * (b - y) / 1.8556, 128.0 + 224.0 * (r - y) / 1.5748];
+            for (got, w) in [n[5], n[16], n[17]].iter().zip(want) {
+                assert!((*got as f64 - w).abs() <= 0.51, "{c:?}: {got} for {w:.2}");
+            }
+        }
+    }
+
+    /// Every processor gives the same, also in a buffer that was used before.
+    #[test]
+    fn video_conversion_is_the_same_on_every_processor() {
+        let mut out = vec![7; 9999];
+        for (w, h) in [(2, 2), (6, 4), (70, 34), (322, 50), (2562, 1602)] {
+            let px: Vec<u8> = (0..w * h * 4).map(|i| (i * 7919 >> 5) as u8).collect();
+            to_nv12_in(&px, w, h, &mut out);
+            let mut plain = vec![0; w * h * 3 / 2];
+            let (ys, uvs) = plain.split_at_mut(w * h);
+            nv12_any(&px, w, h, ys, uvs);
+            assert_eq!(out, plain, "{w} x {h}");
+        }
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -769,21 +840,6 @@ mod tests {
                         assert!(two[0] > one[0] + 0.005 && two[0] <= 1.0);
                     }
                 }
-            }
-        }
-    }
-
-    /// The processor's conversion gives what the formulas say.
-    #[test]
-    fn video_conversion_is_exact() {
-        for c in [[30u8, 200, 20], [255, 0, 255], [255, 255, 255], [0, 0, 0], [12, 99, 240]] {
-            let px = [c[2], c[1], c[0], 255].repeat(16);
-            let n = to_nv12(&px, 4, 4);
-            let [r, g, b] = c.map(|v| v as f64 / 255.0);
-            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            let want = [16.0 + 219.0 * y, 128.0 + 224.0 * (b - y) / 1.8556, 128.0 + 224.0 * (r - y) / 1.5748];
-            for (got, w) in [n[5], n[16], n[17]].iter().zip(want) {
-                assert!((*got as f64 - w).abs() <= 0.51, "{c:?}: {got} for {w:.2}");
             }
         }
     }
