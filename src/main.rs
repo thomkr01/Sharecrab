@@ -135,6 +135,7 @@ mod testimage;
 mod textindex;
 mod textread;
 mod thumbs;
+mod timeline;
 mod toolpage;
 mod ui;
 mod updates;

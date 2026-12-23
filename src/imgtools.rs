@@ -1125,6 +1125,7 @@ pub(crate) mod viewer {
     const BAR: f32 = 60.;
     use crate::playback::{is_gone, Audio, Card, Output, View};
     use crate::speaker::Speaker;
+    use crate::timeline::{self, time_at, x_of, Scrub, SIDE};
     use std::sync::atomic::Ordering::Relaxed;
     use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
     use std::time::Instant;
@@ -1358,6 +1359,21 @@ pub(crate) mod viewer {
             next.length = self.length.clone();
             (next.paused, next.waiting) = (!play, !play);
             *self = next;
+        }
+        /// Its time line is pressed at `to`: it stands still while that's held.
+        fn hold(&mut self, to: f64) -> Scrub {
+            // (Like the 10 s buttons, it plays on after the end.)
+            let play = self.ended || !self.paused;
+            if !self.ended && !self.paused {
+                self.control("Play / pause");
+            }
+            Scrub::new(to, play)
+        }
+        /// The time line is let go.
+        fn release(&mut self, scrub: Scrub) {
+            if let Some((to, play)) = scrub.let_go() {
+                self.seek(to, play);
+            }
         }
         /// Make the picture shown anew, and go on as it was. A video that ended stays at its end.
         fn again(&mut self) {
@@ -1718,6 +1734,8 @@ pub(crate) mod viewer {
         place: Place,
         /// A video is being edited.
         edit: Option<Edit>,
+        /// The player's time line is held.
+        scrub: Option<Scrub>,
         /// It was asked to close with an edit that isn't saved: that's a question, or it's being saved.
         closes: bool,
         media: Media,
@@ -1745,14 +1763,14 @@ pub(crate) mod viewer {
             // (Until the window is laid out.)
             let (all, k) = (window.viewport_size(), window.scale_factor());
             let room = Room::of(f32::from(all.width) * k, (f32::from(all.height) - BAR) * k);
-            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, closes: false, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus };
+            let mut viewer = Self { path, here, leaving: false, place: Place::default(), edit: None, scrub: None, closes: false, media: Media::Note(String::new()), loading: false, asking: false, clicked: false, retired: Vec::new(), room, fitting: false, focus };
             viewer.load(window, cx);
             viewer
         }
 
         fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             let path = self.path.clone();
-            self.edit = None;
+            (self.edit, self.scrub) = (None, None);
             window.set_window_title(&title(&path));
             // It takes this window's place, and closes it once it's there.
             if self.here && path.is_file() && plays(&path) {
@@ -1961,7 +1979,7 @@ pub(crate) mod viewer {
                         Some(length) => {
                             let at = if video.ended { 0. } else { video.time().min(length - 0.05) };
                             video.seek(at, false);
-                            view.edit = Some(Edit::new(length));
+                            (view.edit, view.scrub) = (Some(Edit::new(length)), None);
                         }
                         None => window.set_window_title("Windows can't edit this video"),
                     }
@@ -2058,7 +2076,6 @@ pub(crate) mod viewer {
         /// The time line: what's kept is blue, what's cut out is red.
         fn time_line(&self, edit: &Edit, now: f64, cx: &mut Context<Self>) -> impl IntoElement {
             use crate::icons::{geo::*, pad, At, Press, Touch};
-            const SIDE: f32 = 16.;
             let (length, start, end, cut) = (edit.length, edit.start, edit.end, edit.cut);
             let says = match &edit.saving {
                 Some(at) => {
@@ -2073,7 +2090,7 @@ pub(crate) mod viewer {
             div().h(px(58.)).flex_none().bg(pal().bg).child(pad(
                 "time-line",
                 move |b, r, _| {
-                    let x = |t: f64| r.left() + SIDE + (t / length) as f32 * (r.width() - SIDE * 2.);
+                    let x = |t: f64| x_of(r, length, t);
                     let bar = |a: f64, b: f64| Rect::from_min_max(pos2(x(a), r.top() + 12.), pos2(x(b), r.top() + 28.));
                     let (kept, red, white) = (pal().accent, Color32::from_rgb(0xa8, 0x3c, 0x3c), Color32::from_rgb(0xf1, 0xf5, 0xfa));
                     b.fill(bar(0., length), 3., pal().button);
@@ -2093,10 +2110,9 @@ pub(crate) mod viewer {
                         if edit.saving.is_some() {
                             return;
                         }
-                        let wide = (t.rect.width() - SIDE * 2.).max(1.) as f64;
-                        let at = (t.at.x - t.rect.left() - SIDE) as f64 / wide * edit.length;
+                        let at = time_at(t.rect, edit.length, t.at.x);
                         match t.press {
-                            Press::Down => edit.grip = Some(edit.nearest(at, 9. / wide * edit.length)),
+                            Press::Down => edit.grip = Some(edit.nearest(at, time_at(t.rect, edit.length, t.at.x + 9.) - at)),
                             Press::Drag => {}
                             Press::Up | Press::Over => {
                                 edit.grip = None;
@@ -2111,6 +2127,25 @@ pub(crate) mod viewer {
                     });
                 },
             ))
+        }
+
+        /// The player's time line is pressed, dragged or let go, at `to` seconds of `length`.
+        fn scrubbed(&mut self, press: crate::icons::Press, to: f64, length: f64) {
+            use crate::icons::Press;
+            let Media::Video(video) = &mut self.media else { return };
+            // Not past the end: there is no picture there.
+            let to = to.min((length - 0.05).max(0.));
+            match press {
+                Press::Down => self.scrub = Some(video.hold(to)),
+                Press::Drag => self.scrub.iter_mut().for_each(|s| s.move_to(to)),
+                Press::Up => {
+                    if let Some(mut scrub) = self.scrub.take() {
+                        scrub.move_to(to);
+                        video.release(scrub);
+                    }
+                }
+                Press::Over => {}
+            }
         }
 
         /// The crop on the picture, which is `width` by `height` and as big as fits.
@@ -2262,6 +2297,8 @@ pub(crate) mod viewer {
                     cx.notify();
                 }
                 "c" if k.modifiers.control && !e.is_held && !self.loading && !is_video(&self.path) && !matches!(self.media, Media::Note(_)) => self.copy(window, cx),
+                // While the time line is held: how the video goes on when it's let go.
+                "space" if plain && self.scrub.is_some() => self.scrub.iter_mut().for_each(Scrub::pause_or_play),
                 key => {
                     if let Media::Video(video) = &mut self.media {
                         if key == "space" && plain {
@@ -2281,6 +2318,12 @@ pub(crate) mod viewer {
                 let _ = window.drop_image(old);
             }
             self.edit_tick(window);
+            if let (Some(scrub), Media::Video(video)) = (&mut self.scrub, &mut self.media) {
+                if let Some(to) = scrub.next(video.waiting) {
+                    video.seek(to, false);
+                    window.request_animation_frame();
+                }
+            }
             self.refit(window, cx);
             let view = cx.weak_entity();
             let measure = self.room.measure(move |_, cx| {
@@ -2308,6 +2351,9 @@ pub(crate) mod viewer {
             // At the bottom: what it says and the buttons on the left, in the middle and on the right.
             let mut says = String::new();
             let (mut left, mut middle, mut right) = (Vec::new(), Vec::new(), Vec::new());
+            // Where the time line is held, and the player's time line: its length once known, and how far it is.
+            let held = self.scrub.as_ref().map(Scrub::at);
+            let mut played = None;
             match &mut self.media {
                 Media::Video(video) => {
                     video.tick(window);
@@ -2335,21 +2381,27 @@ pub(crate) mod viewer {
                         }
                     } else {
                         let whole = |t: f64| format!("{}:{:02}", t as u64 / 60, t as u64 % 60);
-                        says = match video.length.get() {
-                            Some(&length) => format!("{} / {}", whole(if video.ended { length } else { video.time().min(length) }), whole(length)),
-                            None => whole(video.time()),
+                        let length = video.length.get().copied();
+                        let now = held.unwrap_or_else(|| match length {
+                            Some(length) if video.ended => length,
+                            _ => video.time().min(length.unwrap_or(f64::MAX)),
+                        });
+                        says = match length {
+                            Some(length) => format!("{} / {}", whole(now), whole(length)),
+                            None => whole(now),
                         };
+                        played = Some((length, now));
                         middle.push(Tool::new("-10 s", "", "Back 10 seconds").word("\u{2212}10 s"));
                         middle.push(play);
                         middle.push(Tool::new("+10 s", "", "Forward 10 seconds").word("+10 s"));
                         right.push(sound);
                         right.push(Tool::new("Edit video", "\u{E70F}", "").word("Edit video"));
                     }
-                    if video.frame.is_some() && !matches!(video.status.as_str(), "" | "Finished" | "Loading…") {
+                    if video.frame.is_some() && held.is_none() && !matches!(video.status.as_str(), "" | "Finished" | "Loading…") {
                         says = format!("{says}  {}", video.status);
                     }
                     // Stopped: a large play button in the middle. (While editing it would be in the way.)
-                    if video.frame.is_some() && !editing && (video.paused || video.ended && !gif) {
+                    if video.frame.is_some() && !editing && held.is_none() && (video.paused || video.ended && !gif) {
                         let big = div()
                             .id("play-here")
                             .occlude()
@@ -2390,7 +2442,17 @@ pub(crate) mod viewer {
                 Media::Video(video) => Some((video.time(), video.frame.as_ref().map(Shown::size))),
                 _ => None,
             };
-            let (mut line, mut crop) = (None, None);
+            let view = cx.weak_entity();
+            let mut line = played.map(|(length, now)| {
+                timeline::line(length, now, held.is_some(), move |press, to, cx| {
+                    let _ = view.update(cx, |viewer, cx| {
+                        viewer.scrubbed(press, to, length.unwrap_or(0.));
+                        cx.notify();
+                    });
+                })
+                .into_any_element()
+            });
+            let mut crop = None;
             if let (Some(edit), Some((now, size))) = (&self.edit, video) {
                 line = Some(self.time_line(edit, edit.want.unwrap_or(now).min(edit.length), cx).into_any_element());
                 crop = size.filter(|_| edit.cropping).map(|s| self.crop_box(edit, s.0 as f32, s.1 as f32, cx).into_any_element());
@@ -2631,6 +2693,19 @@ pub(crate) mod viewer {
         assert_eq!(back_from_full(left, [2700, 0, 5000, 1500]), left);
         // Not known.
         assert_eq!(back_from_full(right, [0; 4]), right);
+    }
+
+    /// A held time line stops the video, and letting go leaves it playing or paused as it was.
+    #[test]
+    fn a_held_video_goes_on_as_before() {
+        for (paused, ended) in [(false, false), (true, false), (false, true)] {
+            let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default(), None);
+            (v.paused, v.ended, v.pictures, v.started) = (paused, ended, 1, (!paused && !ended).then(Instant::now));
+            let scrub = v.hold(2.);
+            assert!(ended || v.paused);
+            v.release(scrub);
+            assert_eq!((v.offset, v.paused, v.ended), (2., paused, false));
+        }
     }
 
     #[test]
