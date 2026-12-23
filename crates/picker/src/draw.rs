@@ -19,16 +19,25 @@ use crate::{
 /// What all windows of the picker share.
 pub struct Shared {
     pub picking: Picking,
+    /// None when the screens go on under the windows.
     pub frames: Vec<Arc<RenderImage>>,
     pub accent: u32,
 }
 
 impl Shared {
+    pub fn is_live(&self) -> bool {
+        self.frames.is_empty()
+    }
+
     fn colour(&self, spot: Spot) -> Option<[u8; 3]> {
         let spot = self.picking.desk.home(spot)?;
         let across = self.picking.desk.screens()[spot.screen].pixels.0 as usize;
         let from = (spot.y as usize * across + spot.x as usize) * 4;
-        let pixel = self.frames[spot.screen].as_bytes(0)?.get(from..from + 3)?;
+        let pixel = self
+            .frames
+            .get(spot.screen)?
+            .as_bytes(0)?
+            .get(from..from + 3)?;
         Some([pixel[2], pixel[1], pixel[0]])
     }
 }
@@ -85,9 +94,14 @@ impl Pane {
         let shared = self.shared.read(cx);
         let scale = window.scale_factor();
         let one = |part: &Part| {
-            scene(&shared.picking, part.screen, scale, |spot| {
+            let scene = scene(&shared.picking, part.screen, scale, |spot| {
                 shared.colour(spot)
-            })
+            });
+            if shared.is_live() {
+                scene.live()
+            } else {
+                scene
+            }
         };
         self.parts.iter().map(one).collect()
     }
@@ -105,7 +119,7 @@ impl Render for Pane {
         let keys = self.shared.clone();
         div()
             .size_full()
-            .bg(black())
+            .when(!self.shared.read(cx).is_live(), |pane| pane.bg(black()))
             .track_focus(&self.focus)
             .on_key_down(move |event, _, cx| key(&keys, event, cx))
             .child(
@@ -229,7 +243,8 @@ fn listen(shared: Entity<Shared>, parts: Vec<Part>, window: &mut Window) {
 struct Brush {
     part: Part,
     scale: f32,
-    frame: Arc<RenderImage>,
+    /// None when the screen goes on under it.
+    frame: Option<Arc<RenderImage>>,
     screen: Rect,
     accent: u32,
     help: Vec<&'static str>,
@@ -256,7 +271,7 @@ impl Brush {
         Self {
             part,
             scale: window.scale_factor(),
-            frame: state.frames[part.screen].clone(),
+            frame: state.frames.get(part.screen).cloned(),
             screen: Rect::from_edges(0, 0, width as i32, height as i32),
             accent: state.accent,
             help,
@@ -314,17 +329,12 @@ impl Brush {
     }
 
     fn scene(&self, scene: &Scene, window: &mut Window, cx: &mut App) {
-        let whole = self.bounds(self.screen);
-        let painted = window.paint_image(
-            whole,
-            whole,
-            Corners::default(),
-            self.frame.clone(),
-            0,
-            false,
-        );
-        if let Err(error) = painted {
-            log::error!("the picker cannot draw the screen: {error:#}");
+        if let Some(frame) = self.frame.clone() {
+            let whole = self.bounds(self.screen);
+            let painted = window.paint_image(whole, whole, Corners::default(), frame, 0, false);
+            if let Err(error) = painted {
+                log::error!("the picker cannot draw the screen: {error:#}");
+            }
         }
         // GPUI draws what overlaps in the order in which it is painted.
         self.choice(scene, window);
@@ -344,7 +354,11 @@ impl Brush {
 
     /// The dimmed screen and the chosen area in its frame.
     fn choice(&self, scene: &Scene, window: &mut Window) {
-        let dim = black().opacity(look::DIM);
+        let dim = black().opacity(if self.frame.is_some() {
+            look::DIM
+        } else {
+            look::DIM_LIVE
+        });
         let Some(chosen) = scene.chosen else {
             self.fill(self.screen, dim, window);
             return;

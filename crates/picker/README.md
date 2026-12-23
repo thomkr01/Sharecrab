@@ -12,6 +12,9 @@ It gives back the chosen area and its picture.
 With `wheel`, a turn of the wheel during a drag takes the area at once. The
 result then has the direction of that turn, for a scrolling capture.
 
+`pick_live` shows the screens as they are while the person chooses. It gives back
+only the area.
+
 `pick_colour` shows the same pictures and gives back the colour of one pixel:
 a click or Enter takes the pixel that the arrow keys or the mouse point at.
 

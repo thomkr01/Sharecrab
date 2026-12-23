@@ -2,8 +2,8 @@
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
-    App, AppContext as _, AsyncApp, Bounds, DisplayId, Entity, Size, WindowBounds,
-    WindowDecorations, WindowHandle, WindowKind, WindowOptions,
+    App, AppContext as _, AsyncApp, Bounds, DisplayId, Entity, Size, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
     layer_shell::{
         Anchor, KeyboardInteractivity, Layer, LayerShellNotSupportedError, LayerShellOptions,
     },
@@ -160,6 +160,11 @@ async fn open(
         window_bounds: Some(bounds),
         display_id: Some(display),
         kind,
+        window_background: if shared.read_with(cx, |shared, _| shared.is_live()) {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
         ..Default::default()
     };
     let shared = shared.clone();

@@ -3,6 +3,8 @@
 
 /// How dark the screen is outside the chosen area: one fifth of the light goes.
 pub const DIM: f32 = 0.2;
+/// The same while the screen goes on: movement has to stand back too.
+pub const DIM_LIVE: f32 = 0.43;
 pub const LABEL_BACK: u32 = 0x202020;
 pub const LABEL_TEXT: u32 = 0xffffff;
 pub const CROSS: u32 = 0xffffff;

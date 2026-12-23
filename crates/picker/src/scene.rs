@@ -18,6 +18,17 @@ pub struct Scene {
     pub help: bool,
 }
 
+impl Scene {
+    /// For a screen that goes on: no picture of it can be made larger, and lines would be in the way.
+    pub fn live(self) -> Self {
+        Self {
+            cross: None,
+            lens: None,
+            ..self
+        }
+    }
+}
+
 /// A line of text and the top left corner of its box.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {

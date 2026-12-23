@@ -186,6 +186,7 @@ fn started_again(args: &[String]) {
 const COMMANDS: &[(&str, Action)] = &[
     ("sharecrab --capture region", Action::Region),
     ("sharecrab --capture screen", Action::Fullscreen),
+    ("sharecrab --capture live-region", Action::RegionLive),
     ("sharecrab --capture last-region", Action::LastRegion),
     ("sharecrab --capture window", Action::ActiveWindow),
     ("sharecrab --capture monitor", Action::ActiveMonitor),
@@ -704,13 +705,23 @@ where
         shared.send(Event::Failed(why_unread()));
         return None;
     };
+    with_picker(shared, move |accent, cx| picker(pictures, accent, cx))
+}
+
+/// Opens `picker` with the colour of its frame, and waits for what it gives back. None: it failed,
+/// which is said.
+fn with_picker<T, F>(shared: &Arc<Shared>, picker: impl FnOnce(u32, AsyncApp) -> F + Send + 'static) -> Option<T>
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = Result<T, sharecrab_linux::Error>> + 'static,
+{
     let (tell, told) = channel();
     let accent = {
         let [r, g, b, _] = crate::icons::pal().accent.to_srgba_unmultiplied();
         u32::from_be_bytes([0, r, g, b])
     };
     window::later(move |cx| {
-        let picking = picker(pictures, accent, cx.clone());
+        let picking = picker(accent, cx.clone());
         cx.spawn(async move |_| {
             let _ = tell.send(picking.await);
         })
@@ -745,6 +756,21 @@ pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
         super::over::pointed(p.pointer);
         Picked { area: plane.rect_of(p.area), picture: p.image }
     })
+}
+
+/// An area picked while the screens go on. None: called off, or it can't be picked.
+fn pick_live(shared: &Arc<Shared>) -> Option<Rect> {
+    let Some(plane) = Plane::now() else {
+        shared.send(Event::Failed(UNREAD.into()));
+        return None;
+    };
+    let screens = plane.screens().map(|(s, _)| s.clone()).collect();
+    let windows = sharecrab_picker::windows();
+    let (area, pointer) = with_picker(shared, move |accent, mut cx| async move { sharecrab_picker::pick_live(screens, windows, accent, &mut cx).await })??;
+    super::over::pointed(pointer);
+    // The screens are drawn again without the layer first.
+    std::thread::sleep(Duration::from_millis(100));
+    Some(plane.rect_of(area))
 }
 
 /// A picture of the window in front, as it is on the screen, or see-through with its shadow.
@@ -902,6 +928,14 @@ pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &Settings, fr
                 if let Some(long) = scrollui::capture(shared, area, picture, TURNED.take()) {
                     actions::finish(shared, Some(long), picked_info(area, front), false, "Scrolling capture");
                 }
+            }
+        }
+        Action::RegionLive => {
+            if let Some(area) = pick_live(shared) {
+                if let Ok(mut s) = shared.settings.lock() {
+                    s.last_region = Some([area.x, area.y, area.w, area.h]);
+                }
+                actions::finish(shared, screen_picture(area, settings.show_cursor), picked_info(area, front), false, "Region");
             }
         }
         Action::ColorPicker => {

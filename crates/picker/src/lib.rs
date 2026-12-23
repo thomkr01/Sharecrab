@@ -87,6 +87,20 @@ pub async fn pick_colour(
     }))
 }
 
+/// An area of the screens as they go on, under a see-through layer. There is no picture yet: take it
+/// once this is over.
+pub async fn pick_live(
+    mut screens: Vec<Screen>,
+    windows: Vec<Place>,
+    accent: u32,
+    cx: &mut AsyncApp,
+) -> Result<Option<(Area, Option<Pointed>)>> {
+    let kept = keep_apart(&mut screens, |screen| screen.place, cx);
+    let picking = Picking::new(screens, windows);
+    let chosen = ask(picking, Vec::new(), accent, cx).await?;
+    Ok(chosen.map(|chosen| (of_all(chosen.area, &kept), chosen.pointer)))
+}
+
 /// Ends the picker that is open, as the person's Esc does.
 static CALL_OFF: Mutex<Option<async_channel::Sender<End>>> = Mutex::new(None);
 
@@ -98,23 +112,34 @@ pub fn call_off() {
     }
 }
 
+/// On X11 one window shows all screens, and one that shows the same as another would lie over it.
+/// Which ones are left.
+fn keep_apart<T>(screens: &mut Vec<T>, place: impl Fn(&T) -> Place, cx: &AsyncApp) -> Vec<usize> {
+    if !cx.update(|cx| open::on_x11(cx)) {
+        return (0..screens.len()).collect();
+    }
+    let places: Vec<_> = screens.iter().map(place).collect();
+    let apart = desk::apart(&places);
+    let mut index = 0..places.len();
+    screens.retain(|_| index.next().is_some_and(|index| apart.contains(&index)));
+    apart
+}
+
+/// The same area, its screen counted among all that the caller gave.
+fn of_all(area: Area, kept: &[usize]) -> Area {
+    Area {
+        screen: kept[area.screen],
+        ..area
+    }
+}
+
 async fn choose(
     mut pictures: Vec<Picture>,
     picking: impl FnOnce(Vec<Screen>) -> Picking,
     accent: u32,
     cx: &mut AsyncApp,
 ) -> Result<Option<Picked>> {
-    anyhow::ensure!(!pictures.is_empty(), "there is no picture to pick from");
-    if cx.update(|cx| open::on_x11(cx)) {
-        // There one window shows them all, and one would lie over the other.
-        let places: Vec<_> = pictures
-            .iter()
-            .map(|picture| picture.screen.place)
-            .collect();
-        let apart = desk::apart(&places);
-        let mut index = 0..places.len();
-        pictures.retain(|_| index.next().is_some_and(|index| apart.contains(&index)));
-    }
+    let kept = keep_apart(&mut pictures, |picture| picture.screen.place, cx);
     let background = cx.background_executor().clone();
     let (screens, frames) = background
         .spawn(async move {
@@ -125,10 +150,56 @@ async fn choose(
             frames.collect::<Result<(Vec<_>, Vec<_>)>>()
         })
         .await?;
+    let desk = desk::Desk::new(screens.clone());
+    let chosen = ask(picking(screens), frames.clone(), accent, cx).await?;
+    let Some(Chosen {
+        area,
+        pointer,
+        turned,
+    }) = chosen
+    else {
+        return Ok(None);
+    };
+    // The windows are gone, so the person does not wait for this.
+    let image = background
+        .spawn(async move {
+            let frames: Vec<_> = frames
+                .iter()
+                .map(|frame| frame.as_bytes(0).unwrap_or_default())
+                .collect();
+            desk.cut(area, &frames)
+        })
+        .await;
+    Ok(Some(Picked {
+        area: of_all(area, &kept),
+        image,
+        pointer,
+        turned,
+    }))
+}
+
+/// What the person chose, before there is a picture of it.
+struct Chosen {
+    area: Area,
+    pointer: Option<Pointed>,
+    turned: Option<i32>,
+}
+
+/// Shows the frames, or without any the screens as they go on, and waits for the person.
+async fn ask(
+    picking: Picking,
+    frames: Vec<Arc<RenderImage>>,
+    accent: u32,
+    cx: &mut AsyncApp,
+) -> Result<Option<Chosen>> {
+    anyhow::ensure!(
+        !picking.desk.screens().is_empty(),
+        "there is no screen to pick from"
+    );
     let (ended, end) = async_channel::bounded(1);
     *CALL_OFF.lock().unwrap_or_else(PoisonError::into_inner) = Some(ended.clone());
     let shared = cx.new(|_| Shared {
-        picking: picking(screens),
+        picking,
         frames: frames.clone(),
         accent,
     });
@@ -161,24 +232,9 @@ async fn choose(
             at,
         })
     });
-    // The windows are gone, so the person does not wait for this.
-    let (screens, turned) = shared.read_with(cx, |shared, _| {
-        let picking = &shared.picking;
-        (picking.desk.screens().to_vec(), picking.turned())
-    });
-    let desk = desk::Desk::new(screens);
-    let image = background
-        .spawn(async move {
-            let frames: Vec<_> = frames
-                .iter()
-                .map(|frame| frame.as_bytes(0).unwrap_or_default())
-                .collect();
-            desk.cut(area, &frames)
-        })
-        .await;
-    Ok(Some(Picked {
+    let turned = shared.read_with(cx, |shared, _| shared.picking.turned());
+    Ok(Some(Chosen {
         area,
-        image,
         pointer,
         turned,
     }))

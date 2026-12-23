@@ -50,13 +50,13 @@ pub fn offers(action: Action) -> bool {
         // Not made yet for Linux.
         Action::SaveReplay
         | Action::VideoConverter
-        | Action::RegionLive
         | Action::MonitorTest
         | Action::MouseHighlighter
         | Action::TrayMenu => false,
         Action::ScrollingCapture => scrollui::can(),
         Action::ActiveWindow => around::can() == Can::Yes,
         Action::ActiveMonitor => around::can_point() == Can::Yes,
+        Action::RegionLive => live(),
         Action::PinRegion | Action::PinClipboard | Action::ClosePins | Action::ActionsToolbar | Action::RulerBar => over::can(),
         Action::TopMost => native::can_change(Change::OnTop),
         Action::Borderless | Action::BorderlessPicker => native::can_change(Change::Borderless),
@@ -77,6 +77,11 @@ fn composited() -> bool {
             is
         }
     }
+}
+
+/// Whether a see-through layer can lie over the screens while they go on.
+fn live() -> bool {
+    over::can() && if over::on_x11() { composited() } else { true }
 }
 
 /// Where Sharecrab gets no hotkeys (Sway and others, or it isn't installed): the commands the person
