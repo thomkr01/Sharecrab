@@ -230,6 +230,9 @@ fn again(from: &Path, to: &Path, o: &Options, kind: mf::Kind) -> Result<String, 
 
 fn with_ffmpeg(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
     let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Screen recording, or pick MP4 (H.264), WebM, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
+    let all = mf::Session::start().ok().and_then(|_s| mf::duration(from)).map_or(0., |all| all as f64 / S);
+    let part = if all > 0. { (if o.end > o.start { o.end.min(all) } else { all } - o.start) / all } else { 1. };
+    crate::movie::has_room(from, to, part, None)?;
     let (name, _, _, av1) = QUALITY[o.quality.min(3)];
     let av1 = av1.to_string();
     // Many builds of ffmpeg have only the second, slower one.

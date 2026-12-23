@@ -828,6 +828,16 @@ pub fn nearly_full(folder: &Path) -> bool {
     room(folder).is_some_and(|free| free < LEAST_ROOM)
 }
 
+/// Says it when the drive of this folder has less room than a new file of about so many bytes takes.
+pub fn has_room(folder: &Path, bytes: u64) -> Result<(), String> {
+    let free = room(folder).filter(|free| *free < bytes);
+    let size = |bytes: u64| match bytes as f64 / f64::from(1 << 20) {
+        mb if mb >= 1000. => format!("{:.1} GB", mb / 1024.),
+        mb => format!("{:.0} MB", mb.ceil()),
+    };
+    free.map_or(Ok(()), |free| Err(format!("The drive of {} has no room for this: it takes about {}, and {} is free.", folder.display(), size(bytes), size(free))))
+}
+
 /// This folder can take files of so many bytes now (0: a recording). It's tried with a small one.
 pub fn takes(folder: &Path, bytes: u64) -> bool {
     let needed = if bytes == 0 { LEAST_ROOM } else { bytes + (1 << 20) };

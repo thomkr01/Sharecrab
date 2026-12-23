@@ -287,6 +287,29 @@ fn no_half_file_stays() {
     assert!(half.len() == 1 && half[0].starts_with(crate::imgtools::MADE), "{half:?}");
 }
 
+/// A full drive is said before the work begins, and nothing is left there.
+#[test]
+fn a_full_drive_is_said_first() {
+    let _s = mf::Session::start().unwrap();
+    let file = temp("full");
+    exact_pictures(&file, 640, 368, PLAIN, &[HD; 60]);
+    let full = std::env::temp_dir().join(format!("sharecrab-full-{}", crate::naming::random_u64()));
+    std::fs::create_dir(&full).unwrap();
+    std::fs::write(full.join("drive is full"), "").unwrap();
+    let to = full.join("made.mp4");
+    let there = full.join("video.mp4");
+    std::fs::copy(&file, &there).unwrap();
+    let why = [vidtools::trim(&file, &to, 0., 0.), vidtools::trim(&there, &file.with_extension("made.mp4"), 0., 0.), convert::convert(&file, &to, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: true, ffmpeg: None })];
+    let left = std::fs::read_dir(&full).unwrap().count();
+    std::fs::remove_dir_all(&full).unwrap();
+    std::fs::remove_file(file).unwrap();
+    for said in why {
+        let said = said.unwrap_err();
+        assert!(said.contains("has no room for this") && said.ends_with(", and 0 MB is free."), "{said}");
+    }
+    assert_eq!(left, 2);
+}
+
 /// The pictures of these files one after the other in one file.
 fn joined(files: &[PathBuf]) -> PathBuf {
     let mut all: Vec<Track> = Vec::new();

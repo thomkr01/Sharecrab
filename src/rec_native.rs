@@ -830,6 +830,11 @@ pub(crate) mod mf {
             let mut writer = match kind {
                 Kind::Windows(codec, bpp) => {
                     kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
+                    let all = reader_length(&reader).unwrap_or(0);
+                    let until = if end > start { end.min(all) } else { all };
+                    let long = if edit.parts.is_empty() { until - start } else { parts.iter().map(|p| p.1 - p.0).sum() }.max(0) as f64;
+                    // (With 192 kbps of sound.)
+                    has_room(from, to, long / all.max(1) as f64, Some((f64::from(kbps + 192 * tracks as u32) * long / 80_000.) as u64))?;
                     let setup = Setup { codec, tuned: true, card, ..OURS };
                     let to = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup)? } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup)? };
                     Sink::Windows(to, vec![0; tracks])

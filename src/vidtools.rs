@@ -13,6 +13,8 @@ const S: f64 = 10_000_000.0;
 pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, String> {
     let _s = mf::Session::start()?;
     let end = if end > start { (end * S) as i64 } else { i64::MAX };
+    let all = mf::duration(from).unwrap_or(0).max(1);
+    mf::has_room(from, to, (end.min(all) as f64 - start * S) / all as f64, None)?;
     let length = mf::remux(from, to, (start * S) as i64, end)?;
     Ok(format!("Copied without encoding again: no quality lost, sound kept. It's {:.1} s long and starts at the key picture at or just before {start:.1} s.", length as f64 / S))
 }
