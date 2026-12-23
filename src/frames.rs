@@ -6,7 +6,7 @@ use crate::rec_native::mf;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-/// How long a decoder that nobody asks for pictures stays open while a video is edited. A large video's
+/// How long a decoder that nobody asks for pictures stays open while a video stands still. A large video's
 /// takes hundreds of megabytes, and opening it again a fifth of a second.
 pub const STAYS: std::time::Duration = std::time::Duration::from_secs(2);
 /// Read on rather than jump when the wanted picture is this near (100 ns): a jump starts at a key

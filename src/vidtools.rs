@@ -501,9 +501,11 @@ pub(crate) mod playback {
         /// the next decoder is ready sooner with it.)
         pub fn rest(&self) {
             self.rests.store(true, std::sync::atomic::Ordering::Relaxed);
-            // (At the end of the video it ended by itself.)
+            // (At the end of the video it ended by itself. The driver can take a third of a second.)
             #[cfg(windows)]
-            drop(self.card.clone().map(crate::rec_native::mf::Trim));
+            if let Some(card) = self.card.clone() {
+                std::thread::spawn(move || drop(crate::rec_native::mf::Trim(card)));
+            }
         }
 
         #[cfg(windows)]
@@ -708,7 +710,7 @@ pub(crate) mod playback {
 
     /// H.264 with more pixels than this takes three times the processor's work here, so Windows plays it.
     /// (u32::MAX: the decoder here plays every size.)
-    const LARGE: u32 = 1280 * 720;
+    pub const LARGE: u32 = 1280 * 720;
     const TOO_LARGE: &str = "Too large for the decoder here";
 
     /// Play with the decoder here, or with Windows' own for what it can't read and for large

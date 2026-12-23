@@ -1623,6 +1623,10 @@ pub(crate) mod viewer {
                 (self.paused, self.ended, self.status) = (paused, true, status);
             }
         }
+        /// Windows' decoder plays it on the graphics card, and holds a lot of memory.
+        fn large(&self) -> bool {
+            !is_gif(&self.path) && self.frame.as_ref().is_some_and(|f| f.size().0 * f.size().1 > crate::playback::LARGE)
+        }
         /// The picture that stays was made for a smaller window.
         fn wants_larger(&self) -> bool {
             self.tried != self.view.room.get() && self.frame.as_ref().is_some_and(|f| f.too_small(&self.view.room))
@@ -1907,7 +1911,7 @@ pub(crate) mod viewer {
         /// window stays.
         quits: bool,
         media: Media,
-        /// Lets go of the decoder when the video being edited has stood still for a while.
+        /// Lets go of the decoder when the video has stood still for a while.
         rests: Option<gpui::Task<()>>,
         /// A picture is being read. One at a time: stepping fast doesn't pile up work.
         loading: bool,
@@ -2227,10 +2231,11 @@ pub(crate) mod viewer {
             }
         }
 
-        /// Playing on from where an edited video stands opens a decoder there anyway, so the one it has
-        /// stays only as long as somebody is likely to jump about.
-        fn edit_rests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-            let still = |view: &Self| matches!(&view.media, Media::Video(v) if view.edit.is_some() && view.scrub.is_none() && (v.paused || v.ended) && !v.waiting && !v.closed);
+        /// A video that stands still lets go of its decoder: playing on opens one there. It stays only as
+        /// long as somebody is likely to jump about. (A small video's takes little, and it can have to read the
+        /// file from its start to play on.)
+        fn video_rests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            let still = |view: &Self| matches!(&view.media, Media::Video(v) if (view.edit.is_some() || v.large()) && view.scrub.is_none() && (v.paused || v.ended) && !v.waiting && !v.closed);
             if !still(self) {
                 self.rests = None;
             } else if self.rests.is_none() {
@@ -2605,7 +2610,7 @@ pub(crate) mod viewer {
                 let _ = window.drop_image(old);
             }
             self.edit_tick(window);
-            self.edit_rests(window, cx);
+            self.video_rests(window, cx);
             if let (Some(scrub), Media::Video(video)) = (&mut self.scrub, &mut self.media) {
                 video.follow(scrub, window);
             }
@@ -2987,7 +2992,7 @@ pub(crate) mod viewer {
         }
     }
 
-    /// Edited and left alone, a video lets go of its decoder: it still shows its place, and plays on from it.
+    /// Paused and left alone, a video lets go of its decoder: it still shows its place, and plays on from it.
     #[test]
     fn a_rested_video_plays_on() {
         let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default(), None);
