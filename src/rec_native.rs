@@ -2263,17 +2263,17 @@ fn ring_place(on: bool, origin: (i32, i32)) -> Option<((i32, i32), bool)> {
 
 /// Keeps a loop at its frame rate; when it falls far behind (or was paused) it starts over from
 /// now instead of catching up in a rush.
-struct Pace {
+pub struct Pace {
     frame: Duration,
     next: Instant,
 }
 
 impl Pace {
-    fn new(frame: Duration) -> Pace {
+    pub fn new(frame: Duration) -> Pace {
         Pace { frame, next: Instant::now() }
     }
 
-    fn wait(&mut self) {
+    pub fn wait(&mut self) {
         let now = Instant::now();
         if self.next > now {
             std::thread::sleep(self.next - now);
@@ -2341,9 +2341,6 @@ fn record_direct(
     exact_slot: ExactSlot,
     discard: Arc<AtomicBool>,
 ) -> Result<Written, String> {
-    use windows::core::Interface;
-    use windows::Win32::Graphics::Direct3D11::*;
-    use windows::Win32::Graphics::Dxgi::IDXGISurface1;
     let fail = |e: String| {
         let _ = ready.send(Err(e.clone()));
         Err(e)
@@ -2352,32 +2349,12 @@ fn record_direct(
         Ok(s) => s,
         Err(e) => return fail(e),
     };
-    let Some(mut d) = Duplicator::open(area, extras.window, true) else {
-        return fail("the screen can't be read through the graphics card here".into());
+    let mut d = match Direct::open(area, cursor, game, &extras) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
     };
-    d.hdr = extras.hdr;
-    d.game = game;
-    // The card turns the picture into a video picture (and draws the webcam); without that the
-    // processor does it.
-    if d.painter().is_none() {
-        return fail("the graphics card can't convert the picture here".into());
-    }
-    let mut cam_seq = 0u64;
-    let mut ring_was: Option<((i32, i32), bool)> = None;
-    let mut ring_held: Option<bool> = None;
-    let (w, h) = (area.w as u32, area.h as u32);
-    let pool: Vec<ID3D11Texture2D> = (0..GPU_POOL).filter_map(|_| d.painter().and_then(|p| p.video_texture(w, h))).collect();
-    // Where screen, webcam and pointer come together.
-    let whole = gpu_texture(&d.device, w, h, false);
-    const PATCH: u32 = 256;
-    let patch = gpu_texture(&d.device, PATCH, PATCH, true);
-    let Some(whole) = whole.filter(|_| pool.len() >= 3 && (!cursor || patch.is_some())) else {
-        return fail("not enough graphics memory for the direct path".into());
-    };
-    if !d.painter().is_some_and(|p| p.to_video(&whole, &pool[0], w, h)) {
-        return fail("the graphics card can't make video pictures here".into());
-    }
-    let writer = match mf::manager_for(&d.device).and_then(|m| mf::Writer::with_device(mf::Target::File(out), w, h, fps, bitrate_kbps, d.device.clone(), m, audio.sources().len())) {
+    let (w, h) = d.size;
+    let writer = match mf::manager_for(d.device()).and_then(|m| mf::Writer::with_device(mf::Target::File(out), w, h, fps, bitrate_kbps, d.device().clone(), m, audio.sources().len())) {
         Ok(wr) => wr,
         Err(e) => return fail(e),
     };
@@ -2393,10 +2370,6 @@ fn record_direct(
     let mut pace = Pace::new(frame);
     let mut last_time: i64 = -1;
     let mut last_taken: Option<Instant> = None;
-    // A moment for the driver's first picture. (A game's is always waited for: the older way
-    // gives black.)
-    let mut stood_in = false;
-    let stand_in_at = Instant::now() + Duration::from_millis(100);
     let mut pending: Option<(windows::Win32::Media::MediaFoundation::IMFSample, i64)> = None;
     let mut count = 0u64;
     let mut result: Result<(), String> = Ok(());
@@ -2408,86 +2381,29 @@ fn record_direct(
         if clock.paused() {
             // Right after the pause a fresh picture is taken.
             last_taken = None;
-            if d.asked() {
-                d.poll(cursor);
-            }
+            d.answer();
             continue;
         }
-        let Some(mut changed) = d.poll(cursor) else {
+        let Some(changed) = d.changed() else {
             // Not readable for a moment (a Windows prompt, a mode change): the last picture
             // simply lasts until it is again.
             d.reopen();
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
         };
-        // A new webcam picture is a change too.
-        let cam_now = extras.camera.as_ref().map(|c| c.seq()).unwrap_or(0);
-        changed |= cam_now != cam_seq;
-        let ring_now = ring_place(extras.highlight, d.origin);
-        changed |= ring_now != ring_was;
         let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
-        if !d.has_copy && !stood_in && !game && Instant::now() >= stand_in_at {
-            stood_in = d.stand_in();
-        }
-        if !(d.has_copy || stood_in) || (!changed && !refresh) {
+        if !d.ready() || (!changed && !refresh) {
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        // A frame texture the encoder is done with.
-        let Some(tex) = pool.iter().find(|t| holders(t) == 1) else {
+        let Some(tex) = d.draw() else {
             dropped.fetch_add(1, Ordering::Relaxed);
             continue;
         };
-        unsafe {
-            d.ctx.CopyResource(&whole, &d.latest);
-            if let Some(cam) = &extras.camera {
-                if let (Some(pic), Some(p)) = (cam.latest(), d.painter()) {
-                    if cam_now != cam_seq {
-                        p.set_overlay(&pic.px, pic.w, pic.h);
-                        cam_seq = cam_now;
-                    }
-                    let (x, y) = crate::webcam::place(&cam.plan, (pic.w, pic.h), (w, h));
-                    p.overlay(&whole, x, y);
-                }
-            }
-            if let (Some((at, held)), Some(p)) = (ring_now, d.painter()) {
-                if ring_held != Some(held) {
-                    let r = crate::webcam::ring(held);
-                    p.set_mark(&r.px, r.w, r.h);
-                    ring_held = Some(held);
-                }
-                p.mark(&whole, at.0, at.1);
-            }
-            ring_was = ring_now;
-            if cursor {
-                if let (Some(p), Some((cx, cy))) = (&patch, crate::capture::cursor_top_left()) {
-                    // The pointer's square, clipped to the area: copy it out, draw the pointer
-                    // with GDI exactly as the other path does, copy it back.
-                    let (px, py) = ((cx - d.origin.0).clamp(0, w as i32), (cy - d.origin.1).clamp(0, h as i32));
-                    let (pw, ph) = ((PATCH as i32).min(w as i32 - px), (PATCH as i32).min(h as i32 - py));
-                    if pw > 0 && ph > 0 && cx < d.origin.0 + w as i32 && cy < d.origin.1 + h as i32 && cx + PATCH as i32 > d.origin.0 && cy + PATCH as i32 > d.origin.1 {
-                        let bx = D3D11_BOX { left: px as u32, top: py as u32, front: 0, right: (px + pw) as u32, bottom: (py + ph) as u32, back: 1 };
-                        d.ctx.CopySubresourceRegion(p, 0, 0, 0, 0, &whole, 0, Some(&bx));
-                        if let Ok(s) = p.cast::<IDXGISurface1>() {
-                            if let Ok(dc) = s.GetDC(false) {
-                                crate::capture::draw_cursor_on(dc.0 as isize, d.origin.0 + px, d.origin.1 + py);
-                                let _ = s.ReleaseDC(None);
-                            }
-                        }
-                        let back = D3D11_BOX { left: 0, top: 0, front: 0, right: pw as u32, bottom: ph as u32, back: 1 };
-                        d.ctx.CopySubresourceRegion(&whole, 0, px as u32, py as u32, 0, p, 0, Some(&back));
-                    }
-                }
-            }
-        }
-        if !d.painter().is_some_and(|p| p.to_video(&whole, tex, w, h)) {
-            dropped.fetch_add(1, Ordering::Relaxed);
-            continue;
-        }
         let t = clock.ticks().max(last_time + 1);
         last_time = t;
         last_taken = Some(Instant::now());
-        let sample = match mf::texture_sample(tex, t) {
+        let sample = match mf::texture_sample(&tex, t) {
             Ok(s) => s,
             Err(e) => {
                 result = Err(e);
@@ -2496,7 +2412,7 @@ fn record_direct(
         };
         if let Some(x) = exact.as_mut() {
             if let Some(mut px) = x.buffer((w * h * 4) as usize) {
-                if d.read_from(&whole, &mut px) {
+                if d.read_whole(&mut px) {
                     x.send(px, t);
                 }
             }
@@ -2526,9 +2442,176 @@ fn record_direct(
     written(result, writer.finish(), count)
 }
 
+/// The direct path's pictures: the screen (or a window), webcam, ring and pointer come together on
+/// the graphics card and become a video picture there. Recordings and replay use it.
+#[cfg(windows)]
+pub struct Direct {
+    d: Duplicator,
+    size: (u32, u32),
+    cursor: bool,
+    highlight: bool,
+    camera: Option<Arc<Camera>>,
+    pool: Vec<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
+    /// Where screen, webcam and pointer come together.
+    whole: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    patch: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
+    cam_seq: u64,
+    cam_now: u64,
+    ring_was: Option<((i32, i32), bool)>,
+    ring_now: Option<((i32, i32), bool)>,
+    ring_held: Option<bool>,
+    stood_in: bool,
+    stand_in_at: Option<Instant>,
+}
+
+/// The pointer is drawn into a square of this size.
+#[cfg(windows)]
+const PATCH: u32 = 256;
+
+#[cfg(windows)]
+impl Direct {
+    pub fn open(area: Rect, cursor: bool, game: bool, extras: &Extras) -> Result<Direct, String> {
+        let Some(mut d) = Duplicator::open(area, extras.window, true) else {
+            return Err("the screen can't be read through the graphics card here".into());
+        };
+        d.hdr = extras.hdr;
+        d.game = game;
+        // The card turns the picture into a video picture (and draws the webcam); without that the
+        // processor does it.
+        if d.painter().is_none() {
+            return Err("the graphics card can't convert the picture here".into());
+        }
+        let (w, h) = (area.w as u32, area.h as u32);
+        let pool: Vec<_> = (0..GPU_POOL).filter_map(|_| d.painter().and_then(|p| p.video_texture(w, h))).collect();
+        let whole = gpu_texture(&d.device, w, h, false);
+        let patch = gpu_texture(&d.device, PATCH, PATCH, true);
+        let Some(whole) = whole.filter(|_| pool.len() >= 3 && (!cursor || patch.is_some())) else {
+            return Err("not enough graphics memory for the direct path".into());
+        };
+        if !d.painter().is_some_and(|p| p.to_video(&whole, &pool[0], w, h)) {
+            return Err("the graphics card can't make video pictures here".into());
+        }
+        Ok(Direct {
+            d,
+            size: (w, h),
+            cursor,
+            highlight: extras.highlight,
+            camera: extras.camera.clone(),
+            pool,
+            whole,
+            patch,
+            cam_seq: 0,
+            cam_now: 0,
+            ring_was: None,
+            ring_now: None,
+            ring_held: None,
+            stood_in: false,
+            stand_in_at: None,
+        })
+    }
+
+    pub fn device(&self) -> &windows::Win32::Graphics::Direct3D11::ID3D11Device {
+        &self.d.device
+    }
+
+    /// Something in the picture changed since the last call. None: it can't be read now.
+    pub fn changed(&mut self) -> Option<bool> {
+        let mut changed = self.d.poll(self.cursor)?;
+        // A new webcam picture is a change too.
+        self.cam_now = self.camera.as_ref().map(|c| c.seq()).unwrap_or(0);
+        changed |= self.cam_now != self.cam_seq;
+        self.ring_now = ring_place(self.highlight, self.d.origin);
+        Some(changed | (self.ring_now != self.ring_was))
+    }
+
+    pub fn reopen(&mut self) -> bool {
+        self.d.reopen()
+    }
+
+    /// A game fills the screen (an HDR one gets other colours than the desktop).
+    pub fn set_game(&mut self, game: bool) {
+        self.d.game = game;
+    }
+
+    /// While no pictures are taken: only give screenshots theirs.
+    fn answer(&mut self) {
+        if self.d.asked() {
+            self.d.poll(self.cursor);
+        }
+    }
+
+    /// There is a picture to draw.
+    pub fn ready(&mut self) -> bool {
+        // A moment for the driver's first picture. (A game's is always waited for: the older way
+        // gives black.)
+        let at = *self.stand_in_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(100));
+        if !self.d.has_copy && !self.stood_in && !self.d.game && Instant::now() >= at {
+            self.stood_in = self.d.stand_in();
+        }
+        self.d.has_copy || self.stood_in
+    }
+
+    fn read_whole(&mut self, dst: &mut [u8]) -> bool {
+        self.d.read_from(&self.whole, dst)
+    }
+
+    /// The newest picture, ready for the encoder. None: it can't be made in time, it's left out.
+    pub fn draw(&mut self) -> Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D> {
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Direct3D11::*;
+        use windows::Win32::Graphics::Dxgi::IDXGISurface1;
+        // A frame texture the encoder is done with.
+        let tex = self.pool.iter().find(|t| holders(t) == 1)?.clone();
+        let ((w, h), d, whole) = (self.size, &mut self.d, &self.whole);
+        unsafe {
+            d.ctx.CopyResource(whole, &d.latest);
+            if let Some(cam) = &self.camera {
+                if let (Some(pic), Some(p)) = (cam.latest(), d.painter()) {
+                    if self.cam_now != self.cam_seq {
+                        p.set_overlay(&pic.px, pic.w, pic.h);
+                        self.cam_seq = self.cam_now;
+                    }
+                    let (x, y) = crate::webcam::place(&cam.plan, (pic.w, pic.h), (w, h));
+                    p.overlay(whole, x, y);
+                }
+            }
+            if let (Some((at, held)), Some(p)) = (self.ring_now, d.painter()) {
+                if self.ring_held != Some(held) {
+                    let r = crate::webcam::ring(held);
+                    p.set_mark(&r.px, r.w, r.h);
+                    self.ring_held = Some(held);
+                }
+                p.mark(whole, at.0, at.1);
+            }
+            self.ring_was = self.ring_now;
+            if self.cursor {
+                if let (Some(p), Some((cx, cy))) = (&self.patch, crate::capture::cursor_top_left()) {
+                    // The pointer's square, clipped to the area: copy it out, draw the pointer
+                    // with GDI exactly as the other path does, copy it back.
+                    let (px, py) = ((cx - d.origin.0).clamp(0, w as i32), (cy - d.origin.1).clamp(0, h as i32));
+                    let (pw, ph) = ((PATCH as i32).min(w as i32 - px), (PATCH as i32).min(h as i32 - py));
+                    if pw > 0 && ph > 0 && cx < d.origin.0 + w as i32 && cy < d.origin.1 + h as i32 && cx + PATCH as i32 > d.origin.0 && cy + PATCH as i32 > d.origin.1 {
+                        let bx = D3D11_BOX { left: px as u32, top: py as u32, front: 0, right: (px + pw) as u32, bottom: (py + ph) as u32, back: 1 };
+                        d.ctx.CopySubresourceRegion(p, 0, 0, 0, 0, whole, 0, Some(&bx));
+                        if let Ok(s) = p.cast::<IDXGISurface1>() {
+                            if let Ok(dc) = s.GetDC(false) {
+                                crate::capture::draw_cursor_on(dc.0 as isize, d.origin.0 + px, d.origin.1 + py);
+                                let _ = s.ReleaseDC(None);
+                            }
+                        }
+                        let back = D3D11_BOX { left: 0, top: 0, front: 0, right: pw as u32, bottom: ph as u32, back: 1 };
+                        d.ctx.CopySubresourceRegion(whole, 0, px as u32, py as u32, 0, p, 0, Some(&back));
+                    }
+                }
+            }
+        }
+        d.painter().is_some_and(|p| p.to_video(whole, &tex, w, h)).then_some(tex)
+    }
+}
+
 /// However still the screen is, a fresh picture at least this often (in case a change wasn't
 /// reported, for example video drawn straight by the graphics card).
-const REFRESH_AT_LEAST: Duration = Duration::from_millis(500);
+pub const REFRESH_AT_LEAST: Duration = Duration::from_millis(500);
 
 /// Grabs frames at a steady rate and hands them to the encoder (dropping them when it's behind).
 #[cfg(windows)]

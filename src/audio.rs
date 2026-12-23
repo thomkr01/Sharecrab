@@ -4,12 +4,13 @@
 //! on one timeline with the video: when a source sends nothing (no sound playing, a microphone
 //! that's slow to start), silence fills the gap so the sound stays in step with the picture.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use crate::clock::RecClock;
 
 /// The sound tracks' format: 48 kHz, stereo, 16 bit.
@@ -141,6 +142,8 @@ struct Track {
     written: u64,
     tx: Sender<Chunk>,
     wav: Option<Wav>,
+    /// For a `Mixer`: it puts silence where nothing is sent.
+    mixed: bool,
 }
 
 impl Track {
@@ -165,7 +168,9 @@ impl Track {
     /// Silence up to `behind` frames before now (a little is left for sound that's on its way).
     fn fill_silence(&mut self, behind: u64) {
         let due = self.due().saturating_sub(behind);
-        if due > self.written {
+        if self.mixed {
+            self.written = self.written.max(due);
+        } else if due > self.written {
             let n = (due - self.written) as usize;
             self.send(&vec![0f32; n * 2]);
         }
@@ -174,7 +179,7 @@ impl Track {
 
 #[cfg(windows)]
 fn capture(source: Source, track: usize, clock: Arc<RecClock>, volume: f32, stop: Arc<AtomicBool>, tx: Sender<Chunk>, wav: Option<PathBuf>) {
-    let mut t = Track { track, clock, written: 0, tx, wav: wav.and_then(|p| Wav::create(&p)) };
+    let mut t = Track { track, clock, written: 0, tx, wav: wav.and_then(|p| Wav::create(&p)), mixed: false };
     // A source that can't be opened, or stops, still gives a track of the right length: silent.
     if let Err(e) = unsafe { capture_device(&source, &mut t, volume, &stop) } {
         crate::tasks::failed(format!("The recording goes on without {}: {e}", source.label()));
@@ -189,9 +194,83 @@ fn capture(source: Source, track: usize, clock: Arc<RecClock>, volume: f32, stop
     }
 }
 
+/// Sound for replay, which runs for days: each source (with its volume) becomes a track for a
+/// `Mixer`. A source that stops is opened again, and so is Windows' default device when it's
+/// another one now.
+#[cfg(windows)]
+pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chunk>) -> AudioRec {
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut threads = Vec::new();
+    for (track, (source, volume)) in sources.into_iter().enumerate() {
+        let (stop, tx, clock) = (stop.clone(), tx.clone(), clock.clone());
+        let job = move || {
+            let mut t = Track { track, clock, written: 0, tx, wav: None, mixed: true };
+            while !stop.load(Ordering::SeqCst) {
+                let from = Instant::now();
+                let lost = unsafe { capture_device(&source, &mut t, volume, &stop) }.is_err();
+                // Lost just now: at once. Not there: every few seconds.
+                let wait = if !lost || from.elapsed() > LOOK_AGAIN { Duration::from_millis(100) } else { LOOK_AGAIN };
+                let until = Instant::now() + wait;
+                while !stop.load(Ordering::SeqCst) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        };
+        if let Ok(t) = std::thread::Builder::new().name("replay-sound".into()).spawn(job) {
+            threads.push(t);
+        }
+    }
+    AudioRec { stop, threads }
+}
+
+/// How often replay looks for a missing device, or another default one.
+#[cfg(windows)]
+const LOOK_AGAIN: Duration = Duration::from_secs(3);
+
+/// Makes one track of several: their sounds are added by their place in time, and what doesn't
+/// come within 0.2 s is silence.
+pub struct Mixer {
+    /// The next frame to give.
+    at: u64,
+    /// Each track's samples from there on.
+    tracks: Vec<VecDeque<i16>>,
+    limit: Limiter,
+}
+
+impl Mixer {
+    const WAIT: u64 = RATE as u64 / 5;
+
+    pub fn new(tracks: usize) -> Mixer {
+        Mixer { at: 0, tracks: vec![VecDeque::new(); tracks], limit: Limiter::new() }
+    }
+
+    pub fn add(&mut self, c: Chunk) {
+        let Some(t) = self.tracks.get_mut(c.track) else { return };
+        let have = self.at + t.len() as u64 / 2;
+        t.resize(t.len() + c.start.saturating_sub(have) as usize * 2, 0);
+        // (What came too late has its silence already.)
+        t.extend(c.samples.iter().skip(have.saturating_sub(c.start) as usize * 2));
+    }
+
+    /// The sound that's complete at frame `now`: it goes on where the last one ended.
+    pub fn take(&mut self, now: u64) -> Vec<i16> {
+        let all = self.tracks.iter().map(|t| self.at + t.len() as u64 / 2).min().unwrap_or(0);
+        let n = all.max(now.saturating_sub(Self::WAIT)).saturating_sub(self.at);
+        let mut sum = vec![0f32; n as usize * 2];
+        for t in &mut self.tracks {
+            for (s, v) in sum.iter_mut().zip(t.drain(..t.len().min(n as usize * 2))) {
+                *s += f32::from(v) / 32767.0;
+            }
+        }
+        self.at += n;
+        self.limit.run(&mut sum, 1.0);
+        sum.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16).collect()
+    }
+}
+
 #[cfg(not(windows))]
 fn capture(_source: Source, track: usize, clock: Arc<RecClock>, _volume: f32, stop: Arc<AtomicBool>, tx: Sender<Chunk>, _wav: Option<PathBuf>) {
-    let mut t = Track { track, clock, written: 0, tx, wav: None };
+    let mut t = Track { track, clock, written: 0, tx, wav: None, mixed: false };
     while !stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(50));
         t.fill_silence(0);
@@ -200,7 +279,7 @@ fn capture(_source: Source, track: usize, clock: Arc<RecClock>, _volume: f32, st
 }
 
 #[cfg(windows)]
-unsafe fn device(source: &Source) -> Result<windows::Win32::Media::Audio::IMMDevice, String> {
+unsafe fn device(source: &Source, strict: bool) -> Result<windows::Win32::Media::Audio::IMMDevice, String> {
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
     let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
@@ -216,10 +295,21 @@ unsafe fn device(source: &Source) -> Result<windows::Win32::Media::Audio::IMMDev
                     }
                 }
             }
+            if strict {
+                return Err(format!("\"{name}\" isn't connected"));
+            }
             // Not plugged in now: the default one rather than nothing.
             en.GetDefaultAudioEndpoint(eCapture, eConsole).map_err(|_| format!("\"{name}\" isn't connected"))
         }
     }
+}
+
+#[cfg(windows)]
+unsafe fn id(d: &windows::Win32::Media::Audio::IMMDevice) -> Option<String> {
+    let p = d.GetId().ok()?;
+    let s = p.to_string().ok();
+    windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+    s
 }
 
 #[cfg(windows)]
@@ -264,7 +354,7 @@ unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &Ato
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    let dev = device(source)?;
+    let dev = device(source, t.mixed)?;
     let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
     let fmt = client.GetMixFormat().map_err(|e| e.to_string())?;
     let wf = std::ptr::read_unaligned(fmt);
@@ -299,8 +389,16 @@ unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &Ato
     let mut rs = Resampler::new(rate);
     let mut limit = Limiter::new();
     let block = channels * bits as usize / 8;
+    let mut looked = Instant::now();
     while !stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(10));
+        if t.mixed && looked.elapsed() >= LOOK_AGAIN {
+            looked = Instant::now();
+            // Another one is the default now.
+            if device(source, true).is_ok_and(|d| id(&d) != id(&dev)) {
+                break;
+            }
+        }
         loop {
             let n = match cap.GetNextPacketSize() {
                 Ok(n) => n,
@@ -322,6 +420,10 @@ unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &Ato
             let _ = cap.ReleaseBuffer(frames);
             if t.clock.paused() {
                 continue; // paused: nothing is kept
+            }
+            // The device's clock is a little faster than the PC's: over days that adds up.
+            if t.mixed && t.written > t.due() + RATE as u64 / 20 {
+                continue;
             }
             // A source that started late, or paused: catch up with silence first.
             t.fill_silence(RATE as u64 / 20);
@@ -659,6 +761,37 @@ mod tests {
             assert!(db > 90.0, "{rate} Hz: only {db:.0} dB");
             assert!(((s * s + c * c).sqrt() - 0.8).abs() < 0.002);
         }
+    }
+
+    #[test]
+    fn a_mixer_adds_by_place() {
+        let chunk = |track, start: u64, n: usize, v: i16| Chunk { track, start, samples: vec![v; n * 2] };
+        let mut m = Mixer::new(2);
+        m.add(chunk(0, 0, 4800, 1000));
+        assert!(m.take(4800).is_empty(), "the other one may still come");
+        // It starts later: silence before it, and only what both have is given.
+        m.add(chunk(1, 2400, 1200, 500));
+        let got = m.take(4800);
+        assert_eq!((got.len(), got[0], got[2 * 2400 - 1], got[2 * 2400]), (3600 * 2, 1000, 1000, 1500));
+        // Nothing more of the second one: after 0.2 s the first goes on alone.
+        assert!(m.take(3600 + 9600).is_empty());
+        let got = m.take(4800 + 9600);
+        assert_eq!((got.len(), got[0]), (1200 * 2, 1000));
+        // What comes too late is left out, the rest is in its place.
+        m.add(chunk(1, 4700, 200, 700));
+        m.add(chunk(0, 4800, 100, 100));
+        assert_eq!(m.take(4900), vec![800; 200]);
+        // Loud ones don't go over.
+        m.add(chunk(0, 4900, 100, 30_000));
+        m.add(chunk(1, 4900, 100, 30_000));
+        assert!(m.take(5000).iter().all(|v| *v > 32_000));
+        // No source at all is silence.
+        assert_eq!(Mixer::new(0).take(9700), vec![0; 200]);
+        // One source alone comes out as it was.
+        let mut m = Mixer::new(1);
+        let samples: Vec<i16> = (-32767..=32767).collect::<Vec<i16>>()[..65_534].to_vec();
+        m.add(Chunk { track: 0, start: 0, samples: samples.clone() });
+        assert_eq!(m.take(0), samples);
     }
 
     #[test]

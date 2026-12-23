@@ -6,17 +6,24 @@
 //! parts don't say when they are: that's counted here and written into a clip. Nothing is on the disk until a clip is saved.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use windows::core::{implement, Ref, Result as WinResult, BOOL};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::*;
 
-use crate::audio::RATE;
+use crate::audio::{Chunk, Mixer, RATE};
+use crate::capture::Rect;
+use crate::clock::RecClock;
 use crate::mp4meta::{boxes, inside};
+use crate::rec_native::{mf, Direct, Extras, Pace, REFRESH_AT_LEAST};
 
-/// 100 ns units in a second.
 const SECOND: i64 = 10_000_000;
 
 fn u32_at(d: &[u8], at: usize) -> Option<u32> {
@@ -197,6 +204,11 @@ impl Shelf {
 
     fn len(&self) -> u64 {
         self.base + self.open.len() as u64
+    }
+
+    /// Pictures and sound are there up to `time`.
+    fn covers(&self, time: i64) -> bool {
+        self.until() >= time && self.sound_at + self.sound.len() as u64 / 2 >= units(time, RATE)
     }
 
     /// Bytes in memory: the parts kept, those a save holds, the one being written, and the sound.
@@ -516,11 +528,409 @@ impl IMFByteStream_Impl for Stream_Impl {
 /// How much a finished `BeginWrite` wrote.
 const WROTE: windows::core::GUID = windows::core::GUID::from_u128(0x5b0f7c52_6f1e_4c0b_9a4e_2f5a0f1c7d31);
 
+/// What replay keeps, and how.
+pub struct Plan {
+    pub seconds: u32,
+    pub fps: u32,
+    pub cursor: bool,
+    /// A ring around the mouse pointer.
+    pub highlight: bool,
+    pub hdr: crate::gpu::HdrMode,
+    /// How loud the PC's sound is (1.0 = as it is).
+    pub volume: f32,
+    /// The bitrate (kbit/s) for a width, a height and a picture rate.
+    pub kbps: Box<dyn Fn(i32, i32, u32) -> u32 + Send>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    Starting,
+    On,
+    /// Nothing is kept now, and why. It goes on by itself.
+    Waiting(String),
+}
+
+/// Where the pictures and the sound come from. (The tests have their own.)
+trait World: Send + 'static {
+    /// The main screen.
+    fn screen(&self) -> Option<Rect>;
+    fn locked(&self) -> bool;
+    fn open(&self, area: Rect, plan: &Plan) -> Result<Box<dyn Eyes>, String>;
+    /// Sound goes to `tx` until what this gives is dropped.
+    fn listen(&self, plan: &Plan, clock: Arc<RecClock>, tx: Sender<Chunk>) -> Box<dyn std::any::Any>;
+}
+
+/// See `rec_native::Direct`.
+trait Eyes {
+    fn device(&self) -> &ID3D11Device;
+    fn changed(&mut self) -> Option<bool>;
+    fn reopen(&mut self) -> bool;
+    fn ready(&mut self) -> bool;
+    fn draw(&mut self) -> Option<ID3D11Texture2D>;
+    /// Now and then: is a game in front?
+    fn look_around(&mut self) {}
+}
+
+struct Pc;
+
+struct Screen {
+    direct: Direct,
+    screen: Rect,
+}
+
+fn game_on(screen: Rect) -> bool {
+    crate::gamecap::fullscreen_foreground() == Some(screen)
+}
+
+impl World for Pc {
+    fn screen(&self) -> Option<Rect> {
+        crate::capture::monitor_list().into_iter().map(|m| m.0).find(|r| (r.x, r.y) == (0, 0))
+    }
+
+    fn locked(&self) -> bool {
+        use windows_sys::Win32::System::RemoteDesktop::*;
+        let (mut info, mut len) = (std::ptr::null_mut(), 0u32);
+        unsafe {
+            if WTSQuerySessionInformationW(std::ptr::null_mut(), WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut info, &mut len) == 0 || info.is_null() {
+                return false;
+            }
+            let told = len as usize >= std::mem::size_of::<WTSINFOEXW>();
+            let info = info as *mut WTSINFOEXW;
+            let locked = told && (*info).Level == 1 && (*info).Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK;
+            WTSFreeMemory(info as _);
+            locked
+        }
+    }
+
+    fn open(&self, area: Rect, plan: &Plan) -> Result<Box<dyn Eyes>, String> {
+        let screen = self.screen().unwrap_or(area);
+        let extras = Extras { hdr: plan.hdr, highlight: plan.highlight, ..Default::default() };
+        Ok(Box::new(Screen { direct: Direct::open(area, plan.cursor, game_on(screen), &extras)?, screen }))
+    }
+
+    fn listen(&self, plan: &Plan, clock: Arc<RecClock>, tx: Sender<Chunk>) -> Box<dyn std::any::Any> {
+        Box::new(crate::audio::listen(vec![(crate::audio::Source::Desktop, plan.volume)], clock, tx))
+    }
+}
+
+impl Eyes for Screen {
+    fn device(&self) -> &ID3D11Device {
+        self.direct.device()
+    }
+    fn changed(&mut self) -> Option<bool> {
+        self.direct.changed()
+    }
+    fn reopen(&mut self) -> bool {
+        self.direct.reopen()
+    }
+    fn ready(&mut self) -> bool {
+        self.direct.ready()
+    }
+    fn draw(&mut self) -> Option<ID3D11Texture2D> {
+        self.direct.draw()
+    }
+    fn look_around(&mut self) {
+        self.direct.set_game(game_on(self.screen));
+    }
+}
+
+/// What one run of the engine keeps. A save holds it too, so it can end meanwhile.
+#[derive(Clone)]
+struct Kept {
+    shelf: Arc<Mutex<Shelf>>,
+    clock: Arc<RecClock>,
+    size: (u32, u32),
+}
+
+struct Own {
+    stop: AtomicBool,
+    /// A save waits for the newest pictures.
+    hurry: AtomicBool,
+    kept: Mutex<Option<Kept>>,
+    state: Mutex<State>,
+}
+
+fn open<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Own {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    fn say(&self, s: State) {
+        *open(&self.state) = s;
+    }
+
+    /// Wait so long, or until it's switched off.
+    fn rest(&self, time: Duration) {
+        let until = Instant::now() + time;
+        while !self.stopped() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20).min(time));
+        }
+    }
+}
+
+/// Replay while it's on: the main screen's last seconds stay in memory. Dropping it switches it
+/// off, and nothing is left.
+pub struct Replay {
+    own: Arc<Own>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Replay {
+    pub fn start(plan: Plan) -> Result<Replay, String> {
+        Self::on(plan, Pc)
+    }
+
+    fn on(plan: Plan, world: impl World) -> Result<Replay, String> {
+        let own = Arc::new(Own { stop: false.into(), hurry: false.into(), kept: Mutex::new(None), state: Mutex::new(State::Starting) });
+        let own2 = own.clone();
+        let thread = std::thread::Builder::new().name("replay".into()).spawn(move || keep_going(&plan, &world, &own2)).map_err(|e| e.to_string())?;
+        crate::applog::line("Replay on.");
+        Ok(Replay { own, thread: Some(thread) })
+    }
+
+    pub fn state(&self) -> State {
+        open(&self.own.state).clone()
+    }
+
+    /// Saves clips, on a thread of its own: replay goes on meanwhile, or can be switched off.
+    pub fn saver(&self) -> Saver {
+        Saver(self.own.clone())
+    }
+}
+
+impl Drop for Replay {
+    fn drop(&mut self) {
+        self.own.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        crate::applog::line("Replay off.");
+    }
+}
+
+/// Run after run, until it's switched off. After a fault the next one waits longer and longer.
+fn keep_going(plan: &Plan, world: &dyn World, own: &Own) {
+    const LONGEST: u64 = 10;
+    let mut wait = 0;
+    while !own.stopped() {
+        let from = Instant::now();
+        let ended = run(plan, world, own);
+        *open(&own.kept) = None;
+        if own.stopped() {
+            return;
+        }
+        if from.elapsed() > Duration::from_secs(60) {
+            wait = 0;
+        }
+        match ended {
+            Ok(()) => {
+                own.say(State::Starting);
+                own.rest(Duration::from_millis(200));
+            }
+            Err(why) => {
+                own.say(State::Waiting(why));
+                if world.locked() {
+                    own.rest(Duration::from_secs(1));
+                    continue;
+                }
+                wait = (wait * 2).clamp(1, LONGEST);
+                own.rest(Duration::from_secs(wait));
+            }
+        }
+    }
+}
+
+/// Read, encode and keep, until it's switched off or has to start again (Ok: at once), as after
+/// another screen size.
+fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
+    /// So long without a turn: the PC slept.
+    const SLEPT: Duration = Duration::from_secs(5);
+    const LOOK: Duration = Duration::from_millis(500);
+    const KEY: Duration = Duration::from_secs(2);
+    if world.locked() {
+        return Err("The PC is locked.".into());
+    }
+    let _session = mf::Session::start()?;
+    let screen = world.screen().ok_or("There is no main screen.")?;
+    let area = crate::rec_native::recorded_area(screen);
+    let fps = plan.fps.clamp(1, 120);
+    let kbps = (plan.kbps)(area.w, area.h, fps);
+    let mut eyes = world.open(area, plan)?;
+    let shelf = Arc::new(Mutex::new(Shelf::new(plan.seconds, most_bytes(plan.seconds, kbps))));
+    let size = (area.w as u32, area.h as u32);
+    let file = stream(shelf.clone());
+    let writer = mf::Writer::with_device(mf::Target::Parts(&file), size.0, size.1, fps, kbps, eyes.device().clone(), mf::manager_for(eyes.device())?, 0)?;
+    let clock = Arc::new(RecClock::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut mixer = Mixer::new(1);
+    let mut ears: Option<Box<dyn std::any::Any>> = None;
+    let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / u64::from(fps)));
+    let mut pending: Option<(IMFSample, i64)> = None;
+    let (mut last_time, mut last_taken, mut key_at): (i64, Option<Instant>, Option<Instant>) = (-1, None, None);
+    let mut lost: Option<Instant> = None;
+    let (mut turn, mut looked, mut locked) = (Instant::now(), Instant::now(), false);
+    while !own.stopped() {
+        pace.wait();
+        if turn.elapsed() > SLEPT {
+            return Ok(());
+        }
+        turn = Instant::now();
+        if looked.elapsed() >= LOOK {
+            looked = turn;
+            locked = world.locked();
+            if !locked && world.screen().is_some_and(|s| s != screen) {
+                return Ok(());
+            }
+        }
+        let seen = if locked { None } else { eyes.changed() };
+        let Some(changed) = seen else {
+            // Locked, a Windows prompt, a mode change: the time stands still, and after a moment
+            // the sound (with the microphone) is closed too.
+            clock.set_paused(true);
+            let since = *lost.get_or_insert(turn);
+            if since.elapsed() > Duration::from_secs(1) || locked {
+                ears = None;
+                own.say(State::Waiting(if locked { "The PC is locked." } else { "The screen can't be read now." }.into()));
+            }
+            unsafe { eyes.device().GetDeviceRemovedReason() }.map_err(|e| format!("The graphics card stopped: {e}"))?;
+            if locked || !eyes.reopen() {
+                own.rest(Duration::from_millis(250));
+            }
+            continue;
+        };
+        if lost.take().is_some() {
+            clock.set_paused(false);
+            (last_taken, key_at) = (None, None);
+        }
+        for c in rx.try_iter() {
+            mixer.add(c);
+        }
+        let sound = mixer.take(units(clock.ticks(), RATE));
+        if !sound.is_empty() {
+            open(&shelf).sound(&sound);
+        }
+        let due = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST) || own.hurry.load(Ordering::SeqCst);
+        if !eyes.ready() || !(changed || due) {
+            continue;
+        }
+        let Some(tex) = eyes.draw() else { continue };
+        // The time begins with the first picture.
+        clock.begin();
+        if ears.is_none() {
+            ears = Some(world.listen(plan, clock.clone(), tx.clone()));
+            *open(&own.kept) = Some(Kept { shelf: shelf.clone(), clock: clock.clone(), size });
+            own.say(State::On);
+        }
+        let t = if last_time < 0 { 0 } else { clock.ticks().max(last_time + 1) };
+        (last_time, last_taken) = (t, Some(Instant::now()));
+        // Each picture is written once the next one is there, and lasts until then.
+        if let Some((p, pt)) = pending.replace((mf::texture_sample(&tex, t)?, t)) {
+            if key_at.is_none_or(|at| at.elapsed() >= KEY) {
+                key_at = Some(Instant::now());
+                writer.key_picture();
+                eyes.look_around();
+                if let Some(why) = &open(&shelf).fault {
+                    return Err(why.clone());
+                }
+            }
+            open(&shelf).picture(pt);
+            writer.write_sample(&p, t - pt)?;
+        }
+    }
+    Ok(())
+}
+
+/// A clip that was saved.
+#[derive(Debug)]
+pub struct Saved {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Saves what replay keeps (see `Replay::saver`).
+pub struct Saver(Arc<Own>);
+
+impl Saver {
+    /// The last seconds as an MP4: `to`, or another free name or folder when that one can't be used.
+    /// Takes a moment.
+    pub fn save(&self, to: &Path) -> Result<Saved, String> {
+        self.save_or(to, &crate::tasks::other_folders())
+    }
+
+    fn save_or(&self, to: &Path, others: &[PathBuf]) -> Result<Saved, String> {
+        // (Another save would use the same working files, also one from before an off and on.)
+        static SAVING: Mutex<()> = Mutex::new(());
+        let _saving = match SAVING.try_lock() {
+            Ok(s) => s,
+            Err(TryLockError::Poisoned(s)) => s.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err("The last replay is still being saved.".into()),
+        };
+        let kept = open(&self.0.kept).clone().ok_or("Replay has nothing to save yet.")?;
+        // Up to this moment: the newest pictures are still in the encoder.
+        let (now, until) = (kept.clock.ticks(), Instant::now() + Duration::from_millis(1500));
+        self.0.hurry.store(true, Ordering::SeqCst);
+        while !open(&kept.shelf).covers(now) && Instant::now() < until && !self.0.stopped() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.0.hurry.store(false, Ordering::SeqCst);
+        let clip = open(&kept.shelf).clip()?;
+        let path = make(clip, to, others)?;
+        crate::applog::line("Replay saved.");
+        Ok(Saved { path, width: kept.size.0, height: kept.size.1 })
+    }
+}
+
+/// The working files of a save, beside its clip.
+const WORKING: [&str; 2] = ["sharecrab-replay-parts.mp4", "sharecrab-replay.mp4"];
+
+/// Delete the working files a crash left in this folder.
+pub fn clean(folder: &Path) {
+    for name in WORKING {
+        let _ = std::fs::remove_file(folder.join(name));
+    }
+}
+
+fn make(clip: Clip, to: &Path, others: &[PathBuf]) -> Result<PathBuf, String> {
+    let own = to.parent().unwrap_or(Path::new(""));
+    // The parts and the clip are there at once.
+    let needed = clip.bytes() * 2 + clip.sound.len() as u64;
+    let folder = std::iter::once(own)
+        .chain(others.iter().map(|o| o.as_path()))
+        .find(|f| crate::tasks::takes(f, needed))
+        .ok_or_else(|| format!("There is no room for the replay in {}.", own.display()))?;
+    let done = write_in(clip, folder, to.file_stem().unwrap_or_default());
+    clean(folder);
+    done.map_err(|e| format!("The replay couldn't be saved: {e}"))
+}
+
+fn write_in(clip: Clip, folder: &Path, name: &std::ffi::OsStr) -> Result<PathBuf, String> {
+    let _session = mf::Session::start()?;
+    let [parts, whole] = WORKING.map(|n| folder.join(n));
+    let begins = clip.begins();
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&parts).map_err(|e| e.to_string())?);
+    let sound = clip.write(&mut file).and_then(|s| file.into_inner().map(|_| s).map_err(|e| e.into_error())).map_err(|e| e.to_string())?;
+    mf::remux_from(&parts, &whole, begins, &sound)?;
+    // Nothing about this PC or the time in the file.
+    crate::mp4meta::clean_file(&whole)?;
+    let name = name.to_string_lossy();
+    let mut to = folder.join(format!("{name}.mp4"));
+    let mut n = 1;
+    while to.exists() {
+        to = folder.join(format!("{name} ({n}).mp4"));
+        n += 1;
+    }
+    std::fs::rename(&whole, &to).map_err(|e| e.to_string())?;
+    Ok(to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rec_native::mf;
-    use std::time::{Duration, Instant};
 
     fn boxed(kind: &[u8; 4], inner: &[&[u8]]) -> Vec<u8> {
         let inner = inner.concat();
@@ -809,24 +1219,317 @@ mod tests {
         let sound = clip.write(&mut std::fs::File::create(&raw).unwrap()).unwrap();
         let made = mf::remux_from(&raw, &out, begin, &sound).unwrap();
         println!("clip {:.2} s, as a normal MP4 {:.2} s, {} bytes", length as f64 / 1e7, made as f64 / 1e7, std::fs::metadata(&out).unwrap().len());
-        let (mut flashes, mut tones, mut pictures, mut first) = (Vec::new(), Vec::new(), 0, None);
+        let s = watch(&out);
+        let _ = std::fs::remove_dir_all(&dir);
+        println!("{s:.3?}");
+        assert!((30.0..33.0).contains(&(length as f64 / 1e7)));
+        assert!(s.first < 0.02);
+        assert!(s.flashes.len() >= 29 && s.apart < 0.04);
+    }
+
+    /// A made-up PC: its screen and its sound have a flash and a tone in the first 0.1 s of each
+    /// second of the kept time.
+    #[derive(Clone, Default)]
+    struct Fake(Arc<Knobs>);
+
+    struct Knobs {
+        screen: Mutex<Rect>,
+        still: AtomicBool,
+        locked: AtomicBool,
+        /// The screen can't be read.
+        dark: AtomicBool,
+        broken: AtomicBool,
+        opened: AtomicUsize,
+        listening: Arc<AtomicUsize>,
+        clock: Mutex<Option<Arc<RecClock>>>,
+    }
+
+    impl Default for Knobs {
+        fn default() -> Self {
+            Knobs {
+                screen: Mutex::new(Rect { x: 0, y: 0, w: 640, h: 360 }),
+                still: false.into(),
+                locked: false.into(),
+                dark: false.into(),
+                broken: false.into(),
+                opened: 0.into(),
+                listening: Default::default(),
+                clock: Mutex::new(None),
+            }
+        }
+    }
+
+    struct FakeEyes {
+        knobs: Arc<Knobs>,
+        device: ID3D11Device,
+        painter: crate::gpu::Painter,
+        picture: ID3D11Texture2D,
+        size: (u32, u32),
+    }
+
+    struct FakeEars(Arc<AtomicBool>, Option<JoinHandle<()>>);
+
+    impl Drop for FakeEars {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+            let _ = self.1.take().unwrap().join();
+        }
+    }
+
+    impl World for Fake {
+        fn screen(&self) -> Option<Rect> {
+            Some(*open(&self.0.screen))
+        }
+        fn locked(&self) -> bool {
+            self.0.locked.load(Ordering::SeqCst)
+        }
+        fn open(&self, area: Rect, _plan: &Plan) -> Result<Box<dyn Eyes>, String> {
+            self.0.opened.fetch_add(1, Ordering::SeqCst);
+            if self.0.broken.load(Ordering::SeqCst) {
+                return Err("no graphics card".into());
+            }
+            let (device, _) = mf::gpu_manager().ok_or("no graphics card")?;
+            let painter = crate::gpu::Painter::new(&device)?;
+            let size = (area.w as u32, area.h as u32);
+            let picture = painter.picture_texture(size.0, size.1).unwrap();
+            Ok(Box::new(FakeEyes { knobs: self.0.clone(), device, painter, picture, size }))
+        }
+        fn listen(&self, _plan: &Plan, clock: Arc<RecClock>, tx: Sender<Chunk>) -> Box<dyn std::any::Any> {
+            *open(&self.0.clock) = Some(clock.clone());
+            let stop = Arc::new(AtomicBool::new(false));
+            let (stop2, listening) = (stop.clone(), self.0.listening.clone());
+            listening.fetch_add(1, Ordering::SeqCst);
+            let job = move || {
+                let mut at = units(clock.ticks(), RATE);
+                while !stop2.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
+                    let now = units(clock.ticks(), RATE);
+                    if now > at && !clock.paused() {
+                        let samples = (at..now).flat_map(|i| [if i % 48_000 < 4800 { (i as f32 * 0.1).sin() * 10_000.0 } else { 0.0 } as i16; 2]).collect();
+                        let _ = tx.send(Chunk { track: 0, start: at, samples });
+                        at = now;
+                    }
+                }
+                listening.fetch_sub(1, Ordering::SeqCst);
+            };
+            Box::new(FakeEars(stop, Some(std::thread::spawn(job))))
+        }
+    }
+
+    impl Eyes for FakeEyes {
+        fn device(&self) -> &ID3D11Device {
+            &self.device
+        }
+        fn changed(&mut self) -> Option<bool> {
+            (!self.knobs.dark.load(Ordering::SeqCst)).then(|| !self.knobs.still.load(Ordering::SeqCst))
+        }
+        fn reopen(&mut self) -> bool {
+            !self.knobs.dark.load(Ordering::SeqCst)
+        }
+        fn ready(&mut self) -> bool {
+            true
+        }
+        fn draw(&mut self) -> Option<ID3D11Texture2D> {
+            let lit = open(&self.knobs.clock).as_ref().is_some_and(|c| c.ticks() % SECOND < SECOND / 10);
+            let (w, h) = self.size;
+            self.painter.upload(&self.picture, &vec![if lit { 255 } else { 20 }; (w * h * 4) as usize], w);
+            let tex = self.painter.video_texture(w, h)?;
+            self.painter.to_video(&self.picture, &tex, w, h).then_some(tex)
+        }
+    }
+
+    fn plan(seconds: u32) -> Plan {
+        Plan { seconds, fps: 60, cursor: true, highlight: false, hdr: Default::default(), volume: 1.0, kbps: Box::new(|_, _, _| 4000) }
+    }
+
+    fn until(what: &str, mut is: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(15);
+        while !is() {
+            assert!(Instant::now() < end, "not in time: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn folder() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sharecrab-replay-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Only one save goes at a time: the tests that save take turns.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn saves_the_last_seconds() {
+        let pc = Fake::default();
+        let r = Replay::on(plan(2), pc.clone()).unwrap();
+        assert!(r.saver().save_or(Path::new("x.mp4"), &[]).unwrap_err().contains("nothing"));
+        until("the start", || r.state() == State::On);
+        std::thread::sleep(Duration::from_secs(5));
+        let _turn = open(&TURN);
+        let dir = folder();
+        let to = dir.join("a.mp4");
+        let from = Instant::now();
+        let saver = r.saver();
+        let first = std::thread::spawn({
+            let to = to.clone();
+            move || saver.save_or(&to, &[])
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(r.saver().save_or(&to, &[]).unwrap_err().contains("still being saved"));
+        let first = first.join().unwrap().unwrap();
+        println!("saved in {:.2} s", from.elapsed().as_secs_f64());
+        assert_eq!((first.path.clone(), first.width, first.height), (to.clone(), 640, 360));
+        let s = watch(&to);
+        println!("{s:.3?}");
+        assert!((1.98..5.0).contains(&s.length) && s.first < 0.001 && s.pictures as f64 > s.length * 40.0, "{s:?}");
+        assert!(s.flashes.len() >= 2 && s.apart < 0.04, "{s:?}");
+        // On a still screen, to the same name, and then to a full drive.
+        pc.0.still.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_secs(1));
+        let from = Instant::now();
+        assert_eq!(r.saver().save_or(&to, &[]).unwrap().path, dir.join("a (1).mp4"));
+        println!("saved a still screen in {:.2} s", from.elapsed().as_secs_f64());
+        let (full, other) = (dir.join("full"), dir.join("other"));
+        std::fs::create_dir_all(&full).unwrap();
+        std::fs::write(full.join("drive is full"), "").unwrap();
+        assert!(r.saver().save_or(&full.join("b.mp4"), &[]).unwrap_err().contains("no room"));
+        assert_eq!(r.saver().save_or(&full.join("b.mp4"), &[other.clone()]).unwrap().path, other.join("b.mp4"));
+        assert_eq!(r.state(), State::On);
+        // Only the clips are left.
+        assert_eq!((files(&dir), files(&full), files(&other)), (vec!["a (1).mp4".into(), "a.mp4".into(), "full".into(), "other".into()], vec!["drive is full".into()], vec!["b.mp4".into()]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_locked_pc_is_not_kept() {
+        let pc = Fake::default();
+        let r = Replay::on(plan(15), pc.clone()).unwrap();
+        until("the start", || r.state() == State::On);
+        std::thread::sleep(Duration::from_secs(2));
+        for (knob, says) in [(&pc.0.locked, "locked"), (&pc.0.dark, "can't be read")] {
+            knob.store(true, Ordering::SeqCst);
+            until(says, || matches!(r.state(), State::Waiting(w) if w.contains(says)));
+            assert_eq!(pc.0.listening.load(Ordering::SeqCst), 0, "nothing listens");
+            let at = open(&r.own.kept).as_ref().unwrap().clock.ticks();
+            std::thread::sleep(Duration::from_secs(2));
+            assert_eq!(open(&r.own.kept).as_ref().unwrap().clock.ticks(), at, "the time stands still");
+            knob.store(false, Ordering::SeqCst);
+            until("going on", || r.state() == State::On && pc.0.listening.load(Ordering::SeqCst) == 1);
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        let _turn = open(&TURN);
+        let dir = folder();
+        let s = watch(&r.saver().save_or(&dir.join("a.mp4"), &[]).unwrap().path);
+        println!("{s:.3?}");
+        // It is one clip without the time between, and still in step.
+        assert!((5.5..9.0).contains(&s.length) && s.apart < 0.04, "{s:?}");
+        assert_eq!(pc.0.opened.load(Ordering::SeqCst), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn starts_again_by_itself() {
+        let pc = Fake::default();
+        pc.0.broken.store(true, Ordering::SeqCst);
+        let r = Replay::on(plan(2), pc.clone()).unwrap();
+        until("the reason", || r.state() == State::Waiting("no graphics card".into()));
+        pc.0.broken.store(false, Ordering::SeqCst);
+        until("the start", || r.state() == State::On);
+        let old = Arc::downgrade(&open(&r.own.kept).as_ref().unwrap().shelf);
+        *open(&pc.0.screen) = Rect { x: 0, y: 0, w: 801, h: 600 };
+        until("the new size", || open(&r.own.kept).as_ref().is_some_and(|k| k.size == (800, 600)));
+        until("letting go of the old one", || old.strong_count() == 0);
+    }
+
+    #[test]
+    fn nothing_is_left_after_off() {
+        let pc = Fake::default();
+        for i in 0..8 {
+            let r = Replay::on(plan(2), pc.clone()).unwrap();
+            // (Also switched off at once.)
+            if i % 4 == 0 {
+                continue;
+            }
+            until("the start", || r.state() == State::On);
+            std::thread::sleep(Duration::from_millis(300));
+            let shelf = Arc::downgrade(&open(&r.own.kept).as_ref().unwrap().shelf);
+            drop(r);
+            assert_eq!(pc.0.listening.load(Ordering::SeqCst), 0);
+            until("letting go of the memory", || shelf.strong_count() == 0);
+        }
+    }
+
+    /// The real screen and the PC's sound, for a minute (or REPLAY_SECONDS), with the memory used.
+    /// (cargo test -- --ignored --nocapture keeps_the_real_screen)
+    #[test]
+    #[ignore = "records the real screen"]
+    fn keeps_the_real_screen() {
+        use windows_sys::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
+        let memory = || unsafe {
+            let mut m: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
+            K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m as *mut _ as _, std::mem::size_of_val(&m) as u32);
+            m.PrivateUsage as f64 / f64::from(1 << 20)
+        };
+        let seconds = std::env::var("REPLAY_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+        println!("main screen {:?}, locked {}, {:.0} MB before", Pc.screen(), Pc.locked(), memory());
+        let mut plan = plan(30);
+        plan.kbps = Box::new(|w, h, fps| crate::settings::quality_bitrate_kbps(w, h, fps, 1));
+        let r = Replay::start(plan).unwrap();
+        for i in 0..seconds {
+            std::thread::sleep(Duration::from_secs(1));
+            if i % 10 == 9 {
+                let kept = open(&r.own.kept).as_ref().map(|k| open(&k.shelf).used() as f64 / f64::from(1 << 20));
+                println!("{} s: {:?}, {kept:.0?} MB kept, {:.0} MB in all", i + 1, r.state(), memory());
+            }
+        }
+        let dir = folder();
+        let saved = r.saver().save(&dir.join("real.mp4")).unwrap();
+        println!("{saved:?}");
+        drop(r);
+        std::thread::sleep(Duration::from_secs(2));
+        println!("{:.0} MB after", memory());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a clip shows: its flashes and tones, and how far they're apart at most.
+    #[derive(Debug)]
+    struct Seen {
+        length: f64,
+        pictures: usize,
+        first: f64,
+        flashes: Vec<f64>,
+        tones: Vec<f64>,
+        apart: f64,
+    }
+
+    fn watch(clip: &Path) -> Seen {
+        let mut s = Seen { length: 0.0, pictures: 0, first: 9.0, flashes: Vec::new(), tones: Vec::new(), apart: 0.0 };
+        let _session = mf::Session::start().unwrap();
+        s.length = mf::duration(clip).unwrap() as f64 / 1e7;
         let (mut lit, mut quiet) = (false, 0usize);
-        mf::play(&out, 0.0, |t, o| {
+        mf::play(clip, 0.0, |t, o| {
             match o {
                 crate::playback::Output::Picture { width, bgra, .. } => {
-                    pictures += 1;
-                    first.get_or_insert(t);
-                    let now = bgra[(width as usize * 100 + 1000) * 4] > 200;
+                    s.pictures += 1;
+                    s.first = s.first.min(t);
+                    let now = bgra[(width as usize * 100 + 500) * 4] > 200;
                     if now && !lit {
-                        flashes.push(t);
+                        s.flashes.push(t);
                     }
                     lit = now;
                 }
                 crate::playback::Output::Sound(a) => {
-                    for (i, s) in a.samples.chunks(2).enumerate() {
-                        if s[0].unsigned_abs() > 3000 {
+                    for (i, v) in a.samples.chunks(2).enumerate() {
+                        if v[0].unsigned_abs() > 3000 {
                             if quiet > 24_000 {
-                                tones.push(t + i as f64 / 48_000.0);
+                                s.tones.push(t + i as f64 / f64::from(RATE));
                             }
                             quiet = 0;
                         } else {
@@ -839,14 +1542,9 @@ mod tests {
             true
         })
         .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        println!("{pictures} pictures, the first at {first:?}; flashes {flashes:.3?}; tones {tones:.3?}");
-        assert!((30.0..33.0).contains(&(length as f64 / 1e7)));
-        assert!(first.unwrap() < 0.02);
-        let off = |f: &f64| tones.iter().map(|t| (t - f).abs()).fold(9.0, f64::min);
-        // (The first tone has no quiet before it.)
-        let worst = flashes.iter().skip(1).map(off).fold(0.0, f64::max);
-        println!("picture and sound are at most {:.0} ms apart", worst * 1000.0);
-        assert!(flashes.len() >= 29 && worst < 0.04);
+        // (A flash or a tone the clip begins with has nothing before it.)
+        let off = |f: &f64| s.tones.iter().map(|t| (t - f).abs()).fold(9.0, f64::min);
+        s.apart = s.flashes.iter().filter(|f| **f > 0.6).map(off).fold(0.0, f64::max);
+        s
     }
 }
