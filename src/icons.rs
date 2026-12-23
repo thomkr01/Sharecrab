@@ -2361,7 +2361,7 @@ pub struct Num {
     lo: f64,
     hi: f64,
     /// How much a pixel of dragging changes it.
-    speed: f64,
+    nudge: f64,
     step: f64,
     log: bool,
     fmt: Rc<dyn Fn(f64) -> String>,
@@ -2369,29 +2369,30 @@ pub struct Num {
     off: bool,
 }
 
-/// A number and its range; `.drag()` shows it as a box to drag or type in, `.slider(width)` as a
+/// A number and its range; `.boxed()` shows it as a box to type in, `.slider(width)` as a
 /// slider with the box beside it.
 pub fn num(id: impl Into<SharedString>, v: f64, range: std::ops::RangeInclusive<f64>, set: impl Fn(f64, &mut Window, &mut App) + 'static) -> Num {
-    Num { id: id.into(), v, lo: *range.start(), hi: *range.end(), speed: 1.0, step: 1.0, log: false, fmt: Rc::new(|v| format!("{v:.0}")), set: Rc::new(set), off: false }
+    Num { id: id.into(), v, lo: *range.start(), hi: *range.end(), nudge: 1.0, step: 1.0, log: false, fmt: Rc::new(|v| format!("{v:.0}")), set: Rc::new(set), off: false }
 }
 
 impl Num {
-    pub fn speed(mut self, s: f64) -> Self {
-        self.speed = s;
+    /// How much an arrow key changes it (never less than a step).
+    pub fn nudge(mut self, s: f64) -> Self {
+        self.nudge = s;
         self
     }
     /// The smallest change (0.1: one decimal shown).
     pub fn step(mut self, s: f64) -> Self {
         self.step = s;
-        self.speed = self.speed.min(s);
+        self.nudge = self.nudge.min(s);
         if s < 1.0 {
             self.fmt = Rc::new(|v| format!("{v:.1}"));
         }
         self
     }
-    /// Dragged in whole steps, but tenths can be typed (and show only when there are any).
+    /// The arrows go in whole steps, but tenths can be typed (and show only when there are any).
     pub fn tenths(self) -> Self {
-        self.step(0.1).speed(1.0).fmt(|v| format!("{}", (v * 10.0).round() / 10.0))
+        self.step(0.1).nudge(1.0).fmt(|v| format!("{}", (v * 10.0).round() / 10.0))
     }
     /// Small values get more of the slider.
     pub fn log(mut self) -> Self {
@@ -2421,8 +2422,8 @@ impl Num {
         let t = t.clamp(0.0, 1.0);
         self.tidy(if self.log { ((self.hi - self.lo + 1.0).ln() * t).exp() - 1.0 + self.lo } else { self.lo + (self.hi - self.lo) * t })
     }
-    pub fn drag(self) -> DragNum {
-        DragNum(self)
+    pub fn boxed(self) -> NumBox {
+        NumBox(self)
     }
     /// What has the keyboard for it: the arrows change it by this much.
     fn arrows(&self, id: &str, by: f64) -> Stateful<Div> {
@@ -2471,20 +2472,18 @@ impl Num {
         ))
     }
     pub fn slider(self, width: f32) -> Div {
-        row().flex_none().child(self.clone().bare(width)).child(self.drag())
+        row().flex_none().child(self.clone().bare(width)).child(self.boxed())
     }
 }
 
 #[derive(Default)]
 struct NumState {
     typing: bool,
-    /// Where the drag began, and whether it has moved.
-    from: Option<(f32, f64, bool)>,
 }
 
 #[derive(IntoElement)]
-pub struct DragNum(Num);
-impl RenderOnce for DragNum {
+pub struct NumBox(Num);
+impl RenderOnce for NumBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let n = self.0;
         let p = pal();
@@ -2508,16 +2507,19 @@ impl RenderOnce for DragNum {
                 .into_any_element();
         }
         let c = if n.off { p.text.gamma_multiply(0.4) } else { p.text };
-        let id = SharedString::from(format!("{}-drag", n.id));
-        let mut d = n.arrows("drag-keys", n.speed.max(n.step));
+        let mut d = n.arrows("keys", n.nudge.max(n.step));
         if !n.off {
-            let st = st.clone();
-            d = d.on_click(move |e, _, cx| {
+            let open = move |cx: &mut App| {
+                st.update(cx, |s, cx| {
+                    s.typing = true;
+                    cx.notify();
+                });
+            };
+            let press = open.clone();
+            // On the press, not the release: leaving another open box can move this one in between.
+            d = d.cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, move |_, _, cx| press(cx)).on_click(move |e, _, cx| {
                 if matches!(e, ClickEvent::Keyboard(_)) {
-                    st.update(cx, |s, cx| {
-                        s.typing = true;
-                        cx.notify();
-                    });
+                    open(cx);
                 }
             });
         }
@@ -2529,48 +2531,12 @@ impl RenderOnce for DragNum {
             .items_center()
             .justify_center()
             .rounded(px(4.0))
-            .bg(p.button)
+            .border_1()
+            .border_color(p.button)
+            .bg(p.field)
             .text_color(c)
             .whitespace_nowrap()
             .child(SharedString::from(shown))
-            .children((!n.off).then(|| {
-                div().absolute().inset_0().child(
-                    pad(
-                        id,
-                        |b, r, over| {
-                            if over {
-                                b.edge(r, 4.0, 1.0, pal().weak);
-                            }
-                        },
-                        move |t, w, cx| {
-                            if t.button != MouseButton::Left {
-                                return;
-                            }
-                            match t.press {
-                                Press::Down => st.update(cx, |s, _| s.from = Some((t.at.x, n.v, false))),
-                                Press::Drag => {
-                                    let Some((x, v, moved)) = st.read(cx).from else { return };
-                                    let d = t.at.x - x;
-                                    if moved || d.abs() > 3.0 {
-                                        st.update(cx, |s, _| s.from = Some((x, v, true)));
-                                        (n.set)(n.tidy(v + d as f64 * n.speed), w, cx);
-                                    }
-                                }
-                                Press::Up => {
-                                    let clicked = st.read(cx).from.is_some_and(|f| !f.2);
-                                    st.update(cx, |s, cx| {
-                                        s.from = None;
-                                        s.typing = clicked;
-                                        cx.notify();
-                                    });
-                                }
-                                Press::Over => {}
-                            }
-                        },
-                    )
-                    .cursor(CursorStyle::ResizeLeftRight),
-                )
-            }))
             .into_any_element()
     }
 }

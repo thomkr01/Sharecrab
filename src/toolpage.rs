@@ -415,15 +415,15 @@ impl ToolPage {
     fn options(&mut self, s: &Settings, wake: &Wake, cx: &mut Context<App>) -> Option<Div> {
         let cx = &*cx;
         let line = wrap();
-        let whole = |id: &'static str, v: u32, range: std::ops::RangeInclusive<f64>, at: fn(&mut ToolPage) -> &mut u32| num(id, v as f64, range, put(cx, move |t, v: f64| *at(t) = v as u32)).drag();
+        let whole = |id: &'static str, v: u32, range: std::ops::RangeInclusive<f64>, at: fn(&mut ToolPage) -> &mut u32| num(id, v as f64, range, put(cx, move |t, v: f64| *at(t) = v as u32)).boxed();
         let seconds = |id: &'static str, v: f64, at: fn(&mut ToolPage) -> &mut f64| num(id, v, 0.0..=86_400.0, put(cx, move |t, v| *at(t) = v)).step(0.1).suffix(" s");
         let (from, to) = (self.from, self.to);
         let span = |d: Div| {
             let to = seconds("to", to, |t| &mut t.to).fmt(|v| if v <= 0.0 { "the end".into() } else { format!("{v:.1} s") });
-            d.child(text("From")).child(seconds("from", from, |t| &mut t.from).drag()).child(text("to")).child(to.drag())
+            d.child(text("From")).child(seconds("from", from, |t| &mut t.from).boxed()).child(text("to")).child(to.boxed())
         };
         let rate = self.fps;
-        let fps = |most: f64| num("fps", rate, 1.0..=most, put(cx, |t, v| t.fps = v)).tenths().drag();
+        let fps = |most: f64| num("fps", rate, 1.0..=most, put(cx, |t, v| t.fps = v)).tenths().boxed();
         Some(match self.tool {
             Tool::Background => {
                 self.model = (s.bg_model.trim().to_string(), s.bg_gpu);
@@ -470,7 +470,7 @@ impl ToolPage {
                 .child(text("Text"))
                 .child(field("text", self.text.clone(), put(cx, |t, v| t.text = v)).width(280.0))
                 .child(text("Size"))
-                .child(num("size", self.size as f64, 8.0..=300.0, put(cx, |t, v| t.size = v as f32)).tenths().drag())
+                .child(num("size", self.size as f64, 8.0..=300.0, put(cx, |t, v| t.size = v as f32)).tenths().boxed())
                 .child(num("opacity", self.opacity as f64, 0.1..=1.0, put(cx, |t, v| t.opacity = v as f32)).step(0.01).fmt(|v| format!("{v:.2}")).slider(100.0))
                 .child(text("strength")),
             Tool::Effects => line
@@ -480,7 +480,7 @@ impl ToolPage {
                 .child(text("Space around"))
                 .child(whole("pad", self.pad, 0.0..=400.0, |t| &mut t.pad))
                 .child(text("Corners"))
-                .child(num("radius", self.radius as f64, 0.0..=200.0, put(cx, |t, v| t.radius = v as f32)).tenths().drag())
+                .child(num("radius", self.radius as f64, 0.0..=200.0, put(cx, |t, v| t.radius = v as f32)).tenths().boxed())
                 .children(self.colours.iter().enumerate().map(|(i, [r, g, b])| {
                     let c = Color32::from_rgb(*r, *g, *b);
                     let set = put(cx, move |t, c: Color32| t.colours[i] = [c.r(), c.g(), c.b()]);
@@ -645,7 +645,7 @@ impl RenderOnce for Picker {
         let pure = from_hsva([h, 1.0, 1.0, 1.0]);
         let part = |id: &'static str, name: &'static str, v: u8, with: fn(Color32, u8) -> Color32| {
             let set = set.clone();
-            num(id, v as f64, 0.0..=255.0, move |v, w, cx| set(with(color, v as u8), w, cx)).speed(0.5).fmt(move |v| format!("{name} {v:.0}")).drag()
+            num(id, v as f64, 0.0..=255.0, move |v, w, cx| set(with(color, v as u8), w, cx)).fmt(move |v| format!("{name} {v:.0}")).boxed()
         };
         let numbers = row()
             .child(btn("📋").tip("Click to copy color values").click(move |_, _| { crate::tasks::copy_text(&format!("{}, {}, {}", color.r(), color.g(), color.b())); }))

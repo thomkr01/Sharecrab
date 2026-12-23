@@ -4082,7 +4082,7 @@ mod home {
             let s = self.shared.settings();
             let thumbnail = row()
                 .child(check("thumbnail", s.save_thumbnail, "Save a thumbnail too, width", App::put(cx, |s, v| s.save_thumbnail = v)))
-                .child(num("thumbnail-width", s.thumbnail_width as f64, 16.0..=4000.0, App::put(cx, |s, v| s.thumbnail_width = v as u32)).suffix(" px").enabled(s.save_thumbnail).drag());
+                .child(num("thumbnail-width", s.thumbnail_width as f64, 16.0..=4000.0, App::put(cx, |s, v| s.thumbnail_width = v as u32)).suffix(" px").enabled(s.save_thumbnail).boxed());
             vec![
                 box_line(cx, "Show the quick task menu (choose each time)", s.quick_task_menu, |s, v| s.quick_task_menu = v),
                 box_line(cx, "Show the after-capture window", s.after_capture_window, |s, v| s.after_capture_window = v),
@@ -5467,7 +5467,7 @@ mod pages {
 
     /// A slider on a card's right: its number is on its left.
     fn side(n: Num) -> Div {
-        row().child(n.clone().drag()).child(n.bare(114.0))
+        row().child(n.clone().boxed()).child(n.bare(114.0))
     }
 
     /// A heading over a group of cards.
@@ -5692,7 +5692,7 @@ mod pages {
                     "One file a month in Documents\\Sharecrab\\Logs: how Sharecrab started, its hotkeys, captures, uploads and problems. It never leaves this PC.",
                     row().child(open_log).child(switch("log", !s.disable_logging, log)),
                 ))
-                .child(card("\u{E81C}", "Clean up old weekly backups", &keep_sub, row().child(keep.drag()).child(switch("backup-cleanup", s.backup_cleanup, App::put(cx, |s, v| s.backup_cleanup = v)))))
+                .child(card("\u{E81C}", "Clean up old weekly backups", &keep_sub, row().child(keep.boxed()).child(switch("backup-cleanup", s.backup_cleanup, App::put(cx, |s, v| s.backup_cleanup = v)))))
                 .child(card_below(
                     "\u{E74E}",
                     "Back up or restore",
@@ -5738,7 +5738,7 @@ mod pages {
                     let format = dropdown("format", formats.map(|f| f.label()), formats.iter().position(|f| *f == s.image_format), App::put(cx, move |s, i: usize| s.image_format = formats[i]));
                     let quality = num("jpeg-quality", s.jpeg_quality as f64, 10.0..=100.0, App::put(cx, |s, v: f64| s.jpeg_quality = v as u8));
                     let jpeg_sub = format!("Off: every screenshot stays a lossless PNG. On: ones bigger than {} KB become a smaller JPEG (ShareX's default, for small uploads).", s.auto_jpeg_kb);
-                    let big = num("jpeg-kb", s.auto_jpeg_kb as f64, 64.0..=65536.0, App::put(cx, |s, v: f64| s.auto_jpeg_kb = v as u32)).suffix(" KB").drag();
+                    let big = num("jpeg-kb", s.auto_jpeg_kb as f64, 64.0..=65536.0, App::put(cx, |s, v: f64| s.auto_jpeg_kb = v as u32)).suffix(" KB").boxed();
                     div()
                         .child(card("\u{E91B}", "Picture format", "PNG and WebP are lossless: every pixel exactly as on the screen.", format))
                         .child(toggle(cx, "shrink-png", "\u{E74E}", "Make saved PNGs smaller in the background", "With oxipng, same pixels: about 19 % smaller here. Squeezed a few seconds later, checked pixel by pixel, then swapped in.", s.shrink_png, |s, v| s.shrink_png = v))
@@ -5828,7 +5828,7 @@ mod pages {
 
     /// How captures are taken.
     fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {
-        let delay = num("delay", s.capture_delay_secs as f64, 0.0..=60.0, App::put(cx, |s, v: f64| s.capture_delay_secs = v as f32)).step(0.1).suffix(" s").drag();
+        let delay = num("delay", s.capture_delay_secs as f64, 0.0..=60.0, App::put(cx, |s, v: f64| s.capture_delay_secs = v as f32)).step(0.1).suffix(" s").boxed();
         let fixed_sub = match s.custom_region {
             Some([x, y, w, h]) => format!("Used by the fixed-region hotkeys: {w}×{h} at ({x}, {y})."),
             None => "Used by the fixed-region hotkeys; picked on screen the first time.".to_string(),
@@ -5840,13 +5840,13 @@ mod pages {
                         r[i] = v as i32;
                     }
                 });
-                num(format!("fixed-{i}"), r[i] as f64, if i > 1 { 2.0 } else { -20_000.0 }..=20_000.0, set).fmt(move |v| format!("{t}{v:.0}")).drag()
+                num(format!("fixed-{i}"), r[i] as f64, if i > 1 { 2.0 } else { -20_000.0 }..=20_000.0, set).fmt(move |v| format!("{t}{v:.0}")).boxed()
             });
             let last = s.last_region.map(|_| btn("Use the last region").small().click(App::on(cx, |app, _, cx| app.edit(cx, |s| s.custom_region = s.last_region))));
             card_below("\u{E70F}", "Fixed region's place and size", "In screen pixels.", wrap().children(parts).children(last))
         });
         let auto_sub = format!("A capture every {} s{}.", s.auto_capture_secs, if s.auto_capture_last_region { " of the last region" } else { " of the whole screen" });
-        let every = num("auto-secs", s.auto_capture_secs as f64, 1.0..=86_400.0, App::put(cx, |s, v: f64| s.auto_capture_secs = v as u32)).suffix(" s").drag();
+        let every = num("auto-secs", s.auto_capture_secs as f64, 1.0..=86_400.0, App::put(cx, |s, v: f64| s.auto_capture_secs = v as u32)).suffix(" s").boxed();
         let last = check("auto-last", s.auto_capture_last_region, "last region", App::put(cx, |s, v| s.auto_capture_last_region = v));
         div()
             .child(toggle(cx, "show-cursor", "\u{E962}", "Show the mouse pointer", "In screenshots.", s.show_cursor, |s, v| s.show_cursor = v))
@@ -5883,8 +5883,8 @@ mod pages {
     /// What happens to a capture: Beautify, an effect, other programs.
     fn after_part(s: &Settings, cx: &mut Context<App>) -> Div {
         let pad_sub = format!("Space ({} px), round corners and a colour background around each saved capture, when Beautify is on in After capture tasks. Pins stay as they are.", s.beautify_pad);
-        let space = num("beautify-pad", s.beautify_pad as f64, 0.0..=400.0, App::put(cx, |s, v: f64| s.beautify_pad = v as u32)).suffix(" px").drag();
-        let corners = num("beautify-corners", s.beautify_radius as f64, 0.0..=200.0, App::put(cx, |s, v: f64| s.beautify_radius = v as f32)).drag();
+        let space = num("beautify-pad", s.beautify_pad as f64, 0.0..=400.0, App::put(cx, |s, v: f64| s.beautify_pad = v as u32)).suffix(" px").boxed();
+        let corners = num("beautify-corners", s.beautify_radius as f64, 0.0..=200.0, App::put(cx, |s, v: f64| s.beautify_radius = v as f32)).boxed();
         let colours = [0, 1].map(|i| colour(("beautify-colour", i), s.beautify_colours[i], App::put(cx, move |s, c| s.beautify_colours[i] = c)));
         let beautify = wrap().child("Space around").child(space).child("Corners").child(corners).child("Colours").children(colours);
         let effects = crate::imgtools::Effect::ALL;
@@ -5982,7 +5982,7 @@ mod pages {
                     c[i] = v as u8;
                     set(c, w, cx);
                 };
-                num(format!("part-{i}"), c[i] as f64, 0.0..=255.0, change).fmt(move |v| format!("{t}{v:.0}")).drag()
+                num(format!("part-{i}"), c[i] as f64, 0.0..=255.0, change).fmt(move |v| format!("{t}{v:.0}")).boxed()
             });
             let rainbow = (0..6).map(|i| div().flex_1().h_full().bg(fade(90.0, hue(i as f32 / 6.0), hue((i + 1) as f32 / 6.0))));
             col()
@@ -6077,8 +6077,8 @@ mod pages {
             .child(toggle(cx, "record-cursor", "\u{E962}", "Show the mouse pointer", "In recordings.", s.record_cursor, |s, v| s.record_cursor = v))
             .child(toggle(cx, "record-highlight", "\u{E7B3}", "Highlight the mouse pointer", "A yellow ring around it, orange while a button is held, so clicks can be followed.", s.record_highlight, |s, v| s.record_highlight = v))
             .child(toggle(cx, "record-bar", "\u{E769}", "Recording bar", "A small bar with the time, pause and stop. Kept out of recordings and screenshots; not shown over fullscreen games.", s.record_bar, |s, v| s.record_bar = v))
-            .child(card("\u{E916}", "Start after", "A countdown before recording starts.", delay.drag()))
-            .child(card("\u{E71A}", "Stop by itself after", "Recordings end on their own after this long.", length.drag()))
+            .child(card("\u{E916}", "Start after", "A countdown before recording starts.", delay.boxed()))
+            .child(card("\u{E71A}", "Stop by itself after", "Recordings end on their own after this long.", length.boxed()))
             .child(card("\u{E706}", "HDR screens", "How an HDR screen's highlights become a normal video's colours.", hdr_mode))
             .child(toggle(cx, "exact-copy", "\u{E91B}", "Exact copy", "Also keep each recording as an animated .webp beside it, every pixel 0 of 255 off (no sound; not for fullscreen games).", s.exact_copy, |s, v| s.exact_copy = v))
             .child(heading("Replay"))
@@ -6123,7 +6123,7 @@ mod pages {
                 body = body.child(pick(cx, *name, s.video_quality == i as u8, move |s| s.video_quality = i as u8).tip(format!("Measured: {measured}. Still or simple pictures use far less.")));
             }
         } else {
-            body = body.child(num("native-bitrate", s.native_bitrate_kbps as f64, 500.0..=100_000.0, App::put(cx, |s, v: f64| s.native_bitrate_kbps = v as u32)).speed(100.0).suffix(" kbps").drag());
+            body = body.child(num("native-bitrate", s.native_bitrate_kbps as f64, 500.0..=100_000.0, App::put(cx, |s, v: f64| s.native_bitrate_kbps = v as u32)).nudge(100.0).suffix(" kbps").boxed());
         }
         card_below("\u{E9D2}", "Quality", &sub, body)
     }
@@ -6147,7 +6147,7 @@ mod pages {
             .child(pick(cx, "Circle", s.webcam_round, |s| s.webcam_round = true))
             .child(check("webcam-mirror", s.webcam_mirror, "Mirrored", App::put(cx, |s, v| s.webcam_mirror = v)));
         let size = num("webcam-width", s.webcam_width as f64, 5.0..=100.0, App::put(cx, |s, v: f64| s.webcam_width = v as u32)).suffix(" % of the width").slider(114.0);
-        let edge = num("webcam-margin", s.webcam_margin as f64, 0.0..=500.0, App::put(cx, |s, v: f64| s.webcam_margin = v as u32)).suffix(" px").drag();
+        let edge = num("webcam-margin", s.webcam_margin as f64, 0.0..=500.0, App::put(cx, |s, v: f64| s.webcam_margin = v as u32)).suffix(" px").boxed();
         let wide = 130.0;
         on.child(
             col()
@@ -6194,7 +6194,7 @@ mod pages {
     }
 
     fn gif_cards(s: &Settings, cx: &mut Context<App>) -> Div {
-        let fps = num("gif-fps", s.gif_fps as f64, 1.0..=60.0, App::put(cx, |s, v: f64| s.gif_fps = v as u32)).suffix(" fps").drag();
+        let fps = num("gif-fps", s.gif_fps as f64, 1.0..=60.0, App::put(cx, |s, v: f64| s.gif_fps = v as u32)).suffix(" fps").boxed();
         let reset = App::put(cx, |s, ()| {
             let d = Settings::default();
             s.video_codec = d.video_codec;
