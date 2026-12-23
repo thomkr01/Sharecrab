@@ -1959,6 +1959,10 @@ pub(crate) mod mf {
                 let t = reader.GetNativeMediaType(i, 0).map_err(e)?;
                 reader.SetStreamSelection(i, true).map_err(e)?;
                 reader.SetCurrentMediaType(i, None, &t).map_err(e)?;
+                // (Not said of AAC in an MKV, and the MP4 writer can't do without.)
+                if i != picture && t.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).is_err() {
+                    t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).map_err(e)?;
+                }
                 let out = writer.AddStream(&t).map_err(|x| format!("this video can't be copied as it is: {x}"))?;
                 writer.SetInputMediaType(out, &t, None).map_err(|x| format!("this video can't be copied as it is: {x}"))?;
                 streams.push((i, out, i == picture));
