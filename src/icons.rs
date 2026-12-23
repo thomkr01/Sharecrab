@@ -1758,9 +1758,30 @@ fn glyph(icon: &str) -> (SharedString, bool) {
 
 /// An icon on its square, for rows and buttons.
 pub fn icon(i: &str, size: f32, c: Color32) -> Div {
+    if i == FREEHAND {
+        return freehand(size, c);
+    }
     let (g, own) = glyph(i);
     let d = div().flex_none().h(px(size)).line_height(px(size)).text_size(px(size)).text_color(c).whitespace_nowrap();
     if own { d.w(px(size)).font_family(icon_font()) } else { d }.child(g)
+}
+
+/// An icon that's drawn here: a curve as drawn by hand. (The icon font has no such sign.)
+pub const FREEHAND: &str = "\u{F8F0}";
+
+fn freehand(size: f32, c: Color32) -> Div {
+    let line = canvas(|_, _, _| {}, move |b, _, window, _| {
+        let at = |x: f32, y: f32| point(b.origin.x + b.size.width * x, b.origin.y + b.size.height * y);
+        // As thin as the signs of the Line and Arrow tools.
+        let mut path = PathBuilder::stroke(px(size / 11.0));
+        path.move_to(at(0.06, 0.72));
+        path.cubic_bezier_to(at(0.50, 0.50), at(0.24, 0.02), at(0.40, 0.12));
+        path.cubic_bezier_to(at(0.94, 0.28), at(0.60, 0.88), at(0.76, 0.98));
+        if let Ok(path) = path.build() {
+            window.paint_path(path, c);
+        }
+    });
+    div().flex_none().size(px(size)).child(line.size_full())
 }
 
 /// The icon a label starts with, if it does.

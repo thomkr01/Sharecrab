@@ -57,7 +57,7 @@ impl Tool {
             Tool::Ellipse => "◯ Circle",
             Tool::Arrow => "➜ Arrow",
             Tool::Line => "╱ Line",
-            Tool::Pen => "✎ Pen",
+            Tool::Pen => "\u{F8F0} Pen",
             Tool::Highlight => "▮ Highlight",
             Tool::Text => "T Text",
             Tool::Step => "① Step",
@@ -1918,6 +1918,8 @@ impl Editor {
             let key = t.key();
             let tip = if t == Tool::Select {
                 format!("Pick what you drew: click it, or drag a box around several. Then move it, pull its corners, change its colour or size, or type on a text you picked. Shortcut: {key}")
+            } else if t == Tool::Pen {
+                format!("Draw freehand. Shortcut: {key}")
             } else {
                 format!("Shortcut: {key}")
             };
