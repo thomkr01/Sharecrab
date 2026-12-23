@@ -82,6 +82,11 @@ pub(crate) fn inside<'a>(d: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
 
 /// What a file says about its tracks.
 fn moov(path: &Path) -> Option<Vec<u8>> {
+    moov_at(path).map(|m| m.0)
+}
+
+/// The same, with its place in the file.
+fn moov_at(path: &Path) -> Option<(Vec<u8>, u64)> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path).ok()?;
     let mut head = [0u8; 16];
@@ -97,9 +102,9 @@ fn moov(path: &Path) -> Option<Vec<u8>> {
             return None;
         }
         if &head[4..8] == b"moov" {
-            let mut d = Vec::new();
+            let (mut d, at) = (Vec::new(), f.stream_position().ok()?);
             f.take((size - read).min(256 * 1024 * 1024)).read_to_end(&mut d).ok()?;
-            return Some(d);
+            return Some((d, at));
         }
         f.seek(SeekFrom::Current(i64::try_from(size - read).ok()?)).ok()?;
     }
@@ -116,20 +121,53 @@ fn track<'a>(moov: &'a [u8], kind: &'a [u8; 4]) -> Option<&'a [u8]> {
     tracks(moov, kind).next()
 }
 
-/// How many quarter turns to the right a video's pictures need to be upright: phones store them as
-/// the camera sees them. Windows' readers don't turn them.
-pub fn turn(path: &Path) -> u8 {
-    moov(path).and_then(|d| track_turn(track(&d, b"vide")?)).unwrap_or(0)
+/// How the pictures of an MP4 are to look. None: it's no MP4.
+pub fn marks(path: &Path) -> Option<crate::marks::Marks> {
+    let d = moov(path)?;
+    let track = track(&d, b"vide");
+    Some(crate::marks::Marks { turn: track.and_then(track_turn).unwrap_or(0), ..Default::default() })
 }
 
+/// Where the marks are in the head of a track.
+fn matrix_at(tkhd: &[u8]) -> Option<usize> {
+    Some(if *tkhd.first()? == 1 { 52 } else { 40 })
+}
+
+/// Give the pictures of a new MP4 this mark (see `Marks`).
+#[cfg(windows)]
+pub fn set_turn(path: &Path, turn: u8) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom, Write};
+    let e = |e: std::io::Error| e.to_string();
+    let (moov, at) = moov_at(path).ok_or("not a readable MP4")?;
+    let tkhd = track(&moov, b"vide").and_then(|t| inside(t, b"tkhd")).ok_or("no picture track")?;
+    let place = matrix_at(tkhd).ok_or("no picture track")?;
+    let mirror = if turn < crate::gpu::MIRRORED { 1 } else { -1 };
+    let [a, b, c, d] = [[1, 0, 0, 1], [0, 1, -1, 0], [-1, 0, 0, -1], [0, -1, 1, 0]][usize::from(turn % crate::gpu::MIRRORED)];
+    let (a, b) = (a * mirror, b * mirror);
+    // (And moved back to where it was: left of or above it, some players show nothing.)
+    let side = |n: usize| tkhd.get(place + n..place + n + 4).map_or(0, |v| i32::from_be_bytes([v[0], v[1], v[2], v[3]]));
+    let (w, h) = (side(36), side(40));
+    let one = 1 << 16;
+    let back = |x: i32, y: i32| -((x * w).min(0) + (y * h).min(0));
+    let matrix: Vec<u8> = [a * one, b * one, 0, c * one, d * one, 0, back(a, c), back(b, d), 1 << 30].into_iter().flat_map(i32::to_be_bytes).collect();
+    let mut f = std::fs::OpenOptions::new().write(true).open(path).map_err(e)?;
+    let inside = tkhd.as_ptr() as usize - moov.as_ptr() as usize + place;
+    f.seek(SeekFrom::Start(at + inside as u64)).map_err(e)?;
+    f.write_all(&matrix).map_err(e)
+}
+
+/// How `trak`'s pictures become upright (see `Marks`).
 fn track_turn(trak: &[u8]) -> Option<u8> {
     let tkhd = inside(trak, b"tkhd")?;
-    let matrix = tkhd.get(if *tkhd.first()? == 1 { 52 } else { 40 }..)?;
+    let matrix = tkhd.get(matrix_at(tkhd)?..)?;
     let at = |at: usize| Some(i32::from_be_bytes(matrix.get(at..at + 4)?.try_into().ok()?) as i64);
     let (a, b, c, d) = (at(0)?, at(4)?, at(12)?, at(16)?);
     // (Some files have a tiny rest where a zero belongs.)
     let across = b.abs() > a.abs() && c.abs() > d.abs();
-    Some(match (across, a < 0 && d < 0) {
+    // Mirrored: the same mark without that is with its first two the other way around.
+    let mirrored = if across { b * c > 0 } else { a * d < 0 };
+    let (a, b, more) = if mirrored { (-a, -b, crate::gpu::MIRRORED) } else { (a, b, 0) };
+    Some(more + match (across, a < 0 && d < 0) {
         (true, _) if b > 0 && c < 0 => 1,
         (true, _) if b < 0 && c > 0 => 3,
         (false, true) => 2,
@@ -142,6 +180,12 @@ fn track_turn(trak: &[u8]) -> Option<u8> {
 #[cfg(any(windows, test))]
 pub fn starts_at(path: &Path) -> (i64, i64) {
     moov(path).map_or((0, 0), |d| (track_start(&d, b"vide"), track_start(&d, b"soun")))
+}
+
+/// Whether it's an MP4 (or the like).
+#[cfg(windows)]
+pub fn is_mp4(path: &Path) -> bool {
+    moov(path).is_some()
 }
 
 /// The same for every sound track, in the file's order.
@@ -276,8 +320,8 @@ mod tests {
     #[test]
     fn turns_are_read() {
         let one = 1 << 16;
-        // (The last two are mirrored.)
-        for (matrix, turn) in [([one, 0, 0, one], 0), ([0, one, -one, 0], 1), ([1, one, -one, -1], 1), ([-one, 0, 0, -one], 2), ([0, -one, one, 0], 3), ([-one, 0, 0, one], 0), ([0, one, one, 0], 0)] {
+        // (The last four are mirrored.)
+        for (matrix, turn) in [([one, 0, 0, one], 0), ([0, one, -one, 0], 1), ([1, one, -one, -1], 1), ([-one, 0, 0, -one], 2), ([0, -one, one, 0], 3), ([-one, 0, 0, one], 4), ([one, 0, 0, -one], 6), ([0, one, one, 0], 7), ([0, -one, -one, 0], 5)] {
             for (version, before) in [(0u8, 40), (1, 52)] {
                 let mut head = vec![0; before + 36];
                 head[0] = version;

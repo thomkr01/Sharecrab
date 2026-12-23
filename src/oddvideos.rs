@@ -4,6 +4,7 @@ use crate::convert;
 use crate::icons::Room;
 use crate::playback::{tests::*, Output, View};
 use crate::rec_native::mf;
+use crate::vidtools;
 use std::path::{Path, PathBuf};
 use symphonia::core::codecs::{audio::well_known::CODEC_ID_AAC, video::well_known::CODEC_ID_H264, CodecParameters};
 
@@ -85,6 +86,12 @@ fn mkv(file: &Path, tracks: &[Track]) {
     }
     let first = [num(0x4286, 1), num(0x42F7, 1), num(0x42F2, 4), num(0x42F3, 8), el(0x4282, b"matroska"), num(0x4287, 4), num(0x4285, 2)].concat();
     std::fs::write(file, [el(0x1A45_DFA3, &first), el(0x1853_8067, &body)].concat()).unwrap();
+}
+
+fn as_mkv(file: &Path, more: &[u8]) -> PathBuf {
+    let to = file.with_extension("mkv");
+    mkv(&to, &stored(file, more));
+    to
 }
 
 /// The pictures of a file as B,G,R,X, each way they are read.
@@ -306,4 +313,95 @@ fn smaller_pictures_have_no_black_edge() {
         }
     }
     std::fs::remove_file(file).unwrap();
+}
+
+/// Two videos in one MP4, the second one marked as turned.
+fn two(file: &Path, sizes: [(u32, u32); 2]) {
+    use windows::core::HSTRING;
+    use windows::Win32::Media::MediaFoundation::*;
+    let parts: Vec<PathBuf> = sizes.iter().map(|&(w, h)| {
+        let part = temp("part");
+        exact_pictures(&part, w, h, PLAIN, &[Look { colours: &THREE, ..HD }; 12]);
+        part
+    }).collect();
+    unsafe {
+        let out = MFCreateSinkWriterFromURL(&HSTRING::from(file.as_os_str()), None, None).unwrap();
+        let v = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        let from: Vec<_> = parts.iter().map(|p| {
+            let r = MFCreateSourceReaderFromURL(&HSTRING::from(p.as_os_str()), None).unwrap();
+            let t = r.GetNativeMediaType(v, 0).unwrap();
+            let stream = out.AddStream(&t).unwrap();
+            out.SetInputMediaType(stream, &t, None).unwrap();
+            (r, stream)
+        }).collect();
+        out.BeginWriting().unwrap();
+        for _ in 0..12 {
+            for (r, stream) in &from {
+                let (mut flags, mut time, mut s) = (0, 0, None);
+                r.ReadSample(v, 0, None, Some(&mut flags), Some(&mut time), Some(&mut s)).unwrap();
+                out.WriteSample(*stream, &s.unwrap()).unwrap();
+            }
+        }
+        out.Finalize().unwrap();
+    }
+    parts.iter().for_each(|p| std::fs::remove_file(p).unwrap());
+}
+
+/// Every track's marks, in the file's order.
+fn set_marks(file: &Path, marks: &[[i32; 4]]) {
+    let mut d = std::fs::read(file).unwrap();
+    let places: Vec<usize> = (0..d.len() - 4).filter(|&i| &d[i..i + 4] == b"tkhd").collect();
+    for (at, m) in places.iter().zip(marks) {
+        let at = at + 4 + if d[at + 4] == 1 { 52 } else { 40 };
+        for (n, v) in [m[0], m[1], 0, m[2], m[3]].into_iter().enumerate() {
+            d[at + n * 4..][..4].copy_from_slice(&(v << 16).to_be_bytes());
+        }
+    }
+    std::fs::write(file, d).unwrap();
+}
+
+/// Marks that say how pictures become upright: mirrored ones, those of the first of two picture tracks
+/// and those in MKV files count as well, and a trimmed video keeps them.
+#[test]
+fn every_mark_makes_pictures_upright() {
+    let _s = mf::Session::start().unwrap();
+    let file = temp("marks");
+    // Colours side by side that become so (from the left or the top).
+    let check = |what: &str, file: &Path, across: bool, back: bool| {
+        for (way, pictures) in seen(file) {
+            let p = &pictures[0];
+            let size = if across { (640, 368) } else { (368, 640) };
+            let is = [100, 500, 900].map(|v| if across { at(p, v, 500) } else { at(p, 500, v) });
+            let mut to = THREE;
+            if back {
+                to.reverse();
+            }
+            assert!((p.1, p.2) == size && is.as_flattened().iter().zip(to.as_flattened()).all(|(a, b)| a.abs_diff(*b) < 20), "{what} {way}: {} x {} {is:?}", p.1, p.2);
+        }
+    };
+    let make = |file: &Path| exact_pictures(file, 640, 368, PLAIN, &[Look { colours: &THREE, ..HD }; 4]);
+    let to = file.with_extension("trimmed.mp4");
+    for (mark, across, back) in [([-1, 0, 0, 1], true, true), ([1, 0, 0, -1], true, false), ([0, 1, 1, 0], false, false), ([0, -1, -1, 0], false, true)] {
+        make(&file);
+        set_marks(&file, &[mark]);
+        check(&format!("{mark:?}"), &file, across, back);
+        vidtools::trim(&file, &to, 0., 0.).unwrap();
+        check(&format!("{mark:?} trimmed"), &to, across, back);
+    }
+    for (marks, across) in [([[1, 0, 0, 1], [0, 1, -1, 0]], true), ([[0, 1, -1, 0], [1, 0, 0, 1]], false)] {
+        two(&file, [(640, 368), (320, 240)]);
+        set_marks(&file, &marks);
+        check(&format!("two, {marks:?}"), &file, across, false);
+        vidtools::trim(&file, &to, 0., 0.).unwrap();
+        check(&format!("two, {marks:?} trimmed"), &to, across, false);
+    }
+    make(&file);
+    for (yaw, roll, across, back) in [(0., 0., true, false), (0., -90., false, false), (0., 90., false, true), (0., 180., true, true), (180., 0., true, true), (180., -90., false, true)] {
+        let mkv = as_mkv(&file, &el(0x7670, &[num(0x7671, 0), real(0x7673, yaw), real(0x7674, 0.), real(0x7675, roll)].concat()));
+        check(&format!("mkv {yaw} {roll}"), &mkv, across, back);
+        vidtools::trim(&mkv, &to, 0., 0.).unwrap();
+        check(&format!("mkv {yaw} {roll} trimmed"), &to, across, back);
+        std::fs::remove_file(mkv).unwrap();
+    }
+    [file, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
 }

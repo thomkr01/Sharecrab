@@ -772,7 +772,7 @@ pub(crate) mod playback {
             decoder.decode(unit)?;
         }
         let colours = Yuv::new(says.matrix, says.full_range, says.height as u32);
-        let turn = crate::mp4meta::turn(path);
+        let turn = crate::marks::of(path).turn;
         // Only Windows' reader mixes several sound tracks. (If Windows fails: one is better than none.)
         if largest != u32::MAX && reader.tracks().iter().filter(|t| t.codec_params.as_ref().is_some_and(|c| c.audio().is_some())).count() > 1 {
             return Err("Several sound tracks".into());
@@ -1351,7 +1351,7 @@ pub(crate) mod playback {
                     let to = made("mp4");
                     vidtools::trim(&file, &to, 0., 0.).unwrap();
                     shown("trimmed", &to, &View::default(), size, false);
-                    assert_eq!(crate::mp4meta::turn(&to), turn, "other players need the mark");
+                    assert_eq!(crate::marks::of(&to).turn, turn, "other players need the mark");
                     let narrow = size.0 / 4 * 2;
                     for (format, ext) in [(convert::Format::H264, "mp4"), (convert::Format::Vp9, "webm"), (convert::Format::Gif, "gif")] {
                         let to = made(ext);
@@ -1362,7 +1362,7 @@ pub(crate) mod playback {
                             assert_eq!(img.width(), narrow);
                             check("gif", &img, img.dimensions(), size);
                         } else {
-                            assert_eq!(crate::mp4meta::turn(&to), 0);
+                            assert_eq!(crate::marks::of(&to).turn, 0);
                             shown(ext, &to, &View::default(), (narrow, (narrow * size.1 / size.0) & !1), false);
                         }
                         let _ = std::fs::remove_file(&to);
@@ -1384,7 +1384,7 @@ pub(crate) mod playback {
                     for ext in ["mp4", "gif"] {
                         let to = vidtools::export(&file, if ext == "gif" { crate::convert::Format::Gif } else { crate::convert::Format::H264 }, false, &mf::Edit { crop: Some(crop), parts: vec![(0, 3_000_000, 0)], ..Default::default() }).unwrap();
                         let px = if ext == "gif" { Some(image::open(&to).unwrap().into_rgba8()) } else { crate::rec_native::last_frame(&to) }.unwrap();
-                        assert_eq!((px.dimensions(), crate::mp4meta::turn(&to)), ((crop.2, crop.3), 0));
+                        assert_eq!((px.dimensions(), crate::marks::of(&to).turn), ((crop.2, crop.3), 0));
                         assert!([(10, 10), (crop.2 - 10, crop.3 - 10)].iter().all(|&(x, y)| (0..3).all(|c| px.get_pixel(x, y)[c].abs_diff(colours[0][c]) < 25)), "crop {ext} {turn}");
                         std::fs::remove_file(&to).unwrap();
                     }

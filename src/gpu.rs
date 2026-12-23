@@ -205,24 +205,36 @@ pub fn turned_size((w, h): (u32, u32), turn: u8) -> (u32, u32) {
     if turn % 2 == 1 { (h, w) } else { (w, h) }
 }
 
-/// A picture of 4-byte pixels, `w` wide, after 0 to 3 quarter turns to the right.
+/// Added to a number of quarter turns: the picture is mirrored (left is right) before it's turned.
+pub const MIRRORED: u8 = 4;
+
+/// A picture of 4-byte pixels, `w` wide, after 0 to 3 quarter turns to the right (and `MIRRORED`).
 pub fn turned(px: Vec<u8>, w: usize, turn: u8) -> Vec<u8> {
     let h = px.len() / 4 / w.max(1);
-    // Where the first pixel comes from, and how far from there the next one and the next row are.
-    let (first, next, row, wide) = match turn {
-        _ if px.is_empty() => return px,
-        1 => ((h - 1) * w, -(w as isize), 1, h),
-        2 => (w * h - 1, -1, -(w as isize), w),
-        3 => (w - 1, w as isize, -1, h),
-        _ => return px,
+    if px.is_empty() || turn == 0 {
+        return px;
+    }
+    // Where a pixel comes from.
+    let (right, bottom) = (w as isize - 1, h as isize - 1);
+    let from = |x: isize, y: isize| {
+        let (column, line) = match turn % MIRRORED {
+            1 => (y, bottom - x),
+            2 => (right - x, bottom - y),
+            3 => (right - y, x),
+            _ => (x, y),
+        };
+        line * w as isize + if turn < MIRRORED { column } else { right - column }
     };
+    // The first one, and how far from there the next one and the next row are.
+    let first = from(0, 0);
+    let (next, row, wide) = (from(1, 0) - first, from(0, 1) - first, if turn % 2 == 0 { w } else { h });
     let mut out = vec![0; px.len()];
     // In blocks: one long column after the other would leave the processor's cache each time.
     const BLOCK: usize = 32;
     for (n, rows) in out.chunks_mut(wide * 4 * BLOCK).enumerate() {
         for left in (0..wide).step_by(BLOCK) {
             for (y, line) in rows.chunks_exact_mut(wide * 4).enumerate() {
-                let mut from = first as isize + (n * BLOCK + y) as isize * row + left as isize * next;
+                let mut from = first + (n * BLOCK + y) as isize * row + left as isize * next;
                 for to in line[left * 4..(left + BLOCK).min(wide) * 4].chunks_exact_mut(4) {
                     to.copy_from_slice(&px[from as usize * 4..][..4]);
                     from += next;

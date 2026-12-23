@@ -133,6 +133,7 @@ mod movie;
 #[cfg(target_os = "linux")]
 mod mp4file;
 mod mp4meta;
+mod marks;
 mod upload;
 mod videothumb;
 #[cfg(all(test, windows))]

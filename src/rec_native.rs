@@ -779,15 +779,12 @@ pub(crate) mod mf {
             let attrs = attrs.ok_or("no attributes")?;
             attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), &attrs).map_err(|x| format!("Couldn't open the video: {x}"))?;
-            let vs = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-            let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
-            reader.SetStreamSelection(vs, true).map_err(|_| "no picture found in that file".to_string())?;
-            let vidx = reader_index(&reader, MFMediaType_Video);
+            let vs = first_pictures(&reader, from)?;
             let native = reader.GetNativeMediaType(vs, 0).map_err(e)?;
             let rate = native.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(30u64 << 32 | 1);
             let fps = (((rate >> 32) as f64 / (rate & 0xFFFF_FFFF).max(1) as f64).round() as u32).clamp(1, 240);
             // (A picture that is kept for later also keeps what was true for it.)
-            let mut pictures = std::rc::Rc::new(Pictures::ask(&reader, vs, true, crate::mp4meta::turn(from)).map_err(|x| format!("This video can't be read: {x}"))?);
+            let mut pictures = std::rc::Rc::new(Pictures::ask(&reader, vs, true, crate::marks::of(from).turn).map_err(|x| format!("This video can't be read: {x}"))?);
             let all = pictures.size();
             let part = edit.crop.unwrap_or((0, 0, all.0, all.1));
             let (x, y, w, h) = part;
@@ -831,7 +828,7 @@ pub(crate) mod mf {
             while open > 0 {
                 let Some((idx, flags, time, sample)) = next_sample(&reader, at)? else { break };
                 at = at.max(time);
-                let video = idx == vidx;
+                let video = idx == vs;
                 let time = time - if video { late } else { audio.late(idx) };
                 let over = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
                 let ended = over || (end > start && time >= end);
@@ -1144,11 +1141,8 @@ pub(crate) mod mf {
                 attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
             }
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(|_| "Windows can't read this kind of video.")?;
-            let vs = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-            let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
-            reader.SetStreamSelection(vs, true).map_err(|_| "There is no picture in this file.")?;
-            let vidx = reader_index(&reader, MFMediaType_Video);
-            let turn = crate::mp4meta::turn(path);
+            let vs = first_pictures(&reader, path).map_err(|_| "There is no picture in this file.")?;
+            let turn = crate::marks::of(path).turn;
             // (A picture that is kept for later also keeps what was true for it.)
             let mut pictures = std::rc::Rc::new(match &mut card {
                 Some(_) if turn > 0 => return Err("it's turned".into()),
@@ -1208,16 +1202,16 @@ pub(crate) mod mf {
                     open -= 1;
                     continue;
                 }
-                if idx == vidx && flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                if idx == vs && flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
                     pictures = match &mut card {
                         Some(card) => card.given(&reader, vs)?,
                         None => pictures.again(&reader, vs).map_err(e)?,
                     }.into();
                 }
                 let Some(s) = sample else { continue };
-                let time = time - if idx == vidx { late } else { audio.late(idx) };
+                let time = time - if idx == vs { late } else { audio.late(idx) };
                 let t = time as f64 / 1e7;
-                if idx == vidx {
+                if idx == vs {
                     // (Times are rounded: a picture within 1 ms of the start counts as on it.)
                     if t + 0.001 < start {
                         before = Some((s, pictures.clone()));
@@ -1292,16 +1286,12 @@ pub(crate) mod mf {
         (!samples.is_empty()).then(|| (at, crate::playback::Audio { samples, channels: 2, rate: crate::audio::RATE }))
     }
 
-    /// The real index of a reader's first stream of a kind.
-    unsafe fn reader_index(reader: &IMFSourceReader, major: GUID) -> u32 {
-        let mut i = 0u32;
-        while let Ok(t) = reader.GetNativeMediaType(i, 0) {
-            if t.GetGUID(&MF_MT_MAJOR_TYPE).ok() == Some(major) {
-                return i;
-            }
-            i += 1;
-        }
-        0
+    /// Reads only the first picture track of the file at `path`: the one that its marks and its start are
+    /// taken from. Gives its stream.
+    unsafe fn first_pictures(reader: &IMFSourceReader, path: &std::path::Path) -> Result<u32, String> {
+        let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
+        let first = crate::soundtracks::in_file_order(reader, path, MFMediaType_Video).first().copied();
+        first.filter(|&s| reader.SetStreamSelection(s, true).is_ok()).ok_or("no picture found in that file".into())
     }
 
     /// A graphics-card device for the video pipeline, so Windows converts the frames' colours
@@ -1888,17 +1878,10 @@ pub(crate) mod mf {
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), None).map_err(e)?;
             let writer = MFCreateSinkWriterFromURL(&HSTRING::from(to.as_os_str()), None, None).map_err(|e| format!("Couldn't create the file: {e}"))?;
             // The first picture and every sound stream, as they're stored.
-            let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
             let starts = crate::mp4meta::sound_starts(from);
-            let mut picture = 0;
-            while reader.GetNativeMediaType(picture, 0).is_ok_and(|t| t.GetGUID(&MF_MT_MAJOR_TYPE).ok() != Some(MFMediaType_Video)) {
-                picture += 1;
-            }
-            if reader.GetNativeMediaType(picture, 0).is_err() {
-                return Err("no picture found in that file".into());
-            }
+            let picture = first_pictures(&reader, from)?;
             // (The sound in the file's order, so that the copy keeps it.)
-            let wanted = std::iter::once(picture).chain(crate::soundtracks::in_file_order(&reader, !starts.is_empty()));
+            let wanted = std::iter::once(picture).chain(crate::soundtracks::in_file_order(&reader, from, MFMediaType_Audio));
             let mut streams: Vec<(u32, u32, bool)> = Vec::new();
             for i in wanted {
                 let t = reader.GetNativeMediaType(i, 0).map_err(e)?;
@@ -1992,6 +1975,11 @@ pub(crate) mod mf {
                 writer.WriteSample(out, &s).map_err(e)?;
             }
             writer.Finalize().map_err(|x| format!("Couldn't finish the file: {x}"))?;
+            // (Windows' writer keeps the mark of a turned picture, but not all others.)
+            let turn = crate::marks::of(from).turn;
+            if crate::marks::of(to).turn != turn {
+                crate::mp4meta::set_turn(to, turn)?;
+            }
             Ok(last)
         }
     }
@@ -2070,7 +2058,7 @@ pub(crate) mod mf {
         whole: (u32, u32, u32, u32),
         /// The size Windows was asked to make them, when upright.
         want: Option<(u32, u32)>,
-        /// Quarter turns to the right that make them upright. All else here but `want` is as stored.
+        /// What makes them upright (see `Marks`). All else here but `want` is as stored.
         turn: u8,
     }
 
@@ -2277,6 +2265,8 @@ pub(crate) mod mf {
     /// colours. For the thread that opened it.
     pub struct Stills {
         reader: IMFSourceReader,
+        /// The one of its streams that is read.
+        stream: u32,
         pictures: Pictures,
         /// How much later the file says its pictures start.
         late: i64,
@@ -2321,17 +2311,16 @@ pub(crate) mod mf {
                     attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1).map_err(e)?;
                 }
                 let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs).map_err(e)?;
-                let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
-                reader.SetStreamSelection(STILL, true).map_err(|_| "no picture found in that file".to_string())?;
-                let mut pictures = Pictures::ask(&reader, STILL, gpu.is_none(), crate::mp4meta::turn(path)).map_err(e)?;
+                let stream = first_pictures(&reader, path)?;
+                let mut pictures = Pictures::ask(&reader, stream, gpu.is_none(), crate::marks::of(path).turn).map_err(e)?;
                 if gpu.is_some() {
                     if let Some(want) = room.smaller(pictures.whole_size()) {
-                        pictures = pictures.fitted(&reader, STILL, Some(want)).or_else(|_| pictures.fitted(&reader, STILL, None)).map_err(e)?;
+                        pictures = pictures.fitted(&reader, stream, Some(want)).or_else(|_| pictures.fitted(&reader, stream, None)).map_err(e)?;
                     }
                 }
                 let (late, _) = crate::mp4meta::starts_at(path);
                 let length = reader_length(&reader).unwrap_or(i64::MAX);
-                Ok(Stills { reader, pictures, late, length, _trim: None, _session: session })
+                Ok(Stills { reader, stream, pictures, late, length, _trim: None, _session: session })
             }
         }
 
@@ -2348,12 +2337,12 @@ pub(crate) mod mf {
                     let mut flags = 0u32;
                     let mut time = 0i64;
                     let mut sample: Option<IMFSample> = None;
-                    self.reader.ReadSample(STILL, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(e)?;
+                    self.reader.ReadSample(self.stream, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(e)?;
                     if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                         return Ok(None);
                     }
                     if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
-                        self.pictures = self.pictures.again(&self.reader, STILL).map_err(e)?;
+                        self.pictures = self.pictures.again(&self.reader, self.stream).map_err(e)?;
                     }
                     if let Some(sample) = sample {
                         return Ok(Some((sample, time - self.late)));
@@ -2373,8 +2362,6 @@ pub(crate) mod mf {
             Ok((w, h, self.pictures.bgrx(sample)?))
         }
     }
-
-    const STILL: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
     /// Like `decode`, from `start` (100 ns), for as long as `each` says so. All pictures are as large
     /// as the first one.
