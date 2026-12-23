@@ -7,13 +7,12 @@ use gpui::{prelude::*, px, size, Bounds, Context, TitlebarOptions, Window, Windo
 use crate::takeover::{self, Updated};
 use sharecrab_linux::install as system;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Puts the unpacked package in its place (install.sh). A Sharecrab that runs is replaced too: it ends,
 /// with everything saved, and the new one starts.
 pub fn install(folder: &Path) -> Result<(), String> {
-    if !crate::updates::only_setup(&crate::updates::setup_name()) {
-        return Err("Sharecrab is being updated right now. Try again in a moment.".into());
-    }
+    my_turn()?;
     system::install(folder).map_err(|e| format!("Sharecrab couldn't be installed: {e:#}"))?;
     if !crate::native::installed_runs() {
         println!("Sharecrab is installed. Start it from the menu of your programs.");
@@ -33,6 +32,22 @@ pub fn install(folder: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// An installation and an update write the same files beside the program: one after the other, until this
+/// program ends.
+fn my_turn() -> Result<(), String> {
+    let since = Instant::now();
+    while !crate::updates::only_setup(&crate::updates::setup_name()) {
+        if since.elapsed() > TURN {
+            return Err("Sharecrab is being updated right now. Try again in a moment.".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+
+/// Longer than the other one waits for the Sharecrab that runs to end.
+const TURN: Duration = Duration::from_secs(30);
 
 /// Takes Sharecrab away, after a yes in a window unless it was given already.
 pub fn uninstall(yes: bool) -> Result<(), String> {
@@ -198,6 +213,7 @@ fn package() -> Option<PathBuf> {
 
 /// The program of a downloaded package puts itself beside the installed one.
 pub fn prepare() -> Result<(), String> {
+    my_turn()?;
     system::prepare(&package().ok_or("The package is gone.")?).map_err(|e| format!("{e:#}"))
 }
 
