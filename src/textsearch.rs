@@ -85,8 +85,8 @@ impl Search {
 }
 
 /// The items in which every searched word is found. First those it's about: the words are in the window
-/// it was taken of, the file's name, the date or the link. Then those that only have them in the text on
-/// the screen, or in the folder's name. Both as they are in `items`.
+/// it was taken of or the date, or are `named` in the file's name or the link. Then those that only have
+/// them in the text on the screen, or elsewhere in the path or the link. Both as they are in `items`.
 fn found(search: &str, kinds: Kinds, items: &[Item], texts: &Texts) -> Vec<usize> {
     let search = simple(search);
     let words: Vec<&str> = search.split_whitespace().collect();
@@ -94,16 +94,23 @@ fn found(search: &str, kinds: Kinds, items: &[Item], texts: &Texts) -> Vec<usize
     let none = Words::default();
     for (n, i) in items.iter().enumerate().filter(|(_, i)| kinds.is_empty() || kinds.contains(&i.kind)) {
         let read = texts.get(&i.id).unwrap_or(&none);
-        let own = [simple(&i.file_name()), i.time.clone(), simple(&i.url)];
-        let is_about = |w: &&str| read.window.contains(*w) || own.iter().any(|t| t.contains(*w));
+        let (name, url) = (simple(&i.file_name()), simple(&i.url));
+        let is_about = |w: &&str| read.window.contains(*w) || i.time.contains(*w) || named(&name, w) || named(&url, w);
         if words.iter().all(is_about) {
             about.push(n);
-        } else if words.iter().all(|w| is_about(w) || read.text.contains(w) || simple(&i.path).contains(w)) {
+        } else if words.iter().all(|w| is_about(w) || read.text.contains(w) || url.contains(w) || simple(&i.path).contains(w)) {
             others.push(n);
         }
     }
     about.append(&mut others);
     about
+}
+
+/// Is this word in a file's name or a link on purpose? They often are random letters, and any few of
+/// those are in one of them. So it has to be the start of a word there, or all of it when it's short.
+fn named(name: &str, word: &str) -> bool {
+    let apart = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    name.match_indices(word).any(|(at, _)| apart(name[..at].chars().next_back()) && (word.chars().count() > 3 || apart(name[at + word.len()..].chars().next())))
 }
 
 /// In small letters and without accents, as both what is searched and what is searched for: the
@@ -199,6 +206,24 @@ mod tests {
         assert_eq!(found("blocks", &[Kind::Video], &items, &texts), [6]);
         assert_eq!(found("", &[Kind::Video, Kind::Gif], &items, &texts), [6]);
         assert_eq!(found("blocks", &[Kind::Image], &items, &texts), [1, 3, 5, 0, 2, 4]);
+    }
+
+    /// Random letters in a name or a link say nothing about the picture.
+    #[test]
+    fn random_names_come_later() {
+        for (name, word, is) in [
+            ("2buztmvke7.png", "mvke", false), ("mc7buztmvk.png", "mc", false), ("firefox_mc7buztmvk.png", "mc", false), ("abc7buztmc.png", "mc", false),
+            ("mc_server.png", "mc", true), ("my mc (2).png", "mc", true), ("minecraft_2buztmvke7.png", "mine", true), ("minecraft_2buztmvke7.png", "craft", false),
+            ("mcmc mc.png", "mc", true), ("https://x.test/amc4.png", "mc", false), ("https://mc.test/a4.png", "mc", true), ("2026-12-22 a.png", "12-22", true),
+            ("ølmc.png", "mc", false), ("", "mc", false),
+        ] {
+            assert_eq!(named(name, word), is, "{word} in {name}");
+        }
+        let item = |id: u64, name: &str, url: &str| serde_json::from_value::<Item>(serde_json::json!({"id": id, "kind": "Image", "path": format!("C:/x/{name}"), "unix": 1, "url": url})).unwrap();
+        let items = [item(1, "2BuZMcvKE7.png", ""), item(2, "a.png", "https://x.test/aMC4.png"), item(3, "b.png", ""), item(4, "MC_server.png", ""), item(5, "c.png", "")];
+        let texts = HashMap::from([(3, words("browser News", "MC")), (5, words("javaw MC 1.21", ""))]);
+        // All of them are still found.
+        assert_eq!(found("mc", &[], &items, &texts), [3, 4, 0, 1, 2]);
     }
 
     #[test]
