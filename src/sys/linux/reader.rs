@@ -9,7 +9,7 @@ use crate::mp4read::{Sample, Track};
 use crate::playback::{self, eight, Timed};
 use nanocodec::{av1, common::{BitDepths, ChromaFormat, ShownPicture}, vp9, PlaneIndex};
 use opus_pure::OpusMSDecoder;
-use rusty_aac::AacDecoder;
+use rusty_aac::{config::StreamConfig, AacDecoder};
 use rusty_h264_decoder::{StreamInfo, YuvFrame, YuvFrame16};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -616,7 +616,11 @@ impl Sound {
             let decoder = OpusMSDecoder::new(RATE as i32, channels, *head.get(18).unwrap_or(&0)).ok()?;
             (Voice::Opus { decoder: Box::new(decoder), channels }, lead * SECOND / i64::from(RATE))
         } else if says.codec == CODEC_ID_AAC {
-            (Voice::Aac(Box::new(AacDecoder::with_config_bytes(head).ok()?)), 0)
+            // Only plain AAC, whose patents have ended. Of the newer kinds that add high tones to it, those
+            // tones are missing; others aren't read.
+            let plain = rusty_aac::config::parse(head).ok().filter(|c| c.object_type <= 4)?;
+            let plain = StreamConfig { sbr: false, sbr_explicitly_absent: true, ps: false, ext_sample_rate: plain.sample_rate, ext_rate_signalled: false, ..plain };
+            (Voice::Aac(Box::new(AacDecoder::with_stream_config(plain))), 0)
         } else {
             (Voice::Other(symphonia::default::get_codecs().make_audio_decoder(says, &Default::default()).ok()?), 0)
         };
@@ -632,7 +636,7 @@ impl Sound {
                 let most = RATE as usize * 12 / 100;
                 let mut out = vec![0f32; most * *channels];
                 // (A damaged one is silent for as long as it is.)
-                let n = match decoder.decode(&p.data, most, &mut out) { Ok(n) => n, Err(e) => { eprintln!("opus {e:?} {} {:02x?}", p.time, &p.data[..4.min(p.data.len())]); return None } };
+                let n = decoder.decode(&p.data, most, &mut out).ok()?;
                 out.truncate(n * *channels);
                 if *channels > 2 {
                     let order = opus_order(*channels);
