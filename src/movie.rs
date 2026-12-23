@@ -112,6 +112,52 @@ pub struct Edit {
     pub volumes: Vec<f32>,
     /// How far it is, in the time of what's saved.
     pub at: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    /// What comes before that.
+    pub look: Look,
+}
+
+/// The look through a file for the size of its pictures (see `playback::largest`), which takes seconds in
+/// one of several GB: how far it is, and whether it's to stop.
+#[derive(Clone, Default)]
+pub struct Look {
+    /// In percent, and 1 more. 0: it isn't going on.
+    at: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Woken when there's more to say.
+    wake: crate::icons::Wake,
+}
+
+impl Look {
+    pub fn waking(wake: crate::icons::Wake) -> Look {
+        Look { wake, ..Default::default() }
+    }
+
+    pub fn says(&self) -> Option<String> {
+        let at = self.at.load(std::sync::atomic::Ordering::Relaxed);
+        (at > 0).then(|| format!("Looking for the largest picture\u{2026} {} %", at - 1))
+    }
+
+    /// Ends the work, as long as it's still looking.
+    pub fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// It's so far (None: at its end). Not when it's to stop.
+    pub fn go(&self, part: Option<f64>) -> Result<(), String> {
+        let now = part.map_or(0, |part| (part.clamp(0., 1.) * 100.) as u32 + 1);
+        if self.at.swap(now, std::sync::atomic::Ordering::Relaxed) != now {
+            self.wake.wake();
+        }
+        if part.is_some() && self.stopped() {
+            self.go(None)?;
+            return Err("Cancelled.".into());
+        }
+        Ok(())
+    }
 }
 
 /// Where the time `t` of the source comes in what `parts` save, and what's silent there.

@@ -855,7 +855,7 @@ pub(crate) mod mf {
             // (A picture that is kept for later also keeps what was true for it.)
             let mut pictures = std::rc::Rc::new(Pictures::ask(&mut reader, vs, true, crate::marks::of(from)).map_err(|x| format!("This video can't be read: {x}"))?);
             // (Smaller ones of a video that changes their size are made as large as the largest.)
-            let all = crate::playback::largest(from, start as f64 / 1e7, end as f64 / 1e7).unwrap_or(pictures.size());
+            let all = crate::playback::largest(from, start as f64 / 1e7, end as f64 / 1e7, &edit.look)?.unwrap_or(pictures.size());
             let part = crate::videoedit::crop_pixels(edit.crop, all.0, all.1).unwrap_or((0, 0, all.0, all.1));
             let (.., w, h) = part;
             let parts = if edit.parts.is_empty() { vec![(start, i64::MAX, 0)] } else { edit.parts.clone() };

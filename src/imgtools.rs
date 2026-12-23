@@ -2406,8 +2406,10 @@ pub(crate) mod viewer {
                 parts: edit.list.kept().iter().map(|p| (units(p.from), units(p.to), p.silent)).collect(),
                 volumes: edit.list.rows().iter().map(|r| r.heard()).collect(),
                 at: Default::default(),
+                look: Default::default(),
             };
             edit.saving = Some(how.at.clone());
+            edit.look = how.look.clone();
             edit.note.clear();
             let from = self.path.clone();
             let sound = !video.muted;
@@ -2550,6 +2552,9 @@ pub(crate) mod viewer {
         fn edit_action(&mut self, action: &str) {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
             if edit.saving.is_some() {
+                if action == "Cancel" {
+                    edit.look.stop();
+                }
                 return;
             }
             match action {
@@ -2887,7 +2892,7 @@ pub(crate) mod viewer {
                     let _ = touched.update(cx, |viewer, cx| viewer.edit_touch(t, cx));
                 });
                 let says = match &edit.saving {
-                    Some(at) => format!("Saving… {:.0} %", (at.load(Relaxed) as f64 / 1e7 / edit.list.length().max(0.1)).clamp(0., 1.) * 100.),
+                    Some(at) => edit.look.says().unwrap_or_else(|| format!("Saving… {:.0} %", (at.load(Relaxed) as f64 / 1e7 / edit.list.length().max(0.1)).clamp(0., 1.) * 100.)),
                     None => edit.status(),
                 };
                 let timeline = div().flex_none().w_full().child(timeline).on_scroll(cx.listener(|view, e: &gpui::ScrollEvent, _, cx| {

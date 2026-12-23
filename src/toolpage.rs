@@ -227,6 +227,8 @@ impl Tool {
 #[derive(Default)]
 struct Outcome {
     running: bool,
+    /// A video that is looked through first.
+    look: crate::movie::Look,
     files: Vec<PathBuf>,
     /// The size of each result's original, when each file gave one result.
     before: Vec<u64>,
@@ -373,7 +375,14 @@ impl ToolPage {
             page = page.child(action_row(button, self.saves()));
         }
         if d.running {
-            page = page.child(card_box().child(card_head("\u{E895}", "Working\u{2026}", self.tool.about())));
+            let head = |says: &str| card_head("\u{E895}", "Working\u{2026}", says);
+            page = page.child(match d.look.says() {
+                Some(says) => {
+                    let look = d.look.clone();
+                    card_box().child(row().gap(px(CARD_GAP)).child(head(&says)).child(btn("Cancel").id("stop-look").click(move |_, _| look.stop())))
+                }
+                None => card_box().child(head(self.tool.about())),
+            });
         }
         if let Some(e) = &d.error {
             page = page.child(card_box().child(row().gap(px(CARD_GAP)).child(icon("\u{E783}", 20.0, pal().red)).child(text(e.clone()).text_color(pal().red))));
@@ -768,8 +777,9 @@ impl ToolPage {
 
     pub fn run(&mut self, wake: Wake) {
         let done = self.done.clone();
+        let look = crate::movie::Look::waking(wake.clone());
         if let Ok(mut d) = done.lock() {
-            *d = Outcome { running: true, ..Default::default() };
+            *d = Outcome { running: true, look: look.clone(), ..Default::default() };
         }
         let job = Job {
             tool: self.tool,
@@ -800,6 +810,7 @@ impl ToolPage {
             vwidth: self.vwidth,
             sound: self.sound,
             ffmpeg: self.ffmpeg.clone(),
+            look,
         };
         crate::tasks::spawn(move || {
             let mut out = Outcome::default();
@@ -1033,6 +1044,7 @@ struct Job {
     vwidth: u32,
     sound: bool,
     ffmpeg: Option<PathBuf>,
+    look: crate::movie::Look,
 }
 
 fn open(p: &Path) -> Result<RgbaImage, String> {
@@ -1094,7 +1106,7 @@ impl Job {
             }
             Tool::VideoGif => {
                 let secs = if self.to > self.from { self.to - self.from } else { 0.0 };
-                out.made(it::make_beside(first, "GIF", "gif", |to| crate::vidtools::to_gif(first, to, self.from, secs, self.fps, self.w, &Default::default())))
+                out.made(it::make_beside(first, "GIF", "gif", |to| crate::vidtools::to_gif(first, to, self.from, secs, self.fps, self.w, &crate::rec_native::mf::Edit { look: self.look.clone(), ..Default::default() })))
             }
             Tool::VideoSheet => {
                 let to = it::beside(first, "sheet", "png");
@@ -1120,7 +1132,7 @@ impl Job {
             Tool::VideoConvert => {
                 let f = crate::convert::Format::ALL[self.vformat.min(crate::convert::Format::ALL.len() - 1)];
                 let o = crate::convert::Options { format: f, quality: self.vquality, width: self.vwidth, start: self.from, end: self.to, fps: self.fps, sound: self.sound, ffmpeg: self.ffmpeg.clone() };
-                out.made(it::make_beside(first, "converted", f.ext(), |to| crate::convert::convert(first, to, &o)))
+                out.made(it::make_beside(first, "converted", f.ext(), |to| crate::convert::convert(first, to, &o, &self.look)))
             }
             Tool::Clipboard | Tool::Window | Tool::Network | Tool::Colour | Tool::Shorten | Tool::Borderless => Ok(()),
             Tool::Resize => self.each(out, "resized", None, |i| Some(it::resize(i, self.w, self.h))),

@@ -45,7 +45,7 @@ fn seen(file: &Path) -> Vec<(&'static str, Vec<Seen>)> {
 
 fn made(file: &Path, format: convert::Format, width: u32) -> PathBuf {
     let to = file.with_extension(format!("made.{}", format.ext()));
-    let said = convert::convert(file, &to, &convert::Options { format, quality: 3, width, start: 0., end: 0., fps: 10., sound: true, ffmpeg: None });
+    let said = convert::convert(file, &to, &convert::Options { format, quality: 3, width, start: 0., end: 0., fps: 10., sound: true, ffmpeg: None }, &Default::default());
     println!("{format:?}: {said:?}");
     to
 }
@@ -124,7 +124,7 @@ fn a_part_of_a_file_without_an_index_is_found() {
             // From 1.2 s: a conversion begins with that picture, a trim with the key picture at 1 s.
             let mut parts: Vec<(PathBuf, f64)> = [convert::Format::H264, convert::Format::Vp9].into_iter().map(|f| {
                 let to = file.with_extension(format!("part.{}", f.ext()));
-                convert::convert(&mkv, &to, &convert::Options { format: f, quality: 3, width: 0, start: 1.2, end: 2.5, fps: 10., sound: true, ffmpeg: None }).unwrap();
+                convert::convert(&mkv, &to, &convert::Options { format: f, quality: 3, width: 0, start: 1.2, end: 2.5, fps: 10., sound: true, ffmpeg: None }, &Default::default()).unwrap();
                 (to, 1.2)
             }).collect();
             let to = file.with_extension("trim.mp4");
@@ -148,6 +148,17 @@ fn a_part_of_a_file_without_an_index_is_found() {
                 vidtools::trim(&mkv, &to, 60., 0.).unwrap_err();
                 std::fs::remove_file(&to).unwrap();
             }
+            // Cancelled at the look for the largest picture, no way to convert it goes on.
+            let look = mf::Look::default();
+            look.stop();
+            for format in [convert::Format::H264, convert::Format::H265, convert::Format::Av1, convert::Format::Vp9, convert::Format::Gif] {
+                let o = convert::Options { format, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: true, ffmpeg: Some("no ffmpeg".into()) };
+                // (AV1 without an encoder of Windows' goes to ffmpeg without a look.)
+                if format != convert::Format::Av1 || mf::AV1.name().is_some() {
+                    assert_eq!(convert::convert(&mkv, &to, &o, &look), Err("Cancelled.".into()), "{format:?}");
+                }
+            }
+            assert!(!to.exists());
             for card in [false, true] {
                 let mut frames = if card { crate::frames::Frames::open(&mkv, &Room::default()) } else { crate::frames::Frames::plain(&mkv) }.unwrap();
                 for at in [0.1, 2.5, 0.5, 2.9, 1.5] {
@@ -163,7 +174,7 @@ fn a_part_of_a_file_without_an_index_is_found() {
             let to = file.with_extension("cut.mp4");
             let more = if long > 0. { 0 } else { 21 };
             let o = convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 1.2, end: 0., fps: 10., sound: true, ffmpeg: None };
-            convert::convert(&mkv, &to, &o).unwrap();
+            convert::convert(&mkv, &to, &o, &Default::default()).unwrap();
             assert!(seen(&to)[3].1.len().abs_diff(24 + more) < 3, "{before} {long}: {}", seen(&to)[3].1.len());
             vidtools::trim(&mkv, &to, 1.2, 0.).unwrap();
             assert!(seen(&to)[3].1.len().abs_diff(30 + more) < 3, "{before} {long}: {}", seen(&to)[3].1.len());
@@ -176,7 +187,7 @@ fn a_part_of_a_file_without_an_index_is_found() {
     let webm = made(&file, convert::Format::Vp9, 0);
     mkv_with(&webm, &stored(&webm, &[]), 0., false);
     let to = file.with_extension("part.mp4");
-    convert::convert(&webm, &to, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 1.2, end: 2.5, fps: 10., sound: true, ffmpeg: None }).unwrap();
+    convert::convert(&webm, &to, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 1.2, end: 2.5, fps: 10., sound: true, ffmpeg: None }, &Default::default()).unwrap();
     let pictures = &seen(&to)[3].1;
     assert!(pictures.len().abs_diff(39) < 3, "{}", pictures.len());
     assert!((0..3).all(|i| at(&pictures[0], 500, 500)[i].abs_diff(SECONDS[1][0][i]) < 25));
@@ -191,7 +202,7 @@ fn a_start_after_the_end_is_said() {
     let (file, to) = (temp("short"), temp("after"));
     exact_pictures(&file, 320, 240, PLAIN, &[HD; 30]);
     vidtools::trim(&file, &to, 60., 0.).unwrap_err();
-    convert::convert(&file, &to, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 60., end: 0., fps: 10., sound: true, ffmpeg: None }).unwrap_err();
+    convert::convert(&file, &to, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 60., end: 0., fps: 10., sound: true, ffmpeg: None }, &Default::default()).unwrap_err();
     [file, to].iter().for_each(|f| drop(std::fs::remove_file(f)));
 }
 
@@ -241,7 +252,7 @@ fn a_damaged_sound_time_adds_no_silence() {
 fn a_conversion_to_end() {
     let from = PathBuf::from(std::env::var("SHARECRAB_CONVERT").unwrap());
     let o = convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: true, ffmpeg: None };
-    crate::imgtools::make_beside(&from, "converted", "mp4", |to| convert::convert(&from, to, &o)).unwrap();
+    crate::imgtools::make_beside(&from, "converted", "mp4", |to| convert::convert(&from, to, &o, &Default::default())).unwrap();
 }
 
 /// Sharecrab ends during a conversion: no half file is beside the video.
@@ -291,7 +302,7 @@ fn a_full_drive_is_said_first() {
     let to = full.join("made.mp4");
     let there = full.join("video.mp4");
     std::fs::copy(&file, &there).unwrap();
-    let why = [vidtools::trim(&file, &to, 0., 0.), vidtools::trim(&there, &file.with_extension("made.mp4"), 0., 0.), convert::convert(&file, &to, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: true, ffmpeg: None })];
+    let why = [vidtools::trim(&file, &to, 0., 0.), vidtools::trim(&there, &file.with_extension("made.mp4"), 0., 0.), convert::convert(&file, &to, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: true, ffmpeg: None }, &Default::default())];
     let left = std::fs::read_dir(&full).unwrap().count();
     std::fs::remove_dir_all(&full).unwrap();
     std::fs::remove_file(file).unwrap();
@@ -537,7 +548,7 @@ fn hidden_edges_stay_hidden() {
     let file = temp("hidden");
     exact_pictures(&file, 640, 368, Kind { before: 4, ..PLAIN }, &[Look { colours: &THREE, ..HD }; 12]);
     let part = file.with_extension("part.mp4");
-    convert::convert(&file, &part, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 0.2, end: 0., fps: 10., sound: true, ffmpeg: None }).unwrap();
+    convert::convert(&file, &part, &convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 0.2, end: 0., fps: 10., sound: true, ffmpeg: None }, &Default::default()).unwrap();
     let mkv = as_mkv(&file, &[]);
     for (file, count) in [(&file, 12), (&part, 6), (&mkv, 12)] {
         for (way, pictures) in seen(file) {

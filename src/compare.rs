@@ -1557,7 +1557,7 @@ fn convert_test(ffmpeg: Option<&Path>, dir: &Path) -> Option<(ConvTest, Option<C
     let cpu0 = own_cpu();
     let t = Instant::now();
     let o = crate::convert::Options { format: crate::convert::Format::H264, quality: std::env::var("SHARECRAB_QUALITY").ok().and_then(|q| q.parse().ok()).unwrap_or(2), width: 0, start: 0.0, end: 0.0, fps: 15.0, sound: true, ffmpeg: None };
-    crate::convert::convert(&src, &ours, &o).ok()?;
+    crate::convert::convert(&src, &ours, &o, &Default::default()).ok()?;
     let sc = ConvTest {
         wall: t.elapsed().as_secs_f64(),
         cpu: own_cpu().saturating_sub(cpu0).as_secs_f64(),

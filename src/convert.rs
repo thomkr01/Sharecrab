@@ -183,16 +183,16 @@ pub struct Options {
 }
 
 /// Convert `from` into `to`, a new file; says what was made.
-pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
-    let transcoded = || again(from, to, o, o.format.transcoder(o.quality).ok_or("Sharecrab can't make this kind that way.")?);
+pub fn convert(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<String, String> {
+    let transcoded = || again(from, to, o, look, o.format.transcoder(o.quality).ok_or("Sharecrab can't make this kind that way.")?);
     match o.format {
         Format::H264 | Format::Vp9 => transcoded(),
         #[cfg(windows)]
         Format::Wmv => transcoded(),
-        Format::H265 => transcoded().map_err(|why| if mf::H265.name().is_some() { why } else { "This PC can't make H.265. Choose MP4 (H.264).".into() }),
+        Format::H265 => transcoded().map_err(|why| if look.stopped() || mf::H265.name().is_some() { why } else { "This PC can't make H.265. Choose MP4 (H.264).".into() }),
         Format::Av1 if mf::AV1.name().is_some() => transcoded().or_else(|why| match o.ffmpeg {
-            Some(_) => with_ffmpeg(from, to, o),
-            None => Err(why),
+            Some(_) if !look.stopped() => with_ffmpeg(from, to, o),
+            _ => Err(why),
         }),
         Format::Av1 => with_ffmpeg(from, to, o),
         Format::Gif | Format::WebP | Format::Apng => {
@@ -200,7 +200,7 @@ pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
             let mut rec: Option<crate::gifrec::GifRecorder> = None;
             let mut count = 0u32;
             let fps = o.fps.clamp(1.0, 60.0);
-            let end = crate::vidtools::frames(from, o.start, secs, fps, o.width, crate::playback::largest(from, o.start, o.end), None, &[], |img, t| {
+            let end = crate::vidtools::frames(from, o.start, secs, fps, o.width, crate::playback::largest(from, o.start, o.end, look)?, None, &[], |img, t| {
                 let r = match rec.as_mut() {
                     Some(r) => r,
                     None if o.format == Format::Gif => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),
@@ -222,10 +222,10 @@ pub fn convert(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
     }
 }
 
-fn again(from: &Path, to: &Path, o: &Options, kind: mf::Kind) -> Result<String, String> {
+fn again(from: &Path, to: &Path, o: &Options, look: &mf::Look, kind: mf::Kind) -> Result<String, String> {
     let _s = mf::Session::start()?;
     let end = if o.end > o.start { (o.end * S) as i64 } else { 0 };
-    let t = mf::transcode(from, to, kind, o.width, (o.start * S) as i64, end, o.sound, &mf::Edit::default())?;
+    let t = mf::transcode(from, to, kind, o.width, (o.start * S) as i64, end, o.sound, &mf::Edit { look: look.clone(), ..Default::default() })?;
     Ok(format!(
         "{} \u{00D7} {} at {} pictures a second, {:.1} s, {} kbps{}. Encoder: {}.",
         t.width,
@@ -330,7 +330,7 @@ mod tests {
             }
             let to = dir.join(format!("out {:?}.{}", f, f.ext()));
             let o = Options { format: f, quality: 1, width: 160, start: 0.5, end: 1.5, fps: 10.0, sound: true, ffmpeg: ff.clone() };
-            let said = convert(&src, &to, &o).unwrap_or_else(|e| panic!("{f:?}: {e}"));
+            let said = convert(&src, &to, &o, &Default::default()).unwrap_or_else(|e| panic!("{f:?}: {e}"));
             eprintln!("{f:?}: {said} ({} bytes)", std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0));
             assert!(std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0) > 500, "{f:?}");
             match f {

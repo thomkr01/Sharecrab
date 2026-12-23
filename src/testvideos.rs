@@ -460,7 +460,7 @@ fn odd_videos_play_with_the_decoder_here() {
             let all = played(f);
             assert_eq!((all.len(), all[0].1, all[0].2), (4, size.0, size.1), "{}", f.display());
             all.iter().for_each(|p| near(p, across, "as stored"));
-            assert_eq!(crate::playback::largest(f, 0., 0.), None);
+            assert_eq!(crate::playback::largest(f, 0., 0., &Default::default()), Ok(None));
         }
         mark(&file, 1);
         assert_eq!((played(&file)[0].1, played(&file)[0].2), (size.1, size.0));
@@ -479,7 +479,12 @@ fn odd_videos_play_with_the_decoder_here() {
     all.iter().for_each(|p| near(p, across, "of three sizes"));
     // (Four pictures of each, 30 a second.)
     for (start, end, is) in [(0., 0., Some((480, 368))), (0., 0.1, None), (0.15, 0.2, Some((480, 368))), (0.3, 0., Some((160, 480)))] {
-        assert_eq!(crate::playback::largest(&file, start, end), is, "{start} {end}");
+        assert_eq!(crate::playback::largest(&file, start, end, &Default::default()), Ok(is), "{start} {end}");
     }
+    let look = crate::movie::Look::default();
+    look.go(Some(0.5)).unwrap();
+    assert!(look.says().is_some_and(|s| s.ends_with(" 50 %")));
+    look.stop();
+    assert!(crate::playback::largest(&file, 0., 0., &look).is_err() && look.says().is_none());
     std::fs::remove_file(file).unwrap();
 }

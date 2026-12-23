@@ -109,7 +109,7 @@ fn bgrx(img: &RgbaImage) -> Vec<u8> {
 pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u32, edit: &mf::Edit) -> Result<String, String> {
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
     let mut count = 0;
-    let end = frames(from, start, secs, fps, width, playback::largest(from, start, start + secs), edit.crop, &edit.parts, |img, t| {
+    let end = frames(from, start, secs, fps, width, playback::largest(from, start, start + secs, &edit.look)?, edit.crop, &edit.parts, |img, t| {
         edit.at.store(t, std::sync::atomic::Ordering::Relaxed);
         let r = match rec.as_mut() {
             Some(r) => r,
@@ -291,7 +291,7 @@ mod tests {
         for (end, length) in [(0., 2.6), (2.6, 2.2)] {
             for format in [Format::Gif, Format::WebP, Format::Apng] {
                 let to = dir.join(format!("made.{}", format.ext()));
-                crate::convert::convert(&src, &to, &crate::convert::Options { format, quality: 2, width: 0, start: 0.4, end, fps: 10., sound: false, ffmpeg: None }).unwrap();
+                crate::convert::convert(&src, &to, &crate::convert::Options { format, quality: 2, width: 0, start: 0.4, end, fps: 10., sound: false, ffmpeg: None }, &Default::default()).unwrap();
                 let file = std::io::BufReader::new(std::fs::File::open(&to).unwrap());
                 let frames = match format {
                     Format::Gif => image::codecs::gif::GifDecoder::new(file).unwrap().into_frames(),
@@ -808,7 +808,8 @@ pub(crate) mod playback {
     /// The largest size that the pictures from `start` to `end` seconds have (`end` <= `start`: to the end),
     /// upright and with square pixels. None: all have that of the first in the file, or their kind isn't
     /// known here. (An MKV or WebM file is read up to `end` to find out, an MP4 only says it for all of it.)
-    pub fn largest(path: &Path, start: f64, end: f64) -> Option<(u32, u32)> {
+    /// An error only when `look` is to stop.
+    pub fn largest(path: &Path, start: f64, end: f64, look: &crate::movie::Look) -> Result<Option<(u32, u32)>, String> {
         /// More pixels than any picture has: that's damage.
         const MOST: u64 = 1 << 26;
         let marks = crate::marks::of(path);
@@ -830,8 +831,8 @@ pub(crate) mod playback {
         if crate::mp4meta::is_mp4(path) {
             crate::mp4meta::sizes(path).into_iter().for_each(|(size, shape)| found(start + 1e-9, size, shape));
         } else {
-            let mut reader = reader(path).ok()?;
-            let (id, clock, video) = reader.tracks().iter().find_map(|t| Some((t.id, t.time_base, t.codec_params.as_ref()?.video()?)))?;
+            let Ok(mut reader) = reader(path) else { return Ok(None) };
+            let Some((id, clock, video)) = reader.tracks().iter().find_map(|t| Some((t.id, t.time_base, t.codec_params.as_ref()?.video()?))) else { return Ok(None) };
             let h264 = |unit: &[u8]| {
                 let says = StreamInfo::parse(unit).ok()?;
                 Some(((says.width as u32, says.height as u32), crate::marks::h264_shape(unit)))
@@ -839,13 +840,17 @@ pub(crate) mod playback {
             let length = match video.codec {
                 CODEC_ID_VP9 => None,
                 CODEC_ID_H264 => {
-                    let (length, first) = config(&video.extra_data.iter().find(|e| e.id == VIDEO_EXTRA_DATA_ID_AVC_DECODER_CONFIG)?.data)?;
+                    let head = video.extra_data.iter().find(|e| e.id == VIDEO_EXTRA_DATA_ID_AVC_DECODER_CONFIG);
+                    let Some((length, first)) = head.and_then(|e| config(&e.data)) else { return Ok(None) };
                     first.into_iter().filter_map(h264).for_each(|(size, shape)| found(0., size, shape));
                     Some(length)
                 }
-                _ => return None,
+                _ => return Ok(None),
             };
+            let all = std::fs::metadata(path).map_or(0, |m| m.len()).max(1) as f64;
+            let mut read = 0;
             while let Ok(Some(packet)) = reader.next_packet() {
+                read += packet.data.len();
                 if packet.track_id != id {
                     continue;
                 }
@@ -854,14 +859,16 @@ pub(crate) mod playback {
                 if end > start && t > end + 1. {
                     break;
                 }
+                look.go(Some(if end > start { t / end } else { read as f64 / all }))?;
                 match length {
                     Some(length) => units(&packet.data, length).filter_map(h264).for_each(|(size, shape)| found(t, size, shape)),
                     None => crate::marks::vp9_size(&packet.data).into_iter().for_each(|size| found(t, size, None)),
                 }
             }
         }
+        look.go(None)?;
         // (The first of those that are as large.)
-        sizes.iter().rev().copied().max_by_key(|s| u64::from(s.0) * u64::from(s.1)).filter(|s| sizes.len() > 1 || first != Some(*s))
+        Ok(sizes.iter().rev().copied().max_by_key(|s| u64::from(s.0) * u64::from(s.1)).filter(|s| sizes.len() > 1 || first != Some(*s)))
     }
 
     /// A reader at the last key picture at or before `start` seconds, if one is found. It's a new
@@ -1319,7 +1326,7 @@ pub(crate) mod playback {
                     let narrow = size.0 / 4 * 2;
                     for (format, ext) in [(convert::Format::H264, "mp4"), (convert::Format::Vp9, "webm"), (convert::Format::Gif, "gif")] {
                         let to = made(ext);
-                        convert::convert(&file, &to, &convert::Options { format, quality: 3, width: narrow, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }).unwrap();
+                        convert::convert(&file, &to, &convert::Options { format, quality: 3, width: narrow, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }, &Default::default()).unwrap();
                         if ext == "gif" {
                             let mut img = image::open(&to).unwrap().into_rgba8();
                             img.pixels_mut().for_each(|p| p.0.swap(0, 2));
@@ -1336,7 +1343,7 @@ pub(crate) mod playback {
                         let (from, to) = (temp("stored"), made("mp4"));
                         std::fs::copy(&file, &from).unwrap();
                         mark(&from, 0);
-                        convert::convert(&from, &to, &convert::Options { format: convert::Format::H265, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }).unwrap();
+                        convert::convert(&from, &to, &convert::Options { format: convert::Format::H265, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }, &Default::default()).unwrap();
                         std::fs::remove_file(&from).unwrap();
                         mark(&to, turn);
                         shown("H.265", &to, &View::default(), size, true);
@@ -1395,7 +1402,7 @@ pub(crate) mod playback {
             without_a_card("played", &file);
             for (format, ext) in [(convert::Format::H264, "mp4"), (convert::Format::Vp9, "webm"), (convert::Format::Gif, "gif")] {
                 let to = file.with_extension(format!("made.{ext}"));
-                convert::convert(&file, &to, &convert::Options { format, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }).unwrap();
+                convert::convert(&file, &to, &convert::Options { format, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None }, &Default::default()).unwrap();
                 if ext == "gif" {
                     let mut img = image::open(&to).unwrap().into_rgba8();
                     img.pixels_mut().for_each(|p| p.0.swap(0, 2));

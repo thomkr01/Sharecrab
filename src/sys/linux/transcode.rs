@@ -99,7 +99,7 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
     let fps = if stays > 0 { ((1e7 / stays as f64).round() as u32).clamp(1, 240) } else { 30 };
     let first = reader.picture()?.ok_or("There is no picture in this file.")?;
     // (Smaller ones of a video that changes their size are made as large as the largest.)
-    let all = crate::playback::largest(from, start as f64 / 1e7, end as f64 / 1e7).unwrap_or(first.whole_size());
+    let all = crate::playback::largest(from, start as f64 / 1e7, end as f64 / 1e7, &edit.look)?.unwrap_or(first.whole_size());
     let part = crate::videoedit::crop_pixels(edit.crop, all.0, all.1).unwrap_or((0, 0, all.0, all.1));
     let (.., w, h) = part;
     let parts = if edit.parts.is_empty() { vec![(start, i64::MAX, 0)] } else { edit.parts.clone() };

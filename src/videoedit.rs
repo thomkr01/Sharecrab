@@ -110,6 +110,8 @@ pub struct VideoEdit {
     pub anchor: (f32, f32),
     /// Saving: how far it is (100 ns of what's saved).
     pub saving: Option<Arc<AtomicI64>>,
+    /// What comes before that.
+    pub look: crate::movie::Look,
     pub note: String,
     /// Where it was drawn last.
     drawn: Rc<Cell<Option<Rect>>>,
@@ -136,6 +138,7 @@ impl VideoEdit {
             cropping: false,
             anchor: (0., 0.),
             saving: None,
+            look: Default::default(),
             note: String::new(),
             drawn: Default::default(),
         }
