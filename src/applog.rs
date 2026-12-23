@@ -75,18 +75,24 @@ fn without_names(msg: &str) -> String {
     out + rest
 }
 
-/// Where the first full path begins, and how long its beginning is (C:\, or \\ in a network; / on Linux).
+/// Where the first full path begins, and how long its beginning is (C:\, or \\ in a network, also
+/// written //; / on Linux). Web addresses have // too, after a colon.
 fn path_start(text: &str) -> Option<(usize, usize)> {
     let b = text.as_bytes();
     let slash = |i: usize| matches!(b.get(i), Some(b'\\' | b'/'));
     (0..b.len()).find_map(|i| {
         let drive = b[i].is_ascii_alphabetic() && b.get(i + 1) == Some(&b':') && slash(i + 2) && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
-        let network = b[i..].starts_with(br"\\");
+        let network = slash(i) && b.get(i + 1) == Some(&b[i]) && (i == 0 || b[i - 1] != b':');
+        // (\\?\ comes first in a long path.)
+        let head = if b[i..].starts_with(br"\\?\") { 4 } else { 2 };
         let root = cfg!(not(windows)) && b[i] == b'/' && (i == 0 || !matches!(b[i - 1], b':' | b'/' | b'.') && !b[i - 1].is_ascii_alphanumeric());
-        if root {
-            return Some((i, 1));
+        if drive {
+            Some((i, 3))
+        } else if network {
+            Some((i, head))
+        } else {
+            root.then_some((i, 1))
         }
-        if drive { Some((i, 3)) } else { network.then_some((i, 2)) }
     })
 }
 
@@ -175,6 +181,8 @@ mod report_tests {
             (r"Command line: C:\Program Files\Sharecrab\Sharecrab.exe --edit D:\a b\word_x.jpg /tray", "Command line: *.exe --edit *.jpg /tray"),
             (r#""C:\a\Sharecrab.exe" "\\nas\shots\word_x.mp4""#, r#""*.exe" "*.mp4""#),
             (r"\\?\C:\a\word_x.webp", r"\\?\*.webp"),
+            (r"Region saved: \\?\UNC\nas\shots\word_x.png", "Region saved: *.png"),
+            (r"Region saved: //nas/shots\2026-12\word_x.png", "Region saved: *.png"),
             (r"Personal path: C:\Users\me\Documents\Sharecrab", r"Personal path: C:\Users\me\Documents\Sharecrab"),
             (r"The drive of D:\my.shots\2026-12 is full. There's no room.", r"The drive of D:\my.shots\2026-12 is full. There's no room."),
             ("Upload completed: https://files.catbox.moe/abc.png", "Upload completed: https://files.catbox.moe/abc.png"),
