@@ -44,6 +44,8 @@ struct Delayed {
     from_ui: bool,
     /// Sharecrab's window was put away for it.
     hidden: bool,
+    /// Sharecrab doesn't end before it.
+    _work: tasks::Work,
 }
 
 /// Do what a hotkey, the tray menu or the window asks for. On the helper thread only.
@@ -142,7 +144,7 @@ fn capture_later(shared: &Arc<Shared>, action: Action, from_ui: bool, secs: f32)
     let hidden = from_ui && native::put_away();
     let mut waits = waiting();
     let hidden = hidden || waits.as_ref().is_some_and(|d| d.hidden);
-    *waits = Some(Delayed { shared: shared.clone(), action, from_ui, hidden });
+    *waits = Some(Delayed { shared: shared.clone(), action, from_ui, hidden, _work: tasks::Work::start() });
     drop(waits);
     // (A moment more for the window to be gone from the screen.)
     let ms = secs * 1000.0 + if hidden { 250.0 } else { 0.0 };
@@ -173,6 +175,25 @@ pub fn call_off_delay() {
     }
     set_busy(&d.shared, false);
     d.shared.send(Event::Status("The capture was called off.".into()));
+}
+
+/// On the way out: wait for the capture that is being made or waits out its delay.
+pub fn all_done() {
+    if let Some(d) = waiting().as_mut() {
+        // (The window doesn't come back after it.)
+        d.hidden = false;
+    }
+    let since = std::time::Instant::now();
+    while busy() && since.elapsed().as_secs() < 180 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// There is no time left for the delay: the capture that is given up.
+pub fn give_up_delayed() -> Option<Action> {
+    let waited = waiting().take();
+    DELAYED.store(false, Ordering::SeqCst);
+    waited.map(|d| d.action)
 }
 
 /// `hidden`: Sharecrab's window was put away already, and comes back afterwards.

@@ -2,8 +2,12 @@
 
 use super::*;
 
-/// Wait for all work: a capture is saved, a recording finished.
-fn finish() {
+/// Wait for all work: a capture is made and saved, a recording finished. `cut_off`: nothing can be
+/// picked on the screen any more.
+fn finish(cut_off: bool) {
+    if !cut_off {
+        crate::actions::all_done();
+    }
     crate::native::shutdown();
     tasks::finish_work();
 }
@@ -27,6 +31,10 @@ impl App {
 
     /// Out of sight at once, and gone when what still runs (a recording, an upload) is finished.
     pub(super) fn quit(&mut self, cx: &mut Context<Self>) {
+        if crate::native::signing_out() {
+            // (Also when Exit waits for it already.)
+            self.give_up_delayed(cx);
+        }
         if std::mem::replace(&mut self.quitting, true) {
             return;
         }
@@ -53,7 +61,8 @@ impl App {
     /// End when all work is done. A capture that no folder takes keeps the window open: `end` again
     /// when that's answered.
     pub(super) fn end(&mut self, cx: &mut Context<Self>) {
-        let done = cx.background_executor().spawn(async { finish() });
+        let cut_off = crate::native::signing_out();
+        let done = cx.background_executor().spawn(async move { finish(cut_off) });
         cx.spawn(async move |this, cx| {
             done.await;
             let _ = this.update(cx, |app, cx| match app.settled(cx) {
@@ -78,12 +87,20 @@ impl App {
         self.leave_move();
         self.handle_events(cx);
         self.save_all(cx);
+        self.give_up_delayed(cx);
         self.shared.settings().save();
         loop {
-            finish();
+            finish(true);
             if self.settled(cx) != Some(false) {
                 return;
             }
+        }
+    }
+
+    /// Windows doesn't wait for a capture's delay: the next start says what became of it.
+    fn give_up_delayed(&mut self, cx: &mut Context<Self>) {
+        if let Some(action) = crate::actions::give_up_delayed() {
+            self.say_at_next_start(format!("\"{}\" wasn't done: your PC signed out or shut down before its delay was over.", action.label()), cx);
         }
     }
 

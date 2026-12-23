@@ -220,6 +220,13 @@ pub fn shutdown() {
     }
 }
 
+/// Windows signs out or shuts down now, and nothing holds it any more.
+static SIGNING_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn signing_out() -> bool {
+    SIGNING_OUT.load(Ordering::SeqCst)
+}
+
 pub fn running() -> bool {
     HOST_HWND.load(Ordering::SeqCst) != 0
 }
@@ -641,6 +648,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         // Windows is about to sign out or shut down. It gives a program with a reason more time.
         WM_QUERYENDSESSION => {
+            if actions::delay_runs() && lp as u32 & ENDSESSION_CRITICAL == 0 {
+                windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide("Your delayed capture isn't taken yet.").as_ptr());
+                return 0;
+            }
             let busy = tasks::working() || HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.recording.is_some()));
             if busy {
                 windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide("Saving your recording").as_ptr());
@@ -652,6 +663,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 windows_sys::Win32::System::Shutdown::ShutdownBlockReasonDestroy(hwnd);
                 return 0;
             }
+            SIGNING_OUT.store(true, Ordering::SeqCst);
             // Windows ends the program when this returns: the way out runs in here, until the program
             // ends itself.
             if let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) {

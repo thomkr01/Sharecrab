@@ -68,6 +68,11 @@ pub fn still_runs() -> (&'static str, &'static str) {
     ("Sharecrab is still running", "Hotkeys keep working. Start it again for its window; right-click its icon among your programs to exit.")
 }
 
+/// (The desktop doesn't tell.)
+pub fn signing_out() -> bool {
+    false
+}
+
 pub fn shutdown() {
     LEAVING.store(true, Ordering::SeqCst);
     ask(Ask::Quit);
