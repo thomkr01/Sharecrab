@@ -345,8 +345,11 @@ pub struct Settings {
     /// Custom themes kept under their names, as theme files, to choose again (at most `SAVED_THEMES`).
     pub saved_themes: Vec<String>,
     /// Icons in a gradient along the logo's colours; off: one solid colour, the accent.
-    #[serde(default = "yes")]
     pub gradients: bool,
+    /// Gradients were switched off once for settings saved before that (switching them on again
+    /// stays). Missing from an older file means false (not the new-settings value).
+    #[serde(default)]
+    pub gradients_off_applied: bool,
     /// Sharecrab's themes in colours that are told apart without red and green.
     pub colour_blind: bool,
     /// How solid the main window is, in percent (glass.rs).
@@ -736,11 +739,6 @@ impl ExternalAction {
     }
 }
 
-/// For what is off by default since: settings saved before it was a setting had it on.
-fn yes() -> bool {
-    true
-}
-
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -749,6 +747,7 @@ impl Default for Settings {
             custom_theme: String::new(),
             saved_themes: Vec::new(),
             gradients: false,
+            gradients_off_applied: true,
             colour_blind: false,
             glass_opacity: crate::glass::START,
             close_to_tray: true,
@@ -1148,12 +1147,35 @@ impl Settings {
             s.lossless_default_applied = true;
             changed = true;
         }
+        changed |= s.turn_gradients_off();
         changed |= s.name_the_program();
         changed |= s.add_text_hotkey(crate::native::hotkey_free);
         if changed {
             s.save();
         }
         s
+    }
+
+    /// Icons have one colour unless gradients are switched on: settings saved before that get it
+    /// once, also those with gradients on.
+    fn turn_gradients_off(&mut self) -> bool {
+        if std::mem::replace(&mut self.gradients_off_applied, true) {
+            return false;
+        }
+        self.gradients = false;
+        true
+    }
+
+    /// Settings from a backup, on their way to take the place of `here`: what an older backup
+    /// doesn't know stays as it is on this PC.
+    pub fn keep_from(&mut self, here: &Settings) {
+        // Answered questions stay answered.
+        self.sharex_import_asked = true;
+        self.search_pictures &= here.search_pictures;
+        // Its gradients are from before they were off for everybody.
+        if !std::mem::replace(&mut self.gradients_off_applied, true) {
+            self.gradients = here.gradients;
+        }
     }
 
     /// Settings saved before new file names began with the program get that once, unless the pattern
@@ -1526,10 +1548,37 @@ mod tests {
     }
 
     #[test]
+    fn gradients_go_off_once() {
+        let read = |file: &str| serde_json::from_str::<Settings>(file).unwrap();
+        // A new file.
+        let mut new = Settings::default();
+        assert!(!new.gradients && !new.turn_gradients_off());
+        // Older files, with them on and from before the switch.
+        for file in [r#"{"gradients": true}"#, "{}"] {
+            let mut old = read(file);
+            assert!(old.turn_gradients_off());
+            assert!(!old.gradients);
+            // Switched on again, saved and read: they stay.
+            old.gradients = true;
+            let mut again = read(&serde_json::to_string(&old).unwrap());
+            assert!(!again.turn_gradients_off() && again.gradients);
+        }
+        // An older backup leaves the choice made here; a newer one brings its own.
+        for on in [false, true] {
+            let here = Settings { gradients: on, ..Default::default() };
+            let mut old = read(r#"{"gradients": true}"#);
+            old.keep_from(&here);
+            assert!(old.gradients == on && !old.turn_gradients_off());
+            let mut newer = Settings { gradients: !on, ..Default::default() };
+            newer.keep_from(&here);
+            assert_eq!(newer.gradients, !on);
+        }
+    }
+
+    #[test]
     fn older_settings_become_lossless() {
         let old: Settings = serde_json::from_str(r#"{"auto_jpeg": true}"#).unwrap();
         assert!(!old.lossless_default_applied);
-        assert!(old.gradients && !Settings::default().gradients, "only a new Sharecrab starts without gradients");
         assert!(Settings::default().lossless_default_applied);
         assert!(!Settings::default().auto_jpeg);
     }

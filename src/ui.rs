@@ -5840,10 +5840,7 @@ mod pages {
             let what = if r.settings.is_some() { "settings and " } else { "" };
             let before = self.shared.settings().screenshots_root();
             if let Some(mut restored) = r.settings {
-                // Answered questions stay answered on this PC.
-                restored.sharex_import_asked = true;
-                // (An older backup doesn't know the switch.)
-                restored.search_pictures &= self.shared.settings().search_pictures;
+                restored.keep_from(&self.shared.settings());
                 self.edit(cx, |s| *s = restored);
             }
             let mut added = 0;
