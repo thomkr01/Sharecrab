@@ -3058,6 +3058,19 @@ mod tests {
         Editor::new(RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255])), None, None)
     }
 
+    /// Something was covered and a copy of it saved or uploaded: nothing is unsaved then, but it isn't the
+    /// picture as it was taken (whose window's title can hold what was covered).
+    #[test]
+    fn a_covered_picture_is_not_the_original() {
+        let mut e = Editor::new(RgbaImage::from_fn(40, 40, |x, _| image::Rgba([(x * 6) as u8, 90, 200, 255])), None, None);
+        let img = e.finish();
+        assert!(e.is_original(&img));
+        e.raster_op(Tool::Redact, Pos2::new(5.0, 5.0), Pos2::new(35.0, 35.0));
+        e.mark_saved();
+        let img = e.finish();
+        assert!(!e.unsaved() && !e.is_original(&img));
+    }
+
     /// The adjustments go on from the picture as it is: what was redacted, cut or undone stays so.
     #[test]
     fn adjustments_keep_what_was_done() {

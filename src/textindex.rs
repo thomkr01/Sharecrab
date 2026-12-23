@@ -621,6 +621,25 @@ mod tests {
         assert!(!p.1.is_on() && !p.anywhere("secret") && !p.anywhere("stays"));
     }
 
+    /// A new capture comes while the files of the others are looked at: its window can't be read again.
+    #[test]
+    fn a_capture_during_a_check_keeps_its_window() {
+        let p = Place::new();
+        p.read(1, "a.png", "stays");
+        let lock = p.1.lock();
+        std::thread::scope(|s| {
+            let check = s.spawn(|| p.1.check());
+            // (It has looked at the history by then, and waits for the lock.)
+            std::thread::sleep(Duration::from_secs(1));
+            let path = p.picture(2, "b.png");
+            p.1.append([Line { id: 2, time: time(Path::new(&path)).unwrap(), text: None, window: "app new".into() }].into_iter()).unwrap();
+            drop(lock);
+            // (On a very busy PC it has given up: then nothing is taken away either.)
+            let _ = check.join().unwrap();
+        });
+        assert!(p.anywhere("app new") && p.anywhere("stays"));
+    }
+
     #[test]
     fn switched_off() {
         let p = Place::new();
