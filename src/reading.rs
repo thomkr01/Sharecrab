@@ -1,5 +1,6 @@
 //! Windows' reader of video files, with the decoder here for the H.264 that Windows doesn't decode right.
 
+use crate::marks::{h264_says, starts_inside, units};
 use crate::playback::Timed;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -39,34 +40,11 @@ unsafe fn bytes(sample: &IMFSample) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-/// What's between the start codes.
-fn units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let starts: Vec<usize> = data.windows(3).enumerate().filter(|w| w.1 == [0, 0, 1]).map(|w| w.0).collect();
-    let ends: Vec<usize> = starts.iter().skip(1).copied().chain([data.len()]).collect();
-    starts.into_iter().zip(ends).map(|(from, to)| {
-        let unit = &data[from + 3..to];
-        &unit[..unit.iter().rposition(|b| *b != 0).map_or(0, |n| n + 1)]
-    })
-}
-
 /// The start of an H.264 file, which says how its pictures are stored.
 pub unsafe fn h264_head(stored: &IMFMediaType) -> Option<Vec<u8>> {
     let mut head = vec![0; stored.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()? as usize];
     stored.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut head, None).ok()?;
     Some(head)
-}
-
-pub fn first_unit(head: &[u8]) -> Option<&[u8]> {
-    units(head).find(|u| u.first().is_some_and(|b| b & 0x1F == 7))
-}
-
-pub fn h264_says(head: &[u8]) -> Option<rusty_h264_decoder::StreamInfo> {
-    rusty_h264_decoder::StreamInfo::parse(first_unit(head)?).ok()
-}
-
-/// Whether columns on the left or rows at the top aren't shown.
-fn starts_inside(head: &[u8]) -> bool {
-    first_unit(head).is_some_and(|u| rusty_h264_decoder::Sps::parse(&crate::marks::unescaped(&u[1..])).is_ok_and(|s| s.frame_crop_left + s.frame_crop_top > 0))
 }
 
 impl Own {

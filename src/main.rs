@@ -144,6 +144,9 @@ mod upload;
 mod videothumb;
 #[cfg(test)]
 mod oddvideos;
+#[cfg(test)]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod testvideos;
 mod videoedit;
 mod vidtools;
 mod waves;

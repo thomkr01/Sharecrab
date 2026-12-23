@@ -216,6 +216,33 @@ pub fn vp9_size(picture: &[u8]) -> Option<(u32, u32)> {
     vp9(picture)?.1
 }
 
+/// What's between the start codes. (Only Windows gives H.264 that way.)
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let starts: Vec<usize> = data.windows(3).enumerate().filter(|w| w.1 == [0, 0, 1]).map(|w| w.0).collect();
+    let ends: Vec<usize> = starts.iter().skip(1).copied().chain([data.len()]).collect();
+    starts.into_iter().zip(ends).map(|(from, to)| {
+        let unit = &data[from + 3..to];
+        &unit[..unit.iter().rposition(|b| *b != 0).map_or(0, |n| n + 1)]
+    })
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn first_unit(head: &[u8]) -> Option<&[u8]> {
+    units(head).find(|u| u.first().is_some_and(|b| b & 0x1F == 7))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn h264_says(head: &[u8]) -> Option<rusty_h264_decoder::StreamInfo> {
+    rusty_h264_decoder::StreamInfo::parse(first_unit(head)?).ok()
+}
+
+/// Whether columns on the left or rows at the top aren't shown.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn starts_inside(head: &[u8]) -> bool {
+    first_unit(head).is_some_and(|u| rusty_h264_decoder::Sps::parse(&unescaped(&u[1..])).is_ok_and(|s| s.frame_crop_left + s.frame_crop_top > 0))
+}
+
 /// The shape of pixels that the first unit of an H.264 file says.
 pub fn h264_shape(unit: &[u8]) -> Option<(u32, u32)> {
     let d = unescaped(unit.get(1..)?);

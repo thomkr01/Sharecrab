@@ -344,13 +344,7 @@ pub fn clean_file(path: &Path) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-        let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
-        v.extend_from_slice(kind);
-        v.extend_from_slice(body);
-        v
-    }
+    use crate::testvideos::boxed;
 
     /// Where each track starts to play, in both sizes of the boxes; nothing said or no MP4: at 0.
     #[test]

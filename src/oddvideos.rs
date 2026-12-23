@@ -2,113 +2,14 @@
 
 use crate::convert;
 use crate::icons::Room;
-use crate::playback::{tests::*, Output, View};
+use crate::playback::{tests::from_card, Output, View};
 use crate::rec_native::mf;
+use crate::testvideos::*;
 use crate::vidtools;
 use std::path::{Path, PathBuf};
-use symphonia::core::codecs::{audio::well_known::CODEC_ID_AAC, video::well_known::CODEC_ID_H264, CodecParameters};
-
-/// An EBML element: what MKV and WebM files are made of.
-fn el(id: u32, body: &[u8]) -> Vec<u8> {
-    let mut out: Vec<u8> = id.to_be_bytes().into_iter().skip_while(|b| *b == 0).collect();
-    out.extend((body.len() as u64 | 1 << 56).to_be_bytes());
-    out.extend(body);
-    out
-}
-
-fn num(id: u32, v: u64) -> Vec<u8> {
-    el(id, &v.to_be_bytes())
-}
-
-fn real(id: u32, v: f64) -> Vec<u8> {
-    el(id, &v.to_be_bytes())
-}
-
-/// A track for `mkv`: what it is, and its packets with their times in milliseconds.
-struct Track {
-    head: Vec<u8>,
-    /// H.264's description of the pictures, as it's put before a picture.
-    first: Vec<u8>,
-    packets: Vec<(i64, Vec<u8>)>,
-}
-
-/// The tracks of a file as they're stored there, each video track with `more` in its description of the picture.
-fn stored(file: &Path, more: &[u8]) -> Vec<Track> {
-    use symphonia::core::{formats::probe::Hint, io::MediaSourceStream};
-    let source = MediaSourceStream::new(Box::new(std::fs::File::open(file).unwrap()), Default::default());
-    let mut reader = symphonia::default::get_probe().probe(&Hint::new(), source, Default::default(), Default::default()).unwrap();
-    let mut out = Vec::new();
-    for t in reader.tracks() {
-        let mut inline = Vec::new();
-        let head = match t.codec_params.as_ref().unwrap() {
-            CodecParameters::Video(v) => {
-                let h264 = v.codec == CODEC_ID_H264;
-                let first = v.extra_data.first().map(|e| e.data.to_vec()).filter(|_| h264);
-                // (One of each, with lengths of 2 bytes there and of 4 bytes in a packet.)
-                if let Some(d) = &first {
-                    let long = usize::from(d[6]) << 8 | usize::from(d[7]);
-                    for unit in [&d[6..8 + long], &d[9 + long..]] {
-                        inline.extend([0, 0]);
-                        inline.extend(unit);
-                    }
-                }
-                let (w, h) = (v.width.unwrap(), v.height.unwrap());
-                let look = [num(0xB0, w.into()), num(0xBA, h.into()), more.to_vec()].concat();
-                [num(0x83, 1), el(0x86, if h264 { b"V_MPEG4/ISO/AVC" } else { b"V_VP9" }), first.map_or(Vec::new(), |f| el(0x63A2, &f)), el(0xE0, &look)].concat()
-            }
-            CodecParameters::Audio(a) => {
-                assert_eq!(a.codec, CODEC_ID_AAC);
-                let sound = [real(0xB5, 48_000.), num(0x9F, 2)].concat();
-                [num(0x83, 2), el(0x86, b"A_AAC"), el(0x63A2, a.extra_data.as_ref().unwrap()), el(0xE1, &sound)].concat()
-            }
-            _ => panic!("another kind of track"),
-        };
-        out.push((t.id, t.time_base.unwrap(), Track { head, first: inline, packets: Vec::new() }));
-    }
-    while let Ok(Some(p)) = reader.next_packet() {
-        let (_, clock, track) = out.iter_mut().find(|t| t.0 == p.track_id).unwrap();
-        track.packets.push(((clock.calc_time_saturating(p.pts).as_secs_f64() * 1000.).round() as i64, p.data.to_vec()));
-    }
-    out.into_iter().map(|t| t.2).collect()
-}
-
-/// An MKV file of these tracks, with 30 pictures a second. (Every packet is marked as a key picture.)
-fn mkv(file: &Path, tracks: &[Track]) {
-    let last = tracks.iter().flat_map(|t| &t.packets).map(|p| p.0).max().unwrap();
-    mkv_with(file, tracks, last as f64 + 33., false);
-}
-
-/// One that says it's `long` milliseconds. Only with an `index` can Windows jump in it.
-fn mkv_with(file: &Path, tracks: &[Track], long: f64, index: bool) {
-    let mut all: Vec<(i64, usize, &[u8])> = tracks.iter().enumerate().flat_map(|(n, t)| t.packets.iter().map(move |p| (p.0, n, &p.1[..]))).collect();
-    all.sort_by_key(|p| p.0);
-    let head: Vec<u8> = tracks.iter().enumerate().flat_map(|(n, t)| el(0xAE, &[num(0xD7, n as u64 + 1), num(0x73C5, n as u64 + 1), num(0x9C, 0), num(0x23_E383, 33_333_333), t.head.clone()].concat())).collect();
-    let mut body = [el(0x1549_A966, &[num(0x2A_D7B1, 1_000_000), real(0x4489, long), el(0x4D80, b"test"), el(0x5741, b"test")].concat()), el(0x1654_AE6B, &head)].concat();
-    let (mut clusters, mut starts) = (Vec::new(), Vec::new());
-    for part in all.chunk_by(|a, b| a.0 / 1000 == b.0 / 1000) {
-        let start = part[0].0;
-        let blocks: Vec<u8> = part.iter().flat_map(|(t, n, data)| el(0xA3, &[&[0x81 + *n as u8][..], &((t - start) as i16).to_be_bytes(), &[0x80], data].concat())).collect();
-        starts.push((start as u64, clusters.len() as u64));
-        clusters.extend(el(0x1F43_B675, &[num(0xE7, start as u64), blocks].concat()));
-    }
-    if index {
-        // (It comes before what it names the places of. Its size is the same with any place.)
-        let cues = |first: u64| el(0x1C53_BB6B, &starts.iter().flat_map(|(t, at)| el(0xBB, &[num(0xB3, *t), el(0xB7, &[num(0xF7, 1), num(0xF1, first + at)].concat())].concat())).collect::<Vec<_>>());
-        body.extend(cues((body.len() + cues(0).len()) as u64));
-    }
-    body.extend(clusters);
-    let first = [num(0x4286, 1), num(0x42F7, 1), num(0x42F2, 4), num(0x42F3, 8), el(0x4282, b"matroska"), num(0x4287, 4), num(0x4285, 2)].concat();
-    std::fs::write(file, [el(0x1A45_DFA3, &first), el(0x1853_8067, &body)].concat()).unwrap();
-}
-
-fn as_mkv(file: &Path, more: &[u8]) -> PathBuf {
-    let to = file.with_extension("mkv");
-    mkv(&to, &stored(file, more));
-    to
-}
 
 /// The pictures of a file as B,G,R,X, each way they are read.
-fn seen(file: &Path) -> Vec<(&'static str, Vec<(f64, u32, u32, Vec<u8>)>)> {
+fn seen(file: &Path) -> Vec<(&'static str, Vec<Seen>)> {
     let mut all = Vec::new();
     let mut way = |name: &'static str, run: &dyn Fn(&mut dyn FnMut(f64, Output) -> bool) -> Result<(), String>| {
         let mut pictures = Vec::new();
@@ -145,14 +46,6 @@ fn made(file: &Path, format: convert::Format, width: u32) -> PathBuf {
     println!("{format:?}: {said:?}");
     to
 }
-
-/// The colour at a place given in thousandths of the sides.
-fn at((_, w, h, px): &(f64, u32, u32, Vec<u8>), x: u32, y: u32) -> [u8; 3] {
-    let p = &px[((h * y / 1000 * w + w * x / 1000) * 4) as usize..][..3];
-    [p[2], p[1], p[0]]
-}
-
-const THREE: [[u8; 3]; 3] = [[200, 80, 60], [60, 160, 80], [50, 70, 190]];
 
 /// When the sound of a file is loud, in seconds, by the place each piece is given.
 fn loud(file: &Path) -> Vec<(f64, f64)> {
@@ -310,26 +203,6 @@ fn a_full_drive_is_said_first() {
     assert_eq!(left, 2);
 }
 
-/// The pictures of these files one after the other in one file.
-fn joined(files: &[PathBuf]) -> PathBuf {
-    let mut all: Vec<Track> = Vec::new();
-    for file in files {
-        for mut t in stored(file, &[]) {
-            let after = all.first().map_or(0, |a| a.packets.last().unwrap().0 + 33);
-            for p in &mut t.packets {
-                p.0 += after;
-                p.1.splice(..0, t.first.clone());
-            }
-            if after == 0 { all.push(t) } else { all[0].packets.extend(t.packets) }
-        }
-        std::fs::remove_file(file).unwrap();
-    }
-    let to = temp("joined").with_extension("mkv");
-    let last = all[0].packets.last().unwrap().0;
-    mkv_with(&to, &all, last as f64 + 33., true);
-    to
-}
-
 /// All pictures are there, whole and in their colours: played in their own size, and in what is made of
 /// them in the largest one, with black beside one of another shape.
 #[test]
@@ -352,7 +225,7 @@ fn a_video_can_change_its_size() {
         });
         let file = joined(&parts);
         let largest = sizes[usize::from(sizes[1].0 * sizes[1].1 > sizes[0].0 * sizes[0].1)];
-        let check = |what: &str, pictures: &[(f64, u32, u32, Vec<u8>)], all: Option<(u32, u32)>| {
+        let check = |what: &str, pictures: &[Seen], all: Option<(u32, u32)>| {
             let what = format!("{sizes:?} {vp9} {what}");
             // (The graphics card's converter learns of a new size late: its first picture is still made
             // in the old one, and up to two are lost.)
@@ -507,19 +380,6 @@ fn beside(file: &Path, parts: &[PathBuf]) {
         }
         out.Finalize().unwrap();
     }
-}
-
-/// Every track's marks, in the file's order.
-fn set_marks(file: &Path, marks: &[[i32; 4]]) {
-    let mut d = std::fs::read(file).unwrap();
-    let places: Vec<usize> = (0..d.len() - 4).filter(|&i| &d[i..i + 4] == b"tkhd").collect();
-    for (at, m) in places.iter().zip(marks) {
-        let at = at + 4 + if d[at + 4] == 1 { 52 } else { 40 };
-        for (n, v) in [m[0], m[1], 0, m[2], m[3]].into_iter().enumerate() {
-            d[at + n * 4..][..4].copy_from_slice(&(v << 16).to_be_bytes());
-        }
-    }
-    std::fs::write(file, d).unwrap();
 }
 
 /// Marks that say how pictures become upright: mirrored ones, those of the first of two picture tracks

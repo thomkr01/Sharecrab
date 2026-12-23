@@ -2045,7 +2045,7 @@ pub(crate) mod mf {
     /// How wide and how high each pixel of a video is: most are square.
     unsafe fn pixel_shape(reader: &IMFSourceReader, stream: u32, marks: &crate::marks::Marks) -> (u32, u32) {
         let Ok(stored) = reader.GetNativeMediaType(stream, 0) else { return (1, 1) };
-        let header = || crate::marks::h264_shape(crate::reading::first_unit(&crate::reading::h264_head(&stored)?)?);
+        let header = || crate::marks::h264_shape(crate::marks::first_unit(&crate::reading::h264_head(&stored)?)?);
         marks.shape.or(Some(windows_shape(&stored)).filter(|s| *s != (1, 1))).or_else(header).unwrap_or((1, 1))
     }
 
@@ -2062,7 +2062,7 @@ pub(crate) mod mf {
     }
 
     unsafe fn h264_header(stored: &IMFMediaType) -> Option<rusty_h264_decoder::StreamInfo> {
-        crate::reading::h264_says(&crate::reading::h264_head(stored)?)
+        crate::marks::h264_says(&crate::reading::h264_head(stored)?)
     }
 
     /// No other frame rate than the file's own pictures. The graphics card's converter makes as many

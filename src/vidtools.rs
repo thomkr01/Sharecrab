@@ -1011,6 +1011,7 @@ pub(crate) mod playback {
     #[cfg(test)]
     pub(crate) mod tests {
         use super::*;
+        use crate::testvideos::*;
 
         /// A still screen gets a picture every half second. Close to the end, the last one is shown.
         #[test]
@@ -1069,271 +1070,6 @@ pub(crate) mod playback {
                 }
             }
             let _ = std::fs::remove_file(&file);
-        }
-
-        /// Colours side by side, stored with `matrix` (1: BT.709, 6: BT.601, 2: it doesn't say), which
-        /// is `k`, and maybe in full range.
-        #[derive(Clone, Copy)]
-        pub(crate) struct Look<'a> {
-            pub colours: &'a [[u8; 3]],
-            pub matrix: u32,
-            pub k: (f64, f64),
-            pub full: bool,
-        }
-
-        #[derive(Clone, Copy)]
-        pub(crate) struct Kind {
-            pub bits: u32,
-            /// Interlaced: each picture is stored as its odd and its even rows.
-            pub fields: bool,
-            /// Pairs of rows at the bottom that aren't shown, which are white.
-            pub hidden: u32,
-            /// Pairs of columns on the left and of rows at the top that aren't shown, white too.
-            pub before: u32,
-            pub sound: bool,
-            /// How wide and how high each pixel is, and whether the file itself says it, too.
-            pub shape: ((u32, u32), bool),
-            /// Only the first picture is one where decoding can begin, though the file says it of all.
-            /// Every second one is only said to be the same as the one before.
-            pub one_start: bool,
-        }
-        pub(crate) const PLAIN: Kind = Kind { bits: 8, fields: false, hidden: 0, before: 0, sound: false, shape: ((1, 1), true), one_start: false };
-
-        /// An H.264 file of a still picture with exactly these colours in it.
-        fn exact_video(file: &Path, w: u32, h: u32, colours: &[[u8; 3]], matrix: u32, k: (f64, f64), full: bool) {
-            exact_pictures(file, w, h, PLAIN, &[Look { colours, matrix, k, full }; 3]);
-        }
-
-        /// An H.264 file of these pictures, 30 a second (unpacked blocks, nothing lost).
-        pub(crate) fn exact_pictures(file: &Path, w: u32, h: u32, kind: Kind, looks: &[Look]) {
-            struct Bits(Vec<u8>, u32);
-            impl Bits {
-                fn put(&mut self, v: u32, n: u32) {
-                    for i in (0..n).rev() {
-                        if self.1 % 8 == 0 {
-                            self.0.push(0);
-                        }
-                        *self.0.last_mut().unwrap() |= ((v >> i & 1) as u8) << (7 - self.1 % 8);
-                        self.1 += 1;
-                    }
-                }
-                fn ue(&mut self, v: u32) {
-                    let n = 32 - (v + 1).leading_zeros();
-                    self.put(0, n - 1);
-                    self.put(v + 1, n);
-                }
-                /// With a start code, and what looks like one inside broken up.
-                fn nal(mut self, head: u8) -> Vec<u8> {
-                    self.put(1, 1);
-                    let mut out = vec![0, 0, 0, 1, head];
-                    let mut zeros = 0;
-                    for b in self.0 {
-                        if zeros == 2 && b <= 3 {
-                            out.push(3);
-                            zeros = 0;
-                        }
-                        zeros = if b == 0 { zeros + 1 } else { 0 };
-                        out.push(b);
-                    }
-                    out
-                }
-            }
-            let new = || Bits(Vec::new(), 0);
-            let parts = 1 + kind.fields as u32;
-            let head = |look: &Look| {
-                let mut sps = new();
-                let profile = if kind.bits > 8 { [110, 0, 51] } else if kind.fields { [77, 0, 51] } else { [66, 0xC0, 51] };
-                profile.iter().for_each(|&v| sps.put(v, 8));
-                sps.ue(0);
-                if kind.bits > 8 {
-                    [1, kind.bits - 8, kind.bits - 8].iter().for_each(|&v| sps.ue(v));
-                    sps.put(0, 2);
-                }
-                [0, 2, 1].iter().for_each(|&v| sps.ue(v));
-                sps.put(0, 1);
-                [w / 16 - 1, h / 16 / parts - 1].iter().for_each(|&v| sps.ue(v));
-                // Whole pictures or fields, the crop, then what it says about its colours.
-                if kind.fields { sps.put(0b001, 3) } else { sps.put(0b11, 2) }
-                sps.put((kind.hidden + kind.before > 0) as u32, 1);
-                if kind.hidden + kind.before > 0 {
-                    [kind.before, 0, kind.before, kind.hidden].iter().for_each(|&v| sps.ue(v));
-                }
-                let ((x, y), _) = kind.shape;
-                sps.put(1, 1);
-                if x == y { sps.put(0, 1) } else { [(1, 1), (255, 8), (x, 16), (y, 16)].iter().for_each(|&(v, n)| sps.put(v, n)) }
-                sps.put(0b01, 2);
-                sps.put(5, 3);
-                sps.put(look.full as u32, 1);
-                sps.put(1, 1);
-                [look.matrix; 3].iter().for_each(|&v| sps.put(v, 8));
-                sps.put(0, 6);
-                let mut pps = new();
-                [0, 0].iter().for_each(|&v| pps.ue(v));
-                pps.put(0, 2);
-                [0, 0, 0].iter().for_each(|&v| pps.ue(v));
-                pps.put(0, 3);
-                [0, 0, 0].iter().for_each(|&v| pps.ue(v));
-                pps.put(0, 3);
-                [sps.nal(0x67), pps.nal(0x68)].concat()
-            };
-            let slice = |look: &Look, n: u32, part: u32| {
-                let Look { colours, full, .. } = *look;
-                let mut slice = new();
-                if kind.one_start && n % 2 == 1 {
-                    [0, 5, 0].iter().for_each(|&v| slice.ue(v));
-                    slice.put(n % 16, 4);
-                    slice.put(0, 3);
-                    [0, w / 16 * (h / 16)].iter().for_each(|&v| slice.ue(v));
-                    return slice.nal(0x61);
-                }
-                let first = part == 0 && (n == 0 || !kind.one_start);
-                [0, 7, 0].iter().for_each(|&v| slice.ue(v));
-                slice.put(if kind.one_start { n % 16 } else { 0 }, 4);
-                if kind.fields {
-                    slice.put(0b10 | part, 2);
-                }
-                // (Only the first part needs no earlier one.)
-                if first {
-                    slice.ue(n % 2);
-                }
-                slice.put(0, 1 + first as u32);
-                slice.ue(0);
-                let (kr, kb) = look.k;
-                let yuv: Vec<[u32; 3]> = colours
-                    .iter()
-                    .map(|c| {
-                        let [r, g, b] = c.map(|v| v as f64 / 255.);
-                        let y = kr * r + (1. - kr - kb) * g + kb * b;
-                        let (u, v) = ((b - y) / (2. - 2. * kb), (r - y) / (2. - 2. * kr));
-                        let (low, ys, cs) = if full { (0., 255., 255.) } else { (16., 219., 224.) };
-                        let more = (1 << (kind.bits - 8)) as f64;
-                        [low + ys * y, 128. + cs * u, 128. + cs * v].map(|v| ((v * more).round() as u32).min((1 << kind.bits) - 1))
-                    })
-                    .collect();
-                for mb in 0..w / 16 * (h / 16 / parts) {
-                    let c = yuv[((mb % (w / 16)) as usize * colours.len()) / (w / 16) as usize];
-                    slice.ue(25);
-                    while slice.1 % 8 != 0 {
-                        slice.put(0, 1);
-                    }
-                    let below = |i: usize, n: usize| kind.hidden > 0 && mb / (w / 16) == h / 16 - 1 && n == 256 && i / 16 >= 16 - 2 * kind.hidden as usize;
-                    let above = |i: usize, n: usize| n == 256 && (mb % (w / 16) == 0 && i % 16 < 2 * kind.before as usize || mb < w / 16 && i / 16 < 2 * kind.before as usize);
-                    for (v, n) in c.into_iter().zip([256, 64, 64]) {
-                        if kind.hidden + kind.before > 0 {
-                            (0..n).for_each(|i| slice.put(if below(i, n) || above(i, n) { 235 } else { v }, 8));
-                            continue;
-                        }
-                        if kind.bits > 8 {
-                            (0..n).for_each(|_| slice.put(v, kind.bits));
-                            continue;
-                        }
-                        slice.0.extend(std::iter::repeat_n(v as u8, n));
-                        slice.1 += n as u32 * 8;
-                    }
-                }
-                slice.nal(if first { 0x65 } else { 0x61 })
-            };
-            let pictures: Vec<Vec<u8>> = looks
-                .iter()
-                .enumerate()
-                .map(|(i, look)| {
-                    let mut data = head(look);
-                    (0..parts).for_each(|part| data.extend(slice(look, i as u32, part)));
-                    data
-                })
-                .collect();
-            store(file, (w - 2 * kind.before, h - 2 * parts * (kind.hidden + kind.before)), kind, &head(&looks[0]), &pictures);
-        }
-
-        /// The pictures with their start codes as an MP4. `head` is what describes them.
-        #[cfg(target_os = "linux")]
-        fn store(file: &Path, shown: (u32, u32), kind: Kind, head: &[u8], pictures: &[Vec<u8>]) {
-            use crate::{mp4file::*, sys::mf::Voice};
-            let units = |data: &[u8]| -> Vec<Vec<u8>> {
-                let starts: Vec<usize> = data.windows(4).enumerate().filter(|(_, b)| *b == [0, 0, 0, 1]).map(|(i, _)| i).chain([data.len()]).collect();
-                starts.windows(2).map(|s| data[s[0] + 4..s[1]].to_vec()).collect()
-            };
-            let sets = units(head);
-            let config = avc_config(&sets[..1], &sets[1..]).unwrap();
-            let mut entry = video_entry(b"avc1", &config, (shown.0 as u16, shown.1 as u16), None);
-            if let ((x, y), true) = kind.shape {
-                entry.extend(sized(b"pasp", &[&x.to_be_bytes(), &y.to_be_bytes()]));
-                let long = entry.len() as u32;
-                entry[..4].copy_from_slice(&long.to_be_bytes());
-            }
-            let mut sound = kind.sound.then(Voice::new);
-            let mut tracks = vec![Holds::Copied(Copied { sound: false, clock: CLOCK, entries: vec![entry], seen: upright((shown.0 as u16, shown.1 as u16)), plain: None })];
-            tracks.extend(sound.as_ref().map(Voice::holds));
-            let mut to = Mp4::new(std::fs::File::create(file).unwrap(), tracks).unwrap();
-            for picture in pictures {
-                let data: Vec<u8> = units(picture).iter().flat_map(|u| [&(u.len() as u32).to_be_bytes()[..], u].concat()).collect();
-                to.add(0, &data, CLOCK / 30, true).unwrap();
-                if let Some(sound) = &mut sound {
-                    sound.put(&[0; 1600 * 2]).unwrap();
-                    sound.give(1, &mut to).unwrap();
-                }
-            }
-            if let Some(sound) = &mut sound {
-                sound.end(1, &mut to).unwrap();
-            }
-            to.finish().unwrap();
-        }
-
-        /// The pictures with their start codes as an MP4. `head` is what describes them.
-        #[cfg(windows)]
-        fn store(file: &Path, shown: (u32, u32), kind: Kind, head: &[u8], pictures: &[Vec<u8>]) {
-            use windows::Win32::Media::MediaFoundation::*;
-            unsafe {
-                let t = MFCreateMediaType().unwrap();
-                t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
-                t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).unwrap();
-                t.SetUINT64(&MF_MT_FRAME_SIZE, (shown.0 as u64) << 32 | shown.1 as u64).unwrap();
-                t.SetUINT64(&MF_MT_FRAME_RATE, 30 << 32 | 1).unwrap();
-                if let ((x, y), true) = kind.shape {
-                    t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, u64::from(x) << 32 | u64::from(y)).unwrap();
-                }
-                t.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, head).unwrap();
-                let out = MFCreateSinkWriterFromURL(&windows::core::HSTRING::from(file.as_os_str()), None, None).unwrap();
-                let stream = out.AddStream(&t).unwrap();
-                out.SetInputMediaType(stream, &t, None).unwrap();
-                let sound = kind.sound.then(|| {
-                    let [aac, pcm] = [(MFAudioFormat_AAC, 24_000), (MFAudioFormat_PCM, 192_000)].map(|(form, bytes)| {
-                        let t = MFCreateMediaType().unwrap();
-                        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).unwrap();
-                        t.SetGUID(&MF_MT_SUBTYPE, &form).unwrap();
-                        for (key, value) in [(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000), (MF_MT_AUDIO_NUM_CHANNELS, 2), (MF_MT_AUDIO_BITS_PER_SAMPLE, 16), (MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes)] {
-                            t.SetUINT32(&key, value).unwrap();
-                        }
-                        t
-                    });
-                    pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4).unwrap();
-                    let stream = out.AddStream(&aac).unwrap();
-                    out.SetInputMediaType(stream, &pcm, None).unwrap();
-                    stream
-                });
-                out.BeginWriting().unwrap();
-                let write = |stream: u32, i: usize, data: &[u8]| {
-                    let buf = MFCreateMemoryBuffer(data.len() as u32).unwrap();
-                    let mut p = std::ptr::null_mut();
-                    buf.Lock(&mut p, None, None).unwrap();
-                    std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
-                    buf.Unlock().unwrap();
-                    buf.SetCurrentLength(data.len() as u32).unwrap();
-                    let s = MFCreateSample().unwrap();
-                    s.AddBuffer(&buf).unwrap();
-                    s.SetSampleTime(i as i64 * 333_333).unwrap();
-                    s.SetSampleDuration(333_333).unwrap();
-                    s.SetUINT32(&MFSampleExtension_CleanPoint, 1).unwrap();
-                    out.WriteSample(stream, &s).unwrap();
-                };
-                for (i, data) in pictures.iter().enumerate() {
-                    write(stream, i, data);
-                    if let Some(sound) = sound {
-                        write(sound, i, &[0; 1600 * 4]);
-                    }
-                }
-                out.Finalize().unwrap();
-            }
         }
 
         /// (Nothing stays on the graphics card here.)
@@ -1431,34 +1167,16 @@ pub(crate) mod playback {
             assert!(wrong.is_empty(), "{wrong:#?}");
         }
 
-        pub(crate) const RED: [[u8; 3]; 1] = [[200, 80, 60]];
-        pub(crate) const HD: Look = Look { colours: &RED, matrix: 1, k: (0.2126, 0.0722), full: false };
-
-        pub(crate) fn temp(name: &str) -> std::path::PathBuf {
-            std::env::temp_dir().join(format!("sharecrab-{name}-{}.mp4", crate::naming::random_u64()))
-        }
-
         /// The size and the largest difference to a colour.
         fn off(out: &Output, colour: [u8; 3]) -> Option<((u32, u32), u8)> {
             let (w, px) = match out {
                 Output::Picture { width, bgra, .. } => (*width, bgra.clone()),
+                #[cfg(windows)]
                 Output::Card(p) => from_card(p),
                 _ => return None,
             };
             let worst = px.chunks_exact(4).flat_map(|p| (0..3).map(|c| p[2 - c].abs_diff(colour[c]))).max()?;
             Some(((w, px.len() as u32 / 4 / w), worst))
-        }
-
-        /// Marks a file's pictures as stored turned, as phones do.
-        pub(crate) fn mark(file: &Path, turn: u8) {
-            let mut d = std::fs::read(file).unwrap();
-            let at = d.windows(4).position(|b| b == b"tkhd").unwrap() + 4;
-            let at = at + if d[at] == 1 { 52 } else { 40 };
-            let [a, b, c, e] = [[1, 0, 0, 1], [0, 1, -1, 0], [-1, 0, 0, -1], [0, -1, 1, 0]][turn as usize].map(|v: i32| v << 16);
-            for (n, v) in [a, b, 0, c, e].into_iter().enumerate() {
-                d[at + n * 4..][..4].copy_from_slice(&v.to_be_bytes());
-            }
-            std::fs::write(file, d).unwrap();
         }
 
         /// Videos that phones store turned are upright wherever they're shown and in all that is
@@ -1622,8 +1340,8 @@ pub(crate) mod playback {
         }
 
         /// A graphics card that can't decode: the pictures come through memory.
-        #[cfg(windows)]
         #[test]
+        #[cfg(windows)]
         fn a_card_that_cannot_decode_is_left_out() {
             use crate::rec_native::mf;
             use windows::Win32::{Foundation::HMODULE, Graphics::Direct3D::D3D_DRIVER_TYPE_WARP, Graphics::Direct3D11::*};
@@ -1697,8 +1415,8 @@ pub(crate) mod playback {
 
         /// The graphics card makes pictures the size they're shown, also when that changes, and with
         /// rows that aren't shown. No edge gets another colour.
-        #[cfg(windows)]
         #[test]
+        #[cfg(windows)]
         fn pictures_come_as_large_as_the_window() {
             use crate::{icons::Room, rec_native::mf};
             let _s = mf::Session::start().unwrap();
@@ -1747,8 +1465,8 @@ pub(crate) mod playback {
 
         /// A picture that was kept for the end of the video is read as it was made, also when the window
         /// has another size by then.
-        #[cfg(windows)]
         #[test]
+        #[cfg(windows)]
         fn a_kept_picture_keeps_its_size() {
             use crate::{icons::Room, rec_native::mf};
             let _s = mf::Session::start().unwrap();
@@ -1773,7 +1491,6 @@ pub(crate) mod playback {
         /// picture later on is left out, and the others keep their times.
         #[test]
         fn damaged_pictures_are_not_shown() {
-            let _s = crate::rec_native::mf::Session::start().unwrap();
             let file = temp("damaged");
             let damage = |which: &dyn Fn(usize) -> bool, at: usize| {
                 exact_pictures(&file, 320, 240, PLAIN, &[HD; 11]);
@@ -1803,7 +1520,6 @@ pub(crate) mod playback {
         /// Pictures that are lost in a damaged file take their times with them.
         #[test]
         fn lost_pictures_keep_no_time() {
-            let _s = crate::rec_native::mf::Session::start().unwrap();
             let file = temp("lost");
             // Each picture has a brightness of its own. The first ones come out after 16 others, and
             // damage before that would be for Windows.
@@ -1873,10 +1589,9 @@ pub(crate) mod playback {
         #[test]
         fn ten_bit_video_plays() {
             let file = temp("deep");
-            let _s = crate::rec_native::mf::Session::start().unwrap();
             exact_pictures(&file, 320, 240, Kind { bits: 10, ..PLAIN }, &[HD; 5]);
             let mut seen = Vec::new();
-            let played = play(&file, 0., |_, out| {
+            let played = play_for(&View::default(), &file, 0., |_, out| {
                 seen.extend(off(&out, RED[0]));
                 true
             });
@@ -1908,7 +1623,7 @@ pub(crate) mod playback {
                 let path = format!("tests/media/b-frames.{ext}");
                 let mut pts = Vec::new();
                 let mut samples = 0;
-                play(Path::new(&path), 0., |time, output| {
+                play_for(&View::default(), Path::new(&path), 0., |time, output| {
                     match output {
                         Output::Picture { width, height, bgra, .. } => {
                             assert_eq!((width, height), (160, 96));
@@ -1936,7 +1651,7 @@ pub(crate) mod playback {
         #[ignore = "requires local test clips as documented in README.md"]
         fn cancel_during_seek() {
             let mut calls = 0;
-            play(Path::new("tests/media/b-frames.mp4"), 0.7, |_, out| {
+            play_for(&View::default(), Path::new("tests/media/b-frames.mp4"), 0.7, |_, out| {
                 if matches!(out, Output::Progress) {
                     calls += 1;
                     return false;
