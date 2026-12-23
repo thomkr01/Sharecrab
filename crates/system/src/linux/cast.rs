@@ -40,6 +40,10 @@ pub fn can() -> bool {
 
 /// Can wait for the person, the first time and after a change of the screens.
 pub fn picture(screens: &[Screen], pointer: bool) -> Result<Vec<Picture>> {
+    let pointer = film::Pointer {
+        drawn: pointer,
+        told: false,
+    };
     let films = film::cast::films(screens, pointer)?;
     let picture = |(screen, film): (&Screen, film::cast::Cast)| {
         Ok(Picture {

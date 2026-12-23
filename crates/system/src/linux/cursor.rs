@@ -39,7 +39,7 @@ pub fn can() -> bool {
 pub fn place() -> Result<(i32, i32)> {
     let mut watching = Watching::new()?;
     let end = Instant::now() + LONGEST_WAIT;
-    while watching.told.at.is_none() {
+    while watching.at().is_none() {
         if !wayland::wait(&mut watching.queue, &mut watching.told, end)? {
             bail!("the desktop does not tell where the pointer is");
         }

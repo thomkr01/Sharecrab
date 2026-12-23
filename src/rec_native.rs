@@ -3227,6 +3227,7 @@ fn holders(tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D) -> u32 {
 
 /// Where the pointer's ring goes in a recording of the area at `origin` (its top-left corner),
 /// and whether a button is held; None without a highlight.
+#[cfg(windows)]
 pub(crate) fn ring_place(on: bool, origin: (i32, i32)) -> Option<((i32, i32), bool)> {
     if !on {
         return None;

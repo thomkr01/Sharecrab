@@ -74,7 +74,7 @@ pub(super) fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut C
         .child(video_quality(s, cx))
         .child(heading("While recording"))
         .child(toggle(cx, "record-cursor", "\u{E962}", "Show the mouse pointer", "In recordings.", s.record_cursor, |s, v| s.record_cursor = v))
-        .child(toggle(cx, "record-highlight", "\u{E7B3}", "Highlight the mouse pointer", "A yellow ring around it, orange while a button is held, so clicks can be followed.", s.record_highlight, |s, v| s.record_highlight = v))
+        .child(toggle(cx, "record-highlight", "\u{E7B3}", "Highlight the mouse pointer", crate::sys::words::RECORDING_RING, s.record_highlight, |s, v| s.record_highlight = v))
         .child(toggle(cx, "record-bar", "\u{E769}", "Recording bar", crate::sys::words::RECORDING_BAR, s.record_bar, |s, v| s.record_bar = v))
         .child(card("\u{E916}", "Start after", "A countdown before recording starts.", delay.boxed()))
         .child(card("\u{E71A}", "Stop by itself after", "Recordings end on their own after this long.", length.boxed()))

@@ -50,10 +50,10 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1 as OldCopies,
 };
 
-use super::{Film, Memory, Order};
+use super::{Film, Memory, Order, Pointer, mouse::Mouse};
 use crate::{
     Place, Screen,
-    system::{copy, wayland},
+    system::{copy, cursor, wayland},
 };
 
 /// The first picture comes at once.
@@ -63,7 +63,13 @@ pub fn can() -> bool {
     copy::can()
 }
 
-pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
+pub fn open(screens: &[Screen], pointer: Pointer) -> Result<Vec<Box<dyn Film>>> {
+    // Some do not tell, such as those whose graphics driver can't show the pointer by itself.
+    let told = pointer.told && {
+        let place = cursor::place();
+        place.inspect_err(|error| log::info!("no place of the pointer: {error:#}")).is_ok()
+    };
+    let pointer = Pointer { told, ..pointer };
     let open = |screen: &Screen| -> Result<Box<dyn Film>> {
         Ok(Box::new(Eye::new(screen, pointer)?))
     };
@@ -73,6 +79,9 @@ pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
 pub struct Eye {
     queue: EventQueue<Filming>,
     filming: Filming,
+    /// The pointer, if its place is wanted. Whether it is drawn into the pictures here.
+    mouse: Option<Mouse>,
+    draws: bool,
 }
 
 enum Way {
@@ -117,7 +126,10 @@ struct Filming {
 }
 
 impl Eye {
-    fn new(screen: &Screen, pointer: bool) -> Result<Self> {
+    fn new(screen: &Screen, pointer: Pointer) -> Result<Self> {
+        let mouse = pointer.told.then(|| Mouse::new(screen)).transpose()?;
+        let draws = pointer.drawn && mouse.is_some();
+        let pointer = pointer.drawn && !draws;
         let connection = Connection::connect_to_env()?;
         let (globals, queue) = registry_queue_init::<Filming>(&connection)?;
         let handle = queue.handle();
@@ -149,7 +161,11 @@ impl Eye {
             }
         };
         let shm = globals.bind(&handle, 1..=1, ())?;
-        Self::open(queue, shm, way, transform)
+        Ok(Self {
+            mouse,
+            draws,
+            ..Self::open(queue, shm, way, transform)?
+        })
     }
 
     /// The film of one window, whatever lies over it. `id` is the name that the compositor gives it.
@@ -209,7 +225,12 @@ impl Eye {
             new: None,
             ended: None,
         };
-        let mut eye = Self { queue, filming };
+        let mut eye = Self {
+            queue,
+            filming,
+            mouse: None,
+            draws: false,
+        };
         let end = Instant::now() + LONGEST_WAIT;
         while eye.filming.newest.is_none() {
             ensure!(Instant::now() < end, "the compositor sent no picture");
@@ -310,11 +331,30 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Windows {
 impl Film for Eye {
     fn look(&mut self) -> Result<Option<Instant>> {
         self.take_in(Duration::ZERO)?;
-        Ok(self.filming.new.take())
+        let new = self.filming.new.take();
+        let moved = self.mouse.as_mut().map(Mouse::look).transpose()?;
+        Ok(new.or((self.draws && moved == Some(true)).then(Instant::now)))
     }
 
     fn read(&mut self, part: Place, into: &mut [u8], stride: usize) -> Result<()> {
-        let filming = &self.filming;
+        self.filming.read(part, into, stride)?;
+        match &self.mouse {
+            Some(mouse) if self.draws => mouse.draw(part, into, stride),
+            _ => Ok(()),
+        }
+    }
+
+    fn pointer(&self) -> Option<((i32, i32), bool)> {
+        // (Its picture can be on this screen while its tip is not.)
+        let (across, down) = shown_size(self.filming.turned, self.filming.size);
+        let on = |at: &(i32, i32)| (0..across as i32).contains(&at.0) && (0..down as i32).contains(&at.1);
+        Some((self.mouse.as_ref()?.at().filter(on)?, false))
+    }
+}
+
+impl Filming {
+    fn read(&self, part: Place, into: &mut [u8], stride: usize) -> Result<()> {
+        let filming = self;
         let newest = filming.newest.context("there is no picture yet")?;
         let (_, order) = filming.format.context("there is no picture yet")?;
         let memory = Memory {
@@ -357,7 +397,7 @@ fn on_its_side(turned: Transform) -> bool {
     )
 }
 
-fn shown_size(turned: Transform, (width, height): (u32, u32)) -> (u32, u32) {
+pub(super) fn shown_size(turned: Transform, (width, height): (u32, u32)) -> (u32, u32) {
     if on_its_side(turned) {
         (height, width)
     } else {
@@ -366,7 +406,7 @@ fn shown_size(turned: Transform, (width, height): (u32, u32)) -> (u32, u32) {
 }
 
 /// Where a dot of the screen is in the picture that the compositor sent, which has this size.
-fn sent(turned: Transform, (width, height): (u32, u32), (x, y): (u32, u32)) -> (u32, u32) {
+pub(super) fn sent(turned: Transform, (width, height): (u32, u32), (x, y): (u32, u32)) -> (u32, u32) {
     let (right, bottom) = (width - 1, height - 1);
     match turned {
         Transform::_90 => (y, bottom - x),

@@ -151,7 +151,7 @@ pub fn ring_at(pressed: bool, scale: f32) -> Picture {
 }
 
 #[cfg(target_os = "linux")]
-pub use crate::sys::webcam::{cameras, pointer};
+pub use crate::sys::webcam::cameras;
 
 /// Where the pointer is on the screen and whether a mouse button is held.
 #[cfg(windows)]

@@ -11,6 +11,7 @@ use crate::overlays::recording::State;
 use crate::record::{self, Recording};
 use crate::settings::{Action, Settings};
 use crate::tasks::{self, Event, Shared};
+use sharecrab_linux::film::Pointer;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -120,8 +121,10 @@ pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: N
 
 fn start(shared: &Arc<Shared>, Planned { area, gif, info, .. }: Planned) {
     now().starting = true;
-    let cursor = shared.settings().record_cursor;
-    let started = film::prepare(crate::rec_native::recorded_area(area), cursor).map_err(|e| {
+    let settings = shared.settings();
+    let pointer = Pointer { drawn: settings.record_cursor, told: settings.record_highlight };
+    drop(settings);
+    let started = film::prepare(crate::rec_native::recorded_area(area), pointer).map_err(|e| {
         native::unread(&e);
         native::why_unread()
     });

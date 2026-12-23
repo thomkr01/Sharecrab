@@ -19,6 +19,7 @@ pub const SYSTEM: &str = "Windows";
 pub const PIN_TIP: &str = "Drag to move · scroll to zoom · double-click or Esc to close";
 pub const UPDATE_NOTIFIES: &str = "A Windows notification.";
 pub const UPDATES_UNSEEN: &str = "Installs unseen. Never during a recording. Tells you when you next open Sharecrab or start Windows.";
+pub const RECORDING_RING: &str = "A yellow ring around it, orange while a button is held, so clicks can be followed.";
 pub const RECORDING_BAR: &str = "A small bar with the time, pause and stop. Kept out of recordings and screenshots; not shown over fullscreen games.";
 pub const VIEWER_HOW: &str = "Open images and videos here. Turn on to choose file types in Windows. Turn off to remove the viewer from Open with.";
 pub const VIEWER_WHEN_INSTALLED: &str = "Open images and videos here. Install Sharecrab to use this switch for Windows defaults.";

@@ -4,7 +4,6 @@ use crate::capture::Rect;
 use crate::gpu::Yuv;
 use crate::webcam::{best_mode, CamPlan};
 use sharecrab_linux::camera::{self, Pixels, Shot};
-use sharecrab_linux::windows;
 use std::sync::atomic::AtomicBool;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
@@ -81,11 +80,6 @@ fn pixels(shot: &Shot, px: &mut Vec<u8>) -> Option<(u32, u32)> {
         out.copy_from_slice(&wide[..w * 4]);
     }
     Some((shot.width, shot.height))
-}
-
-/// Where the pointer is on the screen and whether a mouse button is held. Only X11 tells.
-pub fn pointer() -> Option<((i32, i32), bool)> {
-    windows::pointer().ok().map(|at| (at, false))
 }
 
 #[cfg(test)]

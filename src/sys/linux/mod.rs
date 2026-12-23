@@ -146,6 +146,7 @@ pub fn shows(name: &str) -> bool {
         "Take test versions too" | "Updates" | "When an update is found" => !install::is_packed(),
         // (A desktop that is filmed gives its pointer too.)
         "Show the mouse pointer" => film::can(),
+        "Highlight the mouse pointer" => sharecrab_linux::film::can_point() == sharecrab_linux::Can::Yes,
         "Network monitor" => ping::can(),
         "Print" => opener::can_print(),
         "Capture windows see-through, with their shadow" => composited(),

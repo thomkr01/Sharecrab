@@ -26,9 +26,10 @@ Linux.
 | Part | Functions |
 | --- | --- |
 | `screens` | `can()`, `list()`, `picture(pointer)`, `can_follow()`, `part(screen, place)` |
-| `film` | `can()`, `open(screens, pointer)`, then for each screen `look()` and `read(part, into, stride)` |
+| `film` | `can()`, `can_point()`, `open(screens, pointer)`, then for each screen `look()`, `read(part, into, stride)` and `pointer()` |
 | `behind` | `can()`, `Watch::new(window, around, waker)`, then `next()` |
 | `blur` | `can()` |
+| `sound` | `microphones()`, `listen(to)`, then `rate()` and `next(wait)`; `Speaker::new(rate, channels)`, `write(samples)`, `left()`, `empty()`, `pause(paused)` |
 | `camera` | `names()`, `read(name, best, stop, each)` |
 | `wheel` | `can()`, `Wheel::new(screen)`, `pointer()`, `point_at(x, y)`, `turn(steps, sideways)`, `held()` |
 | `outline` | `can()`, `Outline::new(screen, colours, thick)`, `show(part)` |
@@ -142,6 +143,11 @@ A film is the same sharing, kept open. PipeWire brings a picture only when
 something changed. The newest one stays in the desktop's memory and is copied
 when `read()` asks for it. A film ends with an error if the person stops the
 sharing or if the screen gets another size.
+
+A film can tell where the pointer is. For that the desktop shares the screens a
+second time, without reading their pictures, as it sends fewer of them when it
+tells the place too. Sway tells the place only of a pointer that it does not
+paint into the pictures, so the film draws the pointer itself.
 
 The portal knows an app by its `.desktop` file. The file must have the name
 `io.github.thomkr01.Sharecrab.desktop`, and it must be in

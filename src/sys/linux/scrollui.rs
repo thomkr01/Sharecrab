@@ -109,7 +109,7 @@ pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage, turned: Optio
 }
 
 fn film_of(screen: &Screen) -> Result<Box<dyn film::Film>, sharecrab_linux::Error> {
-    capture::asking(|| film::open(std::slice::from_ref(screen), false))?.pop().ok_or_else(|| sharecrab_linux::Error::msg("the screen isn't shared"))
+    capture::asking(|| film::open(std::slice::from_ref(screen), Default::default()))?.pop().ok_or_else(|| sharecrab_linux::Error::msg("the screen isn't shared"))
 }
 
 struct Scrolling<'a> {

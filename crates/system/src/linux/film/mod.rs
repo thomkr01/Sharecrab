@@ -7,7 +7,7 @@ use std::{sync::OnceLock, time::Instant};
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    NO_DESKTOP, Session,
+    NO_DESKTOP, Session, cursor,
     pixels::{self, Order},
     session,
 };
@@ -15,6 +15,7 @@ use crate::{Can, Place, Screen};
 
 pub mod cast;
 pub mod copy;
+mod mouse;
 pub mod x11;
 
 /// The film of one screen.
@@ -27,6 +28,32 @@ pub trait Film: Send {
     /// a pixel and `stride` bytes for a row. `part` is in the screen's own pixels
     /// and inside the screen.
     fn read(&mut self, part: Place, into: &mut [u8], stride: usize) -> Result<()>;
+
+    /// Where the pointer was at the last `look`, in the screen's own pixels, and whether a mouse
+    /// button was held. Only X11 tells about the buttons, and also about places outside the screen.
+    /// `None` if the pointer is not on this screen, or if the desktop does not tell.
+    fn pointer(&self) -> Option<((i32, i32), bool)>;
+}
+
+/// What a film does with the mouse pointer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pointer {
+    /// It is in the pictures.
+    pub drawn: bool,
+    /// [`Film::pointer`] tells where it is.
+    pub told: bool,
+}
+
+/// Whether a film can tell where the pointer is.
+pub fn can_point() -> Can {
+    static CAN: OnceLock<bool> = OnceLock::new();
+    // (Screen sharing brings the pointer beside the pictures.)
+    let ask = || session() == Some(Session::X11) || !copy::can() || cursor::can();
+    if can() == Can::Yes && *CAN.get_or_init(ask) {
+        Can::Yes
+    } else {
+        Can::No
+    }
 }
 
 pub fn can() -> Can {
@@ -46,10 +73,11 @@ pub fn is_asked_for() -> bool {
 }
 
 /// Films these screens, in this order. The first picture can take a moment.
-pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
+pub fn open(screens: &[Screen], pointer: Pointer) -> Result<Vec<Box<dyn Film>>> {
     ensure!(!screens.is_empty(), "no screen to film");
     match session().context(NO_DESKTOP)? {
-        Session::X11 => x11::open(screens, pointer),
+        // (It always tells the place.)
+        Session::X11 => x11::open(screens, pointer.drawn),
         Session::Wayland if is_asked_for() => cast::open(screens, pointer),
         Session::Wayland => copy::open(screens, pointer),
     }

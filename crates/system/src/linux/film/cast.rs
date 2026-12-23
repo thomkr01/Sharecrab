@@ -35,7 +35,7 @@ use pipewire::{
 };
 use rustix::time::{ClockId, clock_gettime};
 
-use super::{Film, Memory, Order, x11};
+use super::{Film, Memory, Order, Pointer, x11};
 use crate::{
     Picture, Place, Screen,
     system::{cast, pixels, wayland},
@@ -47,23 +47,37 @@ const LONGEST_WAIT: Duration = Duration::from_secs(3);
 const BESIDE_POINTER: Duration = Duration::from_millis(100);
 
 /// Can wait for the person, the first time and after a change of the screens.
-pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
+pub fn open(screens: &[Screen], pointer: Pointer) -> Result<Vec<Box<dyn Film>>> {
     let boxed = |film| Box::new(film) as Box<dyn Film>;
     Ok(films(screens, pointer)?.into_iter().map(boxed).collect())
 }
 
-pub fn films(screens: &[Screen], pointer: bool) -> Result<Vec<Cast>> {
-    let pointer = if pointer {
+pub fn films(screens: &[Screen], pointer: Pointer) -> Result<Vec<Cast>> {
+    let mode = if pointer.drawn {
         CursorMode::EMBEDDED
     } else {
         CursorMode::HIDDEN
     };
-    let (shown, running) = start(screens, pointer)?;
+    let (shown, running) = start(screens, mode)?;
     let end = Instant::now() + LONGEST_WAIT;
-    let films = shown.into_iter().map(|shown| {
+    for shown in &shown {
         shown.wait(end)?;
+    }
+    // A sharing of its own, as a desktop that tells the pointer beside the pictures sends fewer of them.
+    // The film goes on without it.
+    let place = || {
+        start(screens, CursorMode::METADATA)
+            .inspect_err(|error| log::warn!("no place of the pointer: {error:#}"))
+            .ok()
+    };
+    let pointing = pointer.told.then(place).flatten();
+    let films = shown.into_iter().enumerate().map(|(index, shown)| {
         Ok(Cast {
             shown,
+            pointing: pointing.as_ref().map(|(shown, running)| Pointing {
+                shown: shown[index].clone(),
+                _running: running.clone(),
+            }),
             _running: running.clone(),
         })
     });
@@ -103,6 +117,10 @@ pub fn pointed(screens: &[Screen], pointer: bool) -> Result<Option<Picture>> {
     } else {
         // The first sharing ends before the next begins.
         drop(running);
+        let pointer = Pointer {
+            drawn: pointer,
+            told: false,
+        };
         let films = films(slice::from_ref(screen), pointer)?;
         films.first().context("no screen")?.picture()?
     };
@@ -152,6 +170,13 @@ fn listening(
 /// The film of one screen.
 pub struct Cast {
     shown: Arc<Shown>,
+    pointing: Option<Pointing>,
+    _running: Arc<Running>,
+}
+
+/// Tells the place of the pointer.
+struct Pointing {
+    shown: Arc<Shown>,
     _running: Arc<Running>,
 }
 
@@ -166,6 +191,7 @@ impl Cast {
         let running = listening(None, vec![node], false, vec![shown.clone()])?;
         Ok(Self {
             shown,
+            pointing: None,
             _running: running,
         })
     }
@@ -204,6 +230,13 @@ impl Film for Cast {
         };
         ensure!(part.is_in(&whole), "the part is outside the screen");
         newest.memory().copy(part, into, stride)
+    }
+
+    fn pointer(&self) -> Option<((i32, i32), bool)> {
+        let state = self.pointing.as_ref()?.shown.state();
+        // (Its sharing can end alone.)
+        let told = state.ended.is_none() && state.has_tip();
+        state.pointer.filter(|_| told).map(|at| (at, false))
     }
 }
 

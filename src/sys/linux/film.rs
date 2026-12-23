@@ -3,8 +3,9 @@
 use super::capture::Plane;
 use crate::capture::Rect;
 use crate::clock::RecClock;
-use crate::rec_native::{ring_place, Extras, Frame, Pace, QUEUE, REFRESH_AT_LEAST};
-use sharecrab_linux::{film, screens, Can, Error, Place, Screen};
+use crate::rec_native::{Extras, Frame, Pace, QUEUE, REFRESH_AT_LEAST};
+use sharecrab_linux::film::{self, Pointer};
+use sharecrab_linux::{screens, Can, Error, Place, Screen};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -43,23 +44,23 @@ fn parts(area: Rect) -> Result<Vec<Part>, Error> {
 }
 
 impl Films {
-    fn open(area: Rect, parts: Vec<Part>, cursor: bool) -> Result<Films, Error> {
+    fn open(area: Rect, parts: Vec<Part>, pointer: Pointer) -> Result<Films, Error> {
         let screens: Vec<_> = parts.iter().map(|p| p.screen.clone()).collect();
-        let films = film::open(&screens, cursor)?;
+        let films = film::open(&screens, pointer)?;
         let filmed: u64 = parts.iter().map(|p| u64::from(p.from.width) * u64::from(p.from.height)).sum();
         Ok(Films { parts: parts.into_iter().zip(films).collect(), gaps: filmed < area.w as u64 * area.h as u64 })
     }
 
     /// Opens the same parts again after the screens changed. What is where can be another place now,
     /// so the screens are found by their names.
-    fn open_again(area: Rect, parts: &[Part], cursor: bool) -> Result<Films, Error> {
+    fn open_again(area: Rect, parts: &[Part], pointer: Pointer) -> Result<Films, Error> {
         let now = screens::list()?;
         let still = |p: &Part| {
             let screen = now.iter().find(|s| s.name == p.screen.name)?;
             let fits = p.from.x as u32 + p.from.width <= screen.pixels.0 && p.from.y as u32 + p.from.height <= screen.pixels.1;
             fits.then(|| Part { screen: screen.clone(), ..p.clone() })
         };
-        Self::open(area, parts.iter().filter_map(still).collect(), cursor)
+        Self::open(area, parts.iter().filter_map(still).collect(), pointer)
     }
 
     /// When the newest picture was on the screen, if there is a new one.
@@ -81,15 +82,24 @@ impl Films {
         }
         Ok(())
     }
+
+    /// Where the pointer's ring goes in the frame (its top-left corner), and whether a button is held.
+    fn ring(&self, size: i32) -> Option<((i32, i32), bool)> {
+        self.parts.iter().find_map(|(part, film)| {
+            let ((x, y), held) = film.pointer()?;
+            let along = |at: i32, from: i32, to: usize| at - from + to as i32 - size / 2;
+            Some(((along(x, part.from.x, part.to.0), along(y, part.from.y, part.to.1)), held))
+        })
+    }
 }
 
 /// Opened by `prepare` for the recording that starts now.
-static READY: Mutex<Option<(Rect, bool, Films)>> = Mutex::new(None);
+static READY: Mutex<Option<(Rect, Pointer, Films)>> = Mutex::new(None);
 
 /// Opens the films for a recording before it starts: the desktop can ask the person first.
-pub fn prepare(area: Rect, cursor: bool) -> Result<(), Error> {
-    let films = Films::open(area, parts(area)?, cursor)?;
-    ready().replace((area, cursor, films));
+pub fn prepare(area: Rect, pointer: Pointer) -> Result<(), Error> {
+    let films = Films::open(area, parts(area)?, pointer)?;
+    ready().replace((area, pointer, films));
     Ok(())
 }
 
@@ -99,7 +109,7 @@ pub fn forget() {
     drop(films);
 }
 
-fn ready() -> MutexGuard<'static, Option<(Rect, bool, Films)>> {
+fn ready() -> MutexGuard<'static, Option<(Rect, Pointer, Films)>> {
     READY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -123,9 +133,11 @@ pub fn capture_loop(
 ) {
     let (w, h) = (area.w as usize, area.h as usize);
     let rings = [crate::webcam::ring(false), crate::webcam::ring(true)];
+    let ring_size = rings[0].w as i32;
+    let pointer = Pointer { drawn: cursor, told: extras.highlight };
     let (mut cam_was, mut ring_was) = (0u64, None);
-    let prepared = ready().take().filter(|r| (r.0, r.1) == (area, cursor)).map(|r| r.2);
-    let mut films = prepared.or_else(|| told(parts(area).and_then(|parts| Films::open(area, parts, cursor))));
+    let prepared = ready().take().filter(|r| (r.0, r.1) == (area, pointer)).map(|r| r.2);
+    let mut films = prepared.or_else(|| told(parts(area).and_then(|parts| Films::open(area, parts, pointer))));
     let mut wanted: Vec<Part> = films.iter().flat_map(|f| &f.parts).map(|(part, _)| part.clone()).collect();
     let mut tried = Instant::now();
     // A picture came; the screens' newest one isn't in a frame yet, and is from then.
@@ -143,7 +155,7 @@ pub fn capture_loop(
             if wanted.is_empty() {
                 wanted = told(parts(area)).unwrap_or_default();
             }
-            films = told(Films::open_again(area, &wanted, cursor));
+            films = told(Films::open_again(area, &wanted, pointer));
             tried = Instant::now();
         }
         match films.as_mut().map(Films::look) {
@@ -169,7 +181,7 @@ pub fn capture_loop(
         }
         let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
         let cam_now = extras.camera.as_ref().map_or(0, |c| c.seq());
-        let ring_now = ring_place(extras.highlight, (area.x, area.y));
+        let ring_now = films.as_ref().filter(|_| extras.highlight).and_then(|f| f.ring(ring_size));
         if waiting.is_none() && !refresh && cam_now == cam_was && ring_now == ring_was {
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;

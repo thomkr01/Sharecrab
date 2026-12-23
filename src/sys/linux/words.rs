@@ -21,6 +21,7 @@ pub const UPDATE_NOTIFIES: &str = "A notification of the desktop.";
 pub const UPDATES_UNSEEN: &str = "Installs unseen, while its window is closed. Tells you when you next open Sharecrab.";
 pub const NO_HOTKEYS: &str = "This desktop gives programs no hotkeys. In its own keyboard settings, bind keys to these commands.";
 pub const HOTKEYS_WHEN_INSTALLED: &str = "This desktop gives hotkeys only to an installed Sharecrab, and this copy isn't installed. Install it, or bind keys to these commands in the desktop's keyboard settings, with the full path of this copy.";
+pub const RECORDING_RING: &str = "A yellow ring around it, so it is easy to follow. On X11, it is orange while a button is held.";
 pub const RECORDING_BAR: &str = "A small bar with the time, pause and stop. It stays beside the recorded area, as recordings and screenshots show every window. With no room beside it, there is no bar.";
 /// Where only the person can scroll, and no bar can be beside the page.
 pub const SCROLL_NOW: &str = "Scroll through the page now";

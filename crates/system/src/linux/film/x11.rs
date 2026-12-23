@@ -15,7 +15,7 @@ use x11rb::{
         damage::{ConnectionExt as _, Damage, ReportLevel},
         shm::{ConnectionExt as _, Seg},
         xfixes::{ConnectionExt as _, CursorNotifyMask, GetCursorImageReply},
-        xproto::{ConnectionExt as _, ImageFormat, ImageOrder, Window},
+        xproto::{ConnectionExt as _, ImageFormat, ImageOrder, KeyButMask, Window},
     },
     rust_connection::RustConnection,
 };
@@ -38,6 +38,9 @@ struct Eye {
     shared: Option<Shared>,
     /// The pointer's picture. `None` when it isn't filmed.
     pointer: Option<Pointer>,
+    /// Where it is on the desktop, and whether a mouse button is held.
+    at: (i16, i16),
+    held: bool,
     first: bool,
 }
 
@@ -49,7 +52,6 @@ pub struct Shared {
 
 struct Pointer {
     image: GetCursorImageReply,
-    at: (i16, i16),
 }
 
 impl Eye {
@@ -76,13 +78,11 @@ impl Eye {
             let changes = CursorNotifyMask::DISPLAY_CURSOR;
             connection.xfixes_select_cursor_input(root, changes)?;
             let image = connection.xfixes_get_cursor_image()?.reply()?;
-            Some(Pointer {
-                at: (image.x, image.y),
-                image,
-            })
+            Some(Pointer { image })
         } else {
             None
         };
+        let at = connection.query_pointer(root)?.reply()?;
         connection.flush()?;
         Ok(Self {
             connection,
@@ -91,6 +91,8 @@ impl Eye {
             damage,
             shared,
             pointer,
+            at: (at.root_x, at.root_y),
+            held: held(at.mask),
             first: true,
         })
     }
@@ -133,10 +135,11 @@ impl Film for Eye {
                 _ => {}
             }
         }
+        let now = (at.root_x, at.root_y);
+        let moved = std::mem::replace(&mut self.at, now) != now;
+        self.held = held(at.mask);
         if let Some(pointer) = &mut self.pointer {
-            let now = (at.root_x, at.root_y);
-            new |= pointer.at != now || other_pointer;
-            pointer.at = now;
+            new |= moved || other_pointer;
             if other_pointer {
                 pointer.image = self.connection.xfixes_get_cursor_image()?.reply()?;
             }
@@ -170,16 +173,28 @@ impl Film for Eye {
                 .reply()?;
             memory(&image.data).copy(whole, into, stride)?;
         }
-        if let Some(Pointer { image, at }) = &self.pointer {
+        if let Some(Pointer { image }) = &self.pointer {
             let place = Place {
                 x: x.into(),
                 y: y.into(),
                 ..part
             };
-            draw_pointer(image, *at, place, into, stride).context("the pointer")?;
+            draw_pointer(image, self.at, place, into, stride).context("the pointer")?;
         }
         Ok(())
     }
+
+    fn pointer(&self) -> Option<((i32, i32), bool)> {
+        let (x, y) = (i32::from(self.at.0), i32::from(self.at.1));
+        Some(((x - self.place.x, y - self.place.y), self.held))
+    }
+}
+
+/// Whether the left, the middle or the right button is held.
+fn held(buttons: KeyButMask) -> bool {
+    [KeyButMask::BUTTON1, KeyButMask::BUTTON2, KeyButMask::BUTTON3]
+        .into_iter()
+        .any(|button| buttons.contains(button))
 }
 
 /// Draws the pointer that is `at` this point of the desktop into the picture of `place`, blue first.
