@@ -1539,7 +1539,7 @@ pub fn own_action(shared: &Arc<Shared>, action: Action, from_ui: bool, recording
             Action::MouseHighlighter => crate::screens::toggle_highlighter(),
             Action::RulerBar => {
                 if !from_ui && !crate::rulerbar::ruler_open() && crate::gamecap::fullscreen_foreground().is_some() && shared.settings().never_leave_fullscreen {
-                    message("Ruler bar", "It opens once the game isn't fullscreen (it would take the game out of fullscreen).");
+                    not_in_game("Ruler bar");
                 } else {
                     crate::rulerbar::toggle_ruler();
                 }
@@ -1741,8 +1741,13 @@ unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: b
             let gif = matches!(action, Action::RecordGif | Action::RecordGifCustomRegion | Action::RecordGifActiveWindow);
             begin_recording(shared, settings, Planned { area: mon, gif, window: None, game: true, info: front });
         }
-        _ => {}
+        // The others only work with something shown over the game.
+        _ => not_in_game(action.label()),
     }
+}
+
+fn not_in_game(what: &str) {
+    message(what, "It works once the game isn't fullscreen (it would take the game out of fullscreen).");
 }
 
 unsafe fn stop_recording(shared: &Arc<Shared>) {
