@@ -21,7 +21,7 @@ zbus = { version = "6", default-features = false, features = ["service"] }
 pipewire = "0.10.1"
 pulseaudio = "0.3.2"
 x11rb = { version = "0.13.2", features = ["composite", "damage", "randr", "render", "resource_manager", "shape", "shm", "xfixes", "xinput", "xkb", "xtest"] }
-rustix = { version = "1", features = ["event", "fs", "net", "time"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }

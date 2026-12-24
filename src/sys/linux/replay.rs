@@ -15,6 +15,7 @@ use crate::tasks::{Event, Shared};
 use crate::webcam::{blend_clipped, ring};
 use sharecrab_linux::film::{self, Pointer};
 use sharecrab_linux::{locked, screens, NoPicture, Place, Screen};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -73,6 +74,15 @@ impl Press {
             open(&self.buffers).push(spare);
         }
         Ok(())
+    }
+
+    /// What came in this time is taken away. The next picture stands alone, as those before it can be gone.
+    pub fn hide(&mut self, from: i64, until: i64) -> Result<(), String> {
+        let (done, why) = self.coder.rest();
+        self.put(done)?;
+        open(&self.shelf).hide(from, until);
+        self.coder.key_picture();
+        why.map_or(Ok(()), Err)
     }
 
     fn put(&mut self, done: Vec<Coded>) -> Result<(), String> {
@@ -177,7 +187,7 @@ pub fn take_back() {
 
 /// What Settings says about it besides.
 pub fn note() -> &'static str {
-    if film::is_asked_for() { " Your desktop asks first, and shows a sign while the screen is shared." } else { " It goes on behind a lock screen that the system doesn't know of." }
+    if film::is_asked_for() { " Your desktop asks first, and shows a sign while the screen is shared." } else { "" }
 }
 
 const REFUSED: &str = "Replay is off: the desktop doesn't let Sharecrab see the screen. Switch replay on again to be asked once more.";
@@ -189,6 +199,8 @@ pub struct Pc {
     /// The person knows that the microphone is missing.
     told: Arc<AtomicBool>,
     lock: Arc<locked::Watch>,
+    /// When it was last asked for the lock.
+    asked: Cell<Instant>,
     over: Arc<Mutex<Option<String>>>,
     /// How often in a row the desktop gave no film, without a reason of the person's.
     failed: Arc<AtomicUsize>,
@@ -196,7 +208,7 @@ pub struct Pc {
 
 impl Default for Pc {
     fn default() -> Pc {
-        Pc { told: Default::default(), lock: Arc::new(locked::watch()), over: Default::default(), failed: Default::default() }
+        Pc { told: Default::default(), lock: Arc::new(locked::watch()), asked: Instant::now().into(), over: Default::default(), failed: Default::default() }
     }
 }
 
@@ -206,8 +218,11 @@ impl World for Pc {
         last.map_or_else(ask_main, |(_, screen)| screen)
     }
 
-    fn locked(&self) -> bool {
-        self.lock.is_locked()
+    fn locked(&self) -> Option<Instant> {
+        let asked = self.asked.replace(Instant::now());
+        // (One that came and went since the last look counts too.)
+        let over = || self.lock.last_lock().filter(|(_, until)| *until > asked || until.elapsed() < CLEARS);
+        self.lock.locked_since().or_else(|| over().map(|(since, _)| since))
     }
 
     fn over(&self) -> Option<String> {
@@ -286,6 +301,9 @@ struct Last {
 
 /// A picture that stands for so long is likely to stand on. (A cursor that blinks isn't.)
 const STANDS: Duration = Duration::from_secs(2);
+
+/// So long after a lock the desktop can still give a picture of it.
+const CLEARS: Duration = Duration::from_millis(500);
 
 /// So many films in a row that didn't open, where the desktop asks: then it isn't tried any more.
 const TRIES: usize = 3;
@@ -391,6 +409,15 @@ impl Eyes for Main {
 
     fn ready(&mut self) -> bool {
         true
+    }
+
+    fn forget(&mut self) {
+        self.last = None;
+        // (On Sway a picture is asked for ahead, and that one can be of the lock. Where the person is
+        // asked, the film stays open.)
+        if !film::is_asked_for() {
+            (self.film, self.ended) = (None, Some(Instant::now()));
+        }
     }
 
     fn draw(&mut self) -> Option<Picture> {

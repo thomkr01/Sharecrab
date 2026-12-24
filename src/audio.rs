@@ -292,7 +292,7 @@ pub struct Mixer {
 }
 
 impl Mixer {
-    const WAIT: u64 = RATE as u64 / 5;
+    pub const WAIT: u64 = RATE as u64 / 5;
 
     pub fn new(tracks: usize) -> Mixer {
         Mixer::starting(tracks, 0)

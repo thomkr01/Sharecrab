@@ -141,8 +141,10 @@ never uploads a saved replay by itself.
 
 On Linux with GNOME or KDE, the desktop asks you first if Sharecrab can see your screens. Share all of them.
 The desktop shows a sign while replay is on. If you end the sharing there, replay goes off. Without hotkeys,
-as on Sway, bind a key to `sharecrab --capture replay`. Replay also goes on behind a lock screen that the
-system does not know of, such as swaylock.
+as on Sway, bind a key to `sharecrab --capture replay`.
+
+Replay keeps nothing while the screen is locked. On Linux, it knows the locks of the desktops, and lockers
+such as swaylock and i3lock. It does not stop for a locker that it does not know.
 
 ## Editing
 

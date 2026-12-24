@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 use windows::core::{implement, Ref, Result as WinResult, BOOL};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
@@ -31,6 +32,11 @@ impl Press {
         let file = Arc::new(Mutex::new(Endless::new(shelf.clone())));
         let writer = mf::Writer::with_device(mf::Target::Parts(&stream(file.clone())), w, h, fps, kbps, device.clone(), mf::manager_for(device)?, 0)?;
         Ok(Press { writer, file })
+    }
+
+    /// (Never needed: Windows shows a lock on a desktop of its own, which is never read.)
+    pub fn hide(&mut self, _: i64, _: i64) -> Result<(), String> {
+        Ok(())
     }
 
     /// The next picture becomes a key picture.
@@ -98,18 +104,19 @@ impl World for Pc {
         main_screen()
     }
 
-    fn locked(&self) -> bool {
+    fn locked(&self) -> Option<Instant> {
         use windows_sys::Win32::System::RemoteDesktop::*;
         let (mut info, mut len) = (std::ptr::null_mut(), 0u32);
         unsafe {
             if WTSQuerySessionInformationW(std::ptr::null_mut(), WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut info, &mut len) == 0 || info.is_null() {
-                return false;
+                return None;
             }
             let told = len as usize >= std::mem::size_of::<WTSINFOEXW>();
             let info = info as *mut WTSINFOEXW;
             let locked = told && (*info).Level == 1 && (*info).Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK;
             WTSFreeMemory(info as _);
-            locked
+            // (Nothing was read since it began.)
+            locked.then(Instant::now)
         }
     }
 

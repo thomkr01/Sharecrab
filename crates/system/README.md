@@ -34,7 +34,7 @@ Linux.
 | `wheel` | `can()`, `Wheel::new(screen)`, `pointer()`, `point_at(x, y)`, `turn(steps, sideways)`, `held()` |
 | `outline` | `can()`, `Outline::new(screen, colours, thick)`, `show(part)` |
 | `keys` | `can()`, `listen(keys, heard)` |
-| `locked` | `watch()`, `Watch::is_locked()`, `Watch::last_locked()` |
+| `locked` | `watch()`, `Watch::is_locked()`, `Watch::locked_since()`, `Watch::last_locked()`, `Watch::last_lock()` |
 | `leave` | `listen(leaver)`, `hold(why)` |
 | `clipboard` | `Clipboard::new()`, `copy(picture)`, `formats()` |
 | `drag` | `can()`, `offer(files)` |
@@ -69,7 +69,7 @@ because `Clipboard::new()` itself fails if there is none.
 | Pictures | Copy from the compositor, else the desktop portal: `ScreenCast`, else `Screenshot` | `GetImage` |
 | One part of a screen, many times a second | Copy from the compositor | `GetImage` |
 | Main screen | KDE's order of the screens, GNOME's `DisplayConfig`, else the one at the corner | RandR's primary monitor |
-| Screen is locked | `LockedHint` of `logind`, `ScreenSaver` of the desktop | The same |
+| Screen is locked | `LockedHint` of `logind`, `ScreenSaver` of the desktop, or a locker that runs | The same |
 | Film of a screen | Desktop portal: `ScreenCast`, kept open. Not for Sway | Not made |
 | What is behind our window | KDE from Plasma 6.6: `zkde_screencast`, without our own windows. Sway from 1.12: `ext-image-copy-capture` of each window, and the wallpaper | Pictures of the windows (`Composite`, `Damage`, `RENDER`) |
 | Blur behind our window | From the desktop, where it has it | Not made |
@@ -166,8 +166,8 @@ on only while `read()` runs.
 
 ## Limits
 
-- A lock is known only where `logind` or the desktop's screen saver tells it. A
-  plain locker such as `swaylock` or `i3lock` tells neither.
+- A plain locker such as `swaylock` or `i3lock` tells nobody of the lock. It is known by
+  the name of its program, which is looked for once a second. An unknown one is not noticed.
 - A screen saver that shows without a lock counts as locked, because it covers the
   screen too.
 - GNOME does not end a film when it locks. The film then shows the locked screen.

@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -121,6 +121,19 @@ impl Shelf {
             Some(data) => self.push(Part { data, start, end, key: Some(start) }),
             None => self.add(Vec::new(), start, end, None),
         }
+    }
+
+    /// What came in this time is taken away: the last picture before it stands on, without a sound.
+    #[cfg(any(target_os = "linux", test))]
+    pub fn hide(&mut self, from: i64, until: i64) {
+        while self.parts.back().is_some_and(|p| p.start >= from) {
+            self.parts.pop_back();
+        }
+        if let Some(last) = self.parts.back_mut() {
+            last.end = until;
+        }
+        let first = (units(from, RATE).saturating_sub(self.sound_at) as usize * 2).min(self.sound.len());
+        self.sound.range_mut(first..).for_each(|s| *s = 0);
     }
 
     fn push(&mut self, part: Part) {
@@ -285,7 +298,8 @@ pub enum State {
 pub trait World: Send + 'static {
     /// The main screen: where it is, and its name (another one can have the same size).
     fn screen(&self) -> Option<(Rect, String)>;
-    fn locked(&self) -> bool;
+    /// Since when it's locked. Pictures and sound from then on don't stay.
+    fn locked(&self) -> Option<Instant>;
     /// The person doesn't let the screen be read (any more), and isn't asked again.
     fn over(&self) -> Option<String> {
         None
@@ -304,11 +318,30 @@ pub trait Eyes {
     fn draw(&mut self) -> Option<Picture>;
     /// What makes video of its pictures, for this shelf.
     fn press(&self, shelf: &Arc<Mutex<Shelf>>, fps: u32, kbps: u32) -> Result<Press, String>;
+    /// The next picture is drawn whole: the last ones are gone.
+    fn forget(&mut self) {}
     /// Now and then: is a game in front?
     fn look_around(&mut self) {}
     /// Nothing more can come from it.
     fn fault(&self) -> Result<(), String> {
         Ok(())
+    }
+}
+
+/// The sound of one time that's heard, until it's dropped. What's still on its way then is gone too.
+struct Ears {
+    _open: Box<dyn std::any::Any>,
+    heard: Receiver<Chunk>,
+}
+
+impl Ears {
+    fn new(world: &dyn World, plan: &Plan, clock: &Arc<RecClock>) -> Ears {
+        let (tx, heard) = std::sync::mpsc::channel();
+        Ears { _open: world.listen(plan, clock.clone(), tx), heard }
+    }
+
+    fn give(&self, mixer: &mut Mixer) {
+        self.heard.try_iter().for_each(|c| mixer.add(c));
     }
 }
 
@@ -427,7 +460,7 @@ fn keep_going(plan: &Plan, world: &dyn World, own: &Own) {
             }
             Err(why) => {
                 own.say(State::Waiting(why));
-                if world.locked() {
+                if world.locked().is_some() {
                     own.rest(Duration::from_secs(1));
                     continue;
                 }
@@ -445,7 +478,7 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
     /// Unreadable for so long: maybe the screen's output is another one now.
     const AFRESH: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
     const KEY: Duration = Duration::from_secs(2);
-    if world.locked() {
+    if world.locked().is_some() {
         return Err("The PC is locked.".into());
     }
     let _session = mf::Session::start()?;
@@ -458,15 +491,17 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
     let shelf = Arc::new(Mutex::new(Shelf::new(size, plan.seconds, most_bytes(plan.seconds, kbps))));
     let mut press = eyes.press(&shelf, fps, kbps)?;
     let clock = Arc::new(RecClock::default());
-    let (tx, rx) = std::sync::mpsc::channel();
-    let mut mixer = Mixer::new(1 + usize::from(plan.mic.is_some()));
-    let mut ears: Option<Box<dyn std::any::Any>> = None;
+    let tracks = 1 + usize::from(plan.mic.is_some());
+    let mut mixer = Mixer::new(tracks);
+    let mut ears: Option<Ears> = None;
     let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / u64::from(fps)));
     let mut pending: Option<(Picture, i64)> = None;
     let (mut last_time, mut last_taken, mut key_at): (i64, Option<Instant>, Option<Instant>) = (-1, None, None);
     let mut lost: Option<Instant> = None;
     let mut tried = Instant::now();
-    let (mut turn, mut looked, mut locked) = (Instant::now(), Instant::now(), world.locked());
+    let (mut turn, mut looked) = (Instant::now(), None::<Instant>);
+    // When the time stopped for a lock, and since when that was there.
+    let mut lock: Option<(Instant, Instant)> = None;
     while !own.stopped() {
         pace.wait();
         if turn.elapsed() > SLEPT {
@@ -474,13 +509,41 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
             return Ok(());
         }
         turn = Instant::now();
-        if looked.elapsed() >= LOOK {
-            looked = turn;
-            locked = world.locked();
-            if !locked && world.screen().is_some_and(|s| s != screen) {
+        if looked.is_none_or(|at| at.elapsed() >= LOOK) {
+            looked = Some(turn);
+            let since = world.locked();
+            if since.is_some() && lock.is_none() {
+                clock.set_paused(true);
+                // All that was heard up to now, and nothing for later.
+                if let Some(ears) = ears.take() {
+                    ears.give(&mut mixer);
+                }
+                let sound = mixer.take(units(clock.ticks(), RATE) + Mixer::WAIT);
+                open(&shelf).sound(&sound);
+                mixer = Mixer::starting(tracks, mixer.at());
+                eyes.forget();
+            }
+            // (It's noticed a moment late, and can turn out to be older still.)
+            if let Some(since) = since.filter(|since| lock.is_none_or(|(_, known)| *since < known)) {
+                let noticed = lock.map_or(lost.unwrap_or(turn), |(noticed, _)| noticed);
+                lock = Some((noticed, since));
+                let now = clock.ticks();
+                let from = (now - (noticed.saturating_duration_since(since).as_nanos() / 100) as i64).max(0);
+                if from < now {
+                    if let Some((p, pt)) = pending.take().filter(|p| p.1 < from) {
+                        press.write(p, pt, from - pt)?;
+                    }
+                    press.hide(from, now)?;
+                }
+            }
+            if since.is_none() {
+                lock = None;
+            }
+            if lock.is_none() && world.screen().is_some_and(|s| s != screen) {
                 return Ok(());
             }
         }
+        let locked = lock.is_some();
         let seen = if locked { None } else { eyes.changed() };
         let Some(changed) = seen else {
             // Locked, a Windows prompt, a mode change: the time stands still, and after a moment
@@ -491,7 +554,9 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
                 turn
             });
             if since.elapsed() > Duration::from_secs(1) || locked {
-                ears = None;
+                if let Some(ears) = ears.take() {
+                    ears.give(&mut mixer);
+                }
                 own.say(State::Waiting(if locked { "The PC is locked." } else { "The screen can't be read now." }.into()));
             }
             eyes.fault()?;
@@ -516,8 +581,8 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
             clock.set_paused(false);
             (last_taken, key_at) = (None, None);
         }
-        for c in rx.try_iter() {
-            mixer.add(c);
+        if let Some(ears) = &ears {
+            ears.give(&mut mixer);
         }
         let sound = mixer.take(units(clock.ticks(), RATE));
         if !sound.is_empty() {
@@ -533,7 +598,7 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
         // The time begins with the first picture.
         clock.begin();
         if ears.is_none() {
-            ears = Some(world.listen(plan, clock.clone(), tx.clone()));
+            ears = Some(Ears::new(world, plan, &clock));
             *open(&own.kept) = Some(Kept { shelf: shelf.clone(), clock: clock.clone() });
             own.say(State::On);
         }
@@ -904,6 +969,8 @@ pub mod tests {
         screen: Mutex<(Rect, String)>,
         still: AtomicBool,
         locked: AtomicBool,
+        /// The lock was there before anyone noticed.
+        since: Mutex<Option<Instant>>,
         /// The screen can't be read.
         dark: AtomicBool,
         /// After a lock or that it has to be opened again.
@@ -924,6 +991,7 @@ pub mod tests {
                 screen: Mutex::new((Rect { x: 0, y: 0, w: 640, h: 360 }, "1".into())),
                 still: false.into(),
                 locked: false.into(),
+                since: Mutex::new(None),
                 dark: false.into(),
                 gone: false.into(),
                 replaced: false.into(),
@@ -954,10 +1022,10 @@ pub mod tests {
         fn screen(&self) -> Option<(Rect, String)> {
             Some(open(&self.0.screen).clone())
         }
-        fn locked(&self) -> bool {
+        fn locked(&self) -> Option<Instant> {
             let locked = self.0.locked.load(Ordering::SeqCst);
             self.0.gone.fetch_or(locked, Ordering::SeqCst);
-            locked
+            locked.then(|| open(&self.0.since).unwrap_or_else(Instant::now))
         }
         fn open(&self, area: Rect, _: &Plan, _: &Arc<AtomicBool>) -> Result<Box<dyn Eyes>, String> {
             if self.0.broken.load(Ordering::SeqCst) {
@@ -1122,6 +1190,58 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn what_is_hidden_is_gone_and_the_rest_stays_in_step() {
+        let mut shelf = Shelf::new((64, 64), 15, 1 << 20);
+        for i in 0..4 {
+            shelf.add(vec![1], i * SECOND, (i + 1) * SECOND, (i % 2 == 0).then_some(i * SECOND));
+            shelf.sound(&vec![7; 2 * RATE as usize]);
+        }
+        shelf.hide(SECOND * 3 / 2, 4 * SECOND);
+        assert_eq!(shelf.parts.iter().map(|p| (p.start, p.end)).collect::<Vec<_>>(), [(0, SECOND), (SECOND, 4 * SECOND)]);
+        let clip = shelf.clip(i64::MAX).unwrap();
+        assert_eq!((clip.length(), clip.sound.len()), (4 * SECOND, 8 * RATE as usize));
+        let heard = 3 * RATE as usize;
+        assert!(clip.sound[..heard].iter().all(|s| *s == 7) && clip.sound[heard..].iter().all(|s| *s == 0));
+        shelf.hide(0, 5 * SECOND);
+        assert!(shelf.clip(i64::MAX).is_err());
+    }
+
+    /// A program can lock the screen without telling. What came from behind it goes, once it's noticed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nothing_stays_from_behind_a_lock_that_is_noticed_late() {
+        let pc = Fake::default();
+        let r = Replay::on(plan(15), pc.clone()).unwrap();
+        until("the start", || r.state() == State::On);
+        std::thread::sleep(Duration::from_millis(3500));
+        let kept = open(&r.own.kept).clone().unwrap();
+        let since = Instant::now() - Duration::from_millis(1700);
+        let from = kept.clock.ticks() - SECOND * 17 / 10;
+        // Nothing is left from this time on.
+        let ends = |from: i64| {
+            let shelf = open(&kept.shelf);
+            let quiet = (units(from + SECOND / 10, RATE) - shelf.sound_at) as usize * 2;
+            shelf.parts.back().unwrap().start < from + SECOND / 10 && shelf.sound.len() > quiet && shelf.sound.range(quiet..).all(|s| *s == 0)
+        };
+        *open(&pc.0.since) = Some(since);
+        pc.0.locked.store(true, Ordering::SeqCst);
+        until("the lock", || matches!(r.state(), State::Waiting(_)));
+        assert!(ends(from) && !ends(from - SECOND));
+        // Something else tells that it was there before that.
+        std::thread::sleep(Duration::from_millis(600));
+        *open(&pc.0.since) = Some(since - Duration::from_secs(1));
+        until("the earlier lock", || ends(from - SECOND));
+        pc.0.locked.store(false, Ordering::SeqCst);
+        until("going on", || r.state() == State::On && pc.0.listening.load(Ordering::SeqCst) == 1);
+        std::thread::sleep(Duration::from_millis(2500));
+        let dir = folder();
+        let s = watch(&save(&r.saver(), &dir.join("a.mp4")).path);
+        println!("{s:.3?}");
+        assert!((5.5..8.0).contains(&s.length) && s.apart < 0.04, "{s:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The PC's sound and the microphone are one track, also after the microphone is gone.
     #[test]
     fn the_microphone_is_mixed_in() {
@@ -1234,7 +1354,7 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
     #[ignore = "records the real screen"]
     fn keeps_the_real_screen() {
         let seconds = std::env::var("REPLAY_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
-        println!("main screen {:?}, locked {}, {:.0} MB before", own::Pc::default().screen(), own::Pc::default().locked(), memory());
+        println!("main screen {:?}, locked {:?}, {:.0} MB before", own::Pc::default().screen(), own::Pc::default().locked(), memory());
         let r = Replay::start(plan(30)).unwrap();
         for i in 0..seconds {
             std::thread::sleep(Duration::from_secs(1));
