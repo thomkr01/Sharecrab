@@ -567,7 +567,7 @@ pub(crate) mod playback {
 
     impl Audio {
         /// Seconds.
-        fn long(&self) -> f64 {
+        pub fn long(&self) -> f64 {
             self.samples.len() as f64 / f64::from(self.channels.max(1)) / f64::from(self.rate.max(1))
         }
     }
@@ -608,6 +608,8 @@ pub(crate) mod playback {
         long: f64,
         /// The time of the last picture that was read.
         last: Option<f64>,
+        /// The time of the next one, when that was read before its sound.
+        pub ahead: Option<f64>,
     }
 
     impl Waiting {
@@ -634,10 +636,10 @@ pub(crate) mod playback {
         }
 
         /// There is no room for more, and the next one is heard before the next picture is shown: the picture that
-        /// was read last stays meanwhile.
+        /// was read last stays meanwhile, or none was shown yet.
         pub fn is_alone(&self, times: &Times) -> bool {
-            let next = self.sounds.front().filter(|_| self.long >= Self::MOST).zip(self.last);
-            next.is_some_and(|((at, _), last)| times.none_until(last, *at))
+            let next = self.sounds.front().filter(|_| self.long >= Self::MOST);
+            next.is_some_and(|(at, _)| self.ahead.map_or_else(|| times.none_until(self.last.unwrap_or(f64::MIN), *at), |t| *at < t))
         }
 
         /// The next one that is heard then.
@@ -1051,8 +1053,16 @@ pub(crate) mod playback {
     /// `play`, with the pictures of large video as `view` wants them.
     pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, Output) -> bool) -> Result<(), String> {
         let shown = std::cell::Cell::new(false);
+        // Where the sound ends that was given before the first picture. (Another way may start over then, and give
+        // it again.)
+        let mut heard = f64::MIN;
         let mut emit = |t, out| {
-            shown.set(shown.get() || !matches!(out, Output::Sound(_) | Output::SilentTrack | Output::Progress));
+            match &out {
+                Output::Sound(_) if !shown.get() && t < heard - 0.01 => return true,
+                Output::Sound(a) if !shown.get() => heard = t + a.long(),
+                Output::Sound(_) | Output::SilentTrack | Output::Progress => {}
+                _ => shown.set(true),
+            }
             emit(t, out)
         };
         if view.levels.is_some() {
@@ -1153,7 +1163,7 @@ pub(crate) mod playback {
                     }
                     return Ok(emit(pts, Output::Progress));
                 }
-                None if count == 0 => Some(before.take().ok_or("Past the end of the video")?),
+                None if count == 0 => before.take(),
                 frame => frame,
             };
             if let Some(frame) = frame {
@@ -1896,22 +1906,25 @@ pub(crate) mod playback {
         /// Sound goes on after the last picture, and while one stays for long, also from the middle on.
         #[test]
         fn sound_goes_on_without_new_pictures() {
+            let _s = crate::rec_native::mf::Session::start().unwrap();
             let file = temp("alone");
             let mkv = file.with_extension("mkv");
-            for after in [None, Some(14_000)] {
+            // (Which pictures come later, and how much: ms.)
+            for (late, after) in [(30, None), (30, Some(14_000)), (0, Some(14_000))] {
                 exact_pictures(&file, 64, 64, Kind { sound: true, starts: 60, ..PLAIN }, &[HD; 600]);
                 let mut tracks = stored(&file, &[]);
                 tracks[0].packets.truncate(if after.is_some() { 60 } else { 30 });
-                tracks[0].packets.iter_mut().skip(30).for_each(|p| p.0 += after.unwrap_or(0));
+                tracks[0].packets.iter_mut().skip(late).for_each(|p| p.0 += after.unwrap_or(0));
                 tracks[0].keys = 60;
                 mkv_with(&mkv, &tracks, 20_000., true);
                 crate::rec_native::mf::remux(&mkv, &file, 0, 0).unwrap();
                 for (path, here, start) in [&mkv, &file].into_iter().flat_map(|f| [(f, true, 0.), (f, true, 3.), (f, false, 0.), (f, false, 3.)]) {
-                    // (Windows' decoder keeps the last pictures of an MKV until the file ends.)
-                    if !here && path == &mkv && cfg!(windows) {
+                    // (Windows' decoder keeps the last pictures of an MKV until the file ends, and a copy begins
+                    // with the first picture.)
+                    if if late > 0 { !here && path == &mkv && cfg!(windows) } else { path == &file } {
                         continue;
                     }
-                    let what = format!("{} {after:?} {here} {start}", path.display());
+                    let what = format!("{} {late} {after:?} {here} {start}", path.display());
                     let (mut pictures, mut end, mut early) = (Vec::new(), None::<f64>, None);
                     let each = |t: f64, out: Output| {
                         match out {
@@ -1929,12 +1942,41 @@ pub(crate) mod playback {
                     };
                     if here { play_here(path, start, LARGE, each) } else { crate::rec_native::mf::play_for(&View::default(), path, start, each) }.unwrap();
                     assert!((end.unwrap() - 20.).abs() < 0.1, "{what}: {end:?}");
-                    let first = if start > 0. { 1 } else { 30 };
-                    assert_eq!(pictures.len(), first + if after.is_some() { 30 } else { 0 }, "{what}: {pictures:?}");
+                    let first = if start > 0. { late.min(1) } else { late };
+                    assert_eq!(pictures.len(), first + if late == 0 { 60 } else if after.is_some() { 30 } else { 0 }, "{what}: {pictures:?}");
                     // None of them waits until the sound is over.
                     assert_eq!(early, Some(first), "{what}");
                 }
             }
+            [file, mkv].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        }
+
+        /// The sound before a late first picture is given once, also when another way must make the pictures.
+        #[cfg(windows)]
+        #[test]
+        fn sound_is_given_once_when_another_way_starts_over() {
+            let file = temp("over");
+            exact_pictures(&file, 64, 64, Kind { sound: true, starts: 60, ..PLAIN }, &[HD; 600]);
+            let mut tracks = stored(&file, &[]);
+            tracks[0].packets.truncate(60);
+            tracks[0].packets.iter_mut().for_each(|p| p.0 += 14_000);
+            tracks[0].keys = 60;
+            // (Its first picture is damaged: only Windows' decoder goes on after that.)
+            tracks[0].packets[0].1 = [&9u32.to_be_bytes()[..], &[0x65; 9]].concat();
+            let mkv = file.with_extension("mkv");
+            mkv_with(&mkv, &tracks, 20_000., true);
+            let (mut end, mut pictures) = (0., 0);
+            play_for(&View::default(), &mkv, 0., |t, out| {
+                if let Output::Sound(a) = out {
+                    assert!((t - end).abs() < 0.05, "{end} {t}");
+                    end = t + a.long();
+                } else {
+                    pictures += usize::from(!matches!(out, Output::Progress));
+                }
+                true
+            })
+            .unwrap();
+            assert!((end - 20.).abs() < 0.1 && pictures > 50, "{end} {pictures}");
             [file, mkv].iter().for_each(|f| std::fs::remove_file(f).unwrap());
         }
 

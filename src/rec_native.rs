@@ -1081,7 +1081,7 @@ pub(crate) mod mf {
         let mut emit = |t: f64, mut out: Output| {
             match &mut out {
                 Output::Picture { .. } | Output::Card(_) => shown.set(Some(t)),
-                Output::Sound(a) => heard.set(Some(t + a.samples.len() as f64 / f64::from(a.channels) / f64::from(a.rate))),
+                Output::Sound(a) => heard.set(Some(t + a.long())),
                 _ => {}
             }
             emit(t, out)
@@ -1144,7 +1144,6 @@ pub(crate) mod mf {
         device: crate::playback::Card,
         /// With who shows it: once nobody does, the next picture goes there.
         used: Vec<(windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, std::sync::Weak<gpui::D3D11Surface>)>,
-        colours: [[f32; 4]; 3],
         /// The colour standard that the file says, see `Marks`.
         said: Option<u8>,
     }
@@ -1157,7 +1156,7 @@ pub(crate) mod mf {
             use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
             let need = (D3D11_FORMAT_SUPPORT_TEXTURE2D.0 | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE.0 | D3D11_FORMAT_SUPPORT_DECODER_OUTPUT.0) as u32;
             unsafe { device.CheckFormatSupport(DXGI_FORMAT_NV12) }.ok().filter(|has| has & need == need)?;
-            Some(CardFrames { device: device.clone(), used: Vec::new(), colours: Default::default(), said: None })
+            Some(CardFrames { device: device.clone(), used: Vec::new(), said: None })
         }
 
         /// Ask for pictures as they were decoded.
@@ -1195,12 +1194,12 @@ pub(crate) mod mf {
             }
             let full = cur.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE) == Ok(MFNominalRange_0_255.0 as u32);
             let pictures = Pictures::given(reader, stream, Way { own: None, turn: 0, shape: (1, 1), card: false }).map_err(e)?;
-            self.colours = crate::gpu::Yuv::new(stored_matrix(reader, stream, self.said).unwrap_or(2), full, pictures.h).matrix();
-            Ok(pictures)
+            let colours = crate::gpu::Yuv::new(stored_matrix(reader, stream, self.said).unwrap_or(2), full, pictures.h).matrix();
+            Ok(Pictures { colours, ..pictures })
         }
 
         /// The decoder needs its texture back, so the picture gets one of its own.
-        unsafe fn copy(&mut self, sample: &IMFSample, area: (u32, u32, u32, u32)) -> windows::core::Result<std::sync::Arc<gpui::D3D11Surface>> {
+        unsafe fn copy(&mut self, sample: &IMFSample, pictures: &Pictures) -> windows::core::Result<std::sync::Arc<gpui::D3D11Surface>> {
             use windows::core::Interface;
             use windows::Win32::Graphics::Direct3D11::*;
             let buf: IMFDXGIBuffer = sample.GetBufferByIndex(0)?.cast()?;
@@ -1228,9 +1227,9 @@ pub(crate) mod mf {
             };
             let to = self.used[at].0.clone();
             self.device.GetImmediateContext()?.CopySubresourceRegion(&to, 0, 0, 0, 0, &from, buf.GetSubresourceIndex()?, None);
-            let (x, y, w, h) = area;
+            let (x, y, w, h) = pictures.area;
             let area = gpui::Bounds::new(gpui::point((x as i32).into(), (y as i32).into()), gpui::size((w as i32).into(), (h as i32).into()));
-            let made = std::sync::Arc::new(gpui::D3D11Surface::new(to, area, self.colours));
+            let made = std::sync::Arc::new(gpui::D3D11Surface::new(to, area, pictures.colours));
             self.used[at].1 = std::sync::Arc::downgrade(&made);
             Ok(made)
         }
@@ -1269,7 +1268,7 @@ pub(crate) mod mf {
             });
             let picture = |card: &mut Option<&mut CardFrames>, pictures: &Pictures, s: &IMFSample| -> Result<Output, String> {
                 Ok(match card {
-                    Some(card) => Output::Card(card.copy(s, pictures.area).map_err(|e| e.to_string())?),
+                    Some(card) => Output::Card(card.copy(s, pictures).map_err(|e| e.to_string())?),
                     None => {
                         let (width, height) = pictures.size();
                         Output::Picture { width, height, bgra: pictures.bgrx(s)?, whole: pictures.whole_size() }
@@ -1294,8 +1293,9 @@ pub(crate) mod mf {
                 let _ = reader.jump((start * 1e7) as i64 + late);
             }
             let (mut sounds, times) = (crate::playback::Waiting::default(), crate::playback::Times::of(path));
-            let mut open = 1 + audio.count();
-            let mut shown = false;
+            let mut sounding = audio.count();
+            let mut open = 1 + sounding;
+            let (mut shown, mut tried) = (false, false);
             // The last picture before `start`: the one to show when no other comes after it.
             let mut before = None;
             // Pictures that are late already aren't fetched, but never more than three in a row. The
@@ -1303,7 +1303,38 @@ pub(crate) mod mf {
             let (mut skipped, mut last) = (0, None);
             let mut seen = 0i64;
             let mut changed = false;
-            while open > 0 {
+            // Windows gives a picture as soon as it is decoded. After one that stays for long, that is before the
+            // sound that is heard meanwhile: it waits here until that has come, up to `heard`. (Not many: they are
+            // the decoder's.)
+            const NEAR: f64 = 1.;
+            const MOST_AHEAD: usize = 3;
+            let (mut ahead, mut heard) = (std::collections::VecDeque::<(f64, IMFSample, std::rc::Rc<Pictures>)>::new(), if sounding > 0 { start } else { f64::MAX });
+            loop {
+                let done = open == 0;
+                while ahead.front().is_some_and(|(t, ..)| done || *t <= heard + NEAR) || ahead.len() > MOST_AHEAD {
+                    let Some((t, s, pictures)) = ahead.pop_front() else { break };
+                    sounds.picture(t);
+                    let skips = skipped < 3 && view.is_late(t);
+                    // Before its sound is given: when it can't be made, another way starts over.
+                    let out = if skips { None } else { Some(picture(&mut card, &pictures, &s)?) };
+                    while let Some((at, block)) = if shown || out.is_some() { sounds.with(t) } else { None } {
+                        if !emit(at, Output::Sound(block)) {
+                            return Ok(true);
+                        }
+                    }
+                    let Some(out) = out else {
+                        skipped += 1;
+                        last = Some((t, (s, pictures)));
+                        continue;
+                    };
+                    (skipped, last, shown) = (0, None, true);
+                    if !emit(t, out) {
+                        return Ok(true);
+                    }
+                }
+                if done {
+                    break;
+                }
                 // (The picture that said it was made in the old size, and it costs one or two as well.)
                 let resized = if std::mem::take(&mut changed) && gpu.is_some() && card.is_none() { pictures.resized(&reader, vs) } else { None };
                 let grown = resized.is_some();
@@ -1324,11 +1355,18 @@ pub(crate) mod mf {
                 if reader.outgrown.is_some() {
                     return Ok(false);
                 }
-                let Some((idx, flags, time, sample)) = read? else { break };
+                let Some((idx, flags, time, sample)) = read? else {
+                    open = 0;
+                    continue;
+                };
                 seen = seen.max(time);
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     let _ = reader.SetStreamSelection(idx, false);
                     open -= 1;
+                    sounding -= usize::from(idx != vs);
+                    if sounding == 0 {
+                        heard = f64::MAX;
+                    }
                     continue;
                 }
                 if idx == vs && flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
@@ -1342,9 +1380,9 @@ pub(crate) mod mf {
                 let time = time - if idx == vs { late } else { audio.late(idx) };
                 let t = time as f64 / 1e7;
                 if idx == vs {
-                    sounds.picture(t);
                     // (Times are rounded: a picture within 1 ms of the start counts as on it.)
                     if t + 0.001 < start {
+                        sounds.picture(t);
                         before = Some((s, pictures.clone()));
                         if !emit(t, Output::Progress) {
                             return Ok(true);
@@ -1354,24 +1392,10 @@ pub(crate) mod mf {
                     if !shown && card.is_some() && s.GetUINT32(&MFSampleExtension_Interlaced) == Ok(1) {
                         return Err("it's interlaced".into());
                     }
-                    let skips = skipped < 3 && view.is_late(t);
-                    // Before its sound is given: when it can't be made, another way starts over.
-                    let out = if skips { None } else { Some(picture(&mut card, &pictures, &s)?) };
-                    while let Some((at, block)) = if shown || out.is_some() { sounds.with(t) } else { None } {
-                        if !emit(at, Output::Sound(block)) {
-                            return Ok(true);
-                        }
-                    }
-                    let Some(out) = out else {
-                        skipped += 1;
-                        last = Some((t, (s, pictures.clone())));
-                        continue;
-                    };
-                    (skipped, last, shown) = (0, None, true);
-                    if !emit(t, out) {
-                        return Ok(true);
-                    }
+                    ahead.push_back((t, s, pictures.clone()));
                 } else if t >= start {
+                    heard = heard.max(t);
+                    sounds.ahead = ahead.front().map(|p| p.0);
                     if sounds.is_alone(&times) {
                         // (The picture that stays meanwhile comes first.)
                         let stays = last.take().or(if shown { None } else { before.take().map(|p| (start, p)) });
@@ -1380,6 +1404,11 @@ pub(crate) mod mf {
                             if !emit(t, picture(&mut card, &pictures, &s)?) {
                                 return Ok(true);
                             }
+                        }
+                        // (When pictures can't be made, another way starts over: that shows before any sound is given.)
+                        if let Some((_, s, pictures)) = ahead.front().filter(|_| !shown && !tried) {
+                            picture(&mut card, pictures, s)?;
+                            tried = true;
                         }
                         while let Some((at, block)) = sounds.alone(&times) {
                             if !emit(at, Output::Sound(block)) {
@@ -2359,6 +2388,8 @@ pub(crate) mod mf {
         /// The size Windows was asked to make them, when upright.
         want: Option<(u32, u32)>,
         way: Way,
+        /// How the graphics card makes colours of them, when they stay on it.
+        colours: [[f32; 4]; 3],
     }
 
     impl Pictures {
@@ -2430,7 +2461,7 @@ pub(crate) mod mf {
                     (w, h, stride, if way.card { (0, 0, w, h) } else { shown_area(reader, stream, &cur, w, h) })
                 }
             };
-            let pictures = Pictures { w, h, stride, area, stored: (area.2, area.3), whole: (0, 0), want: None, way };
+            let pictures = Pictures { w, h, stride, area, stored: (area.2, area.3), whole: (0, 0), want: None, way, colours: Default::default() };
             Ok(Pictures { whole: pictures.shown(), ..pictures })
         }
 
