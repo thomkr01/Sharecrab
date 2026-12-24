@@ -65,6 +65,11 @@ impl Tracks {
         self.all.iter().find(|t| t.stream == stream).map_or(0, |t| t.late)
     }
 
+    /// Which track `stream` is.
+    pub fn track(&self, stream: u32) -> Option<usize> {
+        self.all.iter().position(|t| t.stream == stream)
+    }
+
     /// The samples of `stream` at `time` (100 ns from where the caller counts): which track, where
     /// they go (48 kHz frames) and the 48 kHz stereo samples.
     pub unsafe fn read(&mut self, stream: u32, sample: &IMFSample, time: i64) -> Result<Option<(usize, u64, Vec<i16>)>, String> {

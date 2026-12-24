@@ -523,6 +523,8 @@ pub(crate) mod mf {
 
     pub struct Writer {
         writer: IMFSinkWriter,
+        /// It was opened with `unhurried`: see `put`.
+        paced: Option<std::cell::Cell<bool>>,
         stream: u32,
         w: u32,
         h: u32,
@@ -899,6 +901,8 @@ pub(crate) mod mf {
             let mut held: Option<(Vec<u8>, i64)> = None;
             // Sound that is read before the first picture is: a decoder can hold several back.
             let mut early: Vec<(u32, IMFSample, i64)> = Vec::new();
+            // The sound tracks that ended, for the writer to know.
+            let mut ended_now: Vec<usize> = Vec::new();
             let mut shown: Shown<(IMFSample, std::rc::Rc<Pictures>)> = Shown::new(&parts);
             while open > 0 {
                 edit.look.goes_on()?;
@@ -943,6 +947,7 @@ pub(crate) mod mf {
                 if ended {
                     reader.leave(idx);
                     open = open.saturating_sub(1);
+                    ended_now.extend(audio.track(idx));
                 }
                 let Some((b, _)) = base else { continue };
                 for (idx, s, time) in early.drain(..).filter(|s| s.2 >= b) {
@@ -970,6 +975,14 @@ pub(crate) mod mf {
                         }
                         before = before.saturating_add(hi - lo);
                     }
+                }
+                // (Mixed sound ends with the last of its tracks.)
+                if let Some(mut mix) = mix.take_if(|_| ended_now.len() == audio.count()) {
+                    writer.write_audio(0, mix.at(), &mix.rest())?;
+                    ended_now = vec![0];
+                }
+                if let (None, Sink::Windows(to, _)) = (&mix, &writer) {
+                    ended_now.drain(..).try_for_each(|track| to.sound_ends(track)).map_err(Fault::Writer)?;
                 }
             }
             last = edit.over(&parts, base.map_or(0, |b| b.1), last);
@@ -1529,7 +1542,47 @@ pub(crate) mod mf {
         Ok(idx)
     }
 
+    /// For a file that is made as fast as it goes. Windows' writer lets a track that is far ahead of another wait
+    /// until that one comes after it. When a video's pictures end before its sound, that is for good. So it
+    /// lets none wait, and `put` keeps what is on its way small.
+    unsafe fn unhurried(attrs: &IMFAttributes) -> windows::core::Result<()> {
+        attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)
+    }
+
+    /// Gives an `unhurried` writer its next sample, once there is room for it. `stuck`: waiting made none.
+    unsafe fn put(writer: &IMFSinkWriter, stuck: &std::cell::Cell<bool>, stream: u32, sample: &IMFSample) -> windows::core::Result<()> {
+        const MOST: u32 = 64 << 20;
+        let on_its_way = || {
+            let mut now = MF_SINK_WRITER_STATISTICS { cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32, ..Default::default() };
+            writer.GetStatistics(MF_SINK_WRITER_ALL_STREAMS.0 as u32, &mut now).map_or((0, 0), |()| (now.dwByteCountQueued, now.qwByteCountProcessed))
+        };
+        let (mut was, mut since) = (on_its_way(), std::time::Instant::now());
+        // (What waits for another track's next sample gets no smaller by waiting.)
+        stuck.set(stuck.get() && was.0 > MOST);
+        while was.0 > MOST && !stuck.get() {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            stuck.set(since.elapsed().as_secs() >= 2);
+            let now = on_its_way();
+            if now != was {
+                (was, since) = (now, std::time::Instant::now());
+            }
+        }
+        writer.WriteSample(stream, sample)
+    }
+
     impl Writer {
+        unsafe fn put(&self, stream: u32, sample: &IMFSample) -> windows::core::Result<()> {
+            match &self.paced {
+                Some(stuck) => put(&self.writer, stuck, stream, sample),
+                None => self.writer.WriteSample(stream, sample),
+            }
+        }
+
+        /// No more sound comes in `track`: the pictures after it don't wait for any.
+        pub fn sound_ends(&self, track: usize) -> Result<(), String> {
+            self.audio.get(track).map_or(Ok(()), |&stream| unsafe { self.writer.NotifyEndOfSegment(stream) }).map_err(|e| e.to_string())
+        }
+
         /// `audio`: how many sound tracks the file gets.
         pub fn new(path: &std::path::Path, w: u32, h: u32, fps: u32, bitrate_kbps: u32, audio: usize) -> Result<Writer, String> {
             Self::set_up(path, w, h, fps, bitrate_kbps, audio, OURS)
@@ -1568,13 +1621,13 @@ pub(crate) mod mf {
             if samples.is_empty() {
                 return Ok(());
             }
-            unsafe { sound_sample(start, samples).and_then(|s| self.writer.WriteSample(stream, &s)).map_err(|e| e.to_string()) }
+            unsafe { sound_sample(start, samples).and_then(|s| self.put(stream, &s)).map_err(|e| e.to_string()) }
         }
 
         pub fn write_sample(&self, sample: &IMFSample, duration: i64) -> Result<(), String> {
             unsafe {
                 sample.SetSampleDuration(duration).map_err(|e| e.to_string())?;
-                self.writer.WriteSample(self.stream, sample).map_err(|e| e.to_string())
+                self.put(self.stream, sample).map_err(|e| e.to_string())
             }
         }
 
@@ -1599,6 +1652,9 @@ pub(crate) mod mf {
                 // Use the graphics card's encoder when there is one. They refuse very small pictures
                 // (NVIDIA's below 145 x 49), some only once the first one comes.
                 let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, u32::from(setup.card && w >= 160 && h >= 64));
+                if setup.tuned {
+                    unhurried(&attrs).map_err(|e| e.to_string())?;
+                }
                 if setup.low_latency {
                     let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
                 }
@@ -1645,7 +1701,7 @@ pub(crate) mod mf {
                 }
                 writer.BeginWriting().map_err(|e| e.to_string())?;
                 let feeder = gpu.as_ref().and_then(|(d, _)| Feeder::new(d, w, h)).map(std::cell::RefCell::new);
-                Ok(Writer { writer, stream, w, h, audio, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim, finished: false })
+                Ok(Writer { writer, paced: setup.tuned.then(std::cell::Cell::default), stream, w, h, audio, name, feeder, _gpu: gpu.map(|g| g.1), _trim: trim, finished: false })
             }
         }
 
@@ -1674,7 +1730,7 @@ pub(crate) mod mf {
                 sample.AddBuffer(&buf).map_err(|e| e.to_string())?;
                 sample.SetSampleTime(time).map_err(|e| e.to_string())?;
                 sample.SetSampleDuration(duration).map_err(|e| e.to_string())?;
-                self.writer.WriteSample(self.stream, &sample).map_err(|e| e.to_string())
+                self.put(self.stream, &sample).map_err(|e| e.to_string())
             }
         }
 
@@ -2018,7 +2074,9 @@ pub(crate) mod mf {
         let e = |e: windows::core::Error| e.to_string();
         unsafe {
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from.as_os_str()), None).map_err(e)?;
-            let writer = MFCreateSinkWriterFromURL(&HSTRING::from(to.as_os_str()), None, None).map_err(|e| format!("Couldn't create the file: {e}"))?;
+            let mut attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attrs, 1).and_then(|()| attrs.as_ref().map_or(Ok(()), |a| unhurried(a))).map_err(e)?;
+            let writer = MFCreateSinkWriterFromURL(&HSTRING::from(to.as_os_str()), None, attrs.as_ref()).map_err(|e| format!("Couldn't create the file: {e}"))?;
             // The first picture and every sound stream, as they're stored.
             let starts = crate::mp4meta::sound_starts(from);
             let picture = first_pictures(&reader, from)?;
@@ -2060,6 +2118,9 @@ pub(crate) mod mf {
             writer.BeginWriting().map_err(e)?;
             let mut last = 0i64;
             let mut open = streams.len();
+            let stuck = std::cell::Cell::new(false);
+            // The streams that ended, for the writer to know: the others don't wait for them.
+            let mut over: Vec<u32> = Vec::new();
             // How far every time moves along, so that no picture is decoded before 0.
             let mut shift: Option<i64> = None;
             // Sound that's read before the first picture is, though it plays with it or after.
@@ -2084,7 +2145,14 @@ pub(crate) mod mf {
                 if ended {
                     // That stream is done: no more of it.
                     let _ = reader.SetStreamSelection(idx, false);
+                    over.push(out);
                     open -= 1;
+                }
+                // (Not before what came early is written.)
+                if shift.is_some() {
+                    over.drain(..).try_for_each(|out| writer.NotifyEndOfSegment(out)).map_err(e)?;
+                }
+                if ended {
                     continue;
                 }
                 let Some(s) = sample else { continue };
@@ -2115,7 +2183,7 @@ pub(crate) mod mf {
                 for (out, time, s) in early.drain(..).filter(|e| e.1 >= from) {
                     s.SetSampleTime(time - from).map_err(e)?;
                     last = last.max(time - from + s.GetSampleDuration().unwrap_or(0));
-                    writer.WriteSample(out, &s).map_err(e)?;
+                    put(&writer, &stuck, out, &s).map_err(e)?;
                 }
                 let first = if video { b } else { from };
                 if !video && time < first {
@@ -2131,12 +2199,16 @@ pub(crate) mod mf {
                 // Its sound goes along with it, a little ahead.
                 if let Some((stream, at, rest)) = &mut sound {
                     while (*at * 10_000_000 / crate::audio::RATE as u64) as i64 <= time - from + d {
-                        let Some(piece) = rest.next() else { break };
-                        writer.WriteSample(*stream, &sound_sample(*at, piece).map_err(e)?).map_err(e)?;
+                        let Some(piece) = rest.next() else {
+                            writer.NotifyEndOfSegment(*stream).map_err(e)?;
+                            sound = None;
+                            break;
+                        };
+                        put(&writer, &stuck, *stream, &sound_sample(*at, piece).map_err(e)?).map_err(e)?;
                         *at += piece.len() as u64 / 2;
                     }
                 }
-                writer.WriteSample(out, &s).map_err(e)?;
+                put(&writer, &stuck, out, &s).map_err(e)?;
             }
             writer.Finalize().map_err(|x| format!("Couldn't finish the file: {x}"))?;
             // (Windows' writer keeps the mark of a turned picture, but not all others.)

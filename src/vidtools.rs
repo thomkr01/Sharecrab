@@ -1938,6 +1938,50 @@ pub(crate) mod playback {
             [file, mkv].iter().for_each(|f| std::fs::remove_file(f).unwrap());
         }
 
+        /// A trim and a conversion end, though Windows' writer waits for the track that is behind: here none comes
+        /// any more, or not for long.
+        #[test]
+        fn a_track_that_ends_early_stops_nothing() {
+            let _s = crate::rec_native::mf::Session::start().unwrap();
+            let file = temp("behind");
+            exact_pictures(&file, 64, 64, Kind { sound: true, starts: 60, ..PLAIN }, &[HD; 600]);
+            // (How many pictures, how much later the ones after the first second are, and how long the sound is: ms.
+            // And by how many bytes each picture is larger: more than what is kept for a track that is behind.)
+            for (n, (many, later, sound, more)) in [(30, 0, 20_000, 0), (60, 14_000, 20_000, 0), (600, 0, 1000, 0), (600, 0, 1000, 250_000)].into_iter().enumerate() {
+                let mkv = file.with_extension(format!("{n}.mkv"));
+                let mut tracks = stored(&file, &[]);
+                tracks[0].packets.truncate(many);
+                tracks[0].packets.iter_mut().skip(30).for_each(|p| p.0 += later);
+                tracks[0].keys = 60;
+                tracks[1].packets.retain(|p| p.0 < sound);
+                if more > 0 {
+                    // (Filler data, which decoders pass over.)
+                    let filler = [&u32::to_be_bytes(more + 2)[..], &[12], &vec![0xFF; more as usize], &[0x80]].concat();
+                    tracks[0].packets.iter_mut().for_each(|p| p.1.extend(&filler));
+                }
+                let ends: Vec<i64> = tracks.iter().map(|t| t.packets.last().unwrap().0).collect();
+                mkv_with(&mkv, &tracks, 20_000., true);
+                for copied in [true, false] {
+                    let (from, to, (tell, told)) = (mkv.clone(), temp("behind-made"), std::sync::mpsc::channel());
+                    let made = to.clone();
+                    std::thread::spawn(move || {
+                        let o = crate::convert::Options { format: crate::convert::Format::USUAL, quality: 1, width: 0, start: 0., end: 0., fps: 30., sound: true, ffmpeg: None };
+                        let _ = tell.send(if copied { crate::vidtools::trim(&from, &to, 0., 0.) } else { crate::convert::convert(&from, &to, &o, &Default::default()) });
+                    });
+                    let what = format!("{many} {later} {sound} {more} copied {copied}");
+                    told.recv_timeout(std::time::Duration::from_secs(60)).unwrap_or_else(|_| panic!("{what}: it stands still")).unwrap();
+                    for (track, end) in stored(&made, &[]).iter().zip(&ends) {
+                        let last = track.packets.last().unwrap().0;
+                        assert!((last - end).abs() < 100, "{what}: {last} for {end}");
+                    }
+                    assert_eq!(stored(&made, &[])[0].packets.len(), many, "{what}");
+                    std::fs::remove_file(made).unwrap();
+                }
+                std::fs::remove_file(mkv).unwrap();
+            }
+            std::fs::remove_file(file).unwrap();
+        }
+
         #[test]
         fn key_pictures_are_found() {
             assert!(is_key(&[0, 0, 0, 2, 9, 16, 0, 0, 0, 2, 101, 184], 4));
