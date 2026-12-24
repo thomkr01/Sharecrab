@@ -2693,6 +2693,10 @@ struct Duplicator {
     painter: Option<crate::gpu::Painter>,
     /// The whole screen it reads (see `from_reader`).
     screen: Option<Rect>,
+    /// Until when the newest picture of the whole screen is kept, and that picture: a scrolling
+    /// capture also asks while nothing moves, and then Windows gives no new one.
+    keep_until: Option<Instant>,
+    whole: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
 }
 
 /// Screenshots asked of a screen reader that runs (a recording): Windows lets a program read each
@@ -2926,7 +2930,7 @@ impl Duplicator {
         };
         let mut staging: Option<ID3D11Texture2D> = None;
         unsafe { device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()? };
-        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None })
+        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None })
     }
 
     fn is_window(&self) -> bool {
@@ -3055,13 +3059,19 @@ impl Duplicator {
                         let newest = source.unwrap_or_else(|| self.latest.clone());
                         self.answer_asks(&newest, Rect { x, y, w: a.w, h: a.h });
                     }
+                    self.note_asks();
+                    if let (Some(whole), Some(screen)) = (self.whole.clone(), self.screen) {
+                        self.answer_asks(&whole, screen);
+                    }
                     return Some(false);
                 }
                 Err(_) => return None,
             }
             let tex = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok());
+            self.note_asks();
             if let (Some(tex), Some(screen)) = (&tex, self.screen) {
                 self.answer_asks(tex, screen);
+                self.keep_whole(tex);
             }
             let mut hit = false;
             if info.LastPresentTime != 0 {
@@ -3127,6 +3137,31 @@ impl Duplicator {
         }
     }
 
+    /// Keep whole pictures for the next 3 s if one is asked for now.
+    fn note_asks(&mut self) {
+        if self.asked() {
+            self.keep_until = Some(Instant::now() + Duration::from_secs(3));
+        } else if self.keep_until.is_some_and(|t| t <= Instant::now()) {
+            (self.keep_until, self.whole) = (None, None);
+        }
+    }
+
+    unsafe fn keep_whole(&mut self, tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D) {
+        use windows::Win32::Graphics::Direct3D11::*;
+        if self.keep_until.is_none() {
+            return;
+        }
+        if self.whole.is_none() {
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            tex.GetDesc(&mut d);
+            let d = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, CPUAccessFlags: 0, MiscFlags: 0, ..d };
+            let _ = self.device.CreateTexture2D(&d, None, Some(&mut self.whole));
+        }
+        if let Some(whole) = &self.whole {
+            self.ctx.CopyResource(whole, tex);
+        }
+    }
+
     /// A screenshot waits for this screen's picture (see `from_reader`).
     fn asked(&self) -> bool {
         self.screen.is_some_and(|s| ASKS.lock().is_ok_and(|a| a.iter().any(|a| a.screen == s)))
@@ -3174,6 +3209,7 @@ impl Duplicator {
             Some((new, hdr)) => {
                 *dup = new;
                 self.screen_hdr = hdr;
+                self.whole = None;
                 true
             }
             None => false,
@@ -4420,6 +4456,46 @@ pub mod tests {
             (a, b) if crate::gamecap::fullscreen_foreground().is_some() => panic!("no picture while a game moves: {} {}", a.is_some(), b.is_some()),
             _ => not_compared("nothing moves on the screen, so the driver gives no picture"),
         }
+    }
+
+    /// A scrolling capture during a recording asks again and again, also while the page rests and
+    /// Windows gives no new picture: each answer comes at once.
+    #[test]
+    fn still_screen_during_a_recording() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        if crate::capture::no_screen("still_screen_during_a_recording") {
+            return;
+        }
+        let _turn = one_at_a_time();
+        let m = crate::capture::cursor_monitor();
+        let out = std::env::temp_dir().join(format!("sharecrab-still-{}.mp4", crate::naming::random_u64()));
+        let rec = start(Rect { x: m.x, y: m.y, w: 320, h: 240 }, 30, false, false, out.clone(), 4000, false).unwrap();
+        record(&rec, 200);
+        if !READING.lock().unwrap().contains(&m) {
+            rec.finish().unwrap();
+            let _ = std::fs::remove_file(&out);
+            return not_compared("the driver can't read this screen");
+        }
+        let part = Rect { x: m.x + 400, y: m.y + 100, w: 200, h: 120 };
+        let ask = std::thread::spawn(move || from_reader(m, part, Duration::from_secs(3)));
+        std::thread::sleep(Duration::from_millis(100));
+        // A window that comes makes one new picture.
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let window = unsafe {
+            let w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, class.as_ptr(), std::ptr::null(), WS_POPUP, part.x, part.y, part.w, part.h, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            ShowWindow(w, SW_SHOWNOACTIVATE);
+            w
+        };
+        let first = ask.join().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let since = Instant::now();
+        let still: Vec<_> = (0..5).map(|_| from_reader(m, part, Duration::from_millis(1500)).is_some()).collect();
+        let took = since.elapsed();
+        unsafe { DestroyWindow(window) };
+        rec.finish().unwrap();
+        let _ = std::fs::remove_file(&out);
+        assert!(first.is_some());
+        assert!(still.iter().all(|s| *s) && took < Duration::from_secs(1), "{still:?} in {took:?}");
     }
 
     /// The same from a screen showing HDR: the part asked for is, to the last bit, what the whole
