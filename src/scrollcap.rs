@@ -148,6 +148,8 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
     let mut gap = false;
     let mut last_wheel = std::time::Instant::now();
     let mut last_move = last_wheel;
+    // (Where only a scroll bar shows that the page still glides, this tells it.)
+    let mut last_change = last_wheel;
     let mut waiting = false;
     let mut travel = 0u32;
     let mut cancelled = false;
@@ -244,6 +246,8 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
         let undecided = !rests && stitch.rests_undecided(&now);
         if rests {
             gap = false;
+        } else {
+            last_change = std::time::Instant::now();
         }
         if undecided || rests && stitch.wants_around() {
             match look_around(&mut stitch) {
@@ -280,6 +284,10 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
         }
         if gap && (rests || stitch.undecided()) && last_wheel.elapsed().as_millis() < 600 {
             // Its surroundings can still tell, as soon as the page rests and nothing in them blinks.
+            continue;
+        }
+        if !gap && travel == 0 && last_change.elapsed().as_millis() < 100 && last_wheel.elapsed().as_millis() < 600 {
+            // In an even part its surroundings are asked once it rests. (Something in it can also move forever.)
             continue;
         }
         waiting = false;
@@ -524,6 +532,10 @@ mod tests {
         /// Where the page has an even area, and how long that is.
         even: (i32, i32),
         at: Cell<i32>,
+        /// How far the page glides in a second, and since when and to where it does. It has a scroll bar in the
+        /// area then.
+        glides: Option<i32>,
+        gliding: Cell<Option<(std::time::Instant, i32, i32)>>,
         pointer: Cell<(i32, i32)>,
         has_bar: bool,
         no_esc: bool,
@@ -563,11 +575,16 @@ mod tests {
 
     impl System for Pretend {
         fn grab(&self, r: Rect) -> Option<RgbaImage> {
+            if let (Some(fast), Some((since, from, to))) = (self.glides, self.gliding.get()) {
+                self.at.set((from + since.elapsed().as_millis() as i32 * fast / 1000).min(to));
+            }
             let at = self.at.get();
             Some(RgbaImage::from_fn(r.w as u32, r.h as u32, |x, y| {
                 let (x, y) = (r.x + x as i32, r.y + y as i32);
                 let in_page = (VIEW.0..VIEW.1).contains(&y);
-                if in_page { self.dot(x, at + y - VIEW.0) } else { dot(x, y) }
+                if in_page && self.glides.is_some() && x >= AREA.x + AREA.w - 10 {
+                    image::Rgba([at as u8, 90, 90, 255])
+                } else if in_page { self.dot(x, at + y - VIEW.0) } else { dot(x, y) }
             }))
         }
         fn monitor_of(&self, _: Rect) -> Rect {
@@ -582,7 +599,14 @@ mod tests {
         fn wheel(&self, turn: i32, sideways: bool) -> bool {
             assert!(AREA.contains(self.pointer.get().0, self.pointer.get().1), "the wheel reaches the page");
             if !sideways {
+                let from = self.at.get();
+                if self.glides.is_some() {
+                    self.at.set(self.gliding.get().map_or(from, |(_, _, to)| to));
+                }
                 self.scroll(-turn / NOTCH * 60);
+                if self.glides.is_some() {
+                    self.gliding.set(Some((std::time::Instant::now(), from, self.at.replace(from))));
+                }
             }
             true
         }
@@ -648,6 +672,16 @@ mod tests {
             assert_eq!(system.rows().1, PAGE - (VIEW.1 - AREA.y - AREA.h), "to the end: {even:?}");
             assert!(img == system.page((first, system.rows().1)), "{even:?}");
         }
+    }
+
+    /// The same where the page glides longer than is waited for it, and only its scroll bar shows that it does.
+    #[test]
+    fn a_page_that_still_glides_is_waited_for() {
+        let system = Pretend { even: (430, 340), glides: Some(120), ..Default::default() };
+        let first = system.rows().0;
+        let img = run(&system, false).unwrap();
+        assert_eq!(system.rows().1, PAGE - (VIEW.1 - AREA.y - AREA.h), "to the end");
+        assert_eq!(img.height() as i32, system.rows().1 - first);
     }
 
     #[test]
