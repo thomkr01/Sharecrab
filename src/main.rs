@@ -363,7 +363,7 @@ fn main() -> Ended {
     }
     let mut settings = settings::Settings::load();
     if shot.is_none() && !bench {
-        history::take_over(&std::env::temp_dir().join("Sharecrab").join("history.jsonl"), &history::path());
+        history::take_over(&sys::files::working_folder().join("Sharecrab").join("history.jsonl"), &history::path());
     }
     viewer::set_preferred(settings.internal_viewer);
     applog::set_enabled(!settings.disable_logging && shot.is_none() && !bench);

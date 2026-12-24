@@ -1154,7 +1154,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     } else if st.save {
         new_path(&s, &info, window_capture, ext)
     } else {
-        let dir = std::env::temp_dir().join("Sharecrab");
+        let dir = crate::sys::files::working_folder().join("Sharecrab");
         let _ = std::fs::create_dir_all(&dir);
         dir.join(format!("{}.{ext}", naming::expand(&s.name_pattern, &info, 0)))
     };
@@ -1453,6 +1453,19 @@ mod tests {
         s.actions[0].enabled = false;
         assert_eq!(run_actions(&s, &file).unwrap(), 0, "switched off: not run");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A capture that isn't saved waits for its upload where nobody else can look.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unsaved_captures_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (shared, rx) = shared(Settings::default());
+        assert!(after_capture_with(&shared, RgbaImage::new(4, 4), NameInfo::default(), false, "Region", Steps { actions: true, ..Default::default() }));
+        let item = rx.try_iter().find_map(|e| if let Event::Captured(i) = e { Some(i) } else { None }).unwrap();
+        let file = Path::new(&item.path);
+        assert!(file.exists() && file.ancestors().skip(1).filter(|f| f.is_dir()).any(|f| f.metadata().unwrap().permissions().mode() & 0o077 == 0), "{file:?}");
+        std::fs::remove_file(file).unwrap();
     }
 
     /// Printing is set up for the kinds Sharecrab saves: Windows has a "print" verb for them (its

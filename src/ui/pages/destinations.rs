@@ -147,7 +147,7 @@ impl App {
             }
             app.upload_test = Some("Testing…".into());
             let work = move || {
-                let p = std::env::temp_dir().join("sharecrab-test.png");
+                let p = crate::sys::files::working_folder().join("sharecrab-test.png");
                 let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([79, 195, 247, 255]));
                 Some(match img.save(&p).map_err(|e| e.to_string()).and_then(|_| crate::upload::send(&s, &p)) {
                     Ok(sent) => {
