@@ -5,7 +5,7 @@
 //! a crash or a power cut `repair` puts that file and its entry right.
 
 use crate::history::Item;
-use crate::sys::files::{self, one_drive, rename, taken, used};
+use crate::sys::files::{self, one_drive, rename, taken, used, PER_SECOND};
 use crate::tasks::{one_name, when_free, InUse};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
@@ -108,7 +108,7 @@ struct UnderWay {
     was: Stamp,
 }
 
-/// A file's size and changed time (100 ns since 1601).
+/// A file's size and changed time (since 1601, as exactly as the system keeps it).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Stamp {
     size: u64,
@@ -122,9 +122,10 @@ impl Stamp {
 
     fn time(&self) -> SystemTime {
         // (1970, counted from 1601.)
-        let ticks = self.changed as i64 - 116_444_736_000_000_000;
-        let apart = Duration::new(ticks.unsigned_abs() / 10_000_000, (ticks.unsigned_abs() % 10_000_000) as u32 * 100);
-        if ticks < 0 { UNIX_EPOCH - apart } else { UNIX_EPOCH + apart }
+        const EPOCH: u64 = 11_644_473_600 * PER_SECOND;
+        let steps = self.changed.abs_diff(EPOCH);
+        let apart = Duration::new(steps / PER_SECOND, (steps % PER_SECOND * (1_000_000_000 / PER_SECOND)) as u32);
+        if self.changed < EPOCH { UNIX_EPOCH - apart } else { UNIX_EPOCH + apart }
     }
 }
 
@@ -170,7 +171,7 @@ enum At {
 /// `near`: the drive can keep times less exactly (FAT: 2 seconds).
 fn look(file: &Path, was: &Stamp, near: bool) -> At {
     match std::fs::symlink_metadata(file).map(|m| Stamp::of(&m)) {
-        Ok(is) if is == *was || near && is.size == was.size && is.changed.abs_diff(was.changed) <= 20_000_000 => At::Right,
+        Ok(is) if is == *was || near && is.size == was.size && is.changed.abs_diff(was.changed) <= 2 * PER_SECOND => At::Right,
         Ok(_) => At::Other,
         Err(e) if e.kind() == io::ErrorKind::NotFound => At::Gone,
         Err(_) => At::Unknown,
@@ -1141,15 +1142,17 @@ mod tests {
             std::fs::create_dir_all(w.to.join("2026-12")).unwrap();
             std::fs::write(w.to.join("2026-12/c"), b"another").unwrap();
             w.entry(&w.to.join("2026-11/a.png").clone());
-            let time = std::fs::metadata(&a).unwrap().modified().unwrap();
+            let time = UNIX_EPOCH + Duration::new(1_700_000_000, if cfg!(windows) { 123_456_700 } else { 123_456_789 });
+            std::fs::File::options().write(true).open(&a).unwrap().set_modified(time).unwrap();
             let r = w.mover().run();
             assert_eq!((counts(&r), &r.early), ((3, 0, 0), &None), "copy {copy}");
             assert_eq!(w.files(), ["New/2026-11/a (1).png", "New/2026-12/b.png", "New/2026-12/c", "New/2026-12/c (1)", "Old/2026-12/other.txt", "elsewhere.png"]);
             let new = w.to.join("2026-11/a (1).png");
             assert_eq!(w.paths(), [new.clone(), new.clone(), w.to.join("2026-12/b.png"), w.to.join("2026-12/c (1)"), elsewhere, w.to.join("2026-11/a.png")]);
             assert_eq!(std::fs::read(&new).unwrap(), b"first");
-            // (Kept in steps of 100 ns.)
-            assert!(time.duration_since(std::fs::metadata(&new).unwrap().modified().unwrap()).unwrap() < Duration::from_nanos(100));
+            // (To the last digit: the text index and the gallery's kept pictures go by it.)
+            assert_eq!(std::fs::metadata(&new).unwrap().modified().unwrap(), time);
+            assert_eq!(Stamp::of(&std::fs::metadata(&new).unwrap()).time(), time);
             // And back again.
             std::mem::swap(&mut w.from, &mut w.to);
             assert_eq!(counts(&w.mover().run()), (3, 0, 0));

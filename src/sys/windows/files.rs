@@ -113,10 +113,13 @@ pub fn programs(question: rfd::FileDialog) -> rfd::FileDialog {
     question.add_filter("Programs", &["exe", "bat", "cmd"])
 }
 
-/// When it was changed: 100 ns since 1601.
+/// When it was changed, in `PER_SECOND` steps since 1601.
 pub fn changed(m: &Metadata) -> u64 {
     m.last_write_time()
 }
+
+/// Windows keeps a file's times in steps of 100 ns.
+pub const PER_SECOND: u64 = 10_000_000;
 
 /// These times with the one a file was made at.
 pub fn with_made(times: FileTimes, m: &Metadata) -> FileTimes {

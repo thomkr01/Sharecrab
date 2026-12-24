@@ -233,10 +233,14 @@ pub fn programs(question: rfd::FileDialog) -> rfd::FileDialog {
     question.set_directory("/usr/bin")
 }
 
-/// When it was changed: 100 ns since 1601, which is how the record of a move has it.
+/// When it was changed, in `PER_SECOND` steps since 1601, which is how the record of a move has it.
 pub fn changed(m: &Metadata) -> u64 {
-    (m.mtime() * 10_000_000 + m.mtime_nsec() / 100 + 116_444_736_000_000_000).max(0) as u64
+    // (From 1601 to 1970. The steps fit in 64 bits until the year 2185.)
+    ((i128::from(m.mtime()) + 11_644_473_600) * i128::from(PER_SECOND) + i128::from(m.mtime_nsec())).max(0) as u64
 }
+
+/// The drives keep a file's times to the nanosecond.
+pub const PER_SECOND: u64 = 1_000_000_000;
 
 /// These times with the one a file was made at: it can't be set here.
 pub fn with_made(times: FileTimes, _: &Metadata) -> FileTimes {
