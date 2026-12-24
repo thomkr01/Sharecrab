@@ -314,7 +314,9 @@ fn movement_within(ra: &[Row], rb: &[Row], most: usize) -> Option<(usize, usize,
         return Some((0, 0, 0));
     };
     let (lo, hi) = (top, ra.len() - bottom);
-    likely(ra, rb, (lo, hi)).filter(|dy| !another_way(&ra[lo..hi], &rb[lo..hi], *dy, most)).map(|dy| (top, bottom, dy))
+    // (Of a page with boxes, the sides of a box can look like a header: then only the whole pictures tell.)
+    let other = |dy: i32| another_way(&ra[lo..hi], &rb[lo..hi], dy, most) || another_way(ra, rb, dy, most);
+    likely(ra, rb, (lo, hi)).filter(|dy| !other(*dy)).map(|dy| (top, bottom, dy))
 }
 
 /// Compare both directions using the same row hashes.
@@ -555,6 +557,11 @@ impl Stitch {
         };
         // The same picture is the same place, but for an area that repeats itself.
         let stays = next == self.last;
+        // After a short way the surroundings are right: the area was joined at the wrong place.
+        let short = self.rest.as_ref().is_some_and(|(_, at)| at.abs_diff(self.position) <= h);
+        if stays && self.period.is_none() && short && to.is_some_and(|to| to != self.position) {
+            return None;
+        }
         let to = if stays && (self.period.is_none() || self.rest.is_none()) { self.position } else { to? };
         let dy = to - self.position;
         if dy != 0 {
@@ -1041,5 +1048,22 @@ mod tests {
         let mut s = Stitch::new(a);
         assert_eq!(s.add(b).unwrap_or(0), 0);
         assert_eq!(s.height(), 200);
+    }
+
+    /// Boxes with a border at equal distances, each with another line of text: the page went one box down.
+    #[test]
+    fn boxes_in_a_row_are_not_joined_wrongly() {
+        let row = |x: i32, y: i32| {
+            let (n, at) = ((y - 10).div_euclid(120), (y - 10).rem_euclid(120));
+            let line = (30..270).contains(&x) && at < 100 && (at == 0 || at == 99 || x == 30 || x == 269);
+            let text = (41..240).contains(&x) && (10..22).contains(&at) && (x * 7 + at * 13 + n * 31) % 11 < 4;
+            image::Rgba([if text { 20 } else if line { 100 } else { 255 }, 90, 90, 255])
+        };
+        let shot = |from: i32, rows: u32| RgbaImage::from_fn(300, rows, |x, y| row(x as i32, from + y as i32));
+        let mut s = Stitch::new(shot(60, 200));
+        s.look_around(shot(0, 320), 60);
+        let moved = s.add(shot(180, 200));
+        let told = s.look_around(shot(120, 320), 60);
+        assert!(told.is_none() || s.beyond() == (120, 0), "joined at {:?}: {moved:?}, then {told:?}", s.beyond());
     }
 }
