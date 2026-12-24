@@ -2155,7 +2155,7 @@ pub(crate) mod mf {
     /// No other frame rate than the file's own pictures. The graphics card's converter makes as many
     /// a second as the file says it has, and some MKV files say half of what they have. And no turning
     /// by it: the other converters don't, so `Pictures` does.
-    unsafe fn every_picture(reader: &IMFSourceReader, stream: u32) {
+    pub(crate) unsafe fn every_picture(reader: &IMFSourceReader, stream: u32) {
         use windows::core::Interface;
         let Ok(reader) = reader.cast::<IMFSourceReaderEx>() else { return };
         for i in 0.. {

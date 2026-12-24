@@ -466,6 +466,21 @@ fn a_video_can_change_its_size() {
         for (way, pictures) in seen(&file) {
             check(way, &pictures, None);
         }
+        // Windows now and then says that it's over at the new size. It's read on then.
+        #[cfg(windows)]
+        {
+            let unsaid = file.with_extension("unsaid.mkv");
+            mkv_with(&unsaid, &stored(&file, &[]), 0., false);
+            for file in [&file, &unsaid] {
+                let mut pictures = 0;
+                crate::reading::ENDS_EARLY.set(2);
+                let card = mf::shared_device().and_then(crate::sys::card::shared);
+                mf::play_for(&View::new(card, Room::default()), file, 0., |_, _| { pictures += 1; true }).unwrap();
+                assert_eq!(crate::reading::ENDS_EARLY.take(), 0);
+                assert_eq!(pictures, 2 * PART, "{sizes:?} {vp9}");
+            }
+            std::fs::remove_file(unsaid).unwrap();
+        }
         for f in [convert::Format::H264, convert::Format::Vp9] {
             let to = made(&file, f, 0);
             check(&format!("{f:?}"), &seen(&to).swap_remove(3).1, Some(largest));
