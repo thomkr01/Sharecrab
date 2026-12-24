@@ -25,6 +25,10 @@ pub struct Picking {
     mouse: Option<Spot>,
     keyed: Keyed,
     end: Option<End>,
+    /// The window that a click took, counted among those that were given.
+    clicked: Option<usize>,
+    /// The right button went down here.
+    right_down: bool,
     /// One pixel is chosen, not an area.
     one_pixel: bool,
     /// The wheel ends a drag.
@@ -55,6 +59,8 @@ impl Picking {
             mouse: None,
             keyed: Keyed::default(),
             end: None,
+            clicked: None,
+            right_down: false,
             one_pixel: false,
             wheel: false,
             turned: None,
@@ -74,10 +80,6 @@ impl Picking {
         Self { wheel, ..self }
     }
 
-    pub fn takes_wheel(&self) -> bool {
-        self.wheel
-    }
-
     /// The turn of the wheel that ended the drag, if one did: above 0 is up.
     pub fn turned(&self) -> Option<i32> {
         self.turned
@@ -93,10 +95,6 @@ impl Picking {
             self.turned = Some(turn);
             self.end = Some(End::Chosen(area));
         }
-    }
-
-    pub fn takes_one_pixel(&self) -> bool {
-        self.one_pixel
     }
 
     fn take_spot(&mut self) {
@@ -127,8 +125,9 @@ impl Picking {
         self.start.is_some()
     }
 
-    pub fn can_take_windows(&self) -> bool {
-        !self.windows.is_empty()
+    /// The window that a click took, counted among those that were given.
+    pub fn clicked(&self) -> Option<usize> {
+        self.clicked
     }
 
     /// The mouse is here. During a drag it may be outside its screen.
@@ -206,26 +205,26 @@ impl Picking {
     }
 
     pub fn press(&mut self) {
-        if self.one_pixel {
-            return;
-        }
         self.start = self.spot;
         self.keyed.area = false;
     }
 
     pub fn release(&mut self, slack: i32) {
-        if self.one_pixel {
-            return self.take_spot();
-        }
-        // Without a start the drag was called off while the button was down.
+        // Without a start this is no click: the button was down when the picker
+        // opened, or the drag was called off.
         let (Some(start), Some(spot)) = (self.start, self.spot) else {
             return;
         };
+        if self.one_pixel {
+            return self.take_spot();
+        }
         let moved = (start.x - spot.x).abs().max((start.y - spot.y).abs());
         let dragged = moved > slack || self.keyed.area;
         if !dragged {
             self.start = None;
-            self.spot = Some(self.keep_on_desk(spot));
+            let spot = self.keep_on_desk(spot);
+            self.spot = Some(spot);
+            self.clicked = self.window_at(spot).map(|(index, _)| index);
         }
         let area = self.area().unwrap_or_else(|| self.desk.whole());
         self.end.get_or_insert(End::Chosen(area));
@@ -237,6 +236,33 @@ impl Picking {
             return self.take_spot();
         }
         self.end.get_or_insert(End::Chosen(self.desk.whole()));
+    }
+
+    /// The screen that is pointed at.
+    pub fn take_screen(&mut self) {
+        if self.one_pixel {
+            return self.take_spot();
+        }
+        let Some(spot) = self.spot.and_then(|spot| self.desk.home(spot)) else {
+            return;
+        };
+        let (width, height) = self.desk.screens()[spot.screen].pixels;
+        let area = Area {
+            screen: spot.screen,
+            part: Rect::from_edges(0, 0, width as i32, height as i32),
+        };
+        self.end.get_or_insert(End::Chosen(area));
+    }
+
+    pub fn press_right(&mut self) {
+        self.right_down = true;
+    }
+
+    /// As Esc, if it went down here too.
+    pub fn release_right(&mut self) {
+        if std::mem::take(&mut self.right_down) {
+            self.back();
+        }
     }
 
     /// Calls off the drag, or if there is none the picker.
@@ -257,8 +283,8 @@ impl Picking {
     /// What is chosen now: the drag, else the window under the pointer.
     pub fn area(&self) -> Option<Area> {
         let spot = self.spot?;
-        let Some(start) = self.start else {
-            return self.window_at(spot);
+        let Some(start) = self.start.filter(|_| !self.one_pixel) else {
+            return self.window_at(spot).map(|(_, area)| area);
         };
         Some(Area {
             screen: start.screen,
@@ -271,14 +297,14 @@ impl Picking {
         })
     }
 
-    fn window_at(&self, spot: Spot) -> Option<Area> {
-        let area = self
-            .windows
-            .iter()
-            .map(|window| self.desk.area_of(*window, spot.screen))
-            .find(|area| area.part.contains(spot.x, spot.y))?;
+    fn window_at(&self, spot: Spot) -> Option<(usize, Area)> {
+        let areas = self.windows.iter();
+        let areas = areas.map(|window| self.desk.area_of(*window, spot.screen));
+        let (index, area) = areas
+            .enumerate()
+            .find(|(_, area)| area.part.contains(spot.x, spot.y))?;
         let part = area.part.overlap(&self.desk.bounds(spot.screen))?;
-        Some(Area { part, ..area })
+        Some((index, Area { part, ..area }))
     }
 }
 

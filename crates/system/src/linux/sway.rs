@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 use super::front;
-use crate::{Place, Seen};
+use crate::{FILLS_SCREEN, Place, Seen};
 
 const NAME: &[u8] = b"i3-ipc";
 const RUN: u32 = 0;
@@ -89,6 +89,36 @@ pub fn raise(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// What the compositor's film calls the window with this number, and the place of its inside, which is
+/// what the film shows. `None`: this Sway doesn't tell.
+pub fn filmed(id: &str) -> Result<Option<(String, Place)>> {
+    fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
+        if node["id"].to_string() == id {
+            return Some(node);
+        }
+        let parts = ["nodes", "floating_nodes"];
+        parts
+            .iter()
+            .flat_map(|part| list(&node[*part]))
+            .find_map(|node| find(node, id))
+    }
+    let tree = ask(TREE, "")?;
+    let window = find(&tree, id).context("this window is gone")?;
+    let name = window["foreign_toplevel_identifier"].as_str();
+    Ok(name.map(|name| (name.to_owned(), inner_place(window))))
+}
+
+/// The place of a window without what Sway draws around it.
+pub fn inner_place(window: &Value) -> Place {
+    // It counts from the corner of the outer one.
+    let (outside, inside) = (place(&window["rect"]), place(&window["window_rect"]));
+    Place {
+        x: outside.x + inside.x,
+        y: outside.y + inside.y,
+        ..inside
+    }
+}
+
 fn seen(tree: &Value) -> Vec<Seen> {
     let mut found = Vec::new();
     look_in(tree, false, false, &mut found);
@@ -133,10 +163,7 @@ fn window(node: &Value) -> Seen {
     let inside = self::place(&node["window_rect"]);
     let states = [
         (node["type"] == "floating_con", "floating"),
-        (
-            node["fullscreen_mode"].as_u64() > Some(0),
-            "fills its screen",
-        ),
+        (node["fullscreen_mode"].as_u64() > Some(0), FILLS_SCREEN),
         (is(node, "sticky"), "on every workspace"),
         (is(node, "urgent"), "asks for attention"),
         (node["shell"] == "xwayland", "made for X11"),

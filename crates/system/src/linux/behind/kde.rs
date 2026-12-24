@@ -256,7 +256,7 @@ impl Source for Below {
                 self.hidden = false;
                 let since = self.place.filter(|(before, _)| *before == place);
                 let (_, since) = *self.place.insert(since.unwrap_or((place, Instant::now())));
-                let on = |screen: &&Screen| super::common(place, screen.place).is_some();
+                let on = |screen: &&Screen| place.common(screen.place).is_some();
                 let scales = self.screens.iter().filter(on).map(Screen::scale);
                 let scale = scales.fold(0., f64::max);
                 if scale > 0. {

@@ -19,7 +19,10 @@ use crate::{Can, Place, Screen};
 pub mod cast;
 pub mod copy;
 mod mouse;
+pub mod window;
 pub mod x11;
+
+pub use window::{of_window, picture as of_window_once, sees_windows};
 
 /// The film of one screen.
 pub trait Film: Send {
@@ -92,7 +95,11 @@ pub fn take_back() {
 
 /// Films these screens, in this order. The first picture can take a moment. Once it is `called_off`,
 /// the person is not asked any more, and it fails.
-pub fn open(screens: &[Screen], pointer: Pointer, called_off: &AtomicBool) -> Result<Vec<Box<dyn Film>>> {
+pub fn open(
+    screens: &[Screen],
+    pointer: Pointer,
+    called_off: &AtomicBool,
+) -> Result<Vec<Box<dyn Film>>> {
     ensure!(!screens.is_empty(), "no screen to film");
     match session().context(NO_DESKTOP)? {
         // (It always tells the place.)

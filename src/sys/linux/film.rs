@@ -5,7 +5,7 @@ use crate::capture::Rect;
 use crate::clock::RecClock;
 use crate::rec_native::{Extras, Frame, Pace, QUEUE, REFRESH_AT_LEAST};
 use sharecrab_linux::film::{self, Pointer};
-use sharecrab_linux::{screens, Can, Error, Place, Screen};
+use sharecrab_linux::{screens, Can, Error, Place, Screen, Seen};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -24,11 +24,18 @@ struct Films {
     gaps: bool,
 }
 
-/// The part of a screen that is in the frame.
+#[derive(Clone)]
+enum Of {
+    Screen(Screen),
+    /// This window by itself, and what was chosen of it. (As it was when that was chosen.)
+    Window(Box<Seen>, Place),
+}
+
+/// The part of a screen or a window that is in the frame.
 #[derive(Clone)]
 struct Part {
-    screen: Screen,
-    /// In the screen's own pixels.
+    of: Of,
+    /// In its own pixels.
     from: Place,
     /// Where it is in the frame.
     to: (usize, usize),
@@ -38,14 +45,22 @@ fn parts(area: Rect) -> Result<Vec<Part>, Error> {
     let part = |(screen, at): (&Screen, Rect)| {
         let p = area.intersect(&at)?;
         let from = Place { x: p.x - at.x, y: p.y - at.y, width: p.w as u32, height: p.h as u32 };
-        Some(Part { screen: screen.clone(), from, to: ((p.x - area.x) as usize, (p.y - area.y) as usize) })
+        Some(Part { of: Of::Screen(screen.clone()), from, to: ((p.x - area.x) as usize, (p.y - area.y) as usize) })
     };
     Ok(Plane::new(screens::list()?).screens().filter_map(part).collect())
 }
 
 impl Films {
     fn open(area: Rect, parts: Vec<Part>, pointer: Pointer, called_off: &AtomicBool) -> Result<Films, Error> {
-        let screens: Vec<_> = parts.iter().map(|p| p.screen.clone()).collect();
+        if let [part @ Part { of: Of::Window(window, place), .. }] = &parts[..] {
+            let (_, film) = film::of_window(window, *place, pointer)?.ok_or_else(|| Error::msg("this desktop films no window by itself"))?;
+            return Ok(Films { parts: vec![(part.clone(), film)], gaps: false });
+        }
+        let screen = |p: &Part| match &p.of {
+            Of::Screen(screen) => Some(screen.clone()),
+            Of::Window(..) => None,
+        };
+        let screens: Vec<_> = parts.iter().filter_map(screen).collect();
         let films = super::capture::asking(|| film::open(&screens, pointer, called_off))?;
         let filmed: u64 = parts.iter().map(|p| u64::from(p.from.width) * u64::from(p.from.height)).sum();
         Ok(Films { parts: parts.into_iter().zip(films).collect(), gaps: filmed < area.w as u64 * area.h as u64 })
@@ -56,9 +71,10 @@ impl Films {
     fn open_again(area: Rect, parts: &[Part], pointer: Pointer) -> Result<Films, Error> {
         let now = screens::list()?;
         let still = |p: &Part| {
-            let screen = now.iter().find(|s| s.name == p.screen.name)?;
+            let Of::Screen(screen) = &p.of else { return Some(p.clone()) };
+            let screen = now.iter().find(|s| s.name == screen.name)?;
             let fits = p.from.x as u32 + p.from.width <= screen.pixels.0 && p.from.y as u32 + p.from.height <= screen.pixels.1;
-            fits.then(|| Part { screen: screen.clone(), ..p.clone() })
+            fits.then(|| Part { of: Of::Screen(screen.clone()), ..p.clone() })
         };
         Self::open(area, parts.iter().filter_map(still).collect(), pointer, &AtomicBool::new(false))
     }
@@ -102,6 +118,24 @@ pub fn prepare(area: Rect, pointer: Pointer, called_off: &AtomicBool) -> Result<
     let films = Films::open(area, parts(area)?, pointer, called_off)?;
     ready().replace((area, pointer, films));
     Ok(())
+}
+
+/// The same for one window by itself, of which `area` was chosen. Gives the area that is filmed. None: the
+/// desktop has no films of windows.
+pub fn prepare_window(window: &Seen, area: Rect, pointer: Pointer) -> Result<Option<Rect>, Error> {
+    // (On X11, where only a part of a window can be chosen, a unit is a pixel.)
+    let place = Place { x: area.x, y: area.y, width: area.w as u32, height: area.h as u32 };
+    let Some((shown, film)) = film::of_window(window, place, pointer)? else { return Ok(None) };
+    let area = if super::over::knows_pointer() {
+        // (It can have moved, also partly off the screens.)
+        Rect { x: shown.x, y: shown.y, ..area }
+    } else {
+        Plane::now().and_then(|plane| plane.rect_of_place(shown)).map_or(area, crate::rec_native::recorded_area)
+    };
+    let from = Place { x: 0, y: 0, width: area.w as u32, height: area.h as u32 };
+    let part = Part { of: Of::Window(Box::new(window.clone()), place), from, to: (0, 0) };
+    ready().replace((area, pointer, Films { parts: vec![(part, film)], gaps: false }));
+    Ok(Some(area))
 }
 
 /// Closes the films of `prepare` when the recording didn't start.

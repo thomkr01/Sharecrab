@@ -50,7 +50,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1 as OldCopies,
 };
 
-use super::{Film, Memory, Order, Pointer, Reads, mouse::Mouse};
+use super::{Film, Memory, Order, Pointer, Reads, mouse::Mouse, window::Changing};
 use crate::{
     Place, Screen,
     system::{copy, cursor, wayland},
@@ -67,13 +67,22 @@ pub fn open(screens: &[Screen], pointer: Pointer) -> Result<Vec<Box<dyn Film>>> 
     // Some do not tell, such as those whose graphics driver can't show the pointer by itself.
     let told = pointer.told && {
         let place = cursor::place();
-        place.inspect_err(|error| log::info!("no place of the pointer: {error:#}")).is_ok()
+        place
+            .inspect_err(|error| log::info!("no place of the pointer: {error:#}"))
+            .is_ok()
     };
     let pointer = Pointer { told, ..pointer };
-    let open = |screen: &Screen| -> Result<Box<dyn Film>> {
-        Ok(Box::new(Eye::new(screen, pointer)?))
-    };
+    let open =
+        |screen: &Screen| -> Result<Box<dyn Film>> { Ok(Box::new(Eye::new(screen, pointer)?)) };
     screens.iter().map(open).collect()
+}
+
+fn painted(pointer: bool) -> Pointers {
+    if pointer {
+        Pointers::PaintCursors
+    } else {
+        Pointers::empty()
+    }
 }
 
 pub struct Eye {
@@ -143,13 +152,13 @@ impl Eye {
         let standard = globals.bind::<Sources, _, _>(&handle, 1..=1, ());
         let copies = globals.bind::<Copies, _, _>(&handle, 1..=1, ());
         let way = if let (Ok(sources), Ok(copies)) = (standard, copies) {
-            let options = if pointer {
-                Pointers::PaintCursors
-            } else {
-                Pointers::empty()
-            };
             let source = sources.create_source(&output, &handle, ());
-            Way::Standard(Some(copies.create_session(&source, options, &handle, ())))
+            Way::Standard(Some(copies.create_session(
+                &source,
+                painted(pointer),
+                &handle,
+                (),
+            )))
         } else {
             // From this version on it waits until something changed.
             let copies: OldCopies = globals.bind(&handle, 2..=3, ())?;
@@ -169,7 +178,7 @@ impl Eye {
     }
 
     /// The film of one window, whatever lies over it. `id` is the name that the compositor gives it.
-    pub fn of_window(id: &str) -> Result<Self> {
+    pub fn of_window(id: &str, pointer: bool) -> Result<Self> {
         let connection = Connection::connect_to_env()?;
         let (globals, mut queue) = registry_queue_init::<Windows>(&connection)?;
         let list: WindowList = globals.bind(&queue.handle(), 1..=1, ())?;
@@ -190,7 +199,7 @@ impl Eye {
         let copies: Copies = globals.bind(&handle, 1..=1, ())?;
         let source = sources.create_source(&window, &handle, ());
         window.destroy();
-        let session = copies.create_session(&source, Pointers::empty(), &handle, ());
+        let session = copies.create_session(&source, painted(pointer), &handle, ());
         let shm = globals.bind(&handle, 1..=1, ())?;
         Self::open(queue, shm, Way::Standard(Some(session)), Transform::Normal)
     }
@@ -202,10 +211,6 @@ impl Eye {
             WindowSources::interface().name,
             Copies::interface().name,
         ])
-    }
-
-    pub fn size(&self) -> (u32, u32) {
-        self.filming.size
     }
 
     fn open(queue: EventQueue<Filming>, shm: WlShm, way: Way, turned: Transform) -> Result<Self> {
@@ -272,6 +277,12 @@ impl Eye {
                 return Ok(());
             }
         }
+    }
+}
+
+impl Changing for Eye {
+    fn size(&self) -> (u32, u32) {
+        self.filming.size
     }
 }
 
@@ -350,7 +361,9 @@ impl Film for Eye {
     fn pointer(&self) -> Option<((i32, i32), bool)> {
         // (Its picture can be on this screen while its tip is not.)
         let (across, down) = shown_size(self.filming.turned, self.filming.size);
-        let on = |at: &(i32, i32)| (0..across as i32).contains(&at.0) && (0..down as i32).contains(&at.1);
+        let on = |at: &(i32, i32)| {
+            (0..across as i32).contains(&at.0) && (0..down as i32).contains(&at.1)
+        };
         Some((self.mouse.as_ref()?.at().filter(on)?, false))
     }
 }
@@ -373,7 +386,10 @@ impl Filming {
         let right = u32::try_from(part.x)? + part.width;
         let bottom = u32::try_from(part.y)? + part.height;
         let (across, down) = shown_size(filming.turned, filming.size);
-        ensure!(right <= across && bottom <= down, "the part is outside the screen");
+        ensure!(
+            right <= across && bottom <= down,
+            "the part is outside the screen"
+        );
         for (y, row) in (part.y as u32..bottom).zip(into.chunks_mut(stride)) {
             for (x, dot) in (part.x as u32..right).zip(row.chunks_exact_mut(4)) {
                 let (x, mut y) = sent(filming.turned, (width, height), (x, y));
@@ -409,7 +425,11 @@ pub(super) fn shown_size(turned: Transform, (width, height): (u32, u32)) -> (u32
 }
 
 /// Where a dot of the screen is in the picture that the compositor sent, which has this size.
-pub(super) fn sent(turned: Transform, (width, height): (u32, u32), (x, y): (u32, u32)) -> (u32, u32) {
+pub(super) fn sent(
+    turned: Transform,
+    (width, height): (u32, u32),
+    (x, y): (u32, u32),
+) -> (u32, u32) {
     let (right, bottom) = (width - 1, height - 1);
     match turned {
         Transform::_90 => (y, bottom - x),

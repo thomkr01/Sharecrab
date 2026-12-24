@@ -30,8 +30,8 @@ use x11rb::{
 
 use super::{film, front};
 use crate::{
-    APP_ID, Bound, Can, Change, Front, Heard, Key, Listening, OtherWindow, Picture, Place, Screen,
-    Seen,
+    APP_ID, Bound, Can, Change, FILLS_SCREEN, Front, Heard, Key, Listening, OtherWindow, Picture,
+    Place, Screen, Seen,
 };
 
 pub fn connect() -> Result<(RustConnection, Root)> {
@@ -131,21 +131,13 @@ pub fn picture(pointer: bool) -> Result<Vec<Picture>> {
     if screens.is_empty() {
         bail!("no screen is on");
     }
-    let pointer = if pointer {
-        let read = || -> Result<GetCursorImageReply> {
-            connection.xfixes_query_version(5, 0)?.reply()?;
-            Ok(connection.xfixes_get_cursor_image()?.reply()?)
-        };
-        // (A server can be without one, such as for touch only.)
-        read()
-            .inspect_err(|error| log::info!("a picture without the pointer: {error:#}"))
-            .ok()
-    } else {
-        None
-    };
+    let pointer = pointer.then(|| pointer_now(&connection)).flatten();
     let mut pictures = Vec::new();
     for screen in screens {
-        let image = pixels(&connection, &root, screen.place, pointer.as_ref())?;
+        let mut image = pixels(&connection, &root, screen.place)?;
+        if let Some(pointer) = &pointer {
+            draw(pointer, &mut image, screen.place)?;
+        }
         pictures.push(Picture { screen, image });
     }
     Ok(pictures)
@@ -154,15 +146,45 @@ pub fn picture(pointer: bool) -> Result<Vec<Picture>> {
 /// A part of the desktop, without holding the server for it.
 pub fn part(place: Place) -> Result<RgbaImage> {
     let (connection, root) = connect()?;
-    pixels(&connection, &root, place, None)
+    pixels(&connection, &root, place)
 }
 
-fn pixels(
-    connection: &RustConnection,
-    root: &Root,
-    place: Place,
-    pointer: Option<&GetCursorImageReply>,
-) -> Result<RgbaImage> {
+/// The pointer as it is now, with red first as our pictures have it. (A server can be without one, such
+/// as for touch only.)
+fn pointer_now(connection: &RustConnection) -> Option<GetCursorImageReply> {
+    let read = || -> Result<GetCursorImageReply> {
+        connection.xfixes_query_version(5, 0)?.reply()?;
+        let mut image = connection.xfixes_get_cursor_image()?.reply()?;
+        for pixel in &mut image.cursor_image {
+            let [blue, green, red, alpha] = pixel.to_le_bytes();
+            *pixel = u32::from_le_bytes([red, green, blue, alpha]);
+        }
+        Ok(image)
+    };
+    read()
+        .inspect_err(|error| log::info!("a picture without the pointer: {error:#}"))
+        .ok()
+}
+
+fn draw(pointer: &GetCursorImageReply, image: &mut RgbaImage, place: Place) -> Result<()> {
+    let at = (pointer.x, pointer.y);
+    let stride = place.width as usize * 4;
+    film::x11::draw_pointer(pointer, at, place, image, stride).context("the pointer")
+}
+
+/// Draws the pointer into the picture of this part of the desktop.
+pub fn add_pointer(connection: &RustConnection, image: &mut RgbaImage, place: Place) -> Result<()> {
+    pointer_now(connection).map_or(Ok(()), |pointer| draw(&pointer, image, place))
+}
+
+fn pixels(connection: &RustConnection, root: &Root, place: Place) -> Result<RgbaImage> {
+    let (mut picture, _) = read(connection, root.root, place)?;
+    picture.pixels_mut().for_each(|pixel| pixel[3] = 255);
+    Ok(picture)
+}
+
+/// A part of a window or of a kept picture, and whether its fourth byte says how see-through it is.
+pub fn read(connection: &RustConnection, from: u32, place: Place) -> Result<(RgbaImage, bool)> {
     let Place {
         x,
         y,
@@ -176,15 +198,7 @@ fn pixels(
         height.try_into()?,
     );
     let image = connection
-        .get_image(
-            ImageFormat::Z_PIXMAP,
-            root.root,
-            x,
-            y,
-            across,
-            down,
-            u32::MAX,
-        )?
+        .get_image(ImageFormat::Z_PIXMAP, from, x, y, across, down, u32::MAX)?
         .reply()?;
     let setup = connection.setup();
     let bits = setup
@@ -201,16 +215,15 @@ fn pixels(
         );
     }
     let mut data = image.data;
-    if let Some(pointer) = pointer {
-        let at = (pointer.x, pointer.y);
-        let stride = width as usize * 4;
-        film::x11::draw_pointer(pointer, at, place, &mut data, stride).context("the pointer")?;
-    }
+    let clear = image.depth == 32;
     for pixel in data.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
-        pixel[3] = 255;
+        if !clear {
+            pixel[3] = 255;
+        }
     }
-    RgbaImage::from_raw(width, height, data).context("the X11 picture is too short")
+    let picture = RgbaImage::from_raw(width, height, data);
+    Ok((picture.context("the X11 picture is too short")?, clear))
 }
 
 /// `CTRL+SHIFT+4` as modifiers and the name of the key.
@@ -574,7 +587,7 @@ impl Asking {
                     is("_NET_WM_STATE_MAXIMIZED_VERT")? && is("_NET_WM_STATE_MAXIMIZED_HORZ")?,
                     "maximised",
                 ),
-                (is(state_of(Change::Borderless))?, "fills its screen"),
+                (is(state_of(Change::Borderless))?, FILLS_SCREEN),
                 (is(state_of(Change::OnTop))?, "always on top"),
                 (is("_NET_WM_STATE_BELOW")?, "always below"),
                 (is("_NET_WM_STATE_SKIP_TASKBAR")?, "not on the taskbar"),

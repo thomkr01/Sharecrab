@@ -210,7 +210,7 @@ fn area(window: Place, around: u32, screens: &[Screen]) -> (Place, Place) {
         width: window.width + 2 * around,
         height: window.height + 2 * around,
     };
-    (common(wide, room).unwrap_or(window), room)
+    (wide.common(room).unwrap_or(window), room)
 }
 
 fn ends(place: Place) -> (i32, i32) {
@@ -225,15 +225,6 @@ fn between((x, y): (i32, i32), (right, bottom): (i32, i32)) -> Option<Place> {
         height: (bottom - y) as u32,
     };
     (right > x && bottom > y).then_some(place)
-}
-
-/// The part that is in both.
-fn common(a: Place, b: Place) -> Option<Place> {
-    let (one, two) = (ends(a), ends(b));
-    between(
-        (a.x.max(b.x), a.y.max(b.y)),
-        (one.0.min(two.0), one.1.min(two.1)),
-    )
 }
 
 /// The smallest place with both in it.
@@ -259,10 +250,10 @@ mod tests {
             height,
         };
         assert_eq!(
-            common(at(0, 0, 10, 10), at(5, -5, 10, 10)),
+            at(0, 0, 10, 10).common(at(5, -5, 10, 10)),
             Some(at(5, 0, 5, 5))
         );
-        assert_eq!(common(at(0, 0, 10, 10), at(10, 0, 10, 10)), None);
+        assert_eq!(at(0, 0, 10, 10).common(at(10, 0, 10, 10)), None);
         assert_eq!(
             joined(at(0, 0, 10, 10), at(20, -5, 10, 10)),
             at(0, -5, 30, 15)

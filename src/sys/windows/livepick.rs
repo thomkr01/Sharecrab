@@ -95,10 +95,12 @@ impl Drop for Look {
     }
 }
 
+/// Between the parts of a help line.
+pub const HINT_GAP: &str = "  \u{00B7}  ";
+
 /// The help both pickers show. `scrolls`: turning the wheel takes a scrolling capture.
 pub fn hint(scrolls: bool) -> String {
-    let wheel = if scrolls { " (and turn the wheel to scroll it)" } else { "" };
-    format!(" Drag over an area{wheel}  \u{00B7}  Click a window  \u{00B7}  Arrow keys = move  \u{00B7}  F = this screen  \u{00B7}  Enter = everything  \u{00B7}  Esc = cancel ")
+    format!(" {} ", crate::overlays::picker_hint(scrolls, true).join(HINT_GAP))
 }
 
 /// The help for a screen that is too narrow for all of it.

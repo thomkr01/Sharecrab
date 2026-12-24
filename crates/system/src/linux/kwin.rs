@@ -14,7 +14,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use zbus::{Connection, connection};
 
 use super::front;
-use crate::{Place, Seen};
+use crate::{FILLS_SCREEN, Place, Seen};
 
 const SCRIPT: &str = include_str!("kwin.js");
 const KWIN: &str = "org.kde.KWin";
@@ -120,7 +120,7 @@ fn seen(window: Window) -> Seen {
     let states = [
         (window.above, "always on top"),
         (window.below, "always below"),
-        (window.full, "fills its screen"),
+        (window.full, FILLS_SCREEN),
         (window.frameless, "without a border"),
         (window.everywhere, "on every workspace"),
         (window.old, "made for X11"),

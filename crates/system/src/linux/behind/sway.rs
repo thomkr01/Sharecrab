@@ -15,12 +15,12 @@ use anyhow::{Context, Result, ensure};
 use image::{Rgba, RgbaImage, imageops, imageops::FilterType};
 use serde_json::Value;
 
-use super::{BACK, Behind, FRONT, Half, Seen, Source, Waker, area, common};
+use super::{BACK, Behind, FRONT, Half, Seen, Source, Waker, area};
 use crate::{
     Place, Screen,
     system::{
-        film::{Film, copy::Eye},
-        sway::{TREE, hear, list, place, say, socket},
+        film::{Film, copy::Eye, window::Changing},
+        sway::{TREE, hear, inner_place, list, place, say, socket},
     },
 };
 
@@ -121,7 +121,7 @@ impl Below {
         let (area, _, _) = self.part(ours.place);
         let below = below
             .into_iter()
-            .filter(|window| common(window.frame, area).is_some());
+            .filter(|window| window.frame.common(area).is_some());
         let below: Vec<_> = below.collect();
         if self.under.iter().map(|under| &under.window).ne(&below) {
             self.drawn = true;
@@ -147,7 +147,7 @@ impl Below {
 
     /// The part around our window, the pixels in one unit there, and its screens.
     fn part(&self, place: Place) -> (Place, f64, Vec<&Screen>) {
-        let on = |screen: &&Screen| common(place, screen.place).is_some();
+        let on = |screen: &&Screen| place.common(screen.place).is_some();
         let screens: Vec<_> = self.screens.iter().filter(on).collect();
         let scale = screens
             .iter()
@@ -260,7 +260,7 @@ impl Source for Below {
                             Err(_) => (under.eye, self.moved) = (None, true),
                         }
                     } else if under.failed.is_none_or(|failed| failed.elapsed() >= TRY) {
-                        under.eye = Eye::of_window(&under.window.id)
+                        under.eye = Eye::of_window(&under.window.id, false)
                             .inspect_err(|error| {
                                 log::debug!("a window below isn't seen: {error:#}")
                             })
@@ -375,13 +375,7 @@ fn find(tree: &Value, pid: u32, title: &str) -> (Option<Ours>, Vec<Window>) {
         if node["pid"].is_null() || node["visible"] != true {
             continue;
         }
-        // The inner place counts from the corner of the outer one.
-        let (outside, inside) = (place(&node["rect"]), place(&node["window_rect"]));
-        let inside = Place {
-            x: outside.x + inside.x,
-            y: outside.y + inside.y,
-            ..inside
-        };
+        let (outside, inside) = (place(&node["rect"]), inner_place(node));
         if node["pid"] == pid {
             if node["name"] == title {
                 let front = node["focused"] == true;

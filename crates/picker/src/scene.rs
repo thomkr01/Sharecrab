@@ -19,13 +19,9 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// For a screen that goes on: no picture of it can be made larger, and lines would be in the way.
+    /// For a screen that goes on: no picture of it can be made larger.
     pub fn live(self) -> Self {
-        Self {
-            cross: None,
-            lens: None,
-            ..self
-        }
+        Self { lens: None, ..self }
     }
 }
 
@@ -78,9 +74,22 @@ pub fn scene(
             (0..desk.screens().len()).find(|screen| desk.on_screen(area, *screen).is_some())
         });
         let ((x, y), (width, height)) = (desk.position(corner), desk.cut_size(area));
+        let (gap, height_of_note) = (
+            pixels(look::SIZE_GAP, scale),
+            pixels(look::TEXT_LINE + 2. * look::LABEL_PAD_Y, scale),
+        );
+        // Above the area, else below it, else in it.
+        let (above, below) = (chosen.y - gap - height_of_note, chosen.bottom() + gap);
+        let note = if above >= 0 {
+            above
+        } else if below + height_of_note <= desk.screens()[screen].pixels.1 as i32 {
+            below
+        } else {
+            chosen.y.max(0) + gap
+        };
         (shows == Some(screen)).then(|| Note {
             x: chosen.x,
-            y: (chosen.y - pixels(look::SIZE_ABOVE, scale)).max(pixels(look::EDGE, scale)),
+            y: note,
             text: format!("X: {x} Y: {y} W: {width} H: {height}"),
         })
     });

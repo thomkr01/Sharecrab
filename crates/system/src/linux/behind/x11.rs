@@ -26,7 +26,7 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-use super::{BACK, Behind, FRONT, Half, Seen, Source, Waker, area, common};
+use super::{BACK, Behind, FRONT, Half, Seen, Source, Waker, area};
 use crate::{
     Place, Screen,
     system::{film::x11::Shared, x11::screens_of},
@@ -201,7 +201,7 @@ impl Below {
                         width: event.area.width.into(),
                         height: event.area.height.into(),
                     };
-                    self.drawn |= common(there, self.area(place)).is_some();
+                    self.drawn |= there.common(self.area(place)).is_some();
                 }
             }
             Event::PropertyNotify(event) if event.window == self.root.root => {
@@ -361,7 +361,7 @@ impl Below {
         let mut old: Vec<Under> = std::mem::take(&mut self.under);
         let mut others = false;
         for (window, visual, there) in seen {
-            if common(there, area).is_none() {
+            if there.common(area).is_none() {
                 continue;
             }
             let known = old.iter().position(|under| under.window == window);

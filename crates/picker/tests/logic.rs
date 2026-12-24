@@ -182,6 +182,59 @@ fn enter_takes_all_screens_in_the_finest_pixels() {
 }
 
 #[test]
+fn one_key_takes_the_screen_that_is_pointed_at() {
+    let mut picking = Picking::new(mixed(), Vec::new());
+    picking.take_screen();
+    assert_eq!(picking.end(), None);
+    picking.point(at(1, 50, 60), SLACK);
+    picking.take_screen();
+    assert_eq!(picking.end(), Some(End::Chosen(area(1, 0, 0, 200, 160))));
+}
+
+#[test]
+fn a_click_tells_which_window_it_took() {
+    let window = |x| Place {
+        x,
+        y: 0,
+        width: 50,
+        height: 50,
+    };
+    let clicked = |x| {
+        let mut picking = Picking::new(one(), vec![window(0), window(100)]);
+        picking.point(at(0, x, 10), SLACK);
+        picking.press();
+        picking.release(SLACK);
+        picking.clicked()
+    };
+    assert_eq!(
+        (clicked(110), clicked(10), clicked(70)),
+        (Some(1), Some(0), None)
+    );
+}
+
+#[test]
+fn the_right_button_counts_only_if_it_went_down_here() {
+    let mut picking = Picking::new(one(), Vec::new());
+    picking.point(at(0, 5, 5), SLACK);
+    picking.release_right();
+    assert_eq!(picking.end(), None);
+    picking.press_right();
+    picking.release_right();
+    assert_eq!(picking.end(), Some(End::Cancelled));
+}
+
+#[test]
+fn a_colour_needs_the_press_too() {
+    let mut picking = Picking::one_pixel(one());
+    picking.point(at(0, 5, 6), SLACK);
+    picking.release(SLACK);
+    assert_eq!(picking.end(), None);
+    picking.press();
+    picking.release(SLACK);
+    assert_eq!(picking.end(), Some(End::Chosen(area(0, 5, 6, 1, 1))));
+}
+
+#[test]
 fn arrow_keys_shape_and_move_the_area() {
     let mut picking = dragged(one(), at(0, 10, 10), at(0, 19, 19));
     picking.arrow((1, 0), false);
@@ -293,10 +346,22 @@ fn the_size_label_says_what_comes_back() {
     let picking = dragged(mixed(), at(0, 90, 40), at(0, 109, 49));
     let (left, right) = (shown(&picking, 0, 1.), shown(&picking, 1, 2.));
     let note = left.size.unwrap();
-    assert_eq!((note.x, note.y), (90, 10));
+    assert_eq!((note.x, note.y), (90, 8));
     assert_eq!(note.text, "X: 90 Y: 40 W: 40 H: 20");
     assert_eq!((right.size, right.cross), (None, None));
     assert_eq!(picking.desk.cut_size(picking.area().unwrap()), (40, 20));
+}
+
+#[test]
+fn the_size_label_stays_on_the_screen() {
+    let label = |top, bottom| {
+        let picking = dragged(one(), at(0, 300, top), at(0, 400, bottom));
+        shown(&picking, 0, 1.).size.unwrap().y
+    };
+    // Above the area, below it, or in it.
+    assert_eq!(label(100, 200), 68);
+    assert_eq!(label(10, 200), 205);
+    assert_eq!(label(10, 790), 14);
 }
 
 #[test]

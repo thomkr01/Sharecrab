@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Entity, FocusHandle,
-    FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Font, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Render, RenderImage, ScrollEvent, ShapedLine, SharedString, TextAlign,
     TextRun, Window, black, canvas, div, fill, point, prelude::*, px, rgb,
 };
@@ -22,6 +22,9 @@ pub struct Shared {
     /// None when the screens go on under the windows.
     pub frames: Vec<Arc<RenderImage>>,
     pub accent: u32,
+    pub font: &'static str,
+    /// What the person can do, in parts.
+    pub help: Vec<&'static str>,
 }
 
 impl Shared {
@@ -156,7 +159,10 @@ fn key(shared: &Entity<Shared>, event: &KeyDownEvent, cx: &mut App) {
     shared.update(cx, |shared, cx| {
         match press.key.as_str() {
             "escape" => shared.picking.back(),
+            // Still down from the hotkey that opened the picker: not meant for it.
+            "enter" | "f" if press.modifiers.modified() || event.is_held => return,
             "enter" => shared.picking.take_whole(),
+            "f" => shared.picking.take_screen(),
             key => match step(key, press.modifiers.shift) {
                 Some(by) => shared.picking.arrow(by, press.modifiers.control),
                 None => return,
@@ -213,6 +219,10 @@ fn listen(shared: Entity<Shared>, parts: Vec<Part>, window: &mut Window) {
         move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
                 act(event.position, window, cx, |picking, _| picking.press());
+            } else if phase == DispatchPhase::Bubble && event.button == MouseButton::Right {
+                act(event.position, window, cx, |picking, _| {
+                    picking.press_right()
+                });
             }
         }
     });
@@ -232,7 +242,9 @@ fn listen(shared: Entity<Shared>, parts: Vec<Part>, window: &mut Window) {
         }
         match event.button {
             MouseButton::Left => act(event.position, window, cx, Picking::release),
-            MouseButton::Right => act(event.position, window, cx, |picking, _| picking.back()),
+            MouseButton::Right => act(event.position, window, cx, |picking, _| {
+                picking.release_right()
+            }),
             _ => {}
         }
     });
@@ -247,6 +259,7 @@ struct Brush {
     frame: Option<Arc<RenderImage>>,
     screen: Rect,
     accent: u32,
+    font: &'static str,
     help: Vec<&'static str>,
     shared: Entity<Shared>,
 }
@@ -255,26 +268,14 @@ impl Brush {
     fn new(part: Part, shared: &Entity<Shared>, window: &Window, cx: &App) -> Self {
         let state = shared.read(cx);
         let (width, height) = state.picking.desk.screens()[part.screen].pixels;
-        let help = if state.picking.takes_one_pixel() {
-            vec![look::HELP_COLOUR, look::HELP_KEYS, look::HELP_CANCEL]
-        } else {
-            let mut help = vec![look::HELP_DRAG];
-            if state.picking.takes_wheel() {
-                help.push(look::HELP_WHEEL);
-            }
-            if state.picking.can_take_windows() {
-                help.push(look::HELP_WINDOW);
-            }
-            help.extend([look::HELP_KEYS, look::HELP_WHOLE, look::HELP_CANCEL]);
-            help
-        };
         Self {
             part,
             scale: window.scale_factor(),
             frame: state.frames.get(part.screen).cloned(),
             screen: Rect::from_edges(0, 0, width as i32, height as i32),
             accent: state.accent,
-            help,
+            font: state.font,
+            help: state.help.clone(),
             shared: shared.clone(),
         }
     }
@@ -375,14 +376,19 @@ impl Brush {
     }
 
     fn cross(&self, x: i32, y: i32, window: &mut Window) {
+        let colour = rgb(look::CROSS).alpha(if self.frame.is_some() {
+            1.
+        } else {
+            look::CROSS_LIVE
+        });
         let (dot, thick) = (self.pixels(look::CROSS_DOT), self.pixels(look::CROSS_WIDTH));
         for left in (0..self.screen.width).step_by(2 * dot as usize) {
             let part = Rect::from_edges(left, y, left + dot, y + thick);
-            self.fill(part, rgb(look::CROSS), window);
+            self.fill(part, colour, window);
         }
         for top in (0..self.screen.height).step_by(2 * dot as usize) {
             let part = Rect::from_edges(x, top, x + thick, top + dot);
-            self.fill(part, rgb(look::CROSS), window);
+            self.fill(part, colour, window);
         }
     }
 
@@ -460,8 +466,10 @@ impl Brush {
     }
 
     fn shape(&self, text: &str, window: &Window) -> ShapedLine {
-        let mut font = window.text_style().font();
-        font.weight = FontWeight::SEMIBOLD;
+        let font = Font {
+            weight: FontWeight::SEMIBOLD,
+            ..gpui::font(self.font)
+        };
         let run = TextRun {
             len: text.len(),
             font,

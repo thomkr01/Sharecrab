@@ -89,9 +89,7 @@ pub fn copy_recording(path: &Path) -> bool {
 
 /// `window`: record only this window; `region` is its frame.
 /// `game`: a fullscreen game is on this whole monitor.
-pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, #[cfg(windows)] game: bool, #[cfg(windows)] window: Option<PickedWindow>, info: NameInfo) -> Result<Recording, String> {
-    #[cfg(target_os = "linux")]
-    let game = false;
+pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(windows)] window: Option<PickedWindow>, info: NameInfo) -> Result<Recording, String> {
     // Else the screen would be recorded where the window was.
     #[cfg(windows)]
     if window.is_some_and(|w| !w.shown()) {

@@ -87,7 +87,12 @@ pub fn fullscreen_foreground() -> Option<Rect> {
 
 #[cfg(not(windows))]
 pub fn fullscreen_foreground() -> Option<Rect> {
-    None
+    crate::sys::capture::filled_screen()
+}
+
+#[cfg(not(windows))]
+pub fn filled_monitor() -> Option<Rect> {
+    fullscreen_foreground()
 }
 
 #[cfg(not(windows))]

@@ -8,6 +8,8 @@ pub const DIM_LIVE: f32 = 0.43;
 pub const LABEL_BACK: u32 = 0x202020;
 pub const LABEL_TEXT: u32 = 0xffffff;
 pub const CROSS: u32 = 0xffffff;
+/// How much of the cross shows while the screen goes on.
+pub const CROSS_LIVE: f32 = 0.63;
 pub const LENS_GRID: u32 = 0x404040;
 pub const LENS_FRAME: u32 = 0xffffff;
 /// Around the chosen area, until the app gives the accent of its theme.
@@ -34,9 +36,9 @@ pub const TEXT: f32 = 15.;
 pub const TEXT_LINE: f32 = 20.;
 pub const LABEL_PAD_X: f32 = 8.;
 pub const LABEL_PAD_Y: f32 = 4.;
-/// From the top of the size label to the area under it.
-pub const SIZE_ABOVE: f32 = 30.;
-/// A label stays so far away from the edge of the screen.
+/// From the size label to the edge of the area.
+pub const SIZE_GAP: f32 = 4.;
+/// The help stays so far away from the edge of the screen.
 pub const EDGE: f32 = 4.;
 /// The shortest side of an area whose page can be scrolled, in pixels.
 pub const WHEEL_AREA: i32 = 16;
@@ -49,11 +51,5 @@ pub const CLICK_SLACK: f32 = 3.;
 pub const STEP: i32 = 1;
 pub const STEP_FAR: i32 = 10;
 
-pub const HELP_DRAG: &str = "Drag to select an area";
-pub const HELP_WHEEL: &str = "turn the wheel while you drag to scroll the page";
-pub const HELP_WINDOW: &str = "click a window to take it";
-pub const HELP_KEYS: &str = "arrow keys = one pixel";
-pub const HELP_WHOLE: &str = "Enter = whole screen";
-pub const HELP_CANCEL: &str = "Esc = cancel";
-pub const HELP_COLOUR: &str = "Click or Enter = pick this colour (copied as #RRGGBB)";
+/// Between the parts of the help.
 pub const HELP_BETWEEN: &str = "  \u{b7}  ";

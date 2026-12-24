@@ -33,6 +33,27 @@ pub struct Picked {
     pub pointer: Option<Pointed>,
     /// The turn of the wheel that ended the drag, if one did: above 0 is up.
     pub turned: Option<i32>,
+    /// The window that a click took, counted among those that were given.
+    pub clicked: Option<usize>,
+}
+
+/// An area of the screens as they go on. There is no picture yet.
+pub struct Live {
+    pub area: Area,
+    pub pointer: Option<Pointed>,
+    pub turned: Option<i32>,
+    pub clicked: Option<usize>,
+}
+
+/// How a picker looks.
+#[derive(Clone)]
+pub struct Look {
+    /// The colour of the frame.
+    pub accent: u32,
+    /// The font of all its texts.
+    pub font: &'static str,
+    /// What the person can do, in parts.
+    pub help: Vec<&'static str>,
 }
 
 /// A place on a screen.
@@ -57,18 +78,18 @@ pub fn windows() -> Vec<Place> {
 
 /// Shows the pictures of all screens and waits until the person has chosen.
 /// `None` if they called it off. With `wheel`, turning the wheel during a drag
-/// takes the area. `accent` is the colour of the frame.
+/// takes the area.
 pub async fn pick(
     pictures: Vec<Picture>,
     windows: Vec<Place>,
     wheel: bool,
-    accent: u32,
+    look: Look,
     cx: &mut AsyncApp,
 ) -> Result<Option<Picked>> {
     choose(
         pictures,
         move |screens| Picking::new(screens, windows).with_wheel(wheel),
-        accent,
+        look,
         cx,
     )
     .await
@@ -77,10 +98,10 @@ pub async fn pick(
 /// The same pictures, to take the colour of one pixel from: red, green and blue.
 pub async fn pick_colour(
     pictures: Vec<Picture>,
-    accent: u32,
+    look: Look,
     cx: &mut AsyncApp,
 ) -> Result<Option<[u8; 3]>> {
-    let picked = choose(pictures, Picking::one_pixel, accent, cx).await?;
+    let picked = choose(pictures, Picking::one_pixel, look, cx).await?;
     Ok(picked.and_then(|picked| {
         let pixel = picked.image.pixels().next()?;
         Some([pixel[0], pixel[1], pixel[2]])
@@ -92,13 +113,17 @@ pub async fn pick_colour(
 pub async fn pick_live(
     mut screens: Vec<Screen>,
     windows: Vec<Place>,
-    accent: u32,
+    wheel: bool,
+    look: Look,
     cx: &mut AsyncApp,
-) -> Result<Option<(Area, Option<Pointed>)>> {
+) -> Result<Option<Live>> {
     let kept = keep_apart(&mut screens, |screen| screen.place, cx);
-    let picking = Picking::new(screens, windows);
-    let chosen = ask(picking, Vec::new(), accent, cx).await?;
-    Ok(chosen.map(|chosen| (of_all(chosen.area, &kept), chosen.pointer)))
+    let picking = Picking::new(screens, windows).with_wheel(wheel);
+    let chosen = ask(picking, Vec::new(), look, cx).await?;
+    Ok(chosen.map(|chosen| Live {
+        area: of_all(chosen.area, &kept),
+        ..chosen
+    }))
 }
 
 /// Ends the picker that is open, as the person's Esc does.
@@ -136,7 +161,7 @@ fn of_all(area: Area, kept: &[usize]) -> Area {
 async fn choose(
     mut pictures: Vec<Picture>,
     picking: impl FnOnce(Vec<Screen>) -> Picking,
-    accent: u32,
+    look: Look,
     cx: &mut AsyncApp,
 ) -> Result<Option<Picked>> {
     let kept = keep_apart(&mut pictures, |picture| picture.screen.place, cx);
@@ -151,11 +176,12 @@ async fn choose(
         })
         .await?;
     let desk = desk::Desk::new(screens.clone());
-    let chosen = ask(picking(screens), frames.clone(), accent, cx).await?;
-    let Some(Chosen {
+    let chosen = ask(picking(screens), frames.clone(), look, cx).await?;
+    let Some(Live {
         area,
         pointer,
         turned,
+        clicked,
     }) = chosen
     else {
         return Ok(None);
@@ -175,23 +201,17 @@ async fn choose(
         image,
         pointer,
         turned,
+        clicked,
     }))
-}
-
-/// What the person chose, before there is a picture of it.
-struct Chosen {
-    area: Area,
-    pointer: Option<Pointed>,
-    turned: Option<i32>,
 }
 
 /// Shows the frames, or without any the screens as they go on, and waits for the person.
 async fn ask(
     picking: Picking,
     frames: Vec<Arc<RenderImage>>,
-    accent: u32,
+    look: Look,
     cx: &mut AsyncApp,
-) -> Result<Option<Chosen>> {
+) -> Result<Option<Live>> {
     anyhow::ensure!(
         !picking.desk.screens().is_empty(),
         "there is no screen to pick from"
@@ -201,7 +221,9 @@ async fn ask(
     let shared = cx.new(|_| Shared {
         picking,
         frames: frames.clone(),
-        accent,
+        accent: look.accent,
+        font: look.font,
+        help: look.help,
     });
     let ends = cx.update(|cx| {
         cx.observe(&shared, move |shared, cx| {
@@ -232,11 +254,14 @@ async fn ask(
             at,
         })
     });
-    let turned = shared.read_with(cx, |shared, _| shared.picking.turned());
-    Ok(Some(Chosen {
+    let (turned, clicked) = shared.read_with(cx, |shared, _| {
+        (shared.picking.turned(), shared.picking.clicked())
+    });
+    Ok(Some(Live {
         area,
         pointer,
         turned,
+        clicked,
     }))
 }
 

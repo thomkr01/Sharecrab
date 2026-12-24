@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 /// A window that is seen draws a new picture much sooner.
 const UNSEEN: Duration = Duration::from_secs(1);
+/// How often it's asked whether a game fills the screen. (On KDE that runs a script in the desktop.)
+const GAME: Duration = Duration::from_secs(3);
 
 /// Asked only once: a desktop stays the same while Sharecrab runs.
 fn seen_through() -> bool {
@@ -200,7 +202,7 @@ fn watch(shared: &Arc<Shared>, ours: Ours, window: AnyWindowHandle, changed: imp
             })
         });
     };
-    let mut tries = 0;
+    let (mut tries, mut asked) = (0, None::<Instant>);
     while !shared.news().stop {
         shared.news().again = false;
         let result = Watch::new(ours.clone(), AROUND as u32, shared.waker.clone()).and_then(|mut watch| {
@@ -216,6 +218,13 @@ fn watch(shared: &Arc<Shared>, ours: Ours, window: AnyWindowHandle, changed: imp
                 match watch.next()? {
                     Seen::New(behind) => {
                         tries = 0;
+                        // While a game is played the glass keeps its last picture.
+                        if asked.is_none_or(|at| at.elapsed() >= GAME) {
+                            while crate::gamecap::filled_monitor().is_some() && !shared.news().stop {
+                                shared.waker.sleep(Some(GAME));
+                            }
+                            asked = Some(Instant::now());
+                        }
                         tell(State::Shown, Some(behind), true);
                         // The desktop draws no window that nobody sees.
                         if !shared.drawn(Some(UNSEEN)) {

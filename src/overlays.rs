@@ -3,6 +3,19 @@
 
 use crate::settings::Action;
 
+// ------------------------------------------------------------- area picker
+
+/// The parts of its help, each system draws them in its own way. `scrolls`: turning the wheel takes a scrolling
+/// capture. `windows`: a click takes one.
+pub fn picker_hint(scrolls: bool, windows: bool) -> Vec<&'static str> {
+    let drag = if scrolls { "Drag over an area (and turn the wheel to scroll it)" } else { "Drag over an area" };
+    let click = windows.then_some("Click a window");
+    [Some(drag), click, Some("Arrow keys = move"), Some("F = this screen"), Some("Enter = everything"), Some("Esc = cancel")].into_iter().flatten().collect()
+}
+
+/// The same when one pixel's colour is picked.
+pub const COLOUR_HINT: [&str; 3] = ["Click or Enter = pick this colour (copied as #RRGGBB)", "Arrow keys = move", "Esc = cancel"];
+
 // ------------------------------------------------------------- actions toolbar
 
 /// A button's side, and the width of the grip before the first one.

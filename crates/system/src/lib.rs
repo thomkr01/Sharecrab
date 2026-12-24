@@ -11,9 +11,9 @@ mod system;
 compile_error!("this system has no folder yet");
 
 pub use system::{
-    around, autostart, backdrop, behind, blur, camera, clipboard, drag, film, folders, front,
-    install, instance, keys, leave, locked, motion, notices, open, outline, print, ring, screens, secrets, sound,
-    trash, tray, viewer, wheel, windows,
+    alone, around, autostart, backdrop, behind, blur, camera, clipboard, drag, film, folders,
+    front, install, instance, keys, leave, locked, motion, notices, open, outline, print, ring,
+    screens, secrets, sound, trash, tray, viewer, wheel, windows,
 };
 
 /// The name the desktop knows Sharecrab by, on Linux the name of its `.desktop` file.
@@ -54,6 +54,25 @@ impl Place {
             at >= from && i64::from(at) < i64::from(from) + i64::from(length)
         };
         within(x, self.x, self.width) && within(y, self.y, self.height)
+    }
+
+    /// The part that is in both.
+    fn common(self, other: Self) -> Option<Self> {
+        let along = |from: i32, length: u32, others: i32, long: u32| {
+            let end =
+                (i64::from(from) + i64::from(length)).min(i64::from(others) + i64::from(long));
+            let start = from.max(others);
+            let length = u32::try_from(end - i64::from(start)).ok()?;
+            (length > 0).then_some((start, length))
+        };
+        let (x, width) = along(self.x, self.width, other.x, other.width)?;
+        let (y, height) = along(self.y, self.height, other.y, other.height)?;
+        Some(Self {
+            x,
+            y,
+            width,
+            height,
+        })
     }
 
     fn is_in(&self, other: &Self) -> bool {
@@ -210,6 +229,16 @@ pub struct Seen {
     pub owner: Option<(String, String)>,
     /// How many windows it has inside.
     pub parts: Option<usize>,
+}
+
+/// One of a window's states.
+pub const FILLS_SCREEN: &str = "fills its screen";
+
+impl Seen {
+    /// Without title bar and edges, as a game.
+    pub fn fills_screen(&self) -> bool {
+        self.states.contains(&FILLS_SCREEN)
+    }
 }
 
 impl Seen {

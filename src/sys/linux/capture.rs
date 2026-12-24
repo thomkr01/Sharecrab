@@ -4,7 +4,7 @@
 
 pub use crate::capture::Rect;
 use image::RgbaImage;
-use sharecrab_linux::{around, screens, windows, Picture, Place, Screen};
+use sharecrab_linux::{alone, around, screens, windows, Picture, Place, Screen};
 use sharecrab_picker::desk::{self, Area, Desk};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -190,6 +190,50 @@ pub fn window_rect(w: Window) -> Option<Rect> {
     };
     let plane = Plane::now()?;
     plane.rect_of_place(place)
+}
+
+fn shows_alone() -> bool {
+    alone::can()
+}
+
+/// The window that is at this place, by itself.
+pub fn window_at(r: Rect, cursor: bool) -> Option<RgbaImage> {
+    let plane = shows_alone().then(Plane::now)??;
+    let window = around::windows().ok()?.into_iter().find(|w| plane.rect_of_place(w.place) == Some(r))?;
+    window_alone(window, r, cursor)?()
+}
+
+/// The window by itself, where the desktop can show it so.
+pub fn window_alone(window: sharecrab_linux::Seen, area: Rect, cursor: bool) -> Option<Box<dyn FnOnce() -> Option<RgbaImage> + Send>> {
+    shows_alone().then(|| {
+        let place = Place { x: area.x, y: area.y, width: area.w as u32, height: area.h as u32 };
+        let picture = move || alone::picture(&window.id, place, cursor).inspect_err(|e| crate::applog::line(&format!("Error: no picture of a window by itself: {e:#}"))).ok().flatten();
+        Box::new(picture) as _
+    })
+}
+
+/// The screen that the window in front fills, without title bar and edges, as a game does. None also where
+/// the desktop doesn't tell. This is asked often: an answer counts for a second.
+pub fn filled_screen() -> Option<Rect> {
+    static TOLD: Mutex<Option<(Instant, Option<Rect>)>> = Mutex::new(None);
+    if around::can() != sharecrab_linux::Can::Yes {
+        return None;
+    }
+    let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+    match *told {
+        Some((at, screen)) if at.elapsed() < Duration::from_secs(1) => screen,
+        _ => {
+            let front = around::front().ok().flatten().filter(|w| w.fills_screen());
+            let screen = front.and_then(|w| {
+                let plane = Plane::now()?;
+                let r = plane.rect_of_place(w.place)?;
+                let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+                plane.rects.iter().find(|r| r.contains(x, y)).copied()
+            });
+            *told = Some((Instant::now(), screen));
+            screen
+        }
+    }
 }
 
 /// The windows of the last list, each with what the desktop knows it by.

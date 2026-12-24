@@ -8,13 +8,15 @@ use super::window::{self, MAIN};
 use crate::actions::{self, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
 use crate::capture::Rect;
 use crate::naming::NameInfo;
+use crate::overlays;
 use crate::settings::{Action, Hotkey, Settings};
 use crate::tasks::{self, Event, Shared, Steps};
 use crate::traymenu;
 use crate::updates::{held, FINISHING, FINISHING_TAKES};
 use gpui::AsyncApp;
 use image::RgbaImage;
-use sharecrab_linux::{backdrop, front, instance, keys, notices, tray, Bound, Can, Change, Heard, Key, Listening, NoPicture, OtherWindow, Picture};
+use sharecrab_linux::windows::{self, Presses};
+use sharecrab_linux::{around, backdrop, front, instance, keys, notices, tray, Bound, Can, Change, Heard, Key, Listening, NoPicture, OtherWindow, Picture};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -278,10 +280,40 @@ const fn place_of_timer(timer: Timer) -> usize {
 pub fn start_timer(timer: Timer, ms: u32) {
     let every = Duration::from_millis(ms.into());
     lock(&TIMERS)[place_of_timer(timer)] = Some((Instant::now() + every, every));
+    if timer == Timer::Delay {
+        hear_esc();
+    }
     super::leaving::settle();
 }
 
+/// Esc calls off a capture that waits out its delay, also while another program is in front. Only X11
+/// tells of keys that another program gets.
+static ESC: Mutex<Option<Arc<Presses>>> = Mutex::new(None);
+
+fn hear_esc() {
+    let mut esc = lock(&ESC);
+    if esc.is_some() || windows::can() != Can::Yes {
+        return;
+    }
+    let Ok(presses) = Presses::of_key("Escape").map(Arc::new) else { return };
+    *esc = Some(presses.clone());
+    drop(esc);
+    std::thread::spawn(move || {
+        while let Ok(Some(_)) = presses.next() {
+            // (Esc in the tray menu, or while an area is picked, is for those.)
+            if actions::delay_runs() && !in_tray_menu() {
+                actions::call_off_delay();
+            }
+        }
+    });
+}
+
 pub fn stop_timer(timer: Timer) {
+    if timer == Timer::Delay {
+        if let Some(presses) = lock(&ESC).take() {
+            presses.end();
+        }
+    }
     lock(&TIMERS)[place_of_timer(timer)] = None;
     super::leaving::settle();
 }
@@ -758,7 +790,7 @@ pub fn monitor_picture(cursor: bool) -> Option<RgbaImage> {
 
 /// Shows the frozen screens with `picker` and waits for what it gives back. None: the screens can't be
 /// read, or the picker failed; both are said.
-fn on_frozen_screens<T, F>(shared: &Arc<Shared>, picker: impl FnOnce(Vec<Picture>, u32, AsyncApp) -> F + Send + 'static) -> Option<T>
+fn on_frozen_screens<T, F>(shared: &Arc<Shared>, help: Vec<&'static str>, picker: impl FnOnce(Vec<Picture>, sharecrab_picker::Look, AsyncApp) -> F + Send + 'static) -> Option<T>
 where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, sharecrab_linux::Error>> + 'static,
@@ -767,23 +799,24 @@ where
         shared.send(Event::Failed(why_unread()));
         return None;
     };
-    with_picker(shared, move |accent, cx| picker(pictures, accent, cx))
+    with_picker(shared, help, move |look, cx| picker(pictures, look, cx))
 }
 
-/// Opens `picker` with the colour of its frame, and waits for what it gives back. None: it failed,
+/// Opens `picker` with the colour of its frame and with this help, and waits for what it gives back. None: it failed,
 /// which is said.
-fn with_picker<T, F>(shared: &Arc<Shared>, picker: impl FnOnce(u32, AsyncApp) -> F + Send + 'static) -> Option<T>
+fn with_picker<T, F>(shared: &Arc<Shared>, help: Vec<&'static str>, picker: impl FnOnce(sharecrab_picker::Look, AsyncApp) -> F + Send + 'static) -> Option<T>
 where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, sharecrab_linux::Error>> + 'static,
 {
     let (tell, told) = channel();
     let accent = {
-        let [r, g, b, _] = crate::icons::pal().accent.to_srgba_unmultiplied();
-        u32::from_be_bytes([0, r, g, b])
+        let c = crate::icons::screen_accent();
+        u32::from_be_bytes([0, c.r(), c.g(), c.b()])
     };
+    let look = sharecrab_picker::Look { accent, font: crate::icons::text_font(), help };
     window::later(move |cx| {
-        let picking = picker(accent, cx.clone());
+        let picking = picker(look, cx.clone());
         cx.spawn(async move |_| {
             let _ = tell.send(picking.await);
         })
@@ -802,6 +835,20 @@ where
 thread_local! {
     /// The turn of the wheel that ended the last pick, and with it asked for a scrolling capture.
     static TURNED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// The window that a click took in the last pick, with the area that this gave.
+    static CLICKED: std::cell::RefCell<Option<(Rect, sharecrab_linux::Seen)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps which window a click took. `among`: the places that were given to the picker.
+fn clicked(area: Rect, among: &[sharecrab_linux::Place], which: Option<usize>) {
+    let place = which.and_then(|i| among.get(i));
+    let window = place.and_then(|place| around::windows().ok()?.into_iter().find(|w| w.place == *place));
+    CLICKED.set(window.map(|w| (area, w)));
+}
+
+/// The window that was clicked to pick this area.
+pub fn picked_window(area: Rect) -> Option<sharecrab_linux::Seen> {
+    CLICKED.with_borrow(|c| c.as_ref().filter(|(r, _)| *r == area).map(|(_, w)| w.clone()))
 }
 
 /// An area of the frozen screens, picked by the person. None: called off, or the screens can't be read.
@@ -809,14 +856,17 @@ pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
     let wheel = pick == Pick::Scrolling && super::offers(Action::ScrollingCapture);
     // (Before the picker, so that it isn't one of them.)
     let windows = if pick == Pick::Area { Vec::new() } else { sharecrab_picker::windows() };
-    let (plane, picked) = on_frozen_screens(shared, move |pictures, accent, mut cx| async move {
+    let (help, given) = (overlays::picker_hint(wheel, !windows.is_empty()), windows.clone());
+    let (plane, picked) = on_frozen_screens(shared, help, move |pictures, look, mut cx| async move {
         let plane = Plane::new(pictures.iter().map(|p| p.screen.clone()).collect());
-        Ok((plane, sharecrab_picker::pick(pictures, windows, wheel, accent, &mut cx).await?))
+        Ok((plane, sharecrab_picker::pick(pictures, windows, wheel, look, &mut cx).await?))
     })?;
     TURNED.set(picked.as_ref().and_then(|p| p.turned));
     picked.map(|p| {
         super::over::pointed(p.pointer);
-        Picked { area: plane.rect_of(p.area), picture: p.image }
+        let area = plane.rect_of(p.area);
+        clicked(area, &given, p.clicked);
+        Picked { area, picture: p.image }
     })
 }
 
@@ -828,14 +878,19 @@ fn pick_live(shared: &Arc<Shared>) -> Option<Rect> {
     };
     let screens = plane.screens().map(|(s, _)| s.clone()).collect();
     let windows = sharecrab_picker::windows();
-    let (area, pointer) = with_picker(shared, move |accent, mut cx| async move { sharecrab_picker::pick_live(screens, windows, accent, &mut cx).await })??;
-    super::over::pointed(pointer);
+    let wheel = super::offers(Action::ScrollingCapture);
+    let (help, given) = (overlays::picker_hint(wheel, !windows.is_empty()), windows.clone());
+    let picked = with_picker(shared, help, move |look, mut cx| async move { sharecrab_picker::pick_live(screens, windows, wheel, look, &mut cx).await })??;
+    super::over::pointed(picked.pointer);
+    TURNED.set(picked.turned);
+    let area = plane.rect_of(picked.area);
+    clicked(area, &given, picked.clicked);
     // The screens are drawn again without the layer first.
     std::thread::sleep(Duration::from_millis(100));
-    Some(plane.rect_of(area))
+    Some(area)
 }
 
-/// A picture of the window in front, as it is on the screen, or see-through with its shadow.
+/// A picture of the window in front: by itself, or see-through with its shadow.
 pub fn window_picture(_: capture::Window, r: Rect, s: &Settings, now: bool) -> Box<dyn FnOnce() -> Option<RgbaImage> + Send> {
     let cursor = s.show_cursor;
     // (That one is made of the window in front, which can be a dialog of this one.)
@@ -844,26 +899,33 @@ pub fn window_picture(_: capture::Window, r: Rect, s: &Settings, now: bool) -> B
         let picture = both.and_then(|[white, black]| crate::imgtools::see_through(&white, &black)).or_else(|| screen_picture(r, cursor));
         return Box::new(move || picture);
     }
-    actions::now_or_later(now, move || screen_picture(r, cursor))
+    actions::now_or_later(now, move || capture::window_at(r, cursor).or_else(|| screen_picture(r, cursor)))
 }
 
 pub fn program_in_front() -> NameInfo {
     let front = front::window();
-    let own = front.program.to_lowercase().contains("sharecrab");
-    NameInfo { process: if own { String::new() } else { front.program }, title: front.title, ..Default::default() }
+    named(front.program, front.title)
+}
+
+/// A window's program and title, for the file name. Sharecrab isn't named as a program.
+fn named(program: String, title: String) -> NameInfo {
+    let own = program.to_lowercase().contains("sharecrab");
+    NameInfo { process: if own { String::new() } else { program }, title, ..Default::default() }
 }
 
 pub fn name_info(_: capture::Window) -> NameInfo {
     program_in_front()
 }
 
-pub fn picked_info(_: Rect, front: NameInfo) -> NameInfo {
-    front
+/// Those of the window that was picked; for another area, of the program that was in front.
+pub fn picked_info(area: Rect, front: NameInfo) -> NameInfo {
+    picked_window(area).map_or(front, |w| named(w.program, w.title))
 }
 
-/// A picked window is cut from the screen: no other program can be asked to draw itself.
-pub fn window_alone(_: Rect, _: bool) -> Option<Box<dyn FnOnce() -> Option<RgbaImage> + Send>> {
-    None
+/// The window that was clicked to pick this area, by itself: without what lies over it. None: no window
+/// was clicked, or the desktop shows windows only as they are on the screen.
+pub fn window_alone(area: Rect, cursor: bool) -> Option<Box<dyn FnOnce() -> Option<RgbaImage> + Send>> {
+    capture::window_alone(picked_window(area)?, area, cursor)
 }
 
 /// The wheel was turned while an area was picked: a scrolling capture of it, with `crop` as its first
@@ -873,9 +935,17 @@ pub fn scroll_if_asked(shared: &Arc<Shared>, sel: Rect, crop: RgbaImage) -> Resu
     Ok(scrollui::capture(shared, sel, crop, Some(turned)))
 }
 
-/// The desktop doesn't tell whether a game has the screen to itself.
-pub fn took_from_game(_: &Arc<Shared>, _: Action, _: &Settings, _: &NameInfo) -> bool {
-    false
+/// A fullscreen game is in front, and the capture was made from it. False: none is, or the desktop
+/// doesn't tell.
+pub fn took_from_game(shared: &Arc<Shared>, action: Action, settings: &Settings, front: &NameInfo) -> bool {
+    let Some(screen) = capture::filled_screen() else { return false };
+    actions::take_from_game(shared, action, screen, settings, front.clone());
+    true
+}
+
+/// Record the screen that a fullscreen game has.
+pub fn record_game(shared: &Arc<Shared>, settings: &Settings, screen: Rect, gif: bool, info: NameInfo) {
+    recording::begin_with(shared, settings, screen, None, gif, info, true);
 }
 
 /// The quick task menu: right after a capture, a menu at the pointer says what to do with
@@ -971,9 +1041,10 @@ pub fn take_left() -> bool {
 }
 
 /// The actions that this system does its own way, and those it hasn't. False: it's none of them.
-pub fn own_action(shared: &Arc<Shared>, action: Action, _: bool, _: bool) -> bool {
+pub fn own_action(shared: &Arc<Shared>, action: Action, from_ui: bool, _: bool) -> bool {
     if super::offers(action) {
         match action {
+            Action::RulerBar if !from_ui && !super::rulerbar::ruler_open() && capture::filled_screen().is_some() && shared.settings().never_leave_fullscreen => actions::not_in_game("Ruler bar"),
             Action::RulerBar => super::rulerbar::toggle_ruler(),
             Action::MouseHighlighter => super::highlight::toggle(shared),
             Action::MonitorTest => super::screentest::open(),
@@ -986,7 +1057,7 @@ pub fn own_action(shared: &Arc<Shared>, action: Action, _: bool, _: bool) -> boo
     true
 }
 
-pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &Settings, front: NameInfo, _: bool) {
+pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &Settings, front: NameInfo, hide: bool) {
     match action {
         Action::ScrollingCapture => {
             if let Some(Picked { area, picture }) = pick_area(shared, Pick::Scrolling) {
@@ -1000,11 +1071,22 @@ pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &Settings, fr
                 if let Ok(mut s) = shared.settings.lock() {
                     s.last_region = Some([area.x, area.y, area.w, area.h]);
                 }
-                actions::finish(shared, screen_picture(area, settings.show_cursor), picked_info(area, front), false, "Region");
+                let info = picked_info(area, front);
+                if let Some(turned) = TURNED.take() {
+                    if let Some(long) = screen_picture(area, false).and_then(|first| scrollui::capture(shared, area, first, Some(turned))) {
+                        actions::finish(shared, Some(long), info, false, "Scrolling capture");
+                    }
+                    return;
+                }
+                let cursor = settings.show_cursor;
+                match window_alone(area, cursor) {
+                    Some(w) => actions::finish_with(shared, actions::now_or_later(hide, move || w().or_else(|| screen_picture(area, cursor))), info, false, "Region"),
+                    None => actions::finish(shared, screen_picture(area, cursor), info, false, "Region"),
+                }
             }
         }
         Action::ColorPicker => {
-            let colour = on_frozen_screens(shared, |pictures, accent, mut cx| async move { sharecrab_picker::pick_colour(pictures, accent, &mut cx).await });
+            let colour = on_frozen_screens(shared, overlays::COLOUR_HINT.into(), |pictures, look, mut cx| async move { sharecrab_picker::pick_colour(pictures, look, &mut cx).await });
             if let Some(Some(colour)) = colour {
                 actions::picked_colour(shared, colour);
             }

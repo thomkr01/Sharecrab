@@ -133,8 +133,6 @@ const LEFT_OUT: &[&str] = &[
     "Video",
     // Sharecrab makes AV1 itself.
     "ffmpeg",
-    // Not made for Linux.
-    "Never take me out of fullscreen games",
     // The model that removes a background runs on the processor.
     "Use the graphics card",
 ];
@@ -151,7 +149,7 @@ pub fn shows(name: &str) -> bool {
         "Network monitor" => ping::can(),
         "Print" => opener::can_print(),
         "Capture windows see-through, with their shadow" => composited(),
-        "Window" | "Window inspector" => sharecrab_linux::around::can() == sharecrab_linux::Can::Yes,
+        "Window" | "Window inspector" | "Never take me out of fullscreen games" => sharecrab_linux::around::can() == sharecrab_linux::Can::Yes,
         "Pin to screen" => offers(Action::PinRegion),
         "Scrolling capture" => scrollui::scrolls(),
         "Actions toolbar" | "Buttons on the toolbar" => offers(Action::ActionsToolbar),

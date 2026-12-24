@@ -199,7 +199,6 @@ pub fn delay_over() {
     }
 }
 
-#[cfg(windows)]
 pub fn call_off_delay() {
     native::stop_timer(Timer::Delay);
     let waited = waiting().take();
@@ -341,6 +340,81 @@ fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden: bool)
         native::bring_back(!native::take_left());
     }
     set_busy(&shared, false);
+}
+
+/// Captures while a fullscreen game is in front: no area picker and no windows, so the game
+/// never loses focus. On Windows the game's screen is read through the graphics driver (GDI if it can't).
+pub fn take_from_game(shared: &Arc<Shared>, action: Action, mon: Rect, settings: &crate::settings::Settings, front: NameInfo) {
+    let game_screen = || crate::gamecap::grab_monitor(mon).or_else(|| capture::grab(mon, false));
+    // The whole desktop with the game's monitor read through the driver.
+    let everything = |r: Rect| -> Option<RgbaImage> {
+        let mut full = capture::grab(r, settings.show_cursor)?;
+        if let Some(g) = crate::gamecap::grab_monitor(mon) {
+            if g.width() as i32 == mon.w && g.height() as i32 == mon.h {
+                image::imageops::replace(&mut full, &g, (mon.x - r.x) as i64, (mon.y - r.y) as i64);
+            }
+        }
+        Some(full)
+    };
+    match action {
+        Action::Fullscreen => {
+            finish(shared, everything(capture::virtual_screen()), front, false, "Entire screen");
+        }
+        Action::ActiveMonitor | Action::ActiveWindow => {
+            finish(shared, game_screen(), front, true, "Game");
+        }
+        Action::LastRegion if settings.last_region.is_some() => {
+            let [x, y, w, h] = settings.last_region.unwrap_or_default();
+            let r = Rect { x, y, w, h };
+            let screen = capture::virtual_screen();
+            let crop = everything(screen).and_then(|full| {
+                let r = r.intersect(&screen)?;
+                Some(image::imageops::crop_imm(&full, (r.x - screen.x) as u32, (r.y - screen.y) as u32, r.w as u32, r.h as u32).to_image())
+            });
+            finish(shared, crop, front, false, "Last region");
+        }
+        Action::Region | Action::LastRegion | Action::RegionLive => {
+            // Picking an area would take the game out of fullscreen: take the whole game screen.
+            finish(shared, game_screen(), front, true, "Game");
+            shared.send(Event::Status("Fullscreen game: took the whole game screen without leaving the game.".into()));
+        }
+        Action::AnalyzeImage => match game_screen() {
+            Some(img) => tasks::start_analysis(shared.clone(), img),
+            None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
+        },
+        Action::QrScan => match game_screen() {
+            Some(img) => {
+                let shared = shared.clone();
+                tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&img))));
+            }
+            None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
+        },
+        Action::Ocr => match game_screen() {
+            Some(img) => tasks::start_ocr(shared.clone(), img),
+            None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
+        },
+        Action::CustomRegion if settings.custom_region.is_some() => {
+            let [x, y, w, h] = settings.custom_region.unwrap_or_default();
+            let screen = capture::virtual_screen();
+            let crop = everything(screen).and_then(|full| {
+                let r = Rect { x, y, w, h }.intersect(&screen)?;
+                Some(image::imageops::crop_imm(&full, (r.x - screen.x) as u32, (r.y - screen.y) as u32, r.w as u32, r.h as u32).to_image())
+            });
+            finish(shared, crop, front, false, "Fixed region");
+        }
+        Action::CustomRegion => finish(shared, game_screen(), front, true, "Game"),
+        Action::RecordVideo | Action::RecordGif | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::RecordActiveWindow | Action::RecordGifActiveWindow => {
+            let gif = matches!(action, Action::RecordGif | Action::RecordGifCustomRegion | Action::RecordGifActiveWindow);
+            native::record_game(shared, settings, mon, gif, front);
+        }
+        // The others only work with something shown over the game.
+        _ => not_in_game(action.label()),
+    }
+}
+
+/// Said when an action needs something shown over the game.
+pub fn not_in_game(what: &str) {
+    native::message(what, "It works once the game isn't fullscreen (it would take the game out of fullscreen).");
 }
 
 /// Capture one window, which `raise` brings to the front first. None: it's gone.

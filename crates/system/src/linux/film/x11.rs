@@ -1,10 +1,7 @@
 //! X11: the server puts the pixels into memory that we share with it, and tells
 //! when something was drawn.
 
-use std::{
-    fs::File,
-    time::Instant,
-};
+use std::{fs::File, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use memmap2::MmapMut;
@@ -15,13 +12,19 @@ use x11rb::{
         damage::{ConnectionExt as _, Damage, ReportLevel},
         shm::{ConnectionExt as _, Seg},
         xfixes::{ConnectionExt as _, CursorNotifyMask, GetCursorImageReply},
-        xproto::{ConnectionExt as _, ImageFormat, ImageOrder, KeyButMask, Window},
+        xproto::{
+            ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat, ImageOrder,
+            KeyButMask, Pixmap, Window,
+        },
     },
     rust_connection::RustConnection,
 };
 
-use super::{Film, Memory, Order, Reads};
-use crate::{Place, Screen};
+use super::{Film, Memory, Order, Reads, window::Changing};
+use crate::{
+    Place, Screen,
+    system::{alone, x11},
+};
 
 pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
     let open = |screen: &Screen| -> Result<Box<dyn Film>> {
@@ -30,9 +33,29 @@ pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
     screens.iter().map(open).collect()
 }
 
-struct Eye {
+/// Films one window by itself, and tells where it is on the desktop. `None`: nobody keeps pictures of
+/// the windows here.
+pub fn of_window(id: &str, pointer: bool) -> Result<Option<(Eye, (i32, i32))>> {
+    let Some((connection, frame)) = alone::kept(id)? else {
+        return Ok(None);
+    };
+    let (kept, place) = alone::name(&connection, frame)?;
+    let mut eye = Eye::of(connection, place, pointer, Some((frame, kept)))?;
+    let changes = ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
+    eye.connection
+        .change_window_attributes(frame, &changes)?
+        .check()?;
+    // It can have changed before its news came here.
+    eye.name_again();
+    Ok(Some((eye, (place.x, place.y))))
+}
+
+pub struct Eye {
     connection: RustConnection,
     root: Window,
+    /// The one window that is filmed, and the picture that is kept of it. Else it is a screen.
+    window: Option<(Window, Pixmap)>,
+    /// Where the filmed screen or window is on the desktop.
     place: Place,
     damage: Damage,
     shared: Option<Shared>,
@@ -56,20 +79,36 @@ struct Pointer {
 
 impl Eye {
     fn new(place: Place, pointer: bool) -> Result<Self> {
-        let (connection, number) = x11rb::connect(None)?;
+        Self::of(x11::connect()?.0, place, pointer, None)
+    }
+
+    fn of(
+        connection: RustConnection,
+        place: Place,
+        pointer: bool,
+        window: Option<(Window, Pixmap)>,
+    ) -> Result<Self> {
         let setup = connection.setup();
-        let screen = &setup.roots[number];
+        // (Nobody has a second X11 screen any more.)
+        let screen = &setup.roots[0];
         let (root, depth) = (screen.root, screen.root_depth);
         let bits = setup.pixmap_formats.iter().find(|bits| bits.depth == depth);
         let usual = bits.is_some_and(|bits| bits.bits_per_pixel == 32)
             && matches!(depth, 24 | 32)
             && setup.image_byte_order == ImageOrder::LSB_FIRST;
-        ensure!(usual, "this X11 screen has {depth} bits of colour, 24 are needed");
+        ensure!(
+            usual,
+            "this X11 screen has {depth} bits of colour, 24 are needed"
+        );
         connection.damage_query_version(1, 1)?.reply()?;
         connection.xfixes_query_version(5, 0)?.reply()?;
         let damage = connection.generate_id()?;
         connection
-            .damage_create(damage, root, ReportLevel::NON_EMPTY)?
+            .damage_create(
+                damage,
+                window.map_or(root, |(window, _)| window),
+                ReportLevel::NON_EMPTY,
+            )?
             .check()?;
         let shared = Shared::new(&connection, place.width * place.height * 4)
             .inspect_err(|error| log::info!("no memory shared with X11: {error:#}"))
@@ -87,6 +126,7 @@ impl Eye {
         Ok(Self {
             connection,
             root,
+            window,
             place,
             damage,
             shared,
@@ -95,6 +135,27 @@ impl Eye {
             held: held(at.mask),
             first: true,
         })
+    }
+}
+
+impl Eye {
+    /// Takes the window's place and its newest kept picture, which is another one after each change of
+    /// its size. A window that is hidden or gone leaves its last one.
+    fn name_again(&mut self) {
+        let Some((window, before)) = self.window else {
+            return;
+        };
+        if let Ok((kept, place)) = alone::name(&self.connection, window) {
+            let _ = self.connection.free_pixmap(before);
+            self.window = Some((window, kept));
+            self.place = place;
+        }
+    }
+}
+
+impl Changing for Eye {
+    fn size(&self) -> (u32, u32) {
+        (self.place.width, self.place.height)
     }
 }
 
@@ -113,7 +174,10 @@ impl Shared {
             .shm_fd;
         // SAFETY: only the server writes here, while we wait for its answer.
         let memory = unsafe { MmapMut::map_mut(&File::from(file))? };
-        ensure!(memory.len() >= size as usize, "the server shares too little");
+        ensure!(
+            memory.len() >= size as usize,
+            "the server shares too little"
+        );
         Ok(Self { segment, memory })
     }
 }
@@ -121,7 +185,7 @@ impl Shared {
 impl Film for Eye {
     fn look(&mut self) -> Result<Option<Instant>> {
         let mut new = std::mem::take(&mut self.first);
-        let mut other_pointer = false;
+        let (mut other_pointer, mut changed) = (false, false);
         // A question has an answer, so this also takes in what was told before it.
         let at = self.connection.query_pointer(self.root)?.reply()?;
         while let Some(event) = self.connection.poll_for_event()? {
@@ -132,8 +196,13 @@ impl Film for Eye {
                     new = true;
                 }
                 Event::XfixesCursorNotify(_) => other_pointer = true,
+                Event::ConfigureNotify(_) | Event::MapNotify(_) => changed = true,
                 _ => {}
             }
+        }
+        if changed {
+            self.name_again();
+            new = true;
         }
         let now = (at.root_x, at.root_y);
         let moved = std::mem::replace(&mut self.at, now) != now;
@@ -149,22 +218,41 @@ impl Film for Eye {
     }
 
     fn hold(&mut self, part: Place, then: Reads) -> Result<()> {
-        let Place { x, y, .. } = self.place;
-        let (x, y) = (i16::try_from(x + part.x)?, i16::try_from(y + part.y)?);
+        let (from, x, y) = match self.window {
+            Some((_, kept)) => (kept, part.x, part.y),
+            None => (self.root, self.place.x + part.x, self.place.y + part.y),
+        };
+        let (x, y) = (i16::try_from(x)?, i16::try_from(y)?);
         let (width, height) = (part.width.try_into()?, part.height.try_into()?);
         let row = part.width as usize * 4;
         let format = ImageFormat::Z_PIXMAP;
-        let (connection, root) = (&self.connection, self.root);
+        let connection = &self.connection;
         let sent;
-        let bytes = if let Some(Shared { segment, memory: shared }) = &self.shared {
-            ensure!(shared.len() >= row * part.height as usize, "too large a part");
+        // (A window can have grown since the memory was made.)
+        let shared = self.shared.as_ref();
+        let shared = shared.filter(|shared| shared.memory.len() >= row * part.height as usize);
+        let bytes = if let Some(Shared {
+            segment,
+            memory: shared,
+        }) = shared
+        {
             connection
-                .shm_get_image(root, x, y, width, height, u32::MAX, format.into(), *segment, 0)?
+                .shm_get_image(
+                    from,
+                    x,
+                    y,
+                    width,
+                    height,
+                    u32::MAX,
+                    format.into(),
+                    *segment,
+                    0,
+                )?
                 .reply()?;
             &shared[..]
         } else {
             sent = connection
-                .get_image(format, root, x, y, width, height, u32::MAX)?
+                .get_image(format, from, x, y, width, height, u32::MAX)?
                 .reply()?;
             &sent.data[..]
         };
@@ -200,9 +288,13 @@ impl Film for Eye {
 
 /// Whether the left, the middle or the right button is held.
 fn held(buttons: KeyButMask) -> bool {
-    [KeyButMask::BUTTON1, KeyButMask::BUTTON2, KeyButMask::BUTTON3]
-        .into_iter()
-        .any(|button| buttons.contains(button))
+    [
+        KeyButMask::BUTTON1,
+        KeyButMask::BUTTON2,
+        KeyButMask::BUTTON3,
+    ]
+    .into_iter()
+    .any(|button| buttons.contains(button))
 }
 
 /// Draws the pointer that is `at` this point of the desktop into the picture of `place`, blue first.

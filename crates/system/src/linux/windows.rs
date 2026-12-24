@@ -102,23 +102,42 @@ pub fn pointer() -> Result<(i32, i32)> {
     })
 }
 
-/// Sees each press of a mouse button, wherever it is.
+/// Sees each press of a mouse button, or of one key, wherever it is.
 pub struct Presses {
     connection: RustConnection,
     root: Window,
+    /// The number of the key.
+    key: Option<u8>,
     /// Never seen. It goes when the waiting has to end.
     own: Window,
 }
 
 impl Presses {
     pub fn watch() -> Result<Self> {
+        Self::of(None)
+    }
+
+    /// Of the key with this name. It still goes to the program in front too.
+    pub fn of_key(name: &str) -> Result<Self> {
+        Self::of(Some(name))
+    }
+
+    fn of(key: Option<&str>) -> Result<Self> {
         only_ours_on_x11()?;
         let (connection, screen) = x11rb::connect(None)?;
+        let key = match key {
+            Some(name) => Some(x11::code_of(&connection, name)?.context("there is no such key")?),
+            None => None,
+        };
         let root = connection.setup().roots[screen].root;
         connection.xinput_xi_query_version(2, 2)?.reply()?;
         let presses = xinput::EventMask {
             deviceid: xinput::Device::ALL_MASTER.into(),
-            mask: vec![xinput::XIEventMask::RAW_BUTTON_PRESS],
+            mask: vec![if key.is_some() {
+                xinput::XIEventMask::RAW_KEY_PRESS
+            } else {
+                xinput::XIEventMask::RAW_BUTTON_PRESS
+            }],
         };
         connection
             .xinput_xi_select_events(root, &[presses])?
@@ -126,20 +145,38 @@ impl Presses {
         let own = connection.generate_id()?;
         let told = CreateWindowAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);
         connection
-            .create_window(0, own, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &told)?
+            .create_window(
+                0,
+                own,
+                root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                0,
+                &told,
+            )?
             .check()?;
         Ok(Self {
             connection,
             root,
+            key,
             own,
         })
     }
 
-    /// Waits for the next one and tells its place. `None` after `end`.
+    /// Waits for the next one and tells where the pointer is. `None` after `end`.
     pub fn next(&self) -> Result<Option<(i32, i32)>> {
         loop {
             match self.connection.wait_for_event()? {
                 Event::XinputRawButtonPress(_) => break,
+                Event::XinputRawKeyPress(press)
+                    if self.key.map(u32::from) == Some(press.detail) =>
+                {
+                    break;
+                }
                 Event::DestroyNotify(_) => return Ok(None),
                 _ => {}
             }

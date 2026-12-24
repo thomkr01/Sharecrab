@@ -1,6 +1,7 @@
 //! Linux. Every Wayland desktop through the desktop portals, everything else
 //! through X11. The choice is made here, once for each group.
 
+pub mod alone;
 pub mod around;
 pub mod autostart;
 pub mod backdrop;

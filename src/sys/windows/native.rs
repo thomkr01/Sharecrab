@@ -1536,7 +1536,7 @@ pub fn own_action(shared: &Arc<Shared>, action: Action, from_ui: bool, recording
             Action::MouseHighlighter => crate::screens::toggle_highlighter(),
             Action::RulerBar => {
                 if !from_ui && !crate::rulerbar::ruler_open() && crate::gamecap::fullscreen_foreground().is_some() && shared.settings().never_leave_fullscreen {
-                    not_in_game("Ruler bar");
+                    actions::not_in_game("Ruler bar");
                 } else {
                     crate::rulerbar::toggle_ruler();
                 }
@@ -1653,8 +1653,13 @@ pub fn scroll_if_asked(shared: &Arc<Shared>, sel: Rect, crop: RgbaImage) -> Resu
 /// A fullscreen game is in front, and the capture was made from it. False: none is.
 pub fn took_from_game(shared: &Arc<Shared>, action: Action, settings: &crate::settings::Settings, front: &NameInfo) -> bool {
     let Some(mon) = crate::gamecap::fullscreen_foreground() else { return false };
-    unsafe { game_action(shared, action, mon, settings.show_cursor, settings, front.clone()) };
+    actions::take_from_game(shared, action, mon, settings, front.clone());
     true
+}
+
+/// Record the screen that a fullscreen game has.
+pub fn record_game(shared: &Arc<Shared>, settings: &crate::settings::Settings, screen: Rect, gif: bool, info: NameInfo) {
+    unsafe { begin_recording(shared, settings, Planned { area: screen, gif, window: None, game: true, info }) };
 }
 
 /// A picked area that is a window (clicked in region selection): only that window, as the
@@ -1671,80 +1676,6 @@ pub fn window_alone(sel: Rect, cursor: bool) -> Option<Box<dyn FnOnce() -> Optio
         crate::applog::line("Picked window drawn by itself.");
         Some(img)
     }))
-}
-
-/// Captures while a fullscreen game is in front: no area picker and no windows, so the game
-/// never loses focus. The game's screen is read through the graphics driver (GDI if it can't).
-unsafe fn game_action(shared: &Arc<Shared>, action: Action, mon: Rect, cursor: bool, settings: &crate::settings::Settings, front: NameInfo) {
-    let game_screen = || crate::gamecap::grab_monitor(mon).or_else(|| capture::grab(mon, false));
-    // The whole desktop with the game's monitor read through the driver.
-    let everything = |r: Rect| -> Option<RgbaImage> {
-        let mut full = capture::grab(r, cursor)?;
-        if let Some(g) = crate::gamecap::grab_monitor(mon) {
-            if g.width() as i32 == mon.w && g.height() as i32 == mon.h {
-                image::imageops::replace(&mut full, &g, (mon.x - r.x) as i64, (mon.y - r.y) as i64);
-            }
-        }
-        Some(full)
-    };
-    match action {
-        Action::Fullscreen => {
-            finish(shared, everything(capture::virtual_screen()), front, false, "Entire screen");
-        }
-        Action::ActiveMonitor | Action::ActiveWindow => {
-            finish(shared, game_screen(), front, true, "Game");
-        }
-        Action::LastRegion if settings.last_region.is_some() => {
-            let [x, y, w, h] = settings.last_region.unwrap_or_default();
-            let r = Rect { x, y, w, h };
-            let screen = capture::virtual_screen();
-            let crop = everything(screen).and_then(|full| {
-                let r = r.intersect(&screen)?;
-                Some(image::imageops::crop_imm(&full, (r.x - screen.x) as u32, (r.y - screen.y) as u32, r.w as u32, r.h as u32).to_image())
-            });
-            finish(shared, crop, front, false, "Last region");
-        }
-        Action::Region | Action::LastRegion | Action::RegionLive => {
-            // Picking an area would take the game out of fullscreen: take the whole game screen.
-            finish(shared, game_screen(), front, true, "Game");
-            shared.send(Event::Status("Fullscreen game: took the whole game screen without leaving the game.".into()));
-        }
-        Action::AnalyzeImage => match game_screen() {
-            Some(img) => tasks::start_analysis(shared.clone(), img),
-            None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
-        },
-        Action::QrScan => match game_screen() {
-            Some(img) => {
-                let shared = shared.clone();
-                tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&img))));
-            }
-            None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
-        },
-        Action::Ocr => match game_screen() {
-            Some(img) => tasks::start_ocr(shared.clone(), img),
-            None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
-        },
-        Action::CustomRegion if settings.custom_region.is_some() => {
-            let [x, y, w, h] = settings.custom_region.unwrap_or_default();
-            let screen = capture::virtual_screen();
-            let crop = everything(screen).and_then(|full| {
-                let r = Rect { x, y, w, h }.intersect(&screen)?;
-                Some(image::imageops::crop_imm(&full, (r.x - screen.x) as u32, (r.y - screen.y) as u32, r.w as u32, r.h as u32).to_image())
-            });
-            finish(shared, crop, front, false, "Fixed region");
-        }
-        Action::CustomRegion => finish(shared, game_screen(), front, true, "Game"),
-        Action::RecordVideo | Action::RecordGif | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::RecordActiveWindow | Action::RecordGifActiveWindow => {
-            let gif = matches!(action, Action::RecordGif | Action::RecordGifCustomRegion | Action::RecordGifActiveWindow);
-            begin_recording(shared, settings, Planned { area: mon, gif, window: None, game: true, info: front });
-        }
-        // The others only work with something shown over the game.
-        _ => not_in_game(action.label()),
-    }
-}
-
-fn not_in_game(what: &str) {
-    message(what, "It works once the game isn't fullscreen (it would take the game out of fullscreen).");
 }
 
 unsafe fn stop_recording(shared: &Arc<Shared>) {
@@ -2844,7 +2775,7 @@ unsafe fn paint_region(st: &Region) {
     }
     draw_magnifier(st, dc);
     let hint = if PICK.with(|p| p.get()) {
-        " Click or Enter = pick this colour (copied as #RRGGBB)  \u{00B7}  Arrow keys = move  \u{00B7}  Esc = cancel ".into()
+        format!(" {} ", crate::overlays::COLOUR_HINT.join(crate::livepick::HINT_GAP))
     } else {
         crate::livepick::hint(SCROLL_OK.with(|c| c.get()))
     };
