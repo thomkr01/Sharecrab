@@ -344,13 +344,13 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
         return Some(stitch.finish());
     }
     if stitch.shots == 1 {
-        shared.send(Event::Failed("No scrolling overlap found. Select a taller area inside the page and scroll in smaller steps.".into()));
-        return None;
+        shared.send(Event::Failed("Only the selected area was saved, because the page couldn't be joined. Try a taller area or smaller steps.".into()));
+        return Some(stitch.finish());
     }
     if stitch.height() >= LONGEST_SCROLL {
         shared.send(Event::Status(format!("The scrolling capture stopped at its limit: {LONGEST_SCROLL} pixels.")));
     } else if gap {
-        shared.send(Event::Status("Only the continuous part of the scrolling capture could be joined.".into()));
+        shared.send(Event::Failed("Only the continuous part of the scrolling capture could be joined.".into()));
     }
     Some(stitch.finish())
 }
@@ -530,6 +530,8 @@ mod tests {
         /// How far the person scrolls in each round, and after how many rounds they press the hotkey.
         by_hand: i32,
         rounds: Cell<i32>,
+        /// The round, counted from the last one, in which the page goes further than two pictures can tell.
+        jumps: Option<i32>,
         presses: RefCell<Vec<Command>>,
     }
 
@@ -597,7 +599,7 @@ mod tests {
             false
         }
         fn asked_again(&self) -> bool {
-            self.scroll(self.by_hand);
+            self.scroll(if self.jumps == Some(self.rounds.get()) { 370 } else { self.by_hand });
             self.rounds.set(self.rounds.get() - 1);
             self.rounds.get() == 0
         }
@@ -613,9 +615,15 @@ mod tests {
     }
 
     fn run(system: &Pretend, by_hand: bool) -> Option<RgbaImage> {
-        let (tx, _rx) = std::sync::mpsc::channel();
+        told(system, by_hand).0
+    }
+
+    /// The same, with what the person is told that didn't work.
+    fn told(system: &Pretend, by_hand: bool) -> (Option<RgbaImage>, Vec<String>) {
+        let (tx, rx) = std::sync::mpsc::channel();
         let shared = Arc::new(Shared { settings: Mutex::new(Settings::default()), tx: Mutex::new(tx), wake: Default::default() });
-        capture(system, &shared, AREA, Start { by_hand, ..Default::default() })
+        let img = capture(system, &shared, AREA, Start { by_hand, ..Default::default() });
+        (img, rx.try_iter().filter_map(|e| if let Event::Failed(says) = e { Some(says) } else { None }).collect())
     }
 
     /// Without a bar to press, it ends by itself at the end of the page.
@@ -659,6 +667,24 @@ mod tests {
         let first = system.rows().0;
         assert!(run(&system, true).unwrap() == system.page((first, system.rows().1)));
         assert_eq!(system.rows().1, PAGE - (VIEW.1 - AREA.y - AREA.h));
+    }
+
+    #[test]
+    fn a_page_that_cannot_be_joined_leaves_the_selected_area() {
+        let system = Pretend { has_bar: true, rounds: Cell::new(3), jumps: Some(3), ..Default::default() };
+        let first = system.rows();
+        let (img, says) = told(&system, true);
+        assert!(system.rows() != first && img.unwrap() == system.page(first));
+        assert!(says.len() == 1 && says[0].starts_with("Only the selected area was saved"), "{says:?}");
+    }
+
+    #[test]
+    fn a_join_lost_later_keeps_the_part_before_it() {
+        let system = Pretend { has_bar: true, by_hand: 35, rounds: Cell::new(6), jumps: Some(2), ..Default::default() };
+        let (from, to) = system.rows();
+        let (img, says) = told(&system, true);
+        assert!(img.unwrap() == system.page((from, to + 4 * 35)));
+        assert!(says.len() == 1 && says[0].starts_with("Only the continuous part"), "{says:?}");
     }
 
     #[test]
