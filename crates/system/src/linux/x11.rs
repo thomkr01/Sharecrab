@@ -264,8 +264,8 @@ fn symbol(name: &str) -> Option<u32> {
         "Delete" => 0xffff,
         "Home" => 0xff50,
         "End" => 0xff57,
-        "Page_Up" => 0xff55,
-        "Page_Down" => 0xff56,
+        "Prior" => 0xff55,
+        "Next" => 0xff56,
         "Left" => 0xff51,
         "Up" => 0xff52,
         "Right" => 0xff53,
@@ -713,5 +713,25 @@ mod tests {
         assert_eq!(symbol("S"), Some(u32::from('s')));
         assert_eq!(symbol("F0"), None);
         assert_eq!(symbol("Nonsense"), None);
+    }
+
+    /// One unknown name would stop every hotkey, so these are all the names that the app gives.
+    #[test]
+    fn every_key_of_the_app_is_known() {
+        for name in [
+            "Print",
+            "Pause",
+            "Scroll_Lock",
+            "Insert",
+            "Home",
+            "End",
+            "Prior",
+            "Next",
+            "F24",
+            "0",
+            "z",
+        ] {
+            assert!(symbol(name).is_some(), "{name}");
+        }
     }
 }

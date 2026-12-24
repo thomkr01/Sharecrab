@@ -534,9 +534,12 @@ fn press_of(hk: &Hotkey) -> Option<String> {
     Some(held.iter().filter(|h| h.0).map(|h| h.1).collect::<String>() + &key)
 }
 
-/// Whether other programs leave these keys free is known only once they are asked for.
-pub fn hotkey_free(_: &Hotkey) -> bool {
-    true
+/// Whether other programs leave these keys free. (A Wayland desktop tells only once it has asked the
+/// person for them.)
+pub fn hotkey_free(hk: &Hotkey) -> bool {
+    let Some(press) = press_of(hk).filter(|_| super::over::knows_pointer()) else { return true };
+    let key = Key { id: id_of(hk), about: String::new(), press };
+    keys::listen(&[key], |_| {}).is_ok_and(|asked| matches!(asked.keys[..], [Bound::Works(_)]))
 }
 
 // ---------------------------------------------------------------- the tray
@@ -1161,6 +1164,14 @@ mod tests {
         assert_eq!(id_of(&hk), "region-ctrl-shift-print");
         assert_eq!(press_of(&Hotkey { key: 0x53, win: true, ..hk.clone() }).as_deref(), Some("CTRL+SHIFT+LOGO+s"));
         assert_eq!(press_of(&Hotkey { key: 0x07, ..hk }), None);
+    }
+
+    #[test]
+    fn every_key_with_a_name_can_be_a_hotkey() {
+        for key in (0..=0xFF).filter(|&key| !crate::settings::key_name(key).starts_with("Key ")) {
+            let hk = Hotkey { action: Action::Region, ctrl: false, alt: false, shift: false, win: false, key };
+            assert!(press_of(&hk).is_some(), "{}", crate::settings::key_name(key));
+        }
     }
 
     #[test]
