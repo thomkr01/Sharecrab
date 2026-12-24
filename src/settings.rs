@@ -1030,7 +1030,7 @@ pub fn data_dir() -> PathBuf {
 /// in the folder that's returned.
 pub fn remove_own_files() -> PathBuf {
     let d = data_dir();
-    for name in ["settings.json", "history.jsonl", "moving.json"] {
+    for name in ["settings.json", "history.jsonl", "history.lock", "moving.json"] {
         let _ = std::fs::remove_file(d.join(name));
     }
     for dir in ["Thumbnails", "Backup", "ShareX comparison", crate::keptedits::FOLDER] {
