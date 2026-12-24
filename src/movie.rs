@@ -115,7 +115,7 @@ pub struct Edit {
     pub volumes: Vec<f32>,
     /// How far it is, in the time of what's saved.
     pub at: std::sync::Arc<std::sync::atomic::AtomicI64>,
-    /// What comes before that.
+    /// What comes before that, and whether all of it is to stop.
     pub look: Look,
 }
 
@@ -140,13 +140,18 @@ impl Look {
         (at > 0).then(|| format!("Looking for the largest picture\u{2026} {} %", at - 1))
     }
 
-    /// Ends the work, as long as it's still looking.
+    /// Ends the work: this look, and what is made after it (see `goes_on`).
     pub fn stop(&self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn stopped(&self) -> bool {
         self.stop.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// An error once the work is to stop. Asked at each picture while a file is made.
+    pub fn goes_on(&self) -> Result<(), String> {
+        if self.stopped() { Err("Cancelled.".into()) } else { Ok(()) }
     }
 
     /// It's so far (None: at its end). Not when it's to stop.
@@ -157,7 +162,7 @@ impl Look {
         }
         if part.is_some() && self.stopped() {
             self.go(None)?;
-            return Err("Cancelled.".into());
+            return self.goes_on();
         }
         Ok(())
     }

@@ -398,6 +398,42 @@ fn no_half_file_stays() {
     assert!(half.len() == 1 && half[0].starts_with(crate::imgtools::MADE), "{half:?}");
 }
 
+/// The saving of an edited video is cancelled in the middle, as each type: no new file is beside the
+/// video, and the files that were there are as before.
+#[test]
+#[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
+fn a_cancelled_edit_leaves_no_file() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _s = mf::Session::start().unwrap();
+    let dir = std::env::temp_dir().join(format!("sharecrab-cancel-{}", crate::naming::random_u64()));
+    std::fs::create_dir(&dir).unwrap();
+    let from = dir.join("video.mp4");
+    exact_pictures(&from, 1280, 720, PLAIN, &[Look { colours: &THREE, ..HD }; 300]);
+    let end = mf::duration(&from).unwrap();
+    for format in convert::Format::EDITED {
+        // (Not every PC makes H.265.)
+        if format == convert::Format::H265 && mf::H265.name().is_none() {
+            continue;
+        }
+        let before = dir.join(format!("video (edited).{}", format.ext()));
+        std::fs::write(&before, "saved before").unwrap();
+        let edit = mf::Edit { parts: vec![(0, end, 0)], ..Default::default() };
+        let (at, look) = (edit.at.clone(), edit.look.clone());
+        let file = from.clone();
+        let work = std::thread::spawn(move || vidtools::export(&file, format, true, &edit));
+        while at.load(Relaxed) == 0 && !work.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        look.stop();
+        assert_eq!(work.join().unwrap(), Err("Cancelled.".into()), "{format:?}");
+        assert!((1..end).contains(&at.load(Relaxed)), "{format:?}");
+        assert_eq!(std::fs::read(&before).unwrap(), b"saved before", "{format:?}");
+        std::fs::remove_file(before).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{format:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A full drive is said before the work begins, and nothing is left there.
 #[test]
 fn a_full_drive_is_said_first() {

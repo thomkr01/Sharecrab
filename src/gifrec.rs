@@ -53,6 +53,8 @@ pub struct GifRecorder {
     last: Vec<u8>,
     /// A window's round corners (their radius): see-through in the GIF.
     pub round: f32,
+    /// Whether the writing of the GIF is to stop.
+    pub look: crate::movie::Look,
     first: bool,
     frames: Vec<Meta>,
     /// Bytes in the temporary file so far.
@@ -177,6 +179,7 @@ impl GifRecorder {
             h: h as usize,
             last: vec![0; (w * h * 4) as usize],
             round: 0.0,
+            look: Default::default(),
             first: true,
             frames: Vec::new(),
             stored,
@@ -535,6 +538,7 @@ impl GifRecorder {
         let cs = |t: i64| (t + 50_000) / 100_000;
         let mut batch: Vec<(gif::Frame<'static>, Option<Vec<u8>>)> = Vec::new();
         for (i, m) in self.frames.iter().enumerate() {
+            self.look.goes_on()?;
             let mut packed = vec![0u8; m.len as usize];
             src.seek(SeekFrom::Start(m.offset)).and_then(|_| src.read_exact(&mut packed)).map_err(|e| e.to_string())?;
             let (rw, rh) = (m.rect.w as usize, m.rect.h as usize);
@@ -1097,6 +1101,17 @@ mod tests {
 
     fn noise(x: u32, y: u32, s: u32) -> u8 {
         ((x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263) ^ s.wrapping_mul(2_147_483_647)).wrapping_mul(1_274_126_177) >> 16) as u8
+    }
+
+    /// Cancelled while the GIF is written: no file is left.
+    #[test]
+    fn a_cancelled_gif_leaves_no_file() {
+        let out = std::env::temp_dir().join(format!("sharecrab-cancelled-{}.gif", crate::naming::random_u64()));
+        let mut g = GifRecorder::new(64, 48).unwrap();
+        g.push(&[90; 64 * 48 * 4], 0).unwrap();
+        g.look.stop();
+        assert_eq!(g.finish(&out, 1_000_000, true), Err("Cancelled.".into()));
+        assert!(!out.exists());
     }
 
     /// A window's round corners are see-through in every picture; the rest isn't.

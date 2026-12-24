@@ -141,6 +141,7 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
     let mut early = Vec::new();
     let (mut pictures, mut heard) = (true, vec![true; count]);
     loop {
+        edit.look.goes_on()?;
         let read = if pictures || heard.contains(&true) { reader.read()? } else { None };
         let (when, picture) = match read {
             Some(Next::Sound { track, start: at, samples }) => {

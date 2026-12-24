@@ -834,7 +834,7 @@ pub(crate) mod mf {
         // refuses one more, mostly only at its first pictures. The processor's encoder then makes the file.
         let make = |card| transcode_on(card, from, to, kind, width, start, end, sound, edit);
         match make(true) {
-            Err(Fault::Writer(why)) => make(false).map_err(|_| why),
+            Err(Fault::Writer(why)) => make(false).map_err(|_| edit.look.goes_on().err().unwrap_or(why)),
             done => done.map_err(|(Fault::Writer(why) | Fault::Other(why))| why),
         }
     }
@@ -901,6 +901,7 @@ pub(crate) mod mf {
             let mut early: Vec<(u32, IMFSample, i64)> = Vec::new();
             let mut shown: Shown<(IMFSample, std::rc::Rc<Pictures>)> = Shown::new(&parts);
             while open > 0 {
+                edit.look.goes_on()?;
                 let Some((idx, flags, time, sample)) = next_sample(&mut reader, at)? else { break };
                 at = at.max(time);
                 let video = idx == vs;

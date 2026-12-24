@@ -27,11 +27,12 @@ pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, Stri
 
 /// The pictures of a video, from `start` seconds for `secs` (or to the end), at most `fps` a second,
 /// cut to `crop` and made at most `width` wide. Each with its time in 100 ns from the first. Where the
-/// video changes their size, they're all made as large as `all` or the first one. What's on screen at
-/// `start` comes first, also when it's older. Tells how long they all take: the last one can stand still.
+/// video changes their size, they're all made as large as the largest one. What's on screen at `start`
+/// comes first, also when it's older. Tells how long they all take: the last one can stand still.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, mut all: Option<(u32, u32)>, crop: Option<[f32; 4]>, parts: &[(i64, i64, u32)], mut each: impl FnMut(RgbaImage, i64) -> Result<(), String>) -> Result<i64, String> {
+pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, look: &crate::movie::Look, crop: Option<[f32; 4]>, parts: &[(i64, i64, u32)], mut each: impl FnMut(RgbaImage, i64) -> Result<(), String>) -> Result<i64, String> {
     let _s = mf::Session::start()?;
+    let mut all = playback::largest(from, start, start + secs, look)?;
     let (begin, until) = ((start * S) as i64, if secs > 0.0 { ((start + secs) * S) as i64 } else { i64::MAX });
     let step = (S / fps.max(0.1)) as i64;
     // The times are those of what's saved.
@@ -75,7 +76,7 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, m
     mf::decode_from(from, begin, |rgba, w, h, t| {
         read = t;
         // Times are rounded to 100 ns: a picture within 1 ms of an edge counts as on it.
-        if t > until || (secs > 0.0 && t + 10_000 >= until) {
+        if look.stopped() || t > until || (secs > 0.0 && t + 10_000 >= until) {
             return false;
         }
         for (picture, _, new) in shown.at(t, Some(std::rc::Rc::new((rgba, w, h)))) {
@@ -83,6 +84,7 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, m
         }
         on
     })?;
+    look.goes_on()?;
     // (Between the last picture and the end, that one stands still.)
     if read < begin && self::length(from).is_some_and(|all| all * S <= begin as f64) {
         return Err(crate::movie::ENDS_BEFORE.into());
@@ -109,7 +111,7 @@ fn bgrx(img: &RgbaImage) -> Vec<u8> {
 pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u32, edit: &mf::Edit) -> Result<String, String> {
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
     let mut count = 0;
-    let end = frames(from, start, secs, fps, width, playback::largest(from, start, start + secs, &edit.look)?, edit.crop, &edit.parts, |img, t| {
+    let end = frames(from, start, secs, fps, width, &edit.look, edit.crop, &edit.parts, |img, t| {
         edit.at.store(t, std::sync::atomic::Ordering::Relaxed);
         let r = match rec.as_mut() {
             Some(r) => r,
@@ -120,6 +122,7 @@ pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u3
         Ok(())
     })?;
     let mut rec = rec.ok_or("no pictures in that part of the video")?;
+    rec.look = edit.look.clone();
     rec.finish(to, end, true)?;
     Ok(format!("{count} pictures, {:.1} s.", end as f64 / S))
 }
