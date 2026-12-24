@@ -29,21 +29,9 @@ impl App {
                         };
                         crate::native::announce(title, &item.path);
                     }
-                    // The folder has room again.
-                    if self.full_told.as_ref().is_some_and(|f| Path::new(&item.path).starts_with(f)) {
-                        self.full_told = None;
-                    }
-                    history::append(&item);
-                    self.keep_window(&item);
-                    // Saved over one that was there.
-                    let same: Vec<String> = self.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&item.path)).map(|i| i.path.clone()).collect();
-                    if !same.is_empty() {
-                        same.iter().for_each(|p| self.thumbs.forget(p, cx));
-                        self.search.let_go();
-                        self.tidy_thumbs(cx);
-                    }
-                    self.items.insert(0, item);
+                    self.added(item, cx);
                 }
+                Event::Added(item) => self.added(item, cx),
                 Event::Uploaded { item, url, key, copied } => {
                     // Removed from the history meanwhile: back again, as its line holds what deletes it.
                     if key.is_some() && !self.items.iter().any(|i| i.id == item.id) {
@@ -399,6 +387,24 @@ impl App {
                 Event::HotkeyProblems(p) => self.hotkeys_answered(p),
             }
         }
+    }
+
+    /// A file that comes into the history.
+    fn added(&mut self, item: Item, cx: &mut Context<Self>) {
+        // The folder has room again.
+        if self.full_told.as_ref().is_some_and(|f| Path::new(&item.path).starts_with(f)) {
+            self.full_told = None;
+        }
+        history::append(&item);
+        self.keep_window(&item);
+        // Saved over one that was there.
+        let same: Vec<String> = self.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&item.path)).map(|i| i.path.clone()).collect();
+        if !same.is_empty() {
+            same.iter().for_each(|p| self.thumbs.forget(p, cx));
+            self.search.let_go();
+            self.tidy_thumbs(cx);
+        }
+        self.items.insert(0, item);
     }
 
     /// These hotkeys are other programs': ask about them. None: all are Sharecrab's.

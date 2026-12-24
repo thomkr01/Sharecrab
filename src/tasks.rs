@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 
 pub enum Event {
     Captured(Item),
+    /// A file that was there already, to be uploaded: it goes into the history, and nothing is said.
+    Added(Item),
     /// `key`: what deletes the upload again; it stays out of the log.
     /// `copied`: whether copying the link worked; none when it was not asked for.
     Uploaded { item: Box<Item>, url: String, key: Option<String>, copied: Option<bool> },
@@ -446,7 +448,7 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
     let file = |p: PathBuf| {
         let item = Item {
             id: history::new_id(),
-            kind: Kind::File,
+            kind: Kind::of(&p),
             path: p.to_string_lossy().into_owned(),
             time: naming::now().text(),
             unix: naming::unix_time(),
@@ -459,7 +461,7 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
             window: String::new(),
             more: Default::default(),
         };
-        shared.send(Event::Captured(item.clone()));
+        shared.send(Event::Added(item.clone()));
         start_upload(shared.clone(), item);
     };
     match c {
@@ -1728,6 +1730,16 @@ mod tests {
         assert_eq!(why_not_opened(here.as_os_str()), format!("Couldn't open {name}: no program was found for it."));
         std::fs::remove_file(&here).unwrap();
         assert!(why_not_opened("https://example.com/a.png".as_ref()).contains("the link"));
+    }
+
+    /// A picture file from the clipboard is a picture in the history, not just a file.
+    #[test]
+    fn copied_files_keep_their_kind() {
+        // (Nothing is sent: the files aren't there, and the uploader has no address.)
+        let (shared, rx) = shared(Settings { service: crate::settings::Service::Custom, ..Default::default() });
+        upload_content_here(&shared, ClipContent::Files(vec!["/x/a.png".into(), "/x/b.mp4".into(), "/x/c.txt".into()]));
+        let kinds: Vec<Kind> = rx.try_iter().filter_map(|e| if let Event::Added(i) = e { Some(i.kind) } else { None }).collect();
+        assert!(kinds == [Kind::Image, Kind::Video, Kind::File]);
     }
 
     #[test]
