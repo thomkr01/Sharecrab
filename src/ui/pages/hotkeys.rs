@@ -56,9 +56,10 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
     // Drawn as columns, each as wide as its widest.
     let mut columns: [Div; 8] = std::array::from_fn(|i| if i < 7 { col().flex_none() } else { col().flex_1().min_w(px(100.0)) });
     for (i, (hk, same)) in s.hotkeys.iter().zip(repeats(&s.hotkeys)).enumerate() {
-        let action = dropdown(format!("hotkey-action-{i}"), actions.iter().map(|a| a.label()), actions.iter().position(|a| *a == hk.action), at(cx, i, |h, k: usize| h.action = offered()[k])).width(200.0);
+        let action = dropdown(format!("hotkey-action-{i}"), actions.iter().map(|a| a.label()), actions.iter().position(|a| *a == hk.action), at(cx, i, |h, k: usize| h.action = offered()[k])).width(200.0).says(hk.action.label());
         let values = keys.clone();
-        let key = dropdown(format!("hotkey-key-{i}"), key_names.clone(), keys.iter().position(|k| *k == hk.key), at(cx, i, move |h, k: usize| h.key = values[k])).width(110.0).says(settings::key_name(hk.key));
+        let named = if hk.key == 0 { "None".into() } else { settings::key_name(hk.key) };
+        let key = dropdown(format!("hotkey-key-{i}"), key_names.clone(), keys.iter().position(|k| *k == hk.key), at(cx, i, move |h, k: usize| h.key = values[k])).width(110.0).says(named);
         let remove = btn("✖").id(("hotkey-remove", i)).tip("Remove").click(App::on(cx, move |app, _, cx| app.edit(cx, |s| if i < s.hotkeys.len() { s.hotkeys.remove(i); })));
         let clash = same.map(|first| format!("⚠ Same keys as \"{}\"", s.hotkeys[first].action.label())).unwrap_or_default();
         let cells = [
