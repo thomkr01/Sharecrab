@@ -191,7 +191,7 @@ pub fn convert(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<S
         Format::Wmv => transcoded(),
         Format::H265 => transcoded().map_err(|why| if look.stopped() || mf::H265.name().is_some() { why } else { "This PC can't make H.265. Choose MP4 (H.264).".into() }),
         Format::Av1 if mf::AV1.name().is_some() => transcoded().or_else(|why| match o.ffmpeg {
-            Some(_) if !look.stopped() => with_ffmpeg(from, to, o),
+            Some(_) if !look.stopped() && why != crate::movie::ENDS_BEFORE => with_ffmpeg(from, to, o),
             _ => Err(why),
         }),
         Format::Av1 => with_ffmpeg(from, to, o),

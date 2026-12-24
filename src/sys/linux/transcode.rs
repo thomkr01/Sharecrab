@@ -95,6 +95,9 @@ impl Sounds<'_> {
 pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Answer<Transcoded> {
     let mut reader = Reader::open(from, true, sound)?;
     let facts = super::reader::facts(from);
+    if facts.as_ref().is_some_and(|f| f.ends_before(start)) {
+        return Err(crate::movie::ENDS_BEFORE.into());
+    }
     let stays = facts.as_ref().map_or(0, |f| f.stays);
     let fps = if stays > 0 { ((1e7 / stays as f64).round() as u32).clamp(1, 240) } else { 30 };
     let first = reader.picture()?.ok_or("There is no picture in this file.")?;

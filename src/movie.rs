@@ -34,6 +34,9 @@ pub fn too_big_for_h264(w: u32, h: u32) -> bool {
     w.max(h) > 4096 || w as u64 * h as u64 > 9_437_184
 }
 
+/// Why nothing is made of a part that starts after a video's end.
+pub const ENDS_BEFORE: &str = "The video ends before that.";
+
 /// A name `makes` gives its short video; `clean_working_files` removes one that was left behind.
 pub const TRIED: (&str, &str) = ("sharecrab-can-", ".mp4");
 

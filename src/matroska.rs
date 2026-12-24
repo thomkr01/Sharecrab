@@ -244,7 +244,7 @@ pub fn copy(from: &Path, to: &Path, start: f64, end: f64) -> Result<f64, String>
     }
     let key = key.ok_or("There is no picture in this video that can be started at.")?;
     if start > ends.at() {
-        return Err("The video ends before that.".into());
+        return Err(crate::movie::ENDS_BEFORE.into());
     }
     if key >= until {
         return Err("There is no picture in that part.".into());

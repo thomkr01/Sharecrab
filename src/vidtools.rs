@@ -71,8 +71,9 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, m
         }
         true
     };
-    let mut on = true;
+    let (mut on, mut read) = (true, 0);
     mf::decode_from(from, begin, |rgba, w, h, t| {
+        read = t;
         // Times are rounded to 100 ns: a picture within 1 ms of an edge counts as on it.
         if t > until || (secs > 0.0 && t + 10_000 >= until) {
             return false;
@@ -82,6 +83,10 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, m
         }
         on
     })?;
+    // (Between the last picture and the end, that one stands still.)
+    if read < begin && self::length(from).is_some_and(|all| all * S <= begin as f64) {
+        return Err(crate::movie::ENDS_BEFORE.into());
+    }
     if on {
         for (picture, _, new) in shown.at(i64::MAX, None) {
             take(picture, new);

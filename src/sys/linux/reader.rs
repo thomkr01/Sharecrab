@@ -829,6 +829,13 @@ pub struct Facts {
     pub stays: i64,
 }
 
+impl Facts {
+    /// Nothing is there from `start` on. (No, when the length isn't known.)
+    pub fn ends_before(&self, start: i64) -> bool {
+        self.length > 0 && self.length <= start
+    }
+}
+
 pub fn facts(path: &Path) -> Option<Facts> {
     if let Some((_, tracks)) = crate::mp4read::open(path) {
         let length = tracks.iter().map(Track::length).max()?;

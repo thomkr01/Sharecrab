@@ -65,6 +65,9 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
     };
     let pictures = tracks.iter().find(|t| !t.sound && !t.samples.is_empty()).ok_or("no picture found in that file")?;
     let whole = start <= 0;
+    if !whole && tracks.iter().all(|t| t.length() <= start) {
+        return Err(crate::movie::ENDS_BEFORE.into());
+    }
     let first = if whole { 0 } else { key_place(file.as_deref_mut(), pictures, start) };
     // Everything starts with the first picture.
     let base = if whole { 0 } else { pictures.shown(&pictures.samples[first]) };
