@@ -4,18 +4,16 @@
 //! can't pull a fullscreen game out of fullscreen): it's only shown, on top. Never over a fullscreen
 //! or borderless program.
 
+use crate::overlays::preview::{self, card, opacity};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "SharecrabToast";
-/// How long it stays (3 s, then a 1 s fade), and how long the fade takes.
-const SHOW: Duration = Duration::from_millis(3000);
-const FADE: Duration = Duration::from_millis(1000);
 const TIMER: usize = 1;
 
 /// The toast on screen now (one at a time; a new capture's replaces it).
@@ -37,38 +35,6 @@ thread_local! {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-/// The window's picture: the capture fitted into `max` (keeping its shape), on a dark card with a
-/// thin border. Returns the size and premultiplied BGRA pixels.
-pub fn card(img: &image::RgbaImage, max: (u32, u32), border: u32) -> ((u32, u32), Vec<u8>) {
-    let (iw, ih) = (img.width().max(1), img.height().max(1));
-    let k = (max.0 as f32 / iw as f32).min(max.1 as f32 / ih as f32).min(1.0);
-    let (tw, th) = (((iw as f32 * k).round() as u32).max(1), ((ih as f32 * k).round() as u32).max(1));
-    let thumb = image::imageops::resize(img, tw, th, image::imageops::FilterType::Triangle);
-    let (w, h) = (tw + 2 * border, th + 2 * border);
-    let accent = crate::icons::screen_accent();
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h {
-        for x in 0..w {
-            let i = ((y * w + x) * 4) as usize;
-            let edge = x == 0 || y == 0 || x == w - 1 || y == h - 1;
-            let (r, g, b) = if edge { (accent.r(), accent.g(), accent.b()) } else { (0x22, 0x22, 0x22) };
-            let (mut r, mut g, mut b) = (r as f32, g as f32, b as f32);
-            if x >= border && y >= border && x < border + tw && y < border + th {
-                let p = thumb.get_pixel(x - border, y - border);
-                let a = p[3] as f32 / 255.0;
-                r = p[0] as f32 * a + r * (1.0 - a);
-                g = p[1] as f32 * a + g * (1.0 - a);
-                b = p[2] as f32 * a + b * (1.0 - a);
-            }
-            out[i] = b as u8;
-            out[i + 1] = g as u8;
-            out[i + 2] = r as u8;
-            out[i + 3] = 255;
-        }
-    }
-    ((w, h), out)
 }
 
 /// Show a capture's toast (its own thread; returns at once). `on_click` runs when it's clicked.
@@ -123,9 +89,9 @@ unsafe fn run(img: image::RgbaImage, on_click: Box<dyn Fn() + Send>) {
         return;
     }
     let k = super::capture::dpi_of(mon).max(96) as f32 / 96.0;
-    let ((w, h), bgra) = card(&img, ((400.0 * k) as u32, (225.0 * k) as u32), (2.0 * k).round().max(1.0) as u32);
+    let ((w, h), bgra) = card(&img, k);
     let (w, h) = (w as i32, h as i32);
-    let margin = (8.0 * k) as i32;
+    let margin = (preview::MARGIN * k) as i32;
     let work = mi.rcWork;
     let pos = (work.right - w - margin, work.bottom - h - margin);
     let title = wide("Sharecrab capture");
@@ -219,9 +185,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     // The pointer is on it: it stays, fully shown.
                     t.shown = Instant::now();
                 }
-                let age = t.shown.elapsed();
-                let a = if age <= SHOW { 255.0 } else { 255.0 * (1.0 - (age - SHOW).as_secs_f32() / FADE.as_secs_f32()) };
-                t.alpha = a.clamp(0.0, 255.0) as u8;
+                t.alpha = (255.0 * opacity(t.shown.elapsed())) as u8;
                 Some(t.alpha)
             });
             match alpha {
@@ -258,49 +222,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The card keeps the picture's shape, fits the box, and has its border.
-    #[test]
-    fn card_fits_and_frames() {
-        let img = image::RgbaImage::from_pixel(1600, 900, image::Rgba([255, 0, 0, 255]));
-        let ((w, h), px) = card(&img, (400, 225), 2);
-        assert_eq!((w, h), (404, 229));
-        assert_eq!(px.len(), (w * h * 4) as usize);
-        // Border (BGRA) is the accent colour; the middle is the red picture.
-        assert_eq!(&px[0..4], &crate::livepick::accent());
-        let mid = (((h / 2) * w + w / 2) * 4) as usize;
-        assert_eq!(&px[mid..mid + 4], &[0, 0, 255, 255]);
-        // A small picture isn't enlarged.
-        let small = image::RgbaImage::new(100, 50);
-        assert_eq!(card(&small, (400, 225), 2).0, (104, 54));
-    }
-}
-
-/// Give each recording its own receiver so a slow GIF cannot open another capture.
+/// Says that a recording is being saved, and opens it once its file is sent here.
 pub fn recording(gif: bool) -> std::sync::mpsc::Sender<std::path::PathBuf> {
-    use crate::icons::geo::{pos2, Color32};
-    let (tx, rx) = std::sync::mpsc::channel::<std::path::PathBuf>();
-    if let Some(mut pm) = tiny_skia::Pixmap::new(300, 76) {
-        let back = crate::icons::screen_palette().bg;
-        pm.fill(tiny_skia::Color::from_rgba8(back.r(), back.g(), back.b(), 255));
-        let title = if gif { "Saving GIF" } else { "Saving video" };
-        crate::editor::draw_text(&mut pm, pos2(18.0, 10.0), title, Color32::WHITE, 22.0, false);
-        crate::editor::draw_text(&mut pm, pos2(18.0, 40.0), "Click to open when ready", crate::icons::screen_accent(), 18.0, false);
-        if let Some(img) = image::RgbaImage::from_raw(300, 76, pm.take()) {
-            let rx = std::sync::Mutex::new(Some(rx));
-            show(img, Box::new(move || {
-                if let Some(rx) = rx.lock().ok().and_then(|mut slot| slot.take()) {
-                    std::thread::spawn(move || {
-                        if let Ok(path) = rx.recv() {
-                            crate::tasks::open_path(&path);
-                        }
-                    });
-                }
-            }));
-        }
-    }
-    tx
+    preview::recording(gif, show)
 }

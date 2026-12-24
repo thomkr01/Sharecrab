@@ -84,6 +84,12 @@ pub fn state() -> Option<(Rect, State)> {
     Some((now.area?, State { secs: r.elapsed().as_secs(), paused: r.paused(), counting_down: false, limit: r.limit, mic: r.microphone() }))
 }
 
+/// The part of the screens that is in a recording now, with all that lies there.
+pub fn filmed() -> Option<Rect> {
+    let now = now();
+    now.area.filter(|_| (now.starting || now.recording.is_some()) && !now.alone)
+}
+
 pub fn tip() -> String {
     now().tip.clone()
 }
@@ -156,6 +162,7 @@ fn start(shared: &Arc<Shared>, Planned { mut area, window, gif, info, .. }: Plan
         (now.starting, now.area, now.alone) = (true, Some(crate::rec_native::recorded_area(area)), false);
     }
     replay::make_way(shared);
+    super::toast::make_way();
     let settings = shared.settings();
     let pointer = Pointer { drawn: settings.record_cursor, told: settings.record_highlight };
     drop(settings);

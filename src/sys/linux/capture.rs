@@ -126,11 +126,13 @@ pub fn asking<T>(what: impl FnOnce() -> T) -> T {
 
 /// `cursor`: with the mouse pointer.
 pub fn ask(cursor: bool) -> Result<Vec<Picture>, sharecrab_linux::Error> {
+    super::toast::make_way();
     asking(|| screens::picture(cursor))
 }
 
 /// The screen the pointer is on, as it is now.
 pub fn monitor(cursor: bool) -> Option<RgbaImage> {
+    super::toast::make_way();
     let told = asking(|| around::picture(cursor));
     told.inspect_err(super::native::unread).ok().map(|p| p.image)
 }
