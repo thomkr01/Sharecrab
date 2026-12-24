@@ -66,12 +66,12 @@ fn told(answer: i32) -> io::Result<()> {
     if answer == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-/// The names in the folders of these files are on the disk.
-fn keep_names(files: [&Path; 2]) -> io::Result<()> {
+/// The names in the folders of these files are on the disk. (Not every drive can do that, and the files
+/// have their new names already: it is no error.)
+fn keep_names(files: [&Path; 2]) {
     for folder in files.iter().filter_map(|f| f.parent()) {
-        File::open(if folder.as_os_str().is_empty() { Path::new(".") } else { folder })?.sync_all()?;
+        let _ = File::open(if folder.as_os_str().is_empty() { Path::new(".") } else { folder }).and_then(|f| f.sync_all());
     }
-    Ok(())
 }
 
 /// On the disk before this returns. It never replaces a file and never copies one to another drive.
@@ -87,13 +87,15 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
         }
         done => done?,
     }
-    keep_names([from, to])
+    keep_names([from, to]);
+    Ok(())
 }
 
 /// The same, but it takes the place of a file that's there.
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::rename(from, to)?;
-    keep_names([from, to])
+    keep_names([from, to]);
+    Ok(())
 }
 
 /// The name is taken.
@@ -267,6 +269,21 @@ mod tests {
         replace(&c, &b).unwrap();
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "a");
         assert!(room(&dir).unwrap() > 0 && one_drive(&a, &dir.join("not/there")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The folder can't be opened, so its names can't be written out: the file is renamed all the same.
+    #[test]
+    fn a_renamed_file_is_no_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sharecrab-closed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), "a").unwrap();
+        let open = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        open(0o300);
+        let done = [rename(&dir.join("a"), &dir.join("b")), replace(&dir.join("b"), &dir.join("c"))];
+        open(0o700);
+        assert!(done.iter().all(|d| d.is_ok()) && dir.join("c").exists(), "{done:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
