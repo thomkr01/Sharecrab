@@ -265,6 +265,8 @@ pub struct ToolPage {
     known: std::collections::HashMap<PathBuf, (u64, Option<(u32, u32)>, &'static str)>,
     w: u32,
     h: u32,
+    /// The width of thumbnails.
+    small: u32,
     format: &'static str,
     vertical: bool,
     gap: u32,
@@ -315,6 +317,7 @@ impl Default for ToolPage {
             known: Default::default(),
             w: 1280,
             h: 0,
+            small: SMALL_WIDTH,
             format: "png",
             vertical: true,
             gap: 0,
@@ -420,14 +423,14 @@ impl ToolPage {
             return;
         }
         self.tool = tool;
-        if let Ok(mut d) = self.done.lock() {
-            if !d.running {
-                *d = Outcome::default();
         // (Those tools have none, and the files wait for the next one.)
         if !tool.no_files() {
             self.files.retain(|f| tool.fits(f));
             self.keep_one();
         }
+        if let Ok(mut d) = self.done.lock() {
+            if !d.running {
+                *d = Outcome::default();
             }
         }
     }
@@ -492,7 +495,7 @@ impl ToolPage {
             Tool::VideoGif => ("GIF", "gif"),
             Tool::VideoSheet => ("sheet", "png"),
             Tool::GifTrim => ("trimmed", "gif"),
-            Tool::Metadata | Tool::Hash | Tool::FolderList | Tool::Compare => return None,
+            Tool::Metadata | Tool::Hash | Tool::FolderList | Tool::Compare | Tool::Clipboard | Tool::Window => return None,
             _ => return Some("Saves new files beside the originals.".into()),
         };
         Some(format!("Saves \u{201C}{}\u{201D} beside the original.", file_name(&it::beside(first, what, ext))))
@@ -713,7 +716,7 @@ impl ToolPage {
             }
             Tool::Resize | Tool::Thumbnail => line
                 .child(text("Width"))
-                .child(whole("width", self.w, 0.0..=20_000.0, |t| &mut t.w))
+                .child(if self.tool == Tool::Thumbnail { whole("small-width", self.small, 0.0..=20_000.0, |t| &mut t.small) } else { whole("width", self.w, 0.0..=20_000.0, |t| &mut t.w) })
                 .child(text("Height"))
                 .child(whole("height", self.h, 0.0..=20_000.0, |t| &mut t.h)),
             Tool::Convert => line.children(["png", "jpg", "webp", "bmp", "gif"].map(|f| btn(f.to_uppercase()).choice(self.format == f).click(act(cx, move |t| t.format = f)))),
@@ -751,7 +754,7 @@ impl ToolPage {
             Tool::VideoTrim | Tool::GifTrim => span(line, from, to, cx),
             Tool::VideoGif => span(line, from, to, cx).child(text("Frames a second")).child(fps(50.0)).child(text("Width (0 = as it is)")).child(whole("width", self.w, 0.0..=4000.0, |t| &mut t.w)),
             Tool::Window => line
-                .child(btn("The window in front 3 seconds after Run").choice(self.later).click(act(cx, |t| t.later = true)))
+                .child(btn("The window in front 3 seconds after Inspect").choice(self.later).click(act(cx, |t| t.later = true)))
                 .child(btn("Every window on screen").choice(!self.later).click(act(cx, |t| t.later = false))),
             _ => return None,
         })
@@ -795,7 +798,7 @@ impl ToolPage {
         let job = Job {
             tool: self.tool,
             files: self.files.clone(),
-            w: self.w,
+            w: if self.tool == Tool::Thumbnail { self.small } else { self.w },
             h: self.h,
             format: self.format,
             vertical: self.vertical,
@@ -856,6 +859,9 @@ fn act(cx: &Context<App>, f: impl Fn(&mut ToolPage) + 'static) -> impl Fn(&mut W
 fn put<T: 'static>(cx: &Context<App>, f: impl Fn(&mut ToolPage, T) + 'static) -> impl Fn(T, &mut Window, &mut Cx) + 'static {
     App::with(cx, move |app, v, _, _| f(&mut app.tool_page, v))
 }
+
+/// How wide thumbnails are made at first.
+const SMALL_WIDTH: u32 = 256;
 
 /// So many files are shown with their small pictures.
 const PICTURED: usize = 8;
@@ -1148,7 +1154,7 @@ impl Job {
             Tool::Clipboard | Tool::Window | Tool::Network | Tool::Colour | Tool::Shorten | Tool::Borderless => Ok(()),
             Tool::Resize => self.each(out, "resized", None, |i| Some(it::resize(i, self.w, self.h))),
             Tool::Thumbnail => self.each(out, "thumbnail", None, |i| {
-                let (w, h) = (if self.w == 0 { 256 } else { self.w }, if self.h == 0 { self.w.max(256) } else { self.h });
+                let (w, h) = (if self.w == 0 { SMALL_WIDTH } else { self.w }, if self.h == 0 { self.w.max(SMALL_WIDTH) } else { self.h });
                 Some(image::DynamicImage::ImageRgba8(i.clone()).thumbnail(w.min(i.width()), h.min(i.height())).to_rgba8())
             }),
             Tool::Convert => self.each(out, "converted", Some(self.format), |i| Some(i.clone())),
@@ -1240,12 +1246,6 @@ mod tests {
         // Another tool lets go of what it can't work on.
         let (video, folder) = (dir.join("v.MP4"), dir.clone());
         drop(d);
-        t.tool = Tool::Hash;
-        t.add_files([dir.join("b.png")]);
-        assert_eq!(t.files, [dir.join("b.png")]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
         let mut fit = |tool, files: &[&PathBuf]| {
             t.set_tool(Tool::Colour);
             t.set_files(files.iter().map(|f| f.to_path_buf()).collect());
@@ -1259,3 +1259,9 @@ mod tests {
         assert_eq!(fit(Tool::Hash, &[&folder, &video]), [video.clone()]);
         assert_eq!(fit(Tool::Clipboard, &[&from]), [from.clone()]);
         // A tool for one file keeps only the last one given.
+        t.tool = Tool::Hash;
+        t.add_files([dir.join("b.png")]);
+        assert_eq!(t.files, [dir.join("b.png")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
