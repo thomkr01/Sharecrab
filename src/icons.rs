@@ -2235,11 +2235,21 @@ thread_local! {
     /// Tab or an arrow was the last thing used, not the mouse: what has the keyboard shows it.
     static KEYS: Cell<bool> = const { Cell::new(false) };
     /// What lies in front in each window (a question, an open menu): Tab stays inside the last.
-    static FRONT: RefCell<Vec<(gpui::WindowId, FocusHandle, bool)>> = const { RefCell::new(Vec::new()) };
+    static FRONT: RefCell<Vec<Front>> = const { RefCell::new(Vec::new()) };
     /// The text box that's typed in.
     static TEXT: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
     /// What the keyboard just came to, until what scrolls around it has made it visible.
     static SHOW: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+}
+
+struct Front {
+    window: gpui::WindowId,
+    focus: FocusHandle,
+    menu: bool,
+    /// What the cross of a box does.
+    close: Option<Act>,
+    /// A text was typed in it, and is still there.
+    typed: bool,
 }
 
 /// A text box has the keyboard.
@@ -2292,7 +2302,7 @@ fn shows(d: Stateful<Div>, h: &ScrollHandle) -> Stateful<Div> {
 /// A window starts to be drawn: nothing is in front yet.
 pub fn begin_view(window: &Window) {
     let id = window.window_handle().window_id();
-    FRONT.with(|f| f.borrow_mut().retain(|x| x.0 != id));
+    FRONT.with(|f| f.borrow_mut().retain(|x| x.window != id));
 }
 
 pub fn mouse_used() {
@@ -2300,7 +2310,7 @@ pub fn mouse_used() {
 }
 
 /// This is in front now. Opened with the keyboard, it has it.
-fn in_front(id: String, menu: bool, window: &mut Window, cx: &mut App) -> FocusHandle {
+fn in_front(id: String, menu: bool, close: Option<Act>, window: &mut Window, cx: &mut App) -> FocusHandle {
     let fresh = Cell::new(false);
     let h = window.use_keyed_state(ElementId::Name(id.into()), cx, |_, cx| {
         fresh.set(true);
@@ -2311,28 +2321,41 @@ fn in_front(id: String, menu: bool, window: &mut Window, cx: &mut App) -> FocusH
         window.focus(&h, cx);
     }
     let w = window.window_handle().window_id();
-    FRONT.with(|f| f.borrow_mut().push((w, h.clone(), menu)));
+    FRONT.with(|f| f.borrow_mut().push(Front { window: w, focus: h.clone(), menu, close, typed: false }));
     h
+}
+
+/// The cross of the box that lies in front in this window, unless a text typed in it would be lost.
+fn cross(window: &Window) -> Option<Act> {
+    let id = window.window_handle().window_id();
+    FRONT.with(|f| f.borrow().iter().rfind(|x| x.window == id).filter(|x| !x.typed).and_then(|x| x.close.clone()))
+}
+
+/// Esc does what the cross of the box in front does (`dialog`). True: there is one.
+pub fn close_box(window: &mut Window, cx: &mut App) -> bool {
+    let cross = cross(window);
+    // (Once the app is done with the key.)
+    cross.map(|close| window.defer(cx, move |w, cx| close(w, cx))).is_some()
 }
 
 /// Enter or Space while a control has the keyboard: it's that control's.
 pub fn for_control(e: &KeyDownEvent, window: &Window, cx: &App) -> bool {
     by_keys()
         && matches!(e.keystroke.key.as_str(), "enter" | "space")
-        && window.focused(cx).is_some_and(|h| FRONT.with(|f| f.borrow().iter().any(|x| x.1 != h && x.1.contains(&h, window))))
+        && window.focused(cx).is_some_and(|h| FRONT.with(|f| f.borrow().iter().any(|x| x.focus != h && x.focus.contains(&h, window))))
 }
 
 /// An open menu lies in front in this window. (`close_popup` shuts the one menu of any window.)
 pub fn menu_open(window: &Window) -> bool {
     let id = window.window_handle().window_id();
-    FRONT.with(|f| f.borrow().iter().any(|x| x.0 == id && x.2))
+    FRONT.with(|f| f.borrow().iter().any(|x| x.window == id && x.menu))
 }
 
 /// Tab and Shift+Tab go from one control to the next, arrows too in an open menu. True: it was one.
 pub fn walk(e: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
     let k = &e.keystroke;
     let id = window.window_handle().window_id();
-    let front = FRONT.with(|f| f.borrow().iter().rfind(|x| x.0 == id).map(|x| (x.1.clone(), x.2)));
+    let front = FRONT.with(|f| f.borrow().iter().rfind(|x| x.window == id).map(|x| (x.focus.clone(), x.menu)));
     let back = match k.key.as_str() {
         "tab" if !k.modifiers.control && !k.modifiers.alt => k.modifiers.shift,
         "down" | "up" if front.as_ref().is_some_and(|f| f.1) && !k.modifiers.modified() => k.key == "up",
@@ -2892,6 +2915,10 @@ impl RenderOnce for Field {
             s.password = self.password;
             s.change = Some(self.change.clone());
             s.done = self.done.clone();
+            if !s.undo.is_empty() && !s.text.is_empty() {
+                let id = window.window_handle().window_id();
+                FRONT.with(|f| f.borrow_mut().iter_mut().rfind(|x| x.window == id).into_iter().for_each(|x| x.typed = true));
+            }
         });
         let focus = st.read(cx).focus.clone();
         if fresh.get() && start {
@@ -3127,7 +3154,12 @@ impl FieldState {
             }
             "enter" if self.multi => self.put(self.sel.clone(), "\n", window, cx),
             // Leaving it says it's done.
-            "enter" | "escape" => window.blur(cx),
+            "enter" => window.blur(cx),
+            // (In a box that it closes too, once is enough.)
+            "escape" => {
+                window.blur(cx);
+                return cross(window).is_none();
+            }
             "a" if ctrl => {
                 self.sel = 0..self.text.len();
                 self.reversed = false;
@@ -3616,7 +3648,7 @@ impl RenderOnce for Popup {
             }
         }
         if let Some(at) = at {
-            let front = in_front(front, true, window, cx);
+            let front = in_front(front, true, None, window, cx);
             let inside = (self.inside)(window, cx);
             let least = if place == Place::Under { bounds.get().size.width } else { px(0.0) };
             let tall = window.viewport_size().height - px(24.0);
@@ -4023,19 +4055,20 @@ impl RenderOnce for Scroll {
 
 /// A box in the middle, the rest dimmed until it's answered. A press beside it is `away`.
 pub fn over(id: &'static str, width: f32, away: impl Fn(&mut Window, &mut App) + 'static, inside: impl IntoElement) -> Over {
-    Over { id, width, away: Rc::new(away), inside: inside.into_any_element() }
+    Over { id, width, away: Rc::new(away), close: None, inside: inside.into_any_element() }
 }
 #[derive(IntoElement)]
 pub struct Over {
     id: &'static str,
     width: f32,
     away: Act,
+    close: Option<Act>,
     inside: AnyElement,
 }
 impl RenderOnce for Over {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = pal();
-        let (away, front) = (self.away, in_front(format!("{}-front", self.id), false, window, cx));
+        let (away, front) = (self.away, in_front(format!("{}-front", self.id), false, self.close, window, cx));
         let h = window.use_keyed_state(ElementId::Name(format!("{}-kept", self.id).into()), cx, |_, _| ScrollHandle::new()).read(cx).clone();
         div()
             .id(self.id)
@@ -4067,17 +4100,21 @@ impl RenderOnce for Over {
     }
 }
 
-/// The same with a title and a cross, the only way to close it: a press beside it does nothing.
+/// The same with a title and a cross, which Esc presses too (`close_box`): a press beside it does nothing.
 pub fn dialog(id: &'static str, title: impl Into<SharedString>, width: f32, close: impl Fn(&mut Window, &mut App) + 'static, inside: impl IntoElement) -> Over {
-    over(
+    let close: Act = Rc::new(close);
+    let cross = close.clone();
+    let mut box_ = over(
         id,
         width,
         |_, _| {},
         col()
             .gap(px(8.0))
-            .child(row().justify_between().child(strong(title).text_size(px(16.0))).child(btn("✖").id("close").small().choice(false).click(close)))
+            .child(row().justify_between().child(strong(title).text_size(px(16.0))).child(btn("✖").id("close").small().choice(false).click(move |w, cx| cross(w, cx))))
             .child(inside),
-    )
+    );
+    box_.close = Some(close);
+    box_
 }
 
 /// Sharecrab's questions all look alike: an icon, a title and a line or two, centred, over

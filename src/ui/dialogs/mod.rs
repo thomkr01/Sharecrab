@@ -68,14 +68,13 @@ impl App {
         all.into_iter().flatten().collect()
     }
 
-    /// The keys of what's open over the page. Esc answers the update questions (and the editor's);
-    /// the others wait for a button. Returns whether one took the key.
+    /// The keys of what's open over the page. Esc closes a box that has a cross, and answers the update
+    /// questions (and the editor's); the others wait for a button. Returns whether one took the key.
     pub(super) fn dialog_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if e.keystroke.key == "escape" && !e.is_held && close_box(window, cx) {
+            return true;
+        }
         if self.waiting.as_ref().is_some_and(|w| w.open) {
-            if e.keystroke.key == "escape" && !e.is_held {
-                self.close_waiting(cx);
-                return true;
-            }
             return false;
         }
         if self.move_asked.is_some() && e.keystroke.key == "escape" {
