@@ -49,6 +49,10 @@ pub fn read(path: &Path, most: u64) -> Result<(DynamicImage, Option<ColorProfile
             let mut img = Rgba32FImage::new(w, h);
             let bytes = std::slice::from_raw_parts_mut(img.as_mut_ptr() as *mut u8, all as usize * 16);
             pixels.CopyPixels(std::ptr::null(), w * 16, bytes).map_err(said)?;
+            // (1 is 80 nits for Windows. White is 203 in an HDR photo.)
+            for p in img.pixels_mut() {
+                (0..3).for_each(|c| p[c] *= 80. / 203.);
+            }
             return Ok((img.into(), None));
         }
         let mut img = RgbaImage::new(w, h);
