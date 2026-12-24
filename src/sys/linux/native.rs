@@ -63,12 +63,18 @@ pub fn run(action: Action, from_ui: bool) {
     if matches!(action, Action::ScrollingCapture | Action::Region | Action::LastRegion) && scrollui::finish_running() {
         return;
     }
-    ask(Ask::Run(action, from_ui));
+    match SHARED.get().cloned() {
+        // At once: the seconds would be gone once the helper thread has time.
+        Some(shared) if action == Action::SaveReplay => drop(tasks::spawn(move || do_action(shared, action, from_ui))),
+        // (That thread waits for the person, and would do this after it.)
+        Some(_) if actions::capturing() => crate::applog::line(&format!("{} skipped: another capture is still busy.", action.label())),
+        _ => ask(Ask::Run(action, from_ui)),
+    }
 }
 
 /// Capture one particular window (picked from the list in the Capture menu).
 pub fn run_window(listed: isize) {
-    if let Some(id) = capture::listed(listed) {
+    if let Some(id) = capture::listed(listed).filter(|_| !actions::capturing()) {
         ask(Ask::Window(id));
     }
 }
@@ -584,7 +590,7 @@ fn chosen(does: traymenu::Does) {
 
 /// A click on the tray icon. With an update waiting (the dot on the icon), straight to it.
 fn icon_clicked() {
-    run(Action::OpenMainWindow, false);
+    ask(Ask::ShowMain);
     if let Some(shared) = SHARED.get().filter(|_| !lock(&UPDATE_TIP).is_empty()) {
         shared.send(Event::OpenAbout);
     }
@@ -1189,5 +1195,26 @@ mod tests {
         assert!(asked_action(&args("--capture")) == Some(Action::Region));
         assert!(asked_action(&args("--capture nothing")).is_none());
         assert!(asked_action(&args("--minimized")).is_none());
+    }
+
+    /// The helper thread is with the person until the area is picked. Afterwards nothing that was asked for
+    /// meanwhile comes up, as a second picker would, or stops the recording that has just begun.
+    #[test]
+    fn nothing_waits_behind_a_pick() {
+        let (tell, told) = channel();
+        let shared = Arc::new(Shared { settings: Mutex::new(Settings::default()), tx: Mutex::new(tell), wake: Default::default() });
+        let _ = SHARED.set(shared.clone());
+        actions::set_busy(&shared, true);
+        for action in [Action::Region, Action::RecordVideo, Action::StopRecording, Action::PauseRecording, Action::SaveReplay] {
+            run(action, false);
+        }
+        let saved = told.recv_timeout(Duration::from_secs(5));
+        actions::set_busy(&shared, false);
+        run(Action::Region, false);
+        let asked = lock(&ASKS.1);
+        let asked = asked.as_ref().unwrap().try_iter().filter(|a| matches!(a, Ask::Run(..))).count();
+        // (Replay is off here, and that is said at once.)
+        assert!(matches!(&saved, Ok(Event::Failed(says)) if says.starts_with("Replay is off")), "the replay waits");
+        assert_eq!(asked, 1, "only the one after the pick");
     }
 }
