@@ -568,14 +568,16 @@ impl Stitch {
         }
         let next = image::imageops::crop_imm(&around, 0, first, w, h).to_image();
         let to = match &self.rest {
-            Some((was, at)) if *was == around => Some(*at),
-            Some((was, at)) if was.dimensions() == around.dimensions() => movement_within(&rows(was), &rows(&around), h as usize).map(|(_, _, dy)| at + dy),
+            Some((was, at)) if *was == around => Some((*at, around.height())),
+            Some((was, at)) if was.dimensions() == around.dimensions() => movement_within(&rows(was), &rows(&around), h as usize).map(|(top, bottom, dy)| (at + dy, around.height() - (top + bottom) as u32)),
             _ => None,
         };
         // The same picture is the same place, but for an area that repeats itself.
         let stays = next == self.last;
-        // After a short way the surroundings are right: the area was joined at the wrong place.
-        let short = self.rest.as_ref().is_some_and(|(_, at)| at.abs_diff(self.position) <= h);
+        // After a short way the surroundings are right: the area was joined at the wrong place. (After a longer
+        // one two pictures of them have too little in common, and another place can look alike.)
+        let short = self.rest.as_ref().zip(to).is_some_and(|((_, at), (_, moved))| at.abs_diff(self.position) * 4 <= moved * 3);
+        let to = to.map(|(to, _)| to);
         if stays && self.period.is_none() && short && to.is_some_and(|to| to != self.position) {
             return None;
         }
@@ -1117,6 +1119,20 @@ mod tests {
                 }
                 assert_eq!(s.beyond(), (1500, 0));
             }
+        }
+    }
+
+    /// Two pictures from before and after a long way have nearly nothing in common, and a list looks alike at
+    /// more than one place: the small steps between them are right.
+    #[test]
+    fn a_long_way_by_hand_is_not_lost() {
+        for (from, far) in [(101, 360), (909, 345), (909, 390)] {
+            let shot = |at: i32| RgbaImage::from_fn(300, 400, |x, y| card(x as i32, from + at + y as i32, 280));
+            let mut s = Stitch::new(shot(0));
+            assert_eq!(s.look_around(shot(0), 0), Some(0));
+            assert!((15..=far).step_by(15).all(|at| s.add(shot(at)) == Some(15)));
+            assert_eq!(s.look_around(shot(far), 0), Some(0), "from {from} by {far}");
+            assert_eq!(s.beyond(), (far, 0));
         }
     }
 
