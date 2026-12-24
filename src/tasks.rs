@@ -1124,6 +1124,20 @@ pub fn open_path(p: &Path) {
     }
 }
 
+/// The system couldn't open this file, folder or link.
+pub fn not_opened(target: &std::ffi::OsStr) {
+    failed(why_not_opened(target));
+}
+
+fn why_not_opened(target: &std::ffi::OsStr) -> String {
+    let path = Path::new(target);
+    if !path.is_absolute() {
+        return "Couldn't open the link: no program was found for it.".into();
+    }
+    let name = path.file_name().unwrap_or(target).to_string_lossy();
+    if path.exists() { format!("Couldn't open {name}: no program was found for it.") } else { format!("Couldn't open {name}: it was moved or deleted.") }
+}
+
 /// The "open folder and select" call of the default file manager.
 pub fn show_in_folder(p: &Path) {
     crate::opener::show_in_folder(p);
@@ -1702,6 +1716,18 @@ mod tests {
         assert_eq!(of("a", "png"), "a.png");
         assert_eq!(of("v1.2", "png"), "v1.2.png");
         assert_eq!(of("a.jpg", "png"), "a.jpg.png");
+    }
+
+    /// What can't be opened is told, with why.
+    #[test]
+    fn says_what_did_not_open() {
+        let here = std::env::temp_dir().join(format!("sharecrab-open-{}.xyz", crate::naming::random_u64()));
+        let name = here.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(why_not_opened(here.as_os_str()), format!("Couldn't open {name}: it was moved or deleted."));
+        std::fs::write(&here, "x").unwrap();
+        assert_eq!(why_not_opened(here.as_os_str()), format!("Couldn't open {name}: no program was found for it."));
+        std::fs::remove_file(&here).unwrap();
+        assert!(why_not_opened("https://example.com/a.png".as_ref()).contains("the link"));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED, HWND, LPARAM};
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::Shell::*;
@@ -79,13 +79,13 @@ fn start(target: &OsStr, remember: Option<PathBuf>) {
     let ours = unsafe { let_others_come_forward() };
     std::thread::spawn(move || unsafe {
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
-        let ok = execute(&target, None);
         let folder = Path::new(&target).is_dir();
-        if !ok && folder {
-            // Whatever is set up for folders can't be started: Windows' own.
-            execute(OsStr::new("explorer.exe"), Some(&target));
-        }
+        // Whatever is set up for folders can't be started: Windows' own.
+        let ok = execute(&target, None) || folder && execute(OsStr::new("explorer.exe"), Some(&target));
         CoUninitialize();
+        if !ok {
+            crate::tasks::not_opened(&target);
+        }
         if ours {
             come_forward(kind(&target), folder.then(|| PathBuf::from(&target)));
         }
@@ -236,6 +236,9 @@ pub fn show_in_folder(p: &Path) {
             ok = execute(d.as_os_str(), None);
         }
         CoUninitialize();
+        if !ok {
+            crate::tasks::not_opened(path.as_os_str());
+        }
         if ours && ok {
             // Nothing came of it (the file manager in use may not know that call): open the folder.
             if !come_forward("Folder".into(), folder.clone()) {
@@ -296,7 +299,8 @@ unsafe fn execute(target: &OsStr, arguments: Option<&OsStr>) -> bool {
     x.lpFile = file.as_ptr();
     x.lpParameters = args.as_ref().map(|a| a.as_ptr()).unwrap_or(null());
     x.nShow = SW_SHOWNORMAL;
-    ShellExecuteExW(&mut x) != 0
+    // (The person's own no to a question of Windows isn't a failure.)
+    ShellExecuteExW(&mut x) != 0 || GetLastError() == ERROR_CANCELLED
 }
 
 /// Allow the next program to bring itself to the front. True when the click came from Sharecrab

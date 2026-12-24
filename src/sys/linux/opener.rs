@@ -10,6 +10,7 @@ pub fn open(target: &OsStr) {
     std::thread::spawn(move || {
         if let Err(e) = sharecrab_linux::open::open(&target) {
             crate::applog::line(&format!("Error: couldn't open it: {e:#}"));
+            crate::tasks::not_opened(&target);
         }
     });
 }
@@ -19,6 +20,7 @@ pub fn show_in_folder(p: &Path) {
     std::thread::spawn(move || {
         if let Err(e) = sharecrab_linux::open::show_in_folder(&p) {
             crate::applog::line(&format!("Error: couldn't show it in its folder: {e:#}"));
+            crate::tasks::not_opened(p.as_os_str());
         }
     });
 }
