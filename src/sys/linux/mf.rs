@@ -512,6 +512,43 @@ mod tests {
         assert!((ends - 3.0).abs() < 0.03, "the sound ends at {ends}");
     }
 
+    /// Small H.264 with sound that only the reader here decodes: 5.1, and AAC with high tones apart.
+    #[test]
+    fn small_video_has_its_sound() {
+        use crate::testvideos::*;
+        let file = temp("surround");
+        exact_pictures(&file, 64, 64, PLAIN, &[HD; 30]);
+        for (channels, rate, config) in [(6u16, 48_000u32, audio_specific_config_bytes(48_000, 6)), (2, 24_000, vec![0x2B, 0x11, 0x88, 0])] {
+            let mut encoder = AacEncoder::new(AacEncoderConfig { bitrate_bps: 192_000, ..Default::default() });
+            let tone: Vec<f32> = (0..rate).flat_map(|n| vec![(n as f32 * 0.06).sin() * 0.3; channels.into()]).collect();
+            encoder.push_pcm(&tone, channels, rate).unwrap();
+            encoder.finish();
+            let packets = std::iter::from_fn(|| encoder.next_packet().ok()).enumerate().map(|(n, p)| (n as i64 * 1024_000 / i64::from(rate), p.data.to_vec())).collect();
+            let head = [num(0x83, 2), el(0x86, b"A_AAC"), el(0x63A2, &config), el(0xE1, &[real(0xB5, rate.into()), num(0x9F, channels.into())].concat())].concat();
+            let mut tracks = stored(&file, &[]);
+            tracks.push(Track { head, first: Vec::new(), packets, keys: 1 });
+            let film = file.with_extension("mkv");
+            mkv(&film, &tracks);
+            let (mut pictures, mut heard) = (0, 0);
+            play_for(&View::default(), &film, 0., |_, out| {
+                match out {
+                    Output::Picture { .. } => pictures += 1,
+                    Output::Sound(a) => {
+                        assert_eq!((a.channels, a.rate), (2, RATE));
+                        heard += a.samples.iter().filter(|s| s.unsigned_abs() > 2000).count();
+                    }
+                    Output::SilentTrack => panic!("{channels} channels aren't heard"),
+                    Output::Progress => {}
+                }
+                true
+            })
+            .unwrap();
+            assert!(pictures == 30 && heard > 48_000, "{channels}: {pictures} {heard}");
+            std::fs::remove_file(film).unwrap();
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn a_video_without_pictures_is_no_video() {
         let file = std::env::temp_dir().join(format!("sharecrab-empty-{}.mp4", crate::naming::random_u64()));

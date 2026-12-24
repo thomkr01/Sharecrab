@@ -933,6 +933,7 @@ pub(crate) mod playback {
     /// (u32::MAX: the decoder here plays every size.)
     pub const LARGE: u32 = 1280 * 720;
     const TOO_LARGE: &str = "Too large for the decoder here";
+    const OTHER_SOUND: &str = "Sound for the other reader";
 
     /// Play with the decoder here, or with Windows' own for what it can't read and for large
     /// video. Stops when the receiver is dropped or replaced.
@@ -955,12 +956,12 @@ pub(crate) mod playback {
             }
         }
         let here = play_here(path, start, LARGE, &mut emit);
-        let large = matches!(&here, Err(e) if e == TOO_LARGE);
+        let left = matches!(&here, Err(e) if [TOO_LARGE, OTHER_SOUND].contains(&&e[..]));
         if here.is_ok() || shown.get() {
             return here;
         }
         let windows = crate::rec_native::mf::play_for(view, path, start, &mut emit);
-        if windows.is_err() && large && !shown.get() {
+        if windows.is_err() && left && !shown.get() {
             // (Unless nobody waits for it any more.)
             return if emit(start, Output::Progress) { play_here(path, start, u32::MAX, emit) } else { Ok(()) };
         }
@@ -1006,10 +1007,6 @@ pub(crate) mod playback {
         let matrix = Some(says.matrix).filter(|m| *m != 2).or(marks.matrix).unwrap_or(2);
         let full = says.full_range;
         let shape = marks.shape.or_else(|| crate::marks::h264_shape(head)).unwrap_or((1, 1));
-        // Only Windows' reader mixes several sound tracks. (If Windows fails: one is better than none.)
-        if largest != u32::MAX && reader.tracks().iter().filter(|t| t.codec_params.as_ref().is_some_and(|c| c.audio().is_some())).count() > 1 {
-            return Err("Several sound tracks".into());
-        }
         let audio_track = reader.default_track(TrackType::Audio);
         let mut audio = audio_track.and_then(|t| {
             let params = t.codec_params.as_ref()?.audio()?;
@@ -1018,6 +1015,13 @@ pub(crate) mod playback {
                 .ok()?;
             Some((t.id, t.time_base?, decoder))
         });
+        // Only the other reader mixes several sound tracks, or more than two channels, and it knows more kinds of
+        // sound. (If it fails: one track is better than none, and pictures without sound are, too.)
+        let several = reader.tracks().iter().filter(|t| t.codec_params.as_ref().is_some_and(|c| c.audio().is_some())).count() > 1;
+        let plays = audio.as_ref().is_some_and(|a| a.2.codec_params().channels.as_ref().is_none_or(|c| c.count() <= 2));
+        if largest != u32::MAX && (several || audio_track.is_some() && !plays) {
+            return Err(OTHER_SOUND.into());
+        }
         if audio_track.is_some() && audio.is_none() && !emit(start, Output::SilentTrack) {
             return Ok(());
         }
@@ -1710,6 +1714,52 @@ pub(crate) mod playback {
             assert_eq!(config(&whole), Some((4, vec![&[0x67, 9][..], &[0x68]])));
             assert!((0..whole.len()).all(|n| config(&whole[..n]).is_none()));
             assert_eq!(config(&[0; 20]), None);
+        }
+
+        /// How many pictures and pieces of sound are given of a file, and how often it's said that nobody can
+        /// decode its sound.
+        fn given(file: &Path) -> [usize; 3] {
+            let mut all = [0; 3];
+            let done = play(file, 0., |_, out| {
+                match out {
+                    Output::Sound(_) => all[1] += 1,
+                    Output::SilentTrack => all[2] += 1,
+                    Output::Progress => {}
+                    _ => all[0] += 1,
+                }
+                true
+            });
+            assert_eq!(done, Ok(()), "{}", file.display());
+            all
+        }
+
+        /// Sound that the decoder here isn't for goes to the other reader. When that one fails, too, the video
+        /// still plays, with one of its sound tracks if there is one.
+        #[test]
+        fn a_video_plays_whatever_its_sound_is() {
+            let file = temp("sounds");
+            exact_pictures(&file, 64, 64, Kind { sound: true, ..PLAIN }, &[HD; 30]);
+            let unknown = |kind: u64, codec: &[u8], more: Vec<u8>| Track { head: [num(0x83, kind), el(0x86, codec), more].concat(), first: Vec::new(), packets: vec![(0, vec![7; 64])], keys: 1 };
+            let mkv = file.with_extension("mkv");
+            // (Other pictures come first in some files: only the decoder here looks for the ones it knows.)
+            for other in [false, true] {
+                for known in [2, 0] {
+                    let mut tracks = stored(&file, &[]);
+                    let sound = tracks.pop().unwrap();
+                    if known == 0 {
+                        tracks.push(unknown(2, b"A_TRUEHD", el(0xE1, &[real(0xB5, 48_000.), num(0x9F, 6)].concat())));
+                    } else {
+                        tracks.extend((0..known).map(|_| Track { head: sound.head.clone(), first: Vec::new(), packets: sound.packets.clone(), keys: 1 }));
+                    }
+                    if other {
+                        tracks.insert(0, unknown(1, b"V_REAL/RV40", el(0xE0, &[num(0xB0, 64), num(0xBA, 64)].concat())));
+                    }
+                    mkv_with(&mkv, &tracks, 1000., true);
+                    let [pictures, sounds, silent] = given(&mkv);
+                    assert_eq!((pictures, sounds > 0, silent), (30, known > 0, usize::from(known == 0)), "{other} {known}");
+                }
+            }
+            [file, mkv].iter().for_each(|f| std::fs::remove_file(f).unwrap());
         }
 
         #[test]
