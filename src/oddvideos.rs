@@ -360,7 +360,7 @@ fn a_damaged_sound_time_adds_no_silence() {
 fn a_conversion_to_end() {
     let from = PathBuf::from(std::env::var("SHARECRAB_CONVERT").unwrap());
     let o = convert::Options { format: convert::Format::H264, quality: 3, width: 0, start: 0., end: 0., fps: 10., sound: true, ffmpeg: None };
-    crate::imgtools::make_beside(&from, "converted", "mp4", |to| convert::convert(&from, to, &o, &Default::default())).unwrap();
+    crate::imgtools::make_beside(&from, "converted", "mp4", &Default::default(), |to| convert::convert(&from, to, &o, &Default::default())).unwrap();
 }
 
 /// Sharecrab ends during a conversion: no half file is beside the video.
@@ -402,31 +402,38 @@ fn no_half_file_stays() {
 /// video, and the files that were there are as before.
 #[test]
 #[cfg_attr(all(target_os = "linux", not(feature = "h264")), ignore = "It makes a video with H.264.")]
-fn a_cancelled_edit_leaves_no_file() {
-    use std::sync::atomic::Ordering::Relaxed;
+fn a_cancelled_video_leaves_no_file() {
     let _s = mf::Session::start().unwrap();
     let dir = std::env::temp_dir().join(format!("sharecrab-cancel-{}", crate::naming::random_u64()));
     std::fs::create_dir(&dir).unwrap();
     let from = dir.join("video.mp4");
     exact_pictures(&from, 1280, 720, PLAIN, &[Look { colours: &THREE, ..HD }; 300]);
     let end = mf::duration(&from).unwrap();
-    for format in convert::Format::EDITED {
-        // (Not every PC makes H.265.)
-        if format == convert::Format::H265 && mf::H265.name().is_none() {
+    let saved = |look: &mf::Look| look.says().and_then(|s| s.strip_prefix("Saving\u{2026} ")?.strip_suffix(" %")?.parse().ok()).unwrap_or(0);
+    let edits = convert::Format::EDITED.map(|f| (f, "edited"));
+    for (format, what) in edits.into_iter().chain(convert::Format::ALL.iter().map(|&f| (f, "converted"))) {
+        // (Not every PC makes these.)
+        if format == convert::Format::H265 && mf::H265.name().is_none() || format == convert::Format::Av1 && mf::AV1.name().is_none() {
             continue;
         }
-        let before = dir.join(format!("video (edited).{}", format.ext()));
+        let before = dir.join(format!("video ({what}).{}", format.ext()));
         std::fs::write(&before, "saved before").unwrap();
         let edit = mf::Edit { parts: vec![(0, end, 0)], ..Default::default() };
-        let (at, look) = (edit.at.clone(), edit.look.clone());
+        let look = edit.look.clone();
         let file = from.clone();
-        let work = std::thread::spawn(move || vidtools::export(&file, format, true, &edit));
-        while at.load(Relaxed) == 0 && !work.is_finished() {
+        let work = std::thread::spawn(move || {
+            if what == "edited" {
+                return vidtools::export(&file, format, true, &edit).map(|_| ());
+            }
+            let o = convert::Options { format, quality: 2, width: 0, start: 0., end: 0., fps: 30., sound: true, ffmpeg: None };
+            crate::imgtools::make_beside(&file, what, format.ext(), &edit.look, |to| convert::convert(&file, to, &o, &edit.look)).map(|_| ())
+        });
+        while saved(&look) == 0 && !work.is_finished() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         look.stop();
-        assert_eq!(work.join().unwrap(), Err("Cancelled.".into()), "{format:?}");
-        assert!((1..end).contains(&at.load(Relaxed)), "{format:?}");
+        assert_eq!(work.join().unwrap(), Err("Cancelled.".into()), "{format:?} {what}");
+        assert!((1..100).contains(&saved(&look)), "{format:?} {what}");
         assert_eq!(std::fs::read(&before).unwrap(), b"saved before", "{format:?}");
         std::fs::remove_file(before).unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{format:?}");

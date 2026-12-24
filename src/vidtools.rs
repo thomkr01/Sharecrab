@@ -39,6 +39,8 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
     let whole = [(begin, until, 0)];
     let parts = if parts.is_empty() { &whole } else { parts };
     let mut shown = mf::Shown::new(parts);
+    let whole = self::length(from).map_or(0, |t| (t * S) as i64);
+    let long: i64 = parts.iter().map(|&(from, to, _)| (to.min(whole) - from).max(0)).sum();
     let mut next = 0;
     let mut first: Option<i64> = None;
     let mut last = 0;
@@ -66,6 +68,8 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
         };
         let f = *first.get_or_insert(t);
         last = t - f;
+        // (Writing them is the other half.)
+        look.saved(t, 2 * long);
         if let Err(e) = each(img, last) {
             err = Some(e);
             return false;
@@ -86,7 +90,7 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
     })?;
     look.goes_on()?;
     // (Between the last picture and the end, that one stands still.)
-    if read < begin && self::length(from).is_some_and(|all| all * S <= begin as f64) {
+    if read < begin && whole > 0 && whole <= begin {
         return Err(crate::movie::ENDS_BEFORE.into());
     }
     if on {
@@ -97,8 +101,7 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
     if let Some(e) = err {
         return Err(e);
     }
-    let all = self::length(from).map_or(0, |t| (t * S) as i64);
-    let length = parts.iter().map(|&(from, to, _)| to.min(all) - from).filter(|&part| part > 0).sum::<i64>() - first.unwrap_or(0);
+    let length = long - first.unwrap_or(0);
     // (Its length can be missing, or wrong.)
     Ok(if length > last { length } else { last + step })
 }
@@ -109,12 +112,18 @@ fn bgrx(img: &RgbaImage) -> Vec<u8> {
 
 /// A part of a video as a GIF (colours for the whole GIF, as recordings get).
 pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u32, edit: &mf::Edit) -> Result<String, String> {
+    to_animation(from, to, Format::Gif, start, secs, fps, width, edit).map(|made| made + ".")
+}
+
+/// The same as a GIF, WebP or PNG.
+#[allow(clippy::too_many_arguments)]
+pub fn to_animation(from: &Path, to: &Path, format: Format, start: f64, secs: f64, fps: f64, width: u32, edit: &mf::Edit) -> Result<String, String> {
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
     let mut count = 0;
     let end = frames(from, start, secs, fps, width, &edit.look, edit.crop, &edit.parts, |img, t| {
-        edit.at.store(t, std::sync::atomic::Ordering::Relaxed);
         let r = match rec.as_mut() {
             Some(r) => r,
+            None if format != Format::Gif => rec.insert(crate::gifrec::GifRecorder::for_exact(img.width(), img.height())?),
             None => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),
         };
         r.push(&bgrx(&img), t)?;
@@ -123,15 +132,19 @@ pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u3
     })?;
     let mut rec = rec.ok_or("no pictures in that part of the video")?;
     rec.look = edit.look.clone();
-    rec.finish(to, end, true)?;
-    Ok(format!("{count} pictures, {:.1} s.", end as f64 / S))
+    match format {
+        Format::Gif => rec.finish(to, end, true)?,
+        Format::WebP => rec.finish_exact(to, end, &Default::default())?,
+        _ => rec.finish_apng(to, end)?,
+    };
+    Ok(format!("{count} pictures, {:.1} s", end as f64 / S))
 }
 
 /// Save the parts `edit` names as a new file beside the video, an "mp4" or a "gif" (15 pictures
 /// a second, at most 1280 wide). No other file is changed, and it's there only when it's whole.
 pub fn export(from: &Path, format: Format, sound: bool, edit: &mf::Edit) -> Result<std::path::PathBuf, String> {
     let (Some(&(start, ..)), Some(&(_, end, _))) = (edit.parts.first(), edit.parts.last()) else { return Err("nothing is left to save".into()) };
-    crate::imgtools::make_beside(from, "edited", format.ext(), |made| {
+    crate::imgtools::make_beside(from, "edited", format.ext(), &edit.look, |made| {
         // (At the converter's "High" quality.)
         match format.transcoder(2) {
             None => to_gif(from, made, start as f64 / S, (end - start) as f64 / S, 15.0, 1280, edit).map(|_| ()),

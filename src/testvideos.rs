@@ -525,6 +525,6 @@ fn odd_videos_play_with_the_decoder_here() {
     look.go(Some(0.5)).unwrap();
     assert!(look.says().is_some_and(|s| s.ends_with(" 50 %")));
     look.stop();
-    assert!(crate::playback::largest(&file, 0., 0., &look).is_err() && look.says().is_none());
+    assert!(crate::playback::largest(&file, 0., 0., &look).is_err());
     std::fs::remove_file(file).unwrap();
 }

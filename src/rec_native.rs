@@ -868,14 +868,14 @@ pub(crate) mod mf {
             let tracks = if separate { audio.count() } else { audio.count().min(1) };
             let mut mix = (audio.count() > tracks).then(|| crate::audio::Mixer::new(audio.count()));
             let mut kbps = 0;
+            let length = length_of(&reader, from).unwrap_or(0);
+            let until = if end > start { end.min(length) } else { length };
+            let long = if edit.parts.is_empty() { until - start } else { parts.iter().map(|p| p.1 - p.0).sum() }.max(0);
             let mut writer = match kind {
                 Kind::Windows(codec, bpp) => {
                     kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
-                    let all = length_of(&reader, from).unwrap_or(0);
-                    let until = if end > start { end.min(all) } else { all };
-                    let long = if edit.parts.is_empty() { until - start } else { parts.iter().map(|p| p.1 - p.0).sum() }.max(0) as f64;
                     // (With 192 kbps of sound.)
-                    has_room(from, to, long / all.max(1) as f64, Some((f64::from(kbps + 192 * tracks as u32) * long / 80_000.) as u64))?;
+                    has_room(from, to, long as f64 / length.max(1) as f64, Some((f64::from(kbps + 192 * tracks as u32) * long as f64 / 80_000.) as u64))?;
                     let setup = Setup { codec, tuned: true, card, ..OURS };
                     let to = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup) } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup) };
                     let to = to.map_err(Fault::Writer)?;
@@ -923,7 +923,7 @@ pub(crate) mod mf {
                     let when = if over { i64::MAX } else { time };
                     let picture = sample.clone().filter(|_| !over).map(|s| (s, pictures.clone()));
                     for ((s, pictures), source, new) in shown.at(when, picture) {
-                        edit.at.store(new.max(0), std::sync::atomic::Ordering::Relaxed);
+                        edit.look.saved(new, long);
                         let b = base.get_or_insert((source, new)).1;
                         let mut px = cut(crate::gpu::fit(pictures.bgrx(&s)?, pictures.size(), all)?, all.0, part);
                         px = crate::gpu::stretched(px, (w, h), (ow, oh))?;

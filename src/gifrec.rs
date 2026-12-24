@@ -53,7 +53,7 @@ pub struct GifRecorder {
     last: Vec<u8>,
     /// A window's round corners (their radius): see-through in the GIF.
     pub round: f32,
-    /// Whether the writing of the GIF is to stop.
+    /// How far the writing is (its second half), and whether it's to stop.
     pub look: crate::movie::Look,
     first: bool,
     frames: Vec<Meta>,
@@ -318,6 +318,13 @@ impl GifRecorder {
         Ok(())
     }
 
+    /// Before picture `i` is written.
+    fn goes_on(&self, i: usize) -> Result<(), String> {
+        let all = self.frames.len();
+        self.look.saved((all + i) as i64, 2 * all as i64);
+        self.look.goes_on()
+    }
+
     /// Write the exact copy: a lossless animated WebP. Works after `finish` too (for a GIF's copy).
     pub fn finish_exact(&mut self, out: &Path, end: i64, stop: &std::sync::atomic::AtomicBool) -> Result<u64, String> {
         if self.store.is_some() {
@@ -405,6 +412,7 @@ impl GifRecorder {
             if stop.load(Ordering::SeqCst) {
                 return Err("called off".into());
             }
+            self.goes_on(i)?;
             let mut packed = vec![0u8; m.len as usize];
             src.seek(SeekFrom::Start(m.offset)).and_then(|_| src.read_exact(&mut packed)).map_err(e)?;
             let (rw, rh) = (m.rect.w as usize, m.rect.h as usize);
@@ -468,6 +476,7 @@ impl GifRecorder {
         let mut picture = vec![0u8; self.w * self.h * 3];
         let ms = |t: i64| (t + 5_000) / 10_000;
         for (i, m) in self.frames.iter().enumerate() {
+            self.goes_on(i)?;
             let mut packed = vec![0u8; m.len as usize];
             src.seek(SeekFrom::Start(m.offset)).and_then(|_| src.read_exact(&mut packed)).map_err(e)?;
             let (rw, rh) = (m.rect.w as usize, m.rect.h as usize);
@@ -502,7 +511,7 @@ impl GifRecorder {
     pub fn finish(&mut self, out: &Path, end: i64, dither: bool) -> Result<u64, String> {
         self.close_scene();
         self.seal()?;
-        let (palettes, of_scene) = choose_palettes(&self.scenes);
+        let (palettes, of_scene) = choose_palettes(&self.scenes, &self.look)?;
         self.scenes = Vec::new();
         self.bins = Vec::new();
         self.counts = None;
@@ -538,7 +547,7 @@ impl GifRecorder {
         let cs = |t: i64| (t + 50_000) / 100_000;
         let mut batch: Vec<(gif::Frame<'static>, Option<Vec<u8>>)> = Vec::new();
         for (i, m) in self.frames.iter().enumerate() {
-            self.look.goes_on()?;
+            self.goes_on(i)?;
             let mut packed = vec![0u8; m.len as usize];
             src.seek(SeekFrom::Start(m.offset)).and_then(|_| src.read_exact(&mut packed)).map_err(|e| e.to_string())?;
             let (rw, rh) = (m.rect.w as usize, m.rect.h as usize);
@@ -794,11 +803,12 @@ fn error(pal: &[[u8; 3]], pts: &[Point]) -> f64 {
 }
 
 /// One palette for as much of the recording as it serves well, and which palette each scene uses.
-fn choose_palettes(scenes: &[Scene]) -> (Vec<Vec<[u8; 3]>>, Vec<usize>) {
+fn choose_palettes(scenes: &[Scene], look: &crate::movie::Look) -> Result<(Vec<Vec<[u8; 3]>>, Vec<usize>), String> {
     let mut out: Vec<Vec<[u8; 3]>> = Vec::new();
     let mut of = Vec::new();
     let mut group: Option<(Scene, Vec<[u8; 3]>)> = None;
     for s in scenes {
+        look.goes_on()?;
         let own = palette(s);
         group = Some(match group.take() {
             None => (s.clone(), own),
@@ -821,7 +831,7 @@ fn choose_palettes(scenes: &[Scene]) -> (Vec<Vec<[u8; 3]>>, Vec<usize>) {
     if let Some((_, p)) = group {
         out.push(p);
     }
-    (out, of)
+    Ok((out, of))
 }
 
 /// The colours (at most 255) that serve a scene best.
@@ -1103,15 +1113,28 @@ mod tests {
         ((x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263) ^ s.wrapping_mul(2_147_483_647)).wrapping_mul(1_274_126_177) >> 16) as u8
     }
 
-    /// Cancelled while the GIF is written: no file is left.
+    /// Cancelled while it's written as a WebP, PNG or GIF: no file is left.
     #[test]
-    fn a_cancelled_gif_leaves_no_file() {
+    fn a_cancelled_animation_leaves_no_file() {
         let out = std::env::temp_dir().join(format!("sharecrab-cancelled-{}.gif", crate::naming::random_u64()));
-        let mut g = GifRecorder::new(64, 48).unwrap();
-        g.push(&[90; 64 * 48 * 4], 0).unwrap();
-        g.look.stop();
-        assert_eq!(g.finish(&out, 1_000_000, true), Err("Cancelled.".into()));
-        assert!(!out.exists());
+        let ways: [fn(&mut GifRecorder, &Path) -> Result<u64, String>; 3] = [|g, out| g.finish_exact(out, 1_000_000, &Default::default()), |g, out| g.finish_apng(out, 1_000_000), |g, out| g.finish(out, 1_000_000, true)];
+        for way in ways {
+            let mut g = GifRecorder::new(160, 120).unwrap();
+            for t in 0..24 {
+                let px: Vec<u8> = (0..160 * 120 * 4).map(|i| noise(i, t, 1)).collect();
+                g.push(&px, i64::from(t) * 1_000_000).unwrap();
+            }
+            let look = g.look.clone();
+            std::thread::scope(|s| {
+                let work = s.spawn(|| way(&mut g, &out));
+                while !out.exists() && !work.is_finished() {
+                    std::thread::yield_now();
+                }
+                look.stop();
+                assert_eq!(work.join().unwrap(), Err("Cancelled.".into()));
+            });
+            assert!(!out.exists());
+        }
     }
 
     /// A window's round corners are see-through in every picture; the rest isn't.

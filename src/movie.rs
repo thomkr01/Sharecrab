@@ -113,22 +113,22 @@ pub struct Edit {
     pub parts: Vec<(i64, i64, u32)>,
     /// How loud each sound track is (1 = as it is, which is also what a track not named here gets).
     pub volumes: Vec<f32>,
-    /// How far it is, in the time of what's saved.
-    pub at: std::sync::Arc<std::sync::atomic::AtomicI64>,
-    /// What comes before that, and whether all of it is to stop.
+    /// How far it is, and whether it's to stop.
     pub look: Look,
 }
 
-/// The look through a file for the size of its pictures (see `playback::largest`), which takes seconds in
-/// one of several GB: how far it is, and whether it's to stop.
+/// How far the making of a video is, and whether it's to stop. First its file can be looked through for
+/// the size of its pictures (see `playback::largest`), which takes seconds in one of several GB.
 #[derive(Clone, Default)]
 pub struct Look {
-    /// In percent, and 1 more. 0: it isn't going on.
+    /// In percent, and 1 more; from `SAVING` on for what is saved. 0: nothing yet.
     at: std::sync::Arc<std::sync::atomic::AtomicU32>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Woken when there's more to say.
     wake: crate::icons::Wake,
 }
+
+const SAVING: u32 = 1000;
 
 impl Look {
     pub fn waking(wake: crate::icons::Wake) -> Look {
@@ -136,8 +136,12 @@ impl Look {
     }
 
     pub fn says(&self) -> Option<String> {
-        let at = self.at.load(std::sync::atomic::Ordering::Relaxed);
-        (at > 0).then(|| format!("Looking for the largest picture\u{2026} {} %", at - 1))
+        match self.at.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => None,
+            SAVING => Some("Saving\u{2026}".into()),
+            at if at > SAVING => Some(format!("Saving\u{2026} {} %", at - SAVING - 1)),
+            at => Some(format!("Looking for the largest picture\u{2026} {} %", at - 1)),
+        }
     }
 
     /// Ends the work: this look, and what is made after it (see `goes_on`).
@@ -154,17 +158,25 @@ impl Look {
         if self.stopped() { Err("Cancelled.".into()) } else { Ok(()) }
     }
 
-    /// It's so far (None: at its end). Not when it's to stop.
-    pub fn go(&self, part: Option<f64>) -> Result<(), String> {
-        let now = part.map_or(0, |part| (part.clamp(0., 1.) * 100.) as u32 + 1);
-        if self.at.swap(now, std::sync::atomic::Ordering::Relaxed) != now {
+    fn set(&self, at: u32) {
+        if self.at.swap(at, std::sync::atomic::Ordering::Relaxed) != at {
             self.wake.wake();
         }
-        if part.is_some() && self.stopped() {
-            self.go(None)?;
-            return self.goes_on();
-        }
-        Ok(())
+    }
+
+    /// The look through the file is so far (None: at its end). Not when it's to stop.
+    pub fn go(&self, part: Option<f64>) -> Result<(), String> {
+        let Some(part) = part else {
+            self.saved(0, 1);
+            return Ok(());
+        };
+        self.set((part.clamp(0., 1.) * 100.) as u32 + 1);
+        self.goes_on()
+    }
+
+    /// So much of `all` is saved (0: how much that is isn't known).
+    pub fn saved(&self, done: i64, all: i64) {
+        self.set(if all > 0 { SAVING + 1 + (done as f64 / all as f64 * 100.).clamp(0., 100.) as u32 } else { SAVING });
     }
 }
 

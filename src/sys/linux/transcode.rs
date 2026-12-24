@@ -7,7 +7,6 @@ use crate::audio::{Chunk, Mixer, RATE};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::Ordering::Relaxed;
 
 type Answer<T> = Result<T, String>;
 
@@ -111,14 +110,14 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
     let (ow, oh) = ((ow & !1).max(2), (oh & !1).max(2));
     let count = reader.sounds();
     let mut kbps = 0;
+    let whole = facts.map_or(0, |f| f.length);
+    let until = if end > start { end.min(whole) } else { whole };
+    let long = if edit.parts.is_empty() { until - start } else { parts.iter().map(|p| p.1 - p.0).sum() }.max(0);
     let (mut writer, tracks) = match kind {
         Kind::Windows(codec, bpp) => {
             kbps = ((f64::from(ow) * f64::from(oh) * f64::from(fps) * bpp / 1000.0).round() as u32).clamp(300, 200_000);
-            let whole = facts.map_or(0, |f| f.length);
-            let until = if end > start { end.min(whole) } else { whole };
-            let long = if edit.parts.is_empty() { until - start } else { parts.iter().map(|p| p.1 - p.0).sum() }.max(0) as f64;
             // (With 192 kbps of sound.)
-            has_room(from, to, long / whole.max(1) as f64, Some((f64::from(kbps + 192 * count as u32) * long / 80_000.) as u64))?;
+            has_room(from, to, long as f64 / whole.max(1) as f64, Some((f64::from(kbps + 192 * count as u32) * long as f64 / 80_000.) as u64))?;
             (Sink::Mp4(Writer::set_up(to, ow, oh, fps, kbps, count, Setup { codec, ..OURS })?), count)
         }
         Kind::WebM(quality) => {
@@ -168,7 +167,7 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
             base = Some((parts[0].0, 0));
         }
         for (p, source, new) in shown.at(when, picture) {
-            edit.at.store(new.max(0), Relaxed);
+            edit.look.saved(new, long);
             let b = base.get_or_insert((source, new)).1;
             let (w, h, px) = p.pixels()?;
             let px = crate::gpu::cut(crate::gpu::fit(px, (w, h), all)?, all.0, part);

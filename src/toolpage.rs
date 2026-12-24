@@ -227,7 +227,7 @@ impl Tool {
 #[derive(Default)]
 struct Outcome {
     running: bool,
-    /// A video that is looked through first.
+    /// How far a video is, and whether it's to stop.
     look: crate::movie::Look,
     files: Vec<PathBuf>,
     /// The size of each result's original, when each file gave one result.
@@ -1102,11 +1102,11 @@ impl Job {
         let first = self.files.first().ok_or("no file chosen")?;
         match self.tool {
             Tool::VideoTrim => {
-                out.made(it::make_beside(first, "trimmed", crate::matroska::part_ext(first), |to| crate::vidtools::trim(first, to, self.from, self.to)))
+                out.made(it::make_beside(first, "trimmed", crate::matroska::part_ext(first), &Default::default(), |to| crate::vidtools::trim(first, to, self.from, self.to)))
             }
             Tool::VideoGif => {
                 let secs = if self.to > self.from { self.to - self.from } else { 0.0 };
-                out.made(it::make_beside(first, "GIF", "gif", |to| crate::vidtools::to_gif(first, to, self.from, secs, self.fps, self.w, &crate::rec_native::mf::Edit { look: self.look.clone(), ..Default::default() })))
+                out.made(it::make_beside(first, "GIF", "gif", &self.look, |to| crate::vidtools::to_gif(first, to, self.from, secs, self.fps, self.w, &crate::rec_native::mf::Edit { look: self.look.clone(), ..Default::default() })))
             }
             Tool::VideoSheet => {
                 let to = it::beside(first, "sheet", "png");
@@ -1115,7 +1115,7 @@ impl Job {
                 Ok(())
             }
             Tool::GifTrim => {
-                out.made(it::make_beside(first, "trimmed", "gif", |to| crate::vidtools::gif_trim(first, to, self.from, self.to)))
+                out.made(it::make_beside(first, "trimmed", "gif", &Default::default(), |to| crate::vidtools::gif_trim(first, to, self.from, self.to)))
             }
             Tool::Background => {
                 if self.model.0.is_empty() {
@@ -1132,7 +1132,7 @@ impl Job {
             Tool::VideoConvert => {
                 let f = crate::convert::Format::ALL[self.vformat.min(crate::convert::Format::ALL.len() - 1)];
                 let o = crate::convert::Options { format: f, quality: self.vquality, width: self.vwidth, start: self.from, end: self.to, fps: self.fps, sound: self.sound, ffmpeg: self.ffmpeg.clone() };
-                out.made(it::make_beside(first, "converted", f.ext(), |to| crate::convert::convert(first, to, &o, &self.look)))
+                out.made(it::make_beside(first, "converted", f.ext(), &self.look, |to| crate::convert::convert(first, to, &o, &self.look)))
             }
             Tool::Clipboard | Tool::Window | Tool::Network | Tool::Colour | Tool::Shorten | Tool::Borderless => Ok(()),
             Tool::Resize => self.each(out, "resized", None, |i| Some(it::resize(i, self.w, self.h))),

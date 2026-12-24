@@ -11,7 +11,6 @@ use gpui::{div, prelude::*, px, App, RenderImage, Window};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::AtomicI64;
 use std::sync::Arc;
 
 /// The smallest crop in pixels: encoders take no less.
@@ -108,9 +107,8 @@ pub struct VideoEdit {
     /// The crop button is on: a drag on the picture marks what's kept.
     pub cropping: bool,
     pub anchor: (f32, f32),
-    /// Saving: how far it is (100 ns of what's saved).
-    pub saving: Option<Arc<AtomicI64>>,
-    /// What comes before that.
+    pub saving: bool,
+    /// How far that is.
     pub look: crate::movie::Look,
     pub note: String,
     /// Where it was drawn last.
@@ -137,7 +135,7 @@ impl VideoEdit {
             levels,
             cropping: false,
             anchor: (0., 0.),
-            saving: None,
+            saving: false,
             look: Default::default(),
             note: String::new(),
             drawn: Default::default(),
@@ -252,7 +250,7 @@ impl VideoEdit {
     /// The pointer on it. `Some`: where the player should be now (the file's own time), as a time
     /// line's press, drag or release.
     pub fn touch(&mut self, t: Touch) -> Option<(Press, f64)> {
-        if self.saving.is_some() {
+        if self.saving {
             return None;
         }
         let layout = Layout { all: t.rect, tracks: self.list.rows().len() };

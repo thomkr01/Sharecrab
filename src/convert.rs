@@ -191,33 +191,14 @@ pub fn convert(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<S
         Format::Wmv => transcoded(),
         Format::H265 => transcoded().map_err(|why| if look.stopped() || mf::H265.name().is_some() { why } else { "This PC can't make H.265. Choose MP4 (H.264).".into() }),
         Format::Av1 if mf::AV1.name().is_some() => transcoded().or_else(|why| match o.ffmpeg {
-            Some(_) if !look.stopped() && why != crate::movie::ENDS_BEFORE => with_ffmpeg(from, to, o),
+            Some(_) if !look.stopped() && why != crate::movie::ENDS_BEFORE => with_ffmpeg(from, to, o, look),
             _ => Err(why),
         }),
-        Format::Av1 => with_ffmpeg(from, to, o),
+        Format::Av1 => with_ffmpeg(from, to, o, look),
         Format::Gif | Format::WebP | Format::Apng => {
             let secs = if o.end > o.start { o.end - o.start } else { 0.0 };
-            let mut rec: Option<crate::gifrec::GifRecorder> = None;
-            let mut count = 0u32;
-            let fps = o.fps.clamp(1.0, 60.0);
-            let end = crate::vidtools::frames(from, o.start, secs, fps, o.width, look, None, &[], |img, t| {
-                let r = match rec.as_mut() {
-                    Some(r) => r,
-                    None if o.format == Format::Gif => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),
-                    None => rec.insert(crate::gifrec::GifRecorder::for_exact(img.width(), img.height())?),
-                };
-                let px: Vec<u8> = img.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-                r.push(&px, t)?;
-                count += 1;
-                Ok(())
-            })?;
-            let mut rec = rec.ok_or("no pictures in that part of the video")?;
-            match o.format {
-                Format::Gif => rec.finish(to, end, true)?,
-                Format::WebP => rec.finish_exact(to, end, &std::sync::atomic::AtomicBool::new(false))?,
-                _ => rec.finish_apng(to, end)?,
-            };
-            Ok(format!("{count} pictures, {:.1} s, no sound.", end as f64 / S))
+            let edit = mf::Edit { look: look.clone(), ..Default::default() };
+            crate::vidtools::to_animation(from, to, o.format, o.start, secs, o.fps.clamp(1.0, 60.0), o.width, &edit).map(|made| made + ", no sound.")
         }
     }
 }
@@ -238,7 +219,7 @@ fn again(from: &Path, to: &Path, o: &Options, look: &mf::Look, kind: mf::Kind) -
     ))
 }
 
-fn with_ffmpeg(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
+fn with_ffmpeg(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<String, String> {
     let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Screen recording, or pick MP4 (H.264), WebM, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
     let all = mf::Session::start().ok().and_then(|_s| mf::duration(from)).map_or(0., |all| all as f64 / S);
     let part = if all > 0. { (if o.end > o.start { o.end.min(all) } else { all } - o.start) / all } else { 1. };
@@ -250,7 +231,7 @@ fn with_ffmpeg(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
     let mut why = String::new();
     for encoder in encoders {
         let mut cmd = std::process::Command::new(ff);
-        cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1"]);
         if o.start > 0.0 {
             cmd.args(["-ss", &format!("{:.3}", o.start)]);
         }
@@ -267,23 +248,67 @@ fn with_ffmpeg(from: &Path, to: &Path, o: &Options) -> Result<String, String> {
         } else {
             cmd.arg("-an");
         }
-        cmd.arg(to).stdin(std::process::Stdio::null());
+        cmd.arg(to);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // no console window
         }
-        let out = cmd.output().map_err(|e| format!("ffmpeg didn't start: {e}"))?;
-        if out.status.success() && to.is_file() {
+        let (made, said) = run(&mut cmd, (all * part * S) as i64, look)?;
+        if made && to.is_file() {
             return Ok(format!("Made with ffmpeg ({}), quality {name}.", ff.display()));
         }
-        let said = String::from_utf8_lossy(&out.stderr);
         why = said.lines().last().unwrap_or("no reason given").to_string();
         if !said.contains("Unknown encoder") {
             break;
         }
     }
     Err(format!("ffmpeg couldn't make it: {why}"))
+}
+
+/// ffmpeg to its end, or until `look` is to stop: whether it made the `length` (100 ns), and its errors.
+fn run(cmd: &mut std::process::Command, length: i64, look: &mf::Look) -> Result<(bool, String), String> {
+    use std::{io::{BufRead, Read}, process::Stdio};
+    #[cfg(target_os = "linux")]
+    std::os::unix::process::CommandExt::process_group(cmd, 0); // (All that it starts can be ended with it.)
+    let mut ff = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("ffmpeg didn't start: {e}"))?;
+    let (out, err) = (ff.stdout.take(), ff.stderr.take());
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for line in out.into_iter().flat_map(|out| std::io::BufReader::new(out).lines()).map_while(Result::ok) {
+                // (These are millionths, whatever the name says.)
+                if let Some(t) = line.strip_prefix("out_time_ms=").and_then(|t| t.parse::<i64>().ok()) {
+                    look.saved(t.saturating_mul(10), length);
+                }
+            }
+        });
+        let said = s.spawn(|| {
+            let mut said = Vec::new();
+            let _ = err.map(|mut err| err.read_to_end(&mut said));
+            String::from_utf8_lossy(&said).into_owned()
+        });
+        let ended = loop {
+            if look.stopped() {
+                // (What is found as ffmpeg can be a small program that starts the real one.)
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &ff.id().to_string()]).creation_flags(0x0800_0000).output();
+                }
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    libc::kill(-(ff.id() as i32), libc::SIGKILL);
+                }
+                let _ = ff.kill();
+            }
+            match ff.try_wait() {
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                ended => break ended,
+            }
+        };
+        look.goes_on()?;
+        Ok((ended.is_ok_and(|e| e.is_some_and(|e| e.success())), said.join().unwrap_or_default()))
+    })
 }
 
 #[cfg(test)]
@@ -299,6 +324,35 @@ mod tests {
         }
         assert_eq!((Format::named(""), Format::named("Wmv")), (Format::USUAL, Format::USUAL));
         assert_eq!(crate::settings::Settings::parse("{}").unwrap().editor_format, "");
+    }
+
+    /// Stands in for ffmpeg in the next test: it's at half of a second, and doesn't end.
+    #[test]
+    #[ignore = "It's started by the test below."]
+    fn a_slow_ffmpeg() {
+        println!("\nout_time_ms=N/A\nout_time_ms=500000");
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_cancelled_ffmpeg_ends() {
+        let look = mf::Look::default();
+        let ends = look.clone();
+        let work = std::thread::spawn(move || {
+            let me = std::env::current_exe().unwrap();
+            // (Started by another program, as some are.)
+            let mut cmd = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+            if cfg!(windows) { cmd.arg("/c") } else { cmd.args(["-c", "\"$0\" \"$@\"; exit"]) }.arg(me);
+            run(cmd.args(["--ignored", "--exact", "--nocapture", "convert::tests::a_slow_ffmpeg"]), S as i64, &ends)
+        });
+        let since = std::time::Instant::now();
+        while look.says().is_none_or(|s| !s.ends_with(" 50 %")) && since.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let half = std::time::Instant::now();
+        look.stop();
+        assert_eq!(work.join().unwrap(), Err("Cancelled.".into()));
+        assert!(half.elapsed().as_secs() < 10 && look.says().unwrap().ends_with(" 50 %"));
     }
 
     #[test]

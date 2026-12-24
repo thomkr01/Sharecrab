@@ -75,8 +75,8 @@ pub fn beside(src: &Path, what: &str, ext: &str) -> PathBuf {
 }
 
 /// Make a file beside `src`, named after it and `what`: `make` gets a place for it. It's beside `src`
-/// only when it's whole, also when Sharecrab ends in the middle.
-pub fn make_beside<T>(src: &Path, what: &str, ext: &str, make: impl FnOnce(&Path) -> Result<T, String>) -> Result<(PathBuf, T), String> {
+/// only when it's whole, also when Sharecrab ends in the middle, and not when `look` is to stop.
+pub fn make_beside<T>(src: &Path, what: &str, ext: &str, look: &crate::movie::Look, make: impl FnOnce(&Path) -> Result<T, String>) -> Result<(PathBuf, T), String> {
     let made = crate::sys::files::working_folder().join(format!("{MADE}{:x}.{ext}", crate::naming::random_u64()));
     // (A file on another drive can't be renamed to it. It's copied under this name first.)
     let near = src.with_file_name(made.with_extension("tmp").file_name().unwrap_or_default());
@@ -85,7 +85,9 @@ pub fn make_beside<T>(src: &Path, what: &str, ext: &str, make: impl FnOnce(&Path
         let to = beside(src, what, ext);
         std::fs::rename(file, &to).map(|()| to)
     };
+    look.saved(0, 1);
     let done = make(&made).and_then(|said| {
+        look.goes_on()?;
         let to = place(&made).or_else(|_| {
             // (Copies that were cut off, a day ago or more.)
             for f in near.parent().and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
@@ -95,14 +97,28 @@ pub fn make_beside<T>(src: &Path, what: &str, ext: &str, make: impl FnOnce(&Path
                     let _ = std::fs::remove_file(f.path());
                 }
             }
-            std::fs::copy(&made, &near).and_then(|_| place(&near))
-        }).map_err(|e| format!("Couldn't save it: {e}"))?;
+            copy(&made, &near, look).and_then(|()| place(&near))
+        }).map_err(|e| look.goes_on().err().unwrap_or(format!("Couldn't save it: {e}")))?;
         Ok((to, said))
     });
     for left in [made, near] {
         let _ = std::fs::remove_file(left);
     }
     done
+}
+
+/// (Several GB to another drive take minutes.)
+fn copy(from: &Path, to: &Path, look: &crate::movie::Look) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let (mut from, mut to) = (std::fs::File::open(from)?, std::fs::File::create(to)?);
+    let mut part = vec![0; 1 << 20];
+    loop {
+        look.goes_on().map_err(std::io::Error::other)?;
+        match from.read(&mut part)? {
+            0 => return Ok(()),
+            n => to.write_all(&part[..n])?,
+        }
+    }
 }
 
 /// How the names of `make_beside`'s working files begin.
@@ -2215,7 +2231,7 @@ pub(crate) mod viewer {
         fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
             let Some(edit) = self.edit.as_ref().filter(|_| self.at_stake().is_some()) else { return true };
             // One that's being saved is finished without its window, which comes back when that fails.
-            if edit.saving.is_some() {
+            if edit.saving {
                 if let Media::Video(video) = &mut self.media {
                     video.rest();
                 }
@@ -2320,7 +2336,7 @@ pub(crate) mod viewer {
         /// Keeps the playhead and the picture together, and playing on what's kept.
         fn edit_tick(&mut self, window: &mut Window) {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
-            if edit.saving.is_some() {
+            if edit.saving {
                 window.request_animation_frame();
             }
             if !video.waiting {
@@ -2371,7 +2387,7 @@ pub(crate) mod viewer {
         /// One picture back or forward; with `pictures` larger, more of them.
         fn edit_step(&mut self, pictures: f64) {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
-            if edit.saving.is_some() {
+            if edit.saving {
                 return;
             }
             if !video.paused && !video.ended {
@@ -2383,7 +2399,7 @@ pub(crate) mod viewer {
 
         fn save_edit(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
-            if edit.saving.is_some() {
+            if edit.saving {
                 return;
             }
             // Marked in the list the next time.
@@ -2397,11 +2413,11 @@ pub(crate) mod viewer {
                 crop: edit.list.crop(),
                 parts: edit.list.kept().iter().map(|p| (units(p.from), units(p.to), p.silent)).collect(),
                 volumes: edit.list.rows().iter().map(|r| r.heard()).collect(),
-                at: Default::default(),
                 look: Default::default(),
             };
-            edit.saving = Some(how.at.clone());
+            edit.saving = true;
             edit.look = how.look.clone();
+            edit.look.saved(0, 1);
             edit.note.clear();
             let from = self.path.clone();
             let sound = !video.muted;
@@ -2431,7 +2447,7 @@ pub(crate) mod viewer {
                                 crate::ui::raise_window(crate::ui::hwnd_of(window));
                             }
                             if let Some(edit) = &mut view.edit {
-                                edit.saving = None;
+                                edit.saving = false;
                                 edit.note = if view.path.is_file() { e } else { "This file was moved or deleted. Open it again from Sharecrab.".into() };
                             }
                         }
@@ -2513,7 +2529,7 @@ pub(crate) mod viewer {
                     },
                     move |t: Touch, _, cx| {
                         let _ = view.update(cx, |view, cx| {
-                            let Some(edit) = view.edit.as_mut().filter(|e| e.saving.is_none()) else { return };
+                            let Some(edit) = view.edit.as_mut().filter(|e| !e.saving) else { return };
                             let p = place(t.rect);
                             let (x, y) = (((t.at.x - p.left()) / p.width()).clamp(0., 1.), ((t.at.y - p.top()) / p.height()).clamp(0., 1.));
                             match t.press {
@@ -2543,7 +2559,7 @@ pub(crate) mod viewer {
         /// The buttons while a video is edited.
         fn edit_action(&mut self, action: &str) {
             let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
-            if edit.saving.is_some() {
+            if edit.saving {
                 if action == "Cancel" {
                     edit.look.stop();
                 }
@@ -2613,13 +2629,13 @@ pub(crate) mod viewer {
 
         /// The question about an edit that isn't saved is up: the window or the editor is to go.
         fn asks_to_close(&self) -> bool {
-            (self.closes || self.quits) && self.edit.as_ref().is_some_and(|e| e.saving.is_none())
+            (self.closes || self.quits) && self.edit.as_ref().is_some_and(|e| !e.saving)
         }
 
         /// Why the window can't just go, for Windows to show when it signs out or shuts down.
         fn at_stake(&self) -> Option<&'static str> {
             let edit = self.edit.as_ref().filter(|_| !self.leaving)?;
-            if edit.saving.is_some() {
+            if edit.saving {
                 return Some("Your edited video is being saved.");
             }
             edit.list.changed().then_some("Your edited video isn't saved yet.")
@@ -2627,13 +2643,13 @@ pub(crate) mod viewer {
 
         /// Windows waits for what is at stake. One that's being saved needs no answer.
         fn hold_sign_out(&self, window: &Window) {
-            crate::sys::window::hold_sign_out(crate::ui::hwnd_of(window), self.at_stake(), !self.edit.as_ref().is_some_and(|e| e.saving.is_some()));
+            crate::sys::window::hold_sign_out(crate::ui::hwnd_of(window), self.at_stake(), !self.edit.as_ref().is_some_and(|e| e.saving));
         }
 
         /// Windows signs out: a video that's being saved is finished, and an edit that isn't is kept.
         fn cut_off(&mut self, _: &mut Context<Self>) -> std::future::Ready<()> {
             // (Its saving has ended when no work is left.)
-            if let Some(edit) = self.edit.as_ref().filter(|e| e.list.changed() && (e.saving.is_none() || crate::tasks::working())) {
+            if let Some(edit) = self.edit.as_ref().filter(|e| e.list.changed() && (!e.saving || crate::tasks::working())) {
                 crate::keptedits::keep(&crate::settings::data_dir(), &self.path, edit.list.state());
             }
             crate::tasks::finish_work();
@@ -2883,10 +2899,7 @@ pub(crate) mod viewer {
                 let timeline = edit.element(width, &mut self.retired, window, move |t, _, cx| {
                     let _ = touched.update(cx, |viewer, cx| viewer.edit_touch(t, cx));
                 });
-                let says = match &edit.saving {
-                    Some(at) => edit.look.says().unwrap_or_else(|| format!("Saving… {:.0} %", (at.load(Relaxed) as f64 / 1e7 / edit.list.length().max(0.1)).clamp(0., 1.) * 100.)),
-                    None => edit.status(),
-                };
+                let says = edit.look.says().filter(|_| edit.saving).unwrap_or_else(|| edit.status());
                 let timeline = div().flex_none().w_full().child(timeline).on_scroll(cx.listener(|view, e: &gpui::ScrollEvent, _, cx| {
                     let by = e.delta.pixel_delta(px(20.));
                     let lines = if f32::from(by.y) != 0. { f32::from(by.y) } else { f32::from(by.x) } / 20.;
@@ -2900,7 +2913,7 @@ pub(crate) mod viewer {
                     .child(div().flex_none().child("Ctrl + wheel: zoom    Wheel: scroll"));
                 below = Some(div().flex().flex_col().flex_none().bg(pal().bg).child(timeline).child(status));
             }
-            let saving = self.edit.as_ref().is_some_and(|e| e.saving.is_some());
+            let saving = self.edit.as_ref().is_some_and(|e| e.saving);
             let last = self.format();
             let group = |tools: Vec<Tool>| {
                 div().flex().flex_none().items_center().gap_1().children(tools.into_iter().map(|tool| {
