@@ -400,7 +400,9 @@ impl Reader {
     /// The same for a person, from a picture that is made larger first.
     fn read_to_see(&self, path: &Path, larger: f32) -> Result<String, String> {
         const LARGEST: u32 = 10_000;
-        let img = crate::ocr::prepare(&decoded(path)?.into_rgba8(), larger, LARGEST);
+        let img = decoded(path)?.into_rgba8();
+        // (One that is larger already stays as it is: small letters can't be read when they're made smaller.)
+        let img = crate::ocr::prepare(&img, larger, LARGEST.max(img.width()).max(img.height()));
         self.text(&Picture::from(img.into()), true)
     }
 
@@ -642,6 +644,19 @@ mod tests {
             assert_eq!(reader.text(&Picture::from(image::RgbaImage::new(w, h).into()), false), Ok(String::new()));
         }
         assert!(reader.read(Path::new("Cargo.toml")).is_err());
+    }
+
+    /// A long scrolling capture isn't made smaller than it is.
+    #[test]
+    fn reads_a_long_picture_to_see() {
+        let text = image::open("assets/textreader/test.png").unwrap().into_rgba8();
+        let mut page = image::RgbaImage::from_pixel(text.width(), 30_000, image::Rgba([255; 4]));
+        image::imageops::replace(&mut page, &text, 0, 0);
+        let file = std::env::temp_dir().join(format!("sharecrab-long-{:x}.png", crate::naming::random_u64()));
+        page.save(&file).unwrap();
+        let read = Reader::new().unwrap().read_to_see(&file, 2.0).unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert!(["Blåbær og rødgrøt til søndag", "final_version.docx", "Invoice 2026-1187"].iter().all(|t| read.contains(t)), "{read}");
     }
 
     #[test]
