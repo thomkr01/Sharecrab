@@ -34,9 +34,10 @@ fn supplies_on_battery(folder: &Path) -> bool {
     battery && !supplies.iter().any(|s| read(s, "online") == "1")
 }
 
-/// Whether the system lets animations show.
+/// Whether the desktop lets animations show, asked once.
 pub fn moves() -> bool {
-    true
+    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WANTED.get_or_init(sharecrab_linux::motion::wanted)
 }
 
 /// The system's name and version, and the desktop, as the log's start says it.

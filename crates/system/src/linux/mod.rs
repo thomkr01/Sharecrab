@@ -17,6 +17,7 @@ pub mod instance;
 pub mod keys;
 pub mod leave;
 pub mod locked;
+pub mod motion;
 pub mod notices;
 pub mod open;
 pub mod outline;
