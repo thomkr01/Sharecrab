@@ -1154,10 +1154,10 @@ pub(crate) mod viewer {
     /// In a program of its own, in the place of the viewer window `instead` when there is one.
     /// `instead`: the window it takes the place of, and that one's place from before it filled the screen.
     /// Then whether it fills the screen.
-    fn launch(path: &Path, instead: Option<(isize, Place, bool)>) -> std::io::Result<std::process::Child> {
+    fn launch(path: &Path, instead: Option<(isize, Place, bool)>) -> std::io::Result<crate::tasks::Started> {
         let instead = instead.map(|(w, p, full)| [w.to_string(), p.map(|n| n.to_string()).join(","), if full { FULL.into() } else { String::new() }]);
         crate::sys::files::own_program()
-            .and_then(|exe| std::process::Command::new(exe).arg("--view").arg(path).args(instead.into_iter().flatten()).spawn())
+            .and_then(|exe| crate::tasks::Started::new(std::process::Command::new(exe).arg("--view").arg(path).args(instead.into_iter().flatten())))
     }
 
     fn is_video(path: &Path) -> bool {
@@ -1208,7 +1208,7 @@ pub(crate) mod viewer {
         if let Some(app) = HERE.get() {
             app.send(crate::tasks::Event::EditFile(path.to_path_buf()));
         } else if let Ok(exe) = crate::sys::files::program_now() {
-            let _ = std::process::Command::new(exe).arg("--edit").arg(path).spawn();
+            let _ = crate::tasks::Started::new(std::process::Command::new(exe).arg("--edit").arg(path));
         }
     }
 

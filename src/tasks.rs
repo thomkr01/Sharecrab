@@ -638,6 +638,28 @@ pub fn image_steps(img: RgbaImage, st: &Steps, s: &Settings) -> RgbaImage {
     img
 }
 
+/// A program that Sharecrab started and leaves to itself. Once it has ended somebody has to ask how:
+/// until then Linux keeps it in its list.
+pub struct Started(Option<std::process::Child>);
+
+impl Started {
+    pub fn new(cmd: &mut std::process::Command) -> std::io::Result<Started> {
+        cmd.spawn().map(|child| Started(Some(child)))
+    }
+
+    pub fn kill(&mut self) -> std::io::Result<()> {
+        self.0.as_mut().map_or(Ok(()), |child| child.kill())
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = std::thread::Builder::new().spawn(move || child.wait());
+        }
+    }
+}
+
 /// Run the enabled actions (other programs) on a file. How many were started.
 pub fn run_actions(s: &Settings, file: &Path) -> Result<usize, String> {
     let mut n = 0;
@@ -650,7 +672,7 @@ pub fn run_actions(s: &Settings, file: &Path) -> Result<usize, String> {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000);
         }
-        cmd.spawn().map_err(|e| format!("{}: {e}", a.name))?;
+        Started::new(&mut cmd).map_err(|e| format!("{}: {e}", a.name))?;
         n += 1;
     }
     Ok(n)
@@ -1453,6 +1475,22 @@ mod tests {
         s.actions[0].enabled = false;
         assert_eq!(run_actions(&s, &file).unwrap(), 0, "switched off: not run");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An action that has ended is in the system's list no more.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn actions_leave_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-action-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, told) = (dir.join("shot 1.png"), dir.join("shot 1.png.pid"));
+        let action = crate::settings::ExternalAction { name: "tell".into(), program: "/bin/sh".into(), args: r#"-c "echo $$ > '%input.pid'""#.into(), enabled: true, hidden: true };
+        assert_eq!(run_actions(&Settings { actions: vec![action], ..Default::default() }, &file).unwrap(), 1);
+        let within = |what: &dyn Fn() -> bool| (0..100).any(|_| what() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
+        let id = || std::fs::read_to_string(&told).unwrap_or_default().trim().to_string();
+        assert!(within(&|| !id().is_empty()));
+        assert!(within(&|| !Path::new("/proc").join(id()).exists()), "it stays in the list");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A capture that isn't saved waits for its upload where nobody else can look.
