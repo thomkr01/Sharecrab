@@ -551,6 +551,22 @@ impl App {
         }
     }
 
+    /// Messages that were there long enough go, and the windows are drawn again shortly for what still changes.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        self.toasts.retain(|t| t.at.elapsed() < t.lasts());
+        if (!self.toasts.is_empty() || self.recording || self.moving.is_some()) && !self.ticking {
+            self.ticking = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                let _ = this.update(cx, |app, cx| {
+                    app.ticking = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     /// Text to the clipboard, and `said` once it's really there.
     fn copy(&mut self, text: &str, said: impl Into<String>) -> bool {
         let copied = tasks::copy_text(text);
@@ -599,18 +615,7 @@ impl Render for App {
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
-        self.toasts.retain(|t| t.at.elapsed() < t.lasts());
-        if (!self.toasts.is_empty() || self.recording || self.moving.is_some()) && !self.ticking {
-            self.ticking = true;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                let _ = this.update(cx, |app, cx| {
-                    app.ticking = false;
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+        self.tick(cx);
         let samples = s.glass && self.no_glass.is_none() && self.page == Page::AppSettings && SETTINGS.get(self.settings_index()).is_some_and(|c| c.show == Part::General(1));
         self.glass_samples.tidy(samples, cx);
         let menu = self.menu(&s, window, cx);

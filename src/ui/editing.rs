@@ -18,7 +18,10 @@ impl Render for EditorWindow {
             window.focus(&self.focus, cx);
         }
         let app = self.app.clone();
-        let (page, question) = app.update(cx, |app, cx| (app.editor_page(window, cx), app.leaving_view(cx)));
+        let (page, question, toasts) = app.update(cx, |app, cx| {
+            app.tick(cx);
+            (app.editor_page(window, cx), app.leaving_view(cx), app.toasts_view(window, cx))
+        });
         window::hold_sign_out(hwnd_of(window), app.read(cx).at_stake(cx), true);
         let page = sheet()
             .id("editor-window")
@@ -32,7 +35,9 @@ impl Render for EditorWindow {
                 }
             })
             .child(div().size_full().pl(px(SPACE_L)).pr(px(SPACE_M)).pt(px(SPACE_M)).pb(px(SPACE_S)).child(page))
-            .children(question);
+            .children(question)
+            // (What it says of saving and copying: the main window can be behind this one, or closed.)
+            .child(toasts);
         window::framed(&editor_title(), crate::ui::titlebar::Bar::Other, page, window)
     }
 }
