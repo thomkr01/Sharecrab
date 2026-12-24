@@ -39,6 +39,8 @@ mod release_check {
         {
             return 10;
         }
+        // Started by a setup: it holds the very program that was meant.
+        if args.next().is_some_and(|sum| !sum.eq_ignore_ascii_case(crate::updates::own_sha256())) { return 17; }
         if !crate::ui::capture_review::self_check() { return 14; }
         // From its very start the program sees every screen's own pixels (build.rs). Set later, the
         // helper's window could be made before it, and captures came out too small and zoomed in.

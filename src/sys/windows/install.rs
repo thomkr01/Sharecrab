@@ -1,10 +1,10 @@
 //! Installing Sharecrab from its download and taking it off again.
 //!
-//! The download (Sharecrab-Setup.exe) is Sharecrab itself: started under a name with "setup" in
-//! it (or with --install), it offers to install. Installing is for this Windows user only, so no
-//! administrator is needed: the program goes to %LOCALAPPDATA%\Programs\Sharecrab, a Start menu
-//! shortcut (and a desktop one if wanted) is made, and it is listed in Settings › Apps (and
-//! "Add or remove programs") with an uninstaller.
+//! The download (Sharecrab-Setup.exe, see crates/setup) holds Sharecrab itself, packed, and starts it
+//! under its own name: with "setup" in its name (or with --install), Sharecrab offers to install.
+//! Installing is for this Windows user only, so no administrator is needed: the program goes to
+//! %LOCALAPPDATA%\Programs\Sharecrab, a Start menu shortcut (and a desktop one if wanted) is made, and
+//! it is listed in Settings › Apps (and "Add or remove programs") with an uninstaller.
 //! (Only the helper for hotkeys over administrator programs needs one, once: see adminkeys in native.rs.)
 //!
 //! Uninstalling puts back what Sharecrab changed in Windows: starting with Windows is taken off,
@@ -696,6 +696,10 @@ pub fn update(p: &Places, from: &Path, args: &[&str], up: impl FnOnce()) -> Upda
 pub fn finish_update() {
     let p = Places::standard();
     takeover::finish(&Taking { p: &p, exe: p.exe(), from: Path::new("") });
+    // What a setup unpacked and couldn't delete, as after a power cut. (One that waits is unpacked already.)
+    if crate::updates::pending().is_none() {
+        sharecrab_swap::clean_unpacked(&std::env::temp_dir(), None);
+    }
 }
 
 /// How the setup of a release is named: before its version and after it.
@@ -767,6 +771,7 @@ pub fn uninstall(p: &Places, remove_data: bool) -> Result<Vec<String>, String> {
         }
     }
     let _ = std::fs::remove_dir(&cache);
+    sharecrab_swap::clean_unpacked(&std::env::temp_dir(), None);
     // (Always: it can be read again, and nobody would remove the text of a picture that's deleted later.)
     if let Err(e) = crate::textindex::Index::new().remove() {
         done.push(format!("The text that was read in pictures couldn't be deleted ({e}): it is in text.jsonl in %LOCALAPPDATA%\\Sharecrab"));

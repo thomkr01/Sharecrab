@@ -6,7 +6,7 @@ Sharecrab itself is under the GNU General Public License, version 3 ([LICENSE](L
 Parts of Sharecrab are adapted from [ShareX](https://github.com/ShareX/ShareX), Copyright (c) 2007-2026 ShareX Team, under the GNU General Public License.
 Each library keeps its own licence. Where a library has a choice of licences, "OR" is between them.
 
-## Libraries (606)
+## Libraries (607)
 
 | Library | Version | Licence | Copyright |
 |---|---|---|---|
@@ -266,6 +266,7 @@ Each library keeps its own licence. Where a library has a choice of licences, "O
 | [lyon_geom](https://github.com/nical/lyon) | 1.0.20 | MIT OR Apache-2.0 | The authors of lyon_geom |
 | [lyon_path](https://github.com/nical/lyon) | 1.0.19 | MIT OR Apache-2.0 | The authors of lyon_path |
 | [lz4_flex](https://github.com/pseitz/lz4_flex) | 0.11.7 | MIT | Copyright (c) 2020 Pascal Seitz |
+| [lzma-rust2](https://github.com/hasenbanck/lzma-rust2/) | 0.26.1 | Apache-2.0 | The authors of lzma-rust2 |
 | [macro_rules_attribute](https://github.com/danielhenrymantilla/macro_rules_attribute-rs) | 0.2.3 | Apache-2.0 OR MIT OR Zlib | Copyright (c) 2019 Daniel Henry-Mantilla |
 | [macro_rules_attribute-proc_macro](https://github.com/danielhenrymantilla/macro_rules_attribute-rs) | 0.2.3 | Apache-2.0 OR MIT OR Zlib | Copyright (c) 2019 Daniel Henry-Mantilla |
 | [md-5](https://github.com/RustCrypto/hashes) | 0.11.0 | MIT OR Apache-2.0 | Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare |

@@ -110,6 +110,21 @@ pub fn insist<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
 }
 
+/// The folders for temporary files that a setup unpacks Sharecrab into: this, then the first 16 digits of
+/// the program's SHA-256.
+pub const UNPACKED: &str = "Sharecrab-Setup-";
+
+/// Deletes the folders that setups left, except `keep`. (A program that runs can't be deleted.)
+pub fn clean_unpacked(temporary: &Path, keep: Option<&Path>) {
+    for folder in fs::read_dir(temporary).into_iter().flatten().flatten() {
+        let name = folder.file_name();
+        let sum = name.to_str().and_then(|name| name.strip_prefix(UNPACKED));
+        if sum.is_some_and(|sum| sum.len() == 16 && sum.bytes().all(|c| c.is_ascii_hexdigit())) && Some(&*folder.path()) != keep {
+            let _ = fs::remove_dir_all(folder.path());
+        }
+    }
+}
+
 fn held(error: &Error) -> bool {
     // Windows: access denied (also for a program that still runs), sharing violation, lock violation
     // and a file with an open picture of itself in memory.
@@ -166,6 +181,22 @@ mod tests {
 
     fn some(s: &str) -> Option<String> {
         Some(s.into())
+    }
+
+    #[test]
+    fn only_what_setups_left_goes() {
+        let (folder, _) = place("unpacked");
+        let [own, other, not_ours, short] = ["Sharecrab-Setup-0123456789abcdef", "Sharecrab-Setup-1123456789abcdef", "Sharecrab-Setup-my-own-pictures", "Sharecrab-Setup-1"].map(|name| {
+            let one = folder.join(name);
+            fs::create_dir(&one).unwrap();
+            fs::write(one.join("Setup.exe"), "x").unwrap();
+            one
+        });
+        clean_unpacked(&folder, Some(&own));
+        assert!(!other.exists() && [&own, &not_ours, &short].iter().all(|one| one.join("Setup.exe").exists()));
+        clean_unpacked(&folder, None);
+        assert!(!own.exists() && not_ours.exists() && short.exists());
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! Gives the Windows program its name, publisher and icon, so it shows as "Sharecrab" (not
 //! "sharecrab.exe") in Task Manager's Startup apps, Explorer and the taskbar.
 
+#[path = "build/resources.rs"]
+mod resources;
+
 /// Days since 1970-01-01 → (year, month, day) (Howard Hinnant's civil_from_days).
 fn civil(z: i64) -> (i64, u32, u32) {
     let z = z + 719468;
@@ -20,7 +23,7 @@ fn licences() {
     // One list for both systems. The first build gets the other system's libraries for it (they
     // aren't compiled).
     let tree = std::process::Command::new(std::env::var("CARGO").unwrap())
-        .args(["tree", "--locked", "--all-features", "--target", "x86_64-pc-windows-msvc", "--target", "x86_64-unknown-linux-gnu", "-e", "normal,build", "--prefix", "none", "--no-dedupe", "-f", "{p}|{l}"])
+        .args(["tree", "--locked", "-p", "sharecrab", "-p", "sharecrab-setup", "--all-features", "--target", "x86_64-pc-windows-msvc", "--target", "x86_64-unknown-linux-gnu", "-e", "normal,build", "--prefix", "none", "--no-dedupe", "-f", "{p}|{l}"])
         .output()
         .expect("cargo tree couldn't start");
     assert!(tree.status.success(), "cargo tree: {}", String::from_utf8_lossy(&tree.stderr));
@@ -90,50 +93,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    println!("cargo:rerun-if-changed=assets/brand/icon.ico");
     // The test build ("dev" profile) is named DevSharecrab; the release build, which the installer
     // installs, stays Sharecrab.
     let name = if std::env::var("PROFILE").as_deref() == Ok("release") { "Sharecrab" } else { "DevSharecrab" };
-    let mut res = winresource::WindowsResource::new();
-    // The version in the file's properties: the one the program shows (main.rs, `VERSION`), not
-    // Cargo.toml's, which stays as it is from release to release.
-    let version = std::env::var("SHARECRAB_VERSION").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap());
-    // As four numbers too: "v1.2.3" and "1.2-beta4" give 1.2.3.0 and 1.2.0.0.
-    let mut numbers = version.trim_start_matches('v').split('-').next().unwrap_or_default().split('.').map(|n| n.parse::<u16>().unwrap_or(0));
-    let numbers = (0..4).fold(0, |all, _| all << 16 | u64::from(numbers.next().unwrap_or(0)));
-    for of in [winresource::VersionInfo::FILEVERSION, winresource::VersionInfo::PRODUCTVERSION] {
-        res.set_version_info(of, numbers);
-    }
-    // GPUI imports TaskDialogIndirect from Windows Common Controls v6. Every screen's own scale.
-    let manifest = out.join("Sharecrab.manifest");
-    std::fs::write(&manifest, r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <dependency>
-    <dependentAssembly>
-      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls"
-        version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
-    </dependentAssembly>
-  </dependency>
-  <application xmlns="urn:schemas-microsoft-com:asm.v3">
-    <windowsSettings>
-      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
-    </windowsSettings>
-  </application>
-</assembly>
-"#).expect("Could not write the Windows application manifest");
-    res.set_manifest_file(manifest.to_str().unwrap())
-        .set_icon("assets/brand/icon.ico")
-        .set("FileVersion", &version)
-        .set("ProductVersion", &version)
-        .set("FileDescription", name)
-        .set("ProductName", name)
-        .set("CompanyName", "Sharecrab")
-        .set("LegalCopyright", "Sharecrab")
-        .set("OriginalFilename", "sharecrab.exe")
-        // Number 2: the name that the key helper gets when it is set up (native.rs, `give_name`).
-        .append_rc_content(&format!(
-            r#"2 VERSIONINFO
+    // Number 2: the name that the key helper gets when it is set up (native.rs, `give_name`).
+    let helper = format!(
+        r#"2 VERSIONINFO
 BEGIN
 BLOCK "StringFileInfo" BEGIN BLOCK "000004b0" BEGIN
 VALUE "FileDescription", "{name} hotkey helper"
@@ -143,6 +108,6 @@ END END
 BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x0, 0x04b0 END
 END
 "#
-        ));
-    res.compile().expect("Failed to embed the required Windows manifest and resources");
+    );
+    resources::add(name, "sharecrab.exe", "assets/brand/icon.ico", &helper);
 }

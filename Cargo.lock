@@ -2874,6 +2874,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13591d77a9b6d941f7e6fcade7f9dfd9e801308752bde50c0a9bb5852778c22c"
 
 [[package]]
+name = "lzma-rust2"
+version = "0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+
+[[package]]
 name = "mac-notification-sys"
 version = "0.6.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4852,6 +4858,17 @@ dependencies = [
  "raw-window-handle",
  "sharecrab-linux",
  "uuid",
+]
+
+[[package]]
+name = "sharecrab-setup"
+version = "0.1.0"
+dependencies = [
+ "lzma-rust2",
+ "sha2",
+ "sharecrab-swap",
+ "windows-sys 0.60.2",
+ "winresource",
 ]
 
 [[package]]
