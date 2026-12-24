@@ -2,8 +2,11 @@
 //! place of a picture inside its cluster (a part of the file, with its own time). The reader then goes
 //! straight there without reading the cluster's time, and can land seconds too late. Without these
 //! places it reads the cluster from its start.
+//!
+//! A file that was cut off ends before it says. The reader takes no such file, so it's told that the size
+//! isn't known, and nothing of parts that are missing.
 
-use crate::marks::{elements, find, inside, uint, CLUSTER, CUES, HEADER};
+use crate::marks::{elements, find, inside, number, uint, CLUSTER, CUES, HEADER, SEGMENT};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -20,29 +23,68 @@ pub struct Source {
     file: File,
     long: u64,
     at: u64,
-    /// Where the ids of those places are, in order.
-    places: Vec<u64>,
+    /// The bytes that are read as others, in order.
+    others: Vec<(u64, u8)>,
 }
 
 impl Source {
     pub fn open(path: &Path) -> io::Result<Source> {
         let file = File::open(path)?;
         let long = file.metadata()?.len();
-        Ok(Source { file, long, at: 0, places: places(path).unwrap_or_default() })
+        let mut others: Vec<_> = [places(path), size(path, long), missing(path, long)].into_iter().flatten().flatten().collect();
+        others.sort_unstable();
+        Ok(Source { file, long, at: 0, others })
     }
 }
 
+/// Whether a file ends before it says.
+pub fn was_cut(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| size(path, m.len()).is_some())
+}
+
+/// The size of everything as one that isn't known, when the file ends before that.
+fn size(path: &Path, long: u64) -> Option<Vec<(u64, u8)>> {
+    let mut head = find(path, 0, &[], |id, _| id == HEADER)?;
+    let at = head.at.checked_add(head.size)?;
+    let mut start = Vec::new();
+    head.file.seek(SeekFrom::Start(at)).ok()?;
+    head.file.take(12).read_to_end(&mut start).ok()?;
+    let (_, id) = number(&start, true).filter(|n| n.0 == u64::from(SEGMENT))?;
+    let (size, bytes) = number(&start[id..], false)?;
+    let at = at + id as u64;
+    let ends = (at + bytes as u64).saturating_add(size);
+    (ends > long).then(|| (0..bytes).map(|n| (at + n as u64, if n == 0 { 0xFF >> (bytes - 1) } else { 0xFF })).collect())
+}
+
+/// The file's list of its parts, with its place and what the places in it are counted from.
+fn list(path: &Path) -> Option<(Vec<u8>, u64, u64)> {
+    let segment = find(path, 0, &[], |id, _| id != HEADER)?.start;
+    let found = find(path, 0, &[], |id, _| [SEEK_HEAD, CLUSTER].contains(&id)).filter(|f| f.id == SEEK_HEAD)?;
+    let mut list = Vec::new();
+    found.file.take(found.size.min(1 << 16)).read_to_end(&mut list).ok()?;
+    Some((list, found.at, segment))
+}
+
+/// The names of parts in that list that would come after the end, or end there.
+fn missing(path: &Path, long: u64) -> Option<Vec<(u64, u8)>> {
+    let (list, at, segment) = list(path)?;
+    let name = |part| {
+        let there = segment.saturating_add(uint(part, 0x53AC)?);
+        let whole = there < long && find(path, there, &[], |_, _| true).is_none_or(|f| f.at.saturating_add(f.size) <= long);
+        let id = inside(part, 0x53AB).filter(|id| !whole && !id.is_empty())?;
+        Some((at + (id.as_ptr() as usize - list.as_ptr() as usize) as u64, VOID))
+    };
+    Some(elements(&list).filter_map(|e| name(e.1)).collect())
+}
+
 /// The ids of all exact places in a file's index. None: it has no index, or isn't an MKV.
-fn places(path: &Path) -> Option<Vec<u64>> {
+fn places(path: &Path) -> Option<Vec<(u64, u8)>> {
     let cues = |id, _: &[u8]| id == CUES;
     // Before the pictures, or where the file's list of its parts says.
     let (mut file, at, long) = match find(path, 0, &[], |id, _| [CUES, CLUSTER].contains(&id)) {
         Some(found) if found.id == CUES => (found.file, found.at, found.size),
         _ => {
-            let segment = find(path, 0, &[], |id, _| id != HEADER)?.start;
-            let mut list = Vec::new();
-            let found = find(path, 0, &[], |id, _| [SEEK_HEAD, CLUSTER].contains(&id)).filter(|f| f.id == SEEK_HEAD)?;
-            found.file.take(found.size.min(1 << 16)).read_to_end(&mut list).ok()?;
+            let (list, _, segment) = list(path)?;
             let there = elements(&list).find(|e| inside(e.1, 0x53AB) == Some(&CUES.to_be_bytes())).and_then(|e| uint(e.1, 0x53AC))?;
             let found = find(path, segment.checked_add(there)?, &[], cues)?;
             (found.file, found.at, found.size)
@@ -58,7 +100,7 @@ fn places(path: &Path) -> Option<Vec<u64>> {
             let mut id = place(track);
             for (kind, body) in elements(track) {
                 if kind == INSIDE {
-                    ids.push(id);
+                    ids.push((id, VOID));
                 }
                 id = place(body) + body.len() as u64;
             }
@@ -71,9 +113,9 @@ impl Read for Source {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         let read = self.file.read(into)?;
         let end = self.at + read as u64;
-        let first = self.places.partition_point(|p| *p < self.at);
-        for p in self.places[first..].iter().take_while(|p| **p < end) {
-            into[(p - self.at) as usize] = VOID;
+        let first = self.others.partition_point(|o| o.0 < self.at);
+        for (at, byte) in self.others[first..].iter().take_while(|o| o.0 < end) {
+            into[(at - self.at) as usize] = *byte;
         }
         self.at = end;
         Ok(read)
@@ -127,6 +169,27 @@ mod tests {
         let to = temp("cues").with_extension("mkv");
         std::fs::write(&to, [el(0x1A45_DFA3, &el(0x4282, b"matroska")), el(0x1853_8067, &body)].concat()).unwrap();
         to
+    }
+
+    /// A file that was cut off, with its index behind that: all its whole pictures are read.
+    #[test]
+    fn a_file_that_was_cut_off_is_read() {
+        let to = file(false, 1);
+        let whole = std::fs::read(&to).unwrap();
+        let pictures = || {
+            let mut reader = playback::reader(&to).unwrap();
+            std::iter::from_fn(|| reader.next_packet().ok().flatten()).map(|p| p.data[0]).collect::<Vec<_>>()
+        };
+        assert_eq!(pictures(), (0..30).collect::<Vec<_>>());
+        // (In the middle of the index.)
+        std::fs::write(&to, &whole[..whole.len() - 3]).unwrap();
+        assert_eq!(pictures(), (0..30).collect::<Vec<_>>());
+        // (In the middle of the picture with this number.)
+        let there = whole.windows(3).position(|d| d == [22; 3]).unwrap();
+        std::fs::write(&to, &whole[..=there]).unwrap();
+        assert_eq!(pictures(), (0..22).collect::<Vec<_>>());
+        assert_eq!(crate::matroska::length(&to), Some(11.));
+        std::fs::remove_file(to).unwrap();
     }
 
     /// The number of a picture is its time in half seconds, whichever way it's reached.

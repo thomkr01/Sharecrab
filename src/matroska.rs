@@ -48,11 +48,11 @@ pub fn part_ext(path: &Path) -> &'static str {
     if webm { "webm" } else { "mkv" }
 }
 
-/// How long a file is in seconds, when it says. Otherwise it's read to its last picture.
+/// How long a file is in seconds, when it says. Otherwise, or when it was cut off, it's read to its last picture.
 pub fn length(path: &Path) -> Option<f64> {
     let mut blocks = Blocks::open(path)?;
     let step = blocks.scale as f64 / 1e9;
-    if let Some(said) = float(&blocks.info, LENGTH).filter(|l| *l > 0.) {
+    if let Some(said) = float(&blocks.info, LENGTH).filter(|l| *l > 0. && l.is_finite() && !crate::mkvcues::was_cut(path)) {
         return Some(said * step);
     }
     let mut end = End::new(&blocks);

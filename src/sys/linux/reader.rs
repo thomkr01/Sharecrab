@@ -850,8 +850,8 @@ pub fn facts(path: &Path) -> Option<Facts> {
         }
     }
     times.sort_unstable();
-    // (Files that a browser recorded don't say how long they are.)
-    let length = said.or_else(|| crate::matroska::length(path).map(|l| (l * SECOND as f64) as i64)).unwrap_or(0);
+    // (Files that a browser recorded don't say how long they are, and one that was cut off is shorter than it says.)
+    let length = crate::matroska::length(path).map(|l| (l * SECOND as f64) as i64).or(said).unwrap_or(0);
     // (Times are whole milliseconds there: the mean of many is closer.)
     let common = most(times.windows(2).map(|t| t[1] - t[0]));
     let like: Vec<i64> = common.map(|c| times.windows(2).map(|t| t[1] - t[0]).filter(|d| (d - c).abs() <= 10_000).collect()).unwrap_or_default();

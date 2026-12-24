@@ -1025,7 +1025,12 @@ pub(crate) mod playback {
             Ok(emit(pts, picture))
         };
         // The callback for progress also services cancellation while seeking.
-        while let Some(packet) = reader.next_packet().map_err(|e| e.to_string())? {
+        let mut next = || match reader.next_packet() {
+            // (A file that was cut off ends there.)
+            Err(symphonia::core::errors::Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+            read => read.map_err(|e| e.to_string()),
+        };
+        while let Some(packet) = next()? {
             if packet.track_id == id {
                 keyed = keyed || is_key(&packet.data, length);
                 if !keyed {
