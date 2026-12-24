@@ -29,7 +29,7 @@ impl App {
                 }
             }
             // The setup of an update waits for this.
-            if std::env::args().any(|a| a == "--after-update") {
+            if std::env::args_os().any(|a| a == "--after-update") {
                 crate::updates::only_setup(crate::updates::UP);
             }
         });

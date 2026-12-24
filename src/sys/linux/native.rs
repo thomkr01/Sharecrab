@@ -140,7 +140,6 @@ pub fn signal_existing_instance(_wake: bool) -> bool {
         }
     }
     match instance::claim(NAMES[NAME], &args, |args| {
-        let args: Vec<String> = args.into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
         started_again(&args);
     }) {
         Ok(Some(only)) => *lock(&ONLY) = Some(only),
@@ -191,19 +190,22 @@ pub fn end_running() -> bool {
 }
 
 /// What later starts asked for while this one was still starting.
-static EARLY: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
+static EARLY: Mutex<Vec<Vec<std::ffi::OsString>>> = Mutex::new(Vec::new());
 
-fn started_again(args: &[String]) {
+fn started_again(args: &[std::ffi::OsString]) {
     let mut early = lock(&EARLY);
     if SHARED.get().is_none() {
         return early.push(args.to_vec());
     }
     drop(early);
+    // (A file keeps its own name: that needn't be text.)
+    let file = args.iter().position(|a| a == "--edit").and_then(|i| args.get(i + 1));
+    let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     if args.iter().any(|a| a == "--quit") {
         exit_now();
-    } else if let Some(action) = asked_action(args) {
+    } else if let Some(action) = asked_action(&args) {
         run(action, false);
-    } else if let Some(p) = args.iter().position(|a| a == "--edit").and_then(|i| args.get(i + 1)) {
+    } else if let Some(p) = file {
         if let Some(shared) = SHARED.get() {
             shared.send(Event::EditFile(p.into()));
         }

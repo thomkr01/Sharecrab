@@ -242,7 +242,8 @@ fn main() -> Ended {
         return Ok(());
     }
     trace("process started");
-    let args: Vec<String> = std::env::args().collect();
+    // (A name can be in letters that no text can have.)
+    let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
     // `--compare <report.md> [--start-sharex]`: run the ShareX comparison and write the report.
     // The test build only (not part of what's published).
     #[cfg(windows)]
@@ -371,7 +372,7 @@ fn main() -> Ended {
     applog::line("Sharecrab starting.");
     applog::line(&format!("Version: {}", crate::VERSION));
     applog::line(&format!("Build: {}", if cfg!(debug_assertions) { "Debug" } else { "Release" }));
-    applog::line(&format!("Command line: {}", std::env::args().collect::<Vec<_>>().join(" ")));
+    applog::line(&format!("Command line: {}", args.join(" ")));
     applog::line(&format!("Personal path: {}", settings::data_dir().display()));
     applog::line(&format!("Operating system: {}", applog::system_name()));
     trace("settings loaded");

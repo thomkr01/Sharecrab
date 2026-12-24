@@ -118,7 +118,7 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
 fn not_opened(why: &impl std::fmt::Display) {
     crate::applog::line(&format!("Error: the window couldn't be opened: {why}"));
     // An update that watches this start puts the version from before back.
-    if std::env::args().any(|a| a == "--after-update") {
+    if std::env::args_os().any(|a| a == "--after-update") {
         std::process::exit(1);
     }
 }

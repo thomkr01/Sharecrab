@@ -357,7 +357,7 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
     }
     let hidden = matches!(opens, Opens::Hidden);
     app.update(cx, |app, cx| app.begin(!hidden, cx));
-    if std::env::args().any(|a| a == "--after-update") {
+    if std::env::args_os().any(|a| a == "--after-update") {
         // The update waits for this, and then that the window's loop has run for a second.
         cx.spawn(async move |cx| {
             if hidden {
