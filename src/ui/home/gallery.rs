@@ -117,7 +117,9 @@ impl App {
         let keys = row()
             .items_start()
             .gap(px(28.0))
-            .w(px(wide))
+            // Wider where a name needs it.
+            .min_w(px(wide))
+            .max_w_full()
             .p(px(SPACE_XXL))
             .rounded(px(ROUND_LARGE))
             .bg(p.tile)
