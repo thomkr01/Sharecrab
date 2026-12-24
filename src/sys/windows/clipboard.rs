@@ -6,6 +6,11 @@ pub fn text(text: &str) -> Result<(), String> {
     arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).map_err(|e| e.to_string())
 }
 
+/// (Windows has one way for all: `text`.)
+pub fn text_of_window(_: &str, _: &mut gpui::App) -> bool {
+    false
+}
+
 /// The file itself, ready to paste into a folder.
 pub fn file(file: &Path) -> Result<(), String> {
     arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[file])).map_err(|e| e.to_string())

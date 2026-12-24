@@ -2219,7 +2219,7 @@ impl Editor {
         }
         let words = self.one_text().map(|t| {
             let t = t.to_string();
-            let copy: Act = Rc::new(move |_, _| { crate::tasks::copy_text(&t); });
+            let copy: Act = Rc::new(move |_, cx| { crate::icons::copy_words(&t, cx); });
             [item(true, "Edit text", "Enter", |e| e.edit_text(e.selected[0])), line(true, "Copy the words", "", copy)]
         });
         let on = self.menu_at.and_then(|p| self.handle_at(self.to_screen(p)));

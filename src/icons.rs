@@ -3029,6 +3029,11 @@ fn word_end(t: &str, i: usize) -> usize {
     t.len()
 }
 
+/// Selected text to the clipboard. False: it isn't there, so it must not be cut.
+pub fn copy_words(text: &str, cx: &mut App) -> bool {
+    crate::tasks::copy_text(text) || crate::sys::clipboard::text_of_window(text, cx)
+}
+
 impl FieldState {
     fn caret(&self) -> usize {
         if self.reversed { self.sel.start } else { self.sel.end }
@@ -3167,8 +3172,8 @@ impl FieldState {
             }
             "c" | "x" if ctrl => {
                 if !self.sel.is_empty() && !self.password {
-                    crate::tasks::copy_text(&self.text[self.sel.clone()]);
-                    if k.key == "x" {
+                    let copied = copy_words(&self.text[self.sel.clone()], cx);
+                    if copied && k.key == "x" {
                         self.put(self.sel.clone(), "", window, cx);
                     }
                 }

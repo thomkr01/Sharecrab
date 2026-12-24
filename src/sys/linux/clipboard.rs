@@ -7,6 +7,13 @@ pub fn text(text: &str) -> Result<(), String> {
     copied(|program| clipboard::copy_text(program, text))
 }
 
+/// The way of a desktop that takes it only from the window in use, and only while that is there: without
+/// data control and an X server, `text` has no other.
+pub fn text_of_window(text: &str, cx: &mut gpui::App) -> bool {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into()));
+    true
+}
+
 /// The file itself, ready to paste into a folder.
 pub fn file(file: &Path) -> Result<(), String> {
     copied(|program| clipboard::copy_file(program, file))
