@@ -129,6 +129,12 @@ impl Tool {
         }
     }
 
+    /// Whether it can work on this file (or folder).
+    fn fits(self, file: &Path) -> bool {
+        let takes = self.takes();
+        file.is_dir() == (self == Tool::FolderList) && (self == Tool::FolderList || takes.is_empty() || file.extension().is_some_and(|e| takes.iter().any(|t| e.eq_ignore_ascii_case(t))))
+    }
+
     /// What it works on, as in "Pick a video".
     pub(crate) fn takes_name(self) -> &'static str {
         if self.video() {
@@ -408,7 +414,7 @@ impl ToolPage {
         card_box().child(row().gap(px(CARD_GAP)).child(card_head(self.tool.icon(), self.tool.label(), self.tool.about())).child(which))
     }
 
-    /// Another tool; what the last one made goes from the page.
+    /// Another tool; what the last one made goes from the page, and the files that it can't work on.
     pub fn set_tool(&mut self, tool: Tool) {
         if self.tool == tool {
             return;
@@ -417,6 +423,11 @@ impl ToolPage {
         if let Ok(mut d) = self.done.lock() {
             if !d.running {
                 *d = Outcome::default();
+        // (Those tools have none, and the files wait for the next one.)
+        if !tool.no_files() {
+            self.files.retain(|f| tool.fits(f));
+            self.keep_one();
+        }
             }
         }
     }
@@ -1226,7 +1237,8 @@ mod tests {
         assert_eq!(d.error, None);
         assert_eq!(image::image_dimensions(&d.files[0]).unwrap(), (20, 10));
         assert!(from.exists());
-        // A tool for one file keeps only the last one given.
+        // Another tool lets go of what it can't work on.
+        let (video, folder) = (dir.join("v.MP4"), dir.clone());
         drop(d);
         t.tool = Tool::Hash;
         t.add_files([dir.join("b.png")]);
@@ -1234,3 +1246,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+        let mut fit = |tool, files: &[&PathBuf]| {
+            t.set_tool(Tool::Colour);
+            t.set_files(files.iter().map(|f| f.to_path_buf()).collect());
+            t.set_tool(tool);
+            t.files.clone()
+        };
+        assert!(fit(Tool::VideoGif, &[&from]).is_empty() && fit(Tool::GifTrim, &[&from]).is_empty());
+        assert_eq!(fit(Tool::VideoSheet, &[&from, &video, &video]), [video.clone()]);
+        assert_eq!(fit(Tool::Convert, &[&from, &video, &folder]), [from.clone()]);
+        assert_eq!(fit(Tool::FolderList, &[&from, &folder]), [folder.clone()]);
+        assert_eq!(fit(Tool::Hash, &[&folder, &video]), [video.clone()]);
+        assert_eq!(fit(Tool::Clipboard, &[&from]), [from.clone()]);
+        // A tool for one file keeps only the last one given.

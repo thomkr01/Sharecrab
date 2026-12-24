@@ -357,11 +357,11 @@ impl App {
                     settings::Action::OpenEditor if self.editor.is_some() => self.show_editor(cx),
                     settings::Action::OpenEditor => home::pick_picture(cx, App::open_editor_file),
                     settings::Action::BorderlessPicker => {
-                        self.tool_page.tool = crate::toolpage::Tool::Borderless;
+                        self.tool_page.set_tool(crate::toolpage::Tool::Borderless);
                         self.go(Page::Tools);
                     }
                     settings::Action::VideoConverter => {
-                        self.tool_page.tool = crate::toolpage::Tool::VideoConvert;
+                        self.tool_page.set_tool(crate::toolpage::Tool::VideoConvert);
                         self.go(Page::Tools);
                     }
                     _ => self.go(Page::Tools),

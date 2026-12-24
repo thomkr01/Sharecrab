@@ -310,7 +310,7 @@ impl App {
                 return Mi::Nothing;
             }
             line(cx, label, move |app, _| {
-                app.tool_page.tool = t;
+                app.tool_page.set_tool(t);
                 app.go(Page::Tools);
             })
         };
