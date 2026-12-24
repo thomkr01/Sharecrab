@@ -701,10 +701,12 @@ pub fn pending_in(dir: &Path, own: &str) -> Option<(String, PathBuf)> {
 }
 
 pub fn pending() -> Option<String> {
+    // (Not between a new setup and its fingerprint.)
+    let _one = CHOOSING.lock();
     can_self_update().then(|| pending_in(&folder(), &shown_version()).map(|(v, _)| v)).flatten()
 }
 
-/// Held while a downloaded setup is chosen and started, and while older ones are deleted.
+/// Held while a downloaded setup is saved, chosen or started, and while older ones are deleted.
 static CHOOSING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Delete the downloaded setups of other releases than `version`: its setup is here now. (Windows
@@ -920,8 +922,11 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
     }
     crate::applog::line(&format!("Update {} SHA-256 checked: {got}", r.version));
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    std::fs::write(&to, &bytes).map_err(|e| e.to_string())?;
-    std::fs::write(&sum_file, sha256_hex(&bytes)).map_err(|e| e.to_string())?;
+    {
+        let _one = CHOOSING.lock();
+        std::fs::write(&to, &bytes).map_err(|e| e.to_string())?;
+        std::fs::write(&sum_file, sha256_hex(&bytes)).map_err(|e| e.to_string())?;
+    }
     drop_others(dir, &r.version);
     Ok(to)
 }
