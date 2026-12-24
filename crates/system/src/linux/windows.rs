@@ -82,25 +82,28 @@ pub fn front() -> Result<Option<Place>> {
     Ok(Desktop::new()?.front()?.map(|(_, place, _)| place))
 }
 
-/// The lower right corner of what panels leave free on this screen of an X server.
-pub fn free_corner(screen: &Place) -> (i32, i32) {
-    let (right, bottom) = (
-        screen.x + screen.width as i32,
-        screen.y + screen.height as i32,
-    );
+/// What panels leave free of this screen of an X server.
+pub fn free(screen: &Place) -> Place {
     // One area for all screens together: a panel between two screens is not told.
     let free = Desktop::new().and_then(|desk| desk.numbers(desk.root, "_NET_WORKAREA"));
     match free.as_deref() {
         Ok(&[x, y, width, height, ..]) => {
-            let (free_right, free_bottom) = ((x + width) as i32, (y + height) as i32);
-            let on_it = free_right > screen.x && free_bottom > screen.y;
-            if on_it {
-                (right.min(free_right), bottom.min(free_bottom))
+            let left = screen.x.max(x as i32);
+            let top = screen.y.max(y as i32);
+            let right = (screen.x + screen.width as i32).min((x + width) as i32);
+            let bottom = (screen.y + screen.height as i32).min((y + height) as i32);
+            if right > left && bottom > top {
+                Place {
+                    x: left,
+                    y: top,
+                    width: (right - left) as u32,
+                    height: (bottom - top) as u32,
+                }
             } else {
-                (right, bottom)
+                *screen
             }
         }
-        _ => (right, bottom),
+        _ => *screen,
     }
 }
 

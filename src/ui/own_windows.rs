@@ -38,7 +38,7 @@ pub(super) fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32)
     }
     OPENING.with_borrow_mut(|o| o.push(title.clone()));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, gpui::size(px(w), px(h)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(window::middle(gpui::size(px(w), px(h)), cx))),
         titlebar: Some(TitlebarOptions { title: Some(title.clone().into()), ..Default::default() }),
         // Made hidden, then put in its place.
         focus: false,

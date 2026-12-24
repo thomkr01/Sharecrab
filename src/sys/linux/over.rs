@@ -55,7 +55,7 @@ fn screens(cx: &App) -> Vec<On> {
     all.unwrap_or_default().into_iter().map(|screen| On { display: display(&screen), screen }).collect()
 }
 
-fn holds(screen: &Screen, (x, y): (i32, i32)) -> bool {
+pub fn holds(screen: &Screen, (x, y): (i32, i32)) -> bool {
     let p = &screen.place;
     x >= p.x && y >= p.y && x < p.x + p.width as i32 && y < p.y + p.height as i32
 }

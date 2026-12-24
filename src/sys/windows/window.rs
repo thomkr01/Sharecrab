@@ -303,6 +303,11 @@ unsafe extern "system" fn asks_at_sign_out(w: windows_sys::Win32::Foundation::HW
 /// (Windows are reached directly here.)
 pub fn start(_: &mut gpui::App) {}
 
+/// Where a new window of this size is made. (`center_sized` puts it in its place, before it's shown.)
+pub fn middle(size: gpui::Size<gpui::Pixels>, cx: &gpui::App) -> gpui::Bounds<gpui::Pixels> {
+    gpui::Bounds::centered(None, size, cx)
+}
+
 /// These options with what the desktop wants to know.
 pub fn for_desktop(options: gpui::WindowOptions) -> gpui::WindowOptions {
     options

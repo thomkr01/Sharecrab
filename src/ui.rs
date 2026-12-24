@@ -16,7 +16,7 @@ pub(crate) use crate::sys::window::{hwnd_of, raise_window, show_sized, style_tit
 use crate::tasks::{self, Event, Shared};
 use crate::thumbs::Thumbs;
 use gpui::{
-    div, prelude::*, px, AnyElement, AnyWindowHandle, App as Cx, Bounds, Context, Div, ElementId, Entity, ExternalPaths, FocusHandle, MouseButton, NavigationDirection, SharedString, Stateful, TitlebarOptions, Window, WindowBounds,
+    div, prelude::*, px, AnyElement, AnyWindowHandle, App as Cx, Context, Div, ElementId, Entity, ExternalPaths, FocusHandle, MouseButton, NavigationDirection, SharedString, Stateful, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
 };
 use std::path::{Path, PathBuf};
@@ -298,7 +298,7 @@ pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option
 fn main_window((w, h): (f32, f32), own_bar: bool, cx: &mut Cx) -> WindowOptions {
     let least = titlebar::with_bar((560.0, 380.0), own_bar);
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, gpui::size(px(w), px(h)), cx))),
+        window_bounds: Some(WindowBounds::Windowed(window::middle(gpui::size(px(w), px(h)), cx))),
         titlebar: Some(TitlebarOptions { title: Some(crate::APP_NAME.into()), appears_transparent: own_bar, ..Default::default() }),
         // Made hidden, then put in its place.
         focus: false,

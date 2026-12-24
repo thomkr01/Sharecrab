@@ -14,6 +14,7 @@ use crate::{FILLS_SCREEN, Place, Seen};
 
 const NAME: &[u8] = b"i3-ipc";
 const RUN: u32 = 0;
+const WORKSPACES: u32 = 1;
 const OUTPUTS: u32 = 3;
 pub const TREE: u32 = 4;
 /// Sway answers at once.
@@ -62,6 +63,13 @@ pub fn screen() -> Result<String> {
     let focused = list(&outputs).iter().find(|output| is(output, "focused"));
     let name = focused.and_then(|output| output["name"].as_str());
     Ok(name.context("Sway works on no screen")?.to_owned())
+}
+
+/// What the bars leave free of that screen.
+pub fn free() -> Result<Place> {
+    let workspaces = ask(WORKSPACES, "")?;
+    let focused = list(&workspaces).iter().find(|one| is(one, "focused"));
+    Ok(place(&focused.context("Sway has no workspace")?["rect"]))
 }
 
 /// The windows that are shown, the front one first.

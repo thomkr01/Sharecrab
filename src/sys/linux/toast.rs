@@ -96,7 +96,8 @@ async fn run(this: u32, img: RgbaImage, on_click: Box<dyn Fn() + Send>, cx: &mut
         let toast = over::open("Sharecrab capture", Spot::At(pointed.map_or_else(sharecrab_linux::windows::pointer, Ok)?), TakesKeys::Never, |_| size(px(8.0), px(8.0)), cx, made).await?;
         let wanted = toast.update(cx, |toast, window, _| toast.size(over::pixels(window)))?;
         over::put(toast.into(), pointed, move |_| wanted, cx, |screen, size, k| {
-            let (right, bottom) = sharecrab_linux::windows::free_corner(&screen.place);
+            let free = sharecrab_linux::windows::free(&screen.place);
+            let (right, bottom) = (free.x + free.width as i32, free.y + free.height as i32);
             (right as f32 - (f32::from(size.width) + MARGIN) * k, bottom as f32 - (f32::from(size.height) + MARGIN) * k)
         })
         .await?;

@@ -53,6 +53,12 @@ pub(super) fn can_follow() -> bool {
     way() == Some(Way::Kde) || cursor::can()
 }
 
+/// What panels leave free of the screen where a new window opens. Only for Sway: other Wayland
+/// desktops keep the title bar of a large window on the screen themselves.
+pub fn free() -> Option<Place> {
+    (way() == Some(Way::Sway)).then(sway::free)?.ok()
+}
+
 /// The windows that the person sees, the front one first.
 pub fn windows() -> Result<Vec<Seen>> {
     match way().context(NOBODY)? {

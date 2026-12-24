@@ -1114,7 +1114,7 @@ pub(crate) mod viewer {
     //! own. That one never starts a second tray host, runs setup, or changes startup or hotkey preferences.
     use crate::icons::{close_popup, geo::Color32, icon, lit, menu_open, mouse_used, pal, text_font, Fitted, Room, Tipped, BODY};
     use gpui::{
-        div, img, prelude::*, px, rgb, size, App, Bounds, Context, ObjectFit, RenderImage,
+        div, img, prelude::*, px, rgb, size, App, Context, ObjectFit, RenderImage,
         StyledImage, Window, WindowBounds, WindowOptions,
     };
     use super::{on_screen, profile, LIMIT};
@@ -3074,7 +3074,7 @@ pub(crate) mod viewer {
             })
             .detach();
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx))),
+                window_bounds: Some(WindowBounds::Windowed(crate::sys::window::middle(size(px(SIZE.0), px(SIZE.1)), cx))),
                 show: false,
                 focus: false,
                 window_min_size: Some(size(px(LEAST.0), px(LEAST.1))),

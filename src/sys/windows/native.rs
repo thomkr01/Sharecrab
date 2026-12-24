@@ -820,8 +820,21 @@ pub unsafe fn center_window_sized(hwnd: HWND, (w, h): (f32, f32)) {
     GetWindowRect(hwnd, &mut all);
     GetClientRect(hwnd, &mut inside);
     let frame = (all.right - all.left - inside.right, all.bottom - all.top - inside.bottom);
-    SetWindowPos(hwnd, null_mut(), 0, 0, (w * k).round() as i32 + frame.0, (h * k).round() as i32 + frame.1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    let (w, h) = at_most_free(&all, ((w * k).round() as i32 + frame.0, (h * k).round() as i32 + frame.1));
+    SetWindowPos(hwnd, null_mut(), 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     center_window(hwnd);
+}
+
+/// This size, or what the taskbar leaves free of the screen that has most of `at`.
+unsafe fn at_most_free(at: &RECT, (w, h): (i32, i32)) -> (i32, i32) {
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
+    let mut screen: MONITORINFO = std::mem::zeroed();
+    screen.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(MonitorFromRect(at, MONITOR_DEFAULTTONEAREST), &mut screen) == 0 {
+        return (w, h);
+    }
+    let free = screen.rcWork;
+    (w.min(free.right - free.left), h.min(free.bottom - free.top))
 }
 
 /// The window as a bare card: no title bar or frame, round corners, `size` inside (at 100 %), in the
@@ -872,7 +885,10 @@ pub fn put_back(hwnd: isize, at: &[f32]) {
         let v = |i: usize| (at[i] * k).round() as i32;
         let mut p: WINDOWPLACEMENT = std::mem::zeroed();
         p.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-        p.rcNormalPosition = RECT { left: v(0), top: v(1), right: v(0) + v(2), bottom: v(1) + v(3) };
+        let mut place = RECT { left: v(0), top: v(1), right: v(0) + v(2), bottom: v(1) + v(3) };
+        let (w, h) = at_most_free(&place, (v(2), v(3)));
+        (place.right, place.bottom) = (place.left + w, place.top + h);
+        p.rcNormalPosition = place;
         p.showCmd = if at[4] > 0.5 { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL } as u32;
         // Twice: going to a screen with another scale changes its size on the way.
         SetWindowPlacement(hwnd as _, &p);

@@ -6,10 +6,11 @@ use crate::capture::Rect;
 use crate::icons::pal;
 use crate::ui::titlebar::{button, title_bar, Bar, Button};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
-use gpui::{div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
+use gpui::{div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, CursorStyle, Decorations, Div, MouseButton, Pixels, Point, ResizeEdge, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
 use raw_window_handle::RawWindowHandle;
 pub use sharecrab_linux::windows::Keyboard as Keys;
-use sharecrab_linux::windows::Presses;
+use sharecrab_linux::windows::{self, Presses};
+use sharecrab_linux::Place;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -70,10 +71,9 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
         let opened = opened.clone();
         let made = cx.update(|cx| {
             let mut options = for_desktop(options(cx));
-            let middle = |b: Bounds<Pixels>, cx: &App| Bounds::centered(None, b.size, cx);
             match bounds {
-                Some(WindowBounds::Maximized(b)) => options.window_bounds = Some(WindowBounds::Maximized(middle(b, cx))),
-                Some(b) => options.window_bounds = Some(WindowBounds::Windowed(middle(b.get_bounds(), cx))),
+                Some(WindowBounds::Maximized(b)) => options.window_bounds = Some(WindowBounds::Maximized(middle(b.size, cx))),
+                Some(b) => options.window_bounds = Some(WindowBounds::Windowed(middle(b.get_bounds().size, cx))),
                 None => {}
             }
             cx.open_window(options, move |window, cx| {
@@ -99,7 +99,7 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
                         let back = bounds.filter(|_| super::over::knows_pointer());
                         window.on_next_frame(move |window, cx| {
                             if let Some(WindowBounds::Windowed(place)) = back {
-                                set_place(window, place, cx);
+                                set_place(window, Bounds { size: most(place.size, Some(place.center()), cx), ..place }, cx);
                             }
                         });
                     });
@@ -187,6 +187,27 @@ fn layer() -> WindowKind {
         keyboard_interactivity: KeyboardInteractivity::OnDemand,
         ..Default::default()
     })
+}
+
+/// Where a new window of this size opens: in the middle, and no larger than its screen has room for.
+pub fn middle(size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    Bounds::centered(None, most(size, None, cx), cx)
+}
+
+/// This size, or what the screen with `at` (else the one with the pointer) leaves free under a title bar.
+fn most(wanted: Size<Pixels>, at: Option<Point<Pixels>>, cx: &App) -> Size<Pixels> {
+    let within = |free: Place, k: f32, bars: f32| wanted.min(&size(px(free.width as f32 / k), px(free.height as f32 / k - bars * crate::ui::titlebar::HEIGHT)));
+    if !super::over::knows_pointer() {
+        // (Sway puts the window in the middle without its bar, which then goes on top.)
+        return sharecrab_linux::around::free().map_or(wanted, |free| within(free, 1.0, 2.0));
+    }
+    let (screens, all) = (windows::screens().unwrap_or_default(), cx.primary_display().map(|all| f32::from(all.bounds().size.width)));
+    let right = screens.iter().map(|s| s.place.x + s.place.width as i32).max();
+    // (X11 has one scale. GPUI has all screens as one, in units of it.)
+    let k = right.zip(all).map_or(1.0, |(right, all)| right as f32 / all);
+    let at = at.map(|at| ((f32::from(at.x) * k) as i32, (f32::from(at.y) * k) as i32)).or_else(|| windows::pointer().ok());
+    let on = screens.iter().find(|s| at.is_some_and(|at| super::over::holds(s, at))).or(screens.first());
+    on.map_or(wanted, |on| within(windows::free(&on.place), k, 1.0))
 }
 
 /// These options with what a Linux desktop wants to know. The person sees the name of a window that is
