@@ -62,6 +62,28 @@ pub fn length(path: &Path) -> Option<f64> {
     Some(end.at() as f64 * step).filter(|_| end.any && blocks.failed.is_none())
 }
 
+/// When its pictures are shown, in seconds and in that order, and whether each is stored before any sound that
+/// is heard more than `by` seconds after it. The file is read through for this.
+pub fn picture_times(path: &Path, by: f64) -> Option<(Vec<f64>, bool)> {
+    let mut blocks = Blocks::open(path)?;
+    let step = blocks.scale as f64 / 1e9;
+    let of = |kind| elements(&blocks.tracks).filter(|e| e.0 == 0xAE && uint(e.1, 0x83) == Some(kind)).filter_map(|e| uint(e.1, 0xD7)).collect::<Vec<_>>();
+    let (pictures, sounds) = (of(1), of(2));
+    let (mut times, mut in_step, mut heard) = (Vec::new(), true, 0f64);
+    while let Some(b) = blocks.next() {
+        let t = b.time as f64 * step;
+        if pictures.contains(&b.track) {
+            in_step &= t >= heard - by;
+            times.push(t);
+        } else if sounds.contains(&b.track) {
+            heard = heard.max(t);
+        }
+        blocks.skip(&b);
+    }
+    times.sort_by(f64::total_cmp);
+    blocks.failed.is_none().then_some((times, in_step))
+}
+
 /// Where everything ends. The last picture is taken to last as long as the one before, but not more than a
 /// second. (They can be stored out of order.)
 struct End {
@@ -431,12 +453,16 @@ mod tests {
         let simple = |b: Vec<u8>| el(SIMPLE_BLOCK, &b);
         let one = [num(0xE7, 0), simple(block(1, 0, 0x80)), simple(block(2, 1500, 0x80)), simple(block(2, 3300, 0x80)), simple(block(2, 3400, 0)), simple(block(2, 3500, 0)), simple(block(1, 3350, 0x80)), simple(block(2, 13_500, 0)), simple(block(1, 20_000, 0x80))].concat();
         let two = [num(0xE7, i64::MAX as u64), simple(block(2, 0, 0))].concat();
-        std::fs::write(&file, [el(HEADER, &el(0x4282, b"webm")), el(SEGMENT, &[info, tracks, el(CLUSTER, &one), el(CLUSTER, &two)].concat())].concat()).unwrap();
+        std::fs::write(&file, [el(HEADER, &el(0x4282, b"webm")), el(SEGMENT, &[info.clone(), tracks.clone(), el(CLUSTER, &one), el(CLUSTER, &two)].concat())].concat()).unwrap();
         assert_eq!(length(&file), Some(20.));
         assert_eq!(copy(&file, &to, 3.3, 3.4), Ok(0.05));
         assert_eq!(all(&to).iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(), [(2, 0), (1, 50)]);
         assert_eq!(copy(&file, &to, 15., 0.), Ok(16.7));
         assert_eq!(copy(&file, &to, 0., 1.), Err("There is no picture in that part.".into()));
+        // Pictures that are stored behind later sound.
+        let ahead = [num(0xE7, 0), simple(block(2, 0, 0x80)), simple(block(1, 6000, 0x80)), simple(block(2, 500, 0))].concat();
+        std::fs::write(&file, [el(HEADER, &el(0x4282, b"webm")), el(SEGMENT, &[info, tracks, el(CLUSTER, &ahead)].concat())].concat()).unwrap();
+        assert_eq!([5., 6.].map(|by| picture_times(&file, by)), [false, true].map(|in_step| Some((vec![0., 0.5], in_step))));
         [file, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
     }
 }

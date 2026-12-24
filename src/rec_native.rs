@@ -1235,7 +1235,7 @@ pub(crate) mod mf {
 
     /// Gives whether it's done: the graphics card can't go on in some videos, see `Reader::outgrown`.
     fn play_with(view: &crate::playback::View, path: &std::path::Path, start: f64, gpu: Option<&IMFDXGIDeviceManager>, mut card: Option<&mut CardFrames>, emit: &mut dyn FnMut(f64, crate::playback::Output) -> bool) -> Result<bool, String> {
-        use crate::playback::{Audio, Output};
+        use crate::playback::Output;
         let e = |e: windows::core::Error| e.to_string();
         unsafe {
             let mut attrs: Option<IMFAttributes> = None;
@@ -1284,7 +1284,7 @@ pub(crate) mod mf {
                 // (A file that can't jump is read from its beginning up to there.)
                 let _ = reader.jump((start * 1e7) as i64 + late);
             }
-            let mut sounds = std::collections::VecDeque::<(f64, Audio)>::new();
+            let (mut sounds, times) = (crate::playback::Waiting::default(), crate::playback::Times::of(path));
             let mut open = 1 + audio.count();
             let mut shown = false;
             // The last picture before `start`: the one to show when no other comes after it.
@@ -1333,6 +1333,7 @@ pub(crate) mod mf {
                 let time = time - if idx == vs { late } else { audio.late(idx) };
                 let t = time as f64 / 1e7;
                 if idx == vs {
+                    sounds.picture(t);
                     // (Times are rounded: a picture within 1 ms of the start counts as on it.)
                     if t + 0.001 < start {
                         before = Some((s, pictures.clone()));
@@ -1347,8 +1348,7 @@ pub(crate) mod mf {
                     let skips = skipped < 3 && view.is_late(t);
                     // Before its sound is given: when it can't be made, another way starts over.
                     let out = if skips { None } else { Some(picture(&mut card, &pictures, &s)?) };
-                    while (shown || out.is_some()) && sounds.front().is_some_and(|(at, _)| *at <= t + 0.10) {
-                        let Some((at, block)) = sounds.pop_front() else { break };
+                    while let Some((at, block)) = if shown || out.is_some() { sounds.with(t) } else { None } {
                         if !emit(at, Output::Sound(block)) {
                             return Ok(true);
                         }
@@ -1362,7 +1362,22 @@ pub(crate) mod mf {
                     if !emit(t, out) {
                         return Ok(true);
                     }
-                } else if t >= start && sounds.len() < 512 {
+                } else if t >= start {
+                    if sounds.is_alone(&times) {
+                        // (The picture that stays meanwhile comes first.)
+                        let stays = last.take().or(if shown { None } else { before.take().map(|p| (start, p)) });
+                        if let Some((t, (s, pictures))) = stays {
+                            (skipped, shown) = (0, true);
+                            if !emit(t, picture(&mut card, &pictures, &s)?) {
+                                return Ok(true);
+                            }
+                        }
+                        while let Some((at, block)) = sounds.alone(&times) {
+                            if !emit(at, Output::Sound(block)) {
+                                return Ok(true);
+                            }
+                        }
+                    }
                     if let Some((track, first, mut samples)) = audio.read(idx, &s, time)? {
                         if let Some(levels) = &view.levels {
                             let loud = levels.lock().unwrap_or_else(|e| e.into_inner()).gain(track, t);
@@ -1374,11 +1389,11 @@ pub(crate) mod mf {
                         let now = first + samples.len() as u64 / 2;
                         // (Nothing is played before the next sound's time.)
                         if mix.far_from(first) {
-                            sounds.extend(mixed(mix, u64::MAX));
+                            mixed(mix, u64::MAX).into_iter().for_each(|(at, block)| sounds.add(at, block));
                             *mix = crate::audio::Mixer::starting(audio.count(), first);
                         }
                         mix.add(crate::audio::Chunk { track, start: first, samples });
-                        sounds.extend(mixed(mix, now));
+                        mixed(mix, now).into_iter().for_each(|(at, block)| sounds.add(at, block));
                     }
                 }
             }
@@ -1390,8 +1405,8 @@ pub(crate) mod mf {
                     return Ok(true);
                 }
             }
-            sounds.extend(mix.as_mut().and_then(|mix| mixed(mix, u64::MAX)));
-            for (at, block) in sounds {
+            let rest = mix.as_mut().and_then(|mix| mixed(mix, u64::MAX));
+            for (at, block) in sounds.chain(rest) {
                 if !emit(at, Output::Sound(block)) {
                     break;
                 }

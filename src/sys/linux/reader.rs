@@ -6,7 +6,7 @@ use crate::gpu::Yuv;
 use crate::icons::Room;
 use crate::marks::Marks;
 use crate::mp4read::{Sample, Track};
-use crate::playback::{self, eight, Timed};
+use crate::playback::{self, eight, Timed, Times};
 use nanocodec::{av1, common::{BitDepths, ChromaFormat, ShownPicture}, vp9, PlaneIndex};
 use opus_pure::OpusMSDecoder;
 use rusty_aac::{config::StreamConfig, AacDecoder};
@@ -544,6 +544,16 @@ impl Pictures {
         }
     }
 
+    /// Sound for `at` was read, see `Timed::alone`.
+    fn alone(&mut self, at: i64, times: &Times, to: &mut VecDeque<Next>) -> Answer<()> {
+        if let Decoder::H264(timed) = &mut self.decoder {
+            for (time, frame) in timed.alone(at as f64 / 1e7, times)? {
+                self.give(time, frame, to);
+            }
+        }
+        Ok(())
+    }
+
     /// The pictures that are left at the end.
     fn end(&mut self, to: &mut VecDeque<Next>) -> Answer<()> {
         match &mut self.decoder {
@@ -671,6 +681,7 @@ pub struct Reader {
     from: u64,
     /// Where the file ends (48 kHz frames).
     end: i64,
+    times: Times,
 }
 
 impl Reader {
@@ -732,7 +743,7 @@ impl Reader {
             Source::Other { tracks, .. } => tracks.retain_mut(|t| number(t.id, &mut t.number)),
         }
         let pictures = if pictures { Some(Pictures::new(kinds, &crate::marks::of(path), said)?) } else { None };
-        Ok(Reader { source, pictures, sounds: voices, ready: VecDeque::new(), keyed: true, over: false, from: 0, end })
+        Ok(Reader { source, pictures, sounds: voices, ready: VecDeque::new(), keyed: true, over: false, from: 0, end, times: Times::of(path) })
     }
 
     /// How many sound tracks it reads.
@@ -790,6 +801,10 @@ impl Reader {
                 continue;
             };
             if packet.track > 0 {
+                // (The last pictures come before sound that goes on alone.)
+                if let Some(p) = &mut self.pictures {
+                    p.alone(packet.time, &self.times, &mut self.ready)?;
+                }
                 let track = packet.track - 1;
                 if let Some((start, samples)) = self.sounds.get_mut(track).and_then(|s| s.read(packet, self.from, self.end)) {
                     self.ready.push_back(Next::Sound { track, start, samples });

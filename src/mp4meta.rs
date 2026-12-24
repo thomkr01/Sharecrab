@@ -114,7 +114,6 @@ fn next(f: &mut std::fs::File, kind: &[u8; 4]) -> Option<(Vec<u8>, u64)> {
     }
 }
 
-#[cfg(any(windows, test))]
 pub(crate) fn u32_at(d: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
 }
@@ -409,6 +408,26 @@ pub fn starts_at(path: &Path) -> (i64, i64) {
     moov(path).map_or((0, 0), |d| (track_start(&d, b"vide"), track_start(&d, b"soun")))
 }
 
+/// When the pictures are shown, in seconds and in that order. None: it's no MP4, or one in parts.
+pub fn picture_times(path: &Path) -> Option<Vec<f64>> {
+    let d = moov(path)?;
+    let trak = track(&d, b"vide").filter(|_| inside(&d, b"mvex").is_none())?;
+    let clock = f64::from(clock(inside(trak, b"mdia")?)?.max(1));
+    let from = start_of(trak) as f64 / 1e7;
+    let pairs = |kind| inside(samples(trak)?, kind)?.get(8..).map(|d| d.as_chunks::<8>().0.iter().map(|e| (u32_at(e, 0).unwrap_or(0), u32_at(e, 4).unwrap_or(0))));
+    let each = |list: (u32, u32)| std::iter::repeat_n(list.1, list.0 as usize);
+    let mut moved = pairs(b"ctts").into_iter().flatten().flat_map(each);
+    let mut decoded = 0u64;
+    // (More pictures than that are damage.)
+    let mut times: Vec<f64> = pairs(b"stts")?.flat_map(each).take(1 << 24).map(|stays| {
+        let shown = decoded as f64 + f64::from(moved.next().unwrap_or(0) as i32);
+        decoded += u64::from(stays);
+        shown / clock - from
+    }).collect();
+    times.sort_by(f64::total_cmp);
+    Some(times).filter(|t| !t.is_empty())
+}
+
 /// Whether it's an MP4 (or the like).
 pub fn is_mp4(path: &Path) -> bool {
     moov(path).is_some()
@@ -427,13 +446,11 @@ fn track_start(moov: &[u8], kind: &[u8; 4]) -> i64 {
 }
 
 /// The units in a second of a track, from its `mdia` box.
-#[cfg(any(windows, test))]
 fn clock(media: &[u8]) -> Option<u32> {
     let mdhd = inside(media, b"mdhd")?;
     u32_at(mdhd, if *mdhd.first()? == 1 { 20 } else { 12 })
 }
 
-#[cfg(any(windows, test))]
 fn start_of(trak: &[u8]) -> i64 {
     let of = || -> Option<i64> {
         let clock = clock(inside(trak, b"mdia")?)?;

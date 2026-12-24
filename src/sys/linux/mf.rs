@@ -10,7 +10,7 @@ use crate::audio::{Chunk, Mixer, RATE};
 use crate::icons::Room;
 use crate::mp4file::{video_time, Holds, Mp4};
 use rusty_aac::{audio_specific_config_bytes, AacEncoder, AacEncoderConfig, Error as Aac};
-use crate::playback::{Audio, Output, View};
+use crate::playback::{Audio, Output, Times, View, Waiting};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs::File;
@@ -365,7 +365,7 @@ pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, 
         Answer::Ok(Output::Picture { width, height, bgra, whole: p.whole_size() })
     };
     let mut mix: Option<Mixer> = None;
-    let mut sounds = VecDeque::<(f64, Audio)>::new();
+    let (mut sounds, times) = (Waiting::default(), Times::of(path));
     let mut shown = false;
     // The last picture before `start`: the one to show when no other comes after it.
     let mut before = None;
@@ -376,6 +376,7 @@ pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, 
         match read {
             Next::Picture(p) => {
                 let t = p.time as f64 / 1e7;
+                sounds.picture(t);
                 // (Times are rounded: a picture within 1 ms of the start counts as on it.)
                 if t + 0.001 < start {
                     before.replace(p).into_iter().for_each(|old| reader.recycle(old));
@@ -386,8 +387,7 @@ pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, 
                 }
                 let skips = skipped < 3 && view.is_late(t);
                 let out = if skips { None } else { Some(picture(&p)?) };
-                while (shown || out.is_some()) && sounds.front().is_some_and(|(at, _)| *at <= t + 0.10) {
-                    let Some((at, block)) = sounds.pop_front() else { break };
+                while let Some((at, block)) = if shown || out.is_some() { sounds.with(t) } else { None } {
                     if !emit(at, Output::Sound(block)) {
                         return Ok(());
                     }
@@ -403,7 +403,22 @@ pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, 
                     return Ok(());
                 }
             }
-            Next::Sound { track, start: first, mut samples } if sounds.len() < 512 => {
+            Next::Sound { track, start: first, mut samples } => {
+                if sounds.is_alone(&times) {
+                    // (The picture that stays meanwhile comes first.)
+                    if let Some(p) = last.take().or(if shown { None } else { before.take() }) {
+                        (skipped, shown) = (0, true);
+                        if !emit((p.time as f64 / 1e7).max(start), picture(&p)?) {
+                            return Ok(());
+                        }
+                        reader.recycle(p);
+                    }
+                    while let Some((at, block)) = sounds.alone(&times) {
+                        if !emit(at, Output::Sound(block)) {
+                            return Ok(());
+                        }
+                    }
+                }
                 if let Some(levels) = &view.levels {
                     let at = first as f64 / f64::from(RATE);
                     let loud = levels.lock().unwrap_or_else(|e| e.into_inner()).gain(track, at);
@@ -416,13 +431,12 @@ pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, 
                 let now = first + samples.len() as u64 / 2;
                 // (Nothing is played before the next sound's time.)
                 if mix.far_from(first) {
-                    sounds.extend(mixed(mix, None));
+                    mixed(mix, None).into_iter().for_each(|(at, block)| sounds.add(at, block));
                     *mix = Mixer::starting(count, first);
                 }
                 mix.add(Chunk { track, start: first, samples });
-                sounds.extend(mixed(mix, Some(now)));
+                mixed(mix, Some(now)).into_iter().for_each(|(at, block)| sounds.add(at, block));
             }
-            Next::Sound { .. } => {}
         }
     }
     if let Some(p) = last.or(if shown { None } else { Some(before.ok_or("Past the end of the video")?) }) {
@@ -430,8 +444,8 @@ pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, 
             return Ok(());
         }
     }
-    sounds.extend(mix.as_mut().and_then(|mix| mixed(mix, None)));
-    for (at, block) in sounds {
+    let rest = mix.as_mut().and_then(|mix| mixed(mix, None));
+    for (at, block) in sounds.chain(rest) {
         if !emit(at, Output::Sound(block)) {
             break;
         }

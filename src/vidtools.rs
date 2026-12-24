@@ -565,6 +565,97 @@ pub(crate) mod playback {
         pub rate: u32,
     }
 
+    impl Audio {
+        /// Seconds.
+        fn long(&self) -> f64 {
+            self.samples.len() as f64 / f64::from(self.channels.max(1)) / f64::from(self.rate.max(1))
+        }
+    }
+
+    /// After so many seconds of sound without a picture between them, the next one isn't near.
+    const ALONE: f64 = 5.;
+
+    /// When all pictures of a file are shown. It's looked up once, when sound goes on without them.
+    pub(crate) struct Times(std::path::PathBuf, std::cell::OnceCell<Option<(Vec<f64>, bool)>>);
+
+    impl Times {
+        pub fn of(path: &Path) -> Times {
+            Times(path.into(), Default::default())
+        }
+
+        fn known(&self) -> Option<&(Vec<f64>, bool)> {
+            // (The readers put an MP4 in order themselves.)
+            let look = || crate::mp4meta::picture_times(&self.0).map(|t| (t, true)).or_else(|| crate::matroska::picture_times(&self.0, ALONE));
+            self.1.get_or_init(look).as_ref()
+        }
+
+        /// No picture comes much later in the file than its sound. (Some files have a minute of sound first.)
+        fn in_step(&self) -> bool {
+            self.known().is_some_and(|k| k.1)
+        }
+
+        /// After the picture at `last` none is shown up to `t`.
+        fn none_until(&self, last: f64, t: f64) -> bool {
+            self.known().is_some_and(|(times, _)| times.get(times.partition_point(|t| *t <= last + 0.01)).is_none_or(|next| *next > t))
+        }
+    }
+
+    /// Sound that was read before the pictures it is heard with.
+    #[derive(Default)]
+    pub(crate) struct Waiting {
+        sounds: VecDeque<(f64, Audio)>,
+        /// How many seconds it is.
+        long: f64,
+        /// The time of the last picture that was read.
+        last: Option<f64>,
+    }
+
+    impl Waiting {
+        /// More isn't kept.
+        const MOST: f64 = 11.;
+
+        pub fn add(&mut self, at: f64, sound: Audio) {
+            let long = sound.long();
+            if self.long < Self::MOST && long > 0. {
+                self.long += long;
+                self.sounds.push_back((at, sound));
+            }
+        }
+
+        /// The picture at `t` was read.
+        pub fn picture(&mut self, t: f64) {
+            self.last = Some(t);
+        }
+
+        /// The next one that is heard with a picture at `t`.
+        pub fn with(&mut self, t: f64) -> Option<(f64, Audio)> {
+            self.sounds.front().filter(|s| s.0 <= t + 0.10)?;
+            self.next()
+        }
+
+        /// There is no room for more, and the next one is heard before the next picture is shown: the picture that
+        /// was read last stays meanwhile.
+        pub fn is_alone(&self, times: &Times) -> bool {
+            let next = self.sounds.front().filter(|_| self.long >= Self::MOST).zip(self.last);
+            next.is_some_and(|((at, _), last)| times.none_until(last, *at))
+        }
+
+        /// The next one that is heard then.
+        pub fn alone(&mut self, times: &Times) -> Option<(f64, Audio)> {
+            if self.is_alone(times) { self.next() } else { None }
+        }
+    }
+
+    impl Iterator for Waiting {
+        type Item = (f64, Audio);
+
+        fn next(&mut self) -> Option<(f64, Audio)> {
+            let next = self.sounds.pop_front()?;
+            self.long -= next.1.long();
+            Some(next)
+        }
+    }
+
     /// What whoever shows a video says about it to the threads that make its pictures.
     #[derive(Clone, Default)]
     pub struct View {
@@ -724,11 +815,13 @@ pub(crate) mod playback {
         stamps: VecDeque<f64>,
         last: f64,
         decoded: usize,
+        /// The time of the first sound after the last packet.
+        quiet: Option<f64>,
     }
 
     impl Timed {
         pub(crate) fn new(says: &StreamInfo) -> Timed {
-            Timed { decoder: Decoder::new(says), stamps: VecDeque::new(), last: 0., decoded: 0 }
+            Timed { decoder: Decoder::new(says), stamps: VecDeque::new(), last: 0., decoded: 0, quiet: None }
         }
 
         /// The units that come before all pictures.
@@ -741,6 +834,7 @@ pub(crate) mod playback {
             if self.stamps.len() >= 256 {
                 return Err("Too many packets without a picture".into());
             }
+            self.quiet = None;
             self.stamps.insert(self.stamps.partition_point(|t| *t <= pts), pts);
             let prior = std::mem::replace(&mut self.last, pts);
             let mut ready = Vec::new();
@@ -762,6 +856,18 @@ pub(crate) mod playback {
                 self.stamps.remove(lost.unwrap_or(self.stamps.len() - 1));
             }
             Ok(ready)
+        }
+
+        /// Sound for `at` was read. After much of it without a packet, this gives the pictures that are left: what
+        /// comes later is shown later, too. (The decoder keeps at least one until it gets the next.)
+        pub(crate) fn alone(&mut self, at: f64, times: &Times) -> Result<Vec<(f64, YuvFrame)>, String> {
+            let since = *self.quiet.get_or_insert(at);
+            if at - since < ALONE || self.stamps.back().is_none_or(|last| *last > at - ALONE) || !times.in_step() {
+                return Ok(Vec::new());
+            }
+            let left = self.end();
+            self.stamps.clear();
+            left
         }
 
         /// The pictures that are left at the end.
@@ -1031,28 +1137,45 @@ pub(crate) mod playback {
             let (there, at_key) = jump(path, reader, id, clock, &|data| is_key(data, length), start)?;
             (reader, keyed) = (there, !at_key);
         }
-        let mut sounds = VecDeque::<(f64, Audio)>::new();
+        let (mut sounds, times) = (Waiting::default(), Times::of(path));
         let mut count = 0;
         // The last picture before `start`: the one to show when no other comes after it.
         let mut before = None;
-        let mut show = |pictures: &mut Timed, frame: YuvFrame, pts: f64, sounds: &mut VecDeque<(f64, Audio)>| -> Result<bool, String> {
-            if pts < start {
-                if let Some(old) = before.replace(frame) {
-                    pictures.recycle(old);
-                }
-                return Ok(emit(pts, Output::Progress));
+        // (None: no other comes for now, and the sound goes on.)
+        let mut show = |pictures: &mut Timed, frame: Option<YuvFrame>, pts: f64, sounds: &mut Waiting| -> Result<bool, String> {
+            if frame.is_some() {
+                sounds.picture(pts);
             }
-            count += 1;
-            // Before its sound is given: when it can't be shown, Windows starts over.
-            let picture = convert(&frame, Yuv::new(matrix, full, frame.height as u32), marks.turn, shape)?;
-            pictures.recycle(frame);
-            while sounds.front().is_some_and(|(t, _)| *t <= pts + 0.10) {
-                let (time, block) = sounds.pop_front().unwrap();
+            let frame = match frame {
+                Some(frame) if pts < start => {
+                    if let Some(old) = before.replace(frame) {
+                        pictures.recycle(old);
+                    }
+                    return Ok(emit(pts, Output::Progress));
+                }
+                None if count == 0 => Some(before.take().ok_or("Past the end of the video")?),
+                frame => frame,
+            };
+            if let Some(frame) = frame {
+                count += 1;
+                // Before its sound is given: when it can't be shown, Windows starts over.
+                let picture = convert(&frame, Yuv::new(matrix, full, frame.height as u32), marks.turn, shape)?;
+                pictures.recycle(frame);
+                while let Some((time, block)) = sounds.with(pts) {
+                    if !emit(time, Output::Sound(block)) {
+                        return Ok(false);
+                    }
+                }
+                if !emit(pts, picture) {
+                    return Ok(false);
+                }
+            }
+            while let Some((time, block)) = sounds.alone(&times) {
                 if !emit(time, Output::Sound(block)) {
                     return Ok(false);
                 }
             }
-            Ok(emit(pts, picture))
+            Ok(true)
         };
         // The callback for progress also services cancellation while seeking.
         let mut next = || match reader.next_packet() {
@@ -1068,7 +1191,7 @@ pub(crate) mod playback {
                 }
                 let pts = clock.calc_time_saturating(packet.pts).as_secs_f64();
                 for (t, frame) in pictures.take(units(&packet.data, length), pts)? {
-                    if !show(&mut pictures, frame, t, &mut sounds)? {
+                    if !show(&mut pictures, Some(frame), t, &mut sounds)? {
                         return Ok(());
                     }
                 }
@@ -1077,25 +1200,33 @@ pub(crate) mod playback {
                     continue;
                 }
                 let t = base.calc_time_saturating(packet.pts).as_secs_f64();
-                if t < start || sounds.len() >= 512 {
+                for (t, frame) in pictures.alone(t, &times)? {
+                    if !show(&mut pictures, Some(frame), t, &mut sounds)? {
+                        return Ok(());
+                    }
+                }
+                if sounds.is_alone(&times) && !show(&mut pictures, None, start, &mut sounds)? {
+                    return Ok(());
+                }
+                if t < start {
                     continue;
                 }
                 if let Ok(buf) = dec.decode(&packet) {
                     let mut samples = vec![0i16; buf.samples_interleaved()];
                     buf.copy_to_slice_interleaved(&mut samples);
-                    sounds.push_back((
+                    sounds.add(
                         t,
                         Audio {
                             samples,
                             rate: buf.spec().rate(),
                             channels: buf.spec().channels().count() as u16,
                         },
-                    ));
+                    );
                 }
             }
         }
         for (t, frame) in pictures.end()? {
-            if !show(&mut pictures, frame, t, &mut sounds)? {
+            if !show(&mut pictures, Some(frame), t, &mut sounds)? {
                 return Ok(());
             }
         }
@@ -1757,6 +1888,51 @@ pub(crate) mod playback {
                     mkv_with(&mkv, &tracks, 1000., true);
                     let [pictures, sounds, silent] = given(&mkv);
                     assert_eq!((pictures, sounds > 0, silent), (30, known > 0, usize::from(known == 0)), "{other} {known}");
+                }
+            }
+            [file, mkv].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        }
+
+        /// Sound goes on after the last picture, and while one stays for long, also from the middle on.
+        #[test]
+        fn sound_goes_on_without_new_pictures() {
+            let file = temp("alone");
+            let mkv = file.with_extension("mkv");
+            for after in [None, Some(14_000)] {
+                exact_pictures(&file, 64, 64, Kind { sound: true, starts: 60, ..PLAIN }, &[HD; 600]);
+                let mut tracks = stored(&file, &[]);
+                tracks[0].packets.truncate(if after.is_some() { 60 } else { 30 });
+                tracks[0].packets.iter_mut().skip(30).for_each(|p| p.0 += after.unwrap_or(0));
+                tracks[0].keys = 60;
+                mkv_with(&mkv, &tracks, 20_000., true);
+                crate::rec_native::mf::remux(&mkv, &file, 0, 0).unwrap();
+                for (path, here, start) in [&mkv, &file].into_iter().flat_map(|f| [(f, true, 0.), (f, true, 3.), (f, false, 0.), (f, false, 3.)]) {
+                    // (Windows' decoder keeps the last pictures of an MKV until the file ends.)
+                    if !here && path == &mkv && cfg!(windows) {
+                        continue;
+                    }
+                    let what = format!("{} {after:?} {here} {start}", path.display());
+                    let (mut pictures, mut end, mut early) = (Vec::new(), None::<f64>, None);
+                    let each = |t: f64, out: Output| {
+                        match out {
+                            Output::Sound(a) => {
+                                assert!(end.is_none_or(|end| (t - end).abs() < 0.05), "{what}: {end:?} {t}");
+                                end = Some(t + a.samples.len() as f64 / f64::from(a.channels) / f64::from(a.rate));
+                                if t > start + 1.5 {
+                                    early.get_or_insert(pictures.len());
+                                }
+                            }
+                            Output::SilentTrack | Output::Progress => {}
+                            _ => pictures.push(t),
+                        }
+                        true
+                    };
+                    if here { play_here(path, start, LARGE, each) } else { crate::rec_native::mf::play_for(&View::default(), path, start, each) }.unwrap();
+                    assert!((end.unwrap() - 20.).abs() < 0.1, "{what}: {end:?}");
+                    let first = if start > 0. { 1 } else { 30 };
+                    assert_eq!(pictures.len(), first + if after.is_some() { 30 } else { 0 }, "{what}: {pictures:?}");
+                    // None of them waits until the sound is over.
+                    assert_eq!(early, Some(first), "{what}");
                 }
             }
             [file, mkv].iter().for_each(|f| std::fs::remove_file(f).unwrap());
