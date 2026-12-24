@@ -114,6 +114,7 @@ fn next(f: &mut std::fs::File, kind: &[u8; 4]) -> Option<(Vec<u8>, u64)> {
     }
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn u32_at(d: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
 }
@@ -426,6 +427,7 @@ fn track_start(moov: &[u8], kind: &[u8; 4]) -> i64 {
 }
 
 /// The units in a second of a track, from its `mdia` box.
+#[cfg(any(windows, test))]
 fn clock(media: &[u8]) -> Option<u32> {
     let mdhd = inside(media, b"mdhd")?;
     u32_at(mdhd, if *mdhd.first()? == 1 { 20 } else { 12 })
