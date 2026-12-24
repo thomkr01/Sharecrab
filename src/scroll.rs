@@ -287,25 +287,36 @@ impl<'a> Edges<'a> {
     }
 }
 
-/// Signed change in page position. Compare both directions using the same row hashes.
+/// All rows that both pictures show are the same when the page moved by `dy`.
+fn fits(a: &[Row], b: &[Row], dy: i32) -> bool {
+    let (a, b) = if dy > 0 { (a, b) } else { (b, a) };
+    a.iter().skip(dy.unsigned_abs() as usize).zip(b).all(|(a, b)| a.parts == b.parts)
+}
+
+/// Signed change in page position.
 fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
     let Some((top, bottom)) = fixed(ra, rb) else {
         return Some((0, 0, 0));
     };
     let (lo, hi) = (top, ra.len() - bottom);
+    likely(ra, rb, (lo, hi)).map(|dy| (top, bottom, dy))
+}
+
+/// Compare both directions using the same row hashes.
+fn likely(ra: &[Row], rb: &[Row], (lo, hi): (usize, usize)) -> Option<i32> {
     let anchor = anchored_shift(&ra[lo..hi], &rb[lo..hi]);
     if let Some((dy, true)) = anchor {
-        return Some((top, bottom, dy));
+        return Some(dy);
     }
     let edges = Edges::new(ra, rb);
     if let Some(dy) = soft_shift(&ra[lo..hi], &rb[lo..hi]).filter(|dy| edges.tells(*dy)) {
-        return Some((top, bottom, dy));
+        return Some(dy);
     }
     // (With few rows in both pictures, a few that are alike by chance are enough votes.)
     if let Some((dy, _)) = anchor.filter(|(dy, _)| dy.unsigned_abs() as usize * 4 <= (hi - lo) * 3) {
-        return Some((top, bottom, dy));
+        return Some(dy);
     }
-    full_shift(&ra[lo..hi], &rb[lo..hi], &edges).map(|dy| (top, bottom, dy))
+    full_shift(&ra[lo..hi], &rb[lo..hi], &edges)
 }
 
 /// How well two pictures fit when the page moved by `dy`.
@@ -533,7 +544,9 @@ impl Stitch {
         let dy = to - self.position;
         if dy != 0 {
             let hashes = rows(&next);
-            let (mut top, mut bottom) = fixed(&self.hashes, &hashes).unwrap_or((0, 0));
+            // (Lines of a table that moved by whole rows look as if they stayed, but all of it moved.)
+            let all_moved = fits(&self.hashes, &hashes, dy);
+            let (mut top, mut bottom) = fixed(&self.hashes, &hashes).filter(|_| !all_moved).unwrap_or((0, 0));
             // Rows of the page that go on or repeat up to the edge aren't a header or a footer.
             let by = [Some(1), self.period, period(&hashes)];
             let goes_on = |i: usize| by.iter().flatten().any(|by| [&self.hashes, &hashes].iter().any(|rows| i + by < rows.len() && rows[i].parts == rows[i + by].parts));
@@ -908,6 +921,33 @@ mod tests {
             }
         }
         assert!(found > 150, "{found}");
+    }
+
+    /// A table that moves by whole rows: its lines are not a header, so nothing is missing between two pictures.
+    #[test]
+    fn a_table_goes_on_by_whole_rows() {
+        let page = RgbaImage::from_fn(400, 3000, |x, y| {
+            let (row, line) = (y / 30, y % 30);
+            let text = row % 5 == 2 && (8..20).contains(&line) && (60..60 + row * 7 % 90 + 60).contains(&x) && (x * (row + 3) / 7 + line * row) % 5 < 2;
+            image::Rgba(if text { [30, 30, 30, 255] } else if line == 0 { [200, 200, 200, 255] } else { [255; 4] })
+        });
+        let cut = |y: u32, h: u32| image::imageops::crop_imm(&page, 0, y, 400, h).to_image();
+        for step in [30, 60, 90, 120, 150] {
+            let mut s = Stitch::new(cut(400, 150));
+            assert_eq!(s.look_around(cut(0, 900), 400), Some(0));
+            let mut at = 0;
+            while at + step <= 2000 {
+                at += step;
+                let next = cut(400 + at, 150);
+                if next != *s.last() {
+                    s.add(next);
+                }
+                if s.undecided() || s.wants_around() {
+                    assert!(s.look_around(cut(at, 900), 400).is_some(), "to {at} by {step}");
+                }
+            }
+            assert!(s.finish() == cut(400, at + 150), "by {step}");
+        }
     }
 
     /// An area that is the same after a scroll, as it is even or its lines repeat: what is around it
