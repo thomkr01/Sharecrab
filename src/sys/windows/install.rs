@@ -54,9 +54,15 @@ pub struct Options {
 impl Options {
     /// What an install begins with: the choices as they are now, or the usual ones where Sharecrab is new.
     pub fn current(p: &Places) -> Options {
-        let auto_update = crate::settings::Settings::load().auto_install_update;
+        let settings = crate::settings::Settings::load();
+        Options::over(p, &settings)
+    }
+
+    /// (`autostart_listed`: an install came to its end once, so there are choices to keep.)
+    fn over(p: &Places, settings: &crate::settings::Settings) -> Options {
+        let auto_update = settings.auto_install_update;
         let desktop = is_ours(p, &p.desktop);
-        if installed_version(p).is_none() {
+        if installed_version(p).is_none() || !settings.autostart_listed {
             return Options { desktop, auto_update, ..Options::default() };
         }
         Options { desktop, autostart: crate::autostart::installed_is_enabled(), print_screen: crate::autostart::print_screen_is_free(), auto_update }
@@ -911,6 +917,10 @@ mod tests {
         assert_eq!(installed_version(&p).as_deref(), Some("9.9"));
         reg::delete_tree(&p.uninstall_key);
         assert_eq!(installed_version(&p).as_deref(), Some(""));
+        // An install that never came to its end left no choices to keep.
+        let settings = |autostart_listed| crate::settings::Settings { autostart_listed, ..Default::default() };
+        assert!(Options::over(&p, &settings(false)).autostart);
+        assert_eq!(Options::over(&p, &settings(true)).autostart, crate::autostart::installed_is_enabled());
         // A shortcut to something else isn't one of Sharecrab's parts.
         for lnk in [&p.start_menu, &p.desktop] {
             shortcut(lnk, &src, "test").unwrap();
