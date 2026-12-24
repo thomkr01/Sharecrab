@@ -112,6 +112,7 @@ mod scrollcap;
 mod setsearch;
 mod settings;
 mod shutter;
+mod signs;
 mod sqlite_read;
 #[cfg(windows)]
 mod soundtracks;

@@ -68,6 +68,33 @@ pub fn drawing_file() -> Option<Vec<u8>> {
     text_file()
 }
 
+/// Where to look for signs that the text's font doesn't have, and which of a file's fonts. First those that the
+/// window's text looks at first.
+pub fn other_files() -> Vec<(PathBuf, u32)> {
+    const FIRST: [(&str, u32); 14] = [
+        ("NotoSans-Regular.ttf", 0),
+        ("NotoSans[wdth,wght].ttf", 0),
+        ("DejaVuSans.ttf", 0),
+        ("FreeSans.ttf", 0),
+        ("NotoSansSymbols-Regular.ttf", 0),
+        ("NotoSansSymbols[wght].ttf", 0),
+        ("NotoSansSymbols2-Regular.ttf", 0),
+        ("NotoColorEmoji.ttf", 0),
+        ("NotoColorEmoji-Regular.ttf", 0),
+        ("Noto-COLRv1.ttf", 0),
+        // (The third is the one for Chinese, with all of the others' signs.)
+        ("NotoSansCJK-Regular.ttc", 2),
+        ("NotoSansCJK-VF.ttc", 2),
+        ("NotoSansCJK-VF.otf.ttc", 2),
+        ("wqy-zenhei.ttc", 0),
+    ];
+    let first = FIRST.iter().filter_map(|(name, n)| Some((files().get(*name)?.clone(), *n)));
+    let mut others: Vec<&String> = files().keys().filter(|name| [".ttf", ".otf", ".ttc"].iter().any(|e| name.ends_with(e)) && FIRST.iter().all(|f| f.0 != *name)).collect();
+    // (Plain ones before bold and slanted ones.)
+    others.sort_by_key(|name| (["Bold", "Italic", "Oblique", "Black", "Light", "Thin", "Medium"].iter().any(|w| name.contains(w)), *name));
+    first.chain(others.into_iter().map(|name| (files()[name].clone(), 0))).collect()
+}
+
 /// Every letter as wide.
 pub fn mono_font() -> &'static str {
     static F: OnceLock<&'static str> = OnceLock::new();

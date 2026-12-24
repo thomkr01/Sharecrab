@@ -6,6 +6,7 @@
 use crate::stepnumbers::Numbering;
 use crate::style::*;
 use crate::icons::{geo::*, *};
+use crate::signs::{Piece, Sign};
 use gpui::{div, prelude::*, px, AnyElement, App, Context, CursorStyle, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton, PathBuilder, Window};
 use crate::imgtools::{adjust, Adjust};
 use image::RgbaImage;
@@ -1170,6 +1171,9 @@ fn label_font() -> Option<ab_glyph::FontRef<'static>> {
 /// fonts; the baseline at the ascent from the top).
 struct TextLayout {
     glyphs: Vec<ab_glyph::Glyph>,
+    /// What the font doesn't have, and where on the letters' foot it starts.
+    signs: Vec<(Pos2, std::sync::Arc<Sign>)>,
+    size: f32,
     width: f32,
     /// The row's height (ascent, descent and the line gap).
     row: f32,
@@ -1185,26 +1189,41 @@ fn layout_text(font: &ab_glyph::FontRef, text: &str, size: f32) -> TextLayout {
     let mut x = 0.0f32;
     let mut glyphs = Vec::new();
     let mut ink = Rect::NOTHING;
-    let mut prev = None;
-    for ch in text.chars() {
-        let gid = font.glyph_id(ch);
-        if let Some(p) = prev {
-            x += sf.kern(p, gid);
+    let mut signs = Vec::new();
+    for piece in crate::signs::split(font, text) {
+        let text = match piece {
+            Piece::Letters(text) => text,
+            Piece::Sign(s) => {
+                let at = pos2(x, sf.ascent());
+                if s.ink.is_finite() {
+                    ink = ink.union(s.ink_at(at, size));
+                }
+                x += s.width * size;
+                signs.push((at, s));
+                continue;
+            }
+        };
+        let mut prev = None;
+        for ch in text.chars() {
+            let gid = font.glyph_id(ch);
+            if let Some(p) = prev {
+                x += sf.kern(p, gid);
+            }
+            if let Some(o) = font.outline(gid) {
+                // Font units grow upwards; ab_glyph keeps the top in min.y and the bottom in max.y.
+                let b = o.bounds;
+                ink = ink.union(Rect::from_min_max(Pos2::new(x + b.min.x * hs, sf.ascent() - b.min.y * vs), Pos2::new(x + b.max.x * hs, sf.ascent() - b.max.y * vs)));
+            }
+            glyphs.push(gid.with_scale_and_position(scale, ab_glyph::point(x, sf.ascent())));
+            x += sf.h_advance(gid);
+            prev = Some(gid);
         }
-        if let Some(o) = font.outline(gid) {
-            // Font units grow upwards; ab_glyph keeps the top in min.y and the bottom in max.y.
-            let b = o.bounds;
-            ink = ink.union(Rect::from_min_max(Pos2::new(x + b.min.x * hs, sf.ascent() - b.min.y * vs), Pos2::new(x + b.max.x * hs, sf.ascent() - b.max.y * vs)));
-        }
-        glyphs.push(gid.with_scale_and_position(scale, ab_glyph::point(x, sf.ascent())));
-        x += sf.h_advance(gid);
-        prev = Some(gid);
     }
     let row = sf.ascent() - sf.descent() + sf.line_gap();
     if !ink.is_finite() || ink.width() <= 0.0 {
         ink = Rect::from_min_size(Pos2::ZERO, vec2(x.max(size * 0.3), row));
     }
-    TextLayout { glyphs, width: x, row, ink }
+    TextLayout { glyphs, signs, size, width: x, row, ink }
 }
 
 /// Where a text's letters are, from where it's placed (picture pixels).
@@ -1262,23 +1281,51 @@ fn letters(font: &ab_glyph::FontRef, l: &TextLayout, origin: Pos2, mut put: impl
             put(Part::Close);
         }
     }
+    use resvg::usvg::tiny_skia_path::{PathSegment::*, Point};
+    for (start, sign) in &l.signs {
+        let k = l.size / crate::signs::EM;
+        let at = |p: Point| pos2(origin.x + start.x + p.x * k, origin.y + start.y + p.y * k);
+        for s in sign.outline.iter().flatten() {
+            put(match *s {
+                MoveTo(p) => Part::Move(at(p)),
+                LineTo(p) => Part::Line(at(p)),
+                QuadTo(a, p) => Part::Quad(at(a), at(p)),
+                CubicTo(a, b, p) => Part::Cubic(at(a), at(b), at(p)),
+                Close => Part::Close,
+            });
+        }
+    }
+}
+
+/// Signs with colours of their own stay upright in turned text, as the window can't turn them. How far this
+/// one is moved, in text that is turned about `c`.
+fn aside(ink: Rect, c: Pos2, angle: f32) -> Vec2 {
+    rotate_about(ink.center(), c, angle) - ink.center()
 }
 
 /// Draw editor text into the picture exactly as the screen shows it: placed by its top-left (and
 /// turned about the middle of its letters), or (a step's number) centred on `pos`. The letters
 /// are filled as smooth outlines, so turned text is as sharp as straight text.
-fn draw_label(pm: &mut tiny_skia::Pixmap, pos: Pos2, text: &str, color: Color32, size: f32, centered: bool, angle: f32) {
-    let Some(font) = label_font() else { return };
-    let l = layout_text(&font, text, size);
+fn draw_label(pm: &mut tiny_skia::Pixmap, font: &ab_glyph::FontRef, pos: Pos2, text: &str, color: Color32, size: f32, centered: bool, angle: f32) {
+    let l = layout_text(font, text, size);
     let origin = if centered { Pos2::new(pos.x - l.width / 2.0, pos.y - l.row / 2.0) } else { pos };
     let mut pb = tiny_skia::PathBuilder::new();
-    letters(&font, &l, origin, |part| match part {
+    letters(font, &l, origin, |part| match part {
         Part::Move(p) => pb.move_to(p.x, p.y),
         Part::Line(p) => pb.line_to(p.x, p.y),
         Part::Quad(a, p) => pb.quad_to(a.x, a.y, p.x, p.y),
         Part::Cubic(a, b, p) => pb.cubic_to(a.x, a.y, b.x, b.y, p.x, p.y),
         Part::Close => pb.close(),
     });
+    let c = l.ink.translate(origin.to_vec2()).center();
+    for (at, sign) in l.signs.iter().filter(|(_, s)| s.outline.is_none()) {
+        let ink = sign.ink_at(origin + at.to_vec2(), size);
+        let at = ink.min + aside(ink, c, angle);
+        let Some(picture) = sign.picture(size) else { continue };
+        if let Some(p) = tiny_skia::PixmapRef::from_bytes(&picture, picture.width(), picture.height()) {
+            pm.draw_pixmap(at.x.round() as i32, at.y.round() as i32, p, &Default::default(), tiny_skia::Transform::identity(), None);
+        }
+    }
     let Some(path) = pb.finish() else { return };
     let mut paint = tiny_skia::Paint::default();
     let [r, g, b, a] = color.to_srgba_unmultiplied();
@@ -1287,7 +1334,6 @@ fn draw_label(pm: &mut tiny_skia::Pixmap, pos: Pos2, text: &str, color: Color32,
     let tf = if angle == 0.0 {
         tiny_skia::Transform::identity()
     } else {
-        let c = l.ink.translate(origin.to_vec2()).center();
         tiny_skia::Transform::from_rotate_at(angle.to_degrees(), c.x, c.y)
     };
     pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tf, None);
@@ -2220,7 +2266,7 @@ impl Editor {
         };
         let hidden = self.typing.is_none().then(|| gpui::ContentMask { bounds: gpui::Bounds::default() });
         let size = (self.text_size * self.view.1).max(12.0);
-        let at = self.to_screen(*pos) + vec2(0.0, lift(window, size, (size * 1.3).round()));
+        let at = self.to_screen(*pos) + vec2(0.0, lift(window, t, size, (size * 1.3).round()));
         let wide = ((t.chars().count() as f32 + 4.0) * size * 0.6).max(160.0).min((self.canvas.right() - at.x).max(40.0));
         let change = Self::set(cx, |e, t| {
             if let Some(i) = e.ready_text() {
@@ -2789,7 +2835,7 @@ fn paint_shape(br: &mut Brush, s: &Shape, to_screen: &dyn Fn(Pos2) -> Pos2, scal
         Shape::Highlight { a, b, color, angle } => br.poly(&poly(Rect::from_two_pos(*a, *b), *angle), highlight_color(*color)),
         Shape::Text { pos, text, color, size, angle } if *angle == 0.0 => {
             let px = size * scale;
-            let at = to_screen(*pos) + vec2(0.0, lift(br.window, px, px * 1.2));
+            let at = to_screen(*pos) + vec2(0.0, lift(br.window, text, px, px * 1.2));
             br.text(at, At::LeftTop, text, px, *color);
         }
         Shape::Text { pos, text, color, size, angle } => {
@@ -2809,6 +2855,12 @@ fn paint_shape(br: &mut Brush, s: &Shape, to_screen: &dyn Fn(Pos2) -> Pos2, scal
             if let Ok(path) = pb.build() {
                 br.window.paint_path(path, *color);
             }
+            for (start, sign) in l.signs.iter().filter(|(_, s)| s.outline.is_none()) {
+                let row = pos.to_vec2() + vec2(start.x, 0.0);
+                let px = size * scale;
+                let at = to_screen(row.to_pos2() + aside(sign.ink_at(*start, *size).translate(pos.to_vec2()), c, *angle));
+                br.text(at + vec2(0.0, lift(br.window, &sign.text, px, px * 1.2)), At::LeftTop, &sign.text, px, *color);
+            }
         }
         Shape::Step { pos, n, color, size, .. } => {
             let c = to_screen(*pos);
@@ -2820,13 +2872,20 @@ fn paint_shape(br: &mut Brush, s: &Shape, to_screen: &dyn Fn(Pos2) -> Pos2, scal
 
 /// How far down a line of text this big goes, in a row `row` high, for its letters to stand where
 /// the saved picture has them (the window puts them in the middle of the row).
-fn lift(window: &Window, size: f32, row: f32) -> f32 {
+fn lift(window: &Window, line: &str, size: f32, row: f32) -> f32 {
     use ab_glyph::Font;
     let Some(font) = label_font() else { return 0.0 };
     let saved = size * font.ascent_unscaled() / font.units_per_em().unwrap_or(1.0).max(1.0);
     let text = window.text_system();
-    let id = text.resolve_font(&gpui::font(text_font()));
-    let (up, down): (f32, f32) = (text.ascent(id, px(size)).into(), text.descent(id, px(size)).into());
+    let own = gpui::font(text_font());
+    let id = text.resolve_font(&own);
+    let (mut up, mut down): (f32, f32) = (text.ascent(id, px(size)).into(), text.descent(id, px(size)).into());
+    // (The other fonts of a line can make it higher.)
+    if !crate::signs::plain(&font, line) {
+        let run = gpui::TextRun { len: line.len(), font: own, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let line = text.shape_line(line.replace('\n', " ").into(), px(size), &[run], None);
+        (up, down) = (line.ascent.into(), line.descent.into());
+    }
     saved - (row - up - down.abs()) / 2.0 - up
 }
 
@@ -2955,7 +3014,9 @@ pub fn render(base: &RgbaImage, shapes: &[Shape]) -> RgbaImage {
         // Text is drawn in order with the rest, so later shapes cover earlier text.
         if !texts.is_empty() {
             for (pos, text, color, size, centered, angle) in texts.drain(..) {
-                draw_label(&mut pm, pos, &text, color, size, centered, angle);
+                if let Some(font) = label_font() {
+                    draw_label(&mut pm, &font, pos, &text, color, size, centered, angle);
+                }
             }
         }
     }
@@ -2976,6 +3037,10 @@ pub(crate) fn draw_text(pm: &mut tiny_skia::Pixmap, pos: Pos2, text: &str, color
     use ab_glyph::{Font, FontRef, ScaleFont};
     let Some(bytes) = font_bytes() else { return };
     let Ok(font) = FontRef::try_from_slice(bytes) else { return };
+    if !crate::signs::plain(&font, text) {
+        let em = size * font.units_per_em().unwrap_or(1.0) / font.height_unscaled();
+        return draw_label(pm, &font, pos, text, color, em, centered, 0.0);
+    }
     let sf = font.as_scaled(size);
     // Lay the glyphs out on one line (as on screen).
     let mut x = 0.0f32;
@@ -3737,6 +3802,36 @@ mod tests {
         e.drag_select(c + vec2(-10.0, 0.0), 5.0, false, false);
         let b = bounds(&e.shapes[0]);
         assert!((b.width() - 50.0).abs() < 0.01 && (b.height() - 100.0).abs() < 0.01 && (b.max.x - 170.0).abs() < 0.01, "{b:?}");
+    }
+
+    /// Signs that the text's font doesn't have come from other fonts: each is itself, where its box says.
+    #[test]
+    fn signs_are_saved() {
+        let Some(font) = label_font() else { return };
+        assert!(crate::signs::plain(&font, "Hello, blåbær – 50 €") && !crate::signs::plain(&font, "A ✓"));
+        if crate::sys::fonts::other_files().is_empty() {
+            return;
+        }
+        let drawn = |text: &str, angle: f32| {
+            let pos = Pos2::new(60.0, 60.0);
+            let out = render(&RgbaImage::from_pixel(260, 200, image::Rgba([255; 4])), &[Shape::Text { pos, text: text.into(), color: Color32::BLACK, size: 40.0, angle }]);
+            let mut ink = Rect::NOTHING;
+            for (x, y, _) in out.enumerate_pixels().filter(|p| p.2 .0[..3].iter().any(|c| *c < 128)) {
+                ink = ink.union(Rect::from_min_size(Pos2::new(x as f32, y as f32), vec2(1.0, 1.0)));
+            }
+            (out, ink, text_ink(pos, text, 40.0))
+        };
+        let mut seen: Vec<RgbaImage> = Vec::new();
+        for text in ["☺", "✓", "✗", "Ok ✓ ja"] {
+            let (out, ink, own) = drawn(text, 0.0);
+            assert!((ink.min - own.min).length() < 3.0 && (ink.max - own.max).length() < 3.0, "{text}: drawn {ink:?}, box {own:?}");
+            assert!(!seen.contains(&out), "{text} looks like another");
+            seen.push(out);
+            let (_, ink, own) = drawn(text, 1.0);
+            assert!((ink.center() - own.center()).length() < 4.0, "{text} turned: {ink:?} {own:?}");
+        }
+        // What only says how another sign looks isn't drawn.
+        assert_eq!(drawn("✓\u{FE0F}", 0.0).1, drawn("✓", 0.0).1);
     }
 
     /// Turned text is saved turned about the middle of its letters.
