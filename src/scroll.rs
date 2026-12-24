@@ -303,6 +303,19 @@ fn fits(a: &[Row], b: &[Row], dy: i32) -> bool {
     a.iter().skip(dy.unsigned_abs() as usize).zip(b).all(|(a, b)| a.parts == b.parts)
 }
 
+/// Everything fits at `dy`, and with it more rows that each picture has only once than a line of text is
+/// high: they are hardly there by chance.
+fn certain(a: &[Row], b: &[Row], dy: i32) -> bool {
+    let mut count = std::collections::HashMap::new();
+    for (n, rows) in [a, b].into_iter().enumerate() {
+        for r in rows.iter().filter(|r| !r.plain()) {
+            count.entry(&r.parts).or_insert([0; 2])[n] += 1;
+        }
+    }
+    let (from, d) = (dy.max(0) as usize, dy.unsigned_abs() as usize);
+    fits(a, b, dy) && a[from..from + a.len() - d].iter().filter(|r| count.get(&r.parts) == Some(&[1, 1])).count() >= 24
+}
+
 /// Signed change in page position. None: it can't be told, or it can as well be another one.
 fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
     movement_within(ra, rb, JUMP)
@@ -315,8 +328,10 @@ fn movement_within(ra: &[Row], rb: &[Row], most: usize) -> Option<(usize, usize,
     };
     let (lo, hi) = (top, ra.len() - bottom);
     // (Of a page with boxes, the sides of a box can look like a header: then only the whole pictures tell.)
-    let other = |dy: i32| another_way(&ra[lo..hi], &rb[lo..hi], dy, most) || another_way(ra, rb, dy, most);
-    likely(ra, rb, (lo, hi)).filter(|dy| !other(*dy)).map(|dy| (top, bottom, dy))
+    let other = |dy: i32, most: usize| another_way(&ra[lo..hi], &rb[lo..hi], dy, most) || another_way(ra, rb, dy, most);
+    // (After a longer way less is left to compare, in a list of cards maybe only what all of them have.)
+    let right = |dy: i32| !other(dy, most) || !other(dy, most.min(dy.unsigned_abs() as usize)) && certain(&ra[lo..hi], &rb[lo..hi], dy);
+    likely(ra, rb, (lo, hi)).filter(|dy| right(*dy)).map(|dy| (top, bottom, dy))
 }
 
 /// Compare both directions using the same row hashes.
@@ -1067,6 +1082,42 @@ mod tests {
         let moved = s.add(shot(180, 200));
         let told = s.look_around(shot(120, 320), 60);
         assert!(told.is_none() || s.beyond() == (120, 0), "joined at {:?}: {moved:?}, then {told:?}", s.beyond());
+    }
+
+    /// Cards of one height: a frame, three lines of text of their own, and the same button at the end of each.
+    fn card(x: i32, y: i32, high: i32) -> image::Rgba<u8> {
+        let (n, at) = (y.div_euclid(high), y.rem_euclid(high));
+        let ink = |seed: i32| hash([x / 2, at, seed]) % 3 == 0;
+        let grey = match at {
+            _ if at == 0 || at == high - 13 || at < high - 13 && (x == 4 || x == 295) => 190,
+            20..80 if (30..270).contains(&x) && at % 20 < 12 => if ink(n) { 20 } else { 255 },
+            _ if (high - 50..high - 22).contains(&at) && (30..150).contains(&x) => if ink(-1) { 60 } else { 225 },
+            _ => 255,
+        };
+        image::Rgba([grey, grey, grey, 255])
+    }
+
+    fn hash(of: [i32; 3]) -> u32 {
+        of.iter().fold(7, |h: u32, v| ((h ^ *v as u32).wrapping_mul(0x9E37_79B1)).rotate_left(13).wrapping_mul(0x85EB_CA77)) >> 8
+    }
+
+    /// The part that is the same in each card fits at another distance too. With the text of their own in both
+    /// pictures the distance is certain all the same, also below a header that stays.
+    #[test]
+    fn cards_of_one_height_are_joined() {
+        for head in [0, 40] {
+            let shot = |from: i32| RgbaImage::from_fn(300, 400 + head, |x, y| match y.checked_sub(head) {
+                Some(y) => card(x as i32, from + y as i32, 340),
+                None => image::Rgba([40, 90, (x / 40) as u8, 255]),
+            });
+            for step in [20, 100] {
+                let mut s = Stitch::new(shot(0));
+                for at in (step..=1500).step_by(step as usize) {
+                    assert_eq!(s.add(shot(at)), Some(step as u32), "to {at}, below {head}");
+                }
+                assert_eq!(s.beyond(), (1500, 0));
+            }
+        }
     }
 
     /// The scroll bar at the edge moves while the area itself is even: the page is still seen to rest.
