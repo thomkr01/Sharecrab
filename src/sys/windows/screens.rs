@@ -365,7 +365,7 @@ unsafe fn draw_ring(w: HWND, held: bool) {
     let mut p = POINT { x: 0, y: 0 };
     GetCursorPos(&mut p);
     // It has the scale of the screen the pointer is on.
-    let dpi = super::capture::dpi_of(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST));
+    let dpi = super::capture::dpi_at(p.x, p.y);
     let pic = crate::webcam::ring_at(held, dpi as f32 / 96.0);
     let screen = GetDC(null_mut());
     let mem = CreateCompatibleDC(screen);

@@ -121,13 +121,39 @@ pub fn blend(frame: &mut [u8], fw: usize, p: &Picture, at: (u32, u32)) {
     }
 }
 
-/// The ring drawn around the mouse pointer in recordings (premultiplied B,G,R,A); brighter and
-/// orange while a button is held.
-pub fn ring(pressed: bool) -> Picture {
-    ring_at(pressed, 1.0)
+/// The ring around the mouse pointer in a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ring {
+    /// Where the pointer is in the frame.
+    pub at: (i32, i32),
+    pub look: RingLook,
 }
 
-/// The same for a screen with this scale.
+/// Whether a mouse button is held, and the scale of the screen that the pointer is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RingLook {
+    pub held: bool,
+    pub scale: f32,
+}
+
+impl Ring {
+    /// Where the corner of its picture goes, which has this width.
+    pub fn corner(&self, side: u32) -> (i32, i32) {
+        (self.at.0 - side as i32 / 2, self.at.1 - side as i32 / 2)
+    }
+
+    /// Lays it over a frame. `drawn` keeps its picture for the next one.
+    pub fn lay(&self, frame: &mut [u8], w: usize, h: usize, drawn: &mut Option<(RingLook, Picture)>) {
+        let (_, picture) = match drawn.take().filter(|(look, _)| *look == self.look) {
+            Some(same) => drawn.insert(same),
+            None => drawn.insert((self.look, ring_at(self.look.held, self.look.scale))),
+        };
+        blend_clipped(frame, w, h, picture, self.corner(picture.w));
+    }
+}
+
+/// The ring drawn around the mouse pointer (premultiplied B,G,R,A) on a screen with this scale;
+/// brighter and orange while a button is held.
 pub fn ring_at(pressed: bool, scale: f32) -> Picture {
     let r = 22.0 * scale;
     let n = (24.0 * scale).round() as u32 * 2;
@@ -480,18 +506,32 @@ mod tests {
 
     #[test]
     fn pointer_ring() {
-        let r = ring(false);
+        let r = ring_at(false, 1.0);
         assert_eq!((r.w, r.h), (48, 48));
         let at = |p: &Picture, x: u32, y: u32| p.px[((y * p.w + x) * 4) as usize..][..4].to_vec();
         assert_eq!(at(&r, 0, 0)[3], 0, "corners see-through");
         assert!(at(&r, 24, 24)[3] > 30 && at(&r, 24, 24)[3] < 90, "a light fill in the middle");
         assert!(at(&r, 24, 3)[3] > 200, "a solid edge");
-        assert!(at(&ring(true), 24, 24)[3] > at(&r, 24, 24)[3], "stronger while held");
+        assert!(at(&ring_at(true, 1.0), 24, 24)[3] > at(&r, 24, 24)[3], "stronger while held");
         // Partly outside the frame: only the part inside is drawn.
         let mut f = vec![0u8; 20 * 10 * 4];
         blend_clipped(&mut f, 20, 10, &r, (-30, -30));
         assert!(f.iter().any(|v| *v > 0));
         blend_clipped(&mut f, 20, 10, &r, (500, 500));
+    }
+
+    #[test]
+    fn a_recorded_ring_has_the_scale_of_its_screen() {
+        let (w, h) = (200usize, 160usize);
+        let mut drawn = None;
+        for (scale, held) in [(1.0, false), (2.0, false), (2.0, true), (1.25, true)] {
+            let mut frame = vec![0u8; w * h * 4];
+            Ring { at: (100, 80), look: RingLook { held, scale } }.lay(&mut frame, w, h, &mut drawn);
+            let row = &frame[80 * w * 4..][..w * 4];
+            let seen: Vec<usize> = (0..w).filter(|x| row[x * 4 + 2] > 0).collect();
+            let (from, to) = (100.0 - 22.0 * scale, 100.0 + 22.0 * scale);
+            assert!((seen[0] as f32 - from).abs() <= 1.0 && (seen[seen.len() - 1] as f32 - to).abs() <= 1.0, "at {scale}: {} to {}", seen[0], seen[seen.len() - 1]);
+        }
     }
 
     #[test]

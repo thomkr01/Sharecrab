@@ -13,6 +13,8 @@ use crate::gifrec::GifRecorder;
 #[cfg(windows)]
 use crate::gpu::HdrMode;
 use crate::webcam::Camera;
+#[cfg(windows)]
+use crate::webcam::{Ring, RingLook};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
@@ -3473,15 +3475,15 @@ fn holders(tex: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D) -> u32 {
     }
 }
 
-/// Where the pointer's ring goes in a recording of the area at `origin` (its top-left corner),
-/// and whether a button is held; None without a highlight.
+/// The pointer's ring in a recording of the area at `origin`; None without a highlight.
 #[cfg(windows)]
-pub(crate) fn ring_place(on: bool, origin: (i32, i32)) -> Option<((i32, i32), bool)> {
+pub(crate) fn ring_in(on: bool, origin: (i32, i32)) -> Option<Ring> {
     if !on {
         return None;
     }
     let ((x, y), held) = crate::webcam::pointer()?;
-    Some(((x - origin.0 - 24, y - origin.1 - 24), held))
+    let scale = crate::capture::dpi_at(x, y) as f32 / 96.0;
+    Some(Ring { at: (x - origin.0, y - origin.1), look: RingLook { held, scale } })
 }
 
 /// Keeps a loop at its frame rate; when it falls far behind (or was paused) it starts over from
@@ -3683,9 +3685,11 @@ pub struct Direct {
     patch: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
     cam_seq: u64,
     cam_now: u64,
-    ring_was: Option<((i32, i32), bool)>,
-    ring_now: Option<((i32, i32), bool)>,
-    ring_held: Option<bool>,
+    ring_was: Option<Ring>,
+    ring_now: Option<Ring>,
+    ring_look: Option<RingLook>,
+    /// The width of the ring's picture.
+    ring_side: u32,
     stood_in: bool,
     stand_in_at: Option<Instant>,
     d: Duplicator,
@@ -3731,7 +3735,8 @@ impl Direct {
             cam_now: 0,
             ring_was: None,
             ring_now: None,
-            ring_held: None,
+            ring_look: None,
+            ring_side: 0,
             stood_in: false,
             stand_in_at: None,
             _trim: mf::Trim(d.device.clone()),
@@ -3749,7 +3754,7 @@ impl Direct {
         // A new webcam picture is a change too.
         self.cam_now = self.camera.as_ref().map(|c| c.seq()).unwrap_or(0);
         changed |= self.cam_now != self.cam_seq;
-        self.ring_now = ring_place(self.highlight, self.d.origin);
+        self.ring_now = ring_in(self.highlight, self.d.origin);
         Some(changed | (self.ring_now != self.ring_was))
     }
 
@@ -3805,13 +3810,14 @@ impl Direct {
                 }
                 self.cam_seq = self.cam_now;
             }
-            if let (Some((at, held)), Some(p)) = (self.ring_now, d.painter()) {
-                if self.ring_held != Some(held) {
-                    let r = crate::webcam::ring(held);
+            if let (Some(ring), Some(p)) = (self.ring_now, d.painter()) {
+                if self.ring_look != Some(ring.look) {
+                    let r = crate::webcam::ring_at(ring.look.held, ring.look.scale);
                     p.set_mark(&r.px, r.w, r.h);
-                    self.ring_held = Some(held);
+                    (self.ring_look, self.ring_side) = (Some(ring.look), r.w);
                 }
-                p.mark(whole, at.0, at.1);
+                let (x, y) = ring.corner(self.ring_side);
+                p.mark(whole, x, y);
             }
             self.ring_was = self.ring_now;
             if self.cursor {
@@ -3862,8 +3868,7 @@ fn capture_loop(
     let (w, h) = (area.w as usize, area.h as usize);
     let len = w * h * 4;
     let mut cam_seq = 0u64;
-    let mut ring_was: Option<((i32, i32), bool)> = None;
-    let rings = [crate::webcam::ring(false), crate::webcam::ring(true)];
+    let (mut ring_was, mut ring_drawn) = (None, None);
     // Straight from the graphics card when the area is on one monitor; the older screen copy
     // (GDI) otherwise, and as a fallback.
     let mut dupe = Duplicator::open(area, extras.window, false);
@@ -3907,7 +3912,7 @@ fn capture_loop(
         let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
         let cam_now = extras.camera.as_ref().map(|c| c.seq()).unwrap_or(0);
         let origin = dupe.as_ref().map_or((area.x, area.y), |d| d.origin);
-        let ring_now = ring_place(extras.highlight, origin);
+        let ring_now = ring_in(extras.highlight, origin);
         if report == Some(false) && !refresh && cam_now == cam_seq && ring_now == ring_was {
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
@@ -3964,8 +3969,8 @@ fn capture_loop(
             }
             cam_seq = cam_now;
         }
-        if let Some((at, held)) = ring_now {
-            crate::webcam::blend_clipped(&mut buf, w, h, &rings[held as usize], at);
+        if let Some(ring) = &ring_now {
+            ring.lay(&mut buf, w, h, &mut ring_drawn);
         }
         ring_was = ring_now;
         // Real time stamps keep the video at the right speed even when a frame is late.

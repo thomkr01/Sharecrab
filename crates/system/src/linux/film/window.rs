@@ -283,6 +283,10 @@ impl<F: Changing> Film for Own<F> {
         let ((x, y), held) = self.film.pointer()?;
         Some(((x - self.corner.0, y - self.corner.1), held))
     }
+
+    fn scale(&self) -> f64 {
+        self.film.scale()
+    }
 }
 
 fn black(part: Place, into: &mut [u8], stride: usize) -> Result<()> {

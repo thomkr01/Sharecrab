@@ -4,6 +4,7 @@ use super::capture::Plane;
 use crate::capture::Rect;
 use crate::clock::RecClock;
 use crate::rec_native::{Extras, Frame, Pace, QUEUE, REFRESH_AT_LEAST};
+use crate::webcam::{Ring, RingLook};
 use fast_image_resize::{images::{Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use sharecrab_linux::film::{self, Pointer};
 use sharecrab_linux::{screens, Can, Error, Place, Screen, Seen};
@@ -151,13 +152,15 @@ impl Films {
         Ok(())
     }
 
-    /// Where the pointer's ring goes in the frame (its top-left corner), and whether a button is held.
-    fn ring(&self, size: i32) -> Option<((i32, i32), bool)> {
+    /// The pointer's ring in the frame.
+    fn ring(&self) -> Option<Ring> {
         self.parts.iter().find_map(|(part, film)| {
             let ((x, y), held) = film.pointer()?;
-            let along = |at: i32, from: i32, long: u32, to: i32, longer: i32| (at - from) * longer / long.max(1) as i32 + to - size / 2;
+            let along = |at: i32, from: i32, long: u32, to: i32, longer: i32| (at - from) * longer / long.max(1) as i32 + to;
             let (from, to) = (part.from, part.to);
-            Some(((along(x, from.x, from.width, to.x, to.w), along(y, from.y, from.height, to.y, to.h)), held))
+            // (As large as the part around it.)
+            let scale = film.scale() as f32 * to.w as f32 / from.width.max(1) as f32;
+            Some(Ring { at: (along(x, from.x, from.width, to.x, to.w), along(y, from.y, from.height, to.y, to.h)), look: RingLook { held, scale } })
         })
     }
 }
@@ -241,10 +244,8 @@ pub fn capture_loop(
     extras: Extras,
 ) {
     let (w, h) = (area.w as usize, area.h as usize);
-    let rings = [crate::webcam::ring(false), crate::webcam::ring(true)];
-    let ring_size = rings[0].w as i32;
     let pointer = Pointer { drawn: cursor, told: extras.highlight };
-    let (mut cam_was, mut ring_was) = (0u64, None);
+    let (mut cam_was, mut ring_was, mut ring_drawn) = (0u64, None, None);
     // (A window stays the one that was prepared, also if the pointer's settings changed since: its area can
     // be nowhere on the screens.)
     let fits = |r: &(Rect, Pointer, Films)| r.0 == area && (r.1 == pointer || r.2.parts.iter().any(|(part, _)| !matches!(part.of, Of::Screen(_))));
@@ -295,7 +296,7 @@ pub fn capture_loop(
         }
         let refresh = last_taken.is_none_or(|at| at.elapsed() >= REFRESH_AT_LEAST);
         let cam_now = extras.camera.as_ref().map_or(0, |c| c.seq());
-        let ring_now = films.as_ref().filter(|_| extras.highlight).and_then(|f| f.ring(ring_size));
+        let ring_now = films.as_ref().filter(|_| extras.highlight).and_then(Films::ring);
         if waiting.is_none() && !refresh && cam_now == cam_was && ring_now == ring_was {
             unchanged.fetch_add(1, Ordering::Relaxed);
             continue;
@@ -333,8 +334,8 @@ pub fn capture_loop(
             }
             cam_was = cam_now;
         }
-        if let Some((at, held)) = ring_now {
-            crate::webcam::blend_clipped(&mut buf, w, h, &rings[held as usize], at);
+        if let Some(ring) = &ring_now {
+            ring.lay(&mut buf, w, h, &mut ring_drawn);
         }
         ring_was = ring_now;
         // The time when the picture was on the screen, so it's in step with the sound.

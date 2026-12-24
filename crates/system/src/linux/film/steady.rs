@@ -331,6 +331,13 @@ impl Film for Steady {
         let at = |at: i32| (f64::from(at) / self.ratio).round() as i32;
         Some(((at(x), at(y)), held))
     }
+
+    fn scale(&self) -> f64 {
+        match self.of {
+            Of::Known { scale, .. } => scale,
+            Of::Chosen => 1.,
+        }
+    }
 }
 
 /// Films this window, and tells where the pointer is, if that is wanted.

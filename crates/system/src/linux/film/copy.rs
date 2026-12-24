@@ -91,6 +91,7 @@ pub struct Eye {
     /// The pointer, if its place is wanted. Whether it is drawn into the pictures here.
     mouse: Option<Mouse>,
     draws: bool,
+    scale: f64,
 }
 
 enum Way {
@@ -173,6 +174,7 @@ impl Eye {
         Ok(Self {
             mouse,
             draws,
+            scale: screen.scale(),
             ..Self::open(queue, shm, way, transform)?
         })
     }
@@ -235,6 +237,7 @@ impl Eye {
             filming,
             mouse: None,
             draws: false,
+            scale: 1.,
         };
         let end = Instant::now() + LONGEST_WAIT;
         while eye.filming.newest.is_none() {
@@ -365,6 +368,10 @@ impl Film for Eye {
             (0..across as i32).contains(&at.0) && (0..down as i32).contains(&at.1)
         };
         Some((self.mouse.as_ref()?.at().filter(on)?, false))
+    }
+
+    fn scale(&self) -> f64 {
+        self.scale
     }
 }
 

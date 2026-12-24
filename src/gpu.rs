@@ -867,7 +867,7 @@ mod tests {
             assert_eq!(at(39, 30), [100, 100, 100]);
             assert_eq!(at(40, 34), [100, 100, 100]);
             // The pointer's ring, partly over the top-left edge: drawn where it overlaps, nothing breaks.
-            let r = crate::webcam::ring(true);
+            let r = crate::webcam::ring_at(true, 1.0);
             p.set_mark(&r.px, r.w, r.h);
             p.mark(&dst, -20, -20);
             let got = read(&d, &c, &dst, w, h);

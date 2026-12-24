@@ -92,6 +92,7 @@ pub fn films(screens: &[Screen], pointer: Pointer, called_off: &AtomicBool) -> R
             }),
             draws: false,
             finer: 1.,
+            scale: screens[index].scale(),
             _running: running.clone(),
         })
     });
@@ -209,6 +210,7 @@ pub struct Cast {
     draws: bool,
     /// How much finer the pictures are than what the desktop tells beside them.
     finer: f64,
+    scale: f64,
     _running: Arc<Running>,
 }
 
@@ -233,6 +235,7 @@ impl Cast {
             pointing: None,
             draws: false,
             finer: 1.,
+            scale: 1.,
             _running: running,
         })
     }
@@ -267,6 +270,7 @@ impl Cast {
             pointing,
             draws,
             finer: 1.,
+            scale: 1.,
             _running: film.running,
         })
     }
@@ -362,6 +366,10 @@ impl Film for Cast {
         let here = |at: i32| (f64::from(at) * self.finer).round() as i32;
         let at = state.pointer.filter(|_| told)?;
         Some(((here(at.0), here(at.1)), false))
+    }
+
+    fn scale(&self) -> f64 {
+        self.scale
     }
 }
 

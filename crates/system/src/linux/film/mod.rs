@@ -47,6 +47,12 @@ pub trait Film: Send {
     /// button was held. Only X11 tells about the buttons, and also about places outside the screen.
     /// `None` if the pointer is not on this screen, or if the desktop does not tell.
     fn pointer(&self) -> Option<((i32, i32), bool)>;
+
+    /// How large the desktop draws in these pictures, for what is laid over them: 2 where all is
+    /// twice as large. 1 if the desktop does not tell.
+    fn scale(&self) -> f64 {
+        1.
+    }
 }
 
 /// What a film does with the mouse pointer.

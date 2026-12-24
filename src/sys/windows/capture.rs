@@ -35,6 +35,11 @@ pub fn dpi_of(monitor: HMONITOR) -> u32 {
     x.max(1)
 }
 
+/// The DPI of the monitor at this place, or of the nearest one.
+pub fn dpi_at(x: i32, y: i32) -> u32 {
+    dpi_of(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) })
+}
+
 pub fn virtual_screen() -> Rect {
     unsafe {
         Rect {

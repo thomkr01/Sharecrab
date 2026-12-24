@@ -64,6 +64,7 @@ pub struct Eye {
     /// Where it is on the desktop, and whether a mouse button is held.
     at: (i16, i16),
     held: bool,
+    scale: f64,
     first: bool,
 }
 
@@ -124,6 +125,7 @@ impl Eye {
         let at = connection.query_pointer(root)?.reply()?;
         connection.flush()?;
         Ok(Self {
+            scale: x11::scale(&connection),
             connection,
             root,
             window,
@@ -283,6 +285,10 @@ impl Film for Eye {
     fn pointer(&self) -> Option<((i32, i32), bool)> {
         let (x, y) = (i32::from(self.at.0), i32::from(self.at.1));
         Some(((x - self.place.x, y - self.place.y), self.held))
+    }
+
+    fn scale(&self) -> f64 {
+        self.scale
     }
 }
 

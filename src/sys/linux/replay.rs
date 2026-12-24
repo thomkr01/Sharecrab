@@ -14,7 +14,7 @@ use crate::movie::WEBM_ONLY;
 use crate::mp4file::{video_time, Mp4};
 use crate::replay::{open, Clip, Eyes, Host, Part, Plan, Saver, Shelf, World, SECOND};
 use crate::tasks::{Event, Shared};
-use crate::webcam::{blend_clipped, ring};
+use crate::webcam::{Ring, RingLook};
 use sharecrab_linux::film::{self, Pointer};
 use sharecrab_linux::{locked, screens, NoPicture, Place, Screen};
 use std::cell::Cell;
@@ -277,7 +277,7 @@ impl World for Pc {
             cursor: plan.cursor,
             highlight: plan.highlight,
             new: false,
-            rings: [ring(false), ring(true)],
+            ring_drawn: None,
             last: None,
             buffers: Default::default(),
             lock: self.lock.clone(),
@@ -310,7 +310,8 @@ struct Main {
     highlight: bool,
     /// Something changed since the last picture.
     new: bool,
-    rings: [crate::webcam::Picture; 2],
+    /// The last picture of the ring around the pointer.
+    ring_drawn: Option<(RingLook, crate::webcam::Picture)>,
     last: Option<Last>,
     buffers: Buffers,
     lock: Arc<locked::Watch>,
@@ -325,12 +326,10 @@ struct Main {
     unread: Option<Instant>,
 }
 
-type Ring = Option<((i32, i32), bool)>;
-
 /// The last picture.
 struct Last {
     print: u64,
-    ring: Ring,
+    ring: Option<Ring>,
     since: Instant,
     /// It was made a key picture.
     key: bool,
@@ -369,11 +368,11 @@ impl Main {
         Ok(())
     }
 
-    /// Where the ring around the pointer goes, and whether a button is held.
-    fn ring(&self) -> Ring {
-        let ((x, y), held) = self.film.as_ref().filter(|_| self.highlight)?.pointer()?;
-        let half = self.rings[0].w as i32 / 2;
-        Some(((x - half, y - half), held))
+    /// The ring around the pointer.
+    fn ring(&self) -> Option<Ring> {
+        let film = self.film.as_ref().filter(|_| self.highlight)?;
+        let (at, held) = film.pointer()?;
+        Some(Ring { at, look: RingLook { held, scale: film.scale() as f32 } })
     }
 
     fn lose(&mut self, why: &str) {
@@ -383,12 +382,12 @@ impl Main {
     }
 
     /// The film's newest picture as video has it.
-    fn read(&mut self, ring: Ring) -> Result<(Vec<u8>, u64), String> {
+    fn read(&mut self, ring: Option<Ring>) -> Result<(Vec<u8>, u64), String> {
         let (w, h) = (self.area.w as usize, self.area.h as usize);
         let mut nv12 = open(&self.buffers).pop().unwrap_or_else(|| vec![0; w * h * 3 / 2]);
         let mut seen = 0;
         let film = self.film.as_mut().ok_or("no film")?;
-        let rings = &self.rings;
+        let drawn = &mut self.ring_drawn;
         let whole = Place { x: 0, y: 0, width: w as u32, height: h as u32 };
         let mut some = vec![0; w * ROWS.min(h) * 4];
         let held = film.hold(whole, &mut |read| {
@@ -398,8 +397,8 @@ impl Main {
                 let some = &mut some[..w * rows * 4];
                 let top = (i * ROWS) as i32;
                 read(Place { y: top, height: rows as u32, ..whole }, some, w * 4)?;
-                if let Some(((x, y), pressed)) = ring {
-                    blend_clipped(some, w, rows, &rings[usize::from(pressed)], (x, y - top));
+                if let Some(Ring { at: (x, y), look }) = ring {
+                    Ring { at: (x, y - top), look }.lay(some, w, rows, drawn);
                 }
                 crate::gpu::nv12_rows(some, w, rows, ys, uvs);
                 seen = print(print(seen, ys), uvs);
@@ -680,7 +679,7 @@ pub mod tests {
             cursor: true,
             highlight: false,
             new: false,
-            rings: [ring(false), ring(true)],
+            ring_drawn: None,
             last: None,
             buffers: Default::default(),
             lock: Arc::new(locked::watch()),
