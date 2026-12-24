@@ -125,16 +125,31 @@ fn asking<T>(
         ensure!(!called_off.load(Ordering::SeqCst), NoPicture::Refused);
         open.push(question);
     }
-    let answer = async {
-        let connection = portal::connect().await?;
-        portal::unless_gone(&connection, ask(&connection)).await
-    };
-    let taken_back = async move {
-        // Nothing is ever sent: it ends when the other side is dropped.
+    // Nothing is ever sent: it ends when the other side is dropped.
+    let taken_back = async || {
         let _ = taken_back.recv().await;
-        bail!(NoPicture::Refused)
     };
-    let answer = block_on(future::or(answer, taken_back));
+    let answer = block_on(async {
+        let given_up = async {
+            taken_back().await;
+            bail!(NoPicture::Refused)
+        };
+        let connection = future::or(portal::connect(), given_up).await?;
+        let answer = async {
+            let answer = portal::unless_gone(&connection, ask(&connection)).await;
+            Some(answer)
+        };
+        let closing = async {
+            taken_back().await;
+            None
+        };
+        // (Nothing more is asked after this.)
+        if let Some(answer) = future::or(answer, closing).await {
+            return answer;
+        }
+        portal::close_questions(&connection).await;
+        bail!(NoPicture::Refused)
+    });
     let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
     open.retain(|open| !open.is_closed());
     answer
@@ -143,8 +158,7 @@ fn asking<T>(
 /// The questions that the person has not answered yet.
 static OPEN: Mutex<Vec<async_channel::Sender<()>>> = Mutex::new(Vec::new());
 
-/// Takes back the questions that are open now, as if the person had said no. The desktop closes one
-/// when its connection ends.
+/// Takes back the questions that are open now, as if the person had said no.
 pub fn take_back() {
     OPEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
 }

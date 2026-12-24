@@ -123,6 +123,12 @@ pub fn tip() -> String {
 
 /// The actions of a recording that runs. Whether this was one.
 pub fn act(shared: &Arc<Shared>, action: Action) -> bool {
+    if starts(action) {
+        let end = Instant::now() + ENDS_WITHIN;
+        while ends() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
     match action {
         Action::StopRecording => stop(shared),
         Action::PauseRecording => pause(shared),
@@ -131,6 +137,16 @@ pub fn act(shared: &Arc<Shared>, action: Action) -> bool {
         _ => return false,
     }
     true
+}
+
+/// How long the next recording waits for one that was called off: the desktop closes its question first.
+const ENDS_WITHIN: Duration = Duration::from_secs(2);
+
+/// Whether the last one is about to be over. There is nothing left of it to stop, so an action that
+/// starts a recording means the next one.
+fn ends() -> bool {
+    let now = now();
+    on() && (CALLED_OFF.load(Ordering::SeqCst) || !now.starting && now.pending.is_none() && now.recording.is_none())
 }
 
 fn starts(action: Action) -> bool {

@@ -6,6 +6,7 @@ use std::{
     future::Future,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -48,6 +49,47 @@ pub async fn unless_gone<T>(
 }
 
 pub const DESKTOP: &str = "org.freedesktop.portal.Desktop";
+
+/// Closes what is still asked on this connection. The end of the connection closes it too, but then
+/// the portal never closes the file with which it knows us. With about 1,000 of them it refuses every
+/// program until the person signs in again (seen with 1.21.1).
+pub async fn close_questions(connection: &zbus::Connection) {
+    let close = async {
+        let me = connection.unique_name().context("no name on the bus")?;
+        let me = me.trim_start_matches(':').replace('.', "_");
+        let ours = format!("/org/freedesktop/portal/desktop/request/{me}");
+        let all = zbus::Proxy::new(connection, DESKTOP, ours.as_str(), DESKTOP).await?;
+        loop {
+            // (Another one can come while one is closed.)
+            let list = all.introspect().await?;
+            let mut open = inside(&list).peekable();
+            if open.peek().is_none() {
+                return anyhow::Ok(());
+            }
+            for question in open {
+                let question = format!("{ours}/{question}");
+                let request = "org.freedesktop.portal.Request";
+                let question = zbus::Proxy::new(connection, DESKTOP, question, request).await?;
+                // (One that is answered just now is gone.)
+                let _ = question.call::<_, _, ()>("Close", &()).await;
+            }
+        }
+    };
+    let too_long = async {
+        async_io::Timer::after(Duration::from_secs(1)).await;
+        bail!("the desktop portal does not answer")
+    };
+    // (The person is out of it all the same.)
+    if let Err(error) = future::or(close, too_long).await {
+        log::debug!("a question of the desktop is not closed: {error}");
+    }
+}
+
+/// The names of what lies directly in a place on the bus, as the place describes itself.
+fn inside(description: &str) -> impl Iterator<Item = &str> {
+    let names = description.split("<node name=\"").skip(1);
+    names.filter_map(|rest| Some(rest.split_once('"')?.0))
+}
 
 /// Whether a program answers to `name` on the desktop's bus, or is started
 /// when somebody asks for it. This starts nothing, so it is quick even where
@@ -167,7 +209,15 @@ pub fn path_of(address: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{address_of, path_of};
+    use super::{address_of, inside, path_of};
+
+    #[test]
+    fn the_open_questions_are_found() {
+        let none = "<node>\n  <interface name=\"a.b\"/>\n</node>";
+        assert_eq!(inside(none).count(), 0);
+        let two = "<node>\n  <node name=\"ashpd_a1\"/>\n  <node name=\"ashpd_b2\"/>\n</node>";
+        assert_eq!(inside(two).collect::<Vec<_>>(), ["ashpd_a1", "ashpd_b2"]);
+    }
 
     #[test]
     fn an_address_leads_back_to_its_path() {

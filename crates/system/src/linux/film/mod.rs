@@ -58,12 +58,13 @@ pub struct Pointer {
     pub told: bool,
 }
 
-/// Whether a film can tell where the pointer is.
+/// Whether a film can tell where the pointer is. Asked once: a window asks for it in each frame, and
+/// the desktop can take long to answer.
 pub fn can_point() -> Can {
     static CAN: OnceLock<bool> = OnceLock::new();
     // (Screen sharing brings the pointer beside the pictures.)
-    let ask = || session() == Some(Session::X11) || !copy::can() || cursor::can();
-    if can() == Can::Yes && *CAN.get_or_init(ask) {
+    let tells = || session() == Some(Session::X11) || !copy::can() || cursor::can();
+    if *CAN.get_or_init(|| can() == Can::Yes && tells()) {
         Can::Yes
     } else {
         Can::No

@@ -469,6 +469,10 @@ fn listen_again(moved: bool) {
                 crate::applog::line(&format!("Startup time: {} ms", started.elapsed().as_millis()));
             }
         });
+        // A window needs these answers to draw itself. The desktop can take long over one, and the window
+        // would stand still for it, so they are asked for here, mostly before there is a window.
+        Action::ALL.iter().for_each(|a| _ = super::offers(*a));
+        _ = super::shows("Highlight the mouse pointer");
         if keys::can() != Can::Yes {
             crate::applog::line("Hotkeys: this desktop has none for Sharecrab (as it was started)");
             return;
