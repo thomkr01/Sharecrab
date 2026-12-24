@@ -704,7 +704,12 @@ fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
 /// Working files that were left behind (by a crash, for one), once they're a week old. Only those
 /// with Sharecrab's own names for them: captures can be in this place too. (The short videos that try
 /// an encoder are done in seconds, so those go sooner, and half a video can be large.)
+/// On Linux no one else empties this folder, so captures that weren't to be saved go too.
 pub fn clean_working_files(temp: &Path) {
+    if cfg!(target_os = "linux") {
+        let history = std::fs::read(history::path()).unwrap_or_default();
+        clean_unsaved(&temp.join("Sharecrab"), &history::parse(&String::from_utf8_lossy(&history)));
+    }
     use crate::rec_native::mf::TRIED;
     let week = std::time::Duration::from_secs(7 * 24 * 3600);
     let names: [(PathBuf, &[(&str, &str)]); 2] =
@@ -718,6 +723,21 @@ pub fn clean_working_files(temp: &Path) {
             let half = dir == temp && name.starts_with(crate::imgtools::MADE);
             if ours && old(week) || half && old(week / 7) || tried && old(std::time::Duration::from_secs(60)) {
                 let _ = std::fs::remove_file(f.path());
+            }
+        }
+    }
+}
+
+/// Captures in the working folder that are a week old. Not one that was changed since: the person saved it there.
+fn clean_unsaved(dir: &Path, items: &[Item]) {
+    const WEEK: u64 = 7 * 24 * 3600;
+    for i in items.iter().filter(|i| i.kind == Kind::Image && i.unix + WEEK < naming::unix_time()) {
+        let file = Path::new(&i.path);
+        // (Each has its line right after it was written.)
+        let as_taken = || file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t <= std::time::UNIX_EPOCH + std::time::Duration::from_secs(i.unix + 60));
+        if file.parent() == Some(dir) && as_taken() {
+            if let Some(_alone) = InUse::alone(file) {
+                let _ = std::fs::remove_file(file);
             }
         }
     }
@@ -1642,6 +1662,32 @@ mod tests {
         clean_working_files(&temp);
         assert!(gone.iter().all(|p| !p.exists()) && kept.iter().all(|p| p.exists()));
         std::fs::remove_dir_all(&temp).unwrap();
+    }
+
+    #[test]
+    fn old_unsaved_captures_go() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-unsaved-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(dir.join("saved")).unwrap();
+        let mut items = Vec::new();
+        // The days since it was taken, and since it was changed.
+        let mut file = |name: &str, kind: Kind, taken: u64, changed: u64| {
+            let p = dir.join(name);
+            let f = std::fs::File::create(&p).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(changed * 24 * 3600)).unwrap();
+            let line = serde_json::json!({"id": items.len() + 1, "kind": kind, "path": p, "unix": naming::unix_time() - taken * 24 * 3600});
+            items.extend(history::parse(&line.to_string()));
+            p
+        };
+        let gone = file("a.png", Kind::Image, 8, 8);
+        let used = file("used.png", Kind::Image, 8, 8);
+        let kept = [file("new.png", Kind::Image, 6, 6), file("drawn on.png", Kind::Image, 30, 20), file("saved/b.png", Kind::Image, 99, 99), file("c.zip", Kind::File, 99, 99)];
+        let editor = InUse::start(&used);
+        clean_unsaved(&dir, &items);
+        assert!(!gone.exists() && used.exists() && kept.iter().all(|p| p.exists()));
+        drop(editor);
+        clean_unsaved(&dir, &items);
+        assert!(!used.exists() && kept.iter().all(|p| p.exists()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

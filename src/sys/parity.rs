@@ -85,7 +85,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("settings.rs", 7, "where the folder of documents is, and which keys GNOME leaves free"),
     ("sharex_import.rs", 3, "ShareX is a program for Windows"),
     ("shutter.rs", 3, "a window of the setup shows it on Windows, and the first window of Sharecrab on Linux"),
-    ("tasks.rs", 8, "how a picture gets on the clipboard, and capital letters in file names"),
+    ("tasks.rs", 9, "how a picture gets on the clipboard, capital letters in file names, and a working folder that nobody else empties"),
     ("testimage.rs", 21, "measures the capture of Windows"),
     ("textindex.rs", 2, "the uninstaller of Windows, and files that are kept only online"),
     ("textread.rs", 3, "reads what the person sees, where Windows' text reader isn't"),
