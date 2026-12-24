@@ -89,7 +89,7 @@ impl App {
             return page.child(weak(why)).into_any_element();
         }
         // As wide as the gallery's tiles come out.
-        let room = f32::from(window.viewport_size().width) - self.beside_page() - 24.0;
+        let room = f32::from(window.viewport_size().width) - self.beside_page(window) - 24.0;
         let (w, h, cols) = home::grid(room);
         let count = found.len().div_ceil(cols);
         let rows = cx.processor(move |app, rows: std::ops::Range<usize>, window, cx| {

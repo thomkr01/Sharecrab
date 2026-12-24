@@ -200,9 +200,10 @@ pub fn middle(size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
     Bounds::centered(None, most(size, None, cx), cx)
 }
 
-/// This size, or what the screen with `at` (else the one with the pointer) leaves free under a title bar.
+/// This size, or what the screen with `at` (else the one with the pointer) leaves free under a title bar and
+/// between the sides of a frame.
 fn most(wanted: Size<Pixels>, at: Option<Point<Pixels>>, cx: &App) -> Size<Pixels> {
-    let within = |free: Place, k: f32, bars: f32| wanted.min(&size(px(free.width as f32 / k), px(free.height as f32 / k - bars * crate::ui::titlebar::HEIGHT)));
+    let within = |free: Place, k: f32, bars: f32| wanted.min(&size(px(free.width as f32 / k - 2.0 * EDGE), px(free.height as f32 / k - bars * crate::ui::titlebar::HEIGHT)));
     if !super::over::knows_pointer() {
         // (Sway puts the window in the middle without its bar, which then goes on top.)
         return sharecrab_linux::around::free().map_or(wanted, |free| within(free, 1.0, 2.0));

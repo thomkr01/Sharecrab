@@ -237,7 +237,7 @@ impl App {
                 return;
             }
             let owner = app.clone();
-            own_window(cx, &editor_title(), (1180.0, 800.0), Some((640.0, 420.0)), comes, move |window, cx| {
+            own_window(cx, &editor_title(), (1180.0, 800.0), Some(LEAST), comes, move |window, cx| {
                 let app = owner.clone();
                 let me = window.window_handle();
                 // Closed again while its window was being made.

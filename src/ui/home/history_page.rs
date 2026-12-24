@@ -70,7 +70,7 @@ impl App {
             .gap(px(SPACE_M))
             .pr(px(SPACE_M))
             .pb(px(SPACE_M))
-            .child(row().flex_none().gap(px(SPACE_XL)).child(self.search_box(260.0, cx)).child(small(format!("{items}, newest first. Double-click a name to open it."))))
+            .child(wrap().flex_none().gap(px(SPACE_XL)).child(self.search_box(260.0, cx)).child(small(format!("{items}, newest first. Double-click a name to open it."))))
             .child(table)
             .into_any_element()
     }

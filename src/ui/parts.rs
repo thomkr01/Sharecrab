@@ -22,6 +22,7 @@ pub(crate) fn bar_button(id: &'static str, i: &str, label: String) -> Stateful<D
     let p = pal();
     reach(row().id(id).relative())
         .flex_none()
+        .max_w_full()
         .h(px(28.0))
         .px(px(SPACE_XL))
         .rounded(px(CARD_ROUND))
@@ -30,7 +31,7 @@ pub(crate) fn bar_button(id: &'static str, i: &str, label: String) -> Stateful<D
         .cursor_pointer()
         .text_size(px(LINE_SIZE))
         .child(icon(i, 12.0, p.text))
-        .child(label)
+        .child(div().min_w_0().truncate().child(label))
 }
 
 /// A page: its top row, a line under it, and below that what the caller adds.

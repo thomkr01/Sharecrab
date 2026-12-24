@@ -43,7 +43,7 @@ impl App {
             return div().flex().child(div().min_w(px(252.0)).p(px(SPACE_S)).rounded(px(ROUND)).bg(p.window).border_1().border_color(p.button_hover).child(Menu(lines))).into_any_element();
         }
         if self.items.is_empty() {
-            return self.empty_state(s, cx);
+            return self.empty_state(s, self.gallery_room(window), cx);
         }
         self.captures(s, window, cx)
     }
@@ -52,8 +52,7 @@ impl App {
     pub(super) fn captures(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let found = self.found(cx);
         self.thumbs.sharp = s.sharp_gallery;
-        // Beside the menu, without the page's edges and the scroll bar.
-        let room = f32::from(window.viewport_size().width) - self.beside_page() - 24.0;
+        let room = self.gallery_room(window);
         let w = tile_width(room);
         let n = self.counted(found.len());
         let bar = wrap()
@@ -105,11 +104,16 @@ impl App {
         if shown == self.items.len() { format!("{shown} item{}", s_of(shown)) } else { format!("{shown} of {}", self.items.len()) }
     }
 
-    pub(super) fn empty_state(&mut self, s: &Settings, cx: &mut Context<Self>) -> AnyElement {
+    /// How wide the page is beside the menu, without its edges and the scroll bar.
+    fn gallery_room(&self, window: &Window) -> f32 {
+        f32::from(window.viewport_size().width) - self.beside_page(window) - 24.0
+    }
+
+    pub(super) fn empty_state(&mut self, s: &Settings, room: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         // What to press, or where the desktop gives no hotkeys, what to bind keys to.
         let commands = crate::sys::key_commands();
-        let why = commands.as_ref().map(|&(why, _)| weak(why).text_size(px(LINE_SIZE)).w(px(520.0)).text_center().mt(px(SPACE_M)));
+        let why = commands.as_ref().map(|&(why, _)| weak(why).text_size(px(LINE_SIZE)).w(px(520.0)).max_w_full().text_center().mt(px(SPACE_M)));
         let (shown, wide): (Vec<(SharedString, &str)>, f32) = match commands {
             Some((_, commands)) => (commands.iter().take(3).map(|&(command, does)| (command.into(), does)).collect(), 520.0),
             None => (s.hotkeys.iter().map(|hk| (hk.text().into(), hk.action.label())).collect(), 400.0),
@@ -117,24 +121,25 @@ impl App {
         let keys = row()
             .items_start()
             .gap(px(28.0))
-            // Wider where a name needs it.
-            .min_w(px(wide))
+            // Wider where a name needs it, narrower only in a narrow window.
+            .min_w(px(wide.min(room)))
             .max_w_full()
             .p(px(SPACE_XXL))
             .rounded(px(ROUND_LARGE))
             .bg(p.tile)
             .child(col().flex_none().gap(px(SPACE_M)).children(shown.iter().map(|(press, _)| strong(press.clone()).text_color(p.accent).whitespace_nowrap())))
             .child(col().min_w_0().gap(px(SPACE_M)).children(shown.iter().map(|(_, does)| text(*does).truncate())));
-        let buttons = row()
+        let buttons = wrap()
+            .justify_center()
             .child(btn("Capture region").size(150.0, 32.0).click(App::on(cx, |app, _, _| app.run(Action::Region))))
             .child(btn("Entire screen").size(150.0, 32.0).click(App::on(cx, |app, _, _| app.run(Action::Fullscreen))))
             .child(btn("Upload a file").size(150.0, 32.0).click(App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().pick_file(), |app, f, _| app.upload_path(&f)))));
-        div()
-            .size_full()
-            .overflow_hidden()
+        // (In the middle also with the room for the scroll bar.)
+        let page = div()
             .flex()
             .flex_col()
             .items_center()
+            .pl(px(SCROLL_BAR_ROOM))
             .pt(px(40.0))
             .child(icon("\u{E722}", 54.0, p.accent))
             .child(strong("No captures yet").text_size(px(LARGE_TEXT)).line_height(px(28.0)).mt(px(SPACE_XL)))
@@ -142,8 +147,8 @@ impl App {
             .child(keys.flex_none())
             .children(why)
             .child(buttons.flex_none().mt(px(18.0)).mb(px(SPACE_L)))
-            .child(weak("You can also drop files here to upload them.").text_size(px(LINE_SIZE)))
-            .into_any_element()
+            .child(weak("You can also drop files here to upload them.").text_size(px(LINE_SIZE)));
+        scroll("welcome", page).into_any_element()
     }
 
     /// A tile's name and picture, with its edge.

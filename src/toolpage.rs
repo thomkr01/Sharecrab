@@ -447,7 +447,7 @@ impl ToolPage {
             0 => {
                 let title = if folder { "No folder chosen" } else if tool.one_file() { "No file chosen" } else { "No files chosen" };
                 let sub = if folder { "Choose one, or drop it on the window." } else { "Or drop them on the window." };
-                card_box().child(row().gap(px(CARD_GAP)).child(card_head(tool.icon(), title, sub)).child(buttons))
+                card_box().child(wrap().gap(px(CARD_GAP)).child(card_head(tool.icon(), title, sub).min_w(px(200.0))).child(buttons))
             }
             1 => {
                 let file = self.files[0].clone();

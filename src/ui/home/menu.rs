@@ -2,15 +2,21 @@
 
 use super::*;
 
-/// A row of the menu that opens lines beside it, made when they're shown.
-pub(super) fn opens(cx: &Context<App>, at: f32, icon: &str, label: &'static str, lines: Lines) -> Popup {
+/// A row of the menu that opens lines beside it, made when they're shown. `tell`: as `named` has it.
+pub(super) fn opens(cx: &Context<App>, at: f32, icon: &str, label: &'static str, tell: bool, lines: Lines) -> Popup {
     let this = cx.weak_entity();
-    popup(label, menu_row("row", at, icon, label, true), move |_, cx| {
+    let (name, tip) = named(label, tell);
+    popup(label, menu_row("row", at, icon, name, true).tip(tip), move |_, cx| {
         let lines = this.update(cx, lines).unwrap_or_default();
         div().min_w(px(220.0)).child(Menu(lines)).into_any_element()
     })
     .full()
     .beside()
+}
+
+/// The name in a row of the menu and its tooltip. `tell`: there is no room for it, so the tooltip has it.
+fn named(label: &'static str, tell: bool) -> (&'static str, &'static str) {
+    if tell { ("", label.trim_end_matches("...")) } else { (label, "") }
 }
 
 /// A line of a menu that does something to the app.
@@ -53,17 +59,20 @@ pub(super) fn last_line(cx: &Context<App>, label: &str, last: Option<Item>, f: f
 impl App {
     // ------------------------------------------------------------- left menu
 
-    pub(in crate::ui) fn menu(&mut self, s: &Settings, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn menu(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let rows_at = self.seen.left.clone();
+        let tell = narrow(window);
         let page = |at: f32, to: Page, icon: &str, label: &'static str, here: bool| {
             let go = App::on(cx, move |app, _, _| {
                 if !here {
                     app.go(to);
                 }
             });
-            page_row(label, at, icon, label, here, Some(&rows_at)).on_click(move |_, w, cx| go(w, cx))
+            let (name, tip) = named(label, tell);
+            page_row(label, at, icon, name, here, Some(&rows_at)).tip(tip).on_click(move |_, w, cx| go(w, cx))
         };
         let dir = s.screenshots_root();
+        let folder = named("Screenshots folder...", tell);
         let at = |row: u8| row as f32 / 13.0;
         let rows = div()
             .flex()
@@ -73,21 +82,21 @@ impl App {
             .child(page(at(0), Page::Home, Page::Home.icon(), Page::Home.title(), self.page == Page::Home))
             .child(page(at(1), Page::History, Page::History.icon(), "History", self.page == Page::History))
             .child(separator())
-            .child(opens(cx, at(2), "\u{E722}", "Capture", App::capture_menu))
-            .child(opens(cx, at(3), "\u{E898}", "Upload", App::upload_menu))
-            .child(opens(cx, at(4), "\u{E945}", "Workflows", App::workflow_menu))
-            .child(opens(cx, at(5), "\u{E90F}", "Tools", App::tools_menu))
+            .child(opens(cx, at(2), "\u{E722}", "Capture", tell, App::capture_menu))
+            .child(opens(cx, at(3), "\u{E898}", "Upload", tell, App::upload_menu))
+            .child(opens(cx, at(4), "\u{E945}", "Workflows", tell, App::workflow_menu))
+            .child(opens(cx, at(5), "\u{E90F}", "Tools", tell, App::tools_menu))
             .child(separator())
-            .child(opens(cx, at(6), "\u{E8B9}", "After capture tasks", App::after_capture_menu))
-            .child(opens(cx, at(7), "\u{E753}", "After upload tasks", App::after_upload_menu))
-            .child(opens(cx, at(8), "\u{E774}", "Destinations", App::destinations_menu))
-            .child(reach(menu_row("folder", at(9), "\u{E8B7}", "Screenshots folder...", false)).on_click(move |_, _, _| {
+            .child(opens(cx, at(6), "\u{E8B9}", "After capture tasks", tell, App::after_capture_menu))
+            .child(opens(cx, at(7), "\u{E753}", "After upload tasks", tell, App::after_upload_menu))
+            .child(opens(cx, at(8), "\u{E774}", "Destinations", tell, App::destinations_menu))
+            .child(reach(menu_row("folder", at(9), "\u{E8B7}", folder.0, false)).tip(folder.1).on_click(move |_, _, _| {
                 let _ = std::fs::create_dir_all(&dir);
                 tasks::open_path(&dir);
             }))
             .child(page(at(10), Page::Stats, "\u{E9D2}", "Stats...", self.page == Page::Stats))
             .child(separator())
-            .child(opens(cx, at(11), "\u{EBE8}", "Debug", App::debug_menu))
+            .child(opens(cx, at(11), "\u{EBE8}", "Debug", tell, App::debug_menu))
             // Settings and About in the last group, beside Debug.
             .child(page(at(12), Page::AppSettings, "\u{E713}", "Settings...", in_settings(self.page) && self.page != Page::About))
             .child(page(at(13), Page::About, "\u{E946}", "About...", self.page == Page::About));

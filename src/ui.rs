@@ -25,6 +25,23 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const MENU_WIDTH: f32 = 205.0;
+/// The same in a narrow window: only the icons, so the page keeps its room.
+const MENU_NARROW: f32 = 72.0;
+const NARROW: f32 = 760.0;
+
+/// The least room inside the main window and the editor's. It fits every screen, also a small one at a
+/// high scale: at 1280 x 720 and 200 %, 640 x 312 is free.
+pub const LEAST: (f32, f32) = (480.0, 240.0);
+
+/// Whether the menu shows only its icons.
+fn narrow(window: &Window) -> bool {
+    f32::from(window.viewport_size().width) < NARROW
+}
+
+/// The menu's width in this window.
+fn menu_width(window: &Window) -> f32 {
+    if narrow(window) { MENU_NARROW } else { MENU_WIDTH }
+}
 
 /// The menu's width as last laid out, in pixels.
 pub static MENU_SHOWN_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -296,7 +313,7 @@ pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option
 
 /// `own_bar`: Sharecrab draws its title bar, for which there is room in this size.
 fn main_window((w, h): (f32, f32), own_bar: bool, cx: &mut Cx) -> WindowOptions {
-    let least = titlebar::with_bar((560.0, 380.0), own_bar);
+    let least = titlebar::with_bar(LEAST, own_bar);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(window::middle(gpui::size(px(w), px(h)), cx))),
         titlebar: Some(TitlebarOptions { title: Some(crate::APP_NAME.into()), appears_transparent: own_bar, ..Default::default() }),
@@ -507,8 +524,8 @@ impl App {
     }
 
     /// How much of the window's width lies beside the page: the menu, and the glass around the sheet.
-    fn beside_page(&self) -> f32 {
-        MENU_WIDTH + if self.on_glass { SPACE_M + 2.0 } else { 0.0 }
+    fn beside_page(&self, window: &Window) -> f32 {
+        menu_width(window) + if self.on_glass { SPACE_M + 2.0 } else { 0.0 }
     }
 
     /// Whether the main window is dark: its glass can be other than Sharecrab.
@@ -659,7 +676,7 @@ impl Render for App {
                 div()
                     .relative()
                     .flex_none()
-                    .w(px(MENU_WIDTH))
+                    .w(px(menu_width(window)))
                     .h_full()
                     .child(
                         div()
