@@ -80,6 +80,18 @@ impl Item {
             .unwrap_or_else(|| self.path.clone())
     }
 
+    /// What it is, in a word.
+    pub fn kind_name(&self) -> &'static str {
+        match self.kind {
+            Kind::Image => "Image",
+            Kind::Video => "Video",
+            // (The exact copy of a recording moves too.)
+            Kind::Gif if Path::new(&self.path).extension().is_some_and(|e| e.eq_ignore_ascii_case("webp")) => "WebP",
+            Kind::Gif => "GIF",
+            Kind::File => "File",
+        }
+    }
+
     pub fn exists(&self) -> bool {
         std::path::Path::new(&self.path).exists()
     }
@@ -506,6 +518,12 @@ pub fn new_id() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moving_webp_is_named_so() {
+        let of = |kind, path: &str| parse(&format!("{{\"id\":1,\"kind\":\"{kind}\",\"path\":\"{path}\",\"unix\":1}}"))[0].kind_name();
+        assert_eq!([of("Gif", "/a/b.webp"), of("Gif", "/a/b.gif"), of("Image", "/a/b.webp"), of("Video", "/a/b.mp4")], ["WebP", "GIF", "Image", "Video"]);
+    }
 
     #[test]
     fn a_run_without_documents_is_added_once() {

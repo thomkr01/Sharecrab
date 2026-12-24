@@ -102,7 +102,7 @@ impl App {
         } else {
             weak("file moved or deleted").into_any_element()
         };
-        let (when, kind, size) = (text(it.time.clone()), text(format!("{:?}", it.kind)), text(human_size(it.bytes)));
+        let (when, kind, size) = (text(it.time.clone()), text(it.kind_name()), text(human_size(it.bytes)));
         let name = self.with_menu("menu", name, path, it, cx).full();
         history_row(n, [when.into_any_element(), name.into_any_element(), kind.into_any_element(), size.into_any_element(), place])
     }

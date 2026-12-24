@@ -165,11 +165,12 @@ impl App {
         let inside = match shown {
             Some(pic) => inside.child(super::with_length(pic, self.thumbs.facts(&it.path))),
             None => {
+                let name = it.kind_name();
                 let (glyph, says) = match it.kind {
                     _ if missing => ("⚠", "File moved or deleted"),
-                    Kind::Video => ("▶", "Video"),
-                    Kind::Gif => ("\u{E8B2}", "GIF"),
-                    Kind::File => ("\u{E8A5}", "File"),
+                    Kind::Video => ("▶", name),
+                    Kind::Gif => ("\u{E8B2}", name),
+                    Kind::File => ("\u{E8A5}", name),
                     // (The viewer says which.)
                     Kind::Image if needs_a_part => ("⚠", crate::sys::photos::MISSING),
                     Kind::Image => ("…", ""),
