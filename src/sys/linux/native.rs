@@ -275,12 +275,12 @@ pub fn by_key(args: &[String]) -> bool {
     args.iter().any(|a| COMMANDS.iter().any(|c| c.0.split(' ').nth(1) == Some(a)))
 }
 
-/// What the command asks for. `--capture` alone is a region.
+/// What the command asks for, also when this desktop can't do it: then that is said. `--capture` alone is a region.
 pub fn asked_action(args: &[String]) -> Option<Action> {
     let at = args.iter().position(|a| by_key(std::slice::from_ref(a)))?;
     let what = args.get(at + 1).map_or("region", String::as_str);
     let asked = format!("sharecrab {} {what}", args[at]);
-    COMMANDS.iter().find(|(command, action)| *command == asked && super::offers(*action)).map(|c| c.1)
+    COMMANDS.iter().find(|c| c.0 == asked).map(|c| c.1)
 }
 
 pub struct Alone {
@@ -1227,6 +1227,8 @@ mod tests {
         assert!(asked_action(&args("--capture")) == Some(Action::Region));
         assert!(asked_action(&args("--capture nothing")).is_none());
         assert!(asked_action(&args("--minimized")).is_none());
+        // (Here no desktop runs that could do it, and `own_action` says so.)
+        assert!(asked_action(&args("--window on-top")) == Some(Action::TopMost));
     }
 
     /// The helper thread is with the person until the area is picked. Afterwards nothing that was asked for
