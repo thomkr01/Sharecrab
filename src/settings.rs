@@ -762,7 +762,8 @@ impl ExternalAction {
     /// The program and its arguments for one file (environment names in the program expanded).
     pub fn command(&self, file: &std::path::Path) -> (String, Vec<String>) {
         let mut program = self.program.trim().to_string();
-        for (k, v) in std::env::vars() {
+        // (One that isn't valid text can't be named here.)
+        for (k, v) in std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))) {
             program = program.replace(&format!("%{k}%"), &v).replace(&format!("%{}%", k.to_ascii_lowercase()), &v);
         }
         let file = file.display().to_string();
