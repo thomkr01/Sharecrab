@@ -16,7 +16,7 @@ use crate::updates::{held, FINISHING, FINISHING_TAKES};
 use gpui::AsyncApp;
 use image::RgbaImage;
 use sharecrab_linux::windows::{self, Presses};
-use sharecrab_linux::{around, backdrop, front, instance, keys, notices, tray, Bound, Can, Change, Heard, Key, Listening, NoPicture, OtherWindow, Picture};
+use sharecrab_linux::{around, backdrop, front, instance, keys, notices, tray, Bound, Can, Change, Heard, Key, Listening, NoPicture, OtherWindow, Picture, Screen};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -930,24 +930,26 @@ pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
     })
 }
 
-/// An area picked while the screens go on. None: called off, or it can't be picked.
-fn pick_live(shared: &Arc<Shared>) -> Option<Rect> {
+/// An area picked while the screens go on, and how to take its picture. None: called off, or it can't be picked.
+fn pick_live(shared: &Arc<Shared>) -> Option<(Rect, impl Fn(bool) -> Option<RgbaImage> + Send + 'static)> {
     let Some(plane) = Plane::now() else {
         shared.send(Event::Failed(UNREAD.into()));
         return None;
     };
-    let screens = plane.screens().map(|(s, _)| s.clone()).collect();
+    let screens: Vec<Screen> = plane.screens().map(|(s, _)| s.clone()).collect();
     let windows = sharecrab_picker::windows();
     let wheel = super::offers(Action::ScrollingCapture);
     let (help, given) = (overlays::picker_hint(wheel, !windows.is_empty()), windows.clone());
-    let picked = with_picker(shared, help, move |look, mut cx| async move { sharecrab_picker::pick_live(screens, windows, wheel, look, &mut cx).await })??;
+    let all = screens.clone();
+    let picked = with_picker(shared, help, move |look, mut cx| async move { sharecrab_picker::pick_live(all, windows, wheel, look, &mut cx).await })??;
     super::over::pointed(picked.pointer);
     TURNED.set(picked.turned);
     let area = plane.rect_of(picked.area);
     clicked(area, &given, picked.clicked);
     // The screens are drawn again without the layer first.
     std::thread::sleep(Duration::from_millis(100));
-    Some(area)
+    let (on, part) = (screens[picked.area.screen].name.clone(), picked.area.part);
+    Some((area, move |cursor| capture::grab_picked(&on, part, cursor)))
 }
 
 /// A picture of the window in front: by itself, or see-through with its shadow.
@@ -1128,21 +1130,21 @@ pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &Settings, fr
             }
         }
         Action::RegionLive => {
-            if let Some(area) = pick_live(shared) {
+            if let Some((area, picture)) = pick_live(shared) {
                 if let Ok(mut s) = shared.settings.lock() {
                     s.last_region = Some([area.x, area.y, area.w, area.h]);
                 }
                 let info = picked_info(area, front);
                 if let Some(turned) = TURNED.take() {
-                    if let Some(long) = screen_picture(area, false).and_then(|first| scrollui::capture(shared, area, first, Some(turned))) {
+                    if let Some(long) = picture(false).and_then(|first| scrollui::capture(shared, area, first, Some(turned))) {
                         actions::finish(shared, Some(long), info, false, "Scrolling capture");
                     }
                     return;
                 }
                 let cursor = settings.show_cursor;
                 match window_alone(area, cursor) {
-                    Some(w) => actions::finish_with(shared, actions::now_or_later(hide, move || w().or_else(|| screen_picture(area, cursor))), info, false, "Region"),
-                    None => actions::finish(shared, screen_picture(area, cursor), info, false, "Region"),
+                    Some(w) => actions::finish_with(shared, actions::now_or_later(hide, move || w().or_else(|| picture(cursor))), info, false, "Region"),
+                    None => actions::finish(shared, picture(cursor), info, false, "Region"),
                 }
             }
         }

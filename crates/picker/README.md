@@ -47,7 +47,9 @@ The places of the windows and the keyboard on X11 come from the system module
 
 - X11: one window over all screens. It takes the keyboard itself and gives it back.
 - Wayland with an overlay layer (KDE, Sway): one overlay for each screen.
-- Wayland without it (GNOME): one fullscreen window for each screen.
+- Wayland without it (GNOME): one fullscreen window for each screen. A live picker is one
+  window of the desktop's X server over all screens there, because GNOME shows nothing behind a
+  fullscreen window. A small window of the desktop gets the keys.
 
 The crate tries the overlay and uses fullscreen windows if there is none. It
 does not ask for the name of the desktop.

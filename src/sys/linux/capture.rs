@@ -88,6 +88,11 @@ impl Plane {
             let on_base = desk.area_from(Area { screen: i, part: desk::Rect { x: p.x, y: p.y, width: p.w, height: p.h } }, base);
             Rect { x: on_base.x, y: on_base.y, w: on_base.width, h: on_base.height }
         }))?;
+        Some(self.cut_across(pictures, Area { screen: base, part: desk::Rect { x: area.x, y: area.y, width: area.w, height: area.h } }))
+    }
+
+    /// The picture of an area of the picker, exactly: on several screens with other scales, no part of the plane is it.
+    fn cut_across(&self, pictures: Vec<Picture>, area: Area) -> RgbaImage {
         // (The picker's pictures have blue first.)
         let frames: Vec<Vec<u8>> = pictures
             .into_iter()
@@ -98,7 +103,7 @@ impl Plane {
             })
             .collect();
         let frames: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
-        Some(desk.cut(Area { screen: base, part: desk::Rect { x: area.x, y: area.y, width: area.w, height: area.h } }, &frames))
+        Desk::new(self.screens.clone()).cut(area, &frames)
     }
 }
 
@@ -171,6 +176,14 @@ pub fn grab(r: Rect, with_cursor: bool) -> Option<RgbaImage> {
     let pictures = pictures(with_cursor)?;
     let plane = Plane::new(pictures.iter().map(|p| p.screen.clone()).collect());
     plane.cut(pictures, r)
+}
+
+/// An area that was picked, `part` in the pixels of the screen with this name. It can reach over other screens.
+pub fn grab_picked(name: &str, part: desk::Rect, with_cursor: bool) -> Option<RgbaImage> {
+    let pictures = pictures(with_cursor)?;
+    let screen = pictures.iter().position(|p| p.screen.name == name)?;
+    let plane = Plane::new(pictures.iter().map(|p| p.screen.clone()).collect());
+    Some(plane.cut_across(pictures, Area { screen, part }))
 }
 
 /// A window to capture.

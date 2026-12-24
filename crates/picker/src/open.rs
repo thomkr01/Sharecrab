@@ -2,15 +2,19 @@
 
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
-    App, AppContext as _, AsyncApp, Bounds, DisplayId, Entity, Size, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
+    App, AppContext as _, AsyncApp, Bounds, DisplayId, Entity, Size, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle, WindowKind,
+    WindowOptions,
     layer_shell::{
         Anchor, KeyboardInteractivity, Layer, LayerShellNotSupportedError, LayerShellOptions,
     },
-    px,
+    point, px,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use sharecrab_linux::{APP_ID, Screen, windows::Keyboard};
+use sharecrab_linux::{
+    APP_ID, Place, Screen,
+    windows::{self, Keyboard},
+};
 use uuid::Uuid;
 
 use crate::draw::{Pane, Part, Shared, cancel};
@@ -54,10 +58,8 @@ impl Panes {
     }
 
     async fn over_all(&mut self, shared: &Entity<Shared>, cx: &mut AsyncApp) -> Result<()> {
-        let part = |(screen, found): (usize, Screen)| Part {
-            screen,
-            at: (found.place.x, found.place.y),
-        };
+        let part =
+            |(screen, found): (usize, Screen)| Part::new(screen, (found.place.x, found.place.y));
         let parts = screens(shared, cx).into_iter().enumerate().map(part);
         let parts = parts.collect();
         let display = cx.update(|cx| cx.primary_display());
@@ -68,10 +70,7 @@ impl Panes {
         // No window manager looks after this window, so it asks for the keys itself.
         let id = window.update(cx, |pane, window, cx| {
             pane.find_pointer(window, cx);
-            match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
-                Ok(RawWindowHandle::Xcb(handle)) => Some(handle.window.get()),
-                _ => None,
-            }
+            x11_number(window)
         })?;
         self._keyboard = Some(Keyboard::give_to(
             id.context("the picker has no X11 window")?,
@@ -84,7 +83,7 @@ impl Panes {
         let displays = cx.update(|cx| displays(&screens, cx))?;
         let mut layers = true;
         for (screen, display) in displays.into_iter().enumerate() {
-            let parts = vec![Part { screen, at: (0, 0) }];
+            let parts = vec![Part::new(screen, (0, 0))];
             if layers {
                 // The desktop gives the size, because all four edges are held.
                 let size = WindowBounds::Windowed(Bounds::default());
@@ -93,7 +92,12 @@ impl Panes {
                         self.windows.push(window);
                         continue;
                     }
-                    Err(error) if error.is::<LayerShellNotSupportedError>() => layers = false,
+                    Err(error) if error.is::<LayerShellNotSupportedError>() => {
+                        if cx.update(|cx| shared.read(cx).is_live()) {
+                            return self.above_wayland(shared, cx).await;
+                        }
+                        layers = false;
+                    }
                     Err(error) => return Err(error),
                 }
             }
@@ -106,6 +110,76 @@ impl Panes {
         Ok(())
     }
 }
+
+impl Panes {
+    /// GNOME has no layers, and paints black behind a window that fills its screen. A window of its X
+    /// server can lie over all screens and stay see-through, but it never has the keyboard. A small
+    /// window of the desktop itself, which nobody sees, gets the keys.
+    async fn above_wayland(&mut self, shared: &Entity<Shared>, cx: &mut AsyncApp) -> Result<()> {
+        let small = || {
+            let size = Size::new(px(SMALL), px(SMALL));
+            WindowBounds::Windowed(Bounds::new(Default::default(), size))
+        };
+        let keys = open(shared, Vec::new(), WindowKind::Normal, small(), None, cx).await?;
+        self.windows.push(keys);
+        // Without the keys, Escape would no longer end the picker, which lies over everything.
+        keys.update(cx, |_, window, cx| {
+            let shared = shared.clone();
+            let mut had_them = window.is_window_active();
+            cx.observe_window_activation(window, move |_, window, cx| {
+                let has_them = window.is_window_active();
+                if had_them && !has_them {
+                    cancel(&shared, cx);
+                }
+                had_them = has_them;
+            })
+            .detach();
+        })?;
+        // The X server counts in pixels of its own.
+        let there = windows::screens()?;
+        let screens = screens(shared, cx).into_iter().map(|screen| {
+            let found = there.iter().find(|there| there.name == screen.name);
+            let found = found.context("the X server doesn't have this screen")?;
+            let finer = found.pixels.0 as f32 / screen.pixels.0 as f32;
+            anyhow::Ok((found.place, finer))
+        });
+        let screens: Vec<_> = screens.collect::<Result<_>>()?;
+        let edges = |from: fn(&Place) -> i32, to: fn(&Place) -> i32| {
+            let places = || screens.iter().map(|(place, _)| place);
+            let from = places().map(from).min().unwrap_or_default();
+            (from, places().map(to).max().unwrap_or_default() - from)
+        };
+        let (left, width) = edges(|p| p.x, |p| p.x + p.width as i32);
+        let (top, height) = edges(|p| p.y, |p| p.y + p.height as i32);
+        let parts = screens.iter().enumerate();
+        let parts = parts.map(|(screen, (place, finer))| Part {
+            finer: *finer,
+            ..Part::new(screen, (place.x - left, place.y - top))
+        });
+        let parts = parts.collect();
+        let window = open(shared, parts, WindowKind::PopUp, small(), None, cx).await?;
+        self.windows.push(window);
+        // How many pixels one of its units is, only the window knows.
+        window.update(cx, |_, window, _| {
+            let units = |pixels: i32| px(pixels as f32 / window.scale_factor());
+            let origin = point(units(left), units(top));
+            let size = Size::new(units(width), units(height));
+            window.set_bounds(Bounds { origin, size }, None);
+            let id = x11_number(window).context("the picker has no X11 window")?;
+            windows::measure_again(id)
+        })?
+    }
+}
+
+fn x11_number(window: &Window) -> Option<u32> {
+    match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Xcb(handle)) => Some(handle.window.get()),
+        _ => None,
+    }
+}
+
+/// How large a window is at first that gets its real size later. GNOME never shows a smaller one.
+const SMALL: f32 = 8.;
 
 fn screens(shared: &Entity<Shared>, cx: &AsyncApp) -> Vec<Screen> {
     shared.read_with(cx, |shared, _| shared.picking.desk.screens().to_vec())
@@ -150,7 +224,7 @@ async fn open(
     parts: Vec<Part>,
     kind: WindowKind,
     bounds: WindowBounds,
-    display: DisplayId,
+    display: impl Into<Option<DisplayId>>,
     cx: &mut AsyncApp,
 ) -> Result<WindowHandle<Pane>> {
     let options = WindowOptions {
@@ -158,7 +232,7 @@ async fn open(
         titlebar: None,
         window_decorations: Some(WindowDecorations::Server),
         window_bounds: Some(bounds),
-        display_id: Some(display),
+        display_id: display.into(),
         kind,
         window_background: if shared.read_with(cx, |shared, _| shared.is_live()) {
             WindowBackgroundAppearance::Transparent

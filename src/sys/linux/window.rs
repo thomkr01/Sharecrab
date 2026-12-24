@@ -480,10 +480,18 @@ pub fn drag_pin(hwnd: isize) {
 /// Pinned pictures, the ruler bar and menus are windows that the window manager does not look after, so
 /// it gives them no keys: this does, as long as `keys` is kept.
 pub fn take_keys(keys: &mut Option<Keys>, window: &Window) {
-    let Ok(RawWindowHandle::Xcb(handle)) = raw_window_handle::HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) else { return };
+    let Some(number) = x11_number(window) else { return };
     // Given back first: who has them now is who gets them in the end.
     drop(keys.take());
-    *keys = Keys::give_to(handle.window.get()).inspect_err(|e| crate::applog::line(&format!("Error: no keys for the window: {e:#}"))).ok();
+    *keys = Keys::give_to(number).inspect_err(|e| crate::applog::line(&format!("Error: no keys for the window: {e:#}"))).ok();
+}
+
+/// The number of a window that is on X11.
+pub fn x11_number(window: &Window) -> Option<u32> {
+    match raw_window_handle::HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Xcb(handle)) => Some(handle.window.get()),
+        _ => None,
+    }
 }
 
 /// Once the menu is gone, nothing waits for a press any more.

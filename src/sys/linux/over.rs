@@ -206,6 +206,8 @@ pub async fn put(window: gpui::AnyWindowHandle, near: Option<(i32, i32)>, size: 
                 let size = size(window.scale_factor() / finer);
                 let origin = inside(&screen, at(&screen, size, units(window)), window);
                 window.set_bounds(Bounds { origin, size }, None);
+                let measured = super::window::x11_number(window).map_or(Ok(()), windows::measure_again);
+                measured.unwrap_or_else(|e| crate::applog::line(&format!("Error: the window may not take clicks: {e:#}")));
             }
             true
         });

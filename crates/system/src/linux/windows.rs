@@ -386,6 +386,21 @@ fn sides(numbers: &[u32]) -> [i32; 4] {
     })
 }
 
+/// GNOME measures the part of an X11 window that takes clicks while the window opens. If the window gets
+/// its real size at that moment, only the size that it had at first takes them, for as long as it is
+/// open. This takes the window away and shows it again, so that GNOME measures it at its size of now.
+/// `window` is the X11 number of a window of ours. An X11 session doesn't need it, and nothing happens.
+pub fn measure_again(window: u32) -> Result<()> {
+    if session() == Some(Session::X11) {
+        return Ok(());
+    }
+    only_ours_on_x11()?;
+    let (connection, _) = x11::connect()?;
+    connection.unmap_window(window)?.check()?;
+    connection.map_window(window)?.check()?;
+    Ok(())
+}
+
 /// The keyboard belongs to our window, which gets no keys without this if the window manager does not
 /// look after it. When this is dropped, the window that had them before gets them back, unless the
 /// person went to another one meanwhile.

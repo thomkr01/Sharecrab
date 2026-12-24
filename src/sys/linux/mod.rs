@@ -87,7 +87,8 @@ fn composited() -> bool {
 
 /// Whether a see-through layer can lie over the screens while they go on.
 fn live() -> bool {
-    over::can() && if over::on_x11() { composited() } else { true }
+    // (The X server above a Wayland desktop always mixes them.)
+    over::can() && (!over::knows_pointer() || composited())
 }
 
 /// Where Sharecrab gets no hotkeys (Sway and others, or it isn't installed): the commands the person

@@ -49,8 +49,25 @@ impl Shared {
 #[derive(Clone, Copy)]
 pub struct Part {
     pub screen: usize,
-    /// Where it begins in the window, in pixels.
+    /// Where it begins in the window, in the window's pixels.
     pub at: (i32, i32),
+    /// How many of those one pixel of the screen is. GNOME's X server has pixels of its own.
+    pub finer: f32,
+}
+
+impl Part {
+    pub fn new(screen: usize, at: (i32, i32)) -> Self {
+        Self {
+            screen,
+            at,
+            finer: 1.,
+        }
+    }
+
+    /// The pixels of the screen in one unit of the window.
+    fn scale(&self, window: &Window) -> f32 {
+        window.scale_factor() / self.finer
+    }
 }
 
 pub struct Pane {
@@ -95,9 +112,8 @@ impl Pane {
 
     fn scenes(&self, window: &Window, cx: &App) -> Vec<Scene> {
         let shared = self.shared.read(cx);
-        let scale = window.scale_factor();
         let one = |part: &Part| {
-            let scene = scene(&shared.picking, part.screen, scale, |spot| {
+            let scene = scene(&shared.picking, part.screen, part.scale(window), |spot| {
                 shared.colour(spot)
             });
             if shared.is_live() {
@@ -181,16 +197,21 @@ fn point_at(
     cx: &mut App,
     then: fn(&mut Picking, i32),
 ) {
-    let scale = window.scale_factor();
-    // GPUI can turn pixel 7 into units that give 6.9999 here.
-    let pixel = |units: Pixels| (f32::from(units) * scale + 0.01).floor() as i32;
     // The picking finds out which screen shows it.
-    let first = parts[0];
+    let Some(first) = parts.first() else {
+        return;
+    };
+    let pixel = |units: Pixels, from: i32| {
+        let along = f32::from(units) * window.scale_factor() - from as f32;
+        // GPUI can turn pixel 7 into units that give 6.9999 here.
+        (along / first.finer + 0.01).floor() as i32
+    };
     let spot = Spot {
         screen: first.screen,
-        x: pixel(at.x) - first.at.0,
-        y: pixel(at.y) - first.at.1,
+        x: pixel(at.x, first.at.0),
+        y: pixel(at.y, first.at.1),
     };
+    let scale = first.scale(window);
     shared.update(cx, |shared, cx| {
         let slack = pixels(look::CLICK_SLACK, scale);
         shared.picking.point(spot, slack);
@@ -253,7 +274,8 @@ fn listen(shared: Entity<Shared>, parts: Vec<Part>, window: &mut Window) {
 /// Draws one screen. It counts in the pixels of the picture and turns them into
 /// GPUI's units, so that each comes to lie on one pixel of the screen.
 struct Brush {
-    part: Part,
+    /// Where the screen begins in the window.
+    corner: gpui::Point<Pixels>,
     scale: f32,
     /// None when the screen goes on under it.
     frame: Option<Arc<RenderImage>>,
@@ -268,9 +290,10 @@ impl Brush {
     fn new(part: Part, shared: &Entity<Shared>, window: &Window, cx: &App) -> Self {
         let state = shared.read(cx);
         let (width, height) = state.picking.desk.screens()[part.screen].pixels;
+        let along = |pixels: i32| px(pixels as f32 / window.scale_factor());
         Self {
-            part,
-            scale: window.scale_factor(),
+            corner: point(along(part.at.0), along(part.at.1)),
+            scale: part.scale(window),
             frame: state.frames.get(part.screen).cloned(),
             screen: Rect::from_edges(0, 0, width as i32, height as i32),
             accent: state.accent,
@@ -285,11 +308,7 @@ impl Brush {
     }
 
     fn at(&self, x: i32, y: i32) -> gpui::Point<Pixels> {
-        let (left, top) = self.part.at;
-        point(
-            px((x + left) as f32 / self.scale),
-            px((y + top) as f32 / self.scale),
-        )
+        self.corner + point(px(x as f32 / self.scale), px(y as f32 / self.scale))
     }
 
     fn bounds(&self, part: Rect) -> Bounds<Pixels> {
