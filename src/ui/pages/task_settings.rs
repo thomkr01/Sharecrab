@@ -265,7 +265,8 @@ impl App {
                                 }
                             });
                         }))
-                    }));
+                    }))
+                    .child(Self::ask_again());
                 div()
                     .child(card(
                         "\u{E909}",

@@ -96,6 +96,19 @@ impl App {
         })
     }
 
+    /// Beside what `has_secret` says: when its page is opened, what wasn't there is asked for once more.
+    pub(super) fn ask_again() -> impl IntoElement {
+        let opened = |_, window: &mut Window, cx: &mut Cx| {
+            // (Kept for as long as the page is drawn.)
+            window.use_keyed_state("secrets", cx, |window, _| {
+                if crate::cloud::ask_again() {
+                    window.request_animation_frame();
+                }
+            });
+        };
+        gpui::canvas(opened, |_, _, _, _| {}).absolute().size_0()
+    }
+
     /// Google Drive, Dropbox, OneDrive: the person's own registration, and signing in.
     pub(super) fn cloud_part(&self, svc: settings::Service, s: &Settings, cx: &mut Context<Self>) -> Div {
         let Some(k) = crate::cloud::kind(svc) else { return div() };
@@ -134,6 +147,7 @@ impl App {
             .child(row().child(name.to_string()).child(field(format!("cloud-{}", svc.short()), key, App::put(cx, set)).width(330.0)))
             .children(secret)
             .child(account)
+            .child(Self::ask_again())
     }
 
     /// Upload a tiny picture to the chosen destination and show the link.

@@ -201,6 +201,15 @@ pub fn keep(name: &str, token: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// The page that shows secrets was opened. One that wasn't found can be there now: the store wasn't open or
+/// couldn't be reached. `has` asks for those once more; false: there are none.
+pub fn ask_again() -> bool {
+    let mut there = there();
+    let before = there.len();
+    there.retain(|_, known| *known != Some(false));
+    there.len() < before
+}
+
 /// Whether a secret is kept, for a window while it's drawn. The store is asked once, with `off` on another
 /// thread: it can be slow. Until it answers there is none.
 pub fn has(name: &str, off: impl FnOnce(Box<dyn FnOnce() + Send>)) -> bool {
@@ -509,6 +518,18 @@ mod tests {
         // At once, and kept while it is asked.
         assert!(has_in("a quick one", |_| true, |job| job()));
         assert!(has_in("a new one", |name| there().insert(name.into(), Some(true)).is_none(), |job| job()));
+    }
+
+    /// The store was closed at the first look: each drawing doesn't ask again, but opening the page does.
+    #[test]
+    fn a_closed_store_is_asked_again() {
+        let has = |answer: Option<bool>| has_in("in a closed store", move |_| answer.expect("asked again"), |job| job());
+        assert!(!has(Some(false)) && !has(None));
+        assert!(ask_again());
+        assert!(has(Some(true)));
+        // What was found stays.
+        ask_again();
+        assert!(has(None));
     }
 
     #[test]
