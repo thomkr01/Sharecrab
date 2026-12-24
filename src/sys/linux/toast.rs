@@ -112,7 +112,8 @@ async fn run(this: u32, img: RgbaImage, on_click: Box<dyn Fn() + Send>, cx: &mut
         cx.background_executor().timer(Duration::from_millis(40)).await;
         let over = this != NOW.load(Ordering::SeqCst);
         let gone = toast.update(cx, |toast, window, cx| {
-            if toast.held {
+            // (The X server of a Wayland desktop keeps the pointer's last place when it goes to another window.)
+            if toast.held && window.is_window_hovered() {
                 toast.since = Instant::now();
             }
             let left = opacity(toast.since.elapsed());
