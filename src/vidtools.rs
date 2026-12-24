@@ -21,21 +21,24 @@ pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, Stri
 
 /// The pictures of a video, from `start` seconds for `secs` (or to the end), at most `fps` a second,
 /// cut to `crop` and made at most `width` wide. Each with its time in 100 ns from the first. Where the
-/// video changes their size, they're all made as large as `all` or the first one.
+/// video changes their size, they're all made as large as `all` or the first one. What's on screen at
+/// `start` comes first, also when it's older. Tells how long they all take: the last one can stand still.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, mut all: Option<(u32, u32)>, crop: Option<[f32; 4]>, parts: &[(i64, i64, u32)], mut each: impl FnMut(RgbaImage, i64) -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, mut all: Option<(u32, u32)>, crop: Option<[f32; 4]>, parts: &[(i64, i64, u32)], mut each: impl FnMut(RgbaImage, i64) -> Result<(), String>) -> Result<i64, String> {
     let _s = mf::Session::start()?;
     let (begin, until) = ((start * S) as i64, if secs > 0.0 { ((start + secs) * S) as i64 } else { i64::MAX });
     let step = (S / fps.max(0.1)) as i64;
-    // With `parts`, the times are those of what's saved.
-    let zero = if parts.is_empty() { begin } else { 0 };
+    // The times are those of what's saved.
+    let whole = [(begin, until, 0)];
+    let parts = if parts.is_empty() { &whole } else { parts };
     let mut shown = mf::Shown::new(parts);
-    let mut next = zero;
+    let mut next = 0;
     let mut first: Option<i64> = None;
+    let mut last = 0;
     let mut err = None;
     let mut take = |picture: std::rc::Rc<(Vec<u8>, u32, u32)>, t: i64| {
         // The first picture at or after each due time, on a fixed grid so nothing drifts.
-        if t + 10_000 < next || t + 10_000 < zero {
+        if t + 10_000 < next {
             return true;
         }
         while next <= t + 10_000 {
@@ -55,7 +58,8 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, m
             img
         };
         let f = *first.get_or_insert(t);
-        if let Err(e) = each(img, t - f) {
+        last = t - f;
+        if let Err(e) = each(img, last) {
             err = Some(e);
             return false;
         }
@@ -77,7 +81,13 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, m
             take(picture, new);
         }
     }
-    err.map_or(Ok(()), Err)
+    if let Some(e) = err {
+        return Err(e);
+    }
+    let all = mf::duration(from).unwrap_or(0);
+    let length = parts.iter().map(|&(from, to, _)| to.min(all) - from).filter(|&part| part > 0).sum::<i64>() - first.unwrap_or(0);
+    // (Its length can be missing, or wrong.)
+    Ok(if length > last { length } else { last + step })
 }
 
 fn bgrx(img: &RgbaImage) -> Vec<u8> {
@@ -87,16 +97,14 @@ fn bgrx(img: &RgbaImage) -> Vec<u8> {
 /// A part of a video as a GIF (colours for the whole GIF, as recordings get).
 pub fn to_gif(from: &Path, to: &Path, start: f64, secs: f64, fps: f64, width: u32, edit: &mf::Edit) -> Result<String, String> {
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
-    let mut end = 0i64;
     let mut count = 0;
-    frames(from, start, secs, fps, width, playback::largest(from, start, start + secs), edit.crop, &edit.parts, |img, t| {
+    let end = frames(from, start, secs, fps, width, playback::largest(from, start, start + secs), edit.crop, &edit.parts, |img, t| {
         edit.at.store(t, std::sync::atomic::Ordering::Relaxed);
         let r = match rec.as_mut() {
             Some(r) => r,
             None => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),
         };
         r.push(&bgrx(&img), t)?;
-        end = t + (S / fps) as i64;
         count += 1;
         Ok(())
     })?;
@@ -137,7 +145,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
             shots.push((img, (at * S) as i64 + t));
             Err(String::new()) // one is enough
         })
-        .or_else(|e| if e.is_empty() { Ok(()) } else { Err(e) })?;
+        .or_else(|e| if e.is_empty() { Ok(0) } else { Err(e) })?;
     }
     let (w, h) = shots.first().map(|s| s.0.dimensions()).ok_or("no pictures could be read")?;
     let gap = 6;
@@ -242,11 +250,52 @@ mod tests {
                     seen.push((f.buffer().get_pixel(0, 0)[0], t));
                     t += ms as f64 / per as f64 / 1000.;
                 }
+                assert!((t - 3.5).abs() < 0.02, "{t} {seen:?}");
             }
             // Before the cut, what was on screen after it, and the picture after that one.
             let at = |when: f64| seen.iter().rev().find(|p| p.1 <= when).unwrap().0;
             let want = [(0.75, 1), (1.1, 2), (1.35, 5), (1.75, 6)];
             assert!(want.iter().all(|&(when, n)| at(when).abs_diff(shade(n)) <= 8), "{ext}: {seen:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Moving pictures of a video that stands still at its beginning and its end are as long as what
+    /// was asked for, and begin with what was on screen there.
+    #[test]
+    fn a_still_beginning_and_end_are_kept() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-still-end-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("still.mp4");
+        {
+            let _s = mf::Session::start().unwrap();
+            let wr = mf::Writer::new(&src, 320, 240, 2, 2000, 0).unwrap();
+            for (n, shade) in [40, 120, 200].into_iter().enumerate() {
+                wr.write(&[shade, shade, shade, 255].repeat(320 * 240), n as i64 * 10_000_000, 10_000_000).unwrap();
+            }
+            wr.finish().unwrap();
+        }
+        // From 0.4 s to the end at 3 s, and to 2.6 s.
+        for (end, length) in [(0., 2.6), (2.6, 2.2)] {
+            for format in [Format::Gif, Format::WebP, Format::Apng] {
+                let to = dir.join(format!("made.{}", format.ext()));
+                crate::convert::convert(&src, &to, &crate::convert::Options { format, quality: 2, width: 0, start: 0.4, end, fps: 10., sound: false, ffmpeg: None }).unwrap();
+                let file = std::io::BufReader::new(std::fs::File::open(&to).unwrap());
+                let frames = match format {
+                    Format::Gif => image::codecs::gif::GifDecoder::new(file).unwrap().into_frames(),
+                    Format::WebP => image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames(),
+                    _ => image::codecs::png::PngDecoder::new(file).unwrap().apng().unwrap().into_frames(),
+                };
+                let seen: Vec<(u8, f64)> = frames
+                    .map(|f| {
+                        let f = f.unwrap();
+                        let (ms, per) = f.delay().numer_denom_ms();
+                        (f.buffer().get_pixel(0, 0)[0], ms as f64 / per as f64 / 1000.)
+                    })
+                    .collect();
+                let all: f64 = seen.iter().map(|p| p.1).sum();
+                assert!((all - length).abs() < 0.02 && seen[0].0.abs_diff(40) <= 8 && (seen[0].1 - 0.6).abs() < 0.02, "{end} {}: {all} {seen:?}", format.ext());
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
