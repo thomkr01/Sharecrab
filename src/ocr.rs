@@ -1,4 +1,5 @@
-//! Reading text from a picture (OCR) with the text reader built into Windows 10/11.
+//! Reading text from a picture (OCR): with the text reader built into Windows 10/11, elsewhere with
+//! the one that the search in pictures uses (textread.rs).
 //! By default: language "en", picture enlarged 2x first, multi-line text.
 
 use image::RgbaImage;
@@ -25,8 +26,7 @@ pub fn service_url(template: &str, text: &str) -> String {
     template.replace("{0}", &enc)
 }
 
-/// Enlarge the picture before reading (small text reads much better), within Windows' size limit.
-#[cfg(any(windows, test))]
+/// Enlarge the picture before reading (small text reads much better), within the reader's size limit.
 pub(crate) fn prepare(img: &RgbaImage, scale: f32, max_side: u32) -> RgbaImage {
     let (w, h) = (img.width() as f32, img.height() as f32);
     let mut s = scale.clamp(1.0, 4.0);
@@ -92,8 +92,9 @@ pub fn read_text(img: &RgbaImage, language: &str, scale: f32, single_line: bool)
 }
 
 #[cfg(not(windows))]
-pub fn read_text(_img: &RgbaImage, _language: &str, _scale: f32, _single_line: bool) -> Result<String, String> {
-    Err("Reading text works on Windows only in this version.".into())
+pub fn read_text(img: &RgbaImage, _language: &str, scale: f32, single_line: bool) -> Result<String, String> {
+    let text = crate::textread::once(img, scale)?;
+    Ok(text.lines().collect::<Vec<_>>().join(if single_line { " " } else { "\n" }))
 }
 
 #[cfg(test)]

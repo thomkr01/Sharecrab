@@ -1,4 +1,5 @@
-//! Reads the text in a picture, for the search. Everything happens on this PC: two small models in
+//! Reads the text in a picture, for the search and, where the system has no reader of its own, when the
+//! person asks for it. Everything happens on this PC: two small models in
 //! the program (assets/textreader), one that finds the lines and one that reads a line.
 //!
 //! It runs in a process of its own (`--read-text`), started when there is something to read and
@@ -19,6 +20,14 @@ use std::time::{Duration, Instant};
 
 /// What was read, or why nothing was. This is what goes from the one process to the other.
 type Answer = Result<String, String>;
+
+/// A picture to read. This is what goes to the other process.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Ask {
+    path: String,
+    /// The person wants to see the text, not only find it: how much larger the picture is made first.
+    to_see: Option<f32>,
+}
 
 /// The reading process, seen from Sharecrab. It ends when this is dropped.
 struct Other {
@@ -43,10 +52,10 @@ impl Other {
 
     /// The text in a picture, or an error when the process has ended or takes far too long. None:
     /// `may` said no meanwhile. After both, another process has to be started.
-    fn read(&mut self, path: &str, may: impl Fn() -> bool) -> Option<Result<Answer, ()>> {
+    fn read(&mut self, ask: &Ask, may: impl Fn() -> bool) -> Option<Result<Answer, ()>> {
         const TOO_LONG: Duration = Duration::from_secs(600);
         let since = Instant::now();
-        let Ok(line) = serde_json::to_string(path) else { return Some(Err(())) };
+        let Ok(line) = serde_json::to_string(ask) else { return Some(Err(())) };
         if writeln!(self.paths, "{line}").is_err() {
             return Some(Err(()));
         }
@@ -69,6 +78,20 @@ impl Drop for Other {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
+}
+
+/// The text in a picture that the person asks for. The other process gets the picture as a file without a
+/// name, which is gone with this process. It's in memory where the system has a folder for that.
+#[cfg(not(windows))]
+pub fn once(img: &image::RgbaImage, larger: f32) -> Answer {
+    use std::os::fd::AsRawFd;
+    let folder = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
+    let path = folder.join(format!("sharecrab-text-{:016x}.bmp", crate::naming::random_u64()));
+    let file = crate::sys::files::create_private(&path).and_then(|file| std::fs::remove_file(&path).map(|()| file)).map_err(|e| e.to_string())?;
+    img.write_to(&mut std::io::BufWriter::new(&file), image::ImageFormat::Bmp).map_err(|e| e.to_string())?;
+    let ask = Ask { path: format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()), to_see: Some(larger) };
+    let answer = Other::start().map_err(|e| e.to_string())?.read(&ask, || true);
+    answer.and_then(Result::ok).unwrap_or_else(|| Err("the text reader stopped".into()))
 }
 
 /// Reads the pictures that weren't read yet, the newest first, one at a time. For a thread of its
@@ -128,7 +151,7 @@ pub fn work(index: &Index, wake: &Receiver<()>, may: impl Fn(&Item) -> bool, tol
                 stuck = true;
                 break;
             };
-            match process.read(&item.path, || may(item)) {
+            match process.read(&Ask { path: item.path.clone(), to_see: None }, || may(item)) {
                 Some(Ok(Ok(text))) => {
                     ended = 0;
                     // The drive may be full: not now.
@@ -197,7 +220,7 @@ pub fn check() -> bool {
     Reader::new().and_then(|r| r.read(Path::new("assets/textreader/test.png"))).is_ok_and(|t| t.contains("Invoice 2026-1187"))
 }
 
-/// `--read-text`: a path in each line of the input, an answer in each line of the output. Ends with
+/// `--read-text`: a picture's path in each line of the input, an answer in each line of the output. Ends with
 /// the input, so also when Sharecrab ends.
 pub fn serve() {
     // What goes wrong is told to nobody but the other process: a message or a crash report from
@@ -212,11 +235,14 @@ pub fn serve() {
         let _ = WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP);
     }
     crate::sys::pc::step_back_whole();
-    let (send, paths) = std::sync::mpsc::channel::<String>();
+    let (send, asks) = std::sync::mpsc::channel::<Ask>();
     std::thread::spawn(move || {
         let reader = Reader::new();
-        for path in paths {
-            let answer: Answer = reader.as_ref().map_err(String::clone).and_then(|r| r.read(Path::new(&path)));
+        for ask in asks {
+            let answer: Answer = reader.as_ref().map_err(String::clone).and_then(|r| match ask.to_see {
+                None => r.read(Path::new(&ask.path)),
+                Some(larger) => r.read_to_see(Path::new(&ask.path), larger),
+            });
             let line = serde_json::to_string(&answer).unwrap_or_default();
             if writeln!(std::io::stdout(), "{line}").is_err() {
                 break;
@@ -225,8 +251,8 @@ pub fn serve() {
         std::process::exit(0);
     });
     // The end of the input counts at once, also in the middle of a picture.
-    for path in std::io::stdin().lines().map_while(Result::ok).filter_map(|l| serde_json::from_str(&l).ok()) {
-        let _ = send.send(path);
+    for ask in std::io::stdin().lines().map_while(Result::ok).filter_map(|l| serde_json::from_str(&l).ok()) {
+        let _ = send.send(ask);
     }
     std::process::exit(0);
 }
@@ -266,8 +292,7 @@ impl Picture {
         if crate::imgtools::is_photo(path) {
             return crate::imgtools::open(path).map(|i| Picture::from(i.into()));
         }
-        let img = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?.decode().map_err(|e| e.to_string())?;
-        Ok(Picture::from(img))
+        Ok(Picture::from(decoded(path)?))
     }
 
     fn from(img: image::DynamicImage) -> Picture {
@@ -330,6 +355,10 @@ impl Picture {
     }
 }
 
+fn decoded(path: &Path) -> Result<image::DynamicImage, String> {
+    image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string())?.decode().map_err(|e| e.to_string())
+}
+
 /// A line of text in the picture: its middle, the way it runs, and half its length and height.
 #[derive(Clone, Copy, Debug)]
 struct Line {
@@ -365,7 +394,14 @@ impl Reader {
     }
 
     fn read(&self, path: &Path) -> Result<String, String> {
-        self.text(&Picture::open(path)?)
+        self.text(&Picture::open(path)?, false)
+    }
+
+    /// The same for a person, from a picture that is made larger first.
+    fn read_to_see(&self, path: &Path, larger: f32) -> Result<String, String> {
+        const LARGEST: u32 = 10_000;
+        let img = crate::ocr::prepare(&decoded(path)?.into_rgba8(), larger, LARGEST);
+        self.text(&Picture::from(img.into()), true)
     }
 
     fn run(&self, model: &Model, input: NdTensor<f32, 4>) -> Result<rten::Value, String> {
@@ -374,17 +410,22 @@ impl Reader {
         model.run_one(input.into(), Some(options)).map_err(|e| e.to_string())
     }
 
-    /// All text in a picture, a line for each line of text, from top to bottom.
-    fn text(&self, picture: &Picture) -> Result<String, String> {
+    /// All text in a picture, a line for each line of text, from top to bottom. `to_see`: what stands side
+    /// by side goes from left to right, and a line that was cut between two words gets its space there.
+    fn text(&self, picture: &Picture, to_see: bool) -> Result<String, String> {
         let mut text = String::new();
-        for line in self.lines(picture)? {
+        let mut lines = self.lines(picture)?;
+        if to_see {
+            by_row(&mut lines);
+        }
+        for line in lines {
             let read = if line.along[1].abs() > 0.7 {
                 // Text on its side: it can run up or down.
                 let up = Line { along: line.along.map(|v| -v), ..line };
-                let (a, b) = (self.line(picture, &line)?, self.line(picture, &up)?);
+                let (a, b) = (self.line(picture, &line, to_see)?, self.line(picture, &up, to_see)?);
                 if a.1 >= b.1 { a } else { b }
             } else {
-                self.line(picture, &line)?
+                self.line(picture, &line, to_see)?
             };
             if read.1 >= SURE && !read.0.trim().is_empty() {
                 text += read.0.trim();
@@ -428,7 +469,7 @@ impl Reader {
     }
 
     /// The text of one line, and how sure the model is of it.
-    fn line(&self, picture: &Picture, line: &Line) -> Result<(String, f32), String> {
+    fn line(&self, picture: &Picture, line: &Line, to_see: bool) -> Result<(String, f32), String> {
         let ([ax, ay], [length, height]) = (line.along, line.half.map(|v| v * 2.0));
         let size = height / HEIGHT as f32;
         let w = ((length / size).round() as usize).max(8);
@@ -441,8 +482,10 @@ impl Reader {
                 picture.part([corner[0] + ax * from, corner[1] + ay * from], [ax * size, ay * size], [-ay * size, ax * size], w, HEIGHT, [1.0 / 127.5; 3], [-1.0; 3])
             };
             let mut input = piece((w - from).clamp(8, LONGEST));
+            let mut between_words = false;
             if w - from > LONGEST {
-                input = piece(gap(&input));
+                let (at, wide) = gap(&input);
+                (input, between_words) = (piece(at), wide);
             }
             from += input.size(3);
             let out: NdTensor<f32, 3> = self.run(&self.read, input)?.try_into().map_err(|_| "unexpected answer")?;
@@ -458,15 +501,18 @@ impl Reader {
                 }
                 before = best;
             }
+            if between_words && to_see && !text.ends_with(' ') {
+                text.push(' ');
+            }
         }
         Ok((text, sure / count.max(1) as f32))
     }
 }
 
 /// Where to cut a line that is too long: in its second half, where the least changes from top to
-/// bottom. That's between two words, or in a long link between two letters. No space is added there:
-/// a search finds two words that are joined, but not one that is split.
-fn gap(line: &NdTensor<f32, 4>) -> usize {
+/// bottom. That's between two words (true), or in a long link between two letters. For the search no space
+/// is added there: it finds two words that are joined, but not one that is split.
+fn gap(line: &NdTensor<f32, 4>) -> (usize, bool) {
     let w = line.size(3);
     let columns: Vec<f32> = (0..w).map(|x| (1..HEIGHT).map(|y| (line[[0, 1, y, x]] - line[[0, 1, y - 1, x]]).abs()).sum()).collect();
     let least = |wide: usize| {
@@ -475,7 +521,18 @@ fn gap(line: &NdTensor<f32, 4>) -> usize {
     };
     let usual = columns.iter().sum::<f32>() / w as f32;
     let (at, rest) = least(8);
-    if rest < usual * 0.15 { at } else { least(2).0 }
+    if rest < usual * 0.15 { (at, true) } else { (least(2).0, false) }
+}
+
+/// Lines that stand side by side go from left to right. They come sorted by their top.
+fn by_row(lines: &mut [Line]) {
+    let mut from = 0;
+    while let Some(first) = lines.get(from).copied() {
+        let beside = |l: &Line| (l.middle[1] - first.middle[1]).abs() < l.half[1].min(first.half[1]) / 2.0;
+        let row = lines[from..].iter().take_while(|l| beside(l)).count().max(1);
+        lines[from..from + row].sort_by(|a, b| a.middle[0].total_cmp(&b.middle[0]));
+        from += row;
+    }
 }
 
 /// The parts of a side: where each starts and how long it is (what the model takes: 32, 64, ...).
@@ -582,7 +639,7 @@ mod tests {
     fn nothing_to_read() {
         let reader = Reader::new().unwrap();
         for (w, h) in [(1, 1), (3, 700), (900, 40)] {
-            assert_eq!(reader.text(&Picture::from(image::RgbaImage::new(w, h).into())), Ok(String::new()));
+            assert_eq!(reader.text(&Picture::from(image::RgbaImage::new(w, h).into()), false), Ok(String::new()));
         }
         assert!(reader.read(Path::new("Cargo.toml")).is_err());
     }
@@ -597,5 +654,16 @@ mod tests {
             }
             assert!(to >= side && to < side + 32, "{side}");
         }
+    }
+
+    /// For the person: a space where a line was cut between words, and what stands side by side in order.
+    #[test]
+    fn reads_to_see() {
+        let text = Reader::new().unwrap().read_to_see(Path::new("assets/textreader/test.png"), 2.0).unwrap();
+        assert!(text.contains("Invoice 2026-1187 was paid on Thursday, the rest follows in January\n"), "{text}");
+        let line = |x: f32, y: f32| Line { middle: [x, y], along: [1.0, 0.0], half: [20.0, 10.0] };
+        let mut lines = [line(200.0, 28.0), line(100.0, 30.0), line(50.0, 60.0), line(20.0, 62.0)];
+        by_row(&mut lines);
+        assert_eq!(lines.map(|l| l.middle[0]), [100.0, 200.0, 20.0, 50.0]);
     }
 }

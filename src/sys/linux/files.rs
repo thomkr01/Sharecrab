@@ -126,6 +126,12 @@ pub fn create_alone(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
+/// The same for a file that nobody but this person can open.
+pub fn create_private(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+}
+
 /// When it was changed: 100 ns since 1601, which is how the record of a move has it.
 pub fn changed(m: &Metadata) -> u64 {
     (m.mtime() * 10_000_000 + m.mtime_nsec() / 100 + 116_444_736_000_000_000).max(0) as u64

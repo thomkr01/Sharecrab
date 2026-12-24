@@ -124,6 +124,8 @@ pub fn look_for_hotkeys() -> u8 {
 
 /// The settings, steps and tools that don't work here (yet): they are left out everywhere.
 const LEFT_OUT: &[&str] = &[
+    // The text reader knows all its letters at once: there is no language to choose.
+    "Language",
     // Not made yet for recordings.
     "HDR screens",
     // There is one kind of video here: no H.265 to choose.
