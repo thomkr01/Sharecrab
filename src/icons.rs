@@ -1172,8 +1172,11 @@ fn shrink(img: image::RgbaImage, side: u32) -> image::RgbaImage {
 
 /// How far apart two colours are to the eye, 1 to 21 (WCAG); text needs 4.5.
 pub fn contrast(a: Color32, b: Color32) -> f32 {
+    // (The glass asks this very often.)
+    static LIGHT: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| std::array::from_fn(|v| if v <= 10 { v as f32 / 3294.6 } else { ((v as f32 / 255.0 + 0.055) / 1.055).powf(2.4) }));
+    let all = &*LIGHT;
     let light = |c: Color32| {
-        let f = |v: u8| if v <= 10 { v as f32 / 3294.6 } else { ((v as f32 / 255.0 + 0.055) / 1.055).powf(2.4) };
+        let f = |v: u8| all[v as usize];
         0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b()) + 0.05
     };
     let (a, b) = (light(a), light(b));

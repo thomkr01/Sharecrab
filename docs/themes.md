@@ -97,6 +97,9 @@ glass file. **Light or dark** below the glasses is a setting of Sharecrab and is
 3. Move the sliders, or type the numbers. The window shows each change immediately.
 4. Type a name and click **Save** to keep the glass in the list. You can keep 30 glasses.
 
+Each colour of your theme shows on the glass too. Small differences between its colours give light
+surfaces that let the glass through, and strong colours show as they are.
+
 Text stays readable on every glass: if a value would make it too hard to read, Sharecrab shows less of
 the screen or changes the colour of the text.
 
