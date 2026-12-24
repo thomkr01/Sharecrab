@@ -267,13 +267,10 @@ impl Sample {
         gpu.flatten().map(|gpu| Sample::over(gpu, behind)).ok_or_else(|| "The window has no graphics device.".into())
     }
 
-    /// With a graphics device of its own, which a program can also be when the computer has none.
+    /// Without a window, on a graphics device that a program can also be.
     #[cfg(test)]
     pub fn alone(behind: &image::RgbaImage) -> Result<Sample, String> {
-        use gpui::block_on;
-        let instance = wgpu::Instance::default();
-        let adapter = block_on(instance.request_adapter(&Default::default())).map_err(|e| e.to_string())?;
-        let (device, queue) = block_on(adapter.request_device(&Default::default())).map_err(|e| e.to_string())?;
+        let (device, queue) = crate::sys::shutter::device()?;
         Ok(Sample::over(Gpu::new(&device, &queue), behind))
     }
 

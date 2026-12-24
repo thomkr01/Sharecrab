@@ -238,14 +238,23 @@ impl Overlay for Blades {
     }
 }
 
+/// A graphics device without a window. The tests share it: the graphics library can crash when one test
+/// makes or ends its own while another one uses its.
+#[cfg(test)]
+pub fn device() -> Result<(wgpu::Device, wgpu::Queue), String> {
+    use gpui::block_on;
+    static ONE: std::sync::LazyLock<Result<(wgpu::Device, wgpu::Queue), String>> = std::sync::LazyLock::new(|| {
+        let adapter = block_on(wgpu::Instance::default().request_adapter(&Default::default())).map_err(|e| e.to_string())?;
+        block_on(adapter.request_device(&Default::default())).map_err(|e| e.to_string())
+    });
+    ONE.clone()
+}
+
 /// The shutter alone, without a window, on a graphics device that a program can also be. It comes
 /// premultiplied, as red, green, blue and how much it covers. `turning`: the loading animation's picture.
 #[cfg(test)]
 pub fn picture(poses: &[Pose], turning: &image::RgbaImage) -> Result<Vec<image::RgbaImage>, String> {
-    use gpui::block_on;
-    let instance = wgpu::Instance::default();
-    let adapter = block_on(instance.request_adapter(&Default::default())).map_err(|e| e.to_string())?;
-    let (device, queue) = block_on(adapter.request_device(&Default::default())).map_err(|e| e.to_string())?;
+    let (device, queue) = device()?;
     let mut gpu = Gpu::new(&device, wgpu::TextureFormat::Rgba8Unorm);
     gpu.turn(&queue, turning);
     poses.iter().map(|pose| one(&gpu, &queue, pose)).collect()
