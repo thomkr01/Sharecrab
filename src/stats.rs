@@ -3,7 +3,7 @@
 //! history on this PC.
 
 use crate::history::{Item, Kind};
-use crate::icons::{check, col, geo::*, icon, pad, pal, row, scroll, small, strong, text_font, weak, wrap, At, Brush, Press, Tipped, SMALL};
+use crate::icons::{check, col, geo::*, icon, icon_over, pad, pal, row, scroll, small, strong, text_font, weak, wrap, At, Brush, Press, Tipped, SMALL};
 use crate::settings::Settings;
 use crate::stats_filter::{does, host_name, menu, size_of, Change, Filter, Pick};
 use crate::ui::{human_size, App, Palette, CARD_ROUND};
@@ -661,9 +661,8 @@ const HIDE: &str = "\u{ED1A}";
 
 /// A small icon button.
 fn tool(id: &'static str, i: &str, on: bool, pal: &Palette, tip: &'static str, act: impl Fn(&mut Window, &mut Cx) + 'static) -> Stateful<Div> {
-    let (over, text) = (pal.sep, pal.text);
-    let shown = icon(i, 13.0, pal.text).text_color(if on { pal.accent } else { pal.weak });
-    let shown = if on { shown } else { shown.group_hover("tool", move |s| s.text_color(text)) };
+    let over = pal.sep;
+    let shown = if on { icon(i, 13.0, pal.accent) } else { icon_over("tool", i, 13.0, pal.weak, pal.text) };
     crate::icons::reach(div().id(id).relative()).group("tool").flex().flex_none().w(px(24.0)).h(px(20.0)).items_center().justify_center().rounded(px(4.0)).cursor_default().hover(move |s| s.bg(over)).child(shown).on_click(move |_, w, cx| act(w, cx)).tip(tip)
 }
 
