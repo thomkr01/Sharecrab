@@ -1,14 +1,12 @@
 //! Copies a part of an MKV or WebM file into a new one of the same kind, with every picture and all
 //! sound as they are.
 
-use crate::marks::{elements, first, float, inside, number, uint, BLOCK, CLUSTER, GROUP, SEGMENT, SIMPLE_BLOCK, TRACKS};
+use crate::marks::{elements, first, float, inside, number, uint, BLOCK, CLUSTER, CUES, GROUP, HEADER, SEGMENT, SIMPLE_BLOCK, TRACKS};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-const HEADER: u32 = 0x1A45_DFA3;
 const INFO: u32 = 0x1549_A966;
-const CUES: u32 = 0x1C53_BB6B;
 /// How many nanoseconds each step of a time is, and how many steps the file is long.
 const SCALE: u32 = 0x2A_D7B1;
 const LENGTH: u32 = 0x4489;

@@ -19,9 +19,12 @@ pub fn of(path: &Path) -> Marks {
     crate::mp4meta::marks(path).or_else(|| mkv(path)).unwrap_or_default()
 }
 
+pub const HEADER: u32 = 0x1A45_DFA3;
 pub const SEGMENT: u32 = 0x1853_8067;
 pub const TRACKS: u32 = 0x1654_AE6B;
 pub const CLUSTER: u32 = 0x1F43_B675;
+/// The index: where key pictures are.
+pub const CUES: u32 = 0x1C53_BB6B;
 /// A block with more about it, and a block in one.
 pub const GROUP: u32 = 0xA0;
 pub const BLOCK: u32 = 0xA1;
@@ -76,17 +79,28 @@ pub fn float(d: &[u8], id: u32) -> Option<f64> {
     })
 }
 
-/// The first element of an MKV file that is `wanted` (by its id and the start of what's in it), at most
-/// `most` of it. Only what's in a segment or one of `into` is looked at.
-pub fn first(path: &Path, into: &[u32], wanted: impl Fn(u32, &[u8]) -> bool, most: u64) -> Option<Vec<u8>> {
+/// An element in an MKV file.
+pub struct Found {
+    pub id: u32,
+    /// Where it starts, and where what's in it does.
+    pub start: u64,
+    pub at: u64,
+    /// The size of what's in it.
+    pub size: u64,
+    /// The file, at what's in it.
+    pub file: std::fs::File,
+}
+
+/// The first element of an MKV file, from its byte `at` on, that is `wanted` (by its id and the start of what's
+/// in it). Only what's in a segment or one of `into` is looked at.
+pub fn find(path: &Path, mut at: u64, into: &[u32], wanted: impl Fn(u32, &[u8]) -> bool) -> Option<Found> {
     let mut f = std::fs::File::open(path).ok()?;
-    let mut at = 0u64;
     // (They come early. A damaged file could have any number of parts before them.)
     for _ in 0..10_000 {
         f.seek(SeekFrom::Start(at)).ok()?;
         let mut start = Vec::new();
         f.by_ref().take(20).read_to_end(&mut start).ok()?;
-        if at == 0 && !start.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        if at == 0 && !start.starts_with(&HEADER.to_be_bytes()) {
             return None;
         }
         // (The size of the segment and of what's in it often isn't known.)
@@ -96,16 +110,22 @@ pub fn first(path: &Path, into: &[u32], wanted: impl Fn(u32, &[u8]) -> bool, mos
             continue;
         }
         let (id, size, long) = head(&start)?;
-        at += long as u64;
         if wanted(id, &start[long..]) {
-            let mut d = Vec::new();
+            let (start, at) = (at, at + long as u64);
             f.seek(SeekFrom::Start(at)).ok()?;
-            f.take(size.min(most)).read_to_end(&mut d).ok()?;
-            return Some(d);
+            return Some(Found { id, start, at, size, file: f });
         }
-        at = at.checked_add(size)?;
+        at = (at + long as u64).checked_add(size)?;
     }
     None
+}
+
+/// At most `most` of what's in the element that `find` finds.
+pub fn first(path: &Path, into: &[u32], wanted: impl Fn(u32, &[u8]) -> bool, most: u64) -> Option<Vec<u8>> {
+    let found = find(path, 0, into, wanted)?;
+    let mut d = Vec::new();
+    found.file.take(found.size.min(most)).read_to_end(&mut d).ok()?;
+    Some(d)
 }
 
 /// Whether two shapes differ by no more than how sides are rounded.

@@ -140,6 +140,7 @@ mod reading;
 mod mp4meta;
 mod marks;
 mod matroska;
+mod mkvcues;
 #[cfg(target_os = "linux")]
 mod mp4read;
 mod upload;

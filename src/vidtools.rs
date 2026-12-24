@@ -795,7 +795,7 @@ pub(crate) mod playback {
     }
 
     pub(crate) fn reader(path: &Path) -> Result<Box<dyn FormatReader>, String> {
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let file = crate::mkvcues::Source::open(path).map_err(|e| e.to_string())?;
         let source = MediaSourceStream::new(Box::new(file), Default::default());
         symphonia::default::get_probe().probe(&Hint::new(), source, Default::default(), Default::default()).map_err(|e| format!("Unsupported container: {e}"))
     }
@@ -893,7 +893,8 @@ pub(crate) mod playback {
             }
             if let Some(ts) = key {
                 let mut fresh = self::reader(path)?;
-                if fresh.seek(SeekMode::Accurate, SeekTo::Timestamp { ts, track_id: id }).is_ok() {
+                // (An index can be wrong.)
+                if fresh.seek(SeekMode::Accurate, SeekTo::Timestamp { ts, track_id: id }).is_ok_and(|to| to.actual_ts <= ts) {
                     return Ok((fresh, true));
                 }
                 break;
