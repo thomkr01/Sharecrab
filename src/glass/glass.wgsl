@@ -167,6 +167,11 @@ fn glass(@builtin(position) at: vec4f) -> @location(0) vec4f {
         let rim = (exp(-off * off) + 0.16 * near * near) * lit * g.shape.w;
         c = mix(mix(c, vec3f(1.0), saturate(rim)), saturate(c + rim), g.more.w);
         c += (fract(sin(dot(floor(at.xy), vec2f(12.9898, 78.233))) * 43758.5453) - 0.5) * g.more.y;
+        if i == 0 {
+            // Not every desktop rounds the window, so its corners show what is behind it. (Only here: Windows cuts them off.)
+            let behind = textureSampleLevel(clearer, smooth_, (at.xy + margin) / look.frame.zw, 0.0);
+            c = mix(c, behind.rgb / max(behind.a, 0.01), behind.a * saturate(d + 0.5));
+        }
         whole = mix(whole, c, cover);
     }
     return vec4f(whole, 1.0);
