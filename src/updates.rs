@@ -1,10 +1,9 @@
 //! Checking for a newer Sharecrab:
 //! ask GitHub's public API for the project's releases (api.github.com/repos/<owner>/<repo>/releases)
 //! and offer the newest one (pre-releases are test versions, only taken with "Take
-//! test versions too") when it isn't this program: its Sharecrab-Setup.exe fingerprint differs from
-//! this program's own and it was published after this program was built. (Linux: its package, see
-//! `install::SETUP`. Each system only sees its own file of a release.) Only that request is made: GitHub sees an ordinary visit from this
-//! PC with "Sharecrab/<version>" as the program name, nothing else is sent. Downloading happens only
+//! test versions too") when it isn't this program's version and was published after this program was
+//! built. (Each system only sees its own file of a release, see `install::SETUP`.) Only that request is
+//! made: GitHub sees an ordinary visit from this PC with "Sharecrab/<version>" as the program name, nothing else is sent. Downloading happens only
 //! when the person says so, or by itself with "Download updates automatically" on: the setup is downloaded in the background and checked against the release's SHA-256.
 //! It's installed only when the person chooses Install now (settings and pictures stay).
 
@@ -23,8 +22,6 @@ pub struct Release {
     pub prerelease: bool,
     /// When it was published ("2026-12-02T20:38:58Z"; such times sort as text).
     pub published: String,
-    /// Its setup's SHA-256, read from the release's .sha256 file when checking.
-    pub sha256: Option<String>,
 }
 
 /// When this program was built (UTC, the same form as GitHub's times).
@@ -33,7 +30,7 @@ pub const BUILT_AT: &str = match option_env!("SHARECRAB_BUILT_AT") {
     None => "",
 };
 
-/// This program's own SHA-256 (an installed copy is a byte-for-byte copy of its setup).
+/// This program's own SHA-256.
 pub fn own_sha256() -> &'static str {
     static OWN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     OWN.get_or_init(|| crate::sys::files::own_program().ok().and_then(|p| std::fs::read(p).ok()).map(|b| sha256_hex(&b)).unwrap_or_default())
@@ -70,23 +67,16 @@ pub fn whats_new(md: &str) -> WhatsNew {
     w
 }
 
-/// `r` is this very program. (A package's fingerprint isn't its program's: there the version says it.)
-fn is_this_one(r: &Release, own_sha: &str) -> bool {
-    r.sha256.as_deref() == Some(own_sha) || is_this_version(&r.version)
-}
-
-/// Where only the version says it: the one this program was built as, or the release it came from.
+/// `v` is the version this program was built as, or the release it came from. (The program is packed in its
+/// setup, so the setup's fingerprint can't tell.)
 fn is_this_version(v: &str) -> bool {
-    crate::install::PACKED && (v == crate::VERSION.trim_start_matches(['v', 'V']) || v == shown_version())
+    v == crate::VERSION.trim_start_matches(['v', 'V']) || v == shown_version()
 }
 
-/// `r` is a newer Sharecrab than this one (`own`): no older version, not this very program (by
-/// fingerprint), and published after this program was built.
-pub fn is_newer(r: &Release, own: &str, own_sha: &str, built_at: &str) -> bool {
-    if newer(own, &r.version) || is_this_one(r, own_sha) {
-        return false;
-    }
-    r.published.as_str() > built_at
+/// `r` is a newer Sharecrab than this one (`own`): no older version, not this very one, and published
+/// after this program was built.
+pub fn is_newer(r: &Release, own: &str, built_at: &str) -> bool {
+    !newer(own, &r.version) && !is_this_version(&r.version) && r.published.as_str() > built_at
 }
 
 /// The repository releases come from: the one the program was built for (Cargo.toml's
@@ -203,7 +193,6 @@ fn release_from(v: &serde_json::Value) -> Option<Release> {
         notes: v["body"].as_str().unwrap_or("").chars().take(4000).collect(),
         prerelease: v["prerelease"].as_bool().unwrap_or(false),
         published: v["published_at"].as_str().or(v["created_at"].as_str()).unwrap_or("").to_string(),
-        sha256: None,
     })
 }
 
@@ -231,37 +220,19 @@ impl Found {
     }
 }
 
-/// The most recent release of `repo` (test versions too when `pre`), with its setup's SHA-256.
-/// None: there is none yet.
+/// The most recent release of `repo` (test versions too when `pre`). None: there is none yet.
 pub fn latest(repo: &str, pre: bool) -> Result<Option<Release>, String> {
     let agent = check_agent();
-    let found = match from_api(agent, repo, pre) {
-        Ok(r) => r,
-        Err(Api::NotFound) => return Err(format!("the GitHub repository {repo} wasn't found (is it public?)")),
+    match from_api(agent, repo, pre) {
+        Ok(r) => Ok(r),
+        Err(Api::NotFound) => Err(format!("the GitHub repository {repo} wasn't found (is it public?)")),
         // GitHub allows 60 API questions an hour from one internet connection: when they're used
         // up (or the API fails), the public release pages answer the same question.
         Err(Api::Other(e)) => {
             crate::applog::line(&format!("GitHub API: {e}; reading the release pages instead."));
-            from_pages(agent, repo, pre).map_err(|p| format!("{e}, and the release pages couldn't be read ({p})"))?
+            from_pages(agent, repo, pre).map_err(|p| format!("{e}, and the release pages couldn't be read ({p})"))
         }
-    };
-    let Some(mut r) = found else { return Ok(None) };
-    if let Some(u) = r.checksum.clone() {
-        // A release's fingerprint never changes: fetched once, then remembered.
-        static SUMS: std::sync::Mutex<Vec<(String, Option<String>)>> = std::sync::Mutex::new(Vec::new());
-        let known = SUMS.lock().ok().and_then(|s| s.iter().find(|(k, _)| *k == u).map(|(_, v)| v.clone()));
-        r.sha256 = match known {
-            Some(v) => v,
-            None => {
-                let v = get_text(agent, &u).ok().and_then(|t| expected_sha256(&t));
-                if let (Ok(mut s), Some(_)) = (SUMS.lock(), &v) {
-                    s.push((u, v.clone()));
-                }
-                v
-            }
-        };
     }
-    Ok(Some(r))
 }
 
 /// One connection setup for every check (made once: building it costs more than the check).
@@ -426,7 +397,7 @@ fn from_pages(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Relea
         if setup.is_none() {
             continue;
         }
-        return Ok(Some(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), page: page_url, setup, checksum, notes, prerelease, published: when, sha256: None }));
+        return Ok(Some(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), page: page_url, setup, checksum, notes, prerelease, published: when }));
     }
     Ok(None)
 }
@@ -445,13 +416,13 @@ fn newest_of(list: &serde_json::Value, pre: bool) -> Option<Release> {
 /// Is there a newer release than this program?
 pub fn check(s: &crate::settings::Settings) -> Result<Found, String> {
     let repo = repository(s).ok_or("no GitHub repository set (Settings \u{203A} Updates)")?;
-    let (own, version) = (own_sha256(), shown_version());
+    let version = shown_version();
     Ok(match latest(&repo, s.check_prerelease)? {
-        Some(r) if is_newer(&r, &version, own, BUILT_AT) => Found::Newer(r),
-        Some(r) => Found::UpToDate { this_one: is_this_one(&r, own), newest: r.version },
+        Some(r) if is_newer(&r, &version, BUILT_AT) => Found::Newer(r),
+        Some(r) => Found::UpToDate { this_one: is_this_version(&r.version), newest: r.version },
         None => {
             let t = if s.check_prerelease { None } else { latest(&repo, true)? };
-            Found::NoRelease { newer_test: t.filter(|r| is_newer(r, &version, own, BUILT_AT)).map(|r| r.version) }
+            Found::NoRelease { newer_test: t.filter(|r| is_newer(r, &version, BUILT_AT)).map(|r| r.version) }
         }
     })
 }
@@ -634,7 +605,8 @@ pub fn tidy() {
         for _ in 0..600 {
             if !held(&setup_name()) {
                 for f in left.iter().filter(|f| is_left(f)) {
-                    let _ = std::fs::remove_file(f);
+                    // (The setup itself still puts away what it unpacked.)
+                    let _ = sharecrab_swap::insist(|| std::fs::remove_file(f));
                 }
                 // (The version from before is deleted only once this one has run for a while.)
                 std::thread::sleep(Duration::from_secs(10));
@@ -705,7 +677,7 @@ fn version_of(name: &str) -> Option<String> {
 /// The downloaded update waiting to be installed, if there is one: intact (checked again against
 /// the fingerprint saved with it; a changed file is thrown away) and not this very program. The
 /// newest version wins; of one version, the latest download.
-pub fn pending_in(dir: &Path, own: &str, own_sha: &str) -> Option<(String, PathBuf)> {
+pub fn pending_in(dir: &Path, own: &str) -> Option<(String, PathBuf)> {
     let mut best: Option<(String, PathBuf, std::time::SystemTime)> = None;
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
@@ -717,7 +689,7 @@ pub fn pending_in(dir: &Path, own: &str, own_sha: &str) -> Option<(String, PathB
             let _ = std::fs::remove_file(&f);
             continue;
         }
-        if got.as_deref() == Some(own_sha) || is_this_version(&v) || newer(own, &v) {
+        if is_this_version(&v) || newer(own, &v) {
             continue;
         }
         let when = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
@@ -729,7 +701,7 @@ pub fn pending_in(dir: &Path, own: &str, own_sha: &str) -> Option<(String, PathB
 }
 
 pub fn pending() -> Option<String> {
-    can_self_update().then(|| pending_in(&folder(), &shown_version(), own_sha256()).map(|(v, _)| v)).flatten()
+    can_self_update().then(|| pending_in(&folder(), &shown_version()).map(|(v, _)| v)).flatten()
 }
 
 /// Held while a downloaded setup is chosen and started, and while older ones are deleted.
@@ -795,8 +767,12 @@ pub fn prepare(setup: &Path) {
     // Nobody waits for it.
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, windows_sys::Win32::System::Threading::BELOW_NORMAL_PRIORITY_CLASS);
-    let ready = cmd.status().is_ok_and(|s| s.success());
-    crate::applog::line(if ready { "The update is ready beside this version" } else { "The update isn't ready beside this version yet" });
+    let why = match cmd.stderr(std::process::Stdio::piped()).output() {
+        Ok(done) if done.status.success() => return crate::applog::line("The update is ready beside this version"),
+        Ok(done) => String::from_utf8_lossy(&done.stderr).trim().to_string(),
+        Err(e) => e.to_string(),
+    };
+    crate::applog::line(&format!("The update isn't ready beside this version yet: {why}"));
 }
 
 static PREPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -815,7 +791,7 @@ pub fn apply_pending(silent: bool) -> Option<std::process::Child> {
     }
     let _ready = PREPARING.lock();
     let _one = CHOOSING.lock();
-    let (v, f) = pending_in(&folder(), &shown_version(), own_sha256())?;
+    let (v, f) = pending_in(&folder(), &shown_version())?;
     // "Install now" hides the window while its setup starts: that is no quiet moment for a second one.
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return None;
@@ -1025,13 +1001,12 @@ mod tests {
     /// Newer means published after this program was built, unless it's this very program.
     #[test]
     fn newer_by_date() {
-        let mut r = Release { version: "0.1-beta3".into(), page: String::new(), setup: None, checksum: None, notes: String::new(), prerelease: true, published: "2026-12-03T10:00:00Z".into(), sha256: Some("aa".into()) };
-        assert!(is_newer(&r, "0.1-beta2", "bb", "2026-12-02T21:00:00Z"), "published after this was built");
-        assert!(!is_newer(&r, "0.1-beta2", "aa", "2026-12-02T21:00:00Z"), "the same program (installed from this release)");
-        assert!(!is_newer(&r, "0.1-beta2", "bb", "2026-12-03T11:00:00Z"), "this was built after it");
-        r.sha256 = None;
-        assert!(is_newer(&r, "0.1-beta2", "bb", "2026-12-02T21:00:00Z"), "no fingerprint: by date");
-        assert!(!is_newer(&r, "0.1", "bb", "2026-12-02T21:00:00Z"), "an older version, whatever its date");
+        let mut r = Release { version: "0.1-beta3".into(), page: String::new(), setup: None, checksum: None, notes: String::new(), prerelease: true, published: "2026-12-03T10:00:00Z".into() };
+        assert!(is_newer(&r, "0.1-beta2", "2026-12-02T21:00:00Z"), "published after this was built");
+        assert!(!is_newer(&r, "0.1-beta2", "2026-12-03T11:00:00Z"), "this was built after it");
+        assert!(!is_newer(&r, "0.1", "2026-12-02T21:00:00Z"), "an older version, whatever its date");
+        r.version = crate::VERSION.into();
+        assert!(!is_newer(&r, crate::VERSION, "2026-12-02T21:00:00Z"), "this very version");
         assert!(BUILT_AT.len() == 20 && BUILT_AT.ends_with('Z'), "{BUILT_AT}");
     }
 
@@ -1089,14 +1064,13 @@ mod tests {
             std::fs::write(d.join(setup_file(v)), body).unwrap();
             std::fs::write(d.join(format!("{}.sha256", setup_file(v))), sum).unwrap();
         };
-        let me = b"MZ this program";
-        put("0.1-beta2", me, &sha256_hex(me));
-        assert_eq!(pending_in(&d, "0.1-beta2", &sha256_hex(me)), None, "already this program");
+        put(crate::VERSION, b"MZ this one", &sha256_hex(b"MZ this one"));
+        assert_eq!(pending_in(&d, "0.1-beta2"), None, "already this version");
         put("0.1-beta3", b"MZ other", "0000000000000000000000000000000000000000000000000000000000000000");
-        assert_eq!(pending_in(&d, "0.1-beta2", &sha256_hex(me)), None, "fingerprint doesn't match");
+        assert_eq!(pending_in(&d, "0.1-beta2"), None, "fingerprint doesn't match");
         assert!(!d.join(setup_file("0.1-beta3")).exists(), "a changed file is thrown away");
         put("0.1-beta4", b"MZ newer", &sha256_hex(b"MZ newer"));
-        assert_eq!(pending_in(&d, "0.1-beta2", &sha256_hex(me)).map(|(v, _)| v).as_deref(), Some("0.1-beta4"));
+        assert_eq!(pending_in(&d, "0.1-beta2").map(|(v, _)| v).as_deref(), Some("0.1-beta4"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1122,14 +1096,14 @@ mod tests {
         let d = std::env::temp_dir().join(format!("sharecrab-upd-{}", crate::naming::random_u64()));
         let get = |file: &str, sum: &str| {
             let (setup, checksum) = (Some(format!("{at}{file}")), (!sum.is_empty()).then(|| format!("{at}{sum}")));
-            download(&Release { version: "9.0".into(), page: String::new(), setup, checksum, notes: String::new(), prerelease: false, published: String::new(), sha256: None }, &d)
+            download(&Release { version: "9.0".into(), page: String::new(), setup, checksum, notes: String::new(), prerelease: false, published: String::new() }, &d)
         };
         assert!(get("/other", "/sum").unwrap_err().contains("isn't"));
         assert!(get("/good", "/wrong").unwrap_err().contains("fingerprint"));
         assert!(get("/good", "").unwrap_err().contains("no SHA-256"));
-        assert_eq!(pending_in(&d, "0.4.5", ""), None);
+        assert_eq!(pending_in(&d, "0.4.5"), None);
         assert_eq!(get("/good", "/sum").unwrap(), d.join(setup_file("9.0")));
-        assert_eq!(pending_in(&d, "0.4.5", "").map(|(v, _)| v).as_deref(), Some("9.0"));
+        assert_eq!(pending_in(&d, "0.4.5").map(|(v, _)| v).as_deref(), Some("9.0"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1149,7 +1123,7 @@ mod tests {
             l.sort();
             l
         };
-        let release = |v: &str| Release { version: v.into(), page: String::new(), setup: Some("http://127.0.0.1:9/none".into()), checksum: None, notes: String::new(), prerelease: false, published: String::new(), sha256: None };
+        let release = |v: &str| Release { version: v.into(), page: String::new(), setup: Some("http://127.0.0.1:9/none".into()), checksum: None, notes: String::new(), prerelease: false, published: String::new() };
         put("0.4.6");
         put("0.4.7");
         std::fs::write(d.join("other.txt"), "x").unwrap();
@@ -1160,7 +1134,7 @@ mod tests {
         put("0.4.8");
         assert!(download(&release("0.4.8"), &d).is_ok());
         assert_eq!(left(), ["Sharecrab-Setup-0.4.6.exe", "Sharecrab-Setup-0.4.6.exe.sha256", "Sharecrab-Setup-0.4.8.exe", "Sharecrab-Setup-0.4.8.exe.sha256", "other.txt"]);
-        assert_eq!(pending_in(&d, "0.4.5", "").map(|(v, _)| v).as_deref(), Some("0.4.8"));
+        assert_eq!(pending_in(&d, "0.4.5").map(|(v, _)| v).as_deref(), Some("0.4.8"));
         drop(runs);
         assert!(download(&release("0.4.8"), &d).is_ok());
         assert_eq!(left(), ["Sharecrab-Setup-0.4.8.exe", "Sharecrab-Setup-0.4.8.exe.sha256", "other.txt"]);

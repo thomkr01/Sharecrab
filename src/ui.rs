@@ -727,7 +727,7 @@ pub fn human_size(b: u64) -> String {
 /// A made-up new version, for the pictures of the update question.
 fn sample_update() -> crate::updates::Release {
     let notes = "## What's new\n\n**Gallery**\n\n- Right-click a picture and choose **Edit** to open it in the image editor, with everything that was in the viewer.\n- Short one.\n  - Under it, with `code`.\n1. First.\n\n## Changes since v0.1.4\n\n- Sharecrab v0.1.5 ([0123abc](https://example.invalid/commit))\n\nEverything I changed: https://example.invalid/compare/v0.1.4...v0.1.5\n\nSHA256: 69F8F7F8FEFADA2BF4BEA15B3D92FADBCB8DE84A5D1DBC839FF9007E86B195B1";
-    crate::updates::Release { version: "0.1.5".into(), page: String::new(), setup: Some("https://example.invalid/Sharecrab-Setup.exe".into()), checksum: None, notes: notes.into(), prerelease: false, published: String::new(), sha256: None }
+    crate::updates::Release { version: "0.1.5".into(), page: String::new(), setup: Some("https://example.invalid/Sharecrab-Setup.exe".into()), checksum: None, notes: notes.into(), prerelease: false, published: String::new() }
 }
 
 mod aftercapture;

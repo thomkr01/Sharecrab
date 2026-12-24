@@ -214,8 +214,6 @@ pub const SETUP_ENDS: [&str; 1] = [if cfg!(target_arch = "aarch64") { "-linux-aa
 /// What every package begins with (gzip).
 pub const SETUP_STARTS: &[u8] = &[0x1f, 0x8b];
 pub const NO_SETUP: &str = "the download isn't a package for Linux";
-/// The program is packed in it: the fingerprint of the package isn't the program's.
-pub const PACKED: bool = true;
 
 /// Unpacks a downloaded package, and starts the program in it.
 pub fn starts(package: &Path) -> Result<std::process::Command, String> {

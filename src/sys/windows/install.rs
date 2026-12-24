@@ -705,8 +705,6 @@ pub const SETUP_ENDS: [&str; 2] = [if cfg!(target_arch = "aarch64") { "setup-arm
 /// What every setup begins with.
 pub const SETUP_STARTS: &[u8] = b"MZ";
 pub const NO_SETUP: &str = "the download isn't a Windows program";
-/// The setup is the program itself: the same fingerprint.
-pub const PACKED: bool = false;
 
 /// Starts a downloaded setup.
 pub fn starts(setup: &Path) -> Result<std::process::Command, String> {

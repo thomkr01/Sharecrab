@@ -81,7 +81,7 @@ impl App {
                 // Still here when the setup has ended: it couldn't install.
                 let shared = app.shared.clone();
                 std::thread::spawn(move || {
-                    let _ = setup.wait();
+                    crate::applog::line(&format!("The update to {v} didn't go through: {:?}", setup.wait()));
                     failed(&shared, v);
                     crate::updates::stopped();
                 });
