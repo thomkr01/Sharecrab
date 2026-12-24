@@ -298,6 +298,11 @@ pub fn facts(path: &Path) -> Option<(f64, usize, f64)> {
     Some((f.length as f64 / 1e7, f.sounds, if (1. / 240. ..=1.).contains(&stays) { stays } else { 1. / 30. }))
 }
 
+/// Whether `remux` takes a track of an MKV that is coded so.
+pub fn copies(codec: &[u8]) -> bool {
+    codec == b"V_MPEG4/ISO/AVC" || codec.starts_with(b"A_AAC")
+}
+
 /// Copy the part of a video from `start` to `end` (100 ns) into a new MP4 without encoding anything
 /// again. It starts at the key picture at or before `start`. The video's length.
 pub fn remux(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {

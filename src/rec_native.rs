@@ -1984,6 +1984,11 @@ pub(crate) mod mf {
         reader_length(reader).filter(|l| *l > 0).or_else(|| crate::mp4meta::length(path))
     }
 
+    /// Whether `remux` takes a track of an MKV that is coded so.
+    pub fn copies(codec: &[u8]) -> bool {
+        [&b"V_MPEG4/ISO/AVC"[..], b"V_MPEGH/ISO/HEVC", b"A_MPEG/L3"].contains(&codec) || codec.starts_with(b"A_AAC")
+    }
+
     /// Copy the part of a video from `start` to `end` (100 ns) into a new MP4 without encoding
     /// anything again: the picture and the sound tracks are taken over as they are, so
     /// nothing is lost. It starts at the key picture at or before `start`. The video's length.

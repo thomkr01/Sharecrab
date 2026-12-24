@@ -30,14 +30,13 @@ pub fn real(id: u32, v: f64) -> Vec<u8> {
 }
 
 /// The kind of file a part of this one is saved as without encoding again: an MP4, or an MKV or WebM as
-/// it is when it holds what isn't common in an MP4.
+/// it is when it holds what the system doesn't copy into an MP4.
 pub fn part_ext(path: &Path) -> &'static str {
     let Some(tracks) = first(path, &[], |id, _| id == TRACKS, 64 << 20) else { return "mp4" };
     let in_mp4 = |t: &[u8]| {
         let codec = inside(t, 0x86).unwrap_or_default();
         match uint(t, 0x83) {
-            Some(1) => [&b"V_MPEG4/ISO/AVC"[..], b"V_MPEGH/ISO/HEVC"].contains(&codec),
-            Some(2) => codec.starts_with(b"A_AAC") || codec == b"A_MPEG/L3",
+            Some(1 | 2) => crate::rec_native::mf::copies(codec),
             _ => true,
         }
     };

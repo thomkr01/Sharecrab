@@ -198,3 +198,40 @@ fn in_decoding_order(t: &mut Track) {
     }
     t.begins = ahead;
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::testvideos::*;
+    use crate::{matroska, vidtools};
+
+    /// What isn't copied into an MP4 here stays in an MKV, with all its tracks.
+    #[test]
+    fn a_part_of_every_mkv_is_copied() {
+        let file = temp("kinds");
+        exact_pictures(&file, 64, 64, PLAIN, &[HD; 90]);
+        let h265 = [num(0x83, 1), el(0x86, b"V_MPEGH/ISO/HEVC"), el(0xE0, &[num(0xB0, 64), num(0xBA, 64)].concat())].concat();
+        // Silence: 128 kbps, 44.1 kHz.
+        let mut silence = vec![0; 417];
+        silence[..3].copy_from_slice(&[0xFF, 0xFB, 0x90]);
+        let mp3 = || Track {
+            head: [num(0x83, 2), el(0x86, b"A_MPEG/L3"), el(0xE1, &[real(0xB5, 44_100.), num(0x9F, 2)].concat())].concat(),
+            first: Vec::new(),
+            packets: (0..115).map(|n| (n * 1152 * 1000 / 44_100, silence.clone())).collect(),
+            keys: 1,
+        };
+        for (other, sounds, ext) in [(None, 0, "mp4"), (None, 1, "mkv"), (Some(h265), 0, "mkv")] {
+            let mut tracks = stored(&file, &[]);
+            tracks[0].head = other.unwrap_or(std::mem::take(&mut tracks[0].head));
+            tracks.extend((0..sounds).map(|_| mp3()));
+            let from = file.with_extension("mkv");
+            mkv(&from, &tracks);
+            assert_eq!(matroska::part_ext(&from), ext, "{sounds}");
+            let to = file.with_extension(format!("part.{ext}"));
+            vidtools::trim(&from, &to, 1., 2.).unwrap();
+            let (long, heard, _) = super::super::mf::facts(&to).unwrap();
+            assert!((long - 1.).abs() < 0.05 && heard == sounds, "{ext}: {long} {heard}");
+            [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+}
