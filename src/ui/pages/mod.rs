@@ -6,6 +6,7 @@ use crate::settings::{Hotkey, ImageFormat};
 mod glass;
 
 pub(super) use glass::GlassSamples;
+pub(super) use destinations::Tested;
 
 mod themes;
 mod general;

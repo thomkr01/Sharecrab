@@ -36,6 +36,26 @@ pub(super) fn kv_list(title: &'static str, list: &[(String, String)], of: fn(&mu
     col().child(head).children(body)
 }
 
+/// What the test upload said, and of which place.
+pub(in crate::ui) struct Tested {
+    place: Place,
+    says: String,
+}
+
+/// Where uploads go: the service, and which uploader when it's an own one.
+type Place = (settings::Service, Option<settings::Uploader>);
+
+fn place(s: &Settings) -> Place {
+    (s.service, (s.service == settings::Service::Custom).then(|| s.uploader.clone()))
+}
+
+impl Tested {
+    /// Beside the button: only while the tested place is still the chosen one.
+    fn beside(&self, s: &Settings) -> Option<String> {
+        (self.place == place(s)).then(|| self.says.clone())
+    }
+}
+
 impl App {
     pub(super) fn destinations(&mut self, s: &Settings, cx: &mut Context<Self>) -> Div {
         let at = settings::Service::ALL.iter().position(|v| *v == s.service);
@@ -155,11 +175,12 @@ impl App {
         let test = App::on(cx, |app, _, cx| {
             let s = app.shared.settings();
             let ready = if crate::cloud::kind(s.service).is_some() { Ok(()) } else { crate::upload::effective(&s).map(|_| ()) };
-            if let Err(e) = ready {
-                app.upload_test = Some(e);
+            let tested = place(&s);
+            if let Err(says) = ready {
+                app.upload_test = Some(Tested { place: tested, says });
                 return;
             }
-            app.upload_test = Some("Testing…".into());
+            app.upload_test = Some(Tested { place: tested.clone(), says: "Testing…".into() });
             let work = move || {
                 let p = crate::sys::files::working_folder().join("sharecrab-test.png");
                 let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([79, 195, 247, 255]));
@@ -179,15 +200,15 @@ impl App {
                     Err(e) => Err(format!("Test failed: {e}")),
                 })
             };
-            in_background(cx, work, |app, done: Result<String, String>, _| {
-                // Beside the button, unless the page was left meanwhile, and as a message.
-                if app.upload_test.is_some() {
-                    app.upload_test = Some(done.clone().unwrap_or_else(|e| e));
+            in_background(cx, work, move |app, done: Result<String, String>, _| {
+                // Beside the button, unless the page was left or another place tested meanwhile, and as a message.
+                if let Some(t) = app.upload_test.as_mut().filter(|t| t.place == tested) {
+                    t.says = done.clone().unwrap_or_else(|e| e);
                 }
                 app.shared.send(done.map_or_else(Event::Failed, Event::Status));
             });
         });
-        action_row(btn(format!("Test {} with a tiny picture", s.service.short())).id("test-upload").main().large().click(test), self.upload_test.clone())
+        action_row(btn(format!("Test {} with a tiny picture", s.service.short())).id("test-upload").main().large().click(test), self.upload_test.as_ref().and_then(|t| t.beside(s)))
     }
 
     pub(super) fn uploader_part(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -245,5 +266,25 @@ impl App {
             .child(card_below("\u{E8FD}", "Headers and extra fields", "", extra))
             .children(usable.map(|b| action_row(b, None)))
             .children((s.service == settings::Service::Custom).then(|| self.test_button(s, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_stands_only_beside_its_own_place() {
+        let mut s = Settings { service: settings::Service::Litterbox, ..Default::default() };
+        let failed = Tested { place: place(&s), says: "Test failed".into() };
+        assert_eq!(failed.beside(&s).as_deref(), Some("Test failed"));
+        s.uploader.name = "Mine".into();
+        assert!(failed.beside(&s).is_some(), "the own uploader isn't used");
+        s.service = settings::Service::Catbox;
+        assert_eq!(failed.beside(&s), None);
+        s.service = settings::Service::Custom;
+        let mine = Tested { place: place(&s), says: String::new() };
+        s.uploader.request_url = "https://example.com".into();
+        assert_eq!(mine.beside(&s), None, "another uploader");
     }
 }

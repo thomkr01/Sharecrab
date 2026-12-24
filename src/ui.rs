@@ -196,7 +196,7 @@ pub struct App {
     hwnd: isize,
     /// The settings' last region as last saved (the helper thread can change it).
     saved_region: Option<[i32; 4]>,
-    upload_test: Option<String>,
+    upload_test: Option<pages::Tested>,
     /// The ShareX comparison: running or finished.
     #[cfg(windows)]
     compare: Option<Arc<std::sync::Mutex<CompareRun>>>,
