@@ -1913,11 +1913,10 @@ pub(crate) mod viewer {
                         return;
                     }
                 }
-                if self.started.is_none() {
-                    self.started = Some(Instant::now());
-                    if self.status == "Loading…" || self.status.starts_with("Seeking") {
-                        self.status.clear();
-                    }
+                self.started.get_or_insert_with(Instant::now);
+                // (A video can also seek while it plays, see `Reader::outgrown`.)
+                if self.status == "Loading…" || self.status.starts_with("Seeking") {
+                    self.status.clear();
                 }
                 let early = if matches!(output, Part::Sound(_)) {
                     0.12

@@ -447,8 +447,8 @@ fn a_video_can_change_its_size() {
         let check = |what: &str, pictures: &[Seen], all: Option<(u32, u32)>| {
             let what = format!("{sizes:?} {vp9} {what}");
             // (The graphics card's converter learns of a new size late: its first picture is still made
-            // in the old one, and up to two are lost.)
-            let late = if ["by Windows", "played"].iter().any(|w| what.ends_with(w)) { 3 } else { 0 };
+            // in the old one, and up to two are lost. VP9 goes on without the card.)
+            let late = if !vp9 && ["by Windows", "played"].iter().any(|w| what.ends_with(w)) { 3 } else { 0 };
             assert!((2 * PART - late.min(2)..=2 * PART).contains(&pictures.len()), "{what}: {}", pictures.len());
             let after = pictures.iter().rev().take(PART - late).rev().zip(PART + late..);
             for (p, n) in pictures.iter().take(PART).zip(0..).chain(after) {
@@ -466,21 +466,6 @@ fn a_video_can_change_its_size() {
         for (way, pictures) in seen(&file) {
             check(way, &pictures, None);
         }
-        // Windows now and then says that it's over at the new size. It's read on then.
-        #[cfg(windows)]
-        {
-            let unsaid = file.with_extension("unsaid.mkv");
-            mkv_with(&unsaid, &stored(&file, &[]), 0., false);
-            for file in [&file, &unsaid] {
-                let mut pictures = 0;
-                crate::reading::ENDS_EARLY.set(2);
-                let card = mf::shared_device().and_then(crate::sys::card::shared);
-                mf::play_for(&View::new(card, Room::default()), file, 0., |_, _| { pictures += 1; true }).unwrap();
-                assert_eq!(crate::reading::ENDS_EARLY.take(), 0);
-                assert_eq!(pictures, 2 * PART, "{sizes:?} {vp9}");
-            }
-            std::fs::remove_file(unsaid).unwrap();
-        }
         for f in [convert::Format::H264, convert::Format::Vp9] {
             let to = made(&file, f, 0);
             check(&format!("{f:?}"), &seen(&to).swap_remove(3).1, Some(largest));
@@ -491,6 +476,89 @@ fn a_video_can_change_its_size() {
         std::fs::remove_file(gif).unwrap();
         std::fs::remove_file(file).unwrap();
     }
+}
+
+/// Where the graphics card can't go on in a VP9 video, all of its sound is there once, and any picture can be shown.
+#[cfg(windows)]
+#[test]
+fn a_vp9_video_goes_on_without_the_card() {
+    let _s = mf::Session::start().unwrap();
+    let lighter = THREE.map(|c| c.map(|v| v + 8));
+    let looks: [Look; 8] = std::array::from_fn(|n| Look { colours: if n % 2 == 0 { &THREE } else { &lighter }, ..HD });
+    let file = joined(&[(320, 240), (640, 480)].map(|(w, h)| {
+        let file = temp("part");
+        exact_pictures(&file, w, h, PLAIN, &looks);
+        made(&file, convert::Format::Vp9, 0)
+    }));
+    let tone = with_a_tone("tone", 1);
+    let mut tracks = stored(&file, &[]);
+    tracks.push(stored(&tone, &[]).into_iter().find(|t| t.packets.len() > 100).unwrap());
+    let right = |p: &Seen, n: usize| {
+        assert_eq!((p.1, p.2), if n < 8 { (320, 240) } else { (640, 480) }, "{n}");
+        let to = if n % 2 == 0 { THREE } else { lighter };
+        let is = [20, 500, 980].map(|x| at(p, x, 500));
+        assert!((0..3).all(|c| (0..3).all(|i| is[c][i].abs_diff(to[c][i]) < 8)), "{n}: {is:?}");
+    };
+    let mkv = file.with_extension("tone.mkv");
+    // (With slow pictures, there's sound between them that wasn't given with the last one.)
+    for slower in [1, 5] {
+        tracks[0].packets.iter_mut().for_each(|p| p.0 *= slower);
+        mkv_with(&mkv, &tracks, 0., false);
+        for card in [None, mf::shared_device().and_then(crate::sys::card::shared)] {
+            let (mut pictures, mut sound, mut end) = (0, Vec::new(), 0.);
+            mf::play_for(&View::new(card, Room::default()), &mkv, 0., |t, out| {
+                let picture = match out {
+                    Output::Sound(a) => {
+                        assert!((t - end).abs() < 0.001, "{t} after {end}");
+                        end = t + a.samples.len() as f64 / 96_000.;
+                        sound.extend(a.samples.into_iter().step_by(2));
+                        return true;
+                    }
+                    Output::Picture { width, height, bgra, .. } => (t, width, height, bgra),
+                    Output::Card(p) => {
+                        let (w, px) = from_card(&p);
+                        (t, w, px.len() as u32 / 4 / w, px)
+                    }
+                    _ => return true,
+                };
+                right(&picture, pictures);
+                pictures += 1;
+                true
+            })
+            .unwrap();
+            assert_eq!(pictures, 16);
+            // The tone has no hole in it. (One period is 2 ms.)
+            assert!(end > 2.9 && sound[4800..138_000].windows(110).all(|w| w.iter().any(|v| *v > 9000)), "{end}");
+        }
+        let mut stills = mf::Stills::open(&mkv, true, &Room::default()).unwrap();
+        for n in 0..16 {
+            let (sample, time) = stills.read().unwrap().unwrap();
+            assert!((time / 10_000).abs_diff(tracks[0].packets[n].0) < 2, "{n} {time}");
+            let (w, h, px) = stills.picture(&sample).unwrap();
+            right(&(0., w, h, px), n);
+        }
+        let mut frames = crate::frames::Frames::open(&mkv, &Room::default()).unwrap();
+        for n in [0, 7, 8, 9, 11, 14, 3, 13, 15] {
+            let p = frames.at(tracks[0].packets[n].0 as f64 / 1000.).unwrap();
+            right(&(p.time, p.width, p.height, p.bgra), n);
+        }
+    }
+    // From a time in its larger part, no picture is missing either.
+    tracks.truncate(1);
+    tracks[0].keys = 8;
+    tracks[0].packets.iter_mut().zip(0..).for_each(|(p, n)| p.0 = n * 125);
+    mkv_with(&mkv, &tracks, 2000., true);
+    let mut n = 8;
+    mf::play_for(&View::default(), &mkv, 1., |t, out| {
+        if let Output::Picture { width, height, bgra, .. } = out {
+            right(&(t, width, height, bgra), n);
+            n += 1;
+        }
+        true
+    })
+    .unwrap();
+    assert_eq!(n, 16);
+    [file, mkv, tone].iter().for_each(|f| std::fs::remove_file(f).unwrap());
 }
 
 /// Pictures that grow past the size up to which the old colour standard is taken: each has its colours,

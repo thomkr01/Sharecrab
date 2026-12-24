@@ -1066,34 +1066,67 @@ pub(crate) mod mf {
     pub fn play_for(view: &crate::playback::View, path: &std::path::Path, start: f64, mut emit: impl FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
         use crate::playback::Output;
         let _s = Session::start()?;
-        let shown = std::cell::Cell::new(false);
-        let mut emit = |t: f64, out: Output| {
-            shown.set(shown.get() || matches!(out, Output::Picture { .. } | Output::Card(_)));
+        // The last picture that was given, and where the sound ends that was.
+        let (shown, heard) = (std::cell::Cell::new(None::<f64>), std::cell::Cell::new(None::<f64>));
+        let mut emit = |t: f64, mut out: Output| {
+            match &mut out {
+                Output::Picture { .. } | Output::Card(_) => shown.set(Some(t)),
+                Output::Sound(a) => heard.set(Some(t + a.samples.len() as f64 / f64::from(a.channels) / f64::from(a.rate))),
+                _ => {}
+            }
             emit(t, out)
         };
+        let mut outgrown = false;
         if let Some(mut frames) = view.card.as_ref().and_then(CardFrames::new) {
             let done = manager_for(&frames.device).and_then(|gpu| play_with(view, path, start, Some(&gpu), Some(&mut frames), &mut emit));
-            if done.is_ok() || shown.get() {
+            if done.is_ok() || shown.get().is_some() {
                 let device = frames.device.clone();
                 drop(frames);
                 if view.rests() {
                     drop(Trim(device));
                 }
-                return done;
+                if done != Ok(false) {
+                    return done.map(|_| ());
+                }
+                outgrown = true;
+            } else {
+                crate::applog::line(&format!("Video not kept on the graphics card: {}", done.unwrap_err()));
             }
-            crate::applog::line(&format!("Video not kept on the graphics card: {}", done.unwrap_err()));
         }
-        if let Some((device, gpu)) = gpu_manager() {
+        if let Some((device, gpu)) = if outgrown { None } else { gpu_manager() } {
             let done = play_with(view, path, start, Some(&gpu), None, &mut emit);
-            if done.is_ok() || shown.get() {
+            if done.is_ok() || shown.get().is_some() {
                 drop(gpu);
                 if view.rests() {
                     drop(Trim(device));
                 }
-                return done;
+                if done != Ok(false) {
+                    return done.map(|_| ());
+                }
             }
         }
-        play_with(view, path, start, None, None, &mut emit)
+        // Without the card it goes on after what was given already. It begins a little before the end of that,
+        // since a block of sound is only taken whole, and leaves out what's known. (Sound can end long before the
+        // pictures.)
+        let (last, heard) = (shown.get(), heard.get());
+        let from = last.map_or(start, |t| heard.map_or(t - 1., |h| h.clamp(t - 1., t)) - 0.2).max(start);
+        play_with(view, path, from, None, None, &mut |mut t, mut out| {
+            match (&mut out, last, heard) {
+                (Output::Picture { .. }, Some(last), _) if t < last + 0.002 => return true,
+                (Output::SilentTrack, Some(_), _) => return true,
+                (Output::Sound(a), _, Some(heard)) if t < heard => {
+                    let known = ((heard - t) * f64::from(a.rate)).round() as usize * usize::from(a.channels);
+                    a.samples.drain(..known.min(a.samples.len()));
+                    if a.samples.is_empty() {
+                        return true;
+                    }
+                    t = heard;
+                }
+                _ => {}
+            }
+            emit(t, out)
+        })
+        .map(|_| ())
     }
 
     /// Pictures on their way to the window, on the graphics card that draws it.
@@ -1196,10 +1229,11 @@ pub(crate) mod mf {
     /// `play` as it is on a PC without a usable graphics card.
     #[cfg(test)]
     pub fn play_soft(path: &std::path::Path, mut emit: impl FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
-        play_with(&Default::default(), path, 0., None, None, &mut emit)
+        play_with(&Default::default(), path, 0., None, None, &mut emit).map(|_| ())
     }
 
-    fn play_with(view: &crate::playback::View, path: &std::path::Path, start: f64, gpu: Option<&IMFDXGIDeviceManager>, mut card: Option<&mut CardFrames>, emit: &mut dyn FnMut(f64, crate::playback::Output) -> bool) -> Result<(), String> {
+    /// Gives whether it's done: the graphics card can't go on in some videos, see `Reader::outgrown`.
+    fn play_with(view: &crate::playback::View, path: &std::path::Path, start: f64, gpu: Option<&IMFDXGIDeviceManager>, mut card: Option<&mut CardFrames>, emit: &mut dyn FnMut(f64, crate::playback::Output) -> bool) -> Result<bool, String> {
         use crate::playback::{Audio, Output};
         let e = |e: windows::core::Error| e.to_string();
         unsafe {
@@ -1240,7 +1274,7 @@ pub(crate) mod mf {
             let has_sound = reader.GetNativeMediaType(au, 0).is_ok();
             let mut audio = crate::soundtracks::Tracks::open(&reader, path);
             if has_sound && audio.count() == 0 && !emit(start, Output::SilentTrack) {
-                return Ok(());
+                return Ok(true);
             }
             // All tracks are heard, as one.
             let mut mix: Option<crate::audio::Mixer> = None;
@@ -1276,7 +1310,11 @@ pub(crate) mod mf {
                     // (Better a new size that isn't sharp than an end.)
                     pictures = if grown { fits.or_else(|_| pictures.again(&reader, vs)) } else { fits }.map_err(e)?.into();
                 }
-                let Some((idx, flags, time, sample)) = next_sample(&mut reader, seen)? else { break };
+                let read = next_sample(&mut reader, seen);
+                if reader.outgrown.is_some() {
+                    return Ok(false);
+                }
+                let Some((idx, flags, time, sample)) = read? else { break };
                 seen = seen.max(time);
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     let _ = reader.SetStreamSelection(idx, false);
@@ -1298,7 +1336,7 @@ pub(crate) mod mf {
                     if t + 0.001 < start {
                         before = Some((s, pictures.clone()));
                         if !emit(t, Output::Progress) {
-                            return Ok(());
+                            return Ok(true);
                         }
                         continue;
                     }
@@ -1311,7 +1349,7 @@ pub(crate) mod mf {
                     while (shown || out.is_some()) && sounds.front().is_some_and(|(at, _)| *at <= t + 0.10) {
                         let Some((at, block)) = sounds.pop_front() else { break };
                         if !emit(at, Output::Sound(block)) {
-                            return Ok(());
+                            return Ok(true);
                         }
                     }
                     let Some(out) = out else {
@@ -1321,7 +1359,7 @@ pub(crate) mod mf {
                     };
                     (skipped, last, shown) = (0, None, true);
                     if !emit(t, out) {
-                        return Ok(());
+                        return Ok(true);
                     }
                 } else if t >= start && sounds.len() < 512 {
                     if let Some((track, first, mut samples)) = audio.read(idx, &s, time)? {
@@ -1348,7 +1386,7 @@ pub(crate) mod mf {
             }
             if let Some((t, (s, pictures))) = last {
                 if !emit(t, picture(&mut card, &pictures, &s)?) {
-                    return Ok(());
+                    return Ok(true);
                 }
             }
             sounds.extend(mix.as_mut().and_then(|mix| mixed(mix, u64::MAX)));
@@ -1357,7 +1395,7 @@ pub(crate) mod mf {
                     break;
                 }
             }
-            Ok(())
+            Ok(true)
         }
     }
 
@@ -2401,16 +2439,28 @@ pub(crate) mod mf {
         }
     }
 
+    /// Whether a stored type is about pictures that are decoded to this size. (Whole blocks are of 16 to 64 pixels.)
+    unsafe fn about(t: &IMFMediaType, w: u32, h: u32) -> bool {
+        let blocks = |(of, now): &(u32, u32)| of == now || [16, 32, 64].iter().any(|b| of.next_multiple_of(*b) == *now);
+        t.GetUINT64(&MF_MT_FRAME_SIZE).is_ok_and(|s| [((s >> 32) as u32, w), (s as u32, h)].iter().all(blocks))
+    }
+
+    /// Whether the decoder of `stream` makes pictures of another size than the file says at its start.
+    pub(crate) unsafe fn other_size(reader: &IMFSourceReader, stream: u32) -> windows::core::Result<bool> {
+        use windows::core::Interface;
+        let mut decoder = None;
+        reader.cast::<IMFSourceReaderEx>()?.GetTransformForStream(stream, 0, None, &mut decoder)?;
+        let size = decoder.ok_or(MF_E_INVALIDMEDIATYPE)?.GetOutputCurrentType(0)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
+        Ok(!about(&reader.GetNativeMediaType(stream, 0)?, (size >> 32) as u32, size as u32))
+    }
+
     /// The part of a decoded picture that is shown: decoders give whole blocks (H.265 pictures
     /// of 90 rows come out as 96), and the file says which part is the picture. (x, y, w, h).
     fn shown_area(reader: &IMFSourceReader, stream: u32, t: &IMFMediaType, w: u32, h: u32) -> (u32, u32, u32, u32) {
         unsafe {
             // The stored type says it (the decoded one often doesn't), else the decoded one. But the
             // stored one is only about the first pictures of a video that changes their size.
-            // (Whole blocks are of 16 to 64 pixels.)
-            let blocks = |(of, now): &(u32, u32)| of == now || [16, 32, 64].iter().any(|b| of.next_multiple_of(*b) == *now);
-            let about = |t: &IMFMediaType| t.GetUINT64(&MF_MT_FRAME_SIZE).is_ok_and(|s| [((s >> 32) as u32, w), (s as u32, h)].iter().all(blocks));
-            let native = reader.GetNativeMediaType(stream, 0).ok().filter(about);
+            let native = reader.GetNativeMediaType(stream, 0).ok().filter(|t| about(t, w, h));
             for ty in native.iter().chain(std::iter::once(t)) {
                 let mut a = MFVideoArea::default();
                 let buf = std::slice::from_raw_parts_mut(&mut a as *mut MFVideoArea as *mut u8, std::mem::size_of::<MFVideoArea>());
@@ -2547,8 +2597,16 @@ pub(crate) mod mf {
         fn next(&mut self) -> Result<Option<(Still, i64)>, String> {
             let e = |e: windows::core::Error| e.to_string();
             unsafe {
+                // (What was read before another reader took over isn't given again.)
+                let mut from = i64::MIN;
                 loop {
                     let (_, flags, time, sample) = match self.reader.read(self.stream) {
+                        Err(_) if self.reader.outgrown.is_some() => {
+                            from = self.reader.outgrown.unwrap_or(from);
+                            self.opened.1 = None;
+                            self.anew(from)?;
+                            continue;
+                        }
                         Err(_) if ends_at(&self.reader, self.seen) => return Ok(None),
                         read => read.map_err(e)?,
                     };
@@ -2559,7 +2617,7 @@ pub(crate) mod mf {
                     if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
                         self.pictures = self.pictures.again(&self.reader, self.stream).map_err(e)?.into();
                     }
-                    if let Some(sample) = sample {
+                    if let Some(sample) = sample.filter(|_| time >= from) {
                         return Ok(Some((Still(sample, self.pictures.clone()), time - self.late)));
                     }
                 }

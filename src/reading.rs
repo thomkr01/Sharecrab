@@ -13,32 +13,19 @@ pub struct Reader {
     own: Option<Own>,
     /// Something was read from it.
     begun: bool,
-    attrs: IMFAttributes,
-    given: Vec<Given>,
-    /// How many readers took over, see `goes_on`.
-    more: u32,
+    /// The VP9 streams when there's a graphics card to decode them, with the time of the picture that
+    /// was read last since a jump.
+    vp9: Vec<(u32, Option<i64>)>,
+    /// The next picture is a VP9 one of another size, which the graphics card can't go on with: once the
+    /// pictures grow, NVIDIA's can decode those after that as if what they build on still had the old size.
+    /// And now and then Windows ends the video there. Nothing more is read, and another reader has to go on
+    /// from this time without the card.
+    pub outgrown: Option<i64>,
     /// The parts of an MP4 in parts, once they were looked for.
     parts: std::cell::OnceCell<Option<crate::mp4meta::Parts>>,
 }
 
-/// How far a stream was read.
-struct Given {
-    stream: u32,
-    time: i64,
-    /// The last picture was the first of another size.
-    resized: bool,
-    /// What was said with samples that were left out.
-    flags: u32,
-}
-
-#[cfg(test)]
-thread_local! {
-    /// How many times a change of the size ends the video, as Windows does now and then.
-    pub static ENDS_EARLY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
 const RESIZED: u32 = MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32;
-const ENDED: u32 = MF_SOURCE_READERF_ENDOFSTREAM.0 as u32;
 
 /// The stream that is decoded here.
 struct Own {
@@ -128,7 +115,10 @@ impl Reader {
     /// Opens the video at `path`.
     pub unsafe fn open(path: &Path, attrs: &IMFAttributes) -> Result<Reader> {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), attrs)?;
-        Ok(Reader { reader, path: path.into(), own: None, begun: false, attrs: attrs.clone(), given: Vec::new(), more: 0, parts: Default::default() })
+        let card = attrs.GetItem(&MF_SOURCE_READER_D3D_MANAGER, None).is_ok();
+        let kinds = (0..).map_while(|i| reader.GetNativeMediaType(i, 0).ok().map(|t| (i, t.GetGUID(&MF_MT_SUBTYPE))));
+        let vp9 = kinds.filter(|(_, kind)| card && *kind == Ok(MFVideoFormat_VP90)).map(|(i, _)| (i, None)).collect();
+        Ok(Reader { reader, path: path.into(), own: None, begun: false, vp9, outgrown: None, parts: Default::default() })
     }
 
     /// Without the graphics card, Windows' decoder leaves columns on the right and rows at the bottom
@@ -204,8 +194,7 @@ impl Reader {
     /// what's before `time` is read, too.) Gives the time it asked Windows for.
     pub unsafe fn jump(&mut self, time: i64) -> Result<i64> {
         let mut from = time;
-        self.given.clear();
-        self.more = 0;
+        self.vp9.iter_mut().for_each(|v| v.1 = None);
         if let Some(own) = &self.own {
             // Windows goes to any key picture, but decoding begins only at one that nothing after it looks
             // back over. So it's looked for further back, at last from the beginning.
@@ -231,52 +220,6 @@ impl Reader {
         Ok(from)
     }
 
-    /// Whether `stream` has pictures after `time`. On the graphics card, Windows now and then says that a
-    /// VP9 video is over right after the first picture of another size.
-    unsafe fn goes_on(&self, stream: u32, time: i64) -> Result<bool> {
-        let reader = self.another(stream)?;
-        // (Without an index it's read from its beginning.)
-        let _ = self.go(&reader, time);
-        loop {
-            let (mut flags, mut at, mut sample) = (0, 0, None);
-            reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample))?;
-            if sample.is_none() && flags & (ENDED | MF_SOURCE_READERF_ERROR.0 as u32) != 0 {
-                return Ok(false);
-            }
-            if sample.is_some() && at > time + 20_000 {
-                return Ok(true);
-            }
-        }
-    }
-
-    /// Another reader takes over where this one is. What was given already is left out.
-    unsafe fn take_over(&mut self) -> Result<()> {
-        let new = MFCreateSourceReaderFromURL(&HSTRING::from(self.path.as_os_str()), &self.attrs)?;
-        for i in 0.. {
-            let Ok(chosen) = self.reader.GetStreamSelection(i) else { break };
-            new.SetStreamSelection(i, chosen.as_bool())?;
-            if !chosen.as_bool() {
-                continue;
-            }
-            let now = self.reader.GetCurrentMediaType(i)?;
-            // (The size of decoded pictures is that of the last ones. Only a converter is asked for one.)
-            if now.GetGUID(&MF_MT_MAJOR_TYPE)? == MFMediaType_Video && now.GetGUID(&MF_MT_SUBTYPE)? != MFVideoFormat_RGB32 {
-                let kind = MFCreateMediaType()?;
-                kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                kind.SetGUID(&MF_MT_SUBTYPE, &now.GetGUID(&MF_MT_SUBTYPE)?)?;
-                new.SetCurrentMediaType(i, None, &kind)?;
-            } else {
-                new.SetCurrentMediaType(i, None, &now)?;
-            }
-            crate::rec_native::mf::every_picture(&new, i);
-        }
-        let from = self.given.iter().filter(|g| new.GetStreamSelection(g.stream).is_ok_and(|s| s.as_bool())).map(|g| g.time).min().unwrap_or(0);
-        let _ = self.go(&new, from);
-        self.reader = new;
-        self.more += 1;
-        Ok(())
-    }
-
     /// The next sample of `stream` (it can be any): its stream, flags and time.
     pub unsafe fn read(&mut self, stream: u32) -> Result<(u32, u32, i64, Option<IMFSample>)> {
         self.begun = true;
@@ -287,33 +230,16 @@ impl Reader {
             let (mut idx, mut flags, mut time, mut sample) = (0, 0, 0, None);
             self.reader.ReadSample(stream, 0, Some(&mut idx), Some(&mut flags), Some(&mut time), Some(&mut sample))?;
             let Some(own) = self.own.as_mut().filter(|o| o.stream == idx) else {
-                let n = self.given.iter().position(|g| g.stream == idx).unwrap_or_else(|| {
-                    self.given.push(Given { stream: idx, time: i64::MIN, resized: false, flags: 0 });
-                    self.given.len() - 1
-                });
-                let last = &mut self.given[n];
-                #[cfg(test)]
-                if last.resized && ENDS_EARLY.get() > 0 {
-                    ENDS_EARLY.set(ENDS_EARLY.get() - 1);
-                    (flags, sample) = (ENDED, None);
-                }
-                if flags & ENDED != 0 && std::mem::take(&mut last.resized) {
-                    let at = last.time;
-                    if self.more < 5 && self.goes_on(idx, at).unwrap_or(false) {
-                        self.take_over()?;
-                        continue;
+                if let Some((_, last)) = self.vp9.iter_mut().find(|v| v.0 == idx) {
+                    // (It's also said with the first picture of any video.)
+                    if flags & RESIZED != 0 && (last.is_some() || crate::rec_native::mf::other_size(&self.reader, idx).unwrap_or(false)) {
+                        // (One or two can be lost before this one. Times are rounded.)
+                        self.outgrown = Some(last.map_or(time, |t| t + 20_000));
+                        return Err(MF_E_TRANSFORM_STREAM_CHANGE.into());
                     }
-                }
-                let last = &mut self.given[n];
-                if sample.is_some() {
-                    last.flags |= flags & RESIZED;
-                    last.resized = last.flags != 0;
-                    // (Times are rounded.)
-                    if self.more > 0 && time < last.time.saturating_add(20_000) {
-                        continue;
+                    if sample.is_some() {
+                        *last = Some(time);
                     }
-                    flags |= std::mem::take(&mut last.flags);
-                    last.time = time;
                 }
                 return Ok((idx, flags, time, sample));
             };
