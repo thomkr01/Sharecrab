@@ -149,7 +149,7 @@ impl Render for Leaving {
             }
         };
         let page = crate::ui::sheet().flex().flex_col().justify_center().p(px(20.0)).child(body);
-        window::framed(LEAVE, page, window)
+        window::framed(LEAVE, crate::ui::titlebar::Bar::Other, page, window)
     }
 }
 

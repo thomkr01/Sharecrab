@@ -102,6 +102,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("ui/places.rs", 4, "the comparison with ShareX, only in test builds"),
     ("ui/setup.rs", 6, "where the first window comes up, and the comparison with ShareX"),
     ("ui/takeover.rs", 9, "only Windows lets a program take its hotkeys back"),
+    ("ui/titlebar.rs", 6, "the bar has the measures and the look of the system's own"),
     ("ui/updating.rs", 2, "a copy that is not installed opens the setup, or the page with the package"),
     ("updates.rs", 3, "how an update is started, with little of the processor"),
     ("vidtools.rs", 5, "pictures that stay on the graphics card"),

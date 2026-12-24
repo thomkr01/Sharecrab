@@ -3035,7 +3035,7 @@ pub(crate) mod viewer {
                 .children(below)
                 .children(question);
             let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-            crate::sys::window::framed(&name, page, window)
+            crate::sys::window::framed(&name, crate::ui::titlebar::Bar::Other, page, window)
         }
     }
 

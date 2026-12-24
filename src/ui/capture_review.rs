@@ -151,7 +151,7 @@ impl Render for Review {
             move |i, w, cx| tick(&i, w, cx),
             move |go, w, cx| answer(&go, w, cx),
         ));
-        crate::sys::window::framed(&super::after_capture_title(), page, window)
+        crate::sys::window::framed(&super::after_capture_title(), crate::ui::titlebar::Bar::Other, page, window)
     }
 }
 

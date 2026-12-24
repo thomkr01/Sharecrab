@@ -164,7 +164,7 @@ impl App {
         // The box's size, and the picture's room in its left card: both follow a small window.
         let room = window.viewport_size();
         let wide = (f32::from(room.width) * 0.96 - 36.0).min(940.0);
-        let tall = (f32::from(room.height) * 0.96 - 38.0).min(620.0);
+        let tall = ((f32::from(room.height) - crate::ui::titlebar::HEIGHT) * 0.96 - 38.0).min(620.0);
         let fit = (wide * 0.37 - 32.0, tall - 180.0);
         let shown = div().size_full().flex().items_center().justify_center().child(picture(Source::Image(&v.img), fit, window, cx));
         let tick = App::with(cx, |app, i: usize, _, _| {

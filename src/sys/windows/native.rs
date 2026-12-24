@@ -789,10 +789,11 @@ pub fn take_center_next() -> bool {
     CENTER_NEXT.swap(false, Ordering::SeqCst)
 }
 
-/// Put a window in the middle of the screen the pointer is on (its work area), keeping its size.
+/// Put a window in the middle of the screen the pointer is on (its work area), keeping its size. A
+/// maximised one stays as it is.
 pub unsafe fn center_window(hwnd: HWND) {
     let mut r: RECT = std::mem::zeroed();
-    if GetWindowRect(hwnd, &mut r) == 0 {
+    if IsZoomed(hwnd) != 0 || GetWindowRect(hwnd, &mut r) == 0 {
         return;
     }
     let (w, h) = (r.right - r.left, r.bottom - r.top);

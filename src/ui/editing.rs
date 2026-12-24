@@ -33,7 +33,7 @@ impl Render for EditorWindow {
             })
             .child(div().size_full().pl(px(SPACE_L)).pr(px(SPACE_M)).pt(px(SPACE_M)).pb(px(SPACE_S)).child(page))
             .children(question);
-        window::framed(&editor_title(), page, window)
+        window::framed(&editor_title(), crate::ui::titlebar::Bar::Other, page, window)
     }
 }
 

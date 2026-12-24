@@ -1797,6 +1797,13 @@ pub fn icon(i: &str, size: f32, c: Color32) -> Div {
     if own { d.w(px(size)).font_family(icon_font()) } else { d }.child(g)
 }
 
+/// An icon in another colour while the pointer is on its group. (Text gets its colour when it's laid out,
+/// before it's known where the pointer is. So there are two, and one is painted.)
+pub fn icon_over(group: &'static str, i: &str, size: f32, c: Color32, over: Color32) -> Div {
+    let there = icon(i, size, c).group_hover(group, |s| s.invisible());
+    div().relative().flex_none().child(there).child(icon(i, size, over).absolute().inset_0().invisible().group_hover(group, |s| s.visible()))
+}
+
 /// An icon that's drawn here: a curve as drawn by hand. (The icon font has no such sign.)
 pub const FREEHAND: &str = "\u{F8F0}";
 

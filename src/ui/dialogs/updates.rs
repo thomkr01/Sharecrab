@@ -61,7 +61,7 @@ impl Render for UpdateWindow {
             return banner.on_mouse_down(MouseButton::Left, move |_, _, _| crate::native::drag_window(hwnd)).into_any_element();
         }
         // (Long notes get the room that's left.)
-        window::framed(UPDATE_TITLE, sheet().p(px(18.0)).children(body.map(|b| b.h_full())), window)
+        window::framed(UPDATE_TITLE, crate::ui::titlebar::Bar::Other, sheet().p(px(18.0)).children(body.map(|b| b.h_full())), window)
     }
 }
 

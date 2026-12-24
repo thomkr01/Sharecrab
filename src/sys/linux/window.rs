@@ -3,7 +3,8 @@
 //! same `App`. Where a window comes up is the desktop's choice.
 
 use crate::capture::Rect;
-use crate::icons::{icon, pal, text};
+use crate::icons::pal;
+use crate::ui::titlebar::{button, title_bar, Bar, Button};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
 use raw_window_handle::RawWindowHandle;
@@ -32,6 +33,8 @@ type Closing = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 type Open = Box<dyn Fn(Option<WindowBounds>, &mut AsyncApp)>;
 
 thread_local! {
+    /// A title bar is pressed. (What is dragged from elsewhere can come over it too.)
+    static BAR_HELD: Cell<bool> = const { Cell::new(false) };
     static MAIN_WINDOW: RefCell<Option<Open>> = const { RefCell::new(None) };
     static MAIN_HANDLE: Cell<Option<AnyWindowHandle>> = const { Cell::new(None) };
     /// Where the main window is, or was when it closed.
@@ -285,7 +288,6 @@ pub fn style_title_bar(_: isize, _: bool) {}
 
 // ------------------------------------------------------------- the title bar
 
-const BAR: f32 = 34.0;
 /// How near the pointer has to be to an edge to pull at it.
 const EDGE: f32 = 5.0;
 
@@ -308,24 +310,29 @@ pub fn close_asked(hwnd: isize, cx: &mut AsyncApp) {
     });
 }
 
-/// What a window shows, under a title bar of Sharecrab's own where the desktop gives it none (GNOME).
-pub fn framed(title: &str, content: impl IntoElement, window: &Window) -> AnyElement {
+/// Whether the title bar is to be Sharecrab's. Not every desktop does it.
+pub fn own_title_bar(window: &Window, own: bool) {
+    window.request_decorations(if own { WindowDecorations::Client } else { WindowDecorations::Server });
+}
+
+/// What a window shows, under a title bar of Sharecrab's own where the desktop gives it none:
+/// GNOME, and the main window on glass.
+pub fn framed(title: &str, bar: Bar, content: impl IntoElement, window: &Window) -> AnyElement {
     let Decorations::Client { tiling } = window.window_decorations() else { return content.into_any_element() };
-    let p = pal();
     let can = window.window_controls();
-    let bar = div()
-        .id("title-bar")
-        .flex()
-        .flex_none()
-        .items_center()
-        .w_full()
-        .h(px(BAR))
-        .bg(p.bg)
-        .text_color(p.text)
-        .border_b_1()
-        .border_color(p.sep)
+    let on_glass = bar.on_glass();
+    let part = |which: Button, act: fn(&mut Window, &mut App)| {
+        button(which, window).on_mouse_move(|_, _, cx| cx.stop_propagation()).on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            act(window, cx);
+        })
+    };
+    let bar = title_bar(title, bar, window)
+        .on_mouse_down(MouseButton::Left, |_, _, _| BAR_HELD.set(true))
+        .on_mouse_up(MouseButton::Left, |_, _, _| BAR_HELD.set(false))
+        .on_mouse_up_out(MouseButton::Left, |_, _, _| BAR_HELD.set(false))
         .on_mouse_move(|e, window, _| {
-            if e.pressed_button == Some(MouseButton::Left) {
+            if e.pressed_button == Some(MouseButton::Left) && BAR_HELD.take() {
                 window.start_window_move();
             }
         })
@@ -334,10 +341,9 @@ pub fn framed(title: &str, content: impl IntoElement, window: &Window) -> AnyEle
                 window.zoom_window();
             }
         })
-        .child(div().flex_1().min_w_0().pl(px(12.0)).truncate().child(text(title.to_string())))
-        .children(can.minimize.then(|| bar_button("minimise", "\u{E921}", |window, _| window.minimize_window())))
-        .children((can.maximize && window.is_resizable()).then(|| bar_button("maximise", if window.is_maximized() { "\u{E923}" } else { "\u{E922}" }, |window, _| window.zoom_window())))
-        .child(bar_button("close", "\u{E8BB}", |window, cx| {
+        .children(can.minimize.then(|| part(Button::Minimise, |window, _| window.minimize_window())))
+        .children((can.maximize && window.is_resizable()).then(|| part(Button::Maximise, |window, _| window.zoom_window())))
+        .child(part(Button::Close, |window, cx| {
             let asked = CLOSING.with_borrow(|c| c.get(&hwnd_of(window)).cloned());
             if asked.is_none_or(|asked| asked(window, cx)) {
                 window.remove_window();
@@ -351,30 +357,12 @@ pub fn framed(title: &str, content: impl IntoElement, window: &Window) -> AnyEle
         .size_full()
         .font_family(crate::icons::text_font())
         .text_size(px(crate::icons::BODY))
-        .when(!tiling.is_tiled(), |d| d.border_1().border_color(p.edge))
+        // (The glass has its own edge.)
+        .when(!tiling.is_tiled() && !on_glass, |d| d.border_1().border_color(pal().edge))
         .child(bar)
         .child(div().flex_1().min_h_0().w_full().child(content))
         .children(edges)
         .into_any_element()
-}
-
-fn bar_button(id: &'static str, glyph: &'static str, act: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
-    let p = pal();
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .w(px(42.0))
-        .h_full()
-        .hover(move |d| d.bg(p.hover))
-        .on_mouse_move(|_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            act(window, cx);
-        })
-        .child(icon(glyph, 10.0, p.text))
 }
 
 /// The window's edges and corners, to pull at.

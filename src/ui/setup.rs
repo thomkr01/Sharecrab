@@ -44,7 +44,9 @@ impl App {
     }
 
     /// What the app does about its window, set when the window is made.
-    pub(super) fn hook(&self, window: &mut Window, cx: &mut Context<App>) {
+    pub(super) fn hook(&mut self, window: &mut Window, cx: &mut Context<App>) {
+        // (A new window knows nothing of the glass yet.)
+        (self.on_glass, self.own_bar) = (false, false);
         style_title_bar(hwnd_of(window), self.window_dark());
         let this = cx.weak_entity();
         window::on_closing(window, cx, move |_, cx| this.update(cx, |app, cx| app.closing(cx)).unwrap_or(true));
@@ -127,6 +129,7 @@ impl App {
             unseen: false,
             glass: None,
             on_glass: false,
+            own_bar: false,
             no_glass: crate::glass::missing(),
             glass_samples: Default::default(),
             recording: false,

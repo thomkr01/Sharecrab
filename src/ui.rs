@@ -103,6 +103,8 @@ pub struct App {
     /// The glass behind the window, whether it is there now, and why there can be none.
     glass: Option<crate::glass::Live>,
     on_glass: bool,
+    /// Whether the desktop was asked to leave the title bar to Sharecrab, for its glass.
+    own_bar: bool,
     no_glass: Option<&'static str>,
     /// Draws the small pictures of the glasses while they are shown.
     glass_samples: pages::GlassSamples,
@@ -286,14 +288,16 @@ pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option
     open(cx, size, shared, rx, shot, opens);
 }
 
-fn main_window((w, h): (f32, f32), cx: &mut Cx) -> WindowOptions {
+/// `own_bar`: Sharecrab draws its title bar, for which there is room in this size.
+fn main_window((w, h): (f32, f32), own_bar: bool, cx: &mut Cx) -> WindowOptions {
+    let least = titlebar::with_bar((560.0, 380.0), own_bar);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, gpui::size(px(w), px(h)), cx))),
-        titlebar: Some(TitlebarOptions { title: Some(crate::APP_NAME.into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions { title: Some(crate::APP_NAME.into()), appears_transparent: own_bar, ..Default::default() }),
         // Made hidden, then put in its place.
         focus: false,
         show: false,
-        window_min_size: Some(gpui::size(px(560.0), px(380.0))),
+        window_min_size: Some(gpui::size(px(least.0), px(least.1))),
         ..Default::default()
     }
 }
@@ -303,11 +307,14 @@ fn main_window((w, h): (f32, f32), cx: &mut Cx) -> WindowOptions {
 fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>, opens: Opens) {
     let unseen = matches!(opens, Opens::Hidden);
     let aside = shot.is_some() && !unseen;
-    let options = main_window(size, cx);
+    // (Pictures of the app show what is inside the system's own bar.)
+    let own_bar = shot.is_none();
+    let size = titlebar::with_bar(size, own_bar);
+    let options = main_window(size, own_bar, cx);
     let made = cx.open_window(options, move |window, cx| {
         crate::trace("window and graphics ready");
         cx.new(|cx| {
-            let app = App { unseen, ..App::new(hwnd_of(window), cx, shared, rx, shot) };
+            let mut app = App { unseen, ..App::new(hwnd_of(window), cx, shared, rx, shot) };
             app.hook(window, cx);
             app
         })
@@ -330,13 +337,15 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
     if let Opens::At(p, _) = &opens {
         window::open_at(p);
     }
+    let settings = shared.clone();
     let app = cx.new(|cx| App::new(window::MAIN, cx, shared, rx, shot));
     let kept = app.clone();
     let opened = move |window: &mut Window, cx: &mut Cx| {
         kept.update(cx, |app, cx| app.hook(window, cx));
         kept.clone()
     };
-    window::keep_main(move |cx| main_window(size, cx), opened);
+    let own_bar = move || crate::glass::missing().is_none() && settings.settings().glass;
+    window::keep_main(move |cx| main_window(titlebar::with_bar(size, own_bar()), own_bar(), cx), opened);
     if let Opens::At(_, Some(page)) = &opens {
         app.update(cx, |app, _| app.open_named(page));
     }
@@ -474,6 +483,11 @@ impl App {
                     window.on_next_frame(move |_, _| drop(old));
                 }
             }
+        }
+        // Asked for before the glass is there, so the bar changes only once.
+        if dress.is_some() != self.own_bar {
+            self.own_bar = dress.is_some();
+            window::own_title_bar(window, self.own_bar);
         }
         let on = self.glass.as_ref().is_some_and(|g| g.state() == glass::State::Shown);
         if on != self.on_glass {
@@ -630,7 +644,6 @@ impl Render for App {
                 }
                 cx.notify();
             }))
-            .children(panes)
             .child(
                 div()
                     .relative()
@@ -663,7 +676,12 @@ impl Render for App {
             .children(dialogs)
             .child(toasts)
             .children(lent);
-        window::framed(crate::APP_NAME, page, window)
+        let bar = titlebar::Bar::Main { on_glass: glass };
+        let all = if self.shot.is_none() { window::framed(crate::APP_NAME, bar, page, window) } else { page.into_any_element() };
+        match panes {
+            Some(panes) => div().relative().size_full().child(panes).child(all).into_any_element(),
+            None => all,
+        }
     }
 }
 
@@ -727,6 +745,7 @@ mod editing;
 mod state;
 mod takeover;
 mod updating;
+pub(crate) mod titlebar;
 mod waiting;
 
 use settings_list::*;

@@ -3,7 +3,8 @@
 
 use crate::icons::{palette, theme};
 use crate::icons::geo::Pos2;
-use gpui::{AnyElement, App, IntoElement, Window};
+use crate::ui::titlebar::{button, title_bar, Bar, Button};
+use gpui::{div, prelude::*, AnyElement, App, Window, WindowControlArea};
 
 /// The window's own handle in Windows.
 pub fn hwnd_of(window: &Window) -> isize {
@@ -214,9 +215,29 @@ pub fn on_closing(window: &mut Window, cx: &mut App, asked: impl Fn(&mut Window,
     window.on_window_should_close(cx, asked);
 }
 
-/// What a window shows, with the title bar where that isn't the system's.
-pub fn framed(_: &str, content: impl IntoElement, _: &Window) -> AnyElement {
-    content.into_any_element()
+/// The main window's bar is always Sharecrab's: Windows lets that be chosen only once.
+pub fn own_title_bar(_: &Window, _: bool) {}
+
+/// What a window shows, with the title bar where that isn't the system's. Windows is told what lies
+/// where in it, and does the rest: moving, the double-click, its menu at a right-click and the snap layouts.
+pub fn framed(title: &str, bar: Bar, content: impl IntoElement, window: &Window) -> AnyElement {
+    if bar == Bar::Other {
+        return content.into_any_element();
+    }
+    let part = |which: Button, area: WindowControlArea| button(which, window).occlude().window_control_area(area);
+    let bar = title_bar(title, bar, window)
+        .window_control_area(WindowControlArea::Drag)
+        .child(part(Button::Minimise, WindowControlArea::Min))
+        .child(part(Button::Maximise, WindowControlArea::Max))
+        .child(part(Button::Close, WindowControlArea::Close));
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .font_family(crate::icons::text_font())
+        .child(bar)
+        .child(div().flex_1().min_h_0().w_full().child(content))
+        .into_any_element()
 }
 
 /// GPUI shows a plain arrow for the moving and corner cursors on Windows: show Windows' own.

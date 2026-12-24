@@ -43,5 +43,7 @@ pub const TILE_ROUND: f32 = ROUND_SMALL;
 
 /// Behind a message that says something went wrong.
 pub const TOAST_ERROR: Color32 = Color32::from_rgb(0x6B, 0x1F, 0x1F);
+/// Behind a window's close button that is pointed at, as in Windows itself.
+pub const CLOSE_HOVER: Color32 = Color32::from_rgb(0xC4, 0x2B, 0x1C);
 /// The strip that says something needs an answer.
 pub const STRIP_ERROR: Color32 = Color32::from_rgb(0xB3, 0x26, 0x1E);
