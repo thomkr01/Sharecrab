@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use crate::audio::{Chunk, Mixer, Source, RATE};
 use crate::capture::Rect;
 use crate::clock::{RecClock, SLEPT};
+use crate::movie::{by_kind, RECORDED, WEBM_ONLY};
 use crate::naming::NameInfo;
 use crate::rec_native::{mf, Pace, REFRESH_AT_LEAST};
 use crate::settings::{Hotkey, Settings};
@@ -637,7 +638,7 @@ impl Saver {
         open(&self.0.kept).as_ref().map(|k| open(&k.shelf).size)
     }
 
-    /// The last seconds as an MP4: `to`, or another free name or folder when that one can't be used.
+    /// The last seconds as a video: `to`, or another free name or folder when that one can't be used.
     /// Takes a moment.
     pub fn save(&self, to: &Path) -> Result<Saved, String> {
         self.save_or(to, &crate::tasks::other_folders())
@@ -674,7 +675,7 @@ impl Saver {
 static SAVING: Mutex<()> = Mutex::new(());
 
 /// The working files of a save, beside its clip.
-const WORKING: [&str; 2] = ["sharecrab-replay-parts.mp4", "sharecrab-replay.mp4"];
+const WORKING: [&str; 2] = ["sharecrab-replay-parts.mp4", by_kind("sharecrab-replay.mp4", "sharecrab-replay.webm")];
 
 fn clean(folder: &Path) {
     for name in WORKING {
@@ -717,13 +718,15 @@ fn write_in(clip: Clip, folder: &Path, name: &std::ffi::OsStr) -> Result<PathBuf
     let _session = mf::Session::start()?;
     let [parts, whole] = WORKING.map(|n| folder.join(n));
     own::write(clip, &parts, &whole)?;
-    // Nothing about this PC or the time in the file.
-    crate::mp4meta::clean_file(&whole)?;
+    // Nothing about this PC or the time in the file. (Sharecrab's own WebM has nothing of that.)
+    if !WEBM_ONLY {
+        crate::mp4meta::clean_file(&whole)?;
+    }
     let name = name.to_string_lossy();
-    let mut to = folder.join(format!("{name}.mp4"));
+    let mut to = folder.join(format!("{name}.{RECORDED}"));
     let mut n = 1;
     while to.exists() {
-        to = folder.join(format!("{name} ({n}).mp4"));
+        to = folder.join(format!("{name} ({n}).{RECORDED}"));
         n += 1;
     }
     std::fs::rename(&whole, &to).map_err(|e| e.to_string())?;
@@ -838,6 +841,11 @@ fn tip(state: &State, seconds: u32, mic: Option<bool>) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// A clip's file name.
+    fn named(name: &str) -> String {
+        format!("{name}.{RECORDED}")
+    }
     use crate::sys::replay::tests::{memory, Easel};
 
     /// Replay hears the chosen microphone only with its tick, and choosing one never adds the tick.
@@ -935,14 +943,15 @@ pub mod tests {
         println!("begins {}, lasts {length}, {} bytes", clip.begins(), bytes(&clip.parts));
         assert!((2 * SECOND..=4 * SECOND).contains(&length), "{length}");
         let dir = folder();
-        let out = dir.join("clip.mp4");
+        let out = dir.join(named("clip"));
         own::write(clip, &dir.join("parts.mp4"), &out).unwrap();
         let made = mf::duration(&out).unwrap();
         assert!((made - length).abs() < 300_000, "{made} for {length}");
         let (mut greys, mut heard) = (Vec::new(), 0);
         mf::play_for(&Default::default(), &out, 0.0, |t, o| {
             match o {
-                crate::playback::Output::Picture { bgra, .. } => greys.push((t, bgra[4000])),
+                // (In the middle: the edge has what tells the pictures apart.)
+                crate::playback::Output::Picture { bgra, .. } => greys.push((t, bgra[((h / 2 * w + w / 2) * 4) as usize])),
                 crate::playback::Output::Sound(a) => heard += a.samples.len() / 2,
                 _ => {}
             }
@@ -1133,7 +1142,7 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
         until("the start", || r.state() == State::On);
         std::thread::sleep(Duration::from_secs(5));
         let dir = folder();
-        let to = dir.join("a.mp4");
+        let to = dir.join(named("a"));
         let from = Instant::now();
         let saver = r.saver();
         // While one save goes, another is turned away.
@@ -1151,16 +1160,16 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
         pc.0.still.store(true, Ordering::SeqCst);
         std::thread::sleep(Duration::from_secs(1));
         let from = Instant::now();
-        assert_eq!(save(&r.saver(), &to).path, dir.join("a (1).mp4"));
+        assert_eq!(save(&r.saver(), &to).path, dir.join(named("a (1)")));
         println!("saved a still screen in {:.2} s", from.elapsed().as_secs_f64());
         let (full, other) = (dir.join("full"), dir.join("other"));
         std::fs::create_dir_all(&full).unwrap();
         std::fs::write(full.join("drive is full"), "").unwrap();
-        assert!(r.saver().save_or(&full.join("b.mp4"), &[]).unwrap_err().contains("no room"));
-        assert_eq!(r.saver().save_or(&full.join("b.mp4"), &[other.clone()]).unwrap().path, other.join("b.mp4"));
+        assert!(r.saver().save_or(&full.join(named("b")), &[]).unwrap_err().contains("no room"));
+        assert_eq!(r.saver().save_or(&full.join(named("b")), &[other.clone()]).unwrap().path, other.join(named("b")));
         assert_eq!(r.state(), State::On);
         // Only the clips are left.
-        assert_eq!((files(&dir), files(&full), files(&other)), (vec!["a (1).mp4".into(), "a.mp4".into(), "full".into(), "other".into()], vec!["drive is full".into()], vec!["b.mp4".into()]));
+        assert_eq!((files(&dir), files(&full), files(&other)), (vec![named("a (1)"), named("a"), "full".into(), "other".into()], vec!["drive is full".into()], vec![named("b")]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1182,7 +1191,7 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
             std::thread::sleep(Duration::from_secs(2));
         }
         let dir = folder();
-        let s = watch(&save(&r.saver(), &dir.join("a.mp4")).path);
+        let s = watch(&save(&r.saver(), &dir.join(named("a"))).path);
         println!("{s:.3?}");
         // It is one clip without the time between, and still in step.
         assert!((5.5..9.0).contains(&s.length) && s.apart < 0.04, "{s:?}");
@@ -1236,7 +1245,7 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
         until("going on", || r.state() == State::On && pc.0.listening.load(Ordering::SeqCst) == 1);
         std::thread::sleep(Duration::from_millis(2500));
         let dir = folder();
-        let s = watch(&save(&r.saver(), &dir.join("a.mp4")).path);
+        let s = watch(&save(&r.saver(), &dir.join(named("a"))).path);
         println!("{s:.3?}");
         assert!((5.5..8.0).contains(&s.length) && s.apart < 0.04, "{s:?}");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1252,7 +1261,7 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
         pc.0.unplugged.store(true, Ordering::SeqCst);
         std::thread::sleep(Duration::from_secs(3));
         let dir = folder();
-        let clip = save(&r.saver(), &dir.join("a.mp4")).path;
+        let clip = save(&r.saver(), &dir.join(named("a"))).path;
         let s = watch(&clip);
         println!("{s:.3?}");
         assert!(s.flashes.len() >= 5 && s.apart < 0.04, "{s:?}");
@@ -1335,7 +1344,7 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
             until("the start", || r.state() == State::On);
             std::thread::sleep(Duration::from_millis(400));
             if i % 5 == 4 {
-                save(&r.saver(), &dir.join("a.mp4"));
+                save(&r.saver(), &dir.join(named("a")));
             }
             drop(r);
             std::thread::sleep(Duration::from_millis(200));
@@ -1364,7 +1373,7 @@ let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default:
             }
         }
         let dir = folder();
-        let saved = r.saver().save(&dir.join("real.mp4")).unwrap();
+        let saved = r.saver().save(&dir.join(named("real"))).unwrap();
         println!("{saved:?}");
         drop(r);
         std::thread::sleep(Duration::from_secs(2));

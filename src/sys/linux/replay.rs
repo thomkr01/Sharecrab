@@ -6,11 +6,13 @@ use super::capture::Plane;
 use super::coder::{self, Coded, Coder};
 use super::mf::{self, Voice};
 use super::recording;
+use super::webm::WebM;
 use crate::audio::{Chunk, RATE};
 use crate::capture::Rect;
 use crate::clock::RecClock;
+use crate::movie::WEBM_ONLY;
 use crate::mp4file::{video_time, Mp4};
-use crate::replay::{open, Clip, Eyes, Host, Plan, Saver, Shelf, World, SECOND};
+use crate::replay::{open, Clip, Eyes, Host, Part, Plan, Saver, Shelf, World, SECOND};
 use crate::tasks::{Event, Shared};
 use crate::webcam::{blend_clipped, ring};
 use sharecrab_linux::film::{self, Pointer};
@@ -90,7 +92,12 @@ impl Press {
             let end = self.ends.pop_front().unwrap_or(coded.time);
             let mut shelf = open(&self.shelf);
             if coded.key {
-                shelf.head = self.coder.config().ok_or("the encoder doesn't describe its video")?.1;
+                // (A WebM needs no description.)
+                shelf.head = match self.coder.config() {
+                    Some((_, head)) => head,
+                    None if WEBM_ONLY => Vec::new(),
+                    None => return Err("the encoder doesn't describe its video".into()),
+                };
             }
             shelf.add(coded.data, coded.time, end, coded.key.then_some(coded.time));
         }
@@ -113,14 +120,45 @@ fn print(mut before: u64, rows: &[u8]) -> u64 {
     before
 }
 
-/// Write a clip as an MP4.
+/// Write a clip as a video file.
 pub fn write(clip: Clip, _: &Path, to: &Path) -> Result<(), String> {
+    if WEBM_ONLY { write_webm(clip, to) } else { write_mp4(clip, to) }
+}
+
+/// Up to where (in samples) the sound goes beside this part's picture: whole seconds.
+fn beside(part: &Part, key: i64) -> usize {
+    ((part.end - key) / SECOND * i64::from(RATE) * 2) as usize
+}
+
+fn write_webm(clip: Clip, to: &Path) -> Result<(), String> {
+    let file = std::fs::File::create(to).map_err(|e| e.to_string())?;
+    let mut file = WebM::new(file, clip.size, 1)?;
+    let (mut heard, mut end, mut before) = (0, 0, None);
+    for part in clip.parts {
+        end = part.end - clip.key;
+        let now = beside(&part, clip.key);
+        // (Each picture stays until the next one.)
+        if !part.data.is_empty() && !before.as_ref().is_some_and(|b| Arc::ptr_eq(b, &part.data)) {
+            file.picture(Coded { data: part.data.to_vec(), key: part.key.is_some(), time: part.start - clip.key })?;
+            before = Some(part.data);
+        }
+        if let Some(sound) = clip.sound.get(heard..now).filter(|s| !s.is_empty()) {
+            file.sound(0, heard as u64 / 2, sound)?;
+            heard = now;
+        }
+    }
+    file.sound(0, heard as u64 / 2, &clip.sound[heard..])?;
+    file.finish(end)?.map_or(Ok(()), Err)
+}
+
+fn write_mp4(clip: Clip, to: &Path) -> Result<(), String> {
     let mut voice = Voice::new();
     let file = std::fs::File::create(to).map_err(|e| e.to_string())?;
     let mut file = Mp4::new(file, vec![mf::video((b"avc1", clip.head), clip.size), voice.holds()]).map_err(|e| e.to_string())?;
     // (Counted from the clip's beginning, so nothing adds up.)
     let (mut at, mut heard, mut before) = (0, 0, None);
     for part in clip.parts {
+        let now = beside(&part, clip.key);
         let end = video_time(part.end - clip.key).max(at + 1);
         let stays = u32::try_from(end - at).map_err(|_| "a picture stayed too long")?;
         at = end;
@@ -131,7 +169,6 @@ pub fn write(clip: Clip, _: &Path, to: &Path) -> Result<(), String> {
             before = Some(part.data);
         }
         // The sound of about a second goes beside its pictures.
-        let now = ((part.end - clip.key) / SECOND * i64::from(RATE) * 2) as usize;
         if let Some(sound) = clip.sound.get(heard..now).filter(|s| !s.is_empty()) {
             voice.put(sound)?;
             voice.give(1, &mut file)?;

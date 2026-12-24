@@ -220,7 +220,7 @@ pub fn save_replay(shared: Arc<Shared>, saver: crate::replay::Saver, mut info: N
     crate::tasks::spawn(move || {
         let s = shared.settings();
         (info.width, info.height) = saver.size().unwrap_or_default();
-        let to = crate::tasks::new_path(&s, &info, false, "mp4");
+        let to = crate::tasks::new_path(&s, &info, false, crate::movie::RECORDED);
         match saver.save(&to) {
             Ok(saved) => {
                 if saved.path.parent() != to.parent() {
