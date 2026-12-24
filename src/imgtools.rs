@@ -2284,24 +2284,25 @@ pub(crate) mod viewer {
             let job = cx.background_spawn({
                 let path = path.clone();
                 async move {
-                    let facts = crate::rec_native::mf::facts(&path).filter(|f| f.0 > SHORTEST)?;
-                    Some((facts, crate::keptedits::take(&crate::settings::data_dir(), &path)))
+                    crate::rec_native::mf::facts(&path).filter(|f| f.0 > SHORTEST)
                 }
             });
             cx.spawn_in(window, async move |this, cx| {
                 let facts = job.await;
                 let _ = this.update_in(cx, |view, window, cx| {
-                    if view.path != path {
+                    // (The button can be pressed twice: an open edit isn't replaced.)
+                    if view.path != path || view.edit.is_some() {
                         return;
                     }
                     let Media::Video(video) = &mut view.media else { return };
                     match facts {
-                        Some(((length, sounds, step), kept)) => {
+                        Some((length, sounds, step)) => {
                             let at = if video.ended { 0. } else { video.time().min(last_time(length)) };
                             let size = video.frame.as_ref().map_or((16, 9), Shown::size);
                             let mut edit = VideoEdit::new(path.clone(), length, sounds, size.0 as f32 / size.1.max(1) as f32, step);
                             edit.head = at;
-                            if let Some(kept) = kept {
+                            // (Only taken now that they have an editor to go into.)
+                            if let Some(kept) = crate::keptedits::take(&crate::settings::data_dir(), &path) {
                                 edit.go_on(kept);
                             }
                             video.view.levels = Some(edit.levels.clone());
