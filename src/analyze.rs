@@ -7,10 +7,6 @@ use image::RgbaImage;
 
 pub const KEY_NAME: &str = "AI image analysis";
 
-pub fn has_key() -> bool {
-    crate::cloud::kept(KEY_NAME).is_some()
-}
-
 pub fn set_key(key: &str) -> Result<(), String> {
     crate::cloud::keep(KEY_NAME, if key.trim().is_empty() { None } else { Some(key.trim()) })
 }

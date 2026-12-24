@@ -67,3 +67,8 @@ pub fn kept(name: &str) -> Option<String> {
         Some(t).filter(|t| !t.is_empty())
     }
 }
+
+/// Whether a secret is kept.
+pub fn has(name: &str) -> bool {
+    kept(name).is_some()
+}

@@ -216,7 +216,7 @@ impl App {
             }
             4 => {
                 let typed = AI_KEY.lock().map(|k| k.clone()).unwrap_or_default();
-                let has = crate::analyze::has_key();
+                let has = Self::has_secret(crate::analyze::KEY_NAME, cx);
                 let key = row()
                     .child(
                         field("ai-key", typed, |v, _, _| {
@@ -228,21 +228,24 @@ impl App {
                         .hint(if has { "kept (type to replace)" } else { "none" })
                         .width(160.0),
                     )
-                    .child(btn("Keep").small().click(App::on(cx, |app, _, _| {
+                    .child(btn("Keep").small().click(App::on(cx, |_, _, cx| {
                         // Nothing typed: the key that's kept stays ("Forget" removes it).
-                        let Ok(mut k) = AI_KEY.lock() else { return };
-                        if !k.trim().is_empty() {
-                            match crate::analyze::set_key(&k) {
-                                Ok(()) => k.clear(),
-                                Err(e) => app.toast(format!("Couldn't keep the key: {e}"), true),
-                            }
-                        }
+                        let Some(typed) = AI_KEY.lock().ok().map(|k| k.clone()).filter(|k| !k.trim().is_empty()) else { return };
+                        let keep = move || Some(crate::analyze::set_key(&typed).map(|()| typed));
+                        in_background(cx, keep, |app, kept, _| match (kept, AI_KEY.lock()) {
+                            (Err(e), _) => app.toast(format!("Couldn't keep the key: {e}"), true),
+                            // (Another can have been typed meanwhile.)
+                            (Ok(kept), Ok(mut k)) if *k == kept => k.clear(),
+                            _ => {}
+                        });
                     })))
                     .children(has.then(|| {
-                        btn("Forget").small().click(App::on(cx, |app, _, _| {
-                            if let Err(e) = crate::analyze::set_key("") {
-                                app.toast(format!("Couldn't remove the key: {e}"), true);
-                            }
+                        btn("Forget").small().click(App::on(cx, |_, _, cx| {
+                            in_background(cx, || Some(crate::analyze::set_key("")), |app, done, _| {
+                                if let Err(e) = done {
+                                    app.toast(format!("Couldn't remove the key: {e}"), true);
+                                }
+                            });
                         }))
                     }));
                 div()

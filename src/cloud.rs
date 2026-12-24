@@ -8,7 +8,9 @@
 
 use crate::settings::{Service, Settings};
 use std::io::{BufRead, BufReader, Write};
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 /// Where the services send the answer after signing in; registered with the app.
 pub const REDIRECT: &str = "http://localhost:53682/";
@@ -167,7 +169,8 @@ pub fn post(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
 
 // ---------------------------------------------------------------- keeping the sign-in
 
-fn target(svc: Service) -> String {
+/// The name of its sign-in in the store.
+pub fn target(svc: Service) -> String {
     kind(svc).map(|k| k.name).unwrap_or("?").to_string()
 }
 
@@ -182,10 +185,44 @@ fn stored(svc: Service) -> Option<String> {
 #[cfg(windows)]
 #[cfg(windows)]
 pub use crate::sys::secrets::forget_all;
-pub use crate::sys::secrets::{keep, kept};
+pub use crate::sys::secrets::kept;
 
-pub fn signed_in(svc: Service) -> bool {
-    stored(svc).is_some()
+/// Which secrets there are, as the store answered. None: it is being asked.
+static THERE: Mutex<BTreeMap<String, Option<bool>>> = Mutex::new(BTreeMap::new());
+
+fn there() -> MutexGuard<'static, BTreeMap<String, Option<bool>>> {
+    THERE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keep (or with None forget) a secret. The store can ask the person something, and this waits for it.
+pub fn keep(name: &str, token: Option<&str>) -> Result<(), String> {
+    crate::sys::secrets::keep(name, token)?;
+    there().insert(name.into(), Some(token.is_some()));
+    Ok(())
+}
+
+/// Whether a secret is kept, for a window while it's drawn. The store is asked once, with `off` on another
+/// thread: it can be slow. Until it answers there is none.
+pub fn has(name: &str, off: impl FnOnce(Box<dyn FnOnce() + Send>)) -> bool {
+    has_in(name, crate::sys::secrets::has, off)
+}
+
+fn has_in(name: &str, ask: impl FnOnce(&str) -> bool + Send + 'static, off: impl FnOnce(Box<dyn FnOnce() + Send>)) -> bool {
+    if let Some(known) = there().get(name) {
+        return known.unwrap_or(false);
+    }
+    there().insert(name.into(), None);
+    let (tell, told) = std::sync::mpsc::channel();
+    let own = name.to_string();
+    off(Box::new(move || {
+        let has = ask(&own);
+        // (Unless one was kept or forgotten meanwhile.)
+        there().entry(own).and_modify(|known| _ = known.get_or_insert(has));
+        let _ = tell.send(());
+    }));
+    // (Nearly always it answers at once: then nothing on the page changes a moment later.)
+    let _ = told.recv_timeout(std::time::Duration::from_millis(50));
+    there().get(name).copied().flatten().unwrap_or(false)
 }
 
 pub fn sign_out(svc: Service) {
@@ -448,6 +485,30 @@ mod tests {
         assert!(start.elapsed().as_secs() < 5);
         drop(r);
         assert!(taken.join().unwrap() > 50_000, "it had everything");
+    }
+
+    /// The store doesn't answer: the window goes on, asks no second time, and has the answer once it comes.
+    #[test]
+    fn a_slow_store_holds_nothing_up() {
+        let (answer, waits) = std::sync::mpsc::channel();
+        let (over, ended) = std::sync::mpsc::channel();
+        let off = |job: Box<dyn FnOnce() + Send>| {
+            std::thread::spawn(move || {
+                job();
+                over.send(()).unwrap();
+            });
+        };
+        let start = std::time::Instant::now();
+        assert!(!has_in("a slow one", move |_| waits.recv().unwrap(), off));
+        assert!(start.elapsed().as_secs() < 5);
+        let has = |name| has_in(name, |_| panic!("asked again"), |job| job());
+        assert!(!has("a slow one"));
+        answer.send(true).unwrap();
+        ended.recv().unwrap();
+        assert!(has("a slow one"));
+        // At once, and kept while it is asked.
+        assert!(has_in("a quick one", |_| true, |job| job()));
+        assert!(has_in("a new one", |name| there().insert(name.into(), Some(true)).is_none(), |job| job()));
     }
 
     #[test]

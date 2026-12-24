@@ -85,8 +85,19 @@ impl App {
             .child(self.test_button(s, cx))
     }
 
+    /// Whether a secret is kept. The page is drawn again when a slow store has answered.
+    pub(super) fn has_secret(name: &str, cx: &mut Context<Self>) -> bool {
+        crate::cloud::has(name, |ask| {
+            let ask = move || {
+                ask();
+                Some(())
+            };
+            in_background(cx, ask, |_, (), _| {});
+        })
+    }
+
     /// Google Drive, Dropbox, OneDrive: the person's own registration, and signing in.
-    pub(super) fn cloud_part(&self, svc: settings::Service, s: &Settings, cx: &Context<Self>) -> Div {
+    pub(super) fn cloud_part(&self, svc: settings::Service, s: &Settings, cx: &mut Context<Self>) -> Div {
         let Some(k) = crate::cloud::kind(svc) else { return div() };
         let register = k.register;
         let help = format!("Files go into your own {} and get a link anyone with it can open. {} wants each program registered once, free: ", k.name, k.name) + k.how;
@@ -97,8 +108,8 @@ impl App {
         };
         let secret = (svc == settings::Service::GoogleDrive)
             .then(|| row().child("Client secret").child(field("cloud-secret", s.gdrive_client_secret.clone(), App::put(cx, |s, v| s.gdrive_client_secret = v)).password().width(330.0)));
-        let account = if crate::cloud::signed_in(svc) {
-            row().child(label(&format!("✔ Signed in to {}", k.name), pal().accent)).child(btn("Sign out").small().click(App::on(cx, move |_, _, _| crate::cloud::sign_out(svc))))
+        let account = if Self::has_secret(&crate::cloud::target(svc), cx) {
+            row().child(label(&format!("✔ Signed in to {}", k.name), pal().accent)).child(btn("Sign out").small().click(App::on(cx, move |_, _, cx| in_background(cx, move || Some(crate::cloud::sign_out(svc)), |_, (), _| {}))))
         } else {
             let sign_in = App::on(cx, move |app, _, _| {
                 let (shared, s) = (app.shared.clone(), app.shared.settings());

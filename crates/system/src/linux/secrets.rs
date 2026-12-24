@@ -89,6 +89,18 @@ pub fn kept(name: &str) -> Result<Option<String>> {
     })
 }
 
+/// Whether there is a secret under this name. Never asks the person: a closed
+/// store tells it too.
+pub fn has(name: &str) -> Result<bool> {
+    block_on(async {
+        let service = service().await?;
+        match existing(&service).await? {
+            Some(store) => Ok(!find(&store, Some(name)).await?.is_empty()),
+            None => Ok(false),
+        }
+    })
+}
+
 /// How many secrets were there.
 async fn forget(service: &Service, name: Option<&str>) -> Result<usize> {
     let Some(store) = existing(service).await? else {

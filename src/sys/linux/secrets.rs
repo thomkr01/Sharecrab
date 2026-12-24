@@ -11,3 +11,8 @@ pub fn keep(name: &str, token: Option<&str>) -> Result<(), String> {
 pub fn kept(name: &str) -> Option<String> {
     secrets::kept(name).ok().flatten().filter(|t| !t.is_empty())
 }
+
+/// Whether a secret is kept. The person isn't asked for the store's password.
+pub fn has(name: &str) -> bool {
+    secrets::has(name).unwrap_or(false)
+}
