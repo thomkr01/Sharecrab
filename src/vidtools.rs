@@ -148,15 +148,21 @@ pub fn length(path: &Path) -> Option<f64> {
 pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, String> {
     let n = (cols * rows).clamp(1, 100);
     let length = length(from).ok_or("the video's length isn't known")?;
-    let mut shots: Vec<(RgbaImage, i64)> = Vec::new();
-    // One picture at the middle of each equal part.
+    let mut shots: Vec<(RgbaImage, f64)> = Vec::new();
+    // One picture at the middle of each equal part. (The video stays open: one without an index is read
+    // only once.)
+    let mut size = None;
+    let mut video = crate::frames::Frames::open(from, &crate::icons::Room::default())?;
     for k in 0..n {
         let at = length * (k as f64 + 0.5) / n as f64;
-        frames(from, at, 0.5, 1.0, 480, None, None, &[], |img, t| {
-            shots.push((img, (at * S) as i64 + t));
-            Err(String::new()) // one is enough
-        })
-        .or_else(|e| if e.is_empty() { Ok(0) } else { Err(e) })?;
+        let mut p = video.at(at)?;
+        p.bgra.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        // (All as large as the first.)
+        let (w, h) = *size.get_or_insert((p.width, p.height));
+        let img = RgbaImage::from_raw(w, h, crate::gpu::fit(p.bgra, (p.width, p.height), (w, h))?).ok_or("no pictures could be read")?;
+        let wide = w.min(480);
+        let high = ((h as u64 * wide as u64) / w as u64).max(1) as u32;
+        shots.push((image::imageops::resize(&img, wide, high, image::imageops::FilterType::Lanczos3), at));
     }
     let (w, h) = shots.first().map(|s| s.0.dimensions()).ok_or("no pictures could be read")?;
     let gap = 6;
@@ -165,8 +171,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
         let (c, r) = (i as u32 % cols, i as u32 / cols);
         let (x, y) = (gap + c * (w + gap), gap + r * (h + 20 + gap));
         image::imageops::replace(&mut out, img, x as i64, (y + 20) as i64);
-        let secs = *t as f64 / S;
-        let label = format!("{}:{:04.1}", (secs / 60.0) as u32, secs % 60.0);
+        let label = format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0);
         let mut pm = tiny_skia::Pixmap::new(out.width(), out.height()).ok_or("too big")?;
         pm.data_mut().copy_from_slice(out.as_raw());
         crate::editor::draw_text(&mut pm, crate::icons::geo::Pos2::new(x as f32 + 2.0, y as f32 + 1.0), &label, crate::icons::geo::Color32::from_rgb(230, 230, 230), 14.0, false);
