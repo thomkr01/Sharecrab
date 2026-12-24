@@ -376,10 +376,12 @@ impl App {
                         while crate::shutter::behind() {
                             cx.background_executor().timer(Duration::from_millis(50)).await;
                         }
-                        // (The newest ones by then. One that still waits as an event comes after these.)
+                        // (The newest ones by then, and once. One that still waits as an event comes after these.)
                         this.update(cx, |app, cx| {
-                            app.hotkeys_answered(app.hotkey_problems.clone());
-                            cx.notify();
+                            if app.takeover.is_none() {
+                                app.hotkeys_answered(app.hotkey_problems.clone());
+                                cx.notify();
+                            }
                         })
                     })
                     .detach();
