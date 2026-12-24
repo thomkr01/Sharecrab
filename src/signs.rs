@@ -37,6 +37,12 @@ fn unseen(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}')
 }
 
+/// An emoji or a flag. None joins the next one, and some are several signs of their font, which are laid out
+/// right only alone.
+fn picture(sign: &str) -> bool {
+    sign.chars().any(|c| matches!(c, '\u{1F000}'..='\u{1FAFF}'))
+}
+
 /// The font has all of this text.
 pub fn plain(font: &FontRef, text: &str) -> bool {
     !text.chars().any(|c| missing(font, c))
@@ -50,9 +56,11 @@ pub fn split<'a>(font: &FontRef, text: &'a str) -> Vec<Piece<'a>> {
     let mut fonts = FONTS.lock().unwrap_or_else(|e| e.into_inner());
     // (Where each part starts, and the other font it needs.)
     let mut parts: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut alone = false;
     for (at, sign) in text.grapheme_indices(true) {
         let other = if plain(font, sign) { None } else { fonts.with(sign) };
-        if parts.last().is_none_or(|(_, last)| *last != other) {
+        let last = std::mem::replace(&mut alone, picture(sign));
+        if last || alone || parts.last().is_none_or(|(_, last)| *last != other) {
             parts.push((at, other));
         }
     }
@@ -136,9 +144,23 @@ impl Sign {
         let drawn = text_in(tree.root())?;
         let outline = drawn.flattened().children().iter().map(|n| if let usvg::Node::Path(p) = n { Some(p.data().segments()) } else { None }).collect::<Option<Vec<_>>>();
         let b = drawn.stroke_bounding_box();
+        // (Its box is only as wide as the widest of the signs that belong together, such as the two of a flag.)
+        let glyphs = || drawn.layouted().iter().flat_map(|s| &s.positioned_glyphs);
+        let face = glyphs().next()?.font;
+        let right = tree.fontdb().with_face_data(face, |bytes, index| {
+            let font = FontRef::try_from_slice_and_index(bytes, index).ok()?;
+            // (A sign that only says how another one looks becomes a space here, which takes no place.)
+            let space = font.glyph_id(' ').0;
+            let end = |g: &usvg::layout::PositionedGlyph| {
+                let at = g.transform();
+                at.tx + at.sx * font.h_advance_unscaled(ab_glyph::GlyphId(g.id.0))
+            };
+            Some(glyphs().filter(|g| g.id.0 != space).map(end).fold(0.0, f32::max))
+        });
+        let right = right.flatten().unwrap_or(0.0).max(drawn.bounding_box().right());
         Some(Sign {
             text: text.into(),
-            width: drawn.bounding_box().right() / EM,
+            width: right / EM,
             ink: Rect::from_min_max(pos2(b.left() / EM, b.top() / EM), pos2(b.right() / EM, b.bottom() / EM)),
             outline: outline.map(|paths| paths.into_iter().flatten().collect()),
             tree: Some(tree),

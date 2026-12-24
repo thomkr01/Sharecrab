@@ -3830,7 +3830,14 @@ mod tests {
             let (_, ink, own) = drawn(text, 1.0);
             assert!((ink.center() - own.center()).length() < 4.0, "{text} turned: {ink:?} {own:?}");
         }
-        // What only says how another sign looks isn't drawn.
+        // Flags stand next to each other, also where the font makes each of two letters.
+        let wide = |text: &str| layout_text(&font, text, 40.0).width;
+        let (one, two) = (drawn("🇳🇴", 0.0).1, drawn("🇳🇴🇸🇪", 0.0).1);
+        assert!(one.width() <= wide("🇳🇴") + 1.0 && two.width() > one.width() * 1.6 && two.width() <= wide("🇳🇴🇸🇪") + 1.0, "{one:?} {two:?} {} {}", wide("🇳🇴"), wide("🇳🇴🇸🇪"));
+        // What only says how another sign looks isn't drawn, and takes no place.
+        for text in ["©\u{FE0F}", "™\u{FE0F}", "✓\u{FE0F}"] {
+            assert!(wide(text) - drawn(text, 0.0).1.width() < 8.0, "{text} {} {:?}", wide(text), drawn(text, 0.0).1);
+        }
         assert_eq!(drawn("✓\u{FE0F}", 0.0).1, drawn("✓", 0.0).1);
     }
 
