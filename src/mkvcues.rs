@@ -77,6 +77,12 @@ fn missing(path: &Path, long: u64) -> Option<Vec<(u64, u8)>> {
     Some(elements(&list).filter_map(|e| name(e.1)).collect())
 }
 
+/// An MKV or WebM file without an index, as a recording that was written straight to its end.
+#[cfg(target_os = "linux")]
+pub fn lacks_index(path: &Path) -> bool {
+    find(path, 0, &[], |_, _| true).is_some() && places(path).is_none()
+}
+
 /// The ids of all exact places in a file's index. None: it has no index, or isn't an MKV.
 fn places(path: &Path) -> Option<Vec<(u64, u8)>> {
     let cues = |id, _: &[u8]| id == CUES;

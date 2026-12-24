@@ -236,6 +236,9 @@ pub struct Stills {
     /// Read already, to know its size.
     first: Option<Picture>,
     whole: (u32, u32),
+    /// The time of the picture read last, and whether the file is an MKV that has no index.
+    at: i64,
+    no_index: bool,
     /// Pictures needn't be larger than for this.
     room: Option<Room>,
 }
@@ -245,11 +248,15 @@ impl Stills {
     pub fn open(path: &Path, fitted: bool, room: &Room) -> Answer<Stills> {
         let mut reader = Reader::open(path, true, false)?;
         let first = reader.picture()?.ok_or("no picture in it")?;
-        Ok(Stills { whole: first.whole_size(), first: Some(first), reader, room: fitted.then(|| room.clone()) })
+        Ok(Stills { whole: first.whole_size(), first: Some(first), reader, at: i64::MIN, no_index: crate::mkvcues::lacks_index(path), room: fitted.then(|| room.clone()) })
     }
 
-    /// Read on from the key picture at or before `time` (100 ns).
+    /// Read on from the key picture at or before `time` (100 ns). In a file without an index the reader
+    /// would look for it from the beginning, so once something was read that's an error, as on Windows.
     pub fn jump(&mut self, time: i64) -> Answer<()> {
+        if self.no_index && self.at > i64::MIN {
+            return Err("there is no index".into());
+        }
         self.first = None;
         self.reader.jump(time)
     }
@@ -262,8 +269,8 @@ impl Stills {
         };
         Ok(next.map(|p| {
             self.whole = p.whole_size();
-            let time = p.time;
-            (p, time)
+            self.at = p.time;
+            (p, self.at)
         }))
     }
 
