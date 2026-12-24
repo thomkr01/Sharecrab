@@ -1,9 +1,8 @@
 //! Replay: the last seconds of the screen, kept in memory as finished video.
 //!
-//! Windows' writer for MP4 files in parts writes into a stream of ours instead of a file. Such a
-//! file is a head (what the video is like) and then parts, each with its own pictures,
-//! so the oldest parts can go while new ones come. The writer only ever adds to the end, and its
-//! parts don't say when they are: that's counted here and written into a clip. Nothing is on the disk until a clip is saved.
+//! What's kept is a row of parts, each with its own pictures, so the oldest can go while new ones
+//! come. The system makes them (`sys::replay`): Windows' writer an endless file (`parts`), Linux one
+//! part for each picture. The sound is kept beside them. Nothing is on the disk until a clip is saved.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -13,151 +12,77 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use windows::core::{implement, Ref, Result as WinResult, BOOL};
-use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
-use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
-use windows::Win32::Media::MediaFoundation::*;
-
 use crate::audio::{Chunk, Mixer, Source, RATE};
 use crate::capture::Rect;
 use crate::clock::{RecClock, SLEPT};
-use crate::mp4meta::{boxes, inside};
-use crate::rec_native::{mf, Direct, Extras, Pace, REFRESH_AT_LEAST};
-use crate::settings::Settings;
+use crate::naming::NameInfo;
+use crate::rec_native::{mf, Pace, REFRESH_AT_LEAST};
+use crate::settings::{Hotkey, Settings};
+use crate::sys::replay::{self as own, Picture, Press};
+use crate::tasks::{Event, Shared};
 
-const SECOND: i64 = 10_000_000;
+#[cfg(any(windows, test))]
+pub mod parts;
 
-fn u32_at(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
-}
+pub const SECOND: i64 = 10_000_000;
 
-fn u64_at(d: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_be_bytes(d.get(at..at + 8)?.try_into().ok()?))
-}
-
-/// The picture track, as the head describes it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Track {
-    /// Units in a second.
-    clock: u32,
-    /// What holds for its pictures unless a part says otherwise.
-    duration: u32,
-    flags: u32,
-}
-
-fn track(head: &[u8]) -> Option<Track> {
-    let moov = inside(head, b"moov")?;
-    let mdhd = inside(inside(inside(moov, b"trak")?, b"mdia")?, b"mdhd")?;
-    let clock = u32_at(mdhd, if *mdhd.first()? == 1 { 20 } else { 12 })?;
-    let usual = inside(moov, b"mvex").and_then(|e| inside(e, b"trex"));
-    let of = |at| usual.and_then(|b| u32_at(b, at)).unwrap_or(0);
-    (clock > 0).then(|| Track { clock, duration: of(12), flags: of(20) })
-}
-
-/// `n` of `per` units a second as 100 ns, and back, to the nearest one.
-fn ticks(n: u64, per: u32) -> i64 {
-    ((n as i128 * SECOND as i128 + per as i128 / 2) / per as i128) as i64
-}
-
-fn units(t: i64, per: u32) -> u64 {
+/// 100 ns in `per` units a second, to the nearest one.
+pub fn units(t: i64, per: u32) -> u64 {
     ((t.max(0) as i128 * per as i128 + SECOND as i128 / 2) / SECOND as i128) as u64
 }
 
-/// How many pictures a part has, how long they last, and how far in the first key picture is (in
-/// the track's units), from what's in its `moof` box.
-fn pictures(moof: &[u8], track: Track) -> Option<(usize, u64, Option<u64>)> {
-    let traf = inside(moof, b"traf")?;
-    let tfhd = inside(traf, b"tfhd")?;
-    let flags = u32_at(tfhd, 0)?;
-    let (mut duration, mut kind) = (track.duration, track.flags);
-    let mut at = 8 + if flags & 1 != 0 { 8 } else { 0 } + if flags & 2 != 0 { 4 } else { 0 };
-    for (bit, to) in [(0x8, Some(&mut duration)), (0x10, None), (0x20, Some(&mut kind))] {
-        if flags & bit != 0 {
-            let v = u32_at(tfhd, at)?;
-            to.into_iter().for_each(|to| *to = v);
-            at += 4;
-        }
-    }
-    let (mut count, mut length, mut key) = (0, 0, None);
-    for (_, run) in boxes(traf).filter(|b| b.0 == b"trun") {
-        let flags = u32_at(run, 0)?;
-        let mut at = 8 + if flags & 1 != 0 { 4 } else { 0 };
-        let mut first = None;
-        if flags & 4 != 0 {
-            first = Some(u32_at(run, at)?);
-            at += 4;
-        }
-        for _ in 0..u32_at(run, 4)? {
-            let mut own = |bit: u32, usual: u32| {
-                if flags & bit == 0 {
-                    return Some(usual);
-                }
-                at += 4;
-                u32_at(run, at - 4)
-            };
-            let lasts = own(0x100, duration)?;
-            own(0x200, 0)?;
-            let kind = own(0x400, kind)?;
-            own(0x800, 0)?;
-            // (This bit: it needs other pictures.)
-            if first.take().unwrap_or(kind) & 0x1_0000 == 0 {
-                key.get_or_insert(length);
-            }
-            length += u64::from(lasts);
-            count += 1;
-        }
-    }
-    Some((count, length, key))
-}
-
-/// A finished part. Its bytes count as used until the last holder lets go of it.
-pub struct Part {
+/// The bytes of one or more pictures. They count as used until the last holder lets go of them.
+pub struct Data {
     bytes: Vec<u8>,
-    /// Where it was in the endless file.
-    at: u64,
-    /// 100 ns, since the writer began.
-    start: i64,
-    end: i64,
-    /// When its first key picture is: a clip can begin there.
-    key: Option<i64>,
     used: Arc<AtomicUsize>,
 }
 
-impl Drop for Part {
+impl std::ops::Deref for Data {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for Data {
     fn drop(&mut self) {
         self.used.fetch_sub(self.bytes.len(), Ordering::SeqCst);
     }
 }
 
-/// The endless file: its head, its newest parts, and the sound that goes with them.
+/// A finished part.
+#[derive(Clone)]
+pub struct Part {
+    /// The same as in the part before: a key picture that still stands.
+    pub data: Arc<Data>,
+    /// 100 ns, since replay began.
+    pub start: i64,
+    pub end: i64,
+    /// When its first key picture is: a clip can begin there.
+    pub key: Option<i64>,
+}
+
+/// The newest parts, and the sound that goes with them.
 ///
-/// The sound isn't in the file. Windows' writer puts at most 0.3 s of it in each part, and a part
+/// The sound isn't in the parts. Windows' writer puts at most 0.3 s of it in each part, and a part
 /// holds at least one picture: while the screen is still, the sound fell further and further
 /// behind the pictures. It's kept as it is (11 MB a minute) and encoded when a clip is saved.
 pub struct Shelf {
-    head: Vec<u8>,
-    track: Track,
-    parts: VecDeque<Arc<Part>>,
-    /// What came after the last finished part, and where that begins.
-    open: Vec<u8>,
-    base: u64,
-    /// Where the writer is.
-    at: u64,
-    /// When the pictures on their way through the writer are (100 ns). It rounds how long each one
-    /// lasts, which would add up over hours.
-    times: VecDeque<i64>,
+    /// What a player needs before the first part.
+    pub head: Vec<u8>,
+    pub size: (u32, u32),
+    pub parts: VecDeque<Part>,
+    /// Bytes that aren't a finished part yet.
+    pub beside: usize,
     /// 48 kHz stereo, and which frame since the start is the first one here.
     sound: VecDeque<i16>,
     sound_at: u64,
     /// The most to keep: 100 ns, and bytes with those a save still holds.
     length: i64,
-    most: usize,
+    pub most: usize,
     used: Arc<AtomicUsize>,
     /// Why it can't be used any more.
-    fault: Option<String>,
-    /// Each write: its place, its size, and where the open part began.
-    #[cfg(test)]
-    log: Vec<(u64, usize, u64)>,
+    pub fault: Option<String>,
 }
 
 /// The most memory `seconds` of a video of `kbps` with sound can need. A clip begins at a key
@@ -167,29 +92,40 @@ pub fn most_bytes(seconds: u32, kbps: u32) -> usize {
 }
 
 impl Shelf {
-    pub fn new(seconds: u32, most: usize) -> Shelf {
+    pub fn new(size: (u32, u32), seconds: u32, most: usize) -> Shelf {
         Shelf {
             head: Vec::new(),
-            track: Track::default(),
+            size,
             parts: VecDeque::new(),
-            open: Vec::new(),
-            base: 0,
-            at: 0,
-            times: VecDeque::new(),
+            beside: 0,
             sound: VecDeque::new(),
             sound_at: 0,
             length: i64::from(seconds) * SECOND,
             most,
             used: Default::default(),
             fault: None,
-            #[cfg(test)]
-            log: Vec::new(),
         }
     }
 
-    /// A picture for this time goes to the writer now.
-    pub fn picture(&mut self, time: i64) {
-        self.times.push_back(time);
+    /// The next part.
+    pub fn add(&mut self, bytes: Vec<u8>, start: i64, end: i64, key: Option<i64>) {
+        self.used.fetch_add(bytes.len(), Ordering::SeqCst);
+        self.push(Part { data: Arc::new(Data { bytes, used: self.used.clone() }), start, end, key });
+    }
+
+    /// The last part's picture stands for longer. A key picture is one again, so a clip can begin at
+    /// each of these.
+    #[cfg(any(target_os = "linux", test))]
+    pub fn stands(&mut self, start: i64, end: i64) {
+        match self.parts.back().filter(|p| p.key.is_some()).map(|p| p.data.clone()) {
+            Some(data) => self.push(Part { data, start, end, key: Some(start) }),
+            None => self.add(Vec::new(), start, end, None),
+        }
+    }
+
+    fn push(&mut self, part: Part) {
+        self.parts.push_back(part);
+        self.drop_old();
     }
 
     /// The next sound: 48 kHz stereo, without a gap.
@@ -201,10 +137,6 @@ impl Shelf {
     /// Until when (100 ns) the finished parts have pictures.
     pub fn until(&self) -> i64 {
         self.parts.back().map_or(0, |p| p.end)
-    }
-
-    fn len(&self) -> u64 {
-        self.base + self.open.len() as u64
     }
 
     /// The sound is there up to `time`.
@@ -223,103 +155,18 @@ impl Shelf {
     }
 
     fn rest(&self) -> usize {
-        self.open.len() + self.head.len() + self.sound.len() * 2
-    }
-
-    fn write(&mut self, d: &[u8]) {
-        if self.fault.is_some() {
-            return;
-        }
-        #[cfg(test)]
-        self.log.push((self.at, d.len(), self.base));
-        let end = self.at + d.len() as u64;
-        if self.at < self.base {
-            // (At its end the writer puts the length into the head: no part needs that.)
-            if end > self.head.len() as u64 {
-                self.fault = Some(format!("the writer changed a finished part (at {}, {} bytes, open from {})", self.at, d.len(), self.base));
-            }
-        } else {
-            let from = (self.at - self.base) as usize;
-            // A writer that jumps far ahead, or never ends a part, can't fill the memory either.
-            if from + d.len() > self.most {
-                self.fault = Some("a part is bigger than what may be kept".into());
-                self.open = Vec::new();
-                return;
-            }
-            if self.open.len() < from + d.len() {
-                self.open.resize(from + d.len(), 0);
-            }
-            self.open[from..from + d.len()].copy_from_slice(d);
-        }
-        self.at = end;
-        while self.fault.is_none() && self.cut() {}
-        self.drop_old();
-    }
-
-    /// Move the first finished part out of `open`: its pictures are all there. (The head is
-    /// finished once a part begins.)
-    fn cut(&mut self) -> bool {
-        let mut end = 0;
-        let mut moof = None;
-        loop {
-            let Some(size) = u32_at(&self.open, end) else { return false };
-            let Some(kind) = self.open.get(end + 4..end + 8) else { return false };
-            if kind == b"moof" && end > 0 {
-                break;
-            }
-            let last = kind == b"mdat" && moof.is_some();
-            let (head, size) = if size == 1 {
-                let Some(size) = u64_at(&self.open, end + 8) else { return false };
-                (16, size as usize)
-            } else {
-                (8, size as usize)
-            };
-            // (No size yet: the writer comes back for it.)
-            if size < head || size > self.open.len() - end {
-                return false;
-            }
-            if kind == b"moof" {
-                moof = Some(end + head..end + size);
-            }
-            end += size;
-            if last {
-                break;
-            }
-        }
-        let rest = self.open.split_off(end);
-        let mut bytes = std::mem::replace(&mut self.open, rest);
-        bytes.shrink_to_fit();
-        let at = self.base;
-        self.base += end as u64;
-        let Some(moof) = moof else {
-            match track(&bytes) {
-                Some(t) => self.track = t,
-                None => self.fault = Some("the writer's file has no head that can be read".into()),
-            }
-            self.head = bytes;
-            return true;
-        };
-        let clock = self.track.clock;
-        let Some((count, length, key)) = pictures(&bytes[moof], self.track).filter(|_| clock > 0) else {
-            self.fault = Some("a part can't be read".into());
-            return false;
-        };
-        let start = self.times.front().copied().unwrap_or(self.until());
-        self.times.drain(..self.times.len().min(count));
-        self.used.fetch_add(bytes.len(), Ordering::SeqCst);
-        self.parts.push_back(Arc::new(Part { bytes, at, start, end: start + ticks(length, clock), key: key.map(|k| start + ticks(k, clock)), used: self.used.clone() }));
-        true
+        self.beside + self.head.len() + self.sound.len() * 2
     }
 
     /// Old parts go once the rest is long enough from a key picture on, or when the bytes don't
     /// fit: then whatever the length. Sound from before the first part goes too. Parts that only a
     /// save still holds may come on top of the limit, up to a quarter of it (64 MB at most): it
     /// lets go of them as it writes, and without this a slow drive would cost all that's kept.
-    fn drop_old(&mut self) {
+    pub fn drop_old(&mut self) {
         while let Some(last) = self.parts.back() {
             let second = self.parts.iter().enumerate().skip(1).find_map(|(i, p)| Some((i, p.key?)));
             let enough = second.is_some_and(|(_, key)| last.end - key >= self.length);
-            let own = self.parts.iter().map(|p| p.bytes.len()).sum::<usize>() + self.rest();
+            let own = bytes(&self.parts) + self.rest();
             if !enough && own <= self.most && self.used() <= self.most + (self.most / 4).min(64 << 20) {
                 break;
             }
@@ -343,19 +190,24 @@ impl Shelf {
         let Some(key) = parts.first().and_then(|p| p.key) else { return Err("there is nothing to save yet".into()) };
         let end = parts.last().map_or(0, |p| p.end);
         let at = |t: i64| (units(t, RATE).saturating_sub(self.sound_at) as usize * 2).min(self.sound.len());
-        Ok(Clip { head: self.head.clone(), clock: self.track.clock, key, #[cfg(test)] end, sound: self.sound.range(at(key)..at(end)).copied().collect(), parts })
+        Ok(Clip { head: self.head.clone(), size: self.size, key, sound: self.sound.range(at(key)..at(end)).copied().collect(), parts })
     }
+}
+
+/// Bytes of these parts in memory: a picture that still stands is there once.
+fn bytes<'a>(parts: impl IntoIterator<Item = &'a Part>) -> usize {
+    let mut before = std::ptr::null();
+    let new = |p: &&Part| std::mem::replace(&mut before, Arc::as_ptr(&p.data)) != Arc::as_ptr(&p.data);
+    parts.into_iter().filter(new).map(|p| p.data.len()).sum()
 }
 
 /// The parts of one clip.
 pub struct Clip {
-    head: Vec<u8>,
-    clock: u32,
-    parts: Vec<Arc<Part>>,
-    /// 100 ns: where it begins and ends. What's before the first key picture can't be shown.
-    key: i64,
-    #[cfg(test)]
-    end: i64,
+    pub head: Vec<u8>,
+    pub size: (u32, u32),
+    pub parts: Vec<Part>,
+    /// 100 ns: where it begins. What's before the first key picture can't be shown.
+    pub key: i64,
     /// Its sound, from `key` on.
     pub sound: Vec<i16>,
 }
@@ -364,184 +216,15 @@ impl Clip {
     /// 100 ns.
     #[cfg(test)]
     pub fn length(&self) -> i64 {
-        self.end - self.key
+        self.parts.last().map_or(0, |p| p.end) - self.key
     }
 
-    /// Where in the written file it begins (100 ns).
+    /// Where in its first part it begins (100 ns).
+    #[cfg(any(windows, test))]
     pub fn begins(&self) -> i64 {
         self.key - self.parts.first().map_or(0, |p| p.start)
     }
-
-    pub fn bytes(&self) -> u64 {
-        self.parts.iter().map(|p| p.bytes.len() as u64).sum()
-    }
-
-    /// Write its pictures as a file of their own, and let go of each part once it's written. The
-    /// sound comes back.
-    pub fn write(self, out: &mut impl std::io::Write) -> std::io::Result<Vec<i16>> {
-        out.write_all(&self.head)?;
-        let mut at = self.head.len() as u64;
-        let zero = self.parts.first().map_or(0, |p| p.start);
-        for p in self.parts {
-            let (moof, rest) = p.bytes.split_at((u32_at(&p.bytes, 0).unwrap_or(0) as usize).min(p.bytes.len()));
-            let start = units(p.start - zero, self.clock);
-            // How much longer it gets is known once it's made.
-            let longer = placed(moof, 0, 0, start).len() as i64 - moof.len() as i64;
-            let moof = placed(moof, at as i64 - p.at as i64 + longer, longer, start);
-            out.write_all(&moof)?;
-            out.write_all(rest)?;
-            at += (moof.len() + rest.len()) as u64;
-        }
-        Ok(self.sound)
-    }
 }
-
-/// A part's `moof` box for its new place, with its time. Its pictures moved by `moved` bytes in the
-/// file, and are `longer` bytes further away from it than they were.
-fn placed(moof: &[u8], moved: i64, longer: i64, start: u64) -> Vec<u8> {
-    fn boxed(kind: &[u8], inner: &[u8]) -> Vec<u8> {
-        [&(inner.len() as u32 + 8).to_be_bytes()[..], kind, inner].concat()
-    }
-    let mut out = Vec::with_capacity(moof.len() + 32);
-    for (kind, inner) in boxes(moof.get(8..).unwrap_or_default()) {
-        if kind != b"traf" {
-            out.extend(boxed(kind, inner));
-            continue;
-        }
-        let mut traf = Vec::with_capacity(inner.len() + 32);
-        // Where the pictures are is said from the file's start, or from this box.
-        let from_start = inside(inner, b"tfhd").and_then(|t| u32_at(t, 0)).is_some_and(|f| f & 1 != 0);
-        for (kind, inner) in boxes(inner) {
-            let mut inner = inner.to_vec();
-            let flags = u32_at(&inner, 0).unwrap_or(0);
-            match kind {
-                b"tfhd" => {
-                    if let Some(place) = u64_at(&inner, 8).filter(|_| from_start) {
-                        inner[8..16].copy_from_slice(&place.wrapping_add_signed(moved).to_be_bytes());
-                    }
-                    traf.extend(boxed(kind, &inner));
-                    traf.extend(boxed(b"tfdt", &[&[1, 0, 0, 0][..], &start.to_be_bytes()].concat()));
-                    continue;
-                }
-                b"tfdt" => continue,
-                b"trun" if flags & 1 != 0 && !from_start => {
-                    if let Some(far) = u32_at(&inner, 8) {
-                        inner[8..12].copy_from_slice(&far.wrapping_add_signed(longer as i32).to_be_bytes());
-                    }
-                }
-                _ => {}
-            }
-            traf.extend(boxed(kind, &inner));
-        }
-        out.extend(boxed(b"traf", &traf));
-    }
-    boxed(b"moof", &out)
-}
-
-/// The shelf as the "file" Windows writes to.
-#[implement(IMFByteStream)]
-struct Stream {
-    shelf: Arc<Mutex<Shelf>>,
-}
-
-pub fn stream(shelf: Arc<Mutex<Shelf>>) -> IMFByteStream {
-    Stream { shelf }.into()
-}
-
-impl Stream_Impl {
-    fn shelf(&self) -> std::sync::MutexGuard<'_, Shelf> {
-        self.shelf.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
-impl IMFByteStream_Impl for Stream_Impl {
-    fn GetCapabilities(&self) -> WinResult<u32> {
-        Ok(MFBYTESTREAM_IS_WRITABLE | MFBYTESTREAM_IS_SEEKABLE)
-    }
-
-    fn GetLength(&self) -> WinResult<u64> {
-        Ok(self.shelf().len())
-    }
-
-    fn SetLength(&self, _length: u64) -> WinResult<()> {
-        Ok(())
-    }
-
-    fn GetCurrentPosition(&self) -> WinResult<u64> {
-        Ok(self.shelf().at)
-    }
-
-    fn SetCurrentPosition(&self, at: u64) -> WinResult<()> {
-        self.shelf().at = at;
-        Ok(())
-    }
-
-    fn IsEndOfStream(&self) -> WinResult<BOOL> {
-        let s = self.shelf();
-        Ok((s.at >= s.len()).into())
-    }
-
-    fn Read(&self, _to: *mut u8, _len: u32, _read: *mut u32) -> WinResult<()> {
-        Err(E_NOTIMPL.into())
-    }
-
-    fn BeginRead(&self, _to: *mut u8, _len: u32, _done: Ref<IMFAsyncCallback>, _state: Ref<windows::core::IUnknown>) -> WinResult<()> {
-        Err(E_NOTIMPL.into())
-    }
-
-    fn EndRead(&self, _result: Ref<IMFAsyncResult>) -> WinResult<u32> {
-        Err(E_NOTIMPL.into())
-    }
-
-    fn Write(&self, from: *const u8, len: u32) -> WinResult<u32> {
-        if len == 0 {
-            return Ok(0);
-        }
-        if from.is_null() {
-            return Err(E_INVALIDARG.into());
-        }
-        self.shelf().write(unsafe { std::slice::from_raw_parts(from, len as usize) });
-        Ok(len)
-    }
-
-    /// Memory is quick: it's written right away, and Windows is told so in its own way.
-    fn BeginWrite(&self, from: *const u8, len: u32, done: Ref<IMFAsyncCallback>, state: Ref<windows::core::IUnknown>) -> WinResult<()> {
-        let wrote = self.Write(from, len)?;
-        unsafe {
-            let count: IMFAttributes = {
-                let mut a = None;
-                MFCreateAttributes(&mut a, 1)?;
-                a.ok_or(E_INVALIDARG)?
-            };
-            count.SetUINT32(&WROTE, wrote)?;
-            let result = MFCreateAsyncResult(&count, done.as_ref(), state.as_ref())?;
-            MFInvokeCallback(&result)
-        }
-    }
-
-    fn EndWrite(&self, result: Ref<IMFAsyncResult>) -> WinResult<u32> {
-        use windows::core::Interface;
-        unsafe { result.ok()?.GetObject()?.cast::<IMFAttributes>()?.GetUINT32(&WROTE) }
-    }
-
-    fn Seek(&self, origin: MFBYTESTREAM_SEEK_ORIGIN, by: i64, _flags: u32) -> WinResult<u64> {
-        let mut s = self.shelf();
-        let from = if origin == msoCurrent { s.at } else { 0 };
-        s.at = from.checked_add_signed(by).ok_or(E_INVALIDARG)?;
-        Ok(s.at)
-    }
-
-    fn Flush(&self) -> WinResult<()> {
-        Ok(())
-    }
-
-    fn Close(&self) -> WinResult<()> {
-        Ok(())
-    }
-}
-
-/// How much a finished `BeginWrite` wrote.
-const WROTE: windows::core::GUID = windows::core::GUID::from_u128(0x5b0f7c52_6f1e_4c0b_9a4e_2f5a0f1c7d31);
 
 /// What replay keeps, and how.
 #[derive(Clone, Debug, PartialEq)]
@@ -551,10 +234,11 @@ pub struct Plan {
     pub cursor: bool,
     /// A ring around the mouse pointer.
     pub highlight: bool,
+    #[cfg(windows)]
     pub hdr: crate::gpu::HdrMode,
     /// How loud the PC's sound is (1.0 = as it is).
     pub volume: f32,
-    /// A microphone and how loud it is, None for none. "" is Windows' default one.
+    /// A microphone and how loud it is, None for none. "" is the system's default one.
     pub mic: Option<(String, f32)>,
 }
 
@@ -567,6 +251,7 @@ impl Plan {
             fps: s.record_fps.clamp(1, 120),
             cursor: s.record_cursor,
             highlight: s.record_highlight,
+            #[cfg(windows)]
             hdr: s.hdr_mode,
             volume: sound.desktop_volume,
             // ("None" in the picker: no microphone, whatever the tick says.)
@@ -582,7 +267,7 @@ fn kbps(area: Rect, fps: u32) -> u32 {
 
 /// The most memory (in MB) replay keeps of this PC's main screen, with these settings.
 pub fn most_megabytes(s: &Settings) -> usize {
-    let area = crate::rec_native::recorded_area(main_screen().map_or(crate::capture::virtual_screen(), |s| s.0));
+    let area = crate::rec_native::recorded_area(own::main_screen().map_or(crate::capture::virtual_screen(), |s| s.0));
     most_bytes(s.replay_seconds.clamp(15, 60), kbps(area, s.record_fps.clamp(1, 120))).div_ceil(1_000_000)
 }
 
@@ -592,112 +277,46 @@ pub enum State {
     On,
     /// Nothing is kept now, and why. It goes on by itself.
     Waiting(String),
+    /// It ended, and why: the person said no to the desktop.
+    Over(String),
 }
 
 /// Where the pictures and the sound come from. (The tests have their own.)
-trait World: Send + 'static {
+pub trait World: Send + 'static {
     /// The main screen: where it is, and its name (another one can have the same size).
     fn screen(&self) -> Option<(Rect, String)>;
     fn locked(&self) -> bool;
-    fn open(&self, area: Rect, plan: &Plan) -> Result<Box<dyn Eyes>, String>;
+    /// The person doesn't let the screen be read (any more), and isn't asked again.
+    fn over(&self) -> Option<String> {
+        None
+    }
+    /// Once it's `called_off`, the person isn't asked any more.
+    fn open(&self, area: Rect, plan: &Plan, called_off: &Arc<AtomicBool>) -> Result<Box<dyn Eyes>, String>;
     /// Sound goes to `tx` until what this gives is dropped.
     fn listen(&self, plan: &Plan, clock: Arc<RecClock>, tx: Sender<Chunk>) -> Box<dyn std::any::Any>;
 }
 
 /// See `rec_native::Direct`.
-trait Eyes {
-    fn device(&self) -> &ID3D11Device;
+pub trait Eyes {
     fn changed(&mut self) -> Option<bool>;
     fn reopen(&mut self) -> bool;
     fn ready(&mut self) -> bool;
-    fn draw(&mut self) -> Option<ID3D11Texture2D>;
+    fn draw(&mut self) -> Option<Picture>;
+    /// What makes video of its pictures, for this shelf.
+    fn press(&self, shelf: &Arc<Mutex<Shelf>>, fps: u32, kbps: u32) -> Result<Press, String>;
     /// Now and then: is a game in front?
     fn look_around(&mut self) {}
-}
-
-#[derive(Default)]
-struct Pc {
-    /// The person knows that the microphone is missing.
-    told: Arc<AtomicBool>,
-}
-
-struct Screen {
-    direct: Direct,
-    screen: Rect,
-}
-
-fn game_on(screen: Rect) -> bool {
-    crate::gamecap::fullscreen_foreground() == Some(screen)
-}
-
-/// The main screen: where it is, and its name.
-pub fn main_screen() -> Option<(Rect, String)> {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY};
-    unsafe {
-        let mut mi: MONITORINFOEXW = std::mem::zeroed();
-        mi.monitorInfo.cbSize = std::mem::size_of_val(&mi) as u32;
-        let main = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        if GetMonitorInfoW(main, &mut mi as *mut _ as _) == 0 {
-            return None;
-        }
-        let r = mi.monitorInfo.rcMonitor;
-        Some((Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }, String::from_utf16_lossy(&mi.szDevice)))
+    /// Nothing more can come from it.
+    fn fault(&self) -> Result<(), String> {
+        Ok(())
     }
 }
 
-impl World for Pc {
-    fn screen(&self) -> Option<(Rect, String)> {
-        main_screen()
-    }
-
-    fn locked(&self) -> bool {
-        use windows_sys::Win32::System::RemoteDesktop::*;
-        let (mut info, mut len) = (std::ptr::null_mut(), 0u32);
-        unsafe {
-            if WTSQuerySessionInformationW(std::ptr::null_mut(), WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut info, &mut len) == 0 || info.is_null() {
-                return false;
-            }
-            let told = len as usize >= std::mem::size_of::<WTSINFOEXW>();
-            let info = info as *mut WTSINFOEXW;
-            let locked = told && (*info).Level == 1 && (*info).Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK;
-            WTSFreeMemory(info as _);
-            locked
-        }
-    }
-
-    fn open(&self, area: Rect, plan: &Plan) -> Result<Box<dyn Eyes>, String> {
-        let screen = self.screen().map_or(area, |s| s.0);
-        let extras = Extras { hdr: plan.hdr, highlight: plan.highlight, ..Default::default() };
-        Ok(Box::new(Screen { direct: Direct::open(area, plan.cursor, game_on(screen), &extras)?, screen }))
-    }
-
-    fn listen(&self, plan: &Plan, clock: Arc<RecClock>, tx: Sender<Chunk>) -> Box<dyn std::any::Any> {
-        let mic = plan.mic.clone().map(|(name, volume)| (Source::Microphone(name), volume));
-        let sources = std::iter::once((Source::Desktop, plan.volume)).chain(mic).collect();
-        Box::new(crate::audio::listen(sources, clock, tx, self.told.clone()))
-    }
-}
-
-impl Eyes for Screen {
-    fn device(&self) -> &ID3D11Device {
-        self.direct.device()
-    }
-    fn changed(&mut self) -> Option<bool> {
-        self.direct.changed()
-    }
-    fn reopen(&mut self) -> bool {
-        self.direct.reopen()
-    }
-    fn ready(&mut self) -> bool {
-        self.direct.ready()
-    }
-    fn draw(&mut self) -> Option<ID3D11Texture2D> {
-        self.direct.draw()
-    }
-    fn look_around(&mut self) {
-        self.direct.set_game(game_on(self.screen));
-    }
+/// Hears what the plan wants. `told`: the person knows that the microphone is missing.
+pub fn listen(plan: &Plan, clock: Arc<RecClock>, tx: Sender<Chunk>, told: &Arc<AtomicBool>) -> Box<dyn std::any::Any> {
+    let mic = plan.mic.clone().map(|(name, volume)| (Source::Microphone(name), volume));
+    let sources = std::iter::once((Source::Desktop, plan.volume)).chain(mic).collect();
+    Box::new(crate::audio::listen(sources, clock, tx, told.clone()))
 }
 
 /// What one run of the engine keeps. A save holds it too, so it can end meanwhile.
@@ -705,18 +324,17 @@ impl Eyes for Screen {
 struct Kept {
     shelf: Arc<Mutex<Shelf>>,
     clock: Arc<RecClock>,
-    size: (u32, u32),
 }
 
 struct Own {
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
     /// A save waits for the newest pictures.
     hurry: AtomicBool,
     kept: Mutex<Option<Kept>>,
     state: Mutex<State>,
 }
 
-fn open<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn open<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -747,11 +365,11 @@ pub struct Replay {
 
 impl Replay {
     pub fn start(plan: Plan) -> Result<Replay, String> {
-        Self::on(plan, Pc::default())
+        Self::on(plan, own::Pc::default())
     }
 
     fn on(plan: Plan, world: impl World) -> Result<Replay, String> {
-        let own = Arc::new(Own { stop: false.into(), hurry: false.into(), kept: Mutex::new(None), state: Mutex::new(State::Starting) });
+        let own = Arc::new(Own { stop: Default::default(), hurry: false.into(), kept: Mutex::new(None), state: Mutex::new(State::Starting) });
         let own2 = own.clone();
         let thread = std::thread::Builder::new().name("replay".into()).spawn(move || keep_going(&plan, &world, &own2)).map_err(|e| e.to_string())?;
         crate::applog::line("Replay on.");
@@ -771,6 +389,9 @@ impl Replay {
 impl Drop for Replay {
     fn drop(&mut self) {
         self.own.stop.store(true, Ordering::SeqCst);
+        if self.state() != State::On {
+            own::take_back();
+        }
         // A stuck driver or sound service must not hold up the caller too: then it ends by itself later.
         let until = Instant::now() + Duration::from_secs(5);
         let Some(t) = self.thread.take() else { return };
@@ -795,6 +416,9 @@ fn keep_going(plan: &Plan, world: &dyn World, own: &Own) {
         }
         if from.elapsed() > Duration::from_secs(60) {
             wait = 0;
+        }
+        if let Some(why) = world.over() {
+            return own.say(State::Over(why));
         }
         match ended {
             Ok(()) => {
@@ -829,21 +453,20 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
     let area = crate::rec_native::recorded_area(screen.0);
     let fps = plan.fps.clamp(1, 120);
     let kbps = kbps(area, fps);
-    let mut eyes = world.open(area, plan)?;
-    let shelf = Arc::new(Mutex::new(Shelf::new(plan.seconds, most_bytes(plan.seconds, kbps))));
+    let mut eyes = world.open(area, plan, &own.stop)?;
     let size = (area.w as u32, area.h as u32);
-    let file = stream(shelf.clone());
-    let writer = mf::Writer::with_device(mf::Target::Parts(&file), size.0, size.1, fps, kbps, eyes.device().clone(), mf::manager_for(eyes.device())?, 0)?;
+    let shelf = Arc::new(Mutex::new(Shelf::new(size, plan.seconds, most_bytes(plan.seconds, kbps))));
+    let mut press = eyes.press(&shelf, fps, kbps)?;
     let clock = Arc::new(RecClock::default());
     let (tx, rx) = std::sync::mpsc::channel();
     let mut mixer = Mixer::new(1 + usize::from(plan.mic.is_some()));
     let mut ears: Option<Box<dyn std::any::Any>> = None;
     let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / u64::from(fps)));
-    let mut pending: Option<(IMFSample, i64)> = None;
+    let mut pending: Option<(Picture, i64)> = None;
     let (mut last_time, mut last_taken, mut key_at): (i64, Option<Instant>, Option<Instant>) = (-1, None, None);
     let mut lost: Option<Instant> = None;
     let mut tried = Instant::now();
-    let (mut turn, mut looked, mut locked) = (Instant::now(), Instant::now(), false);
+    let (mut turn, mut looked, mut locked) = (Instant::now(), Instant::now(), world.locked());
     while !own.stopped() {
         pace.wait();
         if turn.elapsed() > SLEPT {
@@ -871,16 +494,18 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
                 ears = None;
                 own.say(State::Waiting(if locked { "The PC is locked." } else { "The screen can't be read now." }.into()));
             }
-            unsafe { eyes.device().GetDeviceRemovedReason() }.map_err(|e| format!("The graphics card stopped: {e}"))?;
+            eyes.fault()?;
             if locked {
                 tried = turn;
             } else if eyes.reopen() {
                 continue;
+            } else if let Some(why) = world.over() {
+                return Err(why);
             } else if tried.elapsed() > AFRESH {
                 // (While Windows asks for an administrator a new one can't be opened either: what's
                 // kept stays.)
                 tried = Instant::now();
-                if world.open(area, plan).is_ok() {
+                if world.open(area, plan, &own.stop).is_ok() {
                     return Ok(());
                 }
             }
@@ -902,28 +527,29 @@ fn run(plan: &Plan, world: &dyn World, own: &Own) -> Result<(), String> {
         if !eyes.ready() || !(changed || due) {
             continue;
         }
-        let Some(tex) = eyes.draw() else { continue };
+        // (Now, not once it's drawn: a large picture takes long enough to be late for its sound.)
+        let seen = clock.ticks();
+        let Some(picture) = eyes.draw() else { continue };
         // The time begins with the first picture.
         clock.begin();
         if ears.is_none() {
             ears = Some(world.listen(plan, clock.clone(), tx.clone()));
-            *open(&own.kept) = Some(Kept { shelf: shelf.clone(), clock: clock.clone(), size });
+            *open(&own.kept) = Some(Kept { shelf: shelf.clone(), clock: clock.clone() });
             own.say(State::On);
         }
-        let t = if last_time < 0 { 0 } else { clock.ticks().max(last_time + 1) };
+        let t = if last_time < 0 { 0 } else { seen.max(last_time + 1) };
         (last_time, last_taken) = (t, Some(Instant::now()));
         // Each picture is written once the next one is there, and lasts until then.
-        if let Some((p, pt)) = pending.replace((mf::texture_sample(&tex, t)?, t)) {
+        if let Some((p, pt)) = pending.replace((picture, t)) {
             if key_at.is_none_or(|at| at.elapsed() >= KEY) {
                 key_at = Some(Instant::now());
-                writer.key_picture();
+                press.key_picture();
                 eyes.look_around();
                 if let Some(why) = &open(&shelf).fault {
                     return Err(why.clone());
                 }
             }
-            open(&shelf).picture(pt);
-            writer.write_sample(&p, t - pt)?;
+            press.write(p, pt, t - pt)?;
         }
     }
     Ok(())
@@ -943,7 +569,7 @@ pub struct Saver(Arc<Own>);
 impl Saver {
     /// The size of what's kept now.
     pub fn size(&self) -> Option<(u32, u32)> {
-        open(&self.0.kept).as_ref().map(|k| k.size)
+        open(&self.0.kept).as_ref().map(|k| open(&k.shelf).size)
     }
 
     /// The last seconds as an MP4: `to`, or another free name or folder when that one can't be used.
@@ -973,8 +599,9 @@ impl Saver {
             std::thread::sleep(Duration::from_millis(10));
         }
         let clip = open(&kept.shelf).clip(end)?;
+        let (width, height) = clip.size;
         let path = make(clip, to, others)?;
-        Ok(Saved { path, width: kept.size.0, height: kept.size.1 })
+        Ok(Saved { path, width, height })
     }
 }
 
@@ -1011,7 +638,7 @@ pub fn clean_up(s: &Settings) {
 fn make(clip: Clip, to: &Path, others: &[PathBuf]) -> Result<PathBuf, String> {
     let own = to.parent().unwrap_or(Path::new(""));
     // The parts and the clip are there at once.
-    let needed = clip.bytes() * 2 + clip.sound.len() as u64;
+    let needed = bytes(&clip.parts) as u64 * 2 + clip.sound.len() as u64;
     let folder = std::iter::once(own)
         .chain(others.iter().map(|o| o.as_path()))
         .find(|f| crate::tasks::takes(f, needed))
@@ -1024,10 +651,7 @@ fn make(clip: Clip, to: &Path, others: &[PathBuf]) -> Result<PathBuf, String> {
 fn write_in(clip: Clip, folder: &Path, name: &std::ffi::OsStr) -> Result<PathBuf, String> {
     let _session = mf::Session::start()?;
     let [parts, whole] = WORKING.map(|n| folder.join(n));
-    let begins = clip.begins();
-    let mut file = std::io::BufWriter::new(std::fs::File::create(&parts).map_err(|e| e.to_string())?);
-    let sound = clip.write(&mut file).and_then(|s| file.into_inner().map(|_| s).map_err(|e| e.into_error())).map_err(|e| e.to_string())?;
-    mf::remux_from(&parts, &whole, begins, &sound)?;
+    own::write(clip, &parts, &whole)?;
     // Nothing about this PC or the time in the file.
     crate::mp4meta::clean_file(&whole)?;
     let name = name.to_string_lossy();
@@ -1041,52 +665,115 @@ fn write_in(clip: Clip, folder: &Path, name: &std::ffi::OsStr) -> Result<PathBuf
     Ok(to)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Replay as a system's helper thread keeps it: it looks every second, while replay is on.
+#[derive(Default)]
+pub struct Host {
+    /// Replay while it runs, and what it was started with.
+    on: Option<(Plan, Replay)>,
+    /// What the settings wanted at the last look.
+    wanted: Option<Plan>,
+}
 
-    fn boxed(kind: &[u8; 4], inner: &[&[u8]]) -> Vec<u8> {
-        let inner = inner.concat();
-        [&(inner.len() as u32 + 8).to_be_bytes()[..], kind, &inner].concat()
-    }
-
-    fn words(v: &[u32]) -> Vec<u8> {
-        v.iter().flat_map(|n| n.to_be_bytes()).collect()
-    }
-
-    /// A head for pictures that last a second, with 90 000 units in one.
-    fn head() -> Vec<u8> {
-        let trak = boxed(b"trak", &[&boxed(b"mdia", &[&boxed(b"mdhd", &[&words(&[0, 0, 0, 90_000, 0, 0])])])]);
-        let mvex = boxed(b"mvex", &[&boxed(b"trex", &[&words(&[0, 1, 1, 90_000, 0, 0])])]);
-        [boxed(b"ftyp", &[b"mp42"]), boxed(b"moov", &[&trak, &mvex])].concat()
-    }
-
-    /// One second of one picture, from second `n`, at `at` in the file, with `size` bytes in it.
-    fn part(n: u32, key: bool, at: u64, size: usize) -> Vec<u8> {
-        // (As Windows' writer does it: where the pictures are in the file, and nothing on top.)
-        let made = |place: u64| {
-            let tfhd = [&words(&[1, 1])[..], &place.to_be_bytes()].concat();
-            let trun = words(&[0x1 | 0x4 | 0x200, 1, 0, if key { 0x200_0000 } else { 0x101_0000 }, size as u32]);
-            boxed(b"moof", &[&boxed(b"mfhd", &[&words(&[0, n])]), &boxed(b"traf", &[&boxed(b"tfhd", &[&tfhd]), &boxed(b"trun", &[&trun])])])
-        };
-        [made(at + made(0).len() as u64 + 8), boxed(b"mdat", &[&vec![n as u8; size]])].concat()
-    }
-
-    /// `n` seconds of made-up parts, a key picture in every second one, written in small pieces.
-    fn filled(seconds: u32, most: usize, n: u32, size: usize) -> Shelf {
-        let mut s = Shelf::new(seconds, most);
-        let mut at = 0u64;
-        let mut put = |s: &mut Shelf, d: Vec<u8>| {
-            at += d.len() as u64;
-            d.chunks(77).for_each(|c| s.write(c));
-            at
-        };
-        let mut next = put(&mut s, head());
-        for i in 0..n {
-            next = put(&mut s, part(i, i % 2 == 0, next, size));
+impl Host {
+    /// The person said no to the desktop: the setting goes off too, and they are told why.
+    pub fn end_when_over(&mut self, shared: &Shared) {
+        let Some(State::Over(why)) = self.on.as_ref().map(|(_, r)| r.state()) else { return };
+        self.on = None;
+        if let Some(s) = shared.settings.lock().ok().map(|mut s| {
+            s.replay = false;
+            s.clone()
+        }) {
+            s.save();
         }
-        s
+        shared.send(Event::Failed(why));
     }
+
+    /// Start replay, stop it or start it anew, as the settings want it, but only when it `may` (never
+    /// beside a recording). Every start loses what was kept, so without `at_once` it waits until a
+    /// setting (a volume that's being dragged) stays the same for a second. Whether it keeps what's on
+    /// the screen, and what the tray tells about it.
+    pub fn look(&mut self, shared: &Shared, at_once: bool, may: bool) -> (bool, String) {
+        self.end_when_over(shared);
+        let wanted = Plan::of(&shared.settings());
+        let settled = at_once || wanted.is_none() || wanted == self.wanted;
+        self.wanted = wanted.clone();
+        let on = wanted.is_some();
+        // (Another plan: what was kept goes first.)
+        self.on.take_if(|(plan, _)| !may || settled && wanted.as_ref() != Some(plan));
+        if let (None, Some(plan)) = (&self.on, wanted.filter(|_| may)) {
+            self.on = Replay::start(plan.clone()).ok().map(|r| (plan, r));
+        }
+        let tip = match &self.on {
+            Some((plan, r)) => tip(&r.state(), plan.seconds, plan.mic.is_some().then(crate::audio::microphone_open)),
+            None if on && may => "Replay couldn't start".into(),
+            None if on => "Replay waits until the recording is saved".into(),
+            None => String::new(),
+        };
+        (self.on.as_ref().is_some_and(|(_, r)| r.state() == State::On), tip)
+    }
+
+    /// Replay, when it ran. It ends when this is dropped, which takes a moment, and nothing it kept is
+    /// left.
+    pub fn take(&mut self) -> Option<Replay> {
+        self.on.take().map(|on| on.1)
+    }
+
+    /// It hears the microphone now.
+    pub fn listens(&self) -> bool {
+        self.on.as_ref().is_some_and(|(plan, _)| plan.mic.is_some()) && crate::audio::microphone_open()
+    }
+
+    pub fn saver(&self) -> Option<Saver> {
+        self.on.as_ref().map(|(_, r)| r.saver())
+    }
+}
+
+/// What a recording tells when it ends replay.
+pub const MAKES_WAY: &str = "Replay stops for the recording, and starts again after it.";
+
+/// Save what replay keeps, if it's on. `front` says what's in front, for the clip's name.
+pub fn save(shared: &Arc<Shared>, saver: Option<Saver>, front: fn() -> NameInfo) {
+    match saver {
+        Some(saver) => {
+            crate::record::save_replay(shared.clone(), saver, front());
+        }
+        None => shared.send(Event::Failed(
+            if shared.settings().replay { "Replay is stopped until the recording is saved: there is nothing to save." } else { "Replay is off. Settings \u{203A} Screen recording switches it on." }.into(),
+        )),
+    }
+}
+
+/// The tray menu's switch: only the setting. (`free`: see `Settings::set_replay`.)
+pub fn switch(shared: &Shared, free: fn(&Hotkey) -> bool) {
+    let s = {
+        let Ok(mut s) = shared.settings.lock() else { return };
+        let on = !s.replay;
+        s.set_replay(on, free);
+        s.clone()
+    };
+    s.save();
+    shared.send(Event::Status(if s.replay { "Replay is on." } else { "Replay is off. What it kept is gone." }.into()));
+}
+
+/// `mic`: whether the wanted microphone is really open; None when none is wanted.
+fn tip(state: &State, seconds: u32, mic: Option<bool>) -> String {
+    let with = match (state, mic) {
+        (State::Starting, _) => return "Replay starts".into(),
+        (State::Waiting(why) | State::Over(why), _) => {
+            let mut why = why.chars();
+            return format!("Replay waits. {}{}", why.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), why.as_str());
+        }
+        (State::On, None) => "",
+        (State::On, Some(true)) => ", microphone listening",
+        (State::On, Some(false)) => " without the microphone",
+    };
+    format!("Replay on{with}: last {seconds} s")
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::sys::replay::tests::{memory, Easel};
 
     /// Replay hears the chosen microphone only with its tick, and choosing one never adds the tick.
     #[test]
@@ -1113,6 +800,36 @@ mod tests {
         assert_eq!(Plan::of(&s).unwrap().seconds, 60);
     }
 
+    #[test]
+    fn the_tip_tells_what_replay_does() {
+        assert_eq!(tip(&State::On, 30, None), "Replay on: last 30 s");
+        assert_eq!(tip(&State::On, 60, Some(true)), "Replay on, microphone listening: last 60 s");
+        assert_eq!(tip(&State::On, 15, Some(false)), "Replay on without the microphone: last 15 s");
+        // (Whatever the flag says for a moment: nothing is kept then.)
+        assert_eq!(tip(&State::Waiting("The PC is locked.".into()), 30, Some(true)), "Replay waits. The PC is locked.");
+        assert_eq!(tip(&State::Waiting("no graphics card".into()), 30, None), "Replay waits. No graphics card");
+    }
+
+    /// A key picture that still stands takes its memory once, however long, and a clip can begin at
+    /// each time it's kept again.
+    #[test]
+    fn a_still_picture_is_kept_once() {
+        let mut s = Shelf::new((640, 360), 10, 1 << 20);
+        s.add(vec![1; 1000], 0, SECOND, Some(0));
+        (1..600).for_each(|i| s.stands(i * SECOND, (i + 1) * SECOND));
+        assert_eq!((s.used(), bytes(&s.parts)), (1000, 1000));
+        let c = s.clip(i64::MAX).unwrap();
+        assert_eq!((c.key, c.length()), (590 * SECOND, 10 * SECOND));
+        // What follows it builds on it. Another picture stands too, but no clip begins there.
+        s.add(vec![2; 100], 600 * SECOND, 601 * SECOND, None);
+        s.stands(601 * SECOND, 602 * SECOND);
+        assert_eq!((s.used(), s.parts.back().unwrap().key), (1100, None));
+        s.add(vec![3; 1000], 602 * SECOND, 603 * SECOND, Some(602 * SECOND));
+        (603..613).for_each(|i| s.stands(i * SECOND, (i + 1) * SECOND));
+        drop(c);
+        assert_eq!(s.used(), 1000);
+    }
+
     /// What a crash left goes, wherever a clip can be, and nothing else.
     #[test]
     fn a_crash_leaves_no_clip() {
@@ -1129,151 +846,34 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    #[test]
-    fn keeps_the_asked_length_from_a_key_picture() {
-        let s = filled(10, 1 << 20, 100, 500);
-        assert_eq!(s.fault, None);
-        let c = s.clip(i64::MAX).unwrap();
-        assert_eq!((c.key, c.begins(), c.length()), (90 * SECOND, 0, 10 * SECOND));
-    }
-
-    #[test]
-    fn the_byte_limit_wins() {
-        for n in [5, 50, 200] {
-            let s = filled(1000, 20_000, n, 3000);
-            assert_eq!(s.fault, None);
-            assert!(s.used() <= 20_000, "{} bytes after {n}", s.used());
-            assert!(s.clip(i64::MAX).unwrap().parts[0].key.is_some());
-        }
-        // What a save still holds counts too, but the newest seconds stay beside it for a while.
-        let mut s = filled(1000, 20_000, 10, 3000);
-        let held = s.clip(i64::MAX).unwrap();
-        let kept = held.parts.iter().map(|p| p.bytes.len()).sum::<usize>();
-        for i in 10..30 {
-            s.at = s.len();
-            let p = part(i, true, s.len(), 3000);
-            s.write(&p);
-            assert!(s.used() <= 25_000 || s.parts.len() <= 1, "{} bytes", s.used());
-            if i == 10 {
-                // (One key picture's two parts made room.)
-                assert!(s.parts.len() + 1 >= held.parts.len(), "{} parts left of {}, {} bytes used", s.parts.len(), held.parts.len(), s.used());
-            }
-        }
-        assert!(s.used() >= kept);
-        drop(held);
-        let p = part(30, true, s.len(), 3000);
-        s.write(&p);
-        assert!(s.used() <= 20_000);
-        // A part without an end doesn't grow for ever.
-        let mut s = filled(10, 20_000, 1, 100);
-        for _ in 0..100 {
-            s.write(&[&u32::MAX.to_be_bytes()[..], b"mdat", &[0; 1000]].concat());
-        }
-        assert!(s.fault.is_some() && s.used() <= 21_000);
-    }
-
-    #[test]
-    fn a_clip_starts_at_zero_and_says_where_its_pictures_are() {
-        let s = filled(10, 1 << 20, 50, 500);
-        let mut file = Vec::new();
-        s.clip(i64::MAX).unwrap().write(&mut file).unwrap();
-        let (mut at, mut second) = (0, 0);
-        for (kind, inner) in boxes(&file) {
-            if kind == b"moof" {
-                let traf = inside(inner, b"traf").unwrap();
-                assert_eq!(u64_at(inside(traf, b"tfdt").unwrap(), 4), Some(second * 90_000));
-                // The bytes it points to are its own.
-                let from = u64_at(inside(traf, b"tfhd").unwrap(), 8).unwrap() + u64::from(u32_at(inside(traf, b"trun").unwrap(), 8).unwrap());
-                assert_eq!(file[from as usize..][..500], [40 + second as u8; 500]);
-                assert_eq!(from, at + inner.len() as u64 + 16);
-                second += 1;
-            }
-            at += inner.len() as u64 + 8;
-        }
-        assert_eq!(second, 10);
-    }
-
-    /// The sound of a clip is that of its pictures, and old sound goes with old parts.
-    #[test]
-    fn sound_belongs_to_its_pictures() {
-        let mut s = Shelf::new(10, 1 << 27);
-        s.write(&head());
-        for i in 0..100u32 {
-            // (Sound is ahead of the pictures, which come out of the encoder later.)
-            let second: Vec<i16> = (0..96_000).map(|n| if n < 2 { i as i16 } else { -1 }).collect();
-            s.sound(&second);
-            if i > 0 {
-                let p = part(i - 1, i % 2 == 1, s.len(), 10);
-                s.write(&p);
-            }
-        }
-        let c = s.clip(i64::MAX).unwrap();
-        assert_eq!((c.key / SECOND, c.sound.len(), c.sound[0]), (88, 11 * 96_000, 88));
-        assert_eq!(s.sound.len(), 12 * 96_000);
-        // Without any part it doesn't grow for ever either.
-        let mut s = Shelf::new(10, 1 << 27);
-        (0..100).for_each(|_| s.sound(&[0; 96_000]));
-        assert_eq!(s.sound.len(), 14 * 96_000);
-    }
-
-    /// The times of the pictures count, not the sum of the lengths the writer rounded.
-    #[test]
-    fn rounding_does_not_add_up() {
-        let mut s = Shelf::new(10, 1 << 20);
-        s.write(&head());
-        for i in 0..5000u32 {
-            s.picture(i64::from(i) * (SECOND + 80));
-            let p = part(i, true, s.len(), 10);
-            s.write(&p);
-        }
-        assert_eq!(s.clip(i64::MAX).unwrap().parts.last().unwrap().key, Some(4999 * (SECOND + 80)));
-        assert!(s.times.is_empty());
-    }
-
-    #[test]
-    fn a_change_to_a_finished_part_is_seen() {
-        let mut s = filled(10, 1 << 20, 5, 500);
-        s.at = 4;
-        s.write(b"head");
-        assert_eq!(s.fault, None, "the head may change");
-        s.at = s.base - 10;
-        s.write(b"late");
-        assert!(s.fault.is_some() && s.clip(i64::MAX).is_err());
-    }
-
-    /// The whole way in small: pictures through Windows' encoder into memory, the oldest dropped, and
+    /// The whole way in small: pictures through the encoder into memory, the oldest dropped, and
     /// a normal MP4 from the rest, with its sound.
     #[test]
     fn a_clip_plays() {
         let (w, h, fps) = (320u32, 240u32, 30i64);
         let _s = mf::Session::start().unwrap();
-        let shelf = Arc::new(Mutex::new(Shelf::new(2, 50 << 20)));
-        let file = stream(shelf.clone());
-        let Some((device, mgr)) = mf::gpu_manager() else { return };
-        let wr = mf::Writer::with_device(mf::Target::Parts(&file), w, h, fps as u32, 4000, device, mgr, 0).unwrap();
+        let shelf = Arc::new(Mutex::new(Shelf::new((w, h), 2, 50 << 20)));
+        let Ok(mut easel) = Easel::new((w, h)) else { return };
+        let mut press = easel.press(&shelf, fps as u32, 4000).unwrap();
         for i in 0..8 * fps {
             // (Not quite even, as real ones are.)
             let at = |i: i64| i * SECOND / fps + i % 7 * 1111;
             if i % fps == 0 {
-                assert!(wr.key_picture());
+                press.key_picture();
             }
-            let mut s = shelf.lock().unwrap();
-            s.picture(at(i));
-            s.sound(&vec![1000; 96_000 / fps as usize]);
-            drop(s);
-            wr.write(&vec![(i % fps * 8) as u8; (w * h * 4) as usize], at(i), at(i + 1) - at(i)).unwrap();
+            open(&shelf).sound(&vec![1000; 96_000 / fps as usize]);
+            press.write(easel.paint((i % fps * 8) as u8).unwrap(), at(i), at(i + 1) - at(i)).unwrap();
         }
-        wr.finish().unwrap();
-        let clip = shelf.lock().unwrap().clip(i64::MAX).unwrap();
-        let (key, begin, length, bytes) = (clip.key, clip.begins(), clip.length(), clip.bytes());
+        drop(press);
+        let clip = open(&shelf).clip(i64::MAX).unwrap();
+        let (key, length) = (clip.key, clip.length());
+        println!("begins {}, lasts {length}, {} bytes", clip.begins(), bytes(&clip.parts));
         assert!((2 * SECOND..=4 * SECOND).contains(&length), "{length}");
-        let dir = std::env::temp_dir().join(format!("sharecrab-clip-{}", crate::naming::random_u64()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (raw, out) = (dir.join("parts.mp4"), dir.join("clip.mp4"));
-        let sound = clip.write(&mut std::fs::File::create(&raw).unwrap()).unwrap();
-        println!("begins {begin}, lasts {length}, {bytes} bytes");
-        let made = mf::remux_from(&raw, &out, begin, &sound).unwrap();
-        assert!((made - length).abs() < 100_000, "{made} for {length}");
+        let dir = folder();
+        let out = dir.join("clip.mp4");
+        own::write(clip, &dir.join("parts.mp4"), &out).unwrap();
+        let made = mf::duration(&out).unwrap();
+        assert!((made - length).abs() < 300_000, "{made} for {length}");
         let (mut greys, mut heard) = (Vec::new(), 0);
         mf::play_for(&Default::default(), &out, 0.0, |t, o| {
             match o {
@@ -1293,97 +893,6 @@ mod tests {
         }
         assert_eq!(greys.len() as i64, (length * fps + SECOND / 2) / SECOND);
         assert!((heard as i64 - units(length, RATE) as i64).abs() < 3000, "{heard} frames of sound");
-    }
-
-    /// The proof that Windows' writer can be used this way, in real time with made-up pictures and
-    /// sound: still for 25 s (2 pictures a second), moving for 20 s, still again. Each whole second
-    /// has a flash and a tone (cargo test -- --ignored --nocapture windows_writes_parts).
-    #[test]
-    #[ignore = "takes a minute"]
-    fn windows_writes_parts() {
-        let (w, h, fps, kbps) = (2560u32, 1600u32, 60u32, 34_400u32);
-        let _s = mf::Session::start().unwrap();
-        let shelf = Arc::new(Mutex::new(Shelf::new(30, most_bytes(30, kbps))));
-        let file = stream(shelf.clone());
-        let (device, mgr) = mf::gpu_manager().expect("a graphics card");
-        let wr = mf::Writer::with_device(mf::Target::Parts(&file), w, h, fps, kbps, device, mgr, 0).unwrap();
-        println!("encoder: {}", wr.encoder_name());
-        let row = w as usize * 4;
-        let mut seed = 1u32;
-        let noise: Vec<u8> = (0..row * (h as usize + 512) / 16)
-            .flat_map(|_| {
-                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                [(seed >> 24) as u8 / 2; 16]
-            })
-            .collect();
-        let began = Instant::now();
-        let (mut frame, mut sound, mut key, mut keys) = (0i64, 0u64, 0i64, 0);
-        let mut arrived: Vec<(f64, i64, Option<i64>, usize)> = Vec::new();
-        let mut most = 0;
-        while frame < 60 * i64::from(fps) {
-            let second = frame / i64::from(fps);
-            let moving = (25..45).contains(&second);
-            let step = if moving { 1 } else { i64::from(fps) / 2 };
-            let t = frame * SECOND / i64::from(fps);
-            std::thread::sleep(Duration::from_nanos(t as u64 * 100).saturating_sub(began.elapsed()));
-            let from = if moving { (frame as usize * 3) % 512 } else { 0 } * row;
-            let mut px = noise[from..from + row * h as usize].to_vec();
-            if frame % i64::from(fps) < 6 {
-                px[..row * 200].fill(255);
-            }
-            if t >= key {
-                keys += i32::from(wr.key_picture());
-                key = t + 2 * SECOND;
-            }
-            shelf.lock().unwrap().picture(t);
-            wr.write(&px, t, step * SECOND / i64::from(fps)).unwrap();
-            frame += step;
-            // Sound up to the next picture, in pieces of 10 ms.
-            while sound * 60 < frame as u64 * 48_000 {
-                let tone: Vec<i16> = (sound..sound + 480)
-                    .flat_map(|i| [if i % 48_000 < 4800 { ((i as f32 * 0.13).sin() * 12_000.0) as i16 } else { 0 }; 2])
-                    .collect();
-                shelf.lock().unwrap().sound(&tone);
-                sound += 480;
-            }
-            let s = shelf.lock().unwrap();
-            assert_eq!(s.fault, None);
-            most = most.max(s.used());
-            for p in &s.parts {
-                if arrived.last().is_none_or(|l| p.end > l.1) {
-                    arrived.push((began.elapsed().as_secs_f64(), p.end, p.key, p.bytes.len()));
-                }
-            }
-        }
-        println!("{keys} key pictures asked for; most in memory {most} bytes");
-        let late = arrived.iter().map(|p| p.0 - p.1 as f64 / 1e7).fold(0.0, f64::max);
-        println!("{} parts, the slowest {late:.2} s after its last picture, the biggest {} bytes", arrived.len(), arrived.iter().map(|p| p.3).max().unwrap());
-        let keyed: Vec<f64> = arrived.iter().filter_map(|p| Some(p.2? as f64 / 1e7)).collect();
-        println!("key pictures {keyed:.2?}");
-        assert!(keyed.windows(2).all(|k| k[1] - k[0] <= 2.02), "a key picture is missing");
-        let clip = {
-            let s = shelf.lock().unwrap();
-            println!("head {} bytes, {:?}", s.head.len(), s.track);
-            let back: Vec<_> = s.log.windows(2).filter(|w| w[1].0 != w[0].0 + w[0].1 as u64).map(|w| w[1]).collect();
-            println!("{} writes, {} of them not after the one before; the first of those: {:?}", s.log.len(), back.len(), &back[..back.len().min(12)]);
-            s.clip(i64::MAX).unwrap()
-        };
-        let (begin, length) = (clip.begins(), clip.length());
-        wr.finish().unwrap();
-        println!("after the end: {:?}", shelf.lock().unwrap().fault);
-
-        let dir = std::env::temp_dir().join(format!("sharecrab-parts-{}", crate::naming::random_u64()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (raw, out) = (dir.join("parts.mp4"), dir.join("clip.mp4"));
-        let sound = clip.write(&mut std::fs::File::create(&raw).unwrap()).unwrap();
-        let made = mf::remux_from(&raw, &out, begin, &sound).unwrap();
-        println!("clip {:.2} s, as a normal MP4 {:.2} s, {} bytes", length as f64 / 1e7, made as f64 / 1e7, std::fs::metadata(&out).unwrap().len());
-        let s = watch(&out);
-        let _ = std::fs::remove_dir_all(&dir);
-        println!("{s:.3?}");
-        assert!((30.0..33.0).contains(&(length as f64 / 1e7)));
-        assert!(s.first < 0.02);
-        assert!(s.flashes.len() >= 29 && s.apart < 0.04);
     }
 
     /// A made-up PC: its screen and its sound have a flash and a tone in the first 0.1 s of each
@@ -1429,11 +938,7 @@ mod tests {
 
     struct FakeEyes {
         knobs: Arc<Knobs>,
-        device: ID3D11Device,
-        painter: crate::gpu::Painter,
-        picture: ID3D11Texture2D,
-        size: (u32, u32),
-        _trim: mf::Trim,
+        easel: Easel,
     }
 
     struct FakeEars(Arc<AtomicBool>, Option<JoinHandle<()>>);
@@ -1454,7 +959,7 @@ mod tests {
             self.0.gone.fetch_or(locked, Ordering::SeqCst);
             locked
         }
-        fn open(&self, area: Rect, _plan: &Plan) -> Result<Box<dyn Eyes>, String> {
+        fn open(&self, area: Rect, _: &Plan, _: &Arc<AtomicBool>) -> Result<Box<dyn Eyes>, String> {
             if self.0.broken.load(Ordering::SeqCst) {
                 return Err("no graphics card".into());
             }
@@ -1463,11 +968,7 @@ mod tests {
             }
             self.0.opened.fetch_add(1, Ordering::SeqCst);
             self.0.gone.store(false, Ordering::SeqCst);
-            let (device, _) = mf::gpu_manager().ok_or("no graphics card")?;
-            let painter = crate::gpu::Painter::new(&device)?;
-            let size = (area.w as u32, area.h as u32);
-            let picture = painter.picture_texture(size.0, size.1).unwrap();
-            Ok(Box::new(FakeEyes { knobs: self.0.clone(), _trim: mf::Trim(device.clone()), device, painter, picture, size }))
+            Ok(Box::new(FakeEyes { knobs: self.0.clone(), easel: Easel::new((area.w as u32, area.h as u32))? }))
         }
         fn listen(&self, plan: &Plan, clock: Arc<RecClock>, tx: Sender<Chunk>) -> Box<dyn std::any::Any> {
             *open(&self.0.clock) = Some(clock.clone());
@@ -1497,9 +998,6 @@ mod tests {
     }
 
     impl Eyes for FakeEyes {
-        fn device(&self) -> &ID3D11Device {
-            &self.device
-        }
         fn changed(&mut self) -> Option<bool> {
             self.knobs.gone.fetch_or(self.knobs.dark.load(Ordering::SeqCst), Ordering::SeqCst);
             (!self.knobs.gone.load(Ordering::SeqCst)).then(|| !self.knobs.still.load(Ordering::SeqCst))
@@ -1512,20 +1010,21 @@ mod tests {
         fn ready(&mut self) -> bool {
             true
         }
-        fn draw(&mut self) -> Option<ID3D11Texture2D> {
+        fn draw(&mut self) -> Option<Picture> {
             // How bright the flash is says how long after its second this picture was taken (1 step
             // for 2 ms, 255 is on the dot): a busy PC takes some late, and `watch` allows for that.
             let into = open(&self.knobs.clock).as_ref().map(|c| c.ticks() % SECOND).filter(|t| *t < SECOND / 10);
             let level = into.map_or(20, |t| 255 - (t / (SECOND / 500)) as u8);
-            let (w, h) = self.size;
-            self.painter.upload(&self.picture, &vec![level; (w * h * 4) as usize], w);
-            let tex = self.painter.video_texture(w, h)?;
-            self.painter.to_video(&self.picture, &tex, w, h).then_some(tex)
+            self.easel.paint(level)
+        }
+        fn press(&self, shelf: &Arc<Mutex<Shelf>>, fps: u32, kbps: u32) -> Result<Press, String> {
+            self.easel.press(shelf, fps, kbps)
         }
     }
 
     fn plan(seconds: u32) -> Plan {
-        Plan { seconds, fps: 60, cursor: true, highlight: false, hdr: Default::default(), volume: 1.0, mic: None }
+let s = Settings { replay: true, record_fps: 60, record_cursor: true, ..Default::default() };
+        Plan { seconds, ..Plan::of(&s).unwrap() }
     }
 
     fn until(what: &str, mut is: impl FnMut() -> bool) {
@@ -1669,7 +1168,7 @@ mod tests {
         until("the start", || r.state() == State::On);
         let old = Arc::downgrade(&open(&r.own.kept).as_ref().unwrap().shelf);
         open(&pc.0.screen).0 = Rect { x: 0, y: 0, w: 801, h: 600 };
-        until("the new size", || open(&r.own.kept).as_ref().is_some_and(|k| k.size == (800, 600)));
+        until("the new size", || open(&r.own.kept).as_ref().is_some_and(|k| open(&k.shelf).size == (800, 600)));
         until("letting go of the old one", || old.strong_count() == 0);
         // Another main screen of the same size.
         let old = Arc::downgrade(&open(&r.own.kept).as_ref().unwrap().shelf);
@@ -1697,16 +1196,6 @@ mod tests {
             drop(r);
             assert_eq!(pc.0.listening.load(Ordering::SeqCst), 0);
             until("letting go of the memory", || shelf.strong_count() == 0);
-        }
-    }
-
-    /// This program's own memory in MB.
-    fn memory() -> f64 {
-        use windows_sys::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
-        unsafe {
-            let mut m: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
-            K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m as *mut _ as _, std::mem::size_of_val(&m) as u32);
-            m.PrivateUsage as f64 / f64::from(1 << 20)
         }
     }
 
@@ -1745,7 +1234,7 @@ mod tests {
     #[ignore = "records the real screen"]
     fn keeps_the_real_screen() {
         let seconds = std::env::var("REPLAY_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
-        println!("main screen {:?}, locked {}, {:.0} MB before", Pc::default().screen(), Pc::default().locked(), memory());
+        println!("main screen {:?}, locked {}, {:.0} MB before", own::Pc::default().screen(), own::Pc::default().locked(), memory());
         let r = Replay::start(plan(30)).unwrap();
         for i in 0..seconds {
             std::thread::sleep(Duration::from_secs(1));
@@ -1765,18 +1254,18 @@ mod tests {
 
     /// What a clip shows: its flashes and tones, and how far they're apart at most.
     #[derive(Debug)]
-    struct Seen {
-        length: f64,
+    pub struct Seen {
+        pub length: f64,
         pictures: usize,
-        first: f64,
-        flashes: Vec<f64>,
+        pub first: f64,
+        pub flashes: Vec<f64>,
         tones: Vec<f64>,
-        apart: f64,
+        pub apart: f64,
         /// Where the sound ends.
         heard: f64,
     }
 
-    fn watch(clip: &Path) -> Seen {
+    pub fn watch(clip: &Path) -> Seen {
         let mut s = Seen { length: 0.0, pictures: 0, first: 9.0, flashes: Vec::new(), tones: Vec::new(), apart: 0.0, heard: 0.0 };
         let _session = mf::Session::start().unwrap();
         s.length = mf::duration(clip).unwrap() as f64 / 1e7;

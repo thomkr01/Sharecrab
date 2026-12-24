@@ -403,7 +403,6 @@ pub fn logo_rgba(theme: usize, size: u32) -> image::RgbaImage {
 /// The colour of a dot on the tray icon.
 pub type Dot = (u8, u8, u8);
 /// Replay keeps what's on the screen.
-#[cfg(windows)]
 pub const RED: Dot = (0xE5, 0x40, 0x40);
 /// An update waits.
 pub const AMBER: Dot = (0xFF, 0xA8, 0x00);

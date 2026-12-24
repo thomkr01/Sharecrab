@@ -318,10 +318,7 @@ struct Host {
     pending: Option<(Planned, std::time::Instant)>,
     /// A recording that's being started, on a thread of its own.
     starting: Option<Starting>,
-    /// Replay while it runs, and what it was started with.
-    replay: Option<(crate::replay::Plan, crate::replay::Replay)>,
-    /// What the settings wanted of it at the last look.
-    replay_wanted: Option<crate::replay::Plan>,
+    replay: crate::replay::Host,
     /// Recordings still being written after they were stopped.
     finishing: Vec<std::thread::JoinHandle<()>>,
 }
@@ -387,8 +384,7 @@ unsafe fn host_thread(shared: Arc<Shared>) {
             recording: None,
             pending: None,
             starting: None,
-            replay: None,
-            replay_wanted: None,
+            replay: Default::default(),
             finishing: Vec::new(),
         })
     });
@@ -986,8 +982,8 @@ unsafe fn tray_menu(hwnd: HWND) {
         add(1000 + Action::RecordVideo.id(), "Screen recording");
         add(1000 + Action::RecordGif.id(), "Screen recording (GIF)");
     }
-    let (replay, listens) = HOST.with(|h| h.borrow().as_ref().map(|x| (x.shared.settings().replay, x.replay.as_ref().is_some_and(|r| r.0.mic.is_some())))).unwrap_or_default();
-    let label = if listens && crate::audio::microphone_open() { "Replay on, microphone listening" } else { "Replay" };
+    let (replay, listens) = HOST.with(|h| h.borrow().as_ref().map(|x| (x.shared.settings().replay, x.replay.listens()))).unwrap_or_default();
+    let label = if listens { "Replay on, microphone listening" } else { "Replay" };
     AppendMenuW(menu, MF_STRING | if replay { MF_CHECKED } else { MF_UNCHECKED }, REPLAY_ITEM, wide(label).as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     add(1000 + Action::UploadClipboard.id(), "Upload from clipboard");
@@ -1916,7 +1912,7 @@ unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
     let Planned { area, gif, window, game, info } = plan;
     let replay = take_replay();
     if replay.is_some() {
-        shared.send(Event::Status("Replay stops for the recording, and starts again after it.".into()));
+        shared.send(Event::Status(crate::replay::MAKES_WAY.into()));
     }
     RECORDING.store(true, Ordering::SeqCst);
     let (done, started) = std::sync::mpsc::channel();
@@ -2097,51 +2093,34 @@ pub fn renew_replay() {
     }
 }
 
-/// Start replay, stop it or start it anew, as the settings want it, but never beside a recording.
-/// And tell in the tray what it does. Every start loses what was kept, so without `at_once` it waits
-/// until a setting (a volume that's being dragged) stays the same for a second.
+/// Do what the settings say about replay (see `replay::Host::look`), but never beside a recording.
 unsafe fn look_after_replay(at_once: bool) {
-    let Some((wanted, settled, now, may)) = HOST.with(|h| {
+    // (Starting and ending take a moment, in which other messages can come: it's taken out meanwhile.)
+    let Some((shared, mut replay, may)) = HOST.with(|h| {
         let mut b = h.borrow_mut();
         let host = b.as_mut()?;
         host.finishing.retain(|j| !j.is_finished());
-        let wanted = crate::replay::Plan::of(&host.shared.settings());
-        let settled = at_once || wanted.is_none() || wanted == host.replay_wanted;
-        host.replay_wanted = wanted.clone();
-        Some((wanted, settled, host.replay.take(), host.recording.is_none() && host.starting.is_none() && host.finishing.is_empty()))
+        Some((host.shared.clone(), std::mem::take(&mut host.replay), host.recording.is_none() && host.starting.is_none() && host.finishing.is_empty()))
     }) else {
         return;
     };
-    let on = wanted.is_some();
-    // (Another plan: what was kept goes first.)
-    let now = now.filter(|(plan, _)| may && (!settled || wanted.as_ref() == Some(plan)));
-    let now = now.or_else(|| {
-        let plan = wanted.filter(|_| may)?;
-        crate::replay::Replay::start(plan.clone()).ok().map(|r| (plan, r))
-    });
-    let tip = match &now {
-        Some((plan, r)) => replay_tip(&r.state(), plan.seconds, plan.mic.is_some().then(crate::audio::microphone_open)),
-        None if on && may => "Replay couldn't start".into(),
-        None if on => "Replay waits until the recording is saved".into(),
-        None => String::new(),
-    };
-    let keeps = now.as_ref().is_some_and(|(_, r)| r.state() == crate::replay::State::On);
+    let (keeps, tip) = replay.look(&shared, at_once, may);
     HOST.with(|h| {
         if let Some(host) = h.borrow_mut().as_mut() {
-            host.replay = now;
+            host.replay = replay;
         }
     });
     show_replay(keeps, tip);
     let h = HOST_HWND.load(Ordering::SeqCst) as HWND;
-    if on {
+    if shared.settings().replay {
         SetTimer(h, REPLAY_TIMER, 1000, None);
     } else {
         KillTimer(h, REPLAY_TIMER);
     }
 }
 
-/// Replay, when it ran. It ends when this is dropped, which takes a moment, and nothing it kept is left.
-fn take_replay() -> Option<(crate::replay::Plan, crate::replay::Replay)> {
+/// Replay, when it ran.
+fn take_replay() -> Option<crate::replay::Replay> {
     let was = HOST.with(|h| h.borrow_mut().as_mut().and_then(|x| x.replay.take()));
     if was.is_some() {
         show_replay(false, String::new());
@@ -2156,47 +2135,17 @@ fn show_replay(keeps: bool, tip: String) {
     set_tray_tip(REPLAY_TIP, tip);
 }
 
-/// `mic`: whether the wanted microphone is really open; None when none is wanted.
-fn replay_tip(state: &crate::replay::State, seconds: u32, mic: Option<bool>) -> String {
-    use crate::replay::State;
-    let with = match (state, mic) {
-        (State::Starting, _) => return "Replay starts".into(),
-        (State::Waiting(why), _) => {
-            let mut why = why.chars();
-            return format!("Replay waits. {}{}", why.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), why.as_str());
-        }
-        (State::On, None) => "",
-        (State::On, Some(true)) => ", microphone listening",
-        (State::On, Some(false)) => " without the microphone",
-    };
-    format!("Replay on{with}: last {seconds} s")
-}
-
 /// The tray menu's switch.
 unsafe fn switch_replay() {
     let Some(shared) = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone())) else { return };
-    let s = {
-        let Ok(mut s) = shared.settings.lock() else { return };
-        let on = !s.replay;
-        s.set_replay(on, hotkey_free);
-        s.clone()
-    };
-    s.save();
+    crate::replay::switch(&shared, hotkey_free);
     look_after_replay(true);
     reload_hotkeys();
-    shared.send(Event::Status(if s.replay { "Replay is on." } else { "Replay is off. What it kept is gone." }.into()));
 }
 
 pub fn save_replay(shared: &Arc<Shared>) {
-    let saver = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.replay.as_ref().map(|r| r.1.saver())));
-    match saver {
-        Some(saver) => {
-            crate::record::save_replay(shared.clone(), saver, program_in_front());
-        }
-        None => shared.send(Event::Failed(
-            if shared.settings().replay { "Replay is stopped until the recording is saved: there is nothing to save." } else { "Replay is off. Settings \u{203A} Screen recording switches it on." }.into(),
-        )),
-    }
+    let saver = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.replay.saver()));
+    crate::replay::save(shared, saver, program_in_front);
 }
 
 /// The quick task menu: right after a capture, a menu at the pointer says what to do with
@@ -3232,17 +3181,6 @@ mod tray_tests {
         assert_eq!(recording_tip(false, false, true), "recording, microphone on (click tray menu to stop)");
         assert_eq!(recording_tip(false, true, true), "recording the game, microphone on (press the hotkey again to stop)");
         assert_eq!(recording_tip(true, false, true), "recording paused, microphone on");
-    }
-
-    #[test]
-    fn the_tip_tells_what_replay_does() {
-        use crate::replay::State;
-        assert_eq!(replay_tip(&State::On, 30, None), "Replay on: last 30 s");
-        assert_eq!(replay_tip(&State::On, 60, Some(true)), "Replay on, microphone listening: last 60 s");
-        assert_eq!(replay_tip(&State::On, 15, Some(false)), "Replay on without the microphone: last 15 s");
-        // (Whatever the flag says for a moment: nothing is kept then.)
-        assert_eq!(replay_tip(&State::Waiting("The PC is locked.".into()), 30, Some(true)), "Replay waits. The PC is locked.");
-        assert_eq!(replay_tip(&State::Waiting("no graphics card".into()), 30, None), "Replay waits. No graphics card");
     }
 
     #[test]

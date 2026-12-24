@@ -219,7 +219,7 @@ impl Writer {
     }
 }
 
-fn video((coded, config): (&'static [u8; 4], Vec<u8>), (w, h): (u32, u32)) -> Holds {
+pub fn video((coded, config): (&'static [u8; 4], Vec<u8>), (w, h): (u32, u32)) -> Holds {
     Holds::Video { coded, config, size: (w as u16, h as u16) }
 }
 
@@ -294,13 +294,7 @@ pub fn facts(path: &Path) -> Option<(f64, usize, f64)> {
 /// Copy the part of a video from `start` to `end` (100 ns) into a new MP4 without encoding anything
 /// again. It starts at the key picture at or before `start`. The video's length.
 pub fn remux(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
-    remux::copy(from, to, start, end, None)
-}
-
-/// The same for all of a video without sound from its key picture at exactly `key`, with `sound`
-/// (48 kHz stereo from there on) as its sound track.
-pub fn remux_from(from: &Path, to: &Path, key: i64, sound: &[i16]) -> Answer<i64> {
-    remux::copy(from, to, 0, 0, Some((key, sound)))
+    remux::copy(from, to, start, end)
 }
 
 /// Decode a video into RGBA pictures, calling `each` with (rgba, width, height, time).

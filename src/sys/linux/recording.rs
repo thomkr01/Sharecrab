@@ -3,7 +3,7 @@
 //! waiting for the person.
 
 use super::capture;
-use super::{film, native};
+use super::{film, native, replay};
 use crate::actions::{self, Pick, Picked};
 use crate::capture::Rect;
 use crate::naming::NameInfo;
@@ -53,6 +53,13 @@ fn now() -> MutexGuard<'static, Now> {
 /// A recording runs, or counts down. (One before it may still be being saved.)
 pub fn on() -> bool {
     RECORDING.load(Ordering::SeqCst)
+}
+
+/// A recording starts, runs or is still being saved: replay waits for it.
+pub fn busy() -> bool {
+    let mut now = now();
+    now.finishing.retain(|j| !j.is_finished());
+    now.starting || now.recording.is_some() || !now.finishing.is_empty()
 }
 
 pub fn paused() -> bool {
@@ -124,6 +131,7 @@ pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: N
 
 fn start(shared: &Arc<Shared>, Planned { area, gif, info, .. }: Planned) {
     now().starting = true;
+    replay::make_way(shared);
     let settings = shared.settings();
     let pointer = Pointer { drawn: settings.record_cursor, told: settings.record_highlight };
     drop(settings);

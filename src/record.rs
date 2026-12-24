@@ -216,7 +216,6 @@ fn copy_steps(s: &crate::settings::Settings, path: &Path) {
 
 /// Save what replay keeps, with what comes after a recording. But it's never uploaded by itself:
 /// everything that was on the screen is in it.
-#[cfg(windows)]
 pub fn save_replay(shared: Arc<Shared>, saver: crate::replay::Saver, mut info: NameInfo) -> std::thread::JoinHandle<()> {
     crate::tasks::spawn(move || {
         let s = shared.settings();

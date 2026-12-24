@@ -26,6 +26,16 @@ pub struct Done {
 /// Bytes of pictures that wait for the encoders at most (each encoder has some memory of its own as well).
 /// A recording leaves pictures out rather than use more.
 const MOST: usize = 512 << 20;
+
+/// How much a video may take of the computer.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Takes {
+    /// All cores, and memory for pictures that wait.
+    AsNeeded,
+    /// One core, and three pictures at most: for what goes on all the time beside other work.
+    Little,
+}
+
 /// Pictures an encoder is behind, about, before the next one takes over between two key pictures. Fewer would mean many more key
 /// pictures, which are large.
 const BEHIND: usize = 20;
@@ -93,8 +103,12 @@ pub struct Turns {
 impl Turns {
     /// For pictures of `bytes` that come every `each` (100 ns), or not so often, with `keys` of them from one
     /// key picture to the next. `make` makes one more encoder.
-    pub fn new(make: impl Fn() -> Answer<Encode> + Send + Sync + 'static, bytes: usize, each: i64, keys: usize) -> Answer<Turns> {
-        Turns::with(make, std::thread::available_parallelism().map_or(1, usize::from), MOST / bytes.max(1), each, keys)
+    pub fn new(make: impl Fn() -> Answer<Encode> + Send + Sync + 'static, bytes: usize, each: i64, keys: usize, takes: Takes) -> Answer<Turns> {
+        let (cores, room) = match takes {
+            Takes::AsNeeded => (std::thread::available_parallelism().map_or(1, usize::from), MOST / bytes.max(1)),
+            Takes::Little => (1, 0),
+        };
+        Turns::with(make, cores, room, each, keys)
     }
 
     fn with(make: impl Fn() -> Answer<Encode> + Send + Sync + 'static, cores: usize, room: usize, each: i64, keys: usize) -> Answer<Turns> {

@@ -27,6 +27,7 @@ pub mod photos;
 pub mod ping;
 pub mod reader;
 pub mod recbar;
+pub mod replay;
 pub mod recording;
 pub mod remux;
 pub mod rulerbar;
@@ -53,10 +54,8 @@ use std::time::{Duration, Instant};
 pub fn offers(action: Action) -> bool {
     use sharecrab_linux::{around, Can, Change};
     match action {
-        Action::RecordVideo | Action::RecordGif | Action::StopRecording | Action::PauseRecording | Action::AbortRecording | Action::RecordCustomRegion | Action::RecordGifCustomRegion => film::can(),
+        Action::RecordVideo | Action::RecordGif | Action::StopRecording | Action::PauseRecording | Action::AbortRecording | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::SaveReplay => film::can(),
         Action::RecordActiveWindow | Action::RecordGifActiveWindow => film::can() && around::can() == Can::Yes,
-        // Not made yet for Linux.
-        Action::SaveReplay => false,
         Action::ScrollingCapture => scrollui::can(),
         Action::ActiveWindow => around::can() == Can::Yes,
         Action::ActiveMonitor => around::can_point() == Can::Yes,
@@ -127,7 +126,6 @@ pub fn look_for_hotkeys() -> u8 {
 const LEFT_OUT: &[&str] = &[
     // Not made yet for recordings.
     "HDR screens",
-    "Replay",
     // There is one kind of video here: no H.265 to choose.
     #[cfg(not(feature = "hevc"))]
     "Video",

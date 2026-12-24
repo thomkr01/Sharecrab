@@ -139,6 +139,11 @@ recording and starts again after it. Sharecrab keeps the video in memory and wri
 save. But Windows can move memory to its page file, or to the disk when the PC hibernates. Sharecrab
 never uploads a saved replay by itself.
 
+On Linux with GNOME or KDE, the desktop asks you first if Sharecrab can see your screens. Share all of them.
+The desktop shows a sign while replay is on. If you end the sharing there, replay goes off. Without hotkeys,
+as on Sway, bind a key to `sharecrab --capture replay`. Replay also goes on behind a lock screen that the
+system does not know of, such as swaylock.
+
 ## Editing
 
 Right-click a picture in the Gallery and select **Edit in image editor**. Draw on the picture, then

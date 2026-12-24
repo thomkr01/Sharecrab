@@ -101,8 +101,11 @@ pub(super) fn replay_cards(s: &Settings, cx: &mut Context<App>) -> Div {
         None if !s.replay_hotkey_added => Some(settings::replay_hotkey().text()),
         _ => None,
     };
+    // (Without hotkeys, a key of the desktop is bound to the command.)
+    let command = crate::sys::key_commands().and_then(|(_, all)| all.iter().find(|c| c.1 == Action::SaveReplay.label()));
+    let keys = command.map(|c| c.0.to_string()).or(keys);
     let saves = keys.map_or("Choose keys to save them in Settings \u{203A} Hotkeys.".into(), |k| format!("{k} saves them."));
-    let sub = format!("Keeps the last seconds of your main screen and the PC's sound in memory. {saves} Uses up to {} MB.", crate::native::replay_megabytes(s));
+    let sub = format!("Keeps the last seconds of your main screen and the PC's sound in memory. {saves} Uses up to {} MB.{}", crate::native::replay_megabytes(s), crate::sys::replay::note());
     let lengths = wrap().children([(15, "15 s"), (30, "30 s"), (60, "1 minute")].map(|(n, label)| pick(cx, label, s.replay_seconds == n, move |s| s.replay_seconds = n)));
     let on = toggle(cx, "replay", "\u{E81C}", "Replay", &sub, s.replay, |s, on| s.set_replay(on, crate::native::hotkey_free));
     div().child(on.child(div().mt(px(SPACE_M)).pl(px(CARD_INDENT)).child(lengths)))

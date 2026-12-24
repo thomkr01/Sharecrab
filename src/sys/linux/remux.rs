@@ -1,8 +1,6 @@
 //! Copies videos into a new MP4 without encoding anything again, so nothing is lost.
 
-use super::mf::Voice;
 use super::reader::{key_place, stored, time_of, Kind};
-use crate::audio::RATE;
 use crate::mp4file::{aac_entry, upright, video_entry, Copied, Holds, Mp4, Piece, CLOCK};
 use crate::mp4read::{Sample, Track};
 use crate::playback;
@@ -57,9 +55,8 @@ impl Part<'_> {
 }
 
 /// Copies a video from the key picture at or before `start` to `end` (100 ns; no later than `start`: to
-/// the end). With `own`, all of it from its key picture at that time, with this 48 kHz stereo sound. How
-/// long the new file is.
-pub fn copy(from: &Path, to: &Path, start: i64, end: i64, own: Option<(i64, &[i16])>) -> Answer<i64> {
+/// the end). How long the new file is.
+pub fn copy(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
     let mut mp4 = crate::mp4read::open(from);
     let mkv = if mp4.is_none() { indexed(from)? } else { Vec::new() };
     let (mut file, tracks) = match &mut mp4 {
@@ -67,12 +64,8 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64, own: Option<(i64, &[i1
         None => (None, &mkv),
     };
     let pictures = tracks.iter().find(|t| !t.sound && !t.samples.is_empty()).ok_or("no picture found in that file")?;
-    let whole = start <= 0 && own.is_none();
-    let first = match own {
-        _ if whole => 0,
-        Some((key, _)) => key_place(file.as_deref_mut(), pictures, key),
-        None => key_place(file.as_deref_mut(), pictures, start),
-    };
+    let whole = start <= 0;
+    let first = if whole { 0 } else { key_place(file.as_deref_mut(), pictures, start) };
     // Everything starts with the first picture.
     let base = if whole { 0 } else { pictures.shown(&pictures.samples[first]) };
     let end = if end > start { end } else { i64::MAX };
@@ -87,34 +80,18 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64, own: Option<(i64, &[i1
             parts.push(Part::new(t, kept, base));
         }
     }
-    let mut holds: Vec<Holds> = parts.iter().map(Part::holds).collect();
-    let mut sound = own.filter(|o| !o.1.is_empty()).map(|o| (Voice::new(), o.1.chunks(9600), 0i64));
-    holds.extend(sound.as_ref().map(|s| s.0.holds()));
-    let voice = holds.len() - usize::from(sound.is_some());
+    let holds = parts.iter().map(Part::holds).collect();
     let e = |e: std::io::Error| e.to_string();
     let mut out = Mp4::new(File::create(to).map_err(|e| format!("Couldn't create the file: {e}"))?, holds).map_err(e)?;
     for (i, p) in parts.iter().enumerate() {
         out.begins(i, p.begins as u64, p.waits);
     }
-    let mut put = |out: &mut Mp4<File>, track: usize, time: i64, data: &[u8], piece: Piece| -> Answer<()> {
-        // Its own sound goes along with it, a little ahead.
-        if let Some((encoder, rest, at)) = &mut sound {
-            while *at <= time {
-                let Some(samples) = rest.next() else { break };
-                encoder.put(samples)?;
-                encoder.give(voice, out)?;
-                *at += samples.len() as i64 / 2 * 10_000_000 / i64::from(RATE);
-            }
-        }
-        out.take(track, data, piece).map_err(e)
-    };
     if let Some(file) = file {
         while let Some((i, _)) = parts.iter().enumerate().filter_map(|(i, p)| Some((i, p.due()?))).min_by_key(|p| p.1) {
-            let time = parts[i].due().unwrap_or(0) - base;
             let Some((_, sample, piece)) = parts[i].next() else { break };
             // (A file that breaks off ends there.)
             let Some(data) = stored(file, &sample) else { break };
-            put(&mut out, i, time, &data, piece)?;
+            out.take(i, &data, piece).map_err(e)?;
         }
     } else {
         let mut reader = playback::reader(from)?;
@@ -123,15 +100,10 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64, own: Option<(i64, &[i1
             let Some(i) = parts.iter().position(|part| part.from.id == p.track_id) else { continue };
             count[i] += 1;
             if parts[i].kept.front().is_some_and(|k| k.0 + 1 == count[i]) {
-                let time = parts[i].due().unwrap_or(0) - base;
                 let Some((.., piece)) = parts[i].next() else { continue };
-                put(&mut out, i, time, &p.data, piece)?;
+                out.take(i, &p.data, piece).map_err(e)?;
             }
         }
-    }
-    if let Some((encoder, rest, _)) = &mut sound {
-        rest.try_for_each(|samples| encoder.put(samples))?;
-        encoder.end(voice, &mut out)?;
     }
     let length = out.length();
     let (_, short) = out.finish().map_err(|e| format!("Couldn't finish the file: {e}"))?;

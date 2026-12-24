@@ -2,7 +2,7 @@
 //! actions. Actions wait for the person, so they stay off the thread that draws.
 
 use super::capture::{self, Plane};
-use super::recording;
+use super::{recording, replay};
 use super::scrollui;
 use super::window::{self, MAIN};
 use crate::actions::{self, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 pub use super::highlight::highlighter_on;
 pub use super::rulerbar::ruler_open;
 pub use super::toolbar::{toggle_toolbar, toolbar_open, toolbar_place};
+pub use crate::replay::most_megabytes as replay_megabytes;
 pub use crate::actions::{auto_capture_on, busy, do_action};
 
 enum Ask {
@@ -214,6 +215,7 @@ const COMMANDS: &[(&str, Action)] = &[
     ("sharecrab --capture stop", Action::StopRecording),
     ("sharecrab --capture pause", Action::PauseRecording),
     ("sharecrab --capture discard", Action::AbortRecording),
+    ("sharecrab --capture replay", Action::SaveReplay),
     ("sharecrab --pin region", Action::PinRegion),
     ("sharecrab --pin clipboard", Action::PinClipboard),
     ("sharecrab --pin none", Action::ClosePins),
@@ -301,6 +303,7 @@ pub fn spawn(shared: Arc<Shared>) {
         toggle_toolbar(settings.toolbar_actions, settings.toolbar_place);
     }
     super::leaving::listen();
+    replay::renew(&shared);
     let made = std::thread::Builder::new().name("sharecrab-host".into()).spawn(move || {
         let start = Instant::now();
         let (mut icon, mut looks) = (None, TRAY_AFTER.iter());
@@ -340,6 +343,7 @@ pub fn spawn(shared: Arc<Shared>) {
             // (Such as a recording that began or ended.)
             super::leaving::settle();
         }
+        replay::finish();
         recording::finish(&shared);
         drop(icon);
         // Where the toolbar was, for next time.
@@ -493,6 +497,14 @@ fn chosen(id: &str) {
     match id {
         "open" => run(Action::OpenMainWindow, false),
         "exit" => run(Action::Exit, false),
+        "replay" => {
+            if let Some(shared) = SHARED.get() {
+                crate::replay::switch(shared, hotkey_free);
+                replay::renew(shared);
+                renew_tray();
+                reload_hotkeys();
+            }
+        }
         id => {
             if let Some(action) = id.parse().ok().and_then(Action::from_id) {
                 run(action, false);
@@ -520,14 +532,18 @@ pub fn renew_tray() {
 fn tray_icon() -> RgbaImage {
     const SIDE: u32 = 48;
     let mut logo = crate::icons::logo_rgba(crate::icons::theme(), SIDE);
-    if !lock(&UPDATE_TIP).is_empty() {
+    if replay::keeps() {
+        crate::icons::add_dot(&mut logo, SIDE, crate::icons::RED);
+    } else if !lock(&UPDATE_TIP).is_empty() {
         crate::icons::add_dot(&mut logo, SIDE, crate::icons::AMBER);
     }
     logo
 }
 
 fn tray_tip() -> String {
-    let says = [recording::tip(), lock(&UPDATE_TIP).clone()];
+    // (A recording comes first, and says itself that replay is over.)
+    let replay = if recording::on() { String::new() } else { replay::tip() };
+    let says = [recording::tip(), replay, lock(&UPDATE_TIP).clone()];
     let says = says.iter().filter(|s| !s.is_empty()).map(|s| format!(" \u{2014} {s}"));
     std::iter::once(crate::APP_NAME.into()).chain(says).collect()
 }
@@ -565,7 +581,8 @@ fn tray_menu(shared: &Arc<Shared>) -> Vec<(String, String)> {
         gap(),
         Some(("exit".into(), "Exit".into())),
     ];
-    first.into_iter().chain(recording).chain(rest).flatten().collect()
+    let replay = super::offers(Action::SaveReplay).then(|| ("replay".into(), replay::line(shared).into()));
+    first.into_iter().chain(recording).chain([replay]).chain(rest).flatten().collect()
 }
 
 static IN_TRAY_MENU: AtomicBool = AtomicBool::new(false);
@@ -1006,8 +1023,15 @@ pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &Settings, fr
 pub use recording::on as recording;
 pub use recording::on as recording_now;
 
-pub fn save_replay(_: &Arc<Shared>) {}
-pub fn renew_replay() {}
+pub fn save_replay(shared: &Arc<Shared>) {
+    crate::replay::save(shared, replay::saver(), program_in_front);
+}
+
+pub fn renew_replay() {
+    if let Some(shared) = SHARED.get() {
+        replay::renew(shared);
+    }
+}
 
 /// Sharecrab has no part that runs as administrator here.
 pub mod adminkeys {
@@ -1016,9 +1040,6 @@ pub mod adminkeys {
     }
 }
 
-pub fn replay_megabytes(_: &Settings) -> usize {
-    0
-}
 /// There is one main window, and it isn't always there.
 pub fn set_main_window(_: isize) {}
 /// The desktop tells of the hotkeys (`reload_hotkeys`).

@@ -2,7 +2,7 @@
 //! graphics card's encoder, or another kind of video, is added there.
 
 use super::reader::av1_units;
-use super::turns::{Encode, Turns};
+use super::turns::{Encode, Takes, Turns};
 use crate::movie::Codec;
 #[cfg(feature = "h264")]
 use crate::mp4file::avc_config;
@@ -47,13 +47,22 @@ pub trait Coder {
 
 /// A coder for pictures of this size.
 pub fn best(codec: Codec, w: u32, h: u32, fps: u32, kbps: u32) -> Result<Box<dyn Coder>, String> {
+    of(codec, w, h, fps, kbps, Takes::AsNeeded)
+}
+
+/// One that takes little of the computer.
+pub fn lean(codec: Codec, w: u32, h: u32, fps: u32, kbps: u32) -> Result<Box<dyn Coder>, String> {
+    of(codec, w, h, fps, kbps, Takes::Little)
+}
+
+fn of(codec: Codec, w: u32, h: u32, fps: u32, kbps: u32, takes: Takes) -> Result<Box<dyn Coder>, String> {
     match codec {
         #[cfg(feature = "h264")]
-        Codec::H264 => Ok(Box::new(Built::new::<nanocodec::h264::H264Backend>(nanocodec::Codec::H264, w, h, fps, kbps)?)),
-        Codec::Av1 => Ok(Box::new(Built::new::<Av1Backend>(nanocodec::Codec::Av1, w, h, fps, kbps)?)),
-        Codec::Vp9 => Ok(Box::new(Built::new::<Vp9Backend>(nanocodec::Codec::Vp9, w, h, fps, kbps)?)),
+        Codec::H264 => Ok(Box::new(Built::new::<nanocodec::h264::H264Backend>(nanocodec::Codec::H264, w, h, fps, kbps, takes)?)),
+        Codec::Av1 => Ok(Box::new(Built::new::<Av1Backend>(nanocodec::Codec::Av1, w, h, fps, kbps, takes)?)),
+        Codec::Vp9 => Ok(Box::new(Built::new::<Vp9Backend>(nanocodec::Codec::Vp9, w, h, fps, kbps, takes)?)),
         #[cfg(feature = "hevc")]
-        Codec::Hevc => Ok(Box::new(Built::new::<nanocodec::hevc::HevcBackend>(nanocodec::Codec::Hevc, w, h, fps, kbps)?)),
+        Codec::Hevc => Ok(Box::new(Built::new::<nanocodec::hevc::HevcBackend>(nanocodec::Codec::Hevc, w, h, fps, kbps, takes)?)),
         _ => Err("Nothing here makes this kind of video".into()),
     }
 }
@@ -75,8 +84,8 @@ struct Built {
 }
 
 impl Built {
-    fn new<B: CodecBackend + 'static>(codec: nanocodec::Codec, w: u32, h: u32, fps: u32, kbps: u32) -> Result<Self, String> {
-        let turns = Turns::new(move || encoder::<B>(codec, w, h, fps, kbps), (w * h) as usize * 3 / 2, 10_000_000 / i64::from(fps), (fps * KEYS) as usize)?;
+    fn new<B: CodecBackend + 'static>(codec: nanocodec::Codec, w: u32, h: u32, fps: u32, kbps: u32, takes: Takes) -> Result<Self, String> {
+        let turns = Turns::new(move || encoder::<B>(codec, w, h, fps, kbps), (w * h) as usize * 3 / 2, 10_000_000 / i64::from(fps), (fps * KEYS) as usize, takes)?;
         Ok(Built { turns, codec, key_wanted: false, sets: Sets::default() })
     }
 

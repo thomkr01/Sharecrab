@@ -313,7 +313,8 @@ pub fn to_nv12_in(px: &[u8], w: usize, h: usize, out: &mut Vec<u8>) {
     }
 }
 
-fn nv12_rows(px: &[u8], w: usize, h: usize, ys: &mut [u8], uvs: &mut [u8]) {
+/// The same for an even number of a picture's rows, into their places in its two planes.
+pub fn nv12_rows(px: &[u8], w: usize, h: usize, ys: &mut [u8], uvs: &mut [u8]) {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the processor has AVX2.

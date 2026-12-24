@@ -18,6 +18,7 @@ pub mod pc;
 pub mod photos;
 pub mod ping;
 pub mod recbar;
+pub mod replay;
 pub mod rulerbar;
 pub mod screens;
 pub mod scrollui;
