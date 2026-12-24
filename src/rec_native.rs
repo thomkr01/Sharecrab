@@ -2713,8 +2713,9 @@ struct Duplicator {
     /// capture also asks while nothing moves, and then Windows gives no new one.
     keep_until: Option<Instant>,
     whole: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
-    /// A picture came since the screen was opened. (Before it, Windows can give an empty one.)
-    seen: bool,
+    /// When the newest picture came since the screen was opened. (Before the first, Windows can give an
+    /// empty one.)
+    newest: Option<Instant>,
 }
 
 /// Screenshots asked of a screen reader that runs (a recording): Windows lets a program read each
@@ -2949,7 +2950,7 @@ impl Duplicator {
         };
         let mut staging: Option<ID3D11Texture2D> = None;
         unsafe { device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()? };
-        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None, seen: false })
+        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None, newest: None })
     }
 
     fn is_window(&self) -> bool {
@@ -3082,9 +3083,9 @@ impl Duplicator {
                     if let (Some(whole), Some(screen)) = (self.whole.clone(), self.screen) {
                         self.answer_asks(&whole, screen);
                     }
-                    if self.whole.is_none() && self.seen && self.asked() {
+                    if self.whole.is_none() && self.newest.is_some_and(|at| Duplicator::still(at, Instant::now())) && self.asked() {
                         // A screen that is opened again gives its picture, however still it is. (A
-                        // screenshot can have it open for a moment. `seen` is false then: only once.)
+                        // screenshot can have it open for a moment. `newest` is None then: only once.)
                         drop(dup);
                         for _ in 0..10 {
                             let open = self.reopen();
@@ -3101,8 +3102,10 @@ impl Duplicator {
             }
             let tex = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok());
             self.note_asks();
-            self.seen |= info.LastPresentTime != 0;
-            if let (Some(tex), Some(screen), true) = (&tex, self.screen, self.seen) {
+            if info.LastPresentTime != 0 {
+                self.newest = Some(Instant::now());
+            }
+            if let (Some(tex), Some(screen), true) = (&tex, self.screen, self.newest.is_some()) {
                 self.answer_asks(tex, screen);
                 self.keep_whole(tex);
             }
@@ -3195,6 +3198,11 @@ impl Duplicator {
         }
     }
 
+    /// Whether a screen whose newest picture came `at` stands still now. (Pictures of a film are up to 42 ms apart.)
+    fn still(at: Instant, now: Instant) -> bool {
+        now.saturating_duration_since(at) >= Duration::from_millis(100)
+    }
+
     /// A screenshot waits for this screen's picture (see `from_reader`).
     fn asked(&self) -> bool {
         self.screen.is_some_and(|s| ASKS.lock().is_ok_and(|a| a.iter().any(|a| a.screen == s)))
@@ -3240,7 +3248,7 @@ impl Duplicator {
         let Source::Screen(dup, output) = &mut self.from else { return false };
         // (Windows opens a screen only once for a program.)
         *dup = None;
-        (self.whole, self.seen) = (None, false);
+        (self.whole, self.newest) = (None, None);
         match unsafe { open_screen(output, &self.device) } {
             Some((new, hdr)) => {
                 *dup = Some(new);
@@ -4126,6 +4134,14 @@ fn encode_gif(
 #[cfg(all(test, windows))]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn a_film_does_not_stand_still() {
+        let at = Instant::now();
+        let after = |ms| Duplicator::still(at, at + Duration::from_millis(ms));
+        assert!(!after(0) && !after(42) && !after(99));
+        assert!(after(100) && after(5000));
+    }
 
     /// Recordings read the same screens: two at once get no pictures ("no samples were processed by
     /// the sink"), so the tests that record take turns.
