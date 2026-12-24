@@ -2432,6 +2432,12 @@ pub(crate) mod mf {
         length: i64,
         /// How far it was read.
         seen: i64,
+        /// It was read from, or jumped in.
+        used: bool,
+        /// Where a jump should have led that hasn't been read from yet.
+        jumped: Option<i64>,
+        /// How it was opened.
+        opened: (std::path::PathBuf, Option<IMFDXGIDeviceManager>, crate::icons::Room),
         _trim: Option<Trim>,
         // (Last, so that it ends after what it serves.)
         _session: Session,
@@ -2483,17 +2489,54 @@ pub(crate) mod mf {
                 }
                 let (late, _) = crate::mp4meta::starts_at(path);
                 let length = reader_length(&reader).unwrap_or(i64::MAX);
-                Ok(Stills { reader, stream, pictures, late, length, seen: 0, _trim: None, _session: session })
+                Ok(Stills { reader, stream, pictures, late, length, seen: 0, used: false, jumped: None, opened: (path.into(), gpu.cloned(), room.clone()), _trim: None, _session: session })
             }
         }
 
         /// Read on from the key picture at or before `time` (100 ns).
         pub fn jump(&mut self, time: i64) -> Result<(), String> {
-            unsafe { self.reader.jump((time.max(0) + self.late).min(self.length.saturating_sub(10_000).max(0))).map_err(|e| e.to_string()) }
+            let to = (time.max(0) + self.late).min(self.length.saturating_sub(10_000).max(0));
+            unsafe {
+                let used = std::mem::replace(&mut self.used, true);
+                self.jumped = None;
+                match self.reader.jump(to) {
+                    // (No reader can jump in a file without an index.)
+                    Err(_) if used && self.reader.lands(self.stream, to).is_ok() => self.anew(to),
+                    done => done.map(|to| self.jumped = Some(to).filter(|_| used)).map_err(|e| e.to_string()),
+                }
+            }
+        }
+
+        /// Another reader takes over, from the key picture at or before `to`.
+        unsafe fn anew(&mut self, to: i64) -> Result<(), String> {
+            let (path, gpu, room) = &self.opened;
+            let new = Stills::with(path, gpu.as_ref(), room, Session::start()?)?;
+            *self = Stills { used: true, _trim: self._trim.take(), ..new };
+            self.reader.jump(to).map(|_| ()).map_err(|e| e.to_string())
         }
 
         /// The next picture and its time, until the video ends.
         pub fn read(&mut self) -> Result<Option<(IMFSample, i64)>, String> {
+            self.used = true;
+            let Some(to) = self.jumped.take() else { return self.next() };
+            let read = self.next();
+            // In an MKV only the first thing done with Windows' reader is sure to be a right jump. Later ones
+            // can fail: the next read gives an error, or goes on from where it was, and so does every jump
+            // forward after that. Only another reader helps.
+            // (Looking is only worth it when much would be read for nothing, or it's past the wanted time.)
+            let at = read.as_ref().ok().and_then(|p| p.as_ref()).map(|p| p.1 + self.late);
+            let missed = at.is_none_or(|at| !(-10_000..=20_000_000).contains(&(to - at)))
+                && unsafe { self.reader.lands(self.stream, to) }.is_ok_and(|(right, sample)| {
+                    sample.is_some() && at.is_none_or(|at| if at > to { right + 20_000 < at } else { right > at + 5_000_000 })
+                });
+            if !missed {
+                return read;
+            }
+            unsafe { self.anew(to)? };
+            self.next()
+        }
+
+        fn next(&mut self) -> Result<Option<(IMFSample, i64)>, String> {
             let e = |e: windows::core::Error| e.to_string();
             unsafe {
                 loop {

@@ -362,7 +362,10 @@ pub fn mkv_with(file: &Path, tracks: &[Track], long: f64, index: bool) {
     for part in all.chunk_by(|a, b| a.0 / 1000 == b.0 / 1000) {
         let start = part[0].0;
         let blocks: Vec<u8> = part.iter().flat_map(|(t, n, key, data)| el(0xA3, &[&[0x81 + *n as u8][..], &((t - start) as i16).to_be_bytes(), &[*key], data].concat())).collect();
-        starts.push((start as u64, clusters.len() as u64));
+        // (An index names only places where decoding can begin.)
+        if part[0].2 != 0 {
+            starts.push((start as u64, clusters.len() as u64));
+        }
         let mut cluster = el(0x1F43_B675, &[num(0xE7, start as u64), blocks].concat());
         if long == 0. {
             cluster[5..12].fill(0xFF);

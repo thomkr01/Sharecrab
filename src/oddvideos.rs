@@ -264,7 +264,19 @@ fn a_part_with_vp9_is_copied() {
             assert!((0..3).all(|i| p[i].abs_diff(colour[i]) < 25), "{n}: {p:?}");
         }
     }
-    // They come from one reading of the file, though it has no index.
+    // One that ends early stays at its last picture.
+    let short = file.with_extension("short.mkv");
+    for index in [true, false] {
+        mkv_with(&short, &tracks, 20_000., index);
+        vidtools::sheet(&short, &to, 10, 1).unwrap();
+        let sheet = image::open(&to).unwrap().to_rgb8();
+        for n in 0..10 {
+            let (p, [colour]) = (sheet.get_pixel(6 + n * 326 + 160, 26 + 120), COLOURS[[0, 1].get(n as usize).copied().unwrap_or(2)]);
+            assert!((0..3).all(|i| p[i].abs_diff(colour[i]) < 25), "{index} {n}: {p:?}");
+        }
+    }
+    std::fs::remove_file(short).unwrap();
+    // Later and later pictures come from one reading, though it has no index.
     let (mut frames, mut read) = (crate::frames::Frames::plain(&unsaid).unwrap(), 0);
     for at in [0.5, 3., 4.9] {
         let count = || { read += 1; true };
@@ -805,4 +817,62 @@ fn pictures_get_the_shape_that_is_meant() {
         }
     }
     std::fs::remove_file(file).unwrap();
+}
+
+/// Windows' reader can fail to jump in an MKV after something was read, now and then: it gave an error, or
+/// went on from where it was, which took minutes in a long video.
+#[test]
+fn every_jump_in_an_mkv_is_right() {
+    let _s = mf::Session::start().unwrap();
+    let file = temp("jumps");
+    // Whole pictures only each three seconds; the others say that they are the same.
+    exact_pictures(&file, 64, 64, Kind { one_start: true, ..PLAIN }, &[HD; 90]);
+    let mut tracks = stored(&file, &[]);
+    let one = tracks[0].packets.clone();
+    tracks[0].packets = (0..10).flat_map(|k| one.iter().map(move |p| (p.0 + k * 3000, p.1.clone()))).collect();
+    tracks[0].keys = 90;
+    let mkv = file.with_extension("mkv");
+    mkv_with(&mkv, &tracks, 30_000., true);
+    for round in 0..15 {
+        let mut video = mf::Stills::open(&mkv, false, &Room::default()).unwrap();
+        video.read().unwrap();
+        for (to, key) in [(56, 30), (169, 150), (281, 270), (33, 30), (222, 210)] {
+            video.jump(to * 1_000_000).unwrap();
+            let mut times = std::iter::repeat_with(|| video.read().unwrap().unwrap().1);
+            let first = times.next().unwrap();
+            assert!((first - key * 1_000_000).abs() <= 10_000, "{round}: {first} for {to}");
+            times.find(|t| t + 10_000 >= to * 1_000_000);
+        }
+    }
+    [file, mkv].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+}
+
+/// Every picture of a sheet is as large as the first, with black beside one of another shape.
+#[test]
+fn a_sheet_can_have_pictures_of_many_sizes() {
+    let _s = mf::Session::start().unwrap();
+    let other = [THREE[1], THREE[2], THREE[0]];
+    for sizes in [[(640, 368), (1280, 736)], [(1280, 736), (640, 368)], [(640, 368), (368, 640)]] {
+        let parts = [(sizes[0], &THREE), (sizes[1], &other)].map(|((w, h), colours)| {
+            let file = temp("part");
+            exact_pictures(&file, w, h, PLAIN, &[Look { colours, ..HD }; 60]);
+            file
+        });
+        let file = joined(&parts);
+        let to = file.with_extension("png");
+        vidtools::sheet(&file, &to, 4, 1).unwrap();
+        let sheet = image::open(&to).unwrap().to_rgb8();
+        let (w, h) = ((sheet.width() - 30) / 4, sheet.height() - 32);
+        for n in 0..4u32 {
+            let (is, colours) = (sizes[n as usize / 2], if n < 2 { THREE } else { other });
+            let part = (is.0 * h * 1000 / is.1 / w).min(1000);
+            let at = |x: u32| sheet.get_pixel(6 + n * (w + 6) + w * x / 1000, 26 + h / 2).0;
+            for (x, c) in [20, 500, 980].map(|x| 500 - part / 2 + x * part / 1000).into_iter().zip(colours) {
+                let p = at(x);
+                assert!((0..3).all(|i| p[i].abs_diff(c[i]) < 25), "{sizes:?} {n} {x}: {p:?}");
+            }
+            assert!(part > 990 || [10, 990].iter().all(|x| at(*x) < [25; 3]), "{sizes:?} {n}");
+        }
+        [file, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    }
 }

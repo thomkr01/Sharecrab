@@ -110,9 +110,7 @@ impl Reader {
     unsafe fn starts(&self, stream: u32, head: &[u8]) -> Result<bool> {
         let Ok(mut own) = Own::new(stream, head.to_vec()) else { return Ok(false) };
         // (Windows can't go back to the beginning of an MKV without an index, so another one reads it.)
-        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(self.path.as_os_str()), None)?;
-        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
-        reader.SetStreamSelection(stream, true)?;
+        let reader = self.another(stream)?;
         loop {
             let (mut flags, mut sample) = (0, None);
             reader.ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))?;
@@ -126,8 +124,22 @@ impl Reader {
         }
     }
 
-    unsafe fn start(&self, time: i64) -> Result<()> {
-        self.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &crate::rec_native::mf::position(time))
+    /// Another reader of the same file, for `stream` as it's stored.
+    unsafe fn another(&self, stream: u32) -> Result<IMFSourceReader> {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(self.path.as_os_str()), None)?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        reader.SetStreamSelection(stream, true)?;
+        Ok(reader)
+    }
+
+    /// The stored picture a jump to `time` leads to, with its time. (Another reader looks: one that was
+    /// read from doesn't always jump right, see `Stills`.)
+    pub unsafe fn lands(&self, stream: u32, time: i64) -> Result<(i64, Option<IMFSample>)> {
+        let reader = self.another(stream)?;
+        reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &crate::rec_native::mf::position(time))?;
+        let (mut flags, mut at, mut sample) = (0, 0, None);
+        reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample))?;
+        Ok((at, sample))
     }
 
     /// No more of `stream` is read.
@@ -143,33 +155,32 @@ impl Reader {
 
     /// To the key picture at or before `time`. (Windows can't go anywhere in an MKV without an index, such
     /// as a recording from a browser or one that was cut off. A new reader then stays at the beginning, so
-    /// what's before `time` is read, too.)
-    pub unsafe fn jump(&mut self, time: i64) -> Result<()> {
-        if let Err(why) = self.start(time) {
-            return if !self.begun && crate::rec_native::mf::cannot_jump(&self.reader, time) { Ok(()) } else { Err(why) };
-        }
-        let Some(old) = self.own.take() else { return Ok(()) };
-        // Windows goes to any key picture, but decoding begins only at one that nothing after it looks
-        // back over. So it's looked for further back, at last from the beginning.
-        let (mut from, mut back) = (time, 20_000_000);
-        while from > 0 {
-            let (mut flags, mut sample) = (0, None);
-            self.reader.ReadSample(old.stream, 0, None, Some(&mut flags), None, Some(&mut sample))?;
-            let data = sample.as_ref().map(|s| bytes(s)).transpose()?.unwrap_or_default();
-            if !units(&data).any(|u| u.first().is_some_and(|b| b & 0x1F == 5)) {
+    /// what's before `time` is read, too.) Gives the time it asked Windows for.
+    pub unsafe fn jump(&mut self, time: i64) -> Result<i64> {
+        let mut from = time;
+        if let Some(own) = &self.own {
+            // Windows goes to any key picture, but decoding begins only at one that nothing after it looks
+            // back over. So it's looked for further back, at last from the beginning.
+            let mut back = 20_000_000;
+            while from > 0 {
+                let Ok((_, sample)) = self.lands(own.stream, from) else { break };
+                let data = sample.as_ref().map(|s| bytes(s)).transpose()?.unwrap_or_default();
+                if units(&data).any(|u| u.first().is_some_and(|b| b & 0x1F == 5)) {
+                    break;
+                }
                 from = (from - back).max(0);
                 back *= 4;
-                self.start(from)?;
-                continue;
             }
-            self.start(from)?;
-            break;
         }
+        if let Err(why) = self.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &crate::rec_native::mf::position(from)) {
+            return if !self.begun && crate::rec_native::mf::cannot_jump(&self.reader, time) { Ok(0) } else { Err(why) };
+        }
+        let Some(old) = self.own.take() else { return Ok(from) };
         let size = old.size;
         let own = Own::new(old.stream, old.head).map_err(|why| windows::core::Error::new(MF_E_INVALID_STREAM_DATA, why))?;
         // (The size that was last read, so that another one is said.)
         self.own = Some(Own { size, ..own });
-        Ok(())
+        Ok(from)
     }
 
     /// The next sample of `stream` (it can be any): its stream, flags and time.
