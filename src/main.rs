@@ -221,7 +221,7 @@ fn main() -> Ended {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--view")) {
         if let Some(path) = std::env::args_os().nth(2) {
             let more = |i| std::env::args_os().nth(i).and_then(|a| a.into_string().ok()).unwrap_or_default();
-            viewer::run(PathBuf::from(path), more(3).parse().ok(), &more(4));
+            viewer::run(PathBuf::from(path), more(3).parse().ok(), &more(4), more(5) == viewer::FULL);
         }
         return Ok(());
     }
@@ -231,7 +231,7 @@ fn main() -> Ended {
     // A file manager can also launch an executable directly with a single file argument.
     if std::env::args_os().len() == 2 {
         if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| viewer::known(p)) {
-            viewer::run(path, None, "");
+            viewer::run(path, None, "", false);
             return Ok(());
         }
     }

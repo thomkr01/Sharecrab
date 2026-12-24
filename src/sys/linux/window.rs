@@ -5,7 +5,7 @@
 use crate::capture::Rect;
 use crate::icons::{icon, pal, text};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
-use gpui::{div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
+use gpui::{div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
 use raw_window_handle::RawWindowHandle;
 pub use sharecrab_linux::windows::Keyboard as Keys;
 use sharecrab_linux::windows::Presses;
@@ -67,8 +67,7 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
         let opened = opened.clone();
         let made = cx.update(|cx| {
             let mut options = for_desktop(options(cx));
-            // (In the middle again: GPUI doesn't know where in the screen an X11 desktop has put a window.)
-            let middle = |b: Bounds<gpui::Pixels>, cx: &App| Bounds::centered(None, b.size, cx);
+            let middle = |b: Bounds<Pixels>, cx: &App| Bounds::centered(None, b.size, cx);
             match bounds {
                 Some(WindowBounds::Maximized(b)) => options.window_bounds = Some(WindowBounds::Maximized(middle(b, cx))),
                 Some(b) => options.window_bounds = Some(WindowBounds::Windowed(middle(b.get_bounds(), cx))),
@@ -90,7 +89,15 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
                 Ok(window) => {
                     let _ = window.update(cx, |_, window, _| {
                         window.activate_window();
-                        window.on_next_frame(|_, _| ask_for_hotkeys());
+                        // (An X11 desktop chooses the place of a new window itself. A Wayland one never lets a
+                        // window choose.)
+                        let back = bounds.filter(|_| super::over::knows_pointer());
+                        window.on_next_frame(move |window, cx| {
+                            if let Some(WindowBounds::Windowed(place)) = back {
+                                set_place(window, place, cx);
+                            }
+                            ask_for_hotkeys();
+                        });
                     });
                 }
                 Err(e) => {
@@ -137,7 +144,7 @@ pub fn main_place() -> Option<Vec<f32>> {
     Some(vec![at.origin.x.into(), at.origin.y.into(), at.size.width.into(), at.size.height.into(), f32::from(full)])
 }
 
-/// The main window opens in the size that `main_place` found.
+/// The main window opens in the size that `main_place` found, and on X11 in its place.
 pub fn open_at(at: &[f32]) {
     let bounds = Bounds::new(point(px(at[0]), px(at[1])), size(px(at[2]), px(at[3])));
     MAIN_PLACE.set(Some(if at[4] == 1.0 { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }));
@@ -235,6 +242,35 @@ pub fn raise_window(hwnd: isize) {
         }
         with(hwnd, cx, |window, _| window.activate_window());
     });
+}
+
+pub fn resize(hwnd: isize, (w, h): (f32, f32)) {
+    later(move |cx| with(hwnd, cx, |window, _| window.resize(size(px(w), px(h)))));
+}
+
+/// Give a window this size, and on X11 this place.
+pub fn put(hwnd: isize, place: Bounds<Pixels>) {
+    later(move |cx| {
+        with(hwnd, cx, |window, cx| {
+            if super::over::knows_pointer() {
+                set_place(window, place, cx);
+            } else {
+                window.resize(place.size);
+            }
+        })
+    });
+}
+
+/// Let the window fill its screen.
+pub fn fill(hwnd: isize) {
+    later(move |cx| with(hwnd, cx, |window, _| window.toggle_fullscreen()));
+}
+
+/// (Not on a screen that is gone.)
+fn set_place(window: &mut Window, place: Bounds<Pixels>, cx: &App) {
+    if cx.displays().iter().any(|screen| screen.bounds().contains(&place.center())) {
+        window.set_bounds(place, None);
+    }
 }
 
 /// (It came up when it was made.)
@@ -450,7 +486,7 @@ impl Drop for Until {
 }
 
 /// Waits for a press of a mouse button that isn't in this place. False: it can't be seen.
-pub async fn pressed_outside(place: gpui::Bounds<gpui::Pixels>, scale: f32) -> bool {
+pub async fn pressed_outside(place: gpui::Bounds<Pixels>, scale: f32) -> bool {
     let seen = |e: &sharecrab_linux::Error| crate::applog::line(&format!("Error: clicks beside the menu aren't seen: {e:#}"));
     let Ok(presses) = Presses::watch().map(Arc::new).inspect_err(seen) else { return false };
     let _until = Until(presses.clone());

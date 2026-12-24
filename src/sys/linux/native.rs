@@ -158,6 +158,21 @@ pub fn edit_in_running(_: &Path) -> bool {
     HANDED_OVER.load(Ordering::SeqCst)
 }
 
+/// Have the running Sharecrab keep this in its settings. False when none is running.
+pub fn format_to_running(name: &str) -> bool {
+    // (The viewer itself holds no name, and a claim that is let go at once stops nobody.)
+    matches!(instance::claim(NAMES[NAME], &[EDITOR_FORMAT.into(), name.into()], |_| {}), Ok(None))
+}
+
+const EDITOR_FORMAT: &str = "--editor-format";
+
+/// Have the running Sharecrab close this window of its own.
+pub fn close_in_running(window: isize) {
+    let _ = instance::claim(NAMES[NAME], &[CLOSE_WINDOW.into(), window.to_string().into()], |_| {});
+}
+
+const CLOSE_WINDOW: &str = "--close-window";
+
 /// The installed Sharecrab runs.
 pub fn installed_runs() -> bool {
     held(NAMES[1])
@@ -191,6 +206,17 @@ fn started_again(args: &[String]) {
     } else if let Some(p) = args.iter().position(|a| a == "--edit").and_then(|i| args.get(i + 1)) {
         if let Some(shared) = SHARED.get() {
             shared.send(Event::EditFile(p.into()));
+        }
+    } else if let Some(format) = args.iter().position(|a| a == EDITOR_FORMAT).and_then(|i| args.get(i + 1)) {
+        if let Some(shared) = SHARED.get() {
+            if let Ok(mut s) = shared.settings.lock() {
+                s.editor_format = format.clone();
+            }
+            shared.settings().save();
+        }
+    } else if let Some(window) = args.iter().position(|a| a == CLOSE_WINDOW).and_then(|i| args.get(i + 1)) {
+        if let Ok(window) = window.parse() {
+            window::later(move |cx| window::close_asked(window, cx));
         }
     } else if !args.iter().any(|a| a == "--minimized" || a == "--tray") {
         ask(Ask::ShowMain);
@@ -772,7 +798,9 @@ pub fn take_center_next() -> bool {
 pub fn place_of(_: isize) -> Option<Vec<f32>> {
     window::main_place()
 }
-pub fn as_card(_: isize, _: (f32, f32)) {}
+pub fn as_card(hwnd: isize, size: (f32, f32)) {
+    window::resize(hwnd, size);
+}
 
 pub fn drag_window(hwnd: isize) {
     window::drag_pin(hwnd);

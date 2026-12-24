@@ -1225,7 +1225,6 @@ impl Settings {
     /// From the viewer. The running Sharecrab writes the settings it holds, so it's told; without
     /// one, the file is written here.
     pub fn keep_editor_format(name: &str) {
-        #[cfg(windows)]
         if crate::native::format_to_running(name) {
             return;
         }

@@ -1153,8 +1153,9 @@ pub(crate) mod viewer {
 
     /// In a program of its own, in the place of the viewer window `instead` when there is one.
     /// `instead`: the window it takes the place of, and that one's place from before it filled the screen.
-    fn launch(path: &Path, instead: Option<(isize, Place)>) -> std::io::Result<std::process::Child> {
-        let instead = instead.map(|(w, p)| [w.to_string(), p.map(|n| n.to_string()).join(",")]);
+    /// Then whether it fills the screen.
+    fn launch(path: &Path, instead: Option<(isize, Place, bool)>) -> std::io::Result<std::process::Child> {
+        let instead = instead.map(|(w, p, full)| [w.to_string(), p.map(|n| n.to_string()).join(","), if full { FULL.into() } else { String::new() }]);
         crate::sys::files::own_program()
             .and_then(|exe| std::process::Command::new(exe).arg("--view").arg(path).args(instead.into_iter().flatten()).spawn())
     }
@@ -2016,6 +2017,8 @@ pub(crate) mod viewer {
 
     pub const SIZE: (f32, f32) = (960., 640.);
     pub const LEAST: (f32, f32) = (600., 390.);
+    /// The window whose place another program's takes fills the screen.
+    pub const FULL: &str = "full";
 
     pub const TITLE_END: &str = " — Sharecrab Viewer";
 
@@ -2081,7 +2084,9 @@ pub(crate) mod viewer {
             window.set_window_title(&title(&path));
             // It takes this window's place, and closes it once it's there.
             if self.here && path.is_file() && plays(&path) {
-                if let Ok(mut other) = launch(&path, Some((crate::ui::hwnd_of(window), self.place))) {
+                let full = window.is_fullscreen();
+                let place = if full { self.place } else { place_now(window) };
+                if let Ok(mut other) = launch(&path, Some((crate::ui::hwnd_of(window), place, full))) {
                     self.leaving = true;
                     cx.spawn_in(window, async move |this, cx| {
                         cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
@@ -2622,7 +2627,7 @@ pub(crate) mod viewer {
                 return;
             }
             if !window.is_fullscreen() {
-                self.place = place_now(crate::ui::hwnd_of(window));
+                self.place = place_now(window);
             }
             window.toggle_fullscreen();
         }
@@ -3056,7 +3061,7 @@ pub(crate) mod viewer {
     }
 
     /// The viewer as a program of its own, in the place of the viewer window `instead` if given.
-    pub fn run(path: PathBuf, instead: Option<isize>, before: &str) {
+    pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
         let mut before = before.split(',').map(|n| n.parse().unwrap_or(0));
         let before: Place = std::array::from_fn(|_| before.next().unwrap_or(0));
         let path = std::path::absolute(&path).unwrap_or(path);
@@ -3087,7 +3092,7 @@ pub(crate) mod viewer {
                 let Ok(made) = made else { return cx.update(|cx| cx.quit()) };
                 match (instead, made.update(cx, |_, window, _| crate::ui::hwnd_of(window))) {
                     (Some(old), Ok(new)) => {
-                        if take_place(new, old, before) {
+                        if take_place(new, old, before, full) {
                             let _ = made.update(cx, |_, window, _| window.toggle_fullscreen());
                         }
                     }
