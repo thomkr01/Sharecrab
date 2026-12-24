@@ -127,6 +127,17 @@ With notifications enabled, stopping a recording shows **Click to open when read
 A click waits for successful encoding and metadata cleanup. The saved-file notification
 still appears on completion.
 
+### One window on GNOME
+
+GNOME does not tell a program which windows are open. When you capture or record a window there, GNOME
+shows its own list, and you choose the window. Sharecrab gets only that window, without what lies over it.
+
+Turn on **Settings › Capture › Let Sharecrab see your windows** to skip that list. This adds a small
+extension to GNOME, and you sign out and in again once. Then the active window, the list of windows, the window
+inspector and fullscreen games work as on other desktops, and a click in the area picker takes a window.
+The extension answers only Sharecrab and sends nothing anywhere. It goes when you turn it off or remove
+Sharecrab. If Sharecrab came from a package of your distribution, turn it off before you remove the package.
+
 ### Replay
 
 Replay keeps the last 15 seconds, 30 seconds or 1 minute of your main screen, with the sound that the

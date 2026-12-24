@@ -1,5 +1,5 @@
 //! The picture of one window by itself: without what lies over it, and without what shows behind its
-//! round corners. On X11 a compositor keeps such a picture of each window. Sway films them.
+//! round corners. On X11 a compositor keeps such a picture of each window. Sway and GNOME film them.
 
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
@@ -11,7 +11,7 @@ use x11rb::protocol::{
 };
 use x11rb::rust_connection::RustConnection;
 
-use super::{Session, film, session, windows::Desktop, x11};
+use super::{Session, film, gnome, pixels, session, windows::Desktop, x11};
 use crate::Place;
 
 /// How far from a corner a window can be round, for each dot of an inch that the scale has.
@@ -21,17 +21,30 @@ const ROUND: f64 = 24.;
 pub fn can() -> bool {
     match session() {
         Some(Session::X11) => true,
-        Some(Session::Wayland) => film::sees_windows(),
+        Some(Session::Wayland) => film::sees_windows() || gnome::is_on(),
         None => false,
     }
 }
 
-/// The part of the window with this id that lies at `place`, on Sway all of its inside, with the pointer
+/// The part of the window with this id that lies at `place`, on Wayland all of it, with the pointer
 /// if `pointer`. `None`: the desktop has no picture of it alone, or the window is see-through and belongs
 /// to what is behind it.
 pub fn picture(id: &str, place: Place, pointer: bool) -> Result<Option<RgbaImage>> {
     if session() == Some(Session::Wayland) {
-        return film::of_window_once(id, pointer);
+        let Some(mut picture) = film::of_window_once(id, pointer)? else {
+            return Ok(None);
+        };
+        if gnome::is_on() {
+            // (The film can be finer than the units of the desktop.)
+            let scale = f64::from(picture.width()) / f64::from(place.width.max(1));
+            // GNOME makes the edges soft when it draws the window finer than its program did.
+            let soft = if scale > 1. { 2 } else { 0 };
+            if !only_round(&picture, (ROUND * scale.max(1.)) as u32, soft) {
+                return Ok(None);
+            }
+            pixels::whole(&mut picture);
+        }
+        return Ok(Some(picture));
     }
     let Some((connection, frame)) = kept(id)? else {
         return Ok(None);
@@ -45,7 +58,7 @@ pub fn picture(id: &str, place: Place, pointer: bool) -> Result<Option<RgbaImage
     };
     let (mut picture, clear) = x11::read(&connection, kept, inside)?;
     if clear {
-        whole(&mut picture);
+        pixels::whole(&mut picture);
     }
     // What the shape leaves out isn't the window.
     if connection
@@ -71,7 +84,7 @@ pub fn picture(id: &str, place: Place, pointer: bool) -> Result<Option<RgbaImage
         }
     }
     let round = (ROUND * x11::scale(&connection)) as u32;
-    if !only_round(&picture, round) {
+    if !only_round(&picture, round, 0) {
         return Ok(None);
     }
     if pointer {
@@ -117,26 +130,15 @@ fn clip(at: i32, length: u16, all: u32) -> std::ops::Range<usize> {
     at.clamp(0, end) as usize..end as usize
 }
 
-/// X11 keeps the colours of see-through pixels darkened.
-fn whole(picture: &mut RgbaImage) {
-    for pixel in picture
-        .pixels_mut()
-        .filter(|pixel| (1..255).contains(&pixel[3]))
-    {
-        let alpha = u32::from(pixel[3]);
-        for colour in &mut pixel.0[..3] {
-            *colour = ((u32::from(*colour) * 255 + alpha / 2) / alpha).min(255) as u8;
-        }
-    }
-}
-
-/// Whether at most the corners are see-through.
-fn only_round(picture: &RgbaImage, round: u32) -> bool {
+/// Whether at most the corners are see-through, and this many `soft` rows of dots along the edges.
+fn only_round(picture: &RgbaImage, round: u32, soft: u32) -> bool {
     let (width, height) = picture.dimensions();
+    let edge = |at: u32, all: u32| at < soft || at + soft >= all;
     let near = |at: u32, all: u32| at < round || at + round >= all;
-    picture
-        .enumerate_pixels()
-        .all(|(x, y, pixel)| pixel[3] == 255 || near(x, width) && near(y, height))
+    picture.enumerate_pixels().all(|(x, y, pixel)| {
+        let corner = near(x, width) && near(y, height);
+        pixel[3] == 255 || corner || edge(x, width) || edge(y, height)
+    })
 }
 
 #[cfg(test)]
@@ -148,11 +150,14 @@ mod tests {
     #[test]
     fn only_corners_may_be_see_through() {
         let mut picture = RgbaImage::from_pixel(100, 80, Rgba([10, 20, 30, 255]));
-        assert!(only_round(&picture, 10));
+        assert!(only_round(&picture, 10, 0));
         picture.put_pixel(99, 0, Rgba([0; 4]));
-        assert!(only_round(&picture, 10));
+        assert!(only_round(&picture, 10, 0));
         picture.put_pixel(50, 0, Rgba([10, 20, 30, 200]));
-        assert!(!only_round(&picture, 10));
+        assert!(!only_round(&picture, 10, 0));
+        assert!(only_round(&picture, 10, 1));
+        picture.put_pixel(50, 1, Rgba([10, 20, 30, 200]));
+        assert!(!only_round(&picture, 10, 1));
     }
 
     #[test]
@@ -161,12 +166,5 @@ mod tests {
         assert_eq!(clip(4, 3, 10), 4..7);
         assert_eq!(clip(-9, 3, 10), 0..0);
         assert_eq!(clip(12, 3, 10), 10..10);
-    }
-
-    #[test]
-    fn colours_come_back() {
-        let mut picture = RgbaImage::from_pixel(1, 1, Rgba([64, 128, 0, 128]));
-        whole(&mut picture);
-        assert_eq!(picture.get_pixel(0, 0).0, [128, 255, 0, 128]);
     }
 }

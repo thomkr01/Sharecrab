@@ -43,7 +43,7 @@ pub fn lines(now: Now, hotkeys: &[Hotkey]) -> Vec<Vec<Line>> {
     let capture = vec![
         line(Action::Region, "Capture region"),
         line(Action::Fullscreen, "Capture entire screen"),
-        line(Action::ActiveWindow, "Capture active window"),
+        line(Action::ActiveWindow, Action::ActiveWindow.label()),
         line(Action::LastRegion, "Capture last region"),
         line(Action::Ocr, "Capture text (OCR)"),
         line(Action::ColorPicker, "Screen colour picker"),

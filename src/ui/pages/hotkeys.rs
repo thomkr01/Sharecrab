@@ -35,7 +35,7 @@ pub(super) fn print_screen_card(cx: &Context<App>) -> Div {
 pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Context<App>) -> Div {
     #[cfg(target_os = "linux")]
     if let Some((why, commands)) = crate::sys::key_commands() {
-        return commands_panel(why, commands);
+        return commands_panel(why, &commands);
     }
     let taken = (!problems.is_empty()).then(|| {
         col()

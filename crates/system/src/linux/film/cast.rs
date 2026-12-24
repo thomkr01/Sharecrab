@@ -15,7 +15,10 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use ashpd::desktop::screencast::CursorMode;
-use image::RgbaImage;
+use image::{
+    RgbaImage,
+    imageops::{FilterType, resize},
+};
 use pipewire::{
     channel,
     context::ContextRc,
@@ -38,7 +41,7 @@ use pipewire::{
 };
 use rustix::time::{ClockId, clock_gettime};
 
-use super::{Film, Memory, Order, Pointer, Reads, x11};
+use super::{Film, Memory, Order, Pointer, Reads, window::Changing, x11};
 use crate::{
     NoPicture, Picture, Place, Screen,
     system::{cast, pixels, wayland},
@@ -85,8 +88,10 @@ pub fn films(screens: &[Screen], pointer: Pointer, called_off: &AtomicBool) -> R
             shown,
             pointing: pointing.as_ref().map(|(shown, running)| Pointing {
                 shown: shown[index].clone(),
-                _running: running.clone(),
+                running: running.clone(),
             }),
+            draws: false,
+            finer: 1.,
             _running: running.clone(),
         })
     });
@@ -121,7 +126,9 @@ pub fn pointed(screens: &[Screen], pointer: bool) -> Result<Option<Picture>> {
         let state = shown.state();
         let mut image = state.picture()?;
         if let (true, Some(at), Some(look)) = (pointer, state.pointer, &state.look) {
-            look.draw(at, &mut image).context("the pointer")?;
+            let stride = image.width() as usize * 4;
+            look.draw(at, image.dimensions(), &mut image, stride)
+                .context("the pointer")?;
         }
         image
     } else {
@@ -156,9 +163,22 @@ fn start(
     };
     let nodes: Vec<u32> = screens.iter().map(node).collect::<Result<_>>()?;
     let shown: Vec<_> = nodes.iter().map(|_| Arc::new(Shown::default())).collect();
-    let told = pointer == CursorMode::METADATA;
-    let running = listening(Some(shared), nodes, told, shown.clone())?;
+    let wanted = Wanted {
+        pointer: pointer == CursorMode::METADATA,
+        window: false,
+    };
+    let running = listening(Some(shared), nodes, wanted, shown.clone())?;
     Ok((shown, running))
+}
+
+/// What a stream has beside its pictures.
+#[derive(Clone, Copy, Default)]
+struct Wanted {
+    /// The place of the pointer.
+    pointer: bool,
+    /// It shows one window by itself: its pictures have see-through places, and the window fills only a
+    /// part of them, which changes with the window.
+    window: bool,
 }
 
 /// Takes in the pictures of these streams on a thread of its own. Without `shared`, they are streams
@@ -166,12 +186,12 @@ fn start(
 fn listening(
     shared: Option<cast::Shared>,
     nodes: Vec<u32>,
-    told: bool,
+    wanted: Wanted,
     shown: Vec<Arc<Shown>>,
 ) -> Result<Arc<Running>> {
     let (stop, stopped) = channel::channel();
     let thread = thread::Builder::new().name("film".into()).spawn(move || {
-        if let Err(error) = run(shared, &nodes, told, &shown, stopped) {
+        if let Err(error) = run(shared, &nodes, wanted, &shown, stopped) {
             shown.iter().for_each(|shown| shown.end(&error));
         }
     })?;
@@ -185,13 +205,18 @@ fn listening(
 pub struct Cast {
     shown: Arc<Shown>,
     pointing: Option<Pointing>,
+    /// The pointer is drawn here, as it is not in the pictures.
+    draws: bool,
+    /// How much finer the pictures are than what the desktop tells beside them.
+    finer: f64,
     _running: Arc<Running>,
 }
 
 /// Tells the place of the pointer.
+#[derive(Clone)]
 struct Pointing {
     shown: Arc<Shown>,
-    _running: Arc<Running>,
+    running: Arc<Running>,
 }
 
 impl Cast {
@@ -202,12 +227,58 @@ impl Cast {
             news: Some(Box::new(news)),
             ..Default::default()
         });
-        let running = listening(None, vec![node], false, vec![shown.clone()])?;
+        let running = listening(None, vec![node], Wanted::default(), vec![shown.clone()])?;
         Ok(Self {
             shown,
             pointing: None,
+            draws: false,
+            finer: 1.,
             _running: running,
         })
+    }
+
+    /// The film of one window by itself, in the corner of a larger picture. `pointing` is one more sharing
+    /// of it, which tells where the pointer is. `draws`: the film has no pointer and gets it here; without
+    /// `pointing`, it tells the pointer itself.
+    pub fn of_window(
+        (node, shared): (u32, cast::Shared),
+        pointing: Option<(u32, cast::Shared)>,
+        draws: bool,
+    ) -> Result<Self> {
+        let one = |node, shared, pointer| {
+            let shown = Arc::new(Shown::default());
+            let wanted = Wanted {
+                pointer,
+                window: true,
+            };
+            let running = listening(Some(shared), vec![node], wanted, vec![shown.clone()])?;
+            anyhow::Ok(Pointing { shown, running })
+        };
+        let film = one(node, shared, draws && pointing.is_none())?;
+        film.shown.wait(Instant::now() + LONGEST_WAIT)?;
+        let pointing = match pointing {
+            Some((node, shared)) => one(node, shared, true)
+                .inspect_err(|error| log::warn!("no place of the pointer: {error:#}"))
+                .ok(),
+            None => draws.then(|| film.clone()),
+        };
+        Ok(Self {
+            shown: film.shown,
+            pointing,
+            draws,
+            finer: 1.,
+            _running: film.running,
+        })
+    }
+
+    /// The size of the window as the desktop told it beside the last picture.
+    pub fn told(&self) -> Option<(u32, u32)> {
+        self.shown.state().window
+    }
+
+    /// Says how much finer the pictures are than the told size.
+    pub fn set_finer(&mut self, finer: f64) {
+        self.finer = finer;
     }
 
     /// The size of the newest picture, if there is one yet. An error means that the film has ended.
@@ -225,6 +296,13 @@ impl Cast {
     }
 }
 
+impl Changing for Cast {
+    fn size(&self) -> (u32, u32) {
+        let state = self.shown.state();
+        state.newest.as_ref().map_or((0, 0), |newest| newest.size)
+    }
+}
+
 impl Film for Cast {
     fn look(&mut self) -> Result<Option<Instant>> {
         let mut state = self.shown.state();
@@ -232,10 +310,19 @@ impl Film for Cast {
             bail!("the shared screen ended: {why}");
         }
         // (None while it changes its form.)
-        Ok(state.new.take())
+        let new = state.new.take();
+        drop(state);
+        let pointing = self.pointing.as_ref().filter(|_| self.draws);
+        let moved = pointing.and_then(|pointing| pointing.shown.state().moved.take());
+        Ok(new.max(moved))
     }
 
     fn hold(&mut self, part: Place, then: Reads) -> Result<()> {
+        let pointer = self.pointer().filter(|_| self.draws);
+        let pointer = pointer.and_then(|(at, _)| {
+            let look = self.pointing.as_ref()?.shown.state().look.clone()?;
+            Some((at, look.blue_first(self.finer)?))
+        });
         let state = self.shown.state();
         let newest = state.newest()?;
         let (width, height) = newest.size;
@@ -247,14 +334,24 @@ impl Film for Cast {
         };
         ensure!(part.is_in(&whole), "the part is outside the screen");
         let memory = newest.memory();
-        then(&|part, into, stride| memory.copy(part, into, stride))
+        then(&|part, into, stride| {
+            memory.copy(part, into, stride)?;
+            let Some((at, look)) = &pointer else {
+                return Ok(());
+            };
+            let at = (at.0 - part.x, at.1 - part.y);
+            let size = (part.width, part.height);
+            look.draw(at, size, into, stride).context("the pointer")
+        })
     }
 
     fn pointer(&self) -> Option<((i32, i32), bool)> {
         let state = self.pointing.as_ref()?.shown.state();
         // (Its sharing can end alone.)
         let told = state.ended.is_none() && state.has_tip();
-        state.pointer.filter(|_| told).map(|at| (at, false))
+        let here = |at: i32| (f64::from(at) * self.finer).round() as i32;
+        let at = state.pointer.filter(|_| told)?;
+        Some(((here(at.0), here(at.1)), false))
     }
 }
 
@@ -289,8 +386,12 @@ struct State {
     /// Told once.
     new: Option<Instant>,
     size: Option<(u32, u32)>,
+    /// The size of the window, as the desktop said last.
+    window: Option<(u32, u32)>,
     /// Where the pointer is, if it is on this screen and the desktop was asked to tell it.
     pointer: Option<(i32, i32)>,
+    /// When the pointer moved or changed its look. Told once.
+    moved: Option<Instant>,
     /// How the pointer looks, which is told only when it changes.
     look: Option<Look>,
     ended: Option<String>,
@@ -408,6 +509,27 @@ impl Newest {
     }
 }
 
+/// The size of the window, if the desktop writes it beside the picture. (GNOME's is wrong for pictures
+/// in plain memory: they are finer than it says on a screen with a scale like 1.25.)
+///
+/// # Safety
+/// `buffer` was just taken from its stream.
+unsafe fn window_in(buffer: *mut pw_buffer) -> Option<(u32, u32)> {
+    // SAFETY: the function looks for a part of this size and kind.
+    let region = unsafe {
+        spa_sys::spa_buffer_find_meta_data(
+            (*buffer).buffer,
+            spa_sys::SPA_META_VideoCrop,
+            size_of::<spa_sys::spa_meta_region>(),
+        )
+        .cast::<spa_sys::spa_meta_region>()
+        .as_ref()?
+        .region
+    };
+    let size = (region.size.width, region.size.height);
+    (size.0 > 0 && size.1 > 0).then_some(size)
+}
+
 /// When a picture was made, which the desktop writes beside it.
 ///
 /// # Safety
@@ -492,16 +614,40 @@ impl Look {
         })
     }
 
-    /// Lays it over the picture, with its tip `at` this dot.
-    fn draw(&self, at: (i32, i32), image: &mut RgbaImage) -> Option<()> {
-        let size = (
-            self.size.0 as usize,
-            image.width() as i32,
-            image.height() as i32,
-        );
+    /// Lays it over the picture of this size, with its tip `at` this dot.
+    fn draw(
+        &self,
+        at: (i32, i32),
+        (width, height): (u32, u32),
+        into: &mut [u8],
+        stride: usize,
+    ) -> Option<()> {
+        let size = (self.size.0 as usize, width as i32, height as i32);
         let corner = (at.0 - self.tip.0, at.1 - self.tip.1);
-        let stride = image.width() as usize * 4;
-        x11::draw(&self.dots, size, corner, image, stride)
+        x11::draw(&self.dots, size, corner, into, stride)
+    }
+
+    /// For a picture with blue first that is this much finer.
+    fn blue_first(&self, finer: f64) -> Option<Self> {
+        let bytes = self.dots.iter().flat_map(|dot| {
+            let [red, green, blue, cover] = dot.to_le_bytes();
+            [blue, green, red, cover]
+        });
+        let mut picture = RgbaImage::from_raw(self.size.0, self.size.1, bytes.collect())?;
+        let long = |length: f64| (length * finer).round();
+        if finer != 1. && !self.dots.is_empty() {
+            let size = (long(self.size.0.into()), long(self.size.1.into()));
+            picture = resize(&picture, size.0 as u32, size.1 as u32, FilterType::Triangle);
+        }
+        let dots = picture.pixels().map(|dot| u32::from_le_bytes(dot.0));
+        Some(Self {
+            dots: dots.collect(),
+            size: picture.dimensions(),
+            tip: (
+                long(self.tip.0.into()) as i32,
+                long(self.tip.1.into()) as i32,
+            ),
+        })
     }
 }
 
@@ -538,15 +684,15 @@ unsafe fn pointer_beside(buffer: *mut pw_buffer) -> Option<(Option<(i32, i32)>, 
 fn run(
     shared: Option<cast::Shared>,
     nodes: &[u32],
-    told: bool,
+    wanted: Wanted,
     shown: &[Arc<Shown>],
     stopped: channel::Receiver<()>,
 ) -> Result<()> {
     pipewire::init();
     let main_loop = MainLoopRc::new(None)?;
     let context = ContextRc::new(&main_loop, None)?;
-    let core = match &shared {
-        Some(shared) => context.connect_fd_rc(shared.remote.try_clone()?, None)?,
+    let core = match shared.as_ref().and_then(|shared| shared.remote.as_ref()) {
+        Some(remote) => context.connect_fd_rc(remote.try_clone()?, None)?,
         None => context.connect_rc(None)?,
     };
     let _stopped = stopped.attach(main_loop.loop_(), {
@@ -556,7 +702,7 @@ fn run(
     let listening: Result<Vec<_>> = nodes
         .iter()
         .zip(shown)
-        .map(|(node, shown)| listen(&core, *node, told, shown.clone()))
+        .map(|(node, shown)| listen(&core, *node, wanted, shown.clone()))
         .collect();
     let listening = listening?;
     main_loop.run();
@@ -570,8 +716,7 @@ fn run(
 /// The listener has to go before its stream, and a tuple is dropped in order.
 type Listening = (StreamListener<VideoInfoRaw>, StreamRc);
 
-/// `told`: the desktop tells the pointer beside the pictures.
-fn listen(core: &CoreRc, node: u32, told: bool, shown: Arc<Shown>) -> Result<Listening> {
+fn listen(core: &CoreRc, node: u32, wanted: Wanted, shown: Arc<Shown>) -> Result<Listening> {
     let kind = properties! {
         *keys::MEDIA_TYPE => "Video",
         *keys::MEDIA_CATEGORY => "Capture",
@@ -600,7 +745,7 @@ fn listen(core: &CoreRc, node: u32, told: bool, shown: Arc<Shown>) -> Result<Lis
                 {
                     let size = (format.size().width, format.size().height);
                     let first = *shown.state().size.get_or_insert(size);
-                    if first != size {
+                    if first != size && !wanted.window {
                         shown.end(&anyhow!("it has another size now"));
                     }
                 }
@@ -613,14 +758,19 @@ fn listen(core: &CoreRc, node: u32, told: bool, shown: Arc<Shown>) -> Result<Lis
                 newest.take_if(|newest| newest.buffer == buffer);
             }
         })
-        .process(move |stream, format| take(stream, format, &shown))
+        .process(move |stream, format| take(stream, format, &shown, wanted))
         .register()?;
     let times = Value::Int(size_of::<spa_sys::spa_meta_header>() as i32);
-    let mut wanted = vec![wanted_format()?, beside(spa_sys::SPA_META_Header, times)?];
-    if told {
-        wanted.push(beside(spa_sys::SPA_META_Cursor, pointer_sizes())?);
+    let format = wanted_format(wanted.window)?;
+    let mut asked = vec![format, beside(spa_sys::SPA_META_Header, times)?];
+    if wanted.pointer {
+        asked.push(beside(spa_sys::SPA_META_Cursor, pointer_sizes())?);
     }
-    let wanted = wanted.iter().map(|bytes| Pod::from_bytes(bytes));
+    if wanted.window {
+        let part = Value::Int(size_of::<spa_sys::spa_meta_region>() as i32);
+        asked.push(beside(spa_sys::SPA_META_VideoCrop, part)?);
+    }
+    let wanted = asked.iter().map(|bytes| Pod::from_bytes(bytes));
     let wanted: Option<Vec<_>> = wanted.collect();
     let mut wanted = wanted.context("no picture format")?;
     let flags = StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS;
@@ -629,7 +779,7 @@ fn listen(core: &CoreRc, node: u32, told: bool, shown: Arc<Shown>) -> Result<Lis
 }
 
 /// Keeps the newest picture and gives the one before back.
-fn take(stream: &Stream, format: &VideoInfoRaw, shown: &Shown) {
+fn take(stream: &Stream, format: &VideoInfoRaw, shown: &Shown, wanted: Wanted) {
     let order = match format.format() {
         VideoFormat::BGRx | VideoFormat::BGRA => Order::BLUE_FIRST,
         _ => Order::RED_FIRST,
@@ -645,9 +795,15 @@ fn take(stream: &Stream, format: &VideoInfoRaw, shown: &Shown) {
                 break;
             }
             let at = made(buffer);
-            if let Some((at, look)) = pointer_beside(buffer) {
-                state.pointer = at;
+            if let Some((place, look)) = pointer_beside(buffer) {
+                if look.is_some() || state.pointer != place {
+                    state.moved = Some(at);
+                }
+                state.pointer = place;
                 state.look = look.or(state.look.take());
+            }
+            if wanted.window {
+                state.window = window_in(buffer).or(state.window);
             }
             let old = match Newest::of(buffer, size, order) {
                 Some(newest) => {
@@ -665,8 +821,14 @@ fn take(stream: &Stream, format: &VideoInfoRaw, shown: &Shown) {
     shown.tell();
 }
 
-/// Four bytes for a pixel, in the order that the desktops use themselves.
-fn wanted_format() -> Result<Vec<u8>> {
+/// Four bytes for a pixel, in the order that the desktops use themselves. `clear`: with see-through
+/// places, if there are any.
+fn wanted_format(clear: bool) -> Result<Vec<u8>> {
+    let (first, other) = if clear {
+        (VideoFormat::BGRA, VideoFormat::BGRx)
+    } else {
+        (VideoFormat::BGRx, VideoFormat::BGRA)
+    };
     bytes(pod::object!(
         SpaTypes::ObjectParamFormat,
         ParamType::EnumFormat,
@@ -677,9 +839,9 @@ fn wanted_format() -> Result<Vec<u8>> {
             Choice,
             Enum,
             Id,
-            VideoFormat::BGRx,
-            VideoFormat::BGRx,
-            VideoFormat::BGRA,
+            first,
+            first,
+            other,
             VideoFormat::RGBx,
             VideoFormat::RGBA
         ),
@@ -736,7 +898,8 @@ mod tests {
         let look = Look::of(&bytes).unwrap();
         assert_eq!((look.size, look.tip), ((1, 2), (1, 0)));
         let mut image = RgbaImage::new(2, 2);
-        look.draw((1, 0), &mut image).unwrap();
+        look.draw((1, 0), image.dimensions(), &mut image, 8)
+            .unwrap();
         assert_eq!(image.get_pixel(0, 0).0[..3], [1, 2, 3]);
         assert_eq!(image.get_pixel(0, 1).0[..3], [4, 5, 6]);
         // Cut off, it isn't read. Without a picture, nothing is new.

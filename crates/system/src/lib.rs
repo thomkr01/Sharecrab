@@ -12,8 +12,8 @@ compile_error!("this system has no folder yet");
 
 pub use system::{
     alone, around, autostart, backdrop, behind, blur, camera, clipboard, drag, film, folders,
-    front, install, instance, keys, leave, locked, motion, notices, open, outline, print, ring,
-    screens, secrets, sound, trash, tray, viewer, wheel, windows,
+    front, gnome, install, instance, keys, leave, locked, motion, notices, open, outline, print,
+    ring, screens, secrets, sound, trash, tray, viewer, wheel, windows,
 };
 
 /// The name the desktop knows Sharecrab by, on Linux the name of its `.desktop` file.
@@ -234,8 +234,9 @@ pub struct Seen {
     pub parts: Option<usize>,
 }
 
-/// One of a window's states.
+/// Two of a window's states.
 pub const FILLS_SCREEN: &str = "fills its screen";
+pub const ON_TOP: &str = "always on top";
 
 impl Seen {
     /// Without title bar and edges, as a game.
@@ -246,7 +247,7 @@ impl Seen {
 
 impl Seen {
     /// The words for what is so.
-    fn those(states: &[(bool, &'static str)]) -> Vec<&'static str> {
+    pub(crate) fn those(states: &[(bool, &'static str)]) -> Vec<&'static str> {
         let so = states.iter().filter(|state| state.0);
         so.map(|state| state.1).collect()
     }

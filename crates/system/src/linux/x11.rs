@@ -30,8 +30,8 @@ use x11rb::{
 
 use super::{film, front};
 use crate::{
-    APP_ID, Bound, Can, Change, FILLS_SCREEN, Front, Heard, Key, Listening, OtherWindow, Picture,
-    Place, Screen, Seen,
+    APP_ID, Bound, Can, Change, FILLS_SCREEN, Front, Heard, Key, Listening, ON_TOP, OtherWindow,
+    Picture, Place, Screen, Seen,
 };
 
 pub fn connect() -> Result<(RustConnection, Root)> {
@@ -619,7 +619,7 @@ impl Asking {
                     "maximised",
                 ),
                 (is(state_of(Change::Borderless))?, FILLS_SCREEN),
-                (is(state_of(Change::OnTop))?, "always on top"),
+                (is(state_of(Change::OnTop))?, ON_TOP),
                 (is("_NET_WM_STATE_BELOW")?, "always below"),
                 (is("_NET_WM_STATE_SKIP_TASKBAR")?, "not on the taskbar"),
                 (is("_NET_WM_STATE_MODAL")?, "keeps its owner waiting"),

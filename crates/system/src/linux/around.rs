@@ -1,5 +1,6 @@
 //! What is around the person: the windows of all programs with their places, and the pointer. X11
-//! tells both. On Wayland each desktop has a way of its own, and GNOME has none.
+//! tells both. On Wayland each desktop has a way of its own. GNOME has one only with Sharecrab's
+//! extension.
 
 use std::{
     os::unix::net::UnixStream,
@@ -9,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Session, cast, cursor, front, kwin, screens, session, sway, windows, x11};
+use super::{Session, cast, cursor, front, gnome, kwin, screens, session, sway, windows, x11};
 use crate::{Can, Picture, Place, Seen};
 
 /// Who tells where the windows are.
@@ -18,10 +19,17 @@ enum Way {
     X11,
     Sway,
     Kde,
+    /// Only while Sharecrab's extension runs, which the person can switch on and off.
+    Gnome,
 }
 
-/// It is the same as long as the desktop runs, and is asked only once.
 fn way() -> Option<Way> {
+    // (Each frame of a window asks, so neither of the two asks the desktop.)
+    own_way().or_else(|| gnome::is_on().then_some(Way::Gnome))
+}
+
+/// What the desktop has by itself. It is the same as long as it runs, and is asked only once.
+fn own_way() -> Option<Way> {
     static WAY: OnceLock<Option<Way>> = OnceLock::new();
     *WAY.get_or_init(|| match session()? {
         Session::X11 => Some(Way::X11),
@@ -41,7 +49,7 @@ pub fn can() -> Can {
 /// Whether the desktop tells which screen the pointer is on.
 pub fn can_point() -> Can {
     static CAN: OnceLock<bool> = OnceLock::new();
-    if *CAN.get_or_init(|| way().is_some() || cursor::can() || cast::can()) {
+    if way().is_some() || *CAN.get_or_init(|| cursor::can() || cast::can()) {
         Can::Yes
     } else {
         Can::No
@@ -65,6 +73,7 @@ pub fn windows() -> Result<Vec<Seen>> {
         Way::X11 => x11_windows(),
         Way::Sway => sway::windows(),
         Way::Kde => Ok(kwin::look()?.windows),
+        Way::Gnome => gnome::windows(),
     }
 }
 
@@ -101,6 +110,7 @@ fn screen() -> Result<Option<String>> {
     let at = match way() {
         Some(Way::X11) => windows::pointer()?,
         Some(Way::Kde) => return Ok(kwin::look()?.screen),
+        Some(Way::Gnome) => gnome::pointer()?,
         Some(Way::Sway) | None => match cursor::place() {
             Ok(at) => at,
             Err(_) if way() == Some(Way::Sway) => return sway::screen().map(Some),
@@ -126,6 +136,7 @@ pub fn list() -> Result<Vec<(String, String)>> {
         }
         Way::Sway => named(sway::all()?),
         Way::Kde => named(kwin::all()?),
+        Way::Gnome => named(gnome::all()?),
     };
     Ok(all
         .into_iter()
@@ -142,6 +153,7 @@ pub fn raise(id: &str) -> Result<Place> {
         Way::X11 => &x11::raise(id, LONGEST_RAISE)?,
         Way::Sway => sway::raise(id).map(|()| id)?,
         Way::Kde => kwin::raise(id).map(|()| id)?,
+        Way::Gnome => gnome::raise(id).map(|()| id)?,
     };
     let end = Instant::now() + LONGEST_RAISE;
     loop {

@@ -21,12 +21,39 @@ use std::time::{Duration, Instant};
 /// What is to be recorded.
 struct Planned {
     area: Rect,
-    /// This window by itself: what lies over it isn't recorded.
-    window: Option<Seen>,
+    of: Of,
     gif: bool,
     info: NameInfo,
     /// Recording stops by itself after this many seconds (0 = not).
     limit: u64,
+}
+
+enum Of {
+    /// All that is in the area.
+    Screen,
+    /// The window that was there, by itself: what lies over it isn't recorded.
+    Window(Seen),
+    /// A window that the person still has to choose in the desktop's own list.
+    ToChoose,
+    /// The window that they chose. Its film is open already.
+    Chosen,
+}
+
+impl Planned {
+    /// The area on the screens. Where a chosen window is, nobody tells: then it's a point at the lower edge.
+    fn shown(&self) -> Rect {
+        match self.of {
+            Of::Screen | Of::Window(_) => crate::rec_native::recorded_area(self.area),
+            Of::ToChoose | Of::Chosen => nowhere(),
+        }
+    }
+}
+
+/// The point at the lower edge of the first screen, where the recording bar has room above it.
+fn nowhere() -> Rect {
+    let screen = capture::Plane::now().and_then(|plane| plane.rects.first().copied());
+    let on = screen.unwrap_or(Rect { x: 0, y: 0, w: 0, h: 0 });
+    Rect { x: on.x + on.w / 2, y: on.y + on.h, w: 0, h: 0 }
 }
 
 #[derive(Default)]
@@ -78,7 +105,7 @@ pub fn state() -> Option<(Rect, State)> {
     let now = now();
     if let Some((plan, at)) = &now.pending {
         let left = at.saturating_duration_since(Instant::now());
-        return Some((crate::rec_native::recorded_area(plan.area), State { secs: left.as_secs_f64().ceil() as u64, counting_down: true, limit: plan.limit, ..Default::default() }));
+        return Some((plan.shown(), State { secs: left.as_secs_f64().ceil() as u64, counting_down: true, limit: plan.limit, ..Default::default() }));
     }
     let r = now.recording.as_ref()?;
     Some((now.area?, State { secs: r.elapsed().as_secs(), paused: r.paused(), counting_down: false, limit: r.limit, mic: r.microphone() }))
@@ -114,6 +141,17 @@ fn starts(action: Action) -> bool {
 /// Record what an action says. Whether it was one of these.
 pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: NameInfo) -> bool {
     let gif = matches!(action, Action::RecordGif | Action::RecordGifCustomRegion | Action::RecordGifActiveWindow);
+    if crate::sys::chooses_window() && matches!(action, Action::RecordActiveWindow | Action::RecordGifActiveWindow) {
+        {
+            // (Nothing is filmed yet, also not the area of the last recording.)
+            let mut now = now();
+            (now.game, now.starting, now.area) = (false, true, None);
+        }
+        let area = Rect { x: 0, y: 0, w: 0, h: 0 };
+        // (Which program the window is of, the desktop doesn't tell either.)
+        look_after(shared, Some(Planned { area, of: Of::ToChoose, gif, info: NameInfo::default(), limit: settings.record_length_secs as u64 }));
+        return true;
+    }
     let mut window = None;
     let area = match action {
         Action::RecordVideo | Action::RecordGif => native::pick_area(shared, Pick::AreaOrWindow).map(|Picked { area, .. }| {
@@ -140,46 +178,101 @@ pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: N
 /// Record this area now, or after the start delay. `game`: it's the screen of a fullscreen game.
 pub fn begin_with(shared: &Arc<Shared>, settings: &Settings, area: Rect, window: Option<Seen>, gif: bool, info: NameInfo, game: bool) {
     now().game = game;
-    let plan = Planned { area, window, gif, info, limit: settings.record_length_secs as u64 };
-    match settings.record_delay_secs.min(60) as u64 {
-        0 => {
+    let of = window.map_or(Of::Screen, Of::Window);
+    let plan = Planned { area, of, gif, info, limit: settings.record_length_secs as u64 };
+    match delay(settings) {
+        None => {
             now().starting = true;
             look_after(shared, Some(plan));
         }
-        wait => {
-            now().pending = Some((plan, Instant::now() + Duration::from_secs(wait)));
-            shared.send(Event::Recording(true));
+        Some(wait) => {
+            now().pending = Some((plan, Instant::now() + wait));
+            counts_down(shared);
             look_after(shared, None);
-            // (The tip has nothing new, but the menu and the bar do.)
-            native::renew_tray();
         }
     }
 }
 
-fn start(shared: &Arc<Shared>, Planned { mut area, window, gif, info, .. }: Planned) {
+fn delay(settings: &Settings) -> Option<Duration> {
+    let seconds = settings.record_delay_secs.min(60) as u64;
+    (seconds > 0).then(|| Duration::from_secs(seconds))
+}
+
+/// Said once a countdown has begun.
+fn counts_down(shared: &Arc<Shared>) {
+    shared.send(Event::Recording(true));
+    // (The tip has nothing new, but the menu and the bar do.)
+    native::renew_tray();
+}
+
+/// The person chooses a window in the desktop's list. Then it counts down, or the recording starts.
+fn choose(shared: &Arc<Shared>, plan: Planned) {
+    let (pointer, wait) = {
+        let settings = shared.settings();
+        (Pointer { drawn: settings.record_cursor, told: settings.record_highlight }, delay(&settings))
+    };
+    super::toast::make_way();
+    let chosen = film::prepare_chosen(pointer, &CALLED_OFF);
+    let mut now = now();
+    let called_off = CALLED_OFF.swap(false, Ordering::SeqCst);
+    match chosen {
+        Ok(area) if !called_off => {
+            let plan = Planned { area, of: Of::Chosen, ..plan };
+            let Some(wait) = wait else {
+                drop(now);
+                return start(shared, plan);
+            };
+            now.starting = false;
+            now.pending = Some((plan, Instant::now() + wait));
+            drop(now);
+            counts_down(shared);
+        }
+        chosen => {
+            now.starting = false;
+            drop(now);
+            film::forget();
+            over();
+            shared.send(Event::Recording(false));
+            // (That it was called off is said already.)
+            let why = chosen.err().filter(|_| !called_off).and_then(|e| native::unchosen(&e));
+            why.into_iter().for_each(|why| shared.send(Event::Failed(why)));
+        }
+    }
+}
+
+fn start(shared: &Arc<Shared>, plan: Planned) {
+    if matches!(plan.of, Of::ToChoose) {
+        return choose(shared, plan);
+    }
+    let shown = plan.shown();
+    let Planned { mut area, of, gif, info, .. } = plan;
     {
         let mut now = now();
-        (now.starting, now.area, now.alone) = (true, Some(crate::rec_native::recorded_area(area)), false);
+        (now.starting, now.area, now.alone) = (true, Some(shown), false);
     }
     replay::make_way(shared);
     super::toast::make_way();
     let settings = shared.settings();
     let pointer = Pointer { drawn: settings.record_cursor, told: settings.record_highlight };
     drop(settings);
+    let (window, chosen) = match of {
+        Of::Window(window) => (Some(window), false),
+        of => (None, matches!(of, Of::Chosen)),
+    };
     // Else the screen would be recorded where the window was.
-    let gone = window.as_ref().is_some_and(|w| around::windows().is_ok_and(|now| now.iter().all(|n| n.id != w.id)));
+    let gone = window.as_ref().is_some_and(|w| around::windows().is_ok_and(|now| now.iter().all(|n| n.id != w.id))) || chosen && !film::is_ready();
     let wanted = window.is_some();
     let by_itself = window.filter(|_| !gone).and_then(|w| {
         let film = film::prepare_window(&w, area, pointer);
         film.inspect_err(|e| crate::applog::line(&format!("The window couldn't be recorded by itself: the screen is recorded there. {e:#}"))).ok()?
     });
-    let alone = by_itself.is_some();
+    let alone = chosen || by_itself.is_some();
     let started = match by_itself {
         Some(shown) => {
             area = shown;
             Ok(())
         }
-        None if gone => Ok(()),
+        None if gone || chosen => Ok(()),
         None => film::prepare(crate::rec_native::recorded_area(area), pointer, &CALLED_OFF),
     };
     let started = match started {
@@ -208,7 +301,7 @@ fn start(shared: &Arc<Shared>, Planned { mut area, window, gif, info, .. }: Plan
     match started {
         Ok(rec) => {
             now.recording = Some(rec);
-            (now.area, now.alone) = (Some(crate::rec_native::recorded_area(area)), alone);
+            (now.area, now.alone) = (Some(if chosen { shown } else { crate::rec_native::recorded_area(area) }), alone);
             drop(now);
             shared.send(Event::Recording(true));
             if wanted && !alone {
@@ -305,6 +398,10 @@ fn end(shared: &Arc<Shared>, how: fn(Arc<Shared>, Recording) -> JoinHandle<()>) 
     };
     if starting {
         films::take_back();
+    }
+    if pending.is_some() {
+        // (That of a chosen window is open already.)
+        film::forget();
     }
     if pending.is_some() || starting {
         shared.send(Event::Recording(false));

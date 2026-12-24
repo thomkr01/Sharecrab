@@ -266,9 +266,8 @@ const COMMANDS: &[(&str, Action)] = &[
 ];
 
 /// Those that work here, each with what it does.
-pub fn commands() -> &'static [(&'static str, &'static str)] {
-    static HERE: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
-    HERE.get_or_init(|| COMMANDS.iter().filter(|c| super::offers(c.1)).map(|c| (c.0, c.1.label())).collect())
+pub fn commands() -> Vec<(&'static str, &'static str)> {
+    COMMANDS.iter().filter(|c| super::offers(c.1)).map(|c| (c.0, c.1.label())).collect()
 }
 
 /// Whether a key of the desktop started this: no window comes with it.
@@ -369,6 +368,8 @@ pub fn spawn(shared: Arc<Shared>) {
     if settings.toolbar_open && super::offers(Action::ActionsToolbar) {
         toggle_toolbar(settings.toolbar_actions, settings.toolbar_place);
     }
+    // (GNOME can take a while to answer at sign-in.)
+    std::thread::spawn(super::settle_windows);
     super::leaving::listen();
     replay::renew(&shared);
     let made = std::thread::Builder::new().name("sharecrab-host".into()).spawn(move || {
@@ -757,6 +758,11 @@ pub fn why_unread() -> String {
     lock(&WHY).take().unwrap_or_else(|| UNREAD.into())
 }
 
+/// What to say when the person got no window from the desktop's list. None: they chose none.
+pub fn unchosen(why: &sharecrab_linux::Error) -> Option<String> {
+    (why.downcast_ref() != Some(&NoPicture::Refused)).then(|| format!("Couldn't read the window: {why:#}."))
+}
+
 pub fn unread(why: &sharecrab_linux::Error) {
     let says = match why.downcast_ref::<NoPicture>() {
         Some(NoPicture::NeedsWindow) => {
@@ -1122,6 +1128,11 @@ pub fn own_action(shared: &Arc<Shared>, action: Action, from_ui: bool, _: bool) 
 
 pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &Settings, front: NameInfo, hide: bool) {
     match action {
+        // (`sys::chooses_window`: nobody tells which one is active, nor which one it is then.)
+        Action::ActiveWindow => match capture::chosen_window(settings.show_cursor) {
+            Ok(picture) => actions::finish(shared, Some(picture), NameInfo::default(), true, "Window"),
+            Err(e) => unchosen(&e).into_iter().for_each(|why| shared.send(Event::Failed(why))),
+        },
         Action::ScrollingCapture => {
             if let Some(Picked { area, picture }) = pick_area(shared, Pick::Scrolling) {
                 if let Some(long) = scrollui::capture(shared, area, picture, TURNED.take()) {

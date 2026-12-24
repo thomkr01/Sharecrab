@@ -4,7 +4,6 @@
 use std::{
     os::unix::net::UnixStream,
     sync::atomic::{AtomicU32, Ordering},
-    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -13,52 +12,17 @@ use futures_lite::{FutureExt, future::block_on};
 use serde::{Deserialize, de::DeserializeOwned};
 use zbus::{Connection, connection};
 
-use super::front;
-use crate::{FILLS_SCREEN, Place, Seen};
+use super::told::{LONGEST_WAIT, Window};
+use crate::Seen;
 
 const SCRIPT: &str = include_str!("kwin.js");
 const KWIN: &str = "org.kde.KWin";
-/// KWin answers within some thousandths of a second, but it can be busy.
-const LONGEST_WAIT: Duration = Duration::from_secs(2);
 
 /// What the script says once.
 #[derive(Deserialize)]
 struct Told {
     windows: Vec<Window>,
     screen: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Rect {
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-}
-
-#[derive(Deserialize)]
-struct Owner {
-    id: String,
-    title: String,
-}
-
-#[derive(Deserialize)]
-struct Window {
-    id: String,
-    title: String,
-    kind: String,
-    process: Option<u32>,
-    place: Rect,
-    inside: Rect,
-    front: bool,
-    above: bool,
-    below: bool,
-    full: bool,
-    frameless: bool,
-    everywhere: bool,
-    old: bool,
-    seen: bool,
-    owner: Option<Owner>,
 }
 
 pub struct Look {
@@ -72,7 +36,7 @@ pub fn look() -> Result<Look> {
     let mut told: Told = ask(None)?;
     told.windows.retain(|window| window.seen);
     Ok(Look {
-        windows: told.windows.into_iter().map(seen).collect(),
+        windows: told.windows.into_iter().map(Seen::from).collect(),
         screen: told.screen,
     })
 }
@@ -80,7 +44,7 @@ pub fn look() -> Result<Look> {
 /// Also those that are minimised or on other workspaces.
 pub fn all() -> Result<Vec<Seen>> {
     let told: Told = ask(None)?;
-    Ok(told.windows.into_iter().map(seen).collect())
+    Ok(told.windows.into_iter().map(Seen::from).collect())
 }
 
 pub fn raise(id: &str) -> Result<()> {
@@ -114,44 +78,6 @@ pub fn follow(stopped: &UnixStream, mut moved: impl FnMut((i32, i32)) -> Result<
         moved(serde_json::from_str(&at)?)?;
     }
     Ok(())
-}
-
-fn seen(window: Window) -> Seen {
-    let states = [
-        (window.above, "always on top"),
-        (window.below, "always below"),
-        (window.full, FILLS_SCREEN),
-        (window.frameless, "without a border"),
-        (window.everywhere, "on every workspace"),
-        (window.old, "made for X11"),
-    ];
-    let Rect {
-        x,
-        y,
-        width,
-        height,
-    } = window.place;
-    Seen {
-        program: window
-            .process
-            .and_then(front::program_of)
-            .unwrap_or_else(|| front::short(&window.kind).to_owned()),
-        id: window.id,
-        title: window.title,
-        kind: window.kind,
-        process: window.process,
-        place: Place {
-            x,
-            y,
-            width,
-            height,
-        },
-        inside: Some((window.inside.width, window.inside.height)),
-        front: window.front,
-        states: Seen::those(&states),
-        owner: window.owner.map(|owner| (owner.id, owner.title)),
-        parts: None,
-    }
 }
 
 /// Hears what the script says.

@@ -109,8 +109,23 @@ pub fn blue_first(line: &[u8], order: Order, into: &mut [u8]) {
     }
 }
 
+/// Desktops keep the colours of see-through pixels darkened. This brings them back.
+pub fn whole(picture: &mut RgbaImage) {
+    for pixel in picture
+        .pixels_mut()
+        .filter(|pixel| (1..255).contains(&pixel[3]))
+    {
+        let alpha = u32::from(pixel[3]);
+        for colour in &mut pixel.0[..3] {
+            *colour = ((u32::from(*colour) * 255 + alpha / 2) / alpha).min(255) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use image::Rgba;
+
     use super::*;
 
     #[test]
@@ -133,5 +148,12 @@ mod tests {
         assert_eq!(image.as_raw(), &[255, 128, 0, 255]);
         let image = picture(&pixel, 4, (1, 1), Order::RED_FIRST_10_BITS).unwrap();
         assert_eq!(image.as_raw(), &[0, 128, 255, 255]);
+    }
+
+    #[test]
+    fn colours_come_back() {
+        let mut picture = RgbaImage::from_pixel(1, 1, Rgba([64, 128, 0, 128]));
+        whole(&mut picture);
+        assert_eq!(picture.get_pixel(0, 0).0, [128, 255, 0, 128]);
     }
 }

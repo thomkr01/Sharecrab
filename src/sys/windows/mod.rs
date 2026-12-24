@@ -35,6 +35,20 @@ pub fn offers(_: crate::settings::Action) -> bool {
     true
 }
 
+/// Windows tells which window is active.
+pub fn chooses_window() -> bool {
+    false
+}
+
+/// Every program sees the windows here: there is nothing to decide.
+pub fn sees_windows() -> Option<(bool, &'static str)> {
+    None
+}
+
+pub fn see_windows(_: bool) -> Result<(), String> {
+    Ok(())
+}
+
 /// Sharecrab listens for its hotkeys itself here, so there are no commands to bind keys to.
 pub fn key_commands() -> Option<super::KeyCommands> {
     None

@@ -129,6 +129,7 @@ impl Action {
         match self {
             Action::Region => "Capture region",
             Action::Fullscreen => "Capture entire screen",
+            Action::ActiveWindow if crate::sys::chooses_window() => "Capture a window that you choose",
             Action::ActiveWindow => "Capture active window",
             Action::ActiveMonitor => "Capture active monitor",
             Action::LastRegion => "Capture last region",
@@ -157,6 +158,8 @@ impl Action {
             Action::CustomRegion => "Capture the fixed region",
             Action::RecordCustomRegion => by_kind("Record the fixed region (MP4)", "Record the fixed region (WebM)"),
             Action::RecordGifCustomRegion => "Record the fixed region (GIF)",
+            Action::RecordActiveWindow if crate::sys::chooses_window() => by_kind("Record a window that you choose (MP4)", "Record a window that you choose (WebM)"),
+            Action::RecordGifActiveWindow if crate::sys::chooses_window() => "Record a window that you choose (GIF)",
             Action::RecordActiveWindow => by_kind("Record the active window (MP4)", "Record the active window (WebM)"),
             Action::RecordGifActiveWindow => "Record the active window (GIF)",
             Action::UploadUrl => "Upload from the copied link",

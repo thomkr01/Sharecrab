@@ -33,6 +33,12 @@ pub const VIEWER_HOW: &str = "Open images and videos here. Turn on to find it un
 pub const VIEWER_WHEN_INSTALLED: &str = "Open images and videos here. Install Sharecrab to find the viewer under Open with too.";
 pub const VIEWER_TROUBLE: &str = "The viewer couldn't be added to Open with, or removed from it. Try again.";
 
+pub const SEES_WINDOWS: &str = "Let Sharecrab see your windows";
+pub const SEES_WINDOWS_HOW: &str = "Adds a small extension to GNOME. It tells Sharecrab which windows are open, where they are and where the pointer is. Then the active window, the list of windows, the window inspector and fullscreen games work here too. It answers only Sharecrab, and nothing is sent anywhere. Turn off to remove it.";
+pub const SEES_AFTER_SIGN_IN: &str = "Sign out and in again to finish: GNOME finds the new extension only then. Sharecrab switches it on when it starts.";
+pub const SEES_NONE: &str = "Extensions are switched off in GNOME. Switch them on in GNOME's Extensions app.";
+pub const SEES_NOT_HERE: &str = "This version of GNOME can't run the extension. You can still choose a window in GNOME's own list.";
+
 /// The program that the list of external actions has at first, switched off: its name and its place.
 pub const PAINT: (&str, &str) = ("GIMP", "gimp");
 

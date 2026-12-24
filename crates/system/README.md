@@ -26,7 +26,8 @@ Linux.
 | Part | Functions |
 | --- | --- |
 | `screens` | `can()`, `list()`, `main()`, `picture(pointer)`, `can_follow()`, `part(screen, place)` |
-| `film` | `can()`, `can_point()`, `open(screens, pointer, called_off)`, `take_back()`, then for each screen `look()`, `read(part, into, stride)` or `hold(part, then)`, and `pointer()` |
+| `film` | `can()`, `can_point()`, `open(screens, pointer, called_off)`, `take_back()`, then for each screen `look()`, `read(part, into, stride)` or `hold(part, then)`, and `pointer()`; for one window `sees_windows()`, `of_window(seen, place, pointer)`, `can_choose()`, `chosen(pointer, called_off)`, `chosen_picture(pointer)` |
+| `gnome` | `can()`, `state()`, `set(on)`, `settle()` |
 | `behind` | `can()`, `Watch::new(window, around, waker)`, then `next()` |
 | `blur` | `can()` |
 | `sound` | `microphones()`, `listen(to)`, then `rate()` and `next(wait)`; `Speaker::new(rate, channels)`, `write(samples)`, `left()`, `empty()`, `pause(paused)` |
@@ -77,6 +78,7 @@ copied. What was copied thus stays when Sharecrab ends.
 | Main screen | KDE's order of the screens, GNOME's `DisplayConfig`, else the one at the corner | RandR's primary monitor |
 | Screen is locked | `LockedHint` of `logind`, `ScreenSaver` of the desktop, or a locker that runs | The same |
 | Film of a screen | Desktop portal: `ScreenCast`, kept open. Not for Sway | Not made |
+| Film of one window | Sway from 1.12: `ext-image-copy-capture`. GNOME with our extension: `ScreenCast` of Mutter. Else the person chooses it in the list of the desktop portal | Its picture that the X server keeps (`Composite`) |
 | What is behind our window | KDE from Plasma 6.6: `zkde_screencast`, without our own windows. Sway from 1.12: `ext-image-copy-capture` of each window, and the wallpaper | Pictures of the windows (`Composite`, `Damage`, `RENDER`) |
 | Blur behind our window | From the desktop, where it has it | Not made |
 | Camera | The kernel (V4L2), else PipeWire | The same |
@@ -91,12 +93,12 @@ copied. What was copied thus stays when Sharecrab ends.
 | Open, show in folder | `xdg-open`, `FileManager1` | The same |
 | Recycle bin | Desktop portal: `Trash` | The same |
 | Messages | `org.freedesktop.Notifications` | The same |
-| Window in front | `wlr-foreign-toplevel`, KDE's window list | `_NET_ACTIVE_WINDOW` |
+| Window in front | `wlr-foreign-toplevel`, KDE's window list, our extension in GNOME | `_NET_ACTIVE_WINDOW` |
 | Other windows on top or without a border | The same lists | `_NET_WM_STATE` |
 | Our windows above all others | `wlr-layer-shell`, else such windows of the X server of the desktop (GNOME) | Windows without a window manager |
 | One copy | Lock file and socket | The same |
-| Places of all windows | Sway's socket, a script in KWin | Window manager's list |
-| Pointer, without a window of ours below it | A copy of the pointer (`ext-image-copy-capture`), a script in KWin | `QueryPointer`, `XInput` |
+| Places of all windows | Sway's socket, a script in KWin, our extension in GNOME | Window manager's list |
+| Pointer, without a window of ours below it | A copy of the pointer (`ext-image-copy-capture`), a script in KWin, our extension in GNOME | `QueryPointer`, `XInput` |
 | Ring around the pointer | `wlr-layer-shell` | A window that clicks go through (`SHAPE`) |
 | Window over white and over black | Not possible | A window right behind it |
 | Keyboard for a window | Not needed | `SetInputFocus` |
@@ -133,9 +135,18 @@ On KDE, only the installed program gets the list of windows, because KDE reads
 that right from its `.desktop` file.
 
 The desktop portal is the same on all Wayland desktops. Only the places of windows
-have no common way. `sway.rs` and `kwin.rs` ask these two desktops, and no other
-file knows them. KWin runs a small script (`kwin.js`), which answers over D-Bus and
+have no common way. `sway.rs`, `kwin.rs` and `gnome` ask these three desktops, and no
+other file knows them. KWin runs a small script (`kwin.js`), which answers over D-Bus and
 is then removed.
+
+GNOME needs an extension for that. The person switches it on with `gnome::set()`, which
+writes its files into `~/.local/share/gnome-shell/extensions`. GNOME finds a new
+extension only at the next sign-in. `gnome::settle()` then switches it on, so call that at each
+start. It also brings the files to the version of the program. `uninstall` removes them. The
+extension answers on D-Bus, and only the program whose path is in the file `program` beside it.
+It sends nothing by itself. It works with GNOME 45 to 51.
+Without the extension, `film::chosen()` opens the list of the desktop, and the person chooses
+a window there.
 
 Sway and its relatives hand out copies of their screens. That is the quickest way,
 it asks nothing, and each screen comes in its own pixels. `copy.rs` uses the
@@ -205,8 +216,12 @@ on only while `read()` runs.
 - The recycle bin refuses a file that is read-only and a link. The app then
   asks before it deletes.
 - GNOME on Wayland tells no program which window is in front, where windows are, or
-  each new place of the pointer. There `around` only tells the screen with the pointer,
-  and `ring` cannot do anything.
+  each new place of the pointer. Without our extension, `around` only tells the screen with
+  the pointer. `ring` cannot do anything there.
+- GNOME draws a filmed window with the scale of its screen rounded up, but tells the size
+  without that. `film/window.rs` corrects it, also for the pointer. The film keeps the scale that
+  it began with, so a window that goes to a screen with another scale can be cut off.
+- A window that the person chose in the list of the desktop has no name and no place.
 - Wayland does not tell that a mouse button is held in another window. The ring then
   stays as it is.
 - On Sway and others with the wlroots list, the program name comes from the window's

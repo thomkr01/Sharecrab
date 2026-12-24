@@ -109,7 +109,7 @@ impl App {
         let p = pal();
         // What to press, or where the desktop gives no hotkeys, what to bind keys to.
         let commands = crate::sys::key_commands();
-        let why = commands.map(|(why, _)| weak(why).text_size(px(LINE_SIZE)).w(px(520.0)).text_center().mt(px(SPACE_M)));
+        let why = commands.as_ref().map(|&(why, _)| weak(why).text_size(px(LINE_SIZE)).w(px(520.0)).text_center().mt(px(SPACE_M)));
         let (shown, wide): (Vec<(SharedString, &str)>, f32) = match commands {
             Some((_, commands)) => (commands.iter().take(3).map(|&(command, does)| (command.into(), does)).collect(), 520.0),
             None => (s.hotkeys.iter().map(|hk| (hk.text().into(), hk.action.label())).collect(), 400.0),

@@ -23,6 +23,7 @@ pub const RECORDING_RING: &str = "A yellow ring around it, orange while a button
 pub const RECORDING_BAR: &str = "A small bar with the time, pause and stop. Kept out of recordings and screenshots; not shown over fullscreen games.";
 pub const VIEWER_HOW: &str = "Open images and videos here. Turn on to choose file types in Windows. Turn off to remove the viewer from Open with.";
 pub const VIEWER_WHEN_INSTALLED: &str = "Open images and videos here. Install Sharecrab to use this switch for Windows defaults.";
+pub const SEES_WINDOWS: &str = "Let Sharecrab see your windows";
 pub const VIEWER_TROUBLE: &str = "Windows could not update the viewer registration. Try again.";
 
 /// The program that the list of external actions has at first, switched off: its name and its place.

@@ -15,7 +15,7 @@ use ashpd::zbus::{self, Variant, wire::OwnedObjectPath};
 use sha2::{Digest, Sha256};
 use sharecrab_swap::Swap;
 
-use super::{autostart, desktop, folders, secrets, viewer};
+use super::{autostart, desktop, folders, gnome, secrets, viewer};
 use crate::NoStore;
 
 /// A distribution that packs Sharecrab adds an empty file with this name, seen from
@@ -265,6 +265,7 @@ pub fn uninstall() -> Result<()> {
     }
     autostart::set(false, &places.program)?;
     viewer::offer(&[])?;
+    gnome::remove()?;
     remove_folder(&places.texts)?;
     remove_folder(&folders.cache)?;
     remove_folder(&folders.state)?;

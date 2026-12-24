@@ -18,7 +18,7 @@ use ashpd::{
         CreateSessionOptions, PersistMode, ResponseError,
         screencast::{
             CursorMode, OpenPipeWireRemoteOptions, Screencast, SelectSourcesOptions, SourceType,
-            StartCastOptions, Stream,
+            StartCastOptions, Stream, Streams,
         },
     },
     zbus,
@@ -30,16 +30,25 @@ use crate::{NoPicture, Picture, Screen};
 
 /// Whether the desktop can share all screens together.
 pub fn can() -> bool {
+    // No portal says whether it can share several screens at once. The ones of
+    // GNOME and KDE can, and they are known by the offer to make up a screen.
+    // The one of Sway shares one screen, which the person chooses each time.
+    has(SourceType::VIRTUAL)
+}
+
+/// Whether the person can choose a window that is shared by itself.
+pub fn can_choose() -> bool {
+    has(SourceType::WINDOW)
+}
+
+fn has(source: SourceType) -> bool {
     let sources = async {
         let connection = zbus::Connection::session().await?;
         let portal = Screencast::with_connection(connection).await?;
         portal.available_source_types().await
     };
-    // No portal says whether it can share several screens at once. The ones of
-    // GNOME and KDE can, and they are known by the offer to make up a screen.
-    // The one of Sway shares one screen, which the person chooses each time.
     let sources: Result<_, Error> = block_on(sources);
-    sources.is_ok_and(|sources| sources.contains(SourceType::VIRTUAL))
+    sources.is_ok_and(|sources| sources.contains(source))
 }
 
 /// Can wait for the person, the first time and after a change of the screens.
@@ -83,6 +92,30 @@ pub fn share(
     pointer: CursorMode,
     called_off: &AtomicBool,
 ) -> Result<(Vec<Stream>, Shared)> {
+    asking(called_off, async |connection| {
+        ask(connection, screens, pointer).await
+    })
+}
+
+/// Lets the person choose one window in the desktop's own list, and gives its stream. The answer is not
+/// kept, as the next one is often about another window. It is taken back as in [`share`].
+pub fn choose(pointer: CursorMode, called_off: &AtomicBool) -> Result<(u32, Shared)> {
+    asking(called_off, async |connection| {
+        let wanted = SelectSourcesOptions::default()
+            .set_sources(SourceType::WINDOW)
+            .set_multiple(false)
+            .set_cursor_mode(pointer)
+            .set_persist_mode(PersistMode::DoNot);
+        let (streams, shared) = start(connection, wanted).await?;
+        let stream = streams.streams().first().context("no window is shared")?;
+        Ok((stream.pipe_wire_node_id(), shared))
+    })
+}
+
+fn asking<T>(
+    called_off: &AtomicBool,
+    ask: impl AsyncFnOnce(&zbus::Connection) -> Result<T>,
+) -> Result<T> {
     // One question at a time: who comes second uses the answer to the first.
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -94,7 +127,7 @@ pub fn share(
     }
     let answer = async {
         let connection = portal::connect().await?;
-        portal::unless_gone(&connection, ask(&connection, screens, pointer)).await
+        portal::unless_gone(&connection, ask(&connection)).await
     };
     let taken_back = async move {
         // Nothing is ever sent: it ends when the other side is dropped.
@@ -124,10 +157,6 @@ async fn ask(
     // The desktop lists the screens in any order.
     let mut names: Vec<_> = screens.iter().map(|screen| screen.name.as_str()).collect();
     names.sort_unstable();
-    let portal = Screencast::with_connection(connection.clone()).await?;
-    let session = portal
-        .create_session(CreateSessionOptions::default())
-        .await?;
     let file = answer_file(&names.join(" ")).context("there is no home folder")?;
     let answer = std::fs::read_to_string(&file).ok();
     let wanted = SelectSourcesOptions::default()
@@ -136,21 +165,13 @@ async fn ask(
         .set_cursor_mode(pointer)
         .set_persist_mode(PersistMode::ExplicitlyRevoked)
         .set_restore_token(answer.as_deref());
-    portal.select_sources(&session, wanted).await?.response()?;
-    let shared = portal
-        .start(&session, None, StartCastOptions::default())
-        .await?
-        .response();
-    let shared = match shared {
-        Err(Error::Response(ResponseError::Cancelled)) => bail!(NoPicture::Refused),
-        shared => shared?,
-    };
+    let (streams, shared) = start(connection, wanted).await?;
     // Not kept, so the person can choose again.
-    if shared.streams().len() < screens.len() {
+    if streams.streams().len() < screens.len() {
         bail!(NoPicture::SomeScreens);
     }
     // Each answer can be used once and brings the next one.
-    if let Some(answer) = shared.restore_token()
+    if let Some(answer) = streams.restore_token()
         && let Err(error) = remember(&file, answer)
     {
         log::warn!(
@@ -158,20 +179,52 @@ async fn ask(
             file.display()
         );
     }
+    Ok((streams.streams().to_vec(), shared))
+}
+
+async fn start(
+    connection: &zbus::Connection,
+    wanted: SelectSourcesOptions,
+) -> Result<(Streams, Shared)> {
+    let portal = Screencast::with_connection(connection.clone()).await?;
+    let session = portal
+        .create_session(CreateSessionOptions::default())
+        .await?;
+    portal.select_sources(&session, wanted).await?.response()?;
+    let streams = portal
+        .start(&session, None, StartCastOptions::default())
+        .await?
+        .response();
+    let streams = match streams {
+        Err(Error::Response(ResponseError::Cancelled)) => bail!(NoPicture::Refused),
+        streams => streams?,
+    };
     let options = OpenPipeWireRemoteOptions::default();
     let remote = portal.open_pipe_wire_remote(&session, options).await?;
     Ok((
-        shared.streams().to_vec(),
+        streams,
         Shared {
-            remote,
+            remote: Some(remote),
             _connection: connection.clone(),
         },
     ))
 }
 
+/// What shares the pictures, as long as it is kept.
 pub struct Shared {
-    pub remote: OwnedFd,
+    /// Where the pictures come from. `None`: from where all programs of the person have theirs.
+    pub remote: Option<OwnedFd>,
     _connection: zbus::Connection,
+}
+
+impl Shared {
+    /// A sharing that ends with this connection, without the portal.
+    pub fn of(connection: zbus::Connection) -> Self {
+        Self {
+            remote: None,
+            _connection: connection,
+        }
+    }
 }
 
 /// Keeps the answer for these screens. Each set of screens has its own file, so

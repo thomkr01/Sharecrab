@@ -1,0 +1,7 @@
+{
+    "uuid": "sharecrab@thomkr01.github.io",
+    "name": "Sharecrab",
+    "description": "Tells Sharecrab which windows are open, where they are and where the pointer is. It answers no other program and sends nothing anywhere. Switch it on and off in Sharecrab's settings.",
+    "url": "https://github.com/thomkr01/sharecrab",
+    "shell-version": ["45", "46", "47", "48", "49", "50", "51"]
+}

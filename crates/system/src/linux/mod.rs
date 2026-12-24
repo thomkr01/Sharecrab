@@ -13,6 +13,7 @@ pub mod drag;
 pub mod film;
 pub mod folders;
 pub mod front;
+pub mod gnome;
 pub mod install;
 pub mod instance;
 pub mod keys;
@@ -41,6 +42,7 @@ mod kwin;
 mod pixels;
 mod portal;
 mod sway;
+mod told;
 mod wayland;
 mod x11;
 

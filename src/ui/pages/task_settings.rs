@@ -27,7 +27,25 @@ pub(super) fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {
     let auto_sub = format!("A capture every {} s{}.", s.auto_capture_secs, if s.auto_capture_last_region { " of the last region" } else { " of the whole screen" });
     let every = num("auto-secs", s.auto_capture_secs as f64, 1.0..=86_400.0, App::put(cx, |s, v: f64| s.auto_capture_secs = v as u32)).suffix(" s").boxed();
     let last = check("auto-last", s.auto_capture_last_region, "last region", App::put(cx, |s, v| s.auto_capture_last_region = v));
+    let sees = crate::sys::sees_windows().map(|(on, says)| {
+        // (GNOME can take a moment for it.)
+        let set = App::with(cx, |_, on, _, cx| {
+            let done = cx.background_spawn(async move { crate::sys::see_windows(on) });
+            cx.spawn(async move |app, cx| {
+                let done = done.await;
+                app.update(cx, |app, cx| {
+                    if let Err(e) = done {
+                        app.toast(e, true);
+                    }
+                    cx.notify();
+                })
+            })
+            .detach_and_log_err(cx);
+        });
+        card_switch("sees-windows", "\u{E737}", words::SEES_WINDOWS, says, on, set)
+    });
     div()
+        .children(sees)
         .child(toggle(cx, "show-cursor", "\u{E962}", "Show the mouse pointer", "In screenshots.", s.show_cursor, |s, v| s.show_cursor = v))
         .child(toggle(
             cx,

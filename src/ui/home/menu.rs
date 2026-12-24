@@ -224,9 +224,10 @@ impl App {
     }
 
     pub(super) fn capture_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {
+        let chooses = crate::sys::chooses_window();
         let mut out = vec![
             runs(cx, "\u{E7F4}  Fullscreen", Action::Fullscreen),
-            runs(cx, "🗔  Active window", Action::ActiveWindow),
+            runs(cx, if chooses { "🗔  Window that you choose\u{2026}" } else { "🗔  Active window" }, Action::ActiveWindow),
             runs(cx, "\u{E977}  Active monitor", Action::ActiveMonitor),
             runs(cx, "\u{F407}  Region", Action::Region),
             runs(cx, "\u{F407}  Region on the live screen", Action::RegionLive),
@@ -256,7 +257,11 @@ impl App {
             out.extend([
                 runs(cx, "🎥  Screen recording", Action::RecordVideo),
                 runs(cx, "\u{E8B2}  Screen recording (GIF)", Action::RecordGif),
-                runs(cx, "🗔  Record the active window", Action::RecordActiveWindow).hint("The window that was in front before this menu, without picking an area"),
+                if chooses {
+                    runs(cx, "🗔  Record a window that you choose\u{2026}", Action::RecordActiveWindow).hint("The desktop shows its list of windows, and only the one you choose is recorded")
+                } else {
+                    runs(cx, "🗔  Record the active window", Action::RecordActiveWindow).hint("The window that was in front before this menu, without picking an area")
+                },
             ]);
         }
         let now = self.shared.settings().capture_delay_secs;

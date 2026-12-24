@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 /// The screens on that plane.
 pub struct Plane {
     screens: Vec<Screen>,
-    rects: Vec<Rect>,
+    pub(super) rects: Vec<Rect>,
 }
 
 impl Plane {
@@ -216,6 +216,12 @@ pub fn window_at(r: Rect, cursor: bool) -> Option<RgbaImage> {
     let plane = shows_alone().then(Plane::now)??;
     let window = around::windows().ok()?.into_iter().find(|w| plane.rect_of_place(w.place) == Some(r))?;
     window_alone(window, r, cursor)?()
+}
+
+/// A window that the person chooses in the desktop's own list, by itself.
+pub fn chosen_window(cursor: bool) -> Result<RgbaImage, sharecrab_linux::Error> {
+    super::toast::make_way();
+    asking(|| sharecrab_linux::film::chosen_picture(cursor))
 }
 
 /// The window by itself, where the desktop can show it so.

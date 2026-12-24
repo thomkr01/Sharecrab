@@ -57,9 +57,9 @@ pub fn offers(action: Action) -> bool {
     use sharecrab_linux::{around, Can, Change};
     match action {
         Action::RecordVideo | Action::RecordGif | Action::StopRecording | Action::PauseRecording | Action::AbortRecording | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::SaveReplay => film::can(),
-        Action::RecordActiveWindow | Action::RecordGifActiveWindow => film::can() && around::can() == Can::Yes,
+        Action::RecordActiveWindow | Action::RecordGifActiveWindow => film::can() && (around::can() == Can::Yes || chooses_window()),
         Action::ScrollingCapture => scrollui::can(),
-        Action::ActiveWindow => around::can() == Can::Yes,
+        Action::ActiveWindow => around::can() == Can::Yes || chooses_window(),
         Action::ActiveMonitor => around::can_point() == Can::Yes,
         Action::RegionLive => live(),
         Action::MouseHighlighter => highlight::can(),
@@ -67,6 +67,43 @@ pub fn offers(action: Action) -> bool {
         Action::TopMost => native::can_change(Change::OnTop),
         Action::Borderless | Action::BorderlessPicker => native::can_change(Change::Borderless),
         _ => true,
+    }
+}
+
+/// Whether the desktop doesn't tell which window is active, but lets the person choose one in a list of
+/// its own. The actions for the active window open that list then.
+pub fn chooses_window() -> bool {
+    sharecrab_linux::around::can() != sharecrab_linux::Can::Yes && sharecrab_linux::film::can_choose()
+}
+
+/// Whether Sharecrab is told about the windows, where the person decides that (GNOME), and what to say
+/// about it. None: there is nothing to decide.
+pub fn sees_windows() -> Option<(bool, &'static str)> {
+    use sharecrab_linux::gnome::{can, state, State};
+    // (The extension answers one program, and that has to stay where it is.)
+    if !can() || !install::is_installed_copy() && !install::is_packed() {
+        return None;
+    }
+    Some(match state() {
+        State::Off => (false, words::SEES_WINDOWS_HOW),
+        State::On => (true, words::SEES_WINDOWS_HOW),
+        State::AfterSignIn => (true, words::SEES_AFTER_SIGN_IN),
+        State::NoneAllowed => (true, words::SEES_NONE),
+        State::DoesNotFit => (true, words::SEES_NOT_HERE),
+    })
+}
+
+/// Switches that on or off.
+pub fn see_windows(on: bool) -> Result<(), String> {
+    sharecrab_linux::gnome::set(on).map_err(|e| format!("GNOME's extension couldn't be switched {}: {e:#}.", if on { "on" } else { "off" }))
+}
+
+/// Finishes what `see_windows` began before the person signed in again, and brings it to this version.
+pub fn settle_windows() {
+    if install::is_installed_copy() || install::is_packed() {
+        if let Err(e) = sharecrab_linux::gnome::settle() {
+            crate::applog::line(&format!("Error: GNOME's extension isn't ready: {e:#}"));
+        }
     }
 }
 

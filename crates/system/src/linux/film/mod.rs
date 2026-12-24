@@ -22,7 +22,9 @@ mod mouse;
 pub mod window;
 pub mod x11;
 
-pub use window::{of_window, picture as of_window_once, sees_windows};
+pub use window::{
+    Filmed, can_choose, chosen, chosen_picture, of_window, picture as of_window_once, sees_windows,
+};
 
 /// The film of one screen.
 pub trait Film: Send {

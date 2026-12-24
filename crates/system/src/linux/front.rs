@@ -1,5 +1,6 @@
 //! The windows of other programs: their programs and titles, which one is in front, and what a
-//! desktop lets Sharecrab change about them. GNOME on Wayland tells and allows nothing.
+//! desktop lets Sharecrab change about them. GNOME on Wayland tells them only with
+//! Sharecrab's extension, and allows no changes.
 
 use std::collections::HashMap;
 
@@ -20,8 +21,8 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_manager_v1::{self as wlr_windows, ZwlrForeignToplevelManagerV1},
 };
 
-use super::{Session, portal, session, x11};
-use crate::{APP_ID, Can, Change, Front, OtherWindow};
+use super::{Session, gnome, portal, session, x11};
+use crate::{APP_ID, Can, Change, Front, ON_TOP, OtherWindow};
 
 /// What a window is, as bits in KDE's list.
 const KDE_ACTIVE: u32 = 0x1;
@@ -93,6 +94,19 @@ pub fn can_change(change: Change) -> Can {
 pub fn list() -> Result<Vec<OtherWindow>> {
     if session() == Some(Session::X11) {
         return x11::others();
+    }
+    if gnome::is_on() {
+        let windows = gnome::all()?.into_iter();
+        let others = windows.filter(|window| window.process != Some(std::process::id()));
+        let told = others.map(|window| OtherWindow {
+            on_top: window.states.contains(&ON_TOP),
+            borderless: window.fills_screen(),
+            front: window.front,
+            id: window.id,
+            program: window.program,
+            title: window.title,
+        });
+        return Ok(told.collect());
     }
     let Some(asked) = ask()? else {
         return Ok(Vec::new());

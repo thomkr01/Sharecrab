@@ -263,7 +263,7 @@ fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden: bool)
         Action::ActiveMonitor => {
             finish(&shared, native::monitor_picture(cursor), front, false, "Active monitor");
         }
-        Action::ActiveWindow => {
+        Action::ActiveWindow if !crate::sys::chooses_window() => {
             let w = capture::foreground_window();
             match capture::window_rect(w) {
                 Some(r) => {

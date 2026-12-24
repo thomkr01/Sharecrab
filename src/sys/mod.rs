@@ -13,7 +13,7 @@ mod linux;
 pub use self::linux::*;
 
 /// Why there are no hotkeys, and the commands to bind keys to instead, each with what it does.
-pub type KeyCommands = (&'static str, &'static [(&'static str, &'static str)]);
+pub type KeyCommands = (&'static str, Vec<(&'static str, &'static str)>);
 
 #[cfg(test)]
 mod parity;
