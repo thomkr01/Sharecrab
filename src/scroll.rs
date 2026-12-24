@@ -287,19 +287,34 @@ impl<'a> Edges<'a> {
     }
 }
 
+/// The furthest that a page goes from one picture to the next: three steps of the wheel.
+const JUMP: usize = 360;
+
+/// The page can also have gone another way, all of what both pictures show then being the same: what is in
+/// the new picture came into view, and it only looks like what was in the old one and is gone.
+fn another_way(a: &[Row], b: &[Row], dy: i32, most: usize) -> bool {
+    let most = (a.len() * 3 / 4).min(most) as i32;
+    (-most..=most).any(|by| by != 0 && by != dy && fits(a, b, by))
+}
+
 /// All rows that both pictures show are the same when the page moved by `dy`.
 fn fits(a: &[Row], b: &[Row], dy: i32) -> bool {
     let (a, b) = if dy > 0 { (a, b) } else { (b, a) };
     a.iter().skip(dy.unsigned_abs() as usize).zip(b).all(|(a, b)| a.parts == b.parts)
 }
 
-/// Signed change in page position.
+/// Signed change in page position. None: it can't be told, or it can as well be another one.
 fn movement(ra: &[Row], rb: &[Row]) -> Option<(usize, usize, i32)> {
+    movement_within(ra, rb, JUMP)
+}
+
+/// The same when it is known that the page moved no further than `most`.
+fn movement_within(ra: &[Row], rb: &[Row], most: usize) -> Option<(usize, usize, i32)> {
     let Some((top, bottom)) = fixed(ra, rb) else {
         return Some((0, 0, 0));
     };
     let (lo, hi) = (top, ra.len() - bottom);
-    likely(ra, rb, (lo, hi)).map(|dy| (top, bottom, dy))
+    likely(ra, rb, (lo, hi)).filter(|dy| !another_way(&ra[lo..hi], &rb[lo..hi], *dy, most)).map(|dy| (top, bottom, dy))
 }
 
 /// Compare both directions using the same row hashes.
@@ -535,7 +550,7 @@ impl Stitch {
         let next = image::imageops::crop_imm(&around, 0, first, w, h).to_image();
         let to = match &self.rest {
             Some((was, at)) if *was == around => Some(*at),
-            Some((was, at)) if was.dimensions() == around.dimensions() => movement(&rows(was), &rows(&around)).map(|(_, _, dy)| at + dy),
+            Some((was, at)) if was.dimensions() == around.dimensions() => movement_within(&rows(was), &rows(&around), h as usize).map(|(_, _, dy)| at + dy),
             _ => None,
         };
         // The same picture is the same place, but for an area that repeats itself.
@@ -920,7 +935,8 @@ mod tests {
                 }
             }
         }
-        assert!(found > 150, "{found}");
+        // (The others are asked for their surroundings.)
+        assert!(found > 90, "{found}");
     }
 
     /// A table that moves by whole rows: its lines are not a header, so nothing is missing between two pictures.
@@ -948,6 +964,43 @@ mod tests {
             }
             assert!(s.finish() == cut(400, at + 150), "by {step}");
         }
+    }
+
+    /// The same text in every fifth row: one that is gone and the next one that comes look like one that
+    /// moved. What is around the area tells them apart.
+    #[test]
+    fn the_same_text_again_is_no_distance() {
+        let page = RgbaImage::from_fn(400, 1500, |x, y| {
+            let (row, line) = (y / 30, y % 30);
+            let text = row % 5 == 2 && (8..20).contains(&line) && (60..150).contains(&x) && (x * 3 / 7 + line * 11) % 5 < 2;
+            // (One row on the page is another one.)
+            let title = row == 24 && (8..20).contains(&line) && (200..320).contains(&x) && (x * 5 / 7 + line * 3) % 7 < 3;
+            image::Rgba(if text || title { [30, 30, 30, 255] } else if line == 0 { [200, 200, 200, 255] } else { [255; 4] })
+        });
+        let at = |y: u32, h: u32| image::imageops::crop_imm(&page, 0, y, 400, h).to_image();
+        let (mut asked, mut told) = (0, 0);
+        for y in (500..700).step_by(10) {
+            for dy in [10, 30, 60, 90] {
+                let (a, b) = (at(y, 150), at(y + dy, 150));
+                if a == b {
+                    continue;
+                }
+                match movement(&rows(&a), &rows(&b)) {
+                    Some((.., d)) => assert_eq!(d, dy as i32, "from row {y}"),
+                    None => {
+                        asked += 1;
+                        let mut s = Stitch::new(a);
+                        assert_eq!(s.look_around(at(y - 300, 800), 300), Some(0));
+                        assert_eq!(s.add(b), None);
+                        if let Some(d) = s.look_around(at(y + dy - 300, 800), 300) {
+                            assert_eq!(d, dy, "around row {y}");
+                            told += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(asked > 0 && told * 10 >= asked * 9, "{asked} {told}");
     }
 
     /// An area that is the same after a scroll, as it is even or its lines repeat: what is around it
