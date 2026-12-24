@@ -104,8 +104,10 @@ pub struct Kind {
     /// Only the first picture is one where decoding can begin, though the file says it of all.
     /// Every second one is only said to be the same as the one before.
     pub one_start: bool,
+    /// Every so many pictures, decoding can begin.
+    pub starts: u32,
 }
-pub const PLAIN: Kind = Kind { bits: 8, fields: false, hidden: 0, before: 0, sound: false, shape: ((1, 1), true), one_start: false };
+pub const PLAIN: Kind = Kind { bits: 8, fields: false, hidden: 0, before: 0, sound: false, shape: ((1, 1), true), one_start: false, starts: 1 };
 
 /// An H.264 file of a still picture with exactly these colours in it.
 pub fn exact_video(file: &Path, w: u32, h: u32, colours: &[[u8; 3]], matrix: u32, k: (f64, f64), full: bool) {
@@ -194,15 +196,16 @@ pub fn exact_pictures(file: &Path, w: u32, h: u32, kind: Kind, looks: &[Look]) {
             [0, w / 16 * (h / 16)].iter().for_each(|&v| slice.ue(v));
             return slice.nal(0x61);
         }
-        let first = part == 0 && (n == 0 || !kind.one_start);
+        let since = if kind.one_start { n } else { n % kind.starts };
+        let first = part == 0 && since == 0;
         [0, 7, 0].iter().for_each(|&v| slice.ue(v));
-        slice.put(if kind.one_start { n % 16 } else { 0 }, 4);
+        slice.put(since % 16, 4);
         if kind.fields {
             slice.put(0b10 | part, 2);
         }
         // (Only the first part needs no earlier one.)
         if first {
-            slice.ue(n % 2);
+            slice.ue(n / kind.starts % 2);
         }
         slice.put(0, 1 + first as u32);
         slice.ue(0);
