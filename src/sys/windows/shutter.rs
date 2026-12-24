@@ -203,9 +203,9 @@ impl Scene {
         // Sharecrab draws its title bar inside the window: above it is only Windows' thin line.
         let line = line_of(card);
         all.top = -line.unwrap_or(0);
-        // Around the card, as far as the screen lets it. (Windows makes no window larger than this.)
+        // Around the card, and no larger than what the taskbar leaves free of the screen.
         let ((w, h), work) = (size(&all), screen.rcWork);
-        let (w, h) = (w.min(GetSystemMetrics(SM_CXMAXTRACK)), h.min(GetSystemMetrics(SM_CYMAXTRACK)));
+        let (w, h) = (w.min(work.right - work.left), h.min(work.bottom - work.top));
         let place = |middle: i32, long: i32, from: i32, to: i32| (middle - long / 2).min(to - long).max(from);
         let (x, y) = (place((on.left + on.right) / 2, w, work.left, work.right), place((on.top + on.bottom) / 2, h, work.top, work.bottom));
         let window = RECT { left: x, top: y, right: x + w, bottom: y + h };
