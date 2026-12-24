@@ -89,8 +89,8 @@ pub(super) fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut C
         .child(sound_cards(s, cx))
         .child(heading("GIF"))
         .child(gif_cards(s, cx))
-        .child(heading("Video converter"))
-        .child(card("\u{E8B7}", "ffmpeg", &ff_sub, ffmpeg))
+        // (Its heading stands over this one card.)
+        .when(crate::sys::shows("ffmpeg"), |d| d.child(heading("Video converter")).child(card("\u{E8B7}", "ffmpeg", &ff_sub, ffmpeg)))
 }
 
 /// The last seconds of the main screen, kept to save them afterwards.
