@@ -30,7 +30,9 @@ pub(super) fn look_again(cx: &Context<App>, id: &'static str, at: &'static std::
 pub(super) fn choose(cx: &Context<App>, id: &'static str, all: Vec<(String, String)>, now: &str, set: impl Fn(&mut Settings, String) + 'static) -> Drop {
     let at = all.iter().position(|(v, _)| v == now);
     let (values, labels): (Vec<String>, Vec<String>) = all.into_iter().unzip();
-    dropdown(id, labels, at, App::put(cx, move |s, i: usize| set(s, values[i].clone()))).says(now.to_string())
+    let choice = dropdown(id, labels, at, App::put(cx, move |s, i: usize| set(s, values[i].clone())));
+    // (One that isn't there now, such as an unplugged microphone, is named as it's kept.)
+    if at.is_none() { choice.says(now.to_string()) } else { choice }
 }
 
 pub(super) fn named(v: &str, label: &str) -> (String, String) {
@@ -139,10 +141,7 @@ pub(super) fn webcam_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     let list = known(&CAMS, crate::webcam::cameras);
     let mut all = vec![named("", "First camera")];
     all.extend(list.iter().map(|c| named(c, c)));
-    let mut camera = choose(cx, "camera", all, &s.webcam_device, |s, v| s.webcam_device = v).width(150.0);
-    if s.webcam_device.is_empty() {
-        camera = camera.says("First camera");
-    }
+    let camera = choose(cx, "camera", all, &s.webcam_device, |s, v| s.webcam_device = v).width(150.0);
     let camera = wrap().child(camera).child(look_again(cx, "cams-again", &CAMS, crate::webcam::cameras)).children(list.is_empty().then(|| small("no camera connected")));
     let corners = wrap().children(crate::settings::Corner::ALL.map(|c| pick(cx, c.label(), s.webcam_corner == c, move |s| s.webcam_corner = c)));
     let shape = wrap()
@@ -174,10 +173,7 @@ pub(super) fn sound_cards(s: &Settings, cx: &mut Context<App>) -> Div {
     let list = known(&MICS, crate::audio::microphones);
     let mut all = vec![named("", "None"), named(settings::DEFAULT_MIC, words::OWN_MIC)];
     all.extend(list.iter().map(|m| named(m, m)));
-    let mut mic = choose(cx, "mic", all, &s.record_mic, |s, v| s.set_record_mic(v)).width(260.0);
-    if s.record_mic.is_empty() {
-        mic = mic.says("None");
-    }
+    let mic = choose(cx, "mic", all, &s.record_mic, |s, v| s.set_record_mic(v)).width(260.0);
     let microphone = wrap().child("Microphone").child(mic).child(look_again(cx, "mics-again", &MICS, crate::audio::microphones)).children(list.is_empty().then(|| weak("none connected")));
     let volume = (!s.record_mic.is_empty()).then(|| {
         let n = num("mic-volume", s.mic_volume as f64, 0.0..=400.0, App::put(cx, |s, v: f64| s.mic_volume = v as u32)).log().suffix(" %");
