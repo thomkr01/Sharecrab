@@ -163,7 +163,8 @@ impl Ruler {
     }
 
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let step = if e.keystroke.modifiers.shift { 10 } else { 1 };
+        // (A keystroke that is a sign, such as +, doesn't tell of Shift.)
+        let step = if window.modifiers().shift { 10 } else { 1 };
         match e.keystroke.key.as_str() {
             "escape" => window.remove_window(),
             "left" => self.nudge((-step, 0), window),
@@ -171,10 +172,11 @@ impl Ruler {
             "up" => self.nudge((0, -step), window),
             "down" => self.nudge((0, step), window),
             "r" => self.turn(window),
-            "+" | "=" => self.longer(10 * step, window),
-            "-" | "_" => self.longer(-10 * step, window),
             "c" if e.keystroke.modifiers.control => self.copy(),
-            _ => return,
+            key => match longer_by(key) {
+                Some(by) => self.longer(by * step, window),
+                None => return,
+            },
         }
         cx.notify();
     }
@@ -248,6 +250,15 @@ impl Ruler {
     }
 }
 
+/// How much longer this key makes the bar.
+fn longer_by(key: &str) -> Option<i32> {
+    match key {
+        "+" | "=" | "add" => Some(10),
+        "-" | "_" | "subtract" => Some(-10),
+        _ => None,
+    }
+}
+
 /// A notch of the wheel, in lines.
 const NOTCH: f32 = 3.0;
 
@@ -276,5 +287,17 @@ impl Render for Ruler {
             }))
             .on_scroll(cx.listener(|ruler, e, window, _| ruler.wheel(e, window)))
             .child(canvas(|_, _, _| (), move |b, (), window, cx| Self::paint(b, upright, at, &mut Brush { window, cx })).size_full())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::longer_by;
+
+    #[test]
+    fn the_number_pad_makes_it_longer_too() {
+        assert_eq!(["+", "=", "add"].map(longer_by), [Some(10); 3]);
+        assert_eq!(["-", "_", "subtract"].map(longer_by), [Some(-10); 3]);
+        assert_eq!(longer_by("a"), None);
     }
 }
