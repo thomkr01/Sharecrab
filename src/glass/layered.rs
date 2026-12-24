@@ -86,7 +86,6 @@ pub fn bent(g: &Glass, dark: bool, scale: f32, flat: Pane) -> Pane {
         bend: g.bend as f32 * scale,
         rim: RIM * if dark { rim } else { (rim - 1.0).max(0.0) },
         adds: 1.0,
-        shadow: if dark { 0.30 } else { 0.14 },
         outline: [sides, faces, LINE * scale, beside],
         square: SQUARE,
         faces: 1.0,

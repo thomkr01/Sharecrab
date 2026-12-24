@@ -59,6 +59,9 @@ impl GlassSamples {
         let smaller = |blur: f32| (blur + k.log2()).max(0.0);
         dress.look.blur = smaller(dress.look.blur);
         dress.look.clearer = if g.kind == Kind::Layered { smaller(dress.look.clearer) } else { glass::halved_once(dress.look.blur) };
+        let u = w / 132.0;
+        // The first row is the open page's.
+        dress.look.panes.extend(dress.lens.map(|lens| glass::Pane { area: [4.0 * u, 5.0 * u, menu - 4.0 * u, 18.0 * u].map(|v| (v * scale).round()), ..lens }));
         for p in &mut dress.look.panes {
             (p.corners, p.edge, p.glow, p.bend) = (p.corners * k * 1.6, (p.edge * k * 1.6).max(1.0), p.glow * k * 1.6, p.bend * k * 1.6);
         }
@@ -71,7 +74,6 @@ impl GlassSamples {
             Some(made)
         });
         let c = dress.palette;
-        let u = k * 520.0 / 132.0;
         let line = |wide: f32, colour: Color32| div().flex_none().w(px(wide * u)).h(px(3.0 * u)).rounded(px(2.0 * u)).bg(colour);
         let row_of = |wide: f32, at: f32| row().gap(px(4.0 * u)).child(div().flex_none().size(px(5.0 * u)).rounded(px(2.0 * u)).bg(c.icon_at(at))).child(line(wide, c.text));
         div()

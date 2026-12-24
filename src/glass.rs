@@ -4,6 +4,7 @@
 //!
 //! - `looks`: what a glass is like (the ready-made ones and one's own), and the colours on it.
 //! - `layered`: the values of the glass with two layers of blur.
+//! - `lens`: the small lens under the open page's row.
 //! - `film`: what lies behind the window, from Windows.
 //! - `canvas`: the steps from that to the glass, which every system's own `draw` does.
 //! - `draw`: the glass drawn from that.
@@ -17,6 +18,7 @@ mod film;
 #[cfg(windows)]
 mod live;
 mod layered;
+pub mod lens;
 mod looks;
 #[cfg(test)]
 mod tests;

@@ -120,7 +120,7 @@ impl App {
                 app.settings_search.clear();
                 app.open_settings(i);
             });
-            list = list.child(page_row(c.name, i as f32 / (SETTINGS.len() - 1) as f32, c.icon, c.name, i == cur && !searching).on_click(move |_, w, cx| go(w, cx)));
+            list = list.child(page_row(c.name, i as f32 / (SETTINGS.len() - 1) as f32, c.icon, c.name, i == cur && !searching, None).on_click(move |_, w, cx| go(w, cx)));
         }
         let (top_icon, top_name) = if searching { ("\u{E721}", "Search results") } else { (SETTINGS[cur].icon, SETTINGS[cur].name) };
         self.tidy_nav();

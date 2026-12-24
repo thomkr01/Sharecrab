@@ -1,6 +1,7 @@
 //! Rows of the menu and cards.
 
 use super::*;
+use crate::glass::lens;
 
 // ------------------------------------------------------------- rows and cards
 
@@ -13,6 +14,12 @@ pub(super) fn separator() -> Div {
 /// shows that it opens something beside it.
 pub(super) fn menu_row(id: impl Into<ElementId>, at: f32, i: &str, label: &str, more: bool) -> Stateful<Div> {
     let p = pal();
+    any_row(id, at, i, label, more, None).hover(move |d| d.bg(p.hover))
+}
+
+/// `under`: what lies under its text.
+fn any_row(id: impl Into<ElementId>, at: f32, i: &str, label: &str, more: bool, under: Option<AnyElement>) -> Stateful<Div> {
+    let p = pal();
     row()
         .id(id)
         .relative()
@@ -24,17 +31,16 @@ pub(super) fn menu_row(id: impl Into<ElementId>, at: f32, i: &str, label: &str, 
         .gap(px(SPACE_L))
         .rounded(px(ROUND_SMALL))
         .cursor_pointer()
-        .hover(move |d| d.bg(p.hover))
+        .children(under)
         .child(icon(i, 16.0, p.icon_at(at)))
         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(label.to_string())))
         .children(more.then(|| icon("\u{E76C}", 10.0, p.weak)))
 }
 
-/// A menu row that opens a page; marked while that page is showing.
-pub(super) fn page_row(id: impl Into<ElementId>, at: f32, i: &str, label: &str, current: bool) -> Stateful<Div> {
-    let p = pal();
-    let r = reach(menu_row(id, at, i, label.trim_end_matches("..."), false));
-    if current { r.bg(p.hover).child(div().absolute().left_0().top(px(7.0)).w(px(3.0)).h(px(16.0)).rounded(px(2.0)).bg(p.accent)) } else { r }
+/// A menu row that opens a page; marked while that page is showing. `list`: as `lens::under_row` has it.
+pub(super) fn page_row(id: impl Into<ElementId>, at: f32, i: &str, label: &str, current: bool, list: Option<&gpui::ScrollHandle>) -> Stateful<Div> {
+    let label = label.trim_end_matches("...");
+    reach(if current { any_row(id, at, i, label, false, Some(lens::under_row(list.cloned()).into_any_element())) } else { menu_row(id, at, i, label, false) })
 }
 
 pub(crate) fn card_box() -> Div {

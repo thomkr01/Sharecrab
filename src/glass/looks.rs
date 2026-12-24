@@ -142,6 +142,8 @@ pub struct Dress {
     pub palette: Palette,
     /// How round the sheet's corners are.
     pub round: f32,
+    /// The open page's row, where all of the glass is Sharecrab's (`lens`).
+    pub lens: Option<Pane>,
 }
 
 /// How strong a surface on the glass is. Between this and its own colour it goes with the opacity.
@@ -189,6 +191,10 @@ const READ: f32 = 4.54;
 const WINDOW_ROUND: f32 = 8.0;
 /// How far the light of the rim reaches into the window: only to its outermost pixels, for the text on it.
 const WINDOW_GLOW: f32 = 4.0;
+/// The most of a row that the bent edge of its lens takes, so that its text stays straight.
+const LENS_EDGE: f32 = 12.0;
+/// How much of a lens's shadow reaches the top of the text in the row below it.
+const SHADOW_AT_TEXT: f32 = 0.55;
 
 /// One surface of the glass: how it is drawn, and the darkest and the brightest it can get.
 struct Ground {
@@ -228,26 +234,7 @@ impl Ground {
         let grain = g.grain as f32 * 0.0007;
         // (Grain makes some spots brighter: the limit leaves room for it.)
         let glass = Pane { tint: [tint.r(), tint.g(), tint.b()].map(|v| v as f32 / 255.0), grain, limit: own.limit * (1.0 - 2.7 * grain), edge: 1.0, ..own };
-        // With its own brightness, nothing is darker than black or brighter than white.
-        let behind = if g.even == 0 && matches!(g.kind, Kind::Plain | Kind::Tone) { &STRONGEST[..2] } else { &STRONGEST };
-        let ends = |cover: f32| {
-            let pane = Pane { cover, ..glass };
-            let grain = pane.grain / 2.0;
-            let shown = |more: f32| behind.iter().map(move |c| pane.over(*c).map(|v| ((v + more) * 255.0).round() as u8)).map(|c| Color32::from_rgb(c[0], c[1], c[2]));
-            let bright = |c: &Color32| contrast(*c, Color32::BLACK);
-            let by = |a: &Color32, b: &Color32| bright(a).total_cmp(&bright(b));
-            let mut ends = [shown(-grain).min_by(by), shown(grain).max_by(by)].map(|c| c.unwrap_or(tint));
-            // Between the strongest colours, some that are held back look a little brighter: at most as this grey.
-            if pane.limit > 0.0 && behind.iter().any(|c| light_of(pane.over(*c)) > pane.limit * 0.99) {
-                let grey = 1.055 * (pane.limit + 0.002).powf(1.0 / 2.4) - 0.055 + grain;
-                ends[1] = Color32::from_gray((grey * 255.0).ceil() as u8);
-            }
-            // So do some that get an even brightness.
-            if pane.even > 0.0 {
-                ends = [ends[0].lerp_to_gamma(Color32::BLACK, 0.015), ends[1].lerp_to_gamma(Color32::WHITE, 0.015)];
-            }
-            ends
-        };
+        let ends = |cover: f32| ends_of(&Pane { cover, ..glass });
         // Found by halving: this is asked for each frame.
         let (mut low, mut least) = (0, 100);
         while low < least {
@@ -264,6 +251,60 @@ impl Ground {
     }
 }
 
+/// The darkest and the brightest that a pane can get, with its grain.
+fn ends_of(pane: &Pane) -> [Color32; 2] {
+    // With its own brightness, nothing is darker than black or brighter than white.
+    let behind = if pane.even == 0.0 && pane.limit == 0.0 && pane.range[3] == 0.0 { &STRONGEST[..2] } else { &STRONGEST };
+    let grain = pane.grain / 2.0;
+    let solid = |c: [f32; 3], more: f32| {
+        let [r, g, b] = c.map(|v| ((v + more) * 255.0).round() as u8);
+        Color32::from_rgb(r, g, b)
+    };
+    let shown = |more: f32| behind.iter().map(move |c| solid(pane.over(*c), more));
+    let bright = |c: &Color32| contrast(*c, Color32::BLACK);
+    let by = |a: &Color32, b: &Color32| bright(a).total_cmp(&bright(b));
+    let mut ends = [shown(-grain).min_by(by), shown(grain).max_by(by)].map(|c| c.unwrap_or(solid(pane.tint, 0.0)));
+    // Between the strongest colours, some that are held back look a little brighter: at most as this grey.
+    if pane.limit > 0.0 && behind.iter().any(|c| light_of(pane.over(*c)) > pane.limit * 0.99) {
+        let grey = 1.055 * (pane.limit + 0.002).powf(1.0 / 2.4) - 0.055 + grain;
+        ends[1] = Color32::from_gray((grey * 255.0).ceil() as u8);
+    }
+    // So do some that get an even brightness.
+    if pane.even > 0.0 {
+        ends = [ends[0].lerp_to_gamma(Color32::BLACK, 0.015), ends[1].lerp_to_gamma(Color32::WHITE, 0.015)];
+    }
+    ends
+}
+
+/// The lens under the open page's row: the window's glass, lighter and with a hint of the accent, and an edge that is as
+/// much smaller as the row is. `None`: only a tone is drawn here.
+fn lens(g: &Glass, p: &Palette, scale: f32, glass: &Pane, bent: Pane) -> Option<Pane> {
+    if g.kind == Kind::Tone {
+        return None;
+    }
+    let light = Color32::WHITE.lerp_to_gamma(p.accent, if p.dark { 0.35 } else { 0.18 });
+    let light = [light.r(), light.g(), light.b()].map(|v| v as f32 / 255.0);
+    let lighter = |part: f32| {
+        let through = (1.0 - glass.cover) * (1.0 - part);
+        // The brightness of the tint counts where it covers and where it makes all even.
+        let (counted, counts) = ((1.0 - (1.0 - glass.cover) * (1.0 - glass.even)) * (1.0 - part), 1.0 - through * (1.0 - glass.even));
+        Pane { tint: std::array::from_fn(|i| if counts > 0.0 { (glass.tint[i] * counted + light[i] * part) / counts } else { glass.tint[i] }), cover: 1.0 - through, ..bent }
+    };
+    let end = if p.dark { Color32::WHITE } else { Color32::BLACK };
+    // As much of it as text allows.
+    let most = if p.dark { 0.10 } else { 0.50 };
+    let part = (0..10).map(|i| most * (1.0 - i as f32 / 10.0)).find(|part| ends_of(&lighter(*part)).iter().all(|e| contrast(end, *e) >= READ)).unwrap_or(0.0);
+    Some(Pane {
+        corners: g.corners as f32 * 0.56 * scale,
+        edge: (g.edge as f32 * 0.38).min(LENS_EDGE) * scale,
+        bend: (g.bend as f32 * 0.26).min(LENS_EDGE) * scale,
+        glow: 6.0 * scale,
+        rim: bent.rim.max(0.12),
+        shadow: if p.dark { 0.25 } else { 0.10 },
+        ..lighter(part)
+    })
+}
+
 /// The window is one sheet of glass, bent at its own edge. The menu lies on it as it is, and the page on
 /// a quiet sheet with light cards. `scale`: the window's, 1 at 100 %.
 pub fn dress(g: &Glass, p: &Palette, scale: f32) -> Dress {
@@ -278,6 +319,7 @@ pub fn dress(g: &Glass, p: &Palette, scale: f32) -> Dress {
     } else {
         Pane { edge: g.edge as f32 * scale, bend: g.bend as f32 * scale, rim: g.rim as f32 / if p.dark { 50.0 } else { 42.0 }, sharp: if g.even == 0 { 0.1 } else { 0.0 }, ..pane }
     };
+    let lens = lens(g, p, scale, &pane, bent);
     let blur = (g.blur as f32 / 20.0 + scale.log2()).clamp(0.0, 5.0);
     let (blur, clearer) = if layered { layered::blurs(g, p.dark, scale) } else { (blur, halved_once(blur)) };
     let look = Look { blur, clearer, panes: vec![Pane { corners: WINDOW_ROUND * scale, glow: WINDOW_GLOW * scale, ..bent }] };
@@ -305,10 +347,15 @@ pub fn dress(g: &Glass, p: &Palette, scale: f32) -> Dress {
         under.extend([sheet, tile, p.window].into_iter().flat_map(|u| [on.tile_hover, on.hover, on.field, on.button].map(|c| c.on(u))));
     }
     // Beside the sheet lie only ordinary text and marks: the menu's icons and arrows, and the bar of the
-    // open page. A mark can be told from what is under it at a contrast of 3. (A
-    // button under the pointer has only ordinary text too.)
+    // open page. A mark can be told from what is under it at a contrast of 3. (A button
+    // under the pointer has only ordinary text too.)
     let pressed = ends.iter().flat_map(|e| [on.panel.on(*e), on.tile.on(on.panel.on(*e))]).chain([p.window]).map(|u| on.button_hover.on(u));
-    let bare: Vec<Color32> = ends.iter().flat_map(|e| [*e, on.hover.on(*e)]).collect();
+    let mut bare: Vec<Color32> = ends.iter().flat_map(|e| [*e, on.hover.on(*e)]).collect();
+    // The row below a lens lies in its shadow, on the glass and in the list of Settings.
+    let shade = lens.map_or(0.0, |l| l.shadow * SHADOW_AT_TEXT);
+    bare.extend(ends.map(|e| e.lerp_to_gamma(Color32::BLACK, shade)).into_iter().flat_map(|e| [e, on.panel.on(e)]).flat_map(|e| [e, on.hover.on(e)]));
+    // The lens lies under the sheet in the list of Settings.
+    bare.extend(lens.iter().flat_map(ends_of).flat_map(|e| [e, on.panel.on(e)]));
     // What can be read already keeps its colour.
     let over = |c: Color32, least: f32, under: &[Color32]| if under.iter().all(|u| contrast(c, *u) >= least) { c } else { p.clear_over(c, least + 0.05, under) };
     let clear = |c: Color32| over(over(c, READ, &under), 3.0, &bare);
@@ -320,7 +367,7 @@ pub fn dress(g: &Glass, p: &Palette, scale: f32) -> Dress {
     on.green = clear(p.green);
     on.solid = clear(p.solid);
     on.icons = p.icons.map(clear);
-    Dress { look, palette: on, round: g.corners as f32 / 2.0 }
+    Dress { look, palette: on, round: g.corners as f32 / 2.0, lens }
 }
 
 #[cfg(test)]
@@ -395,11 +442,15 @@ mod tests {
                         for under in [sheet, tile, p.window] {
                             ok("text of a button", p.text, p.button_hover.on(under), 4.5);
                         }
-                        for under in [e, p.hover.on(e)] {
-                            ok("menu text", p.text, under, 4.5);
-                            ok("menu arrow", p.weak, under, 2.95);
-                            p.icons.into_iter().chain([p.solid]).for_each(|c| ok("menu icon", c, under, 2.95));
-                        }
+                    }
+                    let bare = ends(&d.look.panes[0]).into_iter().flat_map(|e| [e, p.hover.on(e)]);
+                    let lens = d.lens.iter().flat_map(ends).flat_map(|e| [e, p.panel.on(e)]);
+                    let shade = d.lens.map_or(0.0, |l| l.shadow * SHADOW_AT_TEXT);
+                    let below = ends(&d.look.panes[0]).map(|e| e.lerp_to_gamma(Color32::BLACK, shade)).into_iter().flat_map(|e| [e, p.panel.on(e)]).flat_map(|e| [e, p.hover.on(e)]);
+                    for under in bare.chain(lens).chain(below) {
+                        ok("menu text", p.text, under, 4.5);
+                        ok("menu arrow", p.weak, under, 2.95);
+                        p.icons.into_iter().chain([p.solid]).for_each(|c| ok("menu icon", c, under, 2.95));
                     }
                 }
             }

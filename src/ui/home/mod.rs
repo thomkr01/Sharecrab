@@ -22,6 +22,8 @@ pub(super) struct Seen {
     pub(super) sideways: gpui::ScrollHandle,
     /// How far down each part of Settings is.
     pub(super) down: [gpui::ScrollHandle; super::SETTINGS.len()],
+    /// How far down the menu on the left is.
+    left: gpui::ScrollHandle,
     pressed: Option<Pos2>,
     /// The capture whose right-click menu is open: it says nothing beside it.
     menu: Option<u64>,

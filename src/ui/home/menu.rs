@@ -54,13 +54,14 @@ impl App {
     // ------------------------------------------------------------- left menu
 
     pub(in crate::ui) fn menu(&mut self, s: &Settings, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rows_at = self.seen.left.clone();
         let page = |at: f32, to: Page, icon: &str, label: &'static str, here: bool| {
             let go = App::on(cx, move |app, _, _| {
                 if !here {
                     app.go(to);
                 }
             });
-            page_row(label, at, icon, label, here).on_click(move |_, w, cx| go(w, cx))
+            page_row(label, at, icon, label, here, Some(&rows_at)).on_click(move |_, w, cx| go(w, cx))
         };
         let dir = s.screenshots_root();
         let at = |row: u8| row as f32 / 13.0;
@@ -68,7 +69,7 @@ impl App {
             .flex()
             .flex_col()
             // Over the room kept for the scroll bar.
-            .mr(px(-12.0))
+            .mr(px(-SCROLL_BAR_ROOM))
             .child(page(at(0), Page::Home, Page::Home.icon(), Page::Home.title(), self.page == Page::Home))
             .child(page(at(1), Page::History, Page::History.icon(), "History", self.page == Page::History))
             .child(separator())
@@ -90,7 +91,7 @@ impl App {
             // Settings and About in the last group, beside Debug.
             .child(page(at(12), Page::AppSettings, "\u{E713}", "Settings...", in_settings(self.page) && self.page != Page::About))
             .child(page(at(13), Page::About, "\u{E946}", "About...", self.page == Page::About));
-        scroll("menu", rows).into_any_element()
+        scroll("menu", rows).handle(&self.seen.left).into_any_element()
     }
 
     pub(super) fn after_capture_menu(&mut self, cx: &mut Context<Self>) -> Vec<Mi> {

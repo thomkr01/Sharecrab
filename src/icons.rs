@@ -3842,6 +3842,9 @@ impl RenderOnce for Drop {
 
 // ------------------------------------------------------------- scrolling
 
+/// The room that a list keeps for its scroll bar.
+pub const SCROLL_BAR_ROOM: f32 = 12.0;
+
 /// Something longer than its place, with a bar at its side. It fills its parent unless it's
 /// given a greatest height.
 #[derive(IntoElement)]
@@ -3936,7 +3939,7 @@ impl RenderOnce for Scroll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let kept = window.use_keyed_state(ElementId::Name(format!("{}-kept", self.id).into()), cx, |_, _| ScrollHandle::new()).read(cx).clone();
         let h = self.handle.unwrap_or(kept);
-        let mut inner = shows(div().id(self.id.clone()), &h).min_h_0().w_full().pr(px(12.0)).overflow_y_scroll().track_scroll(&h).child(self.child);
+        let mut inner = shows(div().id(self.id.clone()), &h).min_h_0().w_full().pr(px(SCROLL_BAR_ROOM)).overflow_y_scroll().track_scroll(&h).child(self.child);
         let mut d = div().relative().flex().flex_col().min_h_0().w_full();
         d = match self.most {
             Some(m) => d.max_h(px(m)),

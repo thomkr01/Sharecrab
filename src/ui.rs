@@ -458,7 +458,12 @@ impl App {
         let dress = (s.glass && self.no_glass.is_none() && self.shot.is_none()).then(|| glass::dress(&glass::in_use(s).drawn(), &palette(glass::dark(s), theme()), window.scale_factor()));
         self.glass.take_if(|g| !g.is_of(window));
         match (&mut self.glass, &dress) {
-            (Some(live), Some(d)) => live.look(d.look.clone()),
+            // (With lenses, the glass is told when the rows lie in their places: `render`.)
+            (Some(live), Some(d)) => {
+                if d.lens.is_none() || !self.on_glass {
+                    live.look(d.look.clone());
+                }
+            }
             (None, Some(d)) => {
                 let wake = self.shared.wake.clone();
                 self.glass = glass::Live::new(window, d.look.clone(), move || wake.wake());
@@ -554,6 +559,20 @@ impl Render for App {
         let glass = self.glass_behind(&s, window);
         let panes = glass.as_ref().and_then(|g| crate::glass::panes(&g.look, 0.0));
         let round = glass.as_ref().map(|g| g.round);
+        let lenses = glass.as_ref().and_then(|g| Some((g.look.clone(), g.lens?)));
+        crate::glass::lens::begin(lenses.is_some());
+        let this = cx.entity();
+        let lenses = lenses.map(|(look, lens)| {
+            let lay = move |_, (), window: &mut Window, cx: &mut Cx| {
+                let look = crate::glass::lens::laid(look, lens, window.scale_factor());
+                this.update(cx, |app, _| {
+                    if let Some(glass) = &mut app.glass {
+                        glass.look(look);
+                    }
+                });
+            };
+            gpui::canvas(|_, _, _| {}, lay).absolute().size_0()
+        });
         let lent = glass.map(|g| lend(g.palette, s.dark_theme));
         let glass = lent.is_some();
         let p = pal();
@@ -640,6 +659,7 @@ impl Render for App {
                     .pb(px(SPACE_XS))
                     .child(central),
             )
+            .children(lenses)
             .children(dialogs)
             .child(toasts)
             .children(lent);
