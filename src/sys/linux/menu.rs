@@ -129,6 +129,7 @@ async fn open(lines: Vec<Line>, told: Told, common: Entity<Common>, options: Win
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
+            sharecrab_picker::feel_pointer(window);
             // (The window went with its screen.)
             cx.on_release(|menu: &mut Menu, _| {
                 let _ = menu.told.try_send(None);

@@ -12,7 +12,7 @@ use gpui::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sharecrab_linux::{
-    APP_ID, Place, Screen,
+    APP_ID, Place, Screen, around,
     windows::{self, Keyboard},
 };
 use uuid::Uuid;
@@ -171,6 +171,21 @@ impl Panes {
     }
 }
 
+/// The pointer can rest where this new window comes up: tells the window of it once it is shown.
+pub fn feel_pointer(window: &Window) {
+    // The next frame draws it, and the one after begins when the desktop has shown that.
+    window.on_next_frame(|window, _| {
+        window.on_next_frame(|_, cx| {
+            cx.background_spawn(async {
+                if let Err(error) = around::touch() {
+                    log::warn!("a new window may not know of the pointer: {error:#}");
+                }
+            })
+            .detach();
+        });
+    });
+}
+
 fn x11_number(window: &Window) -> Option<u32> {
     match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
         Ok(RawWindowHandle::Xcb(handle)) => Some(handle.window.get()),
@@ -249,6 +264,7 @@ async fn open(
             // The picker closes all its windows together.
             false
         });
+        feel_pointer(window);
         cx.new(|cx| Pane::new(shared, parts, window, cx))
     })
     .await

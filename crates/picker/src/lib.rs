@@ -22,7 +22,7 @@ use sharecrab_linux::{Can, Picture, Place, Screen, around};
 use desk::Area;
 use draw::Shared;
 use open::Panes;
-pub use open::{display_of, on_x11};
+pub use open::{display_of, feel_pointer, on_x11};
 use picking::{End, Picking};
 
 /// What the person chose.

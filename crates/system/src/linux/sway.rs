@@ -97,6 +97,16 @@ pub fn raise(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Moves the pointer by nothing.
+pub fn nudge() -> Result<()> {
+    let done = ask(RUN, "seat - cursor move 0 0")?;
+    ensure!(
+        list(&done).iter().all(|done| is(done, "success")),
+        "Sway moves no pointer"
+    );
+    Ok(())
+}
+
 /// What the compositor's film calls the window with this number, and the place of its inside, which is
 /// what the film shows. `None`: this Sway doesn't tell.
 pub fn filmed(id: &str) -> Result<Option<(String, Place)>> {

@@ -150,6 +150,7 @@ async fn layered(made: impl FnOnce(&mut Window, &mut gpui::App) -> gpui::Entity<
     toast.update(cx, |toast, window, cx| {
         let size = toast.size(over::pixels(window));
         window.resize(size);
+        sharecrab_picker::feel_pointer(window);
         cx.notify();
     })?;
     Ok(toast)

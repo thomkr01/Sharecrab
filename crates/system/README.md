@@ -50,7 +50,7 @@ Linux.
 | `front` | `can()`, `window()`, `list()`, `can_change(change)`, `change(id, change, on)` |
 | `viewer` | `is_offered()`, `is_offered_for(kinds)`, `offer(kinds)` |
 | `windows` | `can()`, `above()`, `screens()`, `places()`, `front()`, `pointer()`, `pointer_moves(moved)`, `Presses`, `Keyboard::give_to(window)` |
-| `around` | `can()`, `can_point()`, `windows()`, `places()`, `front()`, `picture(pointer)`, `list()`, `raise(id)` |
+| `around` | `can()`, `can_point()`, `windows()`, `places()`, `front()`, `picture(pointer)`, `list()`, `raise(id)`, `touch()` |
 | `ring` | `can()`, `Ring::new(draw, ended)` |
 | `backdrop` | `can()`, `front()` |
 | `instance` | `claim(name, arguments, heard)`, `keep_out(name)` |

@@ -165,6 +165,15 @@ pub fn raise(id: &str) -> Result<Place> {
     }
 }
 
+/// Lets a window that has just come up under the pointer know of it. Sway tells it only once the pointer
+/// moves, and until then a click goes to the program below.
+pub fn touch() -> Result<()> {
+    if way() == Some(Way::Sway) {
+        sway::nudge()?;
+    }
+    Ok(())
+}
+
 /// Tells each new place of the pointer on a Wayland desktop, in the desktop's units, until `stopped`
 /// has something to say or `moved` fails.
 pub(super) fn follow(
