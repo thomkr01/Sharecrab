@@ -107,6 +107,9 @@ impl Built {
 /// One encoder for pictures of this size.
 fn encoder<B: CodecBackend + 'static>(codec: nanocodec::Codec, w: u32, h: u32, fps: u32, kbps: u32) -> Result<Encode, String> {
     let bt709 = ColourDescription::BT709;
+    let mut params = preset_params(codec, 1, if codec == nanocodec::Codec::Hevc { "faster" } else { "veryfast" }).map_err(|e| e.to_string())?;
+    // (A picture that is the same as before is a few bytes in the file. Otherwise it would be missing there.)
+    params.set("hold.code_skip", 1.);
     let config = EncoderConfig {
         codec,
         width: w as usize,
@@ -119,7 +122,7 @@ fn encoder<B: CodecBackend + 'static>(codec: nanocodec::Codec, w: u32, h: u32, f
         key_qp_offset: None,
         temporal_layers: 1,
         signal: StreamSignal { colour: ColourInfo { description: Some(bt709), full_range: false }, timing: TimingSignal::Variable },
-        params: preset_params(codec, 1, if codec == nanocodec::Codec::Hevc { "faster" } else { "veryfast" }).map_err(|e| e.to_string())?,
+        params,
     };
     let mut encoder = Encoder::<B>::new(config).map_err(|e| format!("The video encoder doesn't accept this size ({w}x{h}): {e}"))?;
     encoder.set_rate_control(RateControlConfig::new(u64::from(kbps) * 1000)).map_err(|e| e.to_string())?;
