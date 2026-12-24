@@ -759,7 +759,7 @@ impl Trouble {
 
     /// The drive (or the shared folder) isn't there.
     fn gone(&self) -> bool {
-        self.path.ancestors().last().is_some_and(|root| root.has_root() && !root.exists())
+        self.path.has_root() && !crate::sys::files::drive_there(&self.path)
     }
 
     /// The folder to name: the chosen one, not the month's inside it.
@@ -1508,8 +1508,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         // What the system says for a full drive, and a drive letter that nothing has.
         assert!(Trouble { path: one, error: std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 }) }.full());
-        #[cfg(windows)]
-        if let Some(root) = ('D'..='Z').rev().map(|c| format!("{c}:\\")).find(|r| !Path::new(r).exists()) {
+        let letter = ('D'..='Z').rev().map(|c| format!("{c}:\\")).find(|r| !Path::new(r).exists());
+        if let Some(root) = if cfg!(windows) { letter } else { Some("/media/nobody/USB".into()) } {
             let e = keep(Path::new(&root).join("Shots").join("a.png"), b"one", &[], false).unwrap_err();
             assert!(!e.full() && e.says(&s).ends_with("isn't connected."), "{}", e.says(&s));
         }

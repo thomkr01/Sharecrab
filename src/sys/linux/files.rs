@@ -3,7 +3,7 @@
 use std::ffi::CString;
 use std::fs::{File, FileTimes, Metadata, OpenOptions};
 use std::io;
-use std::os::unix::{ffi::OsStrExt, fs::{DirBuilderExt, MetadataExt}};
+use std::os::unix::{ffi::{OsStrExt, OsStringExt}, fs::{DirBuilderExt, MetadataExt}};
 use std::path::{Path, PathBuf};
 
 /// Where Sharecrab keeps its own files.
@@ -56,6 +56,94 @@ pub fn pictures_folder() -> Option<PathBuf> {
 pub fn one_drive(a: &Path, b: &Path) -> bool {
     let drive = |f: &Path| f.ancestors().find(|f| f.is_dir())?.metadata().ok().map(|m| m.dev());
     drive(a).is_some_and(|d| drive(b) == Some(d))
+}
+
+/// The drive of this path is there. (One that isn't has no root that is missing here, as a letter is on
+/// Windows: at most its empty folder is left.)
+pub fn drive_there(path: &Path) -> bool {
+    let column = |file: &str, n: usize| -> Vec<PathBuf> {
+        let lines = std::fs::read(file).unwrap_or_default();
+        lines.split(|b| *b == b'\n').filter(|l| !l.starts_with(b"#")).filter_map(|l| l.split(|b| b" \t".contains(b)).filter(|w| !w.is_empty()).nth(n).map(plain)).collect()
+    };
+    let drives = Drives {
+        top: "/".into(),
+        user: std::env::var_os("USER").unwrap_or_default(),
+        runtime: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        mounted: column("/proc/self/mountinfo", 4),
+        listed: column("/etc/fstab", 1),
+    };
+    path.has_root() && drives.there(path)
+}
+
+/// A path as the system's lists of drives write it, with `\040` for a space.
+fn plain(word: &[u8]) -> PathBuf {
+    let mut out = Vec::new();
+    let mut rest = word;
+    while let Some((first, more)) = rest.split_first() {
+        let code = more.get(..3).filter(|_| *first == b'\\').and_then(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 8).ok());
+        out.push(code.unwrap_or(*first));
+        rest = if code.is_some() { &more[3..] } else { more };
+    }
+    std::ffi::OsString::from_vec(out).into()
+}
+
+/// Where the drives of this computer are.
+struct Drives {
+    /// `/`, or a test's own folder.
+    top: PathBuf,
+    user: std::ffi::OsString,
+    runtime: Option<PathBuf>,
+    mounted: Vec<PathBuf>,
+    /// Those that have a fixed place.
+    listed: Vec<PathBuf>,
+}
+
+impl Drives {
+    fn there(&self, path: &Path) -> bool {
+        let Some((path, end)) = as_far(path) else { return false };
+        // A drive at this place, or at one inside it, holds the path.
+        let holds = |place: &Path| self.mounted.iter().any(|m| m.starts_with(place) && end.starts_with(m));
+        if self.listed.iter().any(|l| l.parent().is_some() && path.starts_with(l) && !holds(l)) {
+            return false;
+        }
+        // How many folders of the path are there below this place.
+        let below = |place: &Path| path.starts_with(place).then(|| end.strip_prefix(place).map_or(0, |d| d.components().count()));
+        // Folders of the network: each is there while it is connected.
+        if let Some(n) = self.runtime.as_ref().and_then(|r| below(&r.join("gvfs"))) {
+            return n > 0;
+        }
+        let own = |place: &Path| self.mounted.iter().any(|m| m != place && m.starts_with(place) && end.starts_with(m));
+        // (Nothing else lies there: it is kept in memory.)
+        let run = self.top.join("run/media");
+        if below(&run).is_some() {
+            return own(&run);
+        }
+        // Else it can also be an ordinary folder of the system's own drive: that has something in it.
+        let filled = || !end.is_dir() || std::fs::read_dir(&end).is_ok_and(|mut d| d.next().is_some());
+        let media = self.top.join("media");
+        if let Some(n) = below(&media) {
+            // (Some systems have a folder for each person there, and the drives in it.)
+            let first = if !self.user.is_empty() && path.starts_with(media.join(&self.user)) { 2 } else { 1 };
+            return own(&media) || n >= first && filled();
+        }
+        let mnt = self.top.join("mnt");
+        below(&mnt).is_none_or(|n| holds(&mnt) || n > 0 && filled())
+    }
+}
+
+/// The path with its links followed, also one to a place that isn't there, and how far it is there.
+fn as_far(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let mut path = path.to_path_buf();
+    // (Links can go round in a circle.)
+    for _ in 0..40 {
+        let end = path.ancestors().find(|p| p.symlink_metadata().is_ok())?;
+        let rest = path.strip_prefix(end).ok()?;
+        if let Ok(real) = end.canonicalize() {
+            return Some((real.join(rest), real));
+        }
+        path = end.parent()?.join(end.read_link().ok()?).join(rest);
+    }
+    None
 }
 
 fn name(path: &Path) -> io::Result<CString> {
@@ -285,6 +373,42 @@ mod tests {
         open(0o700);
         assert!(done.iter().all(|d| d.is_ok()) && dir.join("c").exists(), "{done:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_drive_that_is_gone() {
+        assert!(!drive_there(Path::new("/media/nobody/USB/shots")) && !drive_there(Path::new("/run/media/nobody/USB")));
+        assert!(drive_there(Path::new("/home/nobody/Pictures/a.png")) && drive_there(&std::env::temp_dir()));
+        assert_eq!(plain(br"/mnt/My\040drive\"), Path::new(r"/mnt/My drive\"));
+        let top = std::env::temp_dir().join(format!("sharecrab-drives-{}", std::process::id()));
+        for folder in ["media/me/USB/shots", "media/me/empty", "media/own/shots", "media/old", "mnt/disk", "mnt/own/shots", "mnt/nas/left", "run/media/me/USB/left", "run/user/gvfs/share", "home"] {
+            std::fs::create_dir_all(top.join(folder)).unwrap();
+        }
+        let top = top.canonicalize().unwrap();
+        // (One that goes round, and those to a drive.)
+        for (link, to) in [("home/round", "round"), ("home/usb", "../media/me/USB/shots"), ("home/gone", "../media/me/GONE/shots")] {
+            std::os::unix::fs::symlink(to, top.join(link)).unwrap();
+        }
+        let with = |mounted: &[&str], path: &str| {
+            let all = |of: &[&str]| of.iter().map(|m| top.join(m)).collect();
+            Drives { top: top.clone(), user: "me".into(), runtime: Some(top.join("run/user")), mounted: all(mounted), listed: [all(&["mnt/nas"]), vec!["none".into(), "/".into()]].concat() }.there(&top.join(path))
+        };
+        let on = ["media/me/USB", "mnt/disk", "mnt/nas", "run/media/me/USB", "run/user/gvfs"];
+        for path in ["media/me/USB/shots/a.png", "media/me/USB/no/a.png", "mnt/disk/a.png", "mnt/nas/a.png", "run/media/me/USB/a.png", "home/usb/a.png"] {
+            assert!(with(&on, path), "{path}");
+        }
+        for path in ["media/me/GONE/a.png", "media/me/empty/a.png", "media/you/USB/a.png", "media/old/a.png", "mnt/a.png", "mnt/gone/a.png", "run/media/me/a.png", "run/user/gvfs/gone/a.png", "home/gone/a.png", "home/round/a.png"] {
+            assert!(!with(&on, path), "{path}");
+        }
+        for path in ["mnt/disk/a.png", "mnt/nas/left/a.png", "run/media/me/USB/left/a.png"] {
+            assert!(!with(&[], path), "{path}");
+        }
+        // Ordinary folders, and a drive that has the whole folder.
+        for path in ["media/own/gone.png", "mnt/own/a.png", "run/user/gvfs/share/a.png", "home/no/a.png"] {
+            assert!(with(&[], path), "{path}");
+        }
+        assert!(with(&["mnt"], "mnt/a.png"));
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

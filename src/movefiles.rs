@@ -178,7 +178,7 @@ fn look(file: &Path, was: &Stamp, near: bool) -> At {
 }
 
 fn reachable(folder: &Path) -> bool {
-    step("the drive", Ok(())).is_ok() && folder.ancestors().last().is_some_and(Path::exists)
+    step("the drive", Ok(())).is_ok() && files::drive_there(folder)
 }
 
 /// The way from the folder to the file; none when it isn't in there.
@@ -969,6 +969,49 @@ mod tests {
         at(step, || std::panic::resume_unwind(Box::new("the power went")));
     }
 
+    /// Until it's dropped, this file can't be read.
+    #[cfg(windows)]
+    fn unread(file: &Path) -> std::fs::File {
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap()
+    }
+
+    /// It can be read, and neither changed, renamed nor deleted.
+    #[cfg(windows)]
+    fn undeletable(file: &Path) -> std::fs::File {
+        std::fs::OpenOptions::new().read(true).share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ).open(file).unwrap()
+    }
+
+    #[cfg(not(windows))]
+    struct Shut(PathBuf, std::fs::Permissions);
+
+    #[cfg(not(windows))]
+    impl Shut {
+        fn new(p: &Path, mode: u32) -> Shut {
+            use std::os::unix::fs::PermissionsExt;
+            let was = std::fs::metadata(p).unwrap().permissions();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+            Shut(p.into(), was)
+        }
+    }
+
+    #[cfg(not(windows))]
+    impl Drop for Shut {
+        fn drop(&mut self) {
+            std::fs::set_permissions(&self.0, self.1.clone()).unwrap();
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn unread(file: &Path) -> Shut {
+        Shut::new(file, 0)
+    }
+
+    /// (Its folder lets no name go.)
+    #[cfg(not(windows))]
+    fn undeletable(file: &Path) -> Shut {
+        Shut::new(file.parent().unwrap(), 0o500)
+    }
+
     #[derive(Default)]
     struct Keep {
         items: Vec<Item>,
@@ -984,6 +1027,9 @@ mod tests {
         }
         fn moved(&mut self, _: &Path, _: &Path) {}
     }
+
+    /// A folder on a drive that isn't there.
+    const GONE: &str = if cfg!(windows) { r"\\?\Volume{00000000-0000-0000-0000-000000000000}\Shots" } else { "/media/nobody/USB/Shots" };
 
     struct World {
         dir: PathBuf,
@@ -1317,7 +1363,6 @@ mod tests {
     }
 
     /// What `repair` finds when somebody changed the files meanwhile.
-    #[cfg(windows)]
     #[test]
     fn repair_never_guesses() {
         let under_way = |w: &World, part: bool| {
@@ -1388,11 +1433,11 @@ mod tests {
         w.picture("a.png", b"a");
         power_cut_at(6);
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.mover().run())).is_err());
-        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(w.from.join("a.png")).unwrap();
+        let held = unread(&w.from.join("a.png"));
         assert!(matches!(w.start(), Repaired::Waits(_)) && unfinished(&w.data));
         drop(held);
         // It can be read and not deleted: its entry goes back, and no second copy stays.
-        let player = std::fs::OpenOptions::new().read(true).share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ).open(w.from.join("a.png")).unwrap();
+        let player = undeletable(&w.from.join("a.png"));
         assert!(matches!(w.start(), Repaired::Ready { says: None, .. }));
         assert_eq!((w.files(), w.paths()), (vec!["Old/a.png".to_string(), "data/moving.json".into()], vec![w.from.join("a.png")]));
         drop(player);
@@ -1405,7 +1450,7 @@ mod tests {
         assert_eq!((w.files(), w.paths()), (vec!["New/a.png".to_string(), "data/moving.json".into()], vec![w.to.join("a.png")]));
         // The drive isn't there: it waits, unless there's no reason to.
         let w = world(true);
-        let gone = PathBuf::from(r"\\?\Volume{00000000-0000-0000-0000-000000000000}\Shots");
+        let gone = PathBuf::from(GONE);
         let mut r: Record = serde_json::from_slice(&std::fs::read(record_file(&w.data)).unwrap()).unwrap();
         r.to = gone.clone();
         r.file.as_mut().unwrap().new = gone.join("a.png");
@@ -1419,18 +1464,17 @@ mod tests {
     }
 
     /// The drive is pulled out during a copy.
-    #[cfg(windows)]
     #[test]
     fn the_new_drive_goes() {
         let mut w = World::new(true);
-        w.to = PathBuf::from(r"\\?\Volume{00000000-0000-0000-0000-000000000000}\Shots");
+        w.to = PathBuf::from(GONE);
         w.picture("a.png", b"a");
         assert_eq!(w.mover().run().early, Some(Early::Gone(w.to.clone())));
         assert_eq!(w.files(), ["Old/a.png", "data/moving.json"]);
         // The old one: its files aren't counted as done.
         let mut w = World::new(true);
         w.picture("a.png", b"a");
-        let gone = std::mem::replace(&mut w.from, PathBuf::from(r"\\?\Volume{00000000-0000-0000-0000-000000000000}\Shots"));
+        let gone = std::mem::replace(&mut w.from, PathBuf::from(GONE));
         w.entry(&w.from.join("b.png").clone());
         let mut m = w.mover();
         m.from.push(gone);
@@ -1443,7 +1487,7 @@ mod tests {
         m.run();
         assert!(was_told(&w.data));
         // Another program has `moving.json` open for a while.
-        let open = std::fs::OpenOptions::new().read(true).share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ).open(record_file(&w.data)).unwrap();
+        let open = undeletable(&record_file(&w.data));
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(2));
             drop(open);

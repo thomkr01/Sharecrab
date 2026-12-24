@@ -247,7 +247,7 @@ impl Index {
             .iter()
             .filter_map(|i| match time(Path::new(&i.path)) {
                 Ok(t) => Some((i.id, Some(t))),
-                Err(e) if e.kind() == ErrorKind::NotFound && Path::new(&i.path).ancestors().last().is_some_and(Path::exists) => None,
+                Err(e) if e.kind() == ErrorKind::NotFound && crate::sys::files::drive_there(Path::new(&i.path)) => None,
                 Err(_) => Some((i.id, None)),
             })
             .collect();
@@ -562,14 +562,14 @@ mod tests {
         p.later(&changed);
         std::fs::remove_file(&deleted).unwrap();
         p.history_without(3);
-        // A drive that isn't there now: its text stays. (Only Windows has drives.)
+        // A drive that isn't there now: its text stays.
         let away = Line { id: 5, time: 1, text: Some("away".into()), window: String::new() };
         writeln!(File::options().append(true).open(&p.1.file).unwrap(), "{}", serde_json::to_string(&away).unwrap()).unwrap();
-        let line = serde_json::json!({"id": 5, "kind": "Image", "path": "Q:\\x\\e.png", "unix": 5});
+        let line = serde_json::json!({"id": 5, "kind": "Image", "path": if cfg!(windows) { "Q:\\x\\e.png" } else { "/media/nobody/USB/e.png" }, "unix": 5});
         writeln!(File::options().append(true).open(&p.1.history).unwrap(), "{line}").unwrap();
         p.1.check().unwrap();
         assert!(!p.anywhere("secret") && p.anywhere("stays"));
-        assert!(!cfg!(windows) || p.anywhere("away"));
+        assert!(p.anywhere("away"));
     }
 
     /// A window's title goes wherever text goes, stays when the picture is read, and is never in the history.

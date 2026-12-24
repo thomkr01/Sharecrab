@@ -19,6 +19,11 @@ pub fn one_drive(a: &Path, b: &Path) -> bool {
     drive(a).is_some_and(|d| drive(b) == Some(d))
 }
 
+/// The drive of this path is there, or the shared folder.
+pub fn drive_there(path: &Path) -> bool {
+    path.ancestors().last().is_some_and(Path::exists)
+}
+
 /// How large a file on the drive of this folder can be, where that is less than a long video needs.
 pub fn largest(folder: &Path) -> Option<u64> {
     use std::ptr::null_mut;
