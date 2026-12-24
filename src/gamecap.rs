@@ -323,6 +323,8 @@ pub fn grab_monitor(_target: Rect) -> Option<RgbaImage> {
 
 #[cfg(all(test, windows))]
 mod tests {
+    use crate::rec_native::tests::not_compared;
+
     /// Windows that are never shown: one with a title bar doesn't fill the screen, one as
     /// large as the screen without one does, a smaller one doesn't.
     #[test]
@@ -365,8 +367,10 @@ mod tests {
                 }
                 eprintln!("{part:?}: pixels compared and different: {best:?}");
                 // Not readable here (Remote Desktop, HDR), or a window GDI can't see is on the screen.
-                if let Some((_, off)) = best.filter(|_| !crate::capture::gpu_drawn_window_over(part)) {
-                    assert_eq!(off, 0);
+                match best {
+                    Some(_) if crate::capture::gpu_drawn_window_over(part) => not_compared("a window drawn on the graphics card covers the area"),
+                    Some((_, off)) => assert_eq!(off, 0),
+                    None => not_compared("the driver gives no picture, or too much moves"),
                 }
             }
         }

@@ -3991,7 +3991,7 @@ fn encode_gif(
 }
 
 #[cfg(all(test, windows))]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// Recordings read the same screens: two at once get no pictures ("no samples were processed by
@@ -4009,6 +4009,13 @@ mod tests {
             return Some("a fullscreen program is in front");
         }
         area.filter(|a| crate::capture::gpu_drawn_window_over(*a)).map(|_| "a window drawn on the graphics card covers the area")
+    }
+
+    /// Says that a test left out its look at the screen. (Written past the test harness, which hides
+    /// what a passed test prints.)
+    pub fn not_compared(why: &str) {
+        let name = std::thread::current().name().unwrap_or_default().to_string();
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("NOT COMPARED with the screen: {name}: {why}\n").as_bytes());
     }
 
     /// Until `ms` are recorded. (On a busy computer a recording starts a little after `start`.)
@@ -4191,7 +4198,7 @@ mod tests {
         let mean = diff as f64 / (w * h * 3) as f64;
         eprintln!("mean difference from the screen: {mean:.2} of 255");
         match screen_busy(Some(area)) {
-            Some(why) => eprintln!("not compared with the screen: {why}"),
+            Some(why) => not_compared(why),
             None => assert!(mean < 12.0, "video doesn't look like the screen (mean difference {mean:.1})"),
         }
     }
@@ -4295,14 +4302,15 @@ mod tests {
         let m = crate::capture::cursor_monitor();
         let area = Rect { x: m.x + 8, y: m.y + 8, w: 400, h: 300 };
         if let Some(why) = screen_busy(Some(area)) {
-            return eprintln!("not compared: {why}");
+            return not_compared(why);
         }
-        let Some(mut d) = Duplicator::new(area, false) else { return };
+        let no_picture = "the graphics card gives no picture";
+        let Some(mut d) = Duplicator::new(area, false) else { return not_compared(no_picture) };
         let mut buf = vec![0u8; (area.w * area.h * 4) as usize];
         let mut got = false;
         for _ in 0..50 {
             if d.poll(false).is_none() {
-                return;
+                return not_compared(no_picture);
             }
             if d.read(&mut buf) {
                 got = true;
@@ -4311,7 +4319,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         if !got {
-            return eprintln!("not compared: nothing moves on the screen, so the graphics card gives no picture");
+            return not_compared("nothing moves on the screen, so the graphics card gives no picture");
         }
         // Something on screen may change between the two pictures: compare a few times and
         // keep the best (each try reads both as close together as possible).
@@ -4352,7 +4360,7 @@ mod tests {
                 eprintln!("same after 0.7 s: {}", a == b);
             }
             (a, b) if crate::gamecap::fullscreen_foreground().is_some() => panic!("no picture while a game moves: {} {}", a.is_some(), b.is_some()),
-            _ => eprintln!("not checked: nothing moves on the screen, so the driver gives no picture"),
+            _ => not_compared("nothing moves on the screen, so the driver gives no picture"),
         }
     }
 
@@ -4787,11 +4795,11 @@ mod tests {
                 assert!(p[0] == 30 && p[1] == 200, "{p:?}");
             }
             if let Some(why) = screen_busy(Some(area)) {
-                eprintln!("not compared with the screen: {why}");
+                not_compared(why);
             } else if screens.windows(2).all(|w| same(&w[0], &w[1]) == 170 * 200) {
                 assert_eq!(best, 170 * 200, "not identical to the screen");
             } else {
-                eprintln!("something on screen kept moving there: not compared with it");
+                not_compared("something kept moving there");
             }
         }
     }

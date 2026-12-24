@@ -119,7 +119,8 @@ pub fn grab_at_once(r: Rect) -> Option<ScreenCopy> {
 }
 
 /// A shown window of another program over `r` is drawn straight on the graphics card
-/// (WS_EX_NOREDIRECTIONBITMAP), so Windows' screen copy can't see it.
+/// (WS_EX_NOREDIRECTIONBITMAP), so Windows' screen copy can't see it. (It does see the desktop, which
+/// newer versions of Windows mark in this way too.)
 pub fn gpu_drawn_window_over(r: Rect) -> bool {
     struct Find {
         r: Rect,
@@ -128,7 +129,7 @@ pub fn gpu_drawn_window_over(r: Rect) -> bool {
     }
     unsafe extern "system" fn each(w: HWND, lp: LPARAM) -> i32 {
         let f = &mut *(lp as *mut Find);
-        if IsWindowVisible(w) == 0 || IsIconic(w) != 0 || GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP == 0 {
+        if w == GetShellWindow() || IsWindowVisible(w) == 0 || IsIconic(w) != 0 || GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP == 0 {
             return 1;
         }
         let mut pid = 0u32;
