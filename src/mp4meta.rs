@@ -87,8 +87,12 @@ fn moov(path: &Path) -> Option<Vec<u8>> {
 
 /// The same, with its place in the file.
 fn moov_at(path: &Path) -> Option<(Vec<u8>, u64)> {
+    next(&mut std::fs::File::open(path).ok()?, b"moov")
+}
+
+/// What is in the next box of a kind in the file itself, and its place. The file is then at its end.
+fn next(f: &mut std::fs::File, kind: &[u8; 4]) -> Option<(Vec<u8>, u64)> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
     let mut head = [0u8; 16];
     loop {
         f.read_exact(&mut head[..8]).ok()?;
@@ -101,13 +105,174 @@ fn moov_at(path: &Path) -> Option<(Vec<u8>, u64)> {
         if size < read || !head[4..8].is_ascii() {
             return None;
         }
-        if &head[4..8] == b"moov" {
+        if &head[4..8] == kind {
             let (mut d, at) = (Vec::new(), f.stream_position().ok()?);
             f.take((size - read).min(256 * 1024 * 1024)).read_to_end(&mut d).ok()?;
             return Some((d, at));
         }
         f.seek(SeekFrom::Current(i64::try_from(size - read).ok()?)).ok()?;
     }
+}
+
+pub(crate) fn u32_at(d: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// What a part of a file has of one track, in the track's units.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub struct Run {
+    pub count: usize,
+    pub length: u64,
+    /// How far in its last sample is, and its first key picture.
+    pub last: u64,
+    pub key: Option<u64>,
+}
+
+/// What's in a `traf` box. Unless it says otherwise, a sample lasts `duration` and has these `flags`.
+#[cfg(any(windows, test))]
+pub fn run(traf: &[u8], mut duration: u32, mut flags: u32) -> Option<Run> {
+    let tfhd = inside(traf, b"tfhd")?;
+    let has = u32_at(tfhd, 0)?;
+    let mut at = 8 + if has & 1 != 0 { 8 } else { 0 } + if has & 2 != 0 { 4 } else { 0 };
+    for (bit, to) in [(0x8, Some(&mut duration)), (0x10, None), (0x20, Some(&mut flags))] {
+        if has & bit != 0 {
+            let v = u32_at(tfhd, at)?;
+            to.into_iter().for_each(|to| *to = v);
+            at += 4;
+        }
+    }
+    let mut run = Run::default();
+    for (_, d) in boxes(traf).filter(|b| b.0 == b"trun") {
+        let has = u32_at(d, 0)?;
+        let mut at = 8 + if has & 1 != 0 { 4 } else { 0 };
+        let mut first = None;
+        if has & 4 != 0 {
+            first = Some(u32_at(d, at)?);
+            at += 4;
+        }
+        for _ in 0..u32_at(d, 4)? {
+            // (No part has a million: such a number is damaged.)
+            if run.count > 1 << 20 {
+                return None;
+            }
+            let mut own = |bit: u32, usual: u32| {
+                if has & bit == 0 {
+                    return Some(usual);
+                }
+                at += 4;
+                u32_at(d, at - 4)
+            };
+            let lasts = own(0x100, duration)?;
+            own(0x200, 0)?;
+            let kind = own(0x400, flags)?;
+            own(0x800, 0)?;
+            // (This bit: it needs other pictures.)
+            if first.take().unwrap_or(kind) & 0x1_0000 == 0 {
+                run.key.get_or_insert(run.length);
+            }
+            run.last = run.length;
+            run.length += u64::from(lasts);
+            run.count += 1;
+        }
+    }
+    Some(run)
+}
+
+/// When the parts of a file are that was written in parts, as browsers and some recorders do.
+#[cfg(any(windows, test))]
+pub struct Parts(Vec<Times>);
+
+/// The parts of a track: where each starts, where its last sample does, and its end (100 ns).
+#[cfg(any(windows, test))]
+struct Times {
+    sound: bool,
+    parts: Vec<(i64, i64, i64)>,
+}
+
+/// The parts of an MP4, if it's in parts.
+#[cfg(any(windows, test))]
+pub fn parts(path: &Path) -> Option<Parts> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let (moov, _) = next(&mut f, b"moov")?;
+    let usual = inside(&moov, b"mvex")?;
+    struct Track {
+        id: u32,
+        clock: u32,
+        duration: u32,
+        next: u64,
+        times: Times,
+    }
+    let mut tracks: Vec<Track> = boxes(&moov)
+        .filter(|b| b.0 == b"trak")
+        .filter_map(|(_, trak)| {
+            let (tkhd, media) = (inside(trak, b"tkhd")?, inside(trak, b"mdia")?);
+            let id = u32_at(tkhd, if *tkhd.first()? == 1 { 20 } else { 12 })?;
+            let trex = boxes(usual).find(|b| b.0 == b"trex" && u32_at(b.1, 4) == Some(id));
+            let kind = inside(media, b"hdlr")?.get(8..12)?;
+            let track = Track {
+                id,
+                clock: clock(media).filter(|c| *c > 0)?,
+                duration: trex.and_then(|b| u32_at(b.1, 12)).unwrap_or(0),
+                next: 0,
+                times: Times { sound: kind == b"soun", parts: Vec::new() },
+            };
+            [b"vide", b"soun"].iter().any(|k| *k == kind).then_some(track)
+        })
+        .collect();
+    while let Some((moof, _)) = next(&mut f, b"moof") {
+        for (_, traf) in boxes(&moof).filter(|b| b.0 == b"traf") {
+            let id = inside(traf, b"tfhd").and_then(|d| u32_at(d, 4));
+            let Some(t) = tracks.iter_mut().find(|t| Some(t.id) == id) else { continue };
+            let Some(run) = run(traf, t.duration, 0).filter(|r| r.count > 0) else { continue };
+            // (Without a time, it follows on the one before.)
+            let start = inside(traf, b"tfdt").and_then(|d| if *d.first()? == 1 { Some(u64::from_be_bytes(d.get(4..12)?.try_into().ok()?)) } else { u32_at(d, 4).map(u64::from) }).unwrap_or(t.next);
+            t.next = start.saturating_add(run.length);
+            // (Rounded up: a little before it, there may be nothing.)
+            let at = |n: u64| i64::try_from((n as u128 * 10_000_000).div_ceil(u128::from(t.clock))).unwrap_or(i64::MAX);
+            t.times.parts.push((at(start), at(start.saturating_add(run.last)), at(t.next)));
+        }
+    }
+    Some(Parts(tracks.into_iter().map(|t| t.times).collect()))
+}
+
+#[cfg(any(windows, test))]
+impl Parts {
+    /// Where the last one ends.
+    fn end(&self) -> i64 {
+        self.0.iter().flat_map(|t| &t.parts).map(|p| p.2).max().unwrap_or(0)
+    }
+
+    /// The last time up to `time` at which there are pictures, and also sound in every track that is `heard`
+    /// and hasn't ended, or 0. (A picture can stay long after its part has ended, until the next part.)
+    pub fn filled(&self, mut time: i64, heard: &[bool]) -> i64 {
+        let mut heard = heard.iter();
+        let tracks: Vec<&Times> = self.0.iter().filter(|t| (!t.sound || heard.next() == Some(&true)) && !t.parts.is_empty()).collect();
+        loop {
+            // (Times are rounded.)
+            let last = |t: &&Times| match t.parts.iter().rfind(|p| p.0 <= time + 1) {
+                None => 0,
+                Some(p) if t.sound && t.parts.iter().all(|p| p.1 < time) => time.max(p.1),
+                Some(p) => time.clamp(p.0, p.1.max(p.0)),
+            };
+            let (least, most) = tracks.iter().map(last).fold((i64::MAX, time), |(least, most), t| (least.min(t), most.max(t)));
+            if least >= time {
+                return most;
+            }
+            time = least;
+        }
+    }
+
+    /// Whether each sound track has ended by `time`.
+    pub fn ended(&self, time: i64) -> impl Iterator<Item = bool> + '_ {
+        self.0.iter().filter(|t| t.sound).map(move |t| t.parts.iter().all(|p| p.1 < time))
+    }
+}
+
+/// How long an MP4 in parts is (100 ns). Its head may not say it, as it was written first.
+#[cfg(any(windows, test))]
+pub fn length(path: &Path) -> Option<i64> {
+    parts(path).map(|p| p.end()).filter(|l| *l > 0)
 }
 
 /// The tracks of a kind.
@@ -260,12 +425,16 @@ fn track_start(moov: &[u8], kind: &[u8; 4]) -> i64 {
     track(moov, kind).map_or(0, start_of)
 }
 
+/// The units in a second of a track, from its `mdia` box.
+fn clock(media: &[u8]) -> Option<u32> {
+    let mdhd = inside(media, b"mdhd")?;
+    u32_at(mdhd, if *mdhd.first()? == 1 { 20 } else { 12 })
+}
+
 #[cfg(any(windows, test))]
 fn start_of(trak: &[u8]) -> i64 {
     let of = || -> Option<i64> {
-        let mdhd = inside(inside(trak, b"mdia")?, b"mdhd")?;
-        let at = if *mdhd.first()? == 1 { 20 } else { 12 };
-        let clock = u32::from_be_bytes(mdhd.get(at..at + 4)?.try_into().ok()?);
+        let clock = clock(inside(trak, b"mdia")?)?;
         let elst = inside(inside(trak, b"edts")?, b"elst")?;
         let wide = *elst.first()? == 1;
         // (A part without a place in the track is a wait before it.)
@@ -395,6 +564,36 @@ mod tests {
     }
 
     /// Marks that say how pictures become upright.
+    /// Two parts of ten pictures, the second a while after the first and without sound.
+    #[test]
+    fn parts_say_when_they_are() {
+        use crate::testvideos::*;
+        let file = temp("times");
+        exact_pictures(&file, 32, 32, Kind { sound: true, ..PLAIN }, &[HD; 20]);
+        assert!(parts(&file).is_none() && length(&file).is_none());
+        in_parts(&file, &[(10, 0., true), (10, 2., false)]);
+        assert_eq!(length(&file), Some(23_333_334));
+        let parts = parts(&file).unwrap();
+        for (t, filled, ended) in [(0, 0, false), (2_900_000, 2_900_000, false), (10_000_000, 3_000_000, true), (21_000_000, 21_000_000, true), (90_000_000, 23_000_000, true)] {
+            assert_eq!((parts.filled(t, &[true]), parts.ended(t).collect::<Vec<_>>()), (filled, vec![ended]), "{t}");
+        }
+        // Sound with a hole, and none at the beginning.
+        exact_pictures(&file, 32, 32, Kind { sound: true, ..PLAIN }, &[HD; 40]);
+        in_parts(&file, &[(10, 0., false), (10, 1., true), (10, 2., false), (10, 3., true)]);
+        let parts = super::parts(&file).unwrap();
+        for (t, pictures, all) in [(2_000_000, 2_000_000, 0), (11_000_000, 11_000_000, 11_000_000), (21_000_000, 21_000_000, 12_986_667), (31_000_000, 31_000_000, 31_000_000)] {
+            assert_eq!((parts.filled(t, &[false]), parts.filled(t, &[true])), (pictures, all), "{t}");
+        }
+        // Just before a picture, only by how its time was rounded.
+        let times = |sound, parts: &[(i64, i64, i64)]| Times { sound, parts: parts.to_vec() };
+        let parts = Parts(vec![times(false, &[(0, 3_000_000, 3_333_334), (10_333_334, 20_000_000, 20_333_334)]), times(true, &[(0, 20_000_000, 20_213_334)])]);
+        assert_eq!([10_333_332, 10_333_333, 10_333_334].map(|t| parts.filled(t, &[true])), [3_000_000, 10_333_334, 10_333_334]);
+        let d = std::fs::read(&file).unwrap();
+        let run = run(inside(inside(&d, b"moof").unwrap(), b"traf").unwrap(), 0, 0).unwrap();
+        assert_eq!((run.count, run.length, run.last, run.key), (10, 10_000, 9000, Some(0)));
+        std::fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn turns_are_read() {
         let one = 1 << 16;

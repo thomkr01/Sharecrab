@@ -17,6 +17,8 @@ pub struct Reader {
     given: Vec<Given>,
     /// How many readers took over, see `goes_on`.
     more: u32,
+    /// The parts of an MP4 in parts, once they were looked for.
+    parts: std::cell::OnceCell<Option<crate::mp4meta::Parts>>,
 }
 
 /// How far a stream was read.
@@ -65,6 +67,23 @@ unsafe fn bytes(sample: &IMFSample) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+/// Goes to the key picture at or before `time`. In an MP4 in `parts` Windows says so as well where a stream has
+/// nothing, between two parts or after its last one, but then it reads nothing of any. So it's sent to where
+/// all have something, without the sound that has ended. (Sound that is only left out for the jump can miss
+/// some of what comes.) Gives the time it asked Windows for.
+pub unsafe fn go(reader: &IMFSourceReader, path: &Path, parts: Option<&crate::mp4meta::Parts>, time: i64) -> Result<i64> {
+    let to = |time| reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &crate::rec_native::mf::position(time)).map(|_| time);
+    let Some(parts) = parts else { return to(time) };
+    let sounds = crate::soundtracks::in_file_order(reader, path, MFMediaType_Audio);
+    let heard: Vec<bool> = sounds.iter().map(|i| reader.GetStreamSelection(*i).is_ok_and(|s| s.as_bool())).collect();
+    let time = parts.filled(time, &heard);
+    let without: Vec<u32> = sounds.into_iter().zip(heard).zip(parts.ended(time)).filter(|((_, heard), ended)| *heard && *ended).map(|s| s.0.0).collect();
+    without.iter().try_for_each(|i| reader.SetStreamSelection(*i, false))?;
+    let went = to(time);
+    without.iter().try_for_each(|i| reader.SetStreamSelection(*i, true))?;
+    went
+}
+
 /// The start of an H.264 file, which says how its pictures are stored.
 pub unsafe fn h264_head(stored: &IMFMediaType) -> Option<Vec<u8>> {
     let mut head = vec![0; stored.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()? as usize];
@@ -109,7 +128,7 @@ impl Reader {
     /// Opens the video at `path`.
     pub unsafe fn open(path: &Path, attrs: &IMFAttributes) -> Result<Reader> {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), attrs)?;
-        Ok(Reader { reader, path: path.into(), own: None, begun: false, attrs: attrs.clone(), given: Vec::new(), more: 0 })
+        Ok(Reader { reader, path: path.into(), own: None, begun: false, attrs: attrs.clone(), given: Vec::new(), more: 0, parts: Default::default() })
     }
 
     /// Without the graphics card, Windows' decoder leaves columns on the right and rows at the bottom
@@ -155,11 +174,15 @@ impl Reader {
         Ok(reader)
     }
 
+    unsafe fn go(&self, reader: &IMFSourceReader, time: i64) -> Result<i64> {
+        go(reader, &self.path, self.parts.get_or_init(|| crate::mp4meta::parts(&self.path)).as_ref(), time)
+    }
+
     /// The stored picture a jump to `time` leads to, with its time. (Another reader looks: one that was
     /// read from doesn't always jump right, see `Stills`.)
     pub unsafe fn lands(&self, stream: u32, time: i64) -> Result<(i64, Option<IMFSample>)> {
         let reader = self.another(stream)?;
-        reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &crate::rec_native::mf::position(time))?;
+        self.go(&reader, time)?;
         let (mut flags, mut at, mut sample) = (0, 0, None);
         reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample))?;
         Ok((at, sample))
@@ -197,7 +220,7 @@ impl Reader {
                 back *= 4;
             }
         }
-        if let Err(why) = self.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &crate::rec_native::mf::position(from)) {
+        if let Err(why) = self.go(&self.reader, from) {
             return if !self.begun && crate::rec_native::mf::cannot_jump(&self.reader, time) { Ok(0) } else { Err(why) };
         }
         let Some(old) = self.own.take() else { return Ok(from) };
@@ -213,7 +236,7 @@ impl Reader {
     unsafe fn goes_on(&self, stream: u32, time: i64) -> Result<bool> {
         let reader = self.another(stream)?;
         // (Without an index it's read from its beginning.)
-        let _ = reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &crate::rec_native::mf::position(time));
+        let _ = self.go(&reader, time);
         loop {
             let (mut flags, mut at, mut sample) = (0, 0, None);
             reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample))?;
@@ -248,7 +271,7 @@ impl Reader {
             crate::rec_native::mf::every_picture(&new, i);
         }
         let from = self.given.iter().filter(|g| new.GetStreamSelection(g.stream).is_ok_and(|s| s.as_bool())).map(|g| g.time).min().unwrap_or(0);
-        let _ = new.SetCurrentPosition(&windows::core::GUID::zeroed(), &crate::rec_native::mf::position(from));
+        let _ = self.go(&new, from);
         self.reader = new;
         self.more += 1;
         Ok(())

@@ -271,6 +271,55 @@ pub fn exact_pictures(file: &Path, w: u32, h: u32, kind: Kind, looks: &[Look]) {
     std::fs::write(file, mp4(&tracks)).unwrap();
 }
 
+/// The same file in parts, as browsers record: its head doesn't say how long it is, and nothing lists the
+/// parts. Each has so many pictures, 30 a second from a time in seconds on, the
+/// first of them a key picture, and maybe as long a sound.
+pub fn in_parts(file: &Path, parts: &[(usize, f64, bool)]) {
+    use crate::mp4meta::{boxes, inside, u32_at};
+    fn emptied(d: &[u8]) -> Vec<u8> {
+        boxes(d).flat_map(|(kind, d)| {
+            let mut new = d.to_vec();
+            match kind {
+                b"trak" | b"mdia" | b"minf" | b"stbl" => new = emptied(d),
+                b"stts" | b"stsc" | b"stco" => new = vec![0; 8],
+                b"stsz" => new = vec![0; 12],
+                b"mvhd" | b"mdhd" => new[16..20].fill(0),
+                b"tkhd" => new[20..24].fill(0),
+                _ => {}
+            }
+            boxed(kind.try_into().unwrap(), &new)
+        }).collect()
+    }
+    let whole = std::fs::read(file).unwrap();
+    let moov = inside(&whole, b"moov").unwrap();
+    let mut tracks: Vec<(u32, bool, Vec<&[u8]>)> = boxes(moov).filter(|b| b.0 == b"trak").map(|(_, trak)| {
+        let media = inside(trak, b"mdia").unwrap();
+        let table = [b"minf", b"stbl"].iter().fold(media, |d, kind| inside(d, kind).unwrap());
+        let (sizes, places) = (inside(table, b"stsz").unwrap(), inside(table, b"stco").unwrap());
+        let samples = (0..u32_at(sizes, 8).unwrap() as usize).map(|n| &whole[u32_at(places, 8 + n * 4).unwrap() as usize..][..u32_at(sizes, 12 + n * 4).unwrap() as usize]).collect();
+        (u32_at(inside(media, b"mdhd").unwrap(), 12).unwrap(), inside(media, b"minf").and_then(|d| inside(d, b"smhd")).is_some(), samples)
+    }).collect();
+    let usual: Vec<u8> = (1..=tracks.len() as u32).flat_map(|id| boxed(b"trex", &be(&[0, id, 1, 0, 0, 0]))).collect();
+    let mut out = [boxed(b"ftyp", inside(&whole, b"ftyp").unwrap()), boxed(b"moov", &[emptied(moov), boxed(b"mvex", &usual)].concat())].concat();
+    for &(count, start, sound) in parts {
+        let mut data = Vec::new();
+        let mut runs: Vec<(Vec<u8>, Vec<u8>, usize)> = Vec::new();
+        for (n, (clock, heard, samples)) in tracks.iter_mut().enumerate().filter(|t| sound || !t.1.1) {
+            let (count, long) = if *heard { (count * 1600 / 1024, 1024) } else { (count, 1000) };
+            let head = [boxed(b"tfhd", &be(&[0x02_0028, n as u32 + 1, long, 0x101_0000])), boxed(b"tfdt", &be(&[0, (start * f64::from(*clock)).round() as u32]))].concat();
+            let samples: Vec<&[u8]> = samples.drain(..count).collect();
+            runs.push((head, samples.iter().flat_map(|s| be(&[s.len() as u32])).collect(), data.len()));
+            data.extend(samples.concat());
+        }
+        let moof = |far: usize| {
+            let trafs = runs.iter().map(|(head, sizes, at)| boxed(b"traf", &[&head[..], &boxed(b"trun", &[&be(&[0x205, sizes.len() as u32 / 4, (far + at) as u32, 0x200_0000]), &sizes[..]].concat())].concat()));
+            boxed(b"moof", &[boxed(b"mfhd", &be(&[0, 1])), trafs.collect::<Vec<_>>().concat()].concat())
+        };
+        out.extend([moof(moof(0).len() + 8), boxed(b"mdat", &data)].concat());
+    }
+    std::fs::write(file, out).unwrap();
+}
+
 /// Marks a file's pictures as stored turned, as phones do.
 pub fn mark(file: &Path, turn: u8) {
     let mut d = std::fs::read(file).unwrap();

@@ -871,7 +871,7 @@ pub(crate) mod mf {
             let mut writer = match kind {
                 Kind::Windows(codec, bpp) => {
                     kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
-                    let all = reader_length(&reader).unwrap_or(0);
+                    let all = length_of(&reader, from).unwrap_or(0);
                     let until = if end > start { end.min(all) } else { all };
                     let long = if edit.parts.is_empty() { until - start } else { parts.iter().map(|p| p.1 - p.0).sum() }.max(0) as f64;
                     // (With 192 kbps of sound.)
@@ -1910,7 +1910,7 @@ pub(crate) mod mf {
     /// How long a video lasts (100 ns units), when it says.
     pub fn duration(path: &std::path::Path) -> Option<i64> {
         unsafe {
-            reader_length(&MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).ok()?)
+            length_of(&MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).ok()?, path)
         }
     }
 
@@ -1920,7 +1920,7 @@ pub(crate) mod mf {
         let _s = Session::start().ok()?;
         unsafe {
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).ok()?;
-            let length = reader_length(&reader).filter(|l| *l > 0).map(|l| l as f64 / 1e7).or_else(|| crate::matroska::length(path))?;
+            let length = length_of(&reader, path).map(|l| l as f64 / 1e7).or_else(|| crate::matroska::length(path))?;
             let (mut stream, mut sounds, mut rate) = (0, 0, 0u64);
             while let Ok(kind) = reader.GetNativeMediaType(stream, 0) {
                 let major = kind.GetGUID(&MF_MT_MAJOR_TYPE).ok();
@@ -1939,6 +1939,11 @@ pub(crate) mod mf {
     pub(crate) unsafe fn reader_length(reader: &IMFSourceReader) -> Option<i64> {
         let pv = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION).ok()?;
         Some(pv.Anonymous.Anonymous.Anonymous.uhVal as i64)
+    }
+
+    /// The same for the video at `path`, also of an MP4 in parts that doesn't say it.
+    unsafe fn length_of(reader: &IMFSourceReader, path: &std::path::Path) -> Option<i64> {
+        reader_length(reader).filter(|l| *l > 0).or_else(|| crate::mp4meta::length(path))
     }
 
     /// Copy the part of a video from `start` to `end` (100 ns) into a new MP4 without encoding
@@ -1981,13 +1986,16 @@ pub(crate) mod mf {
             }
             let (late, _) = crate::mp4meta::starts_at(from);
             let sound_late: Vec<(u32, i64)> = streams.iter().filter(|s| !s.2).enumerate().map(|(n, s)| (s.0, starts.get(n).copied().unwrap_or(0))).collect();
-            // (A file without an index is read from its beginning, so where to start is looked up before.)
+            // (A file without an index is read from its beginning, and one in parts from further back where the
+            // sound has a hole, so where to start is looked up before.)
             let mut base = own.map(|o| o.0);
             if start > 0 {
-                if let Err(why) = reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &position(start + late)) {
-                    if !cannot_jump(&reader, start + late) {
-                        return Err(e(why));
-                    }
+                let parts = crate::mp4meta::parts(from);
+                let went = crate::reading::go(&reader, from, parts.as_ref(), start + late);
+                if went.is_err() && !cannot_jump(&reader, start + late) {
+                    return Err(e(went.unwrap_err()));
+                }
+                if went.is_err() || parts.is_some_and(|p| went.is_ok_and(|w| w < p.filled(start + late, &[]))) {
                     base = Some(key_before(from, picture, start + late).map_err(e)? - late);
                 }
             }

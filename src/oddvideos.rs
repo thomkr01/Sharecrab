@@ -891,3 +891,114 @@ fn a_sheet_can_have_pictures_of_many_sizes() {
         [file, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
     }
 }
+
+/// An MP4 in parts that doesn't say its length, as browsers record, with pictures that stay long after their
+/// part has ended, and sound that ends early: everything works from any time, also from between two parts.
+#[test]
+fn an_mp4_in_parts_can_be_edited_from_anywhere() {
+    let _s = mf::Session::start().unwrap();
+    let file = temp("parts");
+    // Each part of its own colour: from 0 s, from 1.2 s and from 4 s, a second long but the first.
+    let starts = [0., 1.2, 4.];
+    let looks: Vec<Look> = (0..70).map(|n| Look { colours: &THREE[[n >= 10, n >= 40].iter().filter(|b| **b).count()..][..1], ..HD }).collect();
+    let near = |p: [u8; 3], n: usize| p.iter().zip(THREE[n]).all(|(a, b)| a.abs_diff(b) < 25);
+    let shown = |t: f64| starts.iter().rposition(|s| *s <= t + 0.001).unwrap();
+    for sound in [false, true] {
+        exact_pictures(&file, 320, 240, Kind { sound, ..PLAIN }, &looks);
+        in_parts(&file, &[(10, 0., true), (30, 1.2, true), (30, 4., false)]);
+        assert_eq!(mf::duration(&file), Some(50_000_000));
+        let (long, sounds, _) = mf::facts(&file).unwrap();
+        assert_eq!((long, sounds), (5., usize::from(sound)));
+        for card in [false, true] {
+            let mut video = mf::Stills::open(&file, card, &Room::default()).unwrap();
+            // (Backwards, so that every one is a jump.)
+            for n in (0..100).rev() {
+                let t = n as f64 * 0.05;
+                video.jump((t * 1e7) as i64).unwrap();
+                let first = video.read().unwrap().unwrap().1 as f64 / 1e7;
+                assert!(first <= t + 0.001 && first >= starts[shown(t)] - 0.001, "{sound} {card} {t}: {first}");
+            }
+        }
+        // (A player begins with the next picture.)
+        for (t, is) in [(0.7, 1), (2.7, 2), (4.5, 2)] {
+            let mut first = None;
+            mf::play_for(&View::default(), &file, t, |_, out| {
+                if let Output::Picture { width, height, bgra, .. } = out {
+                    first.get_or_insert(at(&(0., width, height, bgra), 500, 500));
+                }
+                first.is_none()
+            }).unwrap();
+            assert!(first.is_some_and(|p| near(p, is)), "{sound} {t}: {first:?}");
+        }
+        // Two parts as one new video: 0.7 to 1.7 s, where the first picture still stands, and 4.2 to 4.8 s.
+        let edit = || mf::Edit { parts: vec![(7_000_000, 17_000_000, 0), (42_000_000, 48_000_000, 0)], ..Default::default() };
+        for format in [MP4, convert::Format::Vp9, convert::Format::Gif] {
+            let to = vidtools::export(&file, format, true, &edit()).unwrap();
+            if format != convert::Format::Gif {
+                let mut seen = Vec::new();
+                mf::decode_from(&to, 0, |px, w, h, t| {
+                    let p = &px[((h / 2 * w + w / 2) * 4) as usize..];
+                    seen.push((t as f64 / 1e7, [p[0], p[1], p[2]]));
+                    true
+                }).unwrap();
+                for (t, is) in [(0., 0), (0.6, 1), (0.95, 1), (1.1, 2), (1.5, 2)] {
+                    let p = seen.iter().rfind(|p| p.0 <= t + 0.001).unwrap();
+                    assert!(near(p.1, is), "{sound} {format:?} {t}: {p:?}");
+                }
+            }
+            std::fs::remove_file(to).unwrap();
+        }
+        // From the key picture before, also where the sound has ended.
+        let to = file.with_extension("trim.mp4");
+        for (start, end, long) in [(0.7, 2., 2.), (4.5, 4.8, 0.8)] {
+            vidtools::trim(&file, &to, start, end).unwrap();
+            let is = mf::duration(&to).unwrap() as f64 / 1e7;
+            assert!((is - long).abs() < 0.1, "{sound} {start}: {is}");
+        }
+        std::fs::remove_file(to).unwrap();
+    }
+    std::fs::remove_file(file).unwrap();
+}
+
+/// In an MP4 in parts, sound that begins late, has a hole or belongs to a part of a single picture is heard
+/// from the right time on, wherever playing begins.
+#[test]
+fn sound_in_parts_can_have_holes() {
+    let _s = mf::Session::start().unwrap();
+    let file = temp("holes");
+    exact_pictures(&file, 320, 240, Kind { sound: true, ..PLAIN }, &[HD; 70]);
+    let whole = std::fs::read(&file).unwrap();
+    // The parts, and where playing begins: which picture and which sound come first.
+    for (parts, begins) in [
+        (vec![(10, 0., false), (30, 1.2, true), (30, 4., false)], [(0.5, 1.2, 1.2), (2.8, 4., f64::MAX), (4.5, 4.5, f64::MAX)]),
+        (vec![(10, 0., true), (30, 1.2, false), (30, 4., true)], [(0.5, 1.2, 4.), (1.7, 1.7, 4.), (4.5, 4.5, 4.5)]),
+        (vec![(10, 0.5, true), (1, 31. / 30., false), (30, 4., true)], [(0.1, 0.5, 0.5), (2., 4., 4.), (4.5, 4.5, 4.5)]),
+    ] {
+        std::fs::write(&file, &whole).unwrap();
+        in_parts(&file, &parts);
+        for (start, picture, sound) in begins {
+            let (mut first, mut heard) = (f64::MAX, f64::MAX);
+            mf::play_for(&View::default(), &file, start, |t, out| {
+                match out {
+                    Output::Picture { .. } => first = first.min(t),
+                    Output::Sound(..) => heard = heard.min(t),
+                    _ => {}
+                }
+                true
+            }).unwrap();
+            assert!((first - picture).abs() < 0.04 && (heard == sound || (heard - sound).abs() < 0.05), "{parts:?} {start}: {first} {heard}");
+            let mut video = mf::Stills::open(&file, false, &Room::default()).unwrap();
+            video.jump((start * 1e7) as i64).unwrap();
+            let key = video.read().unwrap().unwrap().1 as f64 / 1e7;
+            let right = parts.iter().map(|p| p.1).rfind(|s| *s <= start).unwrap_or(parts[0].1);
+            assert!((key - right).abs() < 0.001, "{parts:?} {start}: {key}");
+            // A trim begins with that picture, wherever the sound is read from.
+            let to = file.with_extension("trim.mp4");
+            vidtools::trim(&file, &to, start, 4.9).unwrap();
+            let long = mf::duration(&to).unwrap() as f64 / 1e7;
+            assert!((long - (4.9 - right)).abs() < 0.1, "{parts:?} {start}: {long}");
+            std::fs::remove_file(to).unwrap();
+        }
+    }
+    std::fs::remove_file(file).unwrap();
+}

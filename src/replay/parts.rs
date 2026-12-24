@@ -5,14 +5,10 @@
 //! written into a clip.
 
 use super::{open, units, Part, Shelf, SECOND};
-use crate::mp4meta::{boxes, inside};
+use crate::mp4meta::{boxes, inside, u32_at};
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
-
-fn u32_at(d: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(d.get(at..at + 4)?.try_into().ok()?))
-}
 
 fn u64_at(d: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_be_bytes(d.get(at..at + 8)?.try_into().ok()?))
@@ -45,48 +41,8 @@ fn ticks(n: u64, per: u32) -> i64 {
 /// How many pictures a part has, how long they last, and how far in the first key picture is (in
 /// the track's units), from what's in its `moof` box.
 fn pictures(moof: &[u8], track: Track) -> Option<(usize, u64, Option<u64>)> {
-    let traf = inside(moof, b"traf")?;
-    let tfhd = inside(traf, b"tfhd")?;
-    let flags = u32_at(tfhd, 0)?;
-    let (mut duration, mut kind) = (track.duration, track.flags);
-    let mut at = 8 + if flags & 1 != 0 { 8 } else { 0 } + if flags & 2 != 0 { 4 } else { 0 };
-    for (bit, to) in [(0x8, Some(&mut duration)), (0x10, None), (0x20, Some(&mut kind))] {
-        if flags & bit != 0 {
-            let v = u32_at(tfhd, at)?;
-            to.into_iter().for_each(|to| *to = v);
-            at += 4;
-        }
-    }
-    let (mut count, mut length, mut key) = (0, 0, None);
-    for (_, run) in boxes(traf).filter(|b| b.0 == b"trun") {
-        let flags = u32_at(run, 0)?;
-        let mut at = 8 + if flags & 1 != 0 { 4 } else { 0 };
-        let mut first = None;
-        if flags & 4 != 0 {
-            first = Some(u32_at(run, at)?);
-            at += 4;
-        }
-        for _ in 0..u32_at(run, 4)? {
-            let mut own = |bit: u32, usual: u32| {
-                if flags & bit == 0 {
-                    return Some(usual);
-                }
-                at += 4;
-                u32_at(run, at - 4)
-            };
-            let lasts = own(0x100, duration)?;
-            own(0x200, 0)?;
-            let kind = own(0x400, kind)?;
-            own(0x800, 0)?;
-            // (This bit: it needs other pictures.)
-            if first.take().unwrap_or(kind) & 0x1_0000 == 0 {
-                key.get_or_insert(length);
-            }
-            length += u64::from(lasts);
-            count += 1;
-        }
-    }
-    Some((count, length, key))
+    let run = crate::mp4meta::run(inside(moof, b"traf")?, track.duration, track.flags)?;
+    Some((run.count, run.length, run.key))
 }
 
 /// What Windows' writer writes: its finished parts go to the shelf.
