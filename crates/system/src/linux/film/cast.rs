@@ -404,6 +404,8 @@ struct State {
     moved: Option<Instant>,
     /// How the pointer looks, which is told only when it changes.
     look: Option<Look>,
+    /// Since when the desktop sends nothing, if the film may go on.
+    rests: Option<Instant>,
     ended: Option<String>,
 }
 
@@ -438,6 +440,17 @@ impl Shown {
     fn end(&self, why: &anyhow::Error) {
         self.state().ended.get_or_insert(format!("{why:#}"));
         self.tell();
+    }
+
+    /// Ends a film that rests for too long.
+    fn end_rested(&self) {
+        let rested = self
+            .state()
+            .rests
+            .is_some_and(|since| since.elapsed() >= LONGEST_REST);
+        if rested {
+            self.end(&anyhow!(NOT_SHARED));
+        }
     }
 
     fn tell(&self) {
@@ -690,6 +703,11 @@ unsafe fn pointer_beside(buffer: *mut pw_buffer) -> Option<(Option<(i32, i32)>, 
     Some((Some(place), Look::of(beside)))
 }
 
+/// GNOME can stop a film for some milliseconds when another one begins. One that rests for longer was
+/// stopped by the person or the desktop.
+const LONGEST_REST: Duration = Duration::from_millis(500);
+const NOT_SHARED: &str = "nothing is shared any more";
+
 /// Runs until it is stopped. The sharing ends when `shared` is dropped.
 fn run(
     shared: Option<cast::Shared>,
@@ -709,12 +727,21 @@ fn run(
         let main_loop = main_loop.clone();
         move |()| main_loop.quit()
     });
+    let can_rest = shared.is_some();
     let listening: Result<Vec<_>> = nodes
         .iter()
         .zip(shown)
-        .map(|(node, shown)| listen(&core, *node, wanted, shown.clone()))
+        .map(|(node, shown)| listen(&core, *node, wanted, can_rest, shown.clone()))
         .collect();
     let listening = listening?;
+    let look = main_loop.loop_().add_timer({
+        let shown = shown.to_vec();
+        move |_| shown.iter().for_each(|shown| shown.end_rested())
+    });
+    if can_rest {
+        let often = Some(LONGEST_REST / 2);
+        look.update_timer(often, often).into_result()?;
+    }
     main_loop.run();
     for (_, stream) in &listening {
         // It takes the buffers away, and each newest picture with them.
@@ -726,7 +753,13 @@ fn run(
 /// The listener has to go before its stream, and a tuple is dropped in order.
 type Listening = (StreamListener<VideoInfoRaw>, StreamRc);
 
-fn listen(core: &CoreRc, node: u32, wanted: Wanted, shown: Arc<Shown>) -> Result<Listening> {
+fn listen(
+    core: &CoreRc,
+    node: u32,
+    wanted: Wanted,
+    can_rest: bool,
+    shown: Arc<Shown>,
+) -> Result<Listening> {
     let kind = properties! {
         *keys::MEDIA_TYPE => "Video",
         *keys::MEDIA_CATEGORY => "Capture",
@@ -739,10 +772,12 @@ fn listen(core: &CoreRc, node: u32, wanted: Wanted, shown: Arc<Shown>) -> Result
             let shown = shown.clone();
             move |_, _, before, state| match state {
                 StreamState::Error(error) => shown.end(&anyhow!(error)),
-                // The person or the desktop stopped the sharing.
-                _ if before == StreamState::Streaming => {
-                    shown.end(&anyhow!("nothing is shared any more"));
+                StreamState::Streaming => shown.state().rests = None,
+                StreamState::Paused if can_rest && before == StreamState::Streaming => {
+                    shown.state().rests = Some(Instant::now());
                 }
+                // The person or the desktop stopped the sharing.
+                _ if before == StreamState::Streaming => shown.end(&anyhow!(NOT_SHARED)),
                 _ => {}
             }
         })
@@ -896,6 +931,19 @@ pub fn bytes(object: Object) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_long_rest_ends_a_film() {
+        let shown = Shown::default();
+        let after = |rest: Option<Duration>| {
+            shown.state().rests = rest.and_then(|rest| Instant::now().checked_sub(rest));
+            shown.end_rested();
+            shown.state().ended.is_some()
+        };
+        assert!(!after(None));
+        assert!(!after(Some(Duration::from_millis(40))));
+        assert!(after(Some(LONGEST_REST)));
+    }
 
     #[test]
     fn a_pointer_is_read_with_its_picture() {
