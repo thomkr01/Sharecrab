@@ -10,6 +10,7 @@ use crate::capture::{self, Rect};
 use crate::naming::NameInfo;
 use crate::settings::Action;
 use crate::tasks::{self, Event, Shared};
+use crate::traymenu;
 use image::RgbaImage;
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -207,7 +208,7 @@ fn wide(s: &str) -> Vec<u16> {
 pub fn run(action: Action, from_ui: bool) {
     let h = HOST_HWND.load(Ordering::SeqCst);
     if h != 0 {
-        unsafe { PostMessageW(h as HWND, WM_RUN, action.id(), from_ui as isize) };
+        unsafe { PostMessageW(h as HWND, WM_RUN, number_of(action), from_ui as isize) };
     }
 }
 
@@ -565,7 +566,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if let Some(a) = action {
                 if IN_TRAY_MENU.load(Ordering::SeqCst) {
                     // Inside the tray menu's own loop: close the menu, run it right after.
-                    PENDING_HOTKEY.store(a.id() + 1, Ordering::SeqCst);
+                    PENDING_HOTKEY.store(number_of(a) + 1, Ordering::SeqCst);
                     EndMenu();
                 } else {
                     act(a, false);
@@ -574,7 +575,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             0
         }
         WM_RUN => {
-            if let Some(a) = Action::from_id(wp) {
+            if let Some(a) = action_of(wp) {
                 act(a, lp != 0);
             }
             0
@@ -964,42 +965,30 @@ const REPLAY_ITEM: usize = 2001;
 
 unsafe fn tray_menu(hwnd: HWND) {
     match_windows_menu_theme();
-    let recording = recording_now();
-    let paused = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.recording.as_ref().map(|r| r.paused())));
-    let menu = CreatePopupMenu();
-    // Each with its own keys, as they are set.
-    let hotkeys = HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.settings().hotkeys)).unwrap_or_default();
-    let add = |id: usize, text: &str| {
-        let keys = hotkeys.iter().find(|h| h.key != 0 && 1000 + h.action.id() == id).map(|h| format!("\t{}", h.text().replace(" + ", "+")));
-        AppendMenuW(menu, MF_STRING, id, wide(&format!("{text}{}", keys.unwrap_or_default())).as_ptr());
+    let now = |x: &Host| traymenu::Now {
+        auto_capture: auto_capture_on(),
+        recording: recording_now(),
+        paused: x.recording.as_ref().map(|r| r.paused()),
+        replay: x.shared.settings().replay,
+        listens: x.replay.listens(),
     };
-    add(1000 + Action::Region.id(), "Capture region");
-    add(1000 + Action::Fullscreen.id(), "Capture entire screen");
-    add(1000 + Action::ActiveWindow.id(), "Capture active window");
-    add(1000 + Action::LastRegion.id(), "Capture last region");
-    add(1000 + Action::Ocr.id(), "Capture text (OCR)");
-    add(1000 + Action::ColorPicker.id(), "Screen colour picker");
-    add(1000 + Action::AutoCapture.id(), if auto_capture_on() { "Stop auto capture" } else { "Start auto capture" });
-    AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    if recording {
-        add(1000 + Action::StopRecording.id(), "Stop screen recording");
-        if let Some(p) = paused {
-            add(1000 + Action::PauseRecording.id(), if p { "Resume screen recording" } else { "Pause screen recording" });
+    let (now, hotkeys) = HOST.with(|h| h.borrow().as_ref().map(|x| (now(x), x.shared.settings().hotkeys))).unwrap_or_default();
+    let menu = CreatePopupMenu();
+    for (i, group) in traymenu::lines(now, &hotkeys).into_iter().enumerate() {
+        if i > 0 {
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
         }
-        add(1000 + Action::AbortRecording.id(), "Throw the recording away");
-    } else {
-        add(1000 + Action::RecordVideo.id(), "Screen recording");
-        add(1000 + Action::RecordGif.id(), "Screen recording (GIF)");
+        for line in group {
+            let id = match line.does {
+                traymenu::Does::Action(a) => 1000 + number_of(a),
+                traymenu::Does::Replay => REPLAY_ITEM,
+                traymenu::Does::Exit => 2000,
+            };
+            let keys = line.keys.map(|k| format!("\t{k}")).unwrap_or_default();
+            let ticked = if line.on == Some(true) { MF_CHECKED } else { MF_UNCHECKED };
+            AppendMenuW(menu, MF_STRING | ticked, id, wide(&format!("{}{keys}", line.text)).as_ptr());
+        }
     }
-    let (replay, listens) = HOST.with(|h| h.borrow().as_ref().map(|x| (x.shared.settings().replay, x.replay.listens()))).unwrap_or_default();
-    let label = if listens { "Replay on, microphone listening" } else { "Replay" };
-    AppendMenuW(menu, MF_STRING | if replay { MF_CHECKED } else { MF_UNCHECKED }, REPLAY_ITEM, wide(label).as_ptr());
-    AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    add(1000 + Action::UploadClipboard.id(), "Upload from clipboard");
-    add(1000 + Action::OpenScreenshotsFolder.id(), "Screenshots folder");
-    add(1000 + Action::OpenMainWindow.id(), "Open main window");
-    AppendMenuW(menu, MF_SEPARATOR, 0, null());
-    add(2000, "Exit");
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd);
@@ -1018,7 +1007,7 @@ unsafe fn tray_menu(hwnd: HWND) {
     PostMessageW(hwnd, WM_NULL, 0, 0);
     let pending = PENDING_HOTKEY.swap(0, Ordering::SeqCst);
     if pending != 0 {
-        if let Some(a) = Action::from_id(pending - 1) {
+        if let Some(a) = action_of(pending - 1) {
             act(a, false);
         }
         return;
@@ -1031,7 +1020,7 @@ unsafe fn tray_menu(hwnd: HWND) {
     } else if cmd as usize == REPLAY_ITEM {
         switch_replay();
     } else if cmd >= 1000 {
-        if let Some(a) = Action::from_id(cmd as usize - 1000) {
+        if let Some(a) = action_of(cmd as usize - 1000) {
             act(a, false);
         }
     }
@@ -1073,9 +1062,8 @@ const UPDATE_TIP: usize = 2;
 
 fn tray_tip() -> String {
     let tips = TIPS.lock().unwrap_or_else(|e| e.into_inner());
-    let [recording, rest @ ..] = &*tips;
-    let says = if recording.is_empty() { rest.iter().filter(|t| !t.is_empty()).map(|t| t.as_str()).collect::<Vec<_>>().join("\n") } else { recording.clone() };
-    if says.is_empty() { crate::APP_NAME.into() } else { format!("{} \u{2014} {says}", crate::APP_NAME) }
+    let [recording, replay, update] = &*tips;
+    traymenu::tip(recording, replay, update)
 }
 
 fn set_tray_tip(which: usize, says: String) {
@@ -1516,6 +1504,15 @@ pub fn recording_now() -> bool {
 
 fn shared() -> Option<Arc<Shared>> {
     HOST.with(|h| h.borrow().as_ref().map(|x| x.shared.clone()))
+}
+
+/// An action as a number, for messages and menus.
+fn number_of(action: Action) -> usize {
+    Action::ALL.iter().position(|a| *a == action).unwrap_or(0)
+}
+
+fn action_of(number: usize) -> Option<Action> {
+    Action::ALL.get(number).copied()
 }
 
 fn act(action: Action, from_ui: bool) {
@@ -2016,23 +2013,7 @@ unsafe fn recording_over() {
 /// The recording in the tray icon's tip.
 fn tell_recording() {
     let now = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.recording.as_ref().map(|r| (r.paused(), r.game, r.microphone()))));
-    set_tray_tip(RECORDING_TIP, now.map(|(paused, game, mic)| recording_tip(paused, game, mic)).unwrap_or_default());
-}
-
-fn recording_tip(paused: bool, game: bool, mic: bool) -> String {
-    let what = match (paused, game) {
-        (true, _) => "recording paused",
-        (false, true) => "recording the game",
-        (false, false) => "recording",
-    };
-    // (It's open during a pause too.)
-    let mic = if mic { ", microphone on" } else { "" };
-    let how = match (paused, game) {
-        (true, _) => "",
-        (false, true) => " (press the hotkey again to stop)",
-        (false, false) => " (click tray menu to stop)",
-    };
-    format!("{what}{mic}{how}")
+    set_tray_tip(RECORDING_TIP, now.map(|(paused, game, mic)| traymenu::recording_tip(paused, game, mic)).unwrap_or_default());
 }
 
 /// A recording counting down is called off.
@@ -2429,23 +2410,17 @@ pub fn update_notice(version: &str, ready: bool, say: bool) {
     if HOST_HWND.load(Ordering::SeqCst) == 0 {
         return;
     }
-    let name = crate::APP_NAME;
     if say {
         // A click on this notification opens About.
         if let Ok(mut f) = ANNOUNCED.lock() {
             *f = None;
         }
-        unsafe {
-            if ready {
-                notify(&format!("{name} {version} is downloaded"), "Click to install it when it suits you.");
-            } else {
-                notify(&format!("A new {name}: {version}"), "Click to see it, then Download and install.");
-            }
-        }
+        let (title, text) = traymenu::update_message(version, ready);
+        unsafe { notify(&title, text) };
         UPDATE_NOTICE.store(true, Ordering::SeqCst);
     }
     UPDATE_BADGE.store(true, Ordering::SeqCst);
-    set_tray_tip(UPDATE_TIP, format!("update {version} {}", if ready { "ready" } else { "available" }));
+    set_tray_tip(UPDATE_TIP, traymenu::update_tip(version, ready));
 }
 
 /// A plain tray message.
@@ -3195,36 +3170,12 @@ mod tray_tests {
     use super::*;
 
     #[test]
-    fn the_tip_tells_the_microphone() {
-        assert_eq!(recording_tip(false, false, false), "recording (click tray menu to stop)");
-        assert_eq!(recording_tip(false, false, true), "recording, microphone on (click tray menu to stop)");
-        assert_eq!(recording_tip(false, true, true), "recording the game, microphone on (press the hotkey again to stop)");
-        assert_eq!(recording_tip(true, false, true), "recording paused, microphone on");
-    }
-
-    #[test]
     fn replays_dot_comes_first() {
         assert_eq!((dot(true, true), dot(true, false), dot(false, true), dot(false, false)), (Some(RED), Some(RED), Some(AMBER), None));
         let mut px = vec![0u8; 32 * 32 * 4];
         add_dot(&mut px, 32, RED);
         let at = (24 * 32 + 24) * 4;
         assert_eq!(px[at..at + 4], [0xE5, 0x40, 0x40, 0xFF]);
-    }
-
-    /// A recording comes before the rest, which is told again after it.
-    #[test]
-    fn a_recording_hides_the_rest_for_now() {
-        let name = crate::APP_NAME;
-        assert_eq!(tray_tip(), name);
-        set_tray_tip(UPDATE_TIP, "update 9.9.9 ready".into());
-        set_tray_tip(REPLAY_TIP, "Replay on: last 30 s".into());
-        assert_eq!(tray_tip(), format!("{name} \u{2014} Replay on: last 30 s\nupdate 9.9.9 ready"));
-        set_tray_tip(REPLAY_TIP, String::new());
-        set_tray_tip(RECORDING_TIP, "recording".into());
-        assert_eq!(tray_tip(), format!("{name} \u{2014} recording"));
-        set_tray_tip(RECORDING_TIP, String::new());
-        assert_eq!(tray_tip(), format!("{name} \u{2014} update 9.9.9 ready"));
-        set_tray_tip(UPDATE_TIP, String::new());
     }
 }
 

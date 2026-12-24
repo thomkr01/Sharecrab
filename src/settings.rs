@@ -177,14 +177,6 @@ impl Action {
             Action::SaveReplay => "Save the replay (the last seconds)",
         }
     }
-
-    pub fn id(self) -> usize {
-        Action::ALL.iter().position(|a| *a == self).unwrap_or(0)
-    }
-
-    pub fn from_id(id: usize) -> Option<Action> {
-        Action::ALL.get(id).copied()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

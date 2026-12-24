@@ -3,7 +3,7 @@
 //! flat, the arrow keys move it a pixel (Shift: 10), the mouse wheel makes it longer or shorter,
 //! Ctrl+C copies the distance, Esc or the menu closes it.
 
-use crate::overlays::{mark, LENGTH, SHORTEST, THICK};
+use crate::overlays::{mark, LENGTH, RULER_MENU, SHORTEST, THICK};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
 use windows_sys::Win32::Foundation::*;
@@ -141,7 +141,7 @@ unsafe extern "system" fn proc_(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_RBUTTONUP => {
             let m = CreatePopupMenu();
-            for (id, text) in [(MENU_TURN, "Turn\tR"), (MENU_LONGER, "Longer\tWheel up"), (MENU_SHORTER, "Shorter\tWheel down"), (MENU_COPY, "Copy the distance\tCtrl+C"), (MENU_CLOSE, "Close\tEsc")] {
+            for (id, text) in [MENU_TURN, MENU_LONGER, MENU_SHORTER, MENU_COPY, MENU_CLOSE].into_iter().zip(RULER_MENU) {
                 AppendMenuW(m, MF_STRING, id, wide(text).as_ptr());
             }
             let mut p = POINT { x: 0, y: 0 };

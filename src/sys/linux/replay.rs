@@ -563,13 +563,9 @@ pub fn tip() -> String {
     open(&SHOWN).1.clone()
 }
 
-/// The tray menu's line.
-pub fn line(shared: &Shared) -> &'static str {
-    match (shared.settings().replay, open(&HOST).as_ref().is_some_and(Host::listens)) {
-        (false, _) => "Start replay",
-        (true, false) => "Stop replay",
-        (true, true) => "Stop replay (microphone listening)",
-    }
+/// Whether it hears the microphone.
+pub fn listens() -> bool {
+    open(&HOST).as_ref().is_some_and(Host::listens)
 }
 
 pub fn saver() -> Option<Saver> {

@@ -36,9 +36,38 @@ struct Common {
     shown: bool,
 }
 
+/// A line of a menu, with the keys that do the same on its right.
+#[derive(Clone, Default)]
+pub struct Line {
+    pub text: SharedString,
+    pub keys: SharedString,
+    /// For a switch: whether it's on.
+    pub on: Option<bool>,
+}
+
+impl Line {
+    /// A line drawn between the others.
+    pub const GAP: Line = Line { text: SharedString::new_static(""), keys: SharedString::new_static(""), on: None };
+
+    fn is_gap(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    fn height(&self) -> f32 {
+        if self.is_gap() { GAP } else { MENU_LINE }
+    }
+}
+
+/// The keys come after a tab.
+impl From<&'static str> for Line {
+    fn from(line: &'static str) -> Line {
+        let (text, keys) = line.split_once('\t').unwrap_or((line, ""));
+        Line { text: text.into(), keys: keys.into(), on: None }
+    }
+}
+
 struct Menu {
-    /// An empty one is a line between the others.
-    lines: Vec<SharedString>,
+    lines: Vec<Line>,
     /// Its upper left corner in the window. None: the menu isn't in this one.
     at: Option<Point<Pixels>>,
     common: Entity<Common>,
@@ -55,23 +84,27 @@ struct Menu {
 
 const GAP: f32 = 2.0 * SPACE_XS + 1.0;
 
-fn height_of(line: &str) -> f32 {
-    if line.is_empty() { GAP } else { MENU_LINE }
-}
+/// The room for a tick, in a menu with a switch, and the least between a text and its keys.
+const TICK: f32 = 20.0;
+const KEYS: f32 = 24.0;
 
-fn size_of(lines: &[SharedString], cx: &App) -> Size<Pixels> {
+fn size_of(lines: &[Line], cx: &App) -> Size<Pixels> {
     let texts = cx.text_system();
     let font = texts.resolve_font(&gpui::font(text_font()));
     let letter = |c| texts.advance(font, px(crate::icons::BODY), c).map_or(0.0, |a| a.width.into());
-    let widest = lines.iter().map(|l| l.chars().map(letter).sum::<f32>()).fold(0.0, f32::max);
+    let wide = |t: &str| t.chars().map(letter).sum::<f32>();
+    let widest = |of: fn(&Line) -> &SharedString| lines.iter().map(|l| wide(of(l))).fold(0.0, f32::max);
+    let (texts, keys) = (widest(|l| &l.text), widest(|l| &l.keys));
+    let tick = if lines.iter().any(|l| l.on.is_some()) { TICK } else { 0.0 };
+    let widest = tick + texts + if keys > 0.0 { KEYS + keys } else { 0.0 };
     let around = 2.0 * (SPACE_S + 1.0);
     let wide = (widest + 2.0 * SPACE_M).ceil().max(150.0);
-    gpui::size(px(wide + around), px(lines.iter().map(|l| height_of(l)).sum::<f32>() + around))
+    gpui::size(px(wide + around), px(lines.iter().map(Line::height).sum::<f32>() + around))
 }
 
 /// Shows these lines and waits for the person. The number of the chosen one, or None. `at`: where the
 /// menu goes instead of to the pointer, in the desktop's units.
-pub async fn choose(lines: Vec<SharedString>, at: Option<(i32, i32)>, cx: &mut AsyncApp) -> Option<usize> {
+pub async fn choose(lines: Vec<Line>, at: Option<(i32, i32)>, cx: &mut AsyncApp) -> Option<usize> {
     let (told, chosen) = async_channel::bounded(1);
     *OPEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(told.clone());
     let mut windows = Vec::new();
@@ -90,7 +123,7 @@ pub async fn choose(lines: Vec<SharedString>, at: Option<(i32, i32)>, cx: &mut A
     chosen
 }
 
-async fn open(lines: Vec<SharedString>, told: Told, common: Entity<Common>, options: WindowOptions, at: Option<Point<Pixels>>, cx: &mut AsyncApp) -> gpui::Result<gpui::WindowHandle<Menu>> {
+async fn open(lines: Vec<Line>, told: Told, common: Entity<Common>, options: WindowOptions, at: Option<Point<Pixels>>, cx: &mut AsyncApp) -> gpui::Result<gpui::WindowHandle<Menu>> {
     let options = WindowOptions { window_background: WindowBackgroundAppearance::Transparent, titlebar: None, is_resizable: false, is_minimizable: false, ..options };
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
@@ -108,7 +141,7 @@ async fn open(lines: Vec<SharedString>, told: Told, common: Entity<Common>, opti
     .await
 }
 
-async fn at_pointer(lines: Vec<SharedString>, at: Option<(i32, i32)>, told: Told, windows: &mut Vec<AnyWindowHandle>, cx: &mut AsyncApp) -> gpui::Result<()> {
+async fn at_pointer(lines: Vec<Line>, at: Option<(i32, i32)>, told: Told, windows: &mut Vec<AnyWindowHandle>, cx: &mut AsyncApp) -> gpui::Result<()> {
     let options = for_desktop(WindowOptions { kind: WindowKind::PopUp, ..Default::default() });
     let common = cx.new(|_| Common::default());
     let window = open(lines, told, common, options, Some(Point::default()), cx).await?;
@@ -149,7 +182,7 @@ async fn at_pointer(lines: Vec<SharedString>, at: Option<(i32, i32)>, told: Told
     })
 }
 
-async fn over_each_screen(lines: Vec<SharedString>, told: Told, windows: &mut Vec<AnyWindowHandle>, cx: &mut AsyncApp) -> gpui::Result<()> {
+async fn over_each_screen(lines: Vec<Line>, told: Told, windows: &mut Vec<AnyWindowHandle>, cx: &mut AsyncApp) -> gpui::Result<()> {
     use gpui::layer_shell::{Anchor, KeyboardInteractivity, LayerShellOptions};
     let screens = screens::list()?;
     let common = cx.new(|_| Common::default());
@@ -191,7 +224,7 @@ impl Menu {
 
     fn key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let count = self.lines.len();
-        let next = |from: usize, step: usize| (1..=count).map(|n| (from + n * step) % count).find(|i| !self.lines[*i].is_empty());
+        let next = |from: usize, step: usize| (1..=count).map(|n| (from + n * step) % count).find(|i| !self.lines[*i].is_gap());
         let lit = self.common.read(cx).lit;
         match e.keystroke.key.as_str() {
             "escape" => self.done(None),
@@ -218,7 +251,7 @@ impl Menu {
     fn line(&self, i: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = pal();
         let line = self.lines[i].clone();
-        if line.is_empty() {
+        if line.is_gap() {
             return div().flex_none().h(px(1.0)).my(px(SPACE_XS)).bg(p.button_hover).into_any_element();
         }
         row()
@@ -233,7 +266,12 @@ impl Menu {
             // The pointer and the keys light the same line.
             .on_mouse_move(cx.listener(move |menu, _, _, cx| menu.light(Some(i), cx)))
             .on_click(cx.listener(move |menu, _, _, _| menu.done(Some(i))))
-            .child(line)
+            .when(self.lines.iter().any(|l| l.on.is_some()), |d| {
+                let tick = (line.on == Some(true)).then(|| crate::icons::icon("✔", 12.0, p.accent));
+                d.child(div().flex_none().w(px(TICK)).children(tick))
+            })
+            .child(line.text)
+            .when(!line.keys.is_empty(), |d| d.child(div().flex_1()).child(div().text_color(p.weak).child(line.keys)))
             .into_any_element()
     }
 }

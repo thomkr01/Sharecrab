@@ -10,6 +10,7 @@ use crate::capture::Rect;
 use crate::naming::NameInfo;
 use crate::settings::{Action, Hotkey, Settings};
 use crate::tasks::{self, Event, Shared, Steps};
+use crate::traymenu;
 use crate::updates::{held, FINISHING, FINISHING_TAKES};
 use gpui::AsyncApp;
 use image::RgbaImage;
@@ -484,20 +485,24 @@ pub fn hotkey_free(_: &Hotkey) -> bool {
 
 static UPDATE_TIP: Mutex<String> = Mutex::new(String::new());
 
-fn add_tray(shared: &Arc<Shared>) -> Option<tray::Shown> {
+fn add_tray(shared: &Arc<Shared>) -> Option<tray::Shown<traymenu::Does>> {
     if tray::can() != Can::Yes {
         return None;
     }
-    let shown = tray::show(&tray_icon(), &tray_tip(), tray_menu(shared), chosen);
+    let shown = tray::show(&tray_icon(), &tray_tip(), icon_menu(shared), |does| does.map_or_else(icon_clicked, chosen));
     shown.inspect_err(|e| crate::applog::line(&format!("Error: no tray icon: {e:#}"))).ok()
 }
 
 /// A line of the tray menu was chosen.
-fn chosen(id: &str) {
-    match id {
-        "open" => run(Action::OpenMainWindow, false),
-        "exit" => run(Action::Exit, false),
-        "replay" => {
+fn chosen(does: traymenu::Does) {
+    match does {
+        traymenu::Does::Action(action) => run(action, false),
+        traymenu::Does::Exit => {
+            if let Some(shared) = SHARED.get() {
+                shared.send(Event::Exit { ask: true });
+            }
+        }
+        traymenu::Does::Replay => {
             if let Some(shared) = SHARED.get() {
                 crate::replay::switch(shared, hotkey_free);
                 replay::renew(shared);
@@ -505,17 +510,20 @@ fn chosen(id: &str) {
                 reload_hotkeys();
             }
         }
-        id => {
-            if let Some(action) = id.parse().ok().and_then(Action::from_id) {
-                run(action, false);
-            }
-        }
     }
 }
 
-fn renew(shared: &Arc<Shared>, icon: &Option<tray::Shown>) {
+/// A click on the tray icon. With an update waiting (the dot on the icon), straight to it.
+fn icon_clicked() {
+    run(Action::OpenMainWindow, false);
+    if let Some(shared) = SHARED.get().filter(|_| !lock(&UPDATE_TIP).is_empty()) {
+        shared.send(Event::OpenAbout);
+    }
+}
+
+fn renew(shared: &Arc<Shared>, icon: &Option<tray::Shown<traymenu::Does>>) {
     if let Some(icon) = icon {
-        icon.renew(&tray_icon(), &tray_tip(), tray_menu(shared));
+        icon.renew(&tray_icon(), &tray_tip(), icon_menu(shared));
     }
 }
 
@@ -541,48 +549,29 @@ fn tray_icon() -> RgbaImage {
 }
 
 fn tray_tip() -> String {
-    // (A recording comes first, and says itself that replay is over.)
-    let replay = if recording::on() { String::new() } else { replay::tip() };
-    let says = [recording::tip(), replay, lock(&UPDATE_TIP).clone()];
-    let says = says.iter().filter(|s| !s.is_empty()).map(|s| format!(" \u{2014} {s}"));
-    std::iter::once(crate::APP_NAME.into()).chain(says).collect()
+    traymenu::tip(&recording::tip(), &replay::tip(), &lock(&UPDATE_TIP))
 }
 
-fn tray_menu(shared: &Arc<Shared>) -> Vec<(String, String)> {
+fn tray_menu(shared: &Arc<Shared>) -> Vec<Vec<traymenu::Line>> {
     // (Without hotkeys, the menu names none.)
     let hotkeys = super::key_commands().map_or_else(|| shared.settings().hotkeys, |_| Vec::new());
-    let line = |action: Action, text: &str| {
-        let keys = hotkeys.iter().find(|h| h.key != 0 && h.action == action).map(|h| format!("   {}", h.text().replace(" + ", "+")));
-        super::offers(action).then(|| (action.id().to_string(), format!("{text}{}", keys.unwrap_or_default())))
+    let now = traymenu::Now {
+        auto_capture: auto_capture_on(),
+        recording: recording::on(),
+        paused: recording::on().then(recording::paused),
+        replay: shared.settings().replay,
+        listens: replay::listens(),
     };
-    let gap = || Some((String::new(), String::new()));
-    let recording = if recording::on() {
-        [
-            line(Action::StopRecording, "Stop screen recording"),
-            line(Action::PauseRecording, if recording::paused() { "Resume screen recording" } else { "Pause screen recording" }),
-            line(Action::AbortRecording, "Throw the recording away"),
-        ]
-    } else {
-        [line(Action::RecordVideo, "Screen recording"), line(Action::RecordGif, "Screen recording (GIF)"), None]
+    traymenu::lines(now, &hotkeys)
+}
+
+/// The same for the tray, where the desktop draws the menu.
+fn icon_menu(shared: &Arc<Shared>) -> tray::Menu<traymenu::Does> {
+    let line = |l: traymenu::Line| {
+        let keys = l.keys.map(|k| format!("   {k}")).unwrap_or_default();
+        tray::Line { text: format!("{}{keys}", l.text), on: l.on, does: l.does }
     };
-    let first = [
-        line(Action::Region, "Capture region"),
-        line(Action::Fullscreen, "Capture entire screen"),
-        line(Action::ActiveWindow, "Capture active window"),
-        line(Action::LastRegion, "Capture last region"),
-        line(Action::Ocr, "Capture text (OCR)"),
-        line(Action::AutoCapture, if auto_capture_on() { "Stop auto capture" } else { "Start auto capture" }),
-    ];
-    let rest = [
-        gap(),
-        line(Action::UploadClipboard, "Upload from clipboard"),
-        line(Action::OpenScreenshotsFolder, "Screenshots folder"),
-        line(Action::OpenMainWindow, "Open main window"),
-        gap(),
-        Some(("exit".into(), "Exit".into())),
-    ];
-    let replay = super::offers(Action::SaveReplay).then(|| ("replay".into(), replay::line(shared).into()));
-    first.into_iter().chain(recording).chain([replay]).chain(rest).flatten().collect()
+    tray_menu(shared).into_iter().map(|group| group.into_iter().map(line).collect()).collect()
 }
 
 static IN_TRAY_MENU: AtomicBool = AtomicBool::new(false);
@@ -598,16 +587,25 @@ pub fn show_tray_menu() {
     if IN_TRAY_MENU.swap(true, Ordering::SeqCst) {
         return super::menu::call_off();
     }
-    let lines = tray_menu(shared);
+    let (mut lines, mut does) = (Vec::new(), Vec::new());
+    for group in tray_menu(shared) {
+        if !lines.is_empty() {
+            lines.push(super::menu::Line::GAP);
+            does.push(None);
+        }
+        for line in group {
+            lines.push(super::menu::Line { text: line.text.into(), keys: line.keys.unwrap_or_default().into(), on: line.on });
+            does.push(Some(line.does));
+        }
+    }
     window::later(move |cx| {
         cx.spawn(async move |cx| {
-            let texts = lines.iter().map(|l| l.1.clone().into()).collect();
-            let line = super::menu::choose(texts, super::over::last_pointed(), cx).await;
+            let line = super::menu::choose(lines, super::over::last_pointed(), cx).await;
             IN_TRAY_MENU.store(false, Ordering::SeqCst);
-            if let Some((id, _)) = line.and_then(|i| lines.get(i)) {
+            if let Some(does) = line.and_then(|i| does.get(i).copied().flatten()) {
                 // The window that had the keyboard before the menu is in front again first.
                 cx.background_executor().timer(Duration::from_millis(100)).await;
-                chosen(id);
+                chosen(does);
             }
         })
         .detach();
@@ -638,14 +636,10 @@ pub fn announce(title: &str, path: &str) {
 }
 
 pub fn update_notice(version: &str, ready: bool, say: bool) {
-    *lock(&UPDATE_TIP) = format!("update {version} {}", if ready { "ready" } else { "available" });
+    *lock(&UPDATE_TIP) = traymenu::update_tip(version, ready);
     renew_tray();
     if say {
-        let (title, text) = if ready {
-            (format!("{} {version} is downloaded", crate::APP_NAME), "Click to install it when it suits you.")
-        } else {
-            (format!("A new {}: {version}", crate::APP_NAME), "Click to see it, then Download and install.")
-        };
+        let (title, text) = traymenu::update_message(version, ready);
         notice(title, text.into(), None, || {
             if let Some(shared) = SHARED.get() {
                 shared.send(Event::OpenAbout);

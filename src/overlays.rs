@@ -55,6 +55,9 @@ pub fn mark(at: i32) -> f32 {
     }
 }
 
+/// Its menu, each line with the keys that do the same after a tab.
+pub const RULER_MENU: [&str; 5] = ["Turn\tR", "Longer\tWheel up", "Shorter\tWheel down", "Copy the distance\tCtrl+C", "Close\tEsc"];
+
 // ------------------------------------------------------------- recording bar
 
 /// The time, pause, stop and throw away.

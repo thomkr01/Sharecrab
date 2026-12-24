@@ -130,6 +130,7 @@ mod textsearch;
 mod thumbs;
 mod timeline;
 mod toolpage;
+mod traymenu;
 mod ui;
 mod updates;
 mod movie;

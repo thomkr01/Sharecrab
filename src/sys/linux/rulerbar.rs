@@ -8,7 +8,7 @@ use super::over::{self, Spot, TakesKeys};
 use super::window::{hwnd_of, later, take_keys, Keys};
 use crate::icons::geo::{pos2, vec2, Color32, Pos2, Rect};
 use crate::icons::{screen_accent, At, Brush};
-use crate::overlays::{mark, LENGTH, SHORTEST, THICK};
+use crate::overlays::{mark, LENGTH, RULER_MENU, SHORTEST, THICK};
 use gpui::{canvas, div, point, prelude::*, px, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent, Window};
 use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
 
@@ -22,8 +22,6 @@ static LEN: AtomicI32 = AtomicI32::new(LENGTH);
 const BACK: Color32 = Color32::from_rgba_unmultiplied(0x26, 0x26, 0x28, 230);
 const MARKS: Color32 = Color32::from_rgb(0xDD, 0xDD, 0xDD);
 const TOTAL: Color32 = Color32::from_rgb(0x99, 0x99, 0x99);
-
-const MENU: [&str; 5] = ["Turn (R)", "Longer (wheel up)", "Shorter (wheel down)", "Copy the distance (Ctrl+C)", "Close (Esc)"];
 
 pub fn ruler_open() -> bool {
     RULER.load(Ordering::SeqCst) != 0
@@ -193,7 +191,7 @@ impl Ruler {
 
     fn menu(&self, window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |ruler, cx| {
-            let chosen = super::menu::choose(MENU.iter().map(|l| (*l).into()).collect(), None, cx).await;
+            let chosen = super::menu::choose(RULER_MENU.map(Into::into).into(), None, cx).await;
             let _ = ruler.update_in(cx, |ruler, window, cx| {
                 match chosen {
                     Some(0) => ruler.turn(window),
