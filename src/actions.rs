@@ -83,7 +83,7 @@ pub fn do_action(shared: Arc<Shared>, action: Action, from_ui: bool) {
             } else {
                 native::show_main();
             }
-            return tasks::after_saves(move || shared.send(Event::ClipboardPreview(!game)));
+            return tasks::after_saves(move || shared.send(Event::ClipboardPreview(!game, tasks::read_clipboard())));
         }
         Action::AutoCapture => return toggle_auto_capture(&shared),
         Action::PinClipboard => {

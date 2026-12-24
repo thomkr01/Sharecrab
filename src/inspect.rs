@@ -2,6 +2,7 @@
 //! system tells what there is (`crate::sys::inspect`); here it becomes the text that is shown.
 
 use crate::sys::inspect as system;
+use crate::tasks::from_clipboard;
 use std::fmt::Write as _;
 
 /// A window in the list of all.
@@ -23,8 +24,7 @@ pub fn clipboard() -> (String, Option<image::RgbaImage>) {
     for (name, size) in &formats {
         let _ = writeln!(out, "  {name:<34} {}", size.map(crate::ui::human_size).unwrap_or_default());
     }
-    let mut cb = arboard::Clipboard::new().ok();
-    if let Some(t) = cb.as_mut().and_then(|c| c.get_text().ok()) {
+    if let Some(t) = from_clipboard(|mut c| c.get_text().ok()) {
         let shown: String = t.chars().take(20_000).collect();
         let _ = write!(out, "\nText ({} characters, {} lines):\n{shown}", t.chars().count(), t.lines().count());
         if shown.len() < t.len() {
@@ -32,13 +32,13 @@ pub fn clipboard() -> (String, Option<image::RgbaImage>) {
         }
         out.push('\n');
     }
-    if let Some(files) = cb.as_mut().and_then(|c| c.get().file_list().ok()) {
+    if let Some(files) = from_clipboard(|mut c| c.get().file_list().ok()) {
         let _ = writeln!(out, "\nFiles ({}):", files.len());
         for f in files {
             let _ = writeln!(out, "  {}", f.display());
         }
     }
-    let img = cb.as_mut().and_then(|c| c.get_image().ok()).and_then(|i| image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()));
+    let img = from_clipboard(|mut c| c.get_image().ok()).and_then(|i| image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()));
     if let Some(i) = &img {
         let _ = writeln!(out, "\nPicture: {} × {} pixels.", i.width(), i.height());
     }

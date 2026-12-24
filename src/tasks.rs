@@ -76,7 +76,7 @@ pub enum Event {
     /// A capture or recording that its folder couldn't take.
     NotSaved(Box<NotSaved>),
     /// Show what's on the clipboard before uploading it (true: bring the window forward).
-    ClipboardPreview(bool),
+    ClipboardPreview(bool, Option<ClipContent>),
     /// Auto capture switched on or off.
     AutoCapture(bool),
     /// A saved PNG was made smaller in the background.
@@ -261,10 +261,11 @@ pub fn read_clipboard() -> Option<ClipContent> {
 }
 
 /// Read the clipboard, for two seconds at most: the program that copied may have to make its data
-/// first, and one that hangs would hold up every capture that waits to be saved.
+/// first, and one that hangs would hold up every capture that waits to be saved. Not on the window's
+/// thread, which would stand still for as long.
 pub fn from_clipboard<T: Send + 'static>(read: impl FnOnce(arboard::Clipboard) -> Option<T> + Send + 'static) -> Option<T> {
     let (done, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || done.send(clipboard().ok().and_then(read)));
+    std::thread::spawn(move || done.send(arboard::Clipboard::new().ok().and_then(read)));
     wait.recv_timeout(std::time::Duration::from_secs(2)).ok()?
 }
 

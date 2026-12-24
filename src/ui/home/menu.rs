@@ -273,11 +273,15 @@ impl App {
             }),
             runs(cx, "📋  Upload from clipboard\u{2026}", Action::ClipboardPreview).hint("Shows what's on the clipboard first; the hotkey can upload it straight away"),
             line(cx, "\u{E70B}  Upload text...", |app, _| app.text_upload = Some(String::new())),
-            line(cx, "🔗  Upload from a link...", |app, _| {
-                // A copied link is put in already.
-                let copied = tasks::clipboard().and_then(|mut c| c.get_text()).unwrap_or_default();
-                let copied = copied.trim();
-                app.link_upload = Some(if copied.starts_with("http") && !copied.contains(char::is_whitespace) { copied.to_string() } else { String::new() });
+            line(cx, "🔗  Upload from a link...", |app, cx| {
+                app.link_upload = Some(String::new());
+                // A copied link is put in, unless something is typed first.
+                in_background(cx, || tasks::from_clipboard(|mut c| c.get_text().ok()), |app, copied, _| {
+                    let copied = copied.trim();
+                    if copied.starts_with("http") && !copied.contains(char::is_whitespace) && app.link_upload.as_deref() == Some("") {
+                        app.link_upload = Some(copied.to_string());
+                    }
+                });
             }),
             line(cx, "📁  Upload folder...", |_, cx| {
                 ask(cx, || rfd::FileDialog::new().set_title("Upload a folder (packed as .zip)").pick_folder(), |app, d, _| app.upload_folder(d));

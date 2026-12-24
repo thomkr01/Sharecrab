@@ -342,7 +342,7 @@ impl App {
                         self.bring_to_front(cx);
                     }
                 }
-                Event::ClipboardPreview(show) => match tasks::read_clipboard() {
+                Event::ClipboardPreview(show, content) => match content {
                     Some(c) => {
                         self.clip = Some(ClipView::new(c));
                         if show {
