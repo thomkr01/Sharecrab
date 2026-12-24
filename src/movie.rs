@@ -117,6 +117,21 @@ pub struct Edit {
     pub look: Look,
 }
 
+impl Edit {
+    /// The parts that are saved: the ones named here, or all from `start` to `end` (end <= start: to the end).
+    pub fn saved(&self, start: i64, end: i64) -> Vec<(i64, i64, u32)> {
+        if self.parts.is_empty() { vec![(start, if end > start { end } else { i64::MAX }, 0)] } else { self.parts.clone() }
+    }
+
+    /// When the last picture of `parts` ends in what's saved, whose own time would be over at `last`. The
+    /// first one is `first` after the beginning of the parts: times in what's saved are counted from it.
+    pub fn over(&self, parts: &[(i64, i64, u32)], first: i64, last: i64) -> i64 {
+        let all = parts.iter().map(|p| p.1 - p.0).sum::<i64>() - first;
+        // (An edit's last picture stays to the end of its part, however long it was to stay.)
+        if self.parts.is_empty() { last.min(all) } else { all }
+    }
+}
+
 /// How far the making of a video is, and whether it's to stop. First its file can be looked through for
 /// the size of its pictures (see `playback::largest`), which takes seconds in one of several GB.
 #[derive(Clone, Default)]

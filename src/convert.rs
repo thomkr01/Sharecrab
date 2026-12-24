@@ -355,6 +355,38 @@ mod tests {
         assert!(half.elapsed().as_secs() < 10 && look.says().unwrap().ends_with(" 50 %"));
     }
 
+    /// A screen that stands still gives a picture each half a second: what came after the end asked for isn't
+    /// in the new file, and that is as long as asked.
+    #[test]
+    fn a_part_ends_where_it_was_asked_to() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-part-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("source").with_extension(crate::movie::RECORDED);
+        let _s = mf::Session::start().unwrap();
+        let wr = mf::Writer::new(&src, 320, 180, 30, 3000, 0).unwrap();
+        for i in 0..6i64 {
+            let px = if i == 5 { [255; 4] } else { [90 + i as u8, 90, 90, 255] }.repeat(320 * 180);
+            wr.write(&px, i * 5_000_000, 5_000_000).unwrap();
+        }
+        wr.finish().unwrap();
+        for f in [Format::USUAL, Format::Vp9] {
+            // (To the end of the file the white one is there, for as long as it was to stay.)
+            for (start, end, many, long) in [(1.0, 2.2, 3, 1.2), (1.0, 1.7, 2, 0.7), (1.0, 0.0, 4, 2.0), (1.0, 9.0, 4, 2.0)] {
+                let to = dir.join(format!("{f:?} {end}.{}", f.ext()));
+                let o = Options { format: f, quality: 1, width: 0, start, end, fps: 10.0, sound: false, ffmpeg: None };
+                let said = convert(&src, &to, &o, &Default::default()).unwrap();
+                assert!(said.contains(&format!(" {long:.1} s")), "{f:?} to {end}: {said}");
+                let mut light = Vec::new();
+                mf::decode(&to, |px, w, h, _| light.push(px[(w * h / 2 + w / 2) as usize * 4])).unwrap();
+                assert_eq!(light.len(), many, "{f:?} to {end}");
+                assert_eq!(light.iter().filter(|v| **v > 200).count(), many / 4, "{f:?} to {end}: {light:?}");
+                let is = mf::duration(&to).unwrap() as f64 / S;
+                assert!((is - long).abs() < 0.04, "{f:?} to {end}: {is} s");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn converts_to_every_kind() {
         let dir = std::env::temp_dir().join(format!("sharecrab-convert-{}", crate::naming::random_u64()));

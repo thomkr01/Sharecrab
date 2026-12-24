@@ -104,7 +104,7 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
     let all = crate::playback::largest(from, start as f64 / 1e7, end as f64 / 1e7, &edit.look)?.unwrap_or(first.whole_size());
     let part = crate::videoedit::crop_pixels(edit.crop, all.0, all.1).unwrap_or((0, 0, all.0, all.1));
     let (.., w, h) = part;
-    let parts = if edit.parts.is_empty() { vec![(start, i64::MAX, 0)] } else { edit.parts.clone() };
+    let parts = edit.saved(start, end);
     // Even sizes (the encoders need them), never wider than asked.
     let (ow, oh) = if width > 0 && width < w { (width, (u64::from(h) * u64::from(width) / u64::from(w)) as u32) } else { (w, h) };
     let (ow, oh) = ((ow & !1).max(2), (oh & !1).max(2));
@@ -190,13 +190,9 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
             break;
         }
     }
-    // (An edit's last picture stays to the end of its part, however long it was to stay.)
-    if !edit.parts.is_empty() {
-        // (Times in what's saved are counted from its first picture.)
-        last = parts.iter().map(|p| p.1 - p.0).sum::<i64>() - base.map_or(0, |b| b.1);
-    }
+    last = edit.over(&parts, base.map_or(0, |b| b.1), last);
     if let Some((before, at)) = held.take() {
-        writer.write(&before, at, (last - at).max(frame))?;
+        writer.write(&before, at, (last - at).max(EDGE))?;
     }
     if let Some(mix) = &mut sounds.mix {
         let from = mix.at();

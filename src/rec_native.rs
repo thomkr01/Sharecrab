@@ -858,7 +858,7 @@ pub(crate) mod mf {
             let all = crate::playback::largest(from, start as f64 / 1e7, end as f64 / 1e7, &edit.look)?.unwrap_or(pictures.size());
             let part = crate::videoedit::crop_pixels(edit.crop, all.0, all.1).unwrap_or((0, 0, all.0, all.1));
             let (.., w, h) = part;
-            let parts = if edit.parts.is_empty() { vec![(start, i64::MAX, 0)] } else { edit.parts.clone() };
+            let parts = edit.saved(start, end);
             let mut audio = if sound { crate::soundtracks::Tracks::open(&reader, from) } else { Default::default() };
             // Even sizes (the encoders need them), never wider than asked.
             let (mut ow, mut oh) = if width > 0 && width < w { (width, ((h as u64 * width as u64) / w as u64) as u32) } else { (w, h) };
@@ -934,7 +934,7 @@ pub(crate) mod mf {
                             writer.write(&prev, pt, t - pt)?;
                         }
                         held = Some((px, t));
-                        last = last.max(t + s.GetSampleDuration().unwrap_or(frame).max(1));
+                        last = last.max(t + s.GetSampleDuration().ok().filter(|stays| *stays > 0).unwrap_or(frame));
                     }
                 }
                 if !video && !ended && time + EDGE >= start {
@@ -972,17 +972,13 @@ pub(crate) mod mf {
                     }
                 }
             }
-            // (An edit's last picture stays to the end of its part, however long it was to stay.)
-            if !edit.parts.is_empty() {
-                // (Times in what's saved are counted from its first picture.)
-                last = parts.iter().map(|p| p.1 - p.0).sum::<i64>() - base.map_or(0, |b| b.1);
-            }
+            last = edit.over(&parts, base.map_or(0, |b| b.1), last);
             let Some((prev, pt)) = held.take() else {
                 drop(writer);
                 let _ = std::fs::remove_file(to);
                 return Err("no pictures in that part of the video".into());
             };
-            writer.write(&prev, pt, (last - pt).max(frame))?;
+            writer.write(&prev, pt, (last - pt).max(EDGE))?;
             if let Some(mix) = &mut mix {
                 let from = mix.at();
                 writer.write_audio(0, from, &mix.rest())?;
