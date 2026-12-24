@@ -138,9 +138,10 @@ fn ok(status: u16, text: &str, what: &str) -> Result<serde_json::Value, String> 
     }
 }
 
-/// A file's bytes sent so that Stop uploads can end it mid-way.
-pub fn body(data: Vec<u8>) -> ureq::SendBody<'static> {
-    ureq::SendBody::from_owned_reader(crate::upload::Stoppable::new(data))
+/// Send a file's bytes, so that Stop uploads can end it mid-way. With their length: some servers take a
+/// request without one for an empty file.
+pub fn send(to: ureq::RequestBuilder<ureq::typestate::WithBody>, data: Vec<u8>) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    to.header("Content-Length", data.len()).send(ureq::SendBody::from_owned_reader(crate::upload::Stoppable::new(data)))
 }
 
 /// For everything sent and fetched: a server that can't be reached, or says nothing once it has
@@ -363,13 +364,8 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<(String, String
             }
             // Strict: the same file again is a file of its own, so deleting one leaves the other.
             let arg = serde_json::json!({ "path": format!("/{name}"), "mode": "add", "autorename": true, "strict_conflict": true }).to_string();
-            let (st, text) = answer(
-                post("https://content.dropboxapi.com/2/files/upload")
-                    .header("Authorization", &auth)
-                    .header("Content-Type", "application/octet-stream")
-                    .header("Dropbox-API-Arg", ascii(&arg))
-                    .send(crate::cloud::body(data.clone())),
-            )?;
+            let to = post("https://content.dropboxapi.com/2/files/upload").header("Authorization", &auth).header("Content-Type", "application/octet-stream").header("Dropbox-API-Arg", ascii(&arg));
+            let (st, text) = answer(send(to, data))?;
             let v = ok(st, &text, "uploading")?;
             let at = field(&v, &["path_lower"]).ok_or("Dropbox didn't say where the file went")?;
             // The id, not the path: the file keeps it when it's renamed, and no other file gets it.
@@ -388,7 +384,7 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<(String, String
             let base = "https://graph.microsoft.com/v1.0/me/drive/special/approot";
             let id = if data.len() <= 4 * 1024 * 1024 {
                 let url = format!("{base}:/{}:/content?@microsoft.graph.conflictBehavior=rename", enc(&name));
-                let (st, text) = answer(agent().put(&url).config().http_status_as_error(false).build().header("Authorization", &auth).send(crate::cloud::body(data.clone())))?;
+                let (st, text) = answer(send(agent().put(&url).config().http_status_as_error(false).build().header("Authorization", &auth), data))?;
                 field(&ok(st, &text, "uploading")?, &["id"])
             } else {
                 // Bigger files go in pieces (multiples of 320 KiB).
@@ -400,14 +396,8 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<(String, String
                 let mut last = serde_json::Value::Null;
                 for (i, part) in data.chunks(piece).enumerate() {
                     let from = i * piece;
-                    let (st, text) = answer(
-                        agent().put(&to)
-                            .config()
-                            .http_status_as_error(false)
-                            .build()
-                            .header("Content-Range", &format!("bytes {from}-{}/{}", from + part.len() - 1, data.len()))
-                            .send(crate::cloud::body(part.to_vec())),
-                    )?;
+                    let range = format!("bytes {from}-{}/{}", from + part.len() - 1, data.len());
+                    let (st, text) = answer(send(agent().put(&to).config().http_status_as_error(false).build().header("Content-Range", range), part.to_vec()))?;
                     last = ok(st, &text, "uploading")?;
                 }
                 field(&last, &["id"])
@@ -431,7 +421,7 @@ pub fn upload(s: &Settings, svc: Service, path: &Path) -> Result<(String, String
             };
             ok(st, &text, "starting the upload")?;
             let place = place.ok_or("Google Drive gave no upload address")?;
-            let (st, text) = answer(agent().put(&place).config().http_status_as_error(false).build().send(crate::cloud::body(data.clone())))?;
+            let (st, text) = answer(send(agent().put(&place).config().http_status_as_error(false).build(), data))?;
             let id = field(&ok(st, &text, "uploading")?, &["id"]).ok_or("Google Drive didn't say where the file went")?;
             let body = serde_json::json!({ "role": "reader", "type": "anyone" }).to_string();
             let (st, text) = answer(post(&format!("https://www.googleapis.com/drive/v3/files/{id}/permissions")).header("Authorization", &auth).header("Content-Type", "application/json").send(body))?;
@@ -489,7 +479,7 @@ mod tests {
             all
         });
         let start = std::time::Instant::now();
-        let r = agent_waiting(std::time::Duration::from_millis(300)).post(&url).send(body(vec![7; 50_000]));
+        let r = send(agent_waiting(std::time::Duration::from_millis(300)).post(&url), vec![7; 50_000]);
         assert!(matches!(r, Err(ureq::Error::Timeout(_))), "{r:?}");
         assert!(start.elapsed().as_secs() < 5);
         drop(r);
@@ -530,6 +520,17 @@ mod tests {
         // What was found stays.
         ask_again();
         assert!(has(None));
+    }
+
+    /// A request says how long the file is, also one of its parts.
+    #[test]
+    fn a_file_is_sent_with_its_length() {
+        let part = |url: &str| send(agent().put(url).header("Content-Range", "bytes 0-4/9"), b"12345".to_vec());
+        for way in [&part as &dyn Fn(&str) -> _, &|url| send(post(url), vec![b'x'; 300_000]), &|url| send(post(url), Vec::new())] {
+            let (at, asked) = crate::upload::tests::serve(200, "fine");
+            assert_eq!(answer(way(&at)).unwrap(), (200, "fine".into()));
+            crate::upload::tests::whole(&asked.join().unwrap());
+        }
     }
 
     #[test]

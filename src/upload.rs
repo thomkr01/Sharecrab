@@ -368,7 +368,7 @@ fn post_file(u: &Uploader, path: &Path) -> Result<String, Failure> {
             req = req.header(k.as_str(), v.as_str());
         }
     }
-    let mut resp = req.send(crate::cloud::body(body)).map_err(|e| Failure {
+    let mut resp = crate::cloud::send(req, body).map_err(|e| Failure {
         status: if let ureq::Error::StatusCode(c) = &e { Some(*c) } else { None },
         why: if STOPS.load(std::sync::atomic::Ordering::SeqCst) > 0 && e.to_string().contains("stopped") { "stopped".into() } else { e.to_string() },
     })?;
@@ -437,7 +437,7 @@ fn json_path(v: &serde_json::Value, path: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -484,7 +484,7 @@ mod tests {
     }
 
     /// A server on this computer that answers one request, and gives back what it was asked.
-    fn serve(status: u16, text: &'static str) -> (String, std::thread::JoinHandle<String>) {
+    pub fn serve(status: u16, text: &'static str) -> (String, std::thread::JoinHandle<String>) {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = format!("http://{}", l.local_addr().unwrap());
@@ -499,6 +499,28 @@ mod tests {
             String::from_utf8_lossy(&got).into_owned()
         });
         (at, asked)
+    }
+
+    /// The request said its length, and that much came.
+    pub fn whole(asked: &str) {
+        let (head, body) = asked.split_once("\r\n\r\n").unwrap();
+        let head = head.to_ascii_lowercase();
+        assert!(head.contains(&format!("content-length: {}", body.len())) && !head.contains("transfer-encoding"), "{head}");
+    }
+
+    /// The form of one's own server, with all that goes into it.
+    #[test]
+    fn a_form_is_sent_with_its_length() {
+        let file = std::env::temp_dir().join(format!("sharecrab-form-{:x}.txt", crate::naming::random_u64()));
+        std::fs::write(&file, vec![b'x'; 200_000]).unwrap();
+        let (at, asked) = serve(200, "https://x.test/a");
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let u = Uploader { request_url: at, headers: vec![pair("Key", "abc")], arguments: vec![pair("album", "9")], ..Default::default() };
+        assert_eq!(post_file(&u, &file).unwrap(), "https://x.test/a");
+        let asked = asked.join().unwrap();
+        whole(&asked);
+        assert!(asked.to_ascii_lowercase().contains("key: abc") && asked.contains("name=\"album\"\r\n\r\n9\r\n") && asked.contains(&"x".repeat(200_000)));
+        std::fs::remove_file(file).unwrap();
     }
 
     fn unofficial() -> Settings {
