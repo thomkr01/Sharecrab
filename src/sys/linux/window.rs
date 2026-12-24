@@ -25,6 +25,8 @@ type Job = Box<dyn FnOnce(&mut AsyncApp) + Send>;
 /// What other threads, and code in the middle of something, ask of the windows.
 static JOBS: LazyLock<(async_channel::Sender<Job>, async_channel::Receiver<Job>)> = LazyLock::new(async_channel::unbounded);
 static MAIN_OPEN: AtomicBool = AtomicBool::new(false);
+/// It's open, but the person went to another window, or to another workspace.
+static MAIN_AWAY: AtomicBool = AtomicBool::new(false);
 /// The main window is being opened: the graphics can take a moment.
 static OPENING: AtomicBool = AtomicBool::new(false);
 
@@ -79,11 +81,15 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
             cx.open_window(options, move |window, cx| {
                 MAIN_HANDLE.set(Some(window.window_handle()));
                 MAIN_OPEN.store(true, Ordering::SeqCst);
+                MAIN_AWAY.store(false, Ordering::SeqCst);
                 MAIN_PLACE.set(Some(window.window_bounds()));
                 let view = opened(window, cx);
                 // (The desktop's question about the hotkeys comes after the shutter.)
                 super::shutter::start(window, cx, ask_for_hotkeys);
-                view.update(cx, |_, cx| cx.observe_window_bounds(window, |_, window, _| MAIN_PLACE.set(Some(window.window_bounds()))).detach());
+                view.update(cx, |_, cx| {
+                    cx.observe_window_bounds(window, |_, window, _| MAIN_PLACE.set(Some(window.window_bounds()))).detach();
+                    cx.observe_window_activation(window, |_, window, _| MAIN_AWAY.store(!window.is_window_active(), Ordering::SeqCst)).detach();
+                });
                 view
             })
         });
@@ -239,9 +245,9 @@ pub fn opening() -> bool {
     OPENING.load(Ordering::SeqCst)
 }
 
-/// The desktop doesn't tell.
-pub fn minimised(_: isize) -> bool {
-    false
+/// Or it can be: not every desktop tells whether a window is on a screen, so only the active one surely is.
+pub fn minimised(hwnd: isize) -> bool {
+    hwnd == MAIN && MAIN_AWAY.load(Ordering::SeqCst)
 }
 
 pub fn hide(hwnd: isize) {
