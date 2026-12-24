@@ -449,6 +449,13 @@ static ASKING: Mutex<()> = Mutex::new(());
 /// Listen for the hotkeys as they are set now. The desktop can show them to the person first, so this
 /// has a thread of its own.
 pub fn reload_hotkeys() {
+    listen_again(false);
+}
+
+/// `moved`: only the layout of the keyboard is another one.
+fn listen_again(moved: bool) {
+    /// Those that didn't work the last time.
+    static PROBLEMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let Some(shared) = SHARED.get().cloned() else { return };
     let _ = std::thread::Builder::new().name("sharecrab-keys".into()).spawn(move || {
         let _one = lock(&ASKING);
@@ -490,6 +497,10 @@ pub fn reload_hotkeys() {
                     run(*action, false);
                 }
             }
+            Heard::Moved => {
+                crate::applog::line("Hotkeys: the keyboard has another layout; asking again");
+                listen_again(true);
+            }
             Heard::Ended => {
                 crate::applog::line("Hotkeys ended by the desktop; asking again");
                 std::thread::spawn(|| {
@@ -514,7 +525,11 @@ pub fn reload_hotkeys() {
                     drop(lock(&LISTENING).take());
                     return;
                 }
-                shared.send(Event::HotkeyProblems(problems));
+                // (Not said anew at each change of the layout.)
+                let before = std::mem::replace(&mut *lock(&PROBLEMS), problems.clone());
+                if !moved || before != problems {
+                    shared.send(Event::HotkeyProblems(problems));
+                }
             }
             Err(e) => {
                 crate::applog::line(&format!("Error: no hotkeys: {e:#}"));

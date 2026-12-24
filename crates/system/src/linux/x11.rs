@@ -357,12 +357,22 @@ pub fn listen(keys: &[Key], heard: impl Fn(Heard) + Send + 'static) -> Result<Li
     connection
         .xkb_per_client_flags(keyboard, repeat, repeat, none, none, none)?
         .reply()?;
+    // Before the keys are looked up, so that no change of the layout is missed. (X11 has an event of
+    // its own for it, but doesn't send that to a program that uses this extension.)
+    let changes = xkb::EventType::MAP_NOTIFY | xkb::EventType::NEW_KEYBOARD_NOTIFY;
+    let (of, all) = (xkb::MapPart::KEY_SYMS, xkb::SelectEventsAux::new());
+    connection
+        .xkb_select_events(keyboard, xkb::EventType::default(), changes, of, of, &all)?
+        .check()?;
 
+    let mut looked_up = Vec::new();
     let mut grabs = Vec::new();
     let mut bound = Vec::new();
     for key in keys {
         let (modifiers, name) = split(&key.press)?;
-        let Some(code) = code_of(&connection, name)? else {
+        let code = code_of(&connection, name)?;
+        looked_up.push((name.to_owned(), code));
+        let Some(code) = code else {
             bound.push(Bound::NoKey);
             continue;
         };
@@ -420,11 +430,32 @@ pub fn listen(keys: &[Key], heard: impl Fn(Heard) + Send + 'static) -> Result<Li
             let mut first = None;
             // The last hotkey, which repeats while it is down.
             let mut held = None;
-            while let Ok(event) = connection.wait_for_event() {
+            let (mut changed, mut told) = (false, false);
+            loop {
+                let event = match connection.poll_for_event() {
+                    // One change comes as many events, and most move none of these keys: looked at
+                    // after the last of them.
+                    Ok(None) if changed => {
+                        changed = false;
+                        let is_elsewhere = |(name, code): &(String, _)| {
+                            code_of(&connection, name).ok() != Some(*code)
+                        };
+                        if !told && looked_up.iter().any(is_elsewhere) {
+                            told = true;
+                            heard(Heard::Moved);
+                        }
+                        continue;
+                    }
+                    Ok(None) => connection.wait_for_event(),
+                    Ok(Some(event)) => Ok(event),
+                    Err(error) => Err(error),
+                };
+                let Ok(event) = event else { break };
                 if stopped.load(Ordering::Relaxed) {
                     return;
                 }
                 match event {
+                    Event::XkbMapNotify(_) | Event::XkbNewKeyboardNotify(_) => changed = true,
                     Event::KeyPress(press) if held != Some(press.detail) => {
                         first.get_or_insert(press.detail);
                         let state = u16::from(press.state) & ALL;
@@ -701,7 +732,14 @@ pub fn raise(id: &str, longest: Duration) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModMask, split, symbol};
+    use std::sync::mpsc::channel;
+
+    use x11rb::protocol::{
+        xproto::{KEY_PRESS_EVENT, KEY_RELEASE_EVENT},
+        xtest::ConnectionExt as _,
+    };
+
+    use super::*;
 
     #[test]
     fn a_hotkey_is_read_as_it_is_written() {
@@ -733,5 +771,73 @@ mod tests {
         ] {
             assert!(symbol(name).is_some(), "{name}");
         }
+    }
+
+    /// Run it on a server of its own: `xvfb-run cargo test -p sharecrab-linux -- --ignored layout`.
+    #[test]
+    #[ignore = "it changes the keyboard of the X11 desktop, and needs setxkbmap"]
+    fn a_hotkey_follows_the_layout_of_the_keyboard() {
+        let layout = |name: &str| {
+            let done = std::process::Command::new("setxkbmap").arg(name).status();
+            assert!(done.unwrap().success());
+        };
+        let (presser, root) = connect().unwrap();
+        // Presses the key that types an A now, and gives back which it is.
+        let press_a = || {
+            let code = code_of(&presser, "a").unwrap().unwrap();
+            for up_or_down in [KEY_PRESS_EVENT, KEY_RELEASE_EVENT] {
+                presser
+                    .xtest_fake_input(up_or_down, code, 0, root.root, 0, 0, 0)
+                    .unwrap();
+            }
+            presser.flush().unwrap();
+            code
+        };
+        let keys = ["a", "Print"].map(|press| Key {
+            id: press.into(),
+            about: String::new(),
+            press: press.into(),
+        });
+        let (tell, told) = channel();
+        let ask = || {
+            let tell = tell.clone();
+            let heard = move |heard: Heard| {
+                let _ = tell.send(match heard {
+                    Heard::Pressed(id) => format!("pressed {id}"),
+                    other => format!("{other:?}"),
+                });
+            };
+            listen(&keys, heard).unwrap()
+        };
+        let next = || told.recv_timeout(Duration::from_secs(1)).ok();
+
+        layout("us");
+        let mut listening = ask();
+        let mut last = press_a();
+        assert_eq!(next().as_deref(), Some("pressed a"));
+        for name in ["fr", "us", "fr"] {
+            layout(name);
+            assert_eq!(next().as_deref(), Some("Moved"), "{name}");
+            assert_eq!(next(), None, "a layout tells once");
+            drop(listening);
+            listening = ask();
+            assert!(
+                listening
+                    .keys
+                    .iter()
+                    .all(|key| matches!(key, Bound::Works(_)))
+            );
+            let code = press_a();
+            assert_ne!(code, last);
+            last = code;
+            assert_eq!(next().as_deref(), Some("pressed a"), "{name}");
+        }
+        // The keys stay where they are in these.
+        layout("be");
+        layout("fr");
+        assert_eq!(next(), None);
+        // It ends also right after a change.
+        layout("us");
+        drop(listening);
     }
 }

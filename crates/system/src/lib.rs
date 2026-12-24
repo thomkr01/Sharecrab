@@ -163,6 +163,9 @@ pub enum Heard<'a> {
     /// The desktop ended the hotkeys, for example because a part of it started
     /// anew. None works from now on, until they are asked for again.
     Ended,
+    /// The keyboard has another layout, and one of the keys is elsewhere now. Until they are asked for
+    /// again, the hotkeys stay where they were.
+    Moved,
 }
 
 /// Hotkeys that work until this is dropped.
