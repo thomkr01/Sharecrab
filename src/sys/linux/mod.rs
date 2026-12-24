@@ -6,6 +6,7 @@ pub mod autostart;
 pub mod bgremove;
 pub mod capture;
 pub mod card;
+pub mod clipboard;
 pub mod coder;
 pub mod dragout;
 pub mod files;
@@ -168,4 +169,9 @@ pub fn start() {
     // as soon as they are let go; without it, the C library keeps more of them after each capture.
     // SAFETY: only a number is set, and no other thread runs yet.
     unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20) };
+    // (Started for each copy, to hand it out: nothing else of Sharecrab runs in it.)
+    if std::env::args_os().nth(1).is_some_and(|a| a == sharecrab_linux::clipboard::KEEP) {
+        sharecrab_linux::clipboard::keep();
+        std::process::exit(0);
+    }
 }

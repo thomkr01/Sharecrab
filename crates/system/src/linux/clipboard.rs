@@ -1,51 +1,236 @@
-//! Puts a picture on the clipboard, and tells what is on it.
+//! Puts things on the clipboard, and tells what is on it.
 
 use std::{
-    borrow::Cow,
+    collections::HashMap,
     fs::File,
-    io::{ErrorKind, Read},
-    os::fd::{AsFd, OwnedFd},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::process::CommandExt,
+    },
+    path::Path,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
-use image::RgbaImage;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use wl_clipboard_rs::paste::{self, ClipboardType, Error, MimeType, Seat};
+use wl_clipboard_rs::{
+    copy,
+    paste::{self, ClipboardType, Error, MimeType, Seat},
+    utils::is_primary_selection_supported,
+};
 use x11rb::{
-    connection::Connection as _,
+    connection::{Connection as _, RequestConnection as _},
     protocol::{
         Event,
         xproto::{
-            AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, Property, Window, WindowClass,
+            AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask,
+            PropMode, Property, SELECTION_NOTIFY_EVENT, Screen as Root, SelectionNotifyEvent,
+            SelectionRequestEvent, Window, WindowClass,
         },
     },
     rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
 };
 
-use super::x11;
+use super::{portal::address_of, x11};
 
 /// How long the program that copied may take for one format.
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
 /// So much of one format is counted.
 const MOST: u64 = 1 << 30;
 
-/// Keeps the picture on the clipboard. On Linux the program that copied
-/// something hands it out itself, so this has to live as long as Sharecrab.
-pub struct Clipboard(arboard::Clipboard);
+/// The argument that starts the program only to call `keep`. The kind of what is copied follows it.
+pub const KEEP: &str = "--keep-copied";
+/// What it answers when that is on the clipboard.
+const KEPT: &str = "kept";
 
-impl Clipboard {
-    pub fn new() -> Result<Self> {
-        Ok(Self(arboard::Clipboard::new()?))
-    }
+const TEXT: &str = "text/plain;charset=utf-8";
+/// What one request can't hold goes to an X11 program in parts of this size.
+const PART: usize = 1 << 18;
 
-    pub fn copy(&mut self, picture: &RgbaImage) -> Result<()> {
-        Ok(self.0.set_image(arboard::ImageData {
-            width: picture.width() as usize,
-            height: picture.height() as usize,
-            bytes: Cow::Borrowed(picture),
-        })?)
+pub fn copy_text(program: &Path, text: &str) -> Result<()> {
+    copy(program, TEXT, text.as_bytes())
+}
+
+/// The picture is a PNG file.
+pub fn copy_picture(program: &Path, png: &[u8]) -> Result<()> {
+    copy(program, "image/png", png)
+}
+
+pub fn copy_file(program: &Path, file: &Path) -> Result<()> {
+    let file = std::path::absolute(file)?;
+    copy(program, "text/uri-list", address_of(&file).as_bytes())
+}
+
+/// On Linux the program that copied something hands it out itself. A second process does that, so what
+/// is copied stays when Sharecrab ends, however it ends.
+fn copy(program: &Path, kind: &str, data: &[u8]) -> Result<()> {
+    let mut keeper = Command::new(program)
+        .args([KEEP, kind])
+        // (It can stay for days: no folder is held, and closing a terminal doesn't end it.)
+        .current_dir("/")
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut into = keeper.stdin.take().context("no way to the keeper")?;
+    let given = into.write_all(data);
+    drop(into);
+    let mut answer = String::new();
+    let from = keeper.stdout.take().context("no way from the keeper")?;
+    let heard = BufReader::new(from).read_line(&mut answer);
+    // Collect it when it ends, or it stays listed as ended.
+    std::thread::spawn(move || keeper.wait());
+    heard?;
+    match answer.trim_end() {
+        KEPT => Ok(given?),
+        "" => bail!("the clipboard could not be reached"),
+        why => bail!("{why}"),
     }
+}
+
+/// What the program does when it is started with `KEEP`: it keeps what comes in on the clipboard, and
+/// returns when something else is copied.
+pub fn keep() {
+    let answer = |answer: &str| {
+        // (Nobody listens any more after the first one.)
+        let _ = writeln!(std::io::stdout(), "{answer}");
+    };
+    let kept = || {
+        let kind = std::env::args().nth(2).context("the kind is missing")?;
+        let mut data = Vec::new();
+        std::io::stdin().read_to_end(&mut data)?;
+        keep_this(&kind, data, || answer(KEPT))
+    };
+    if let Err(error) = kept() {
+        answer(&format!("{error:#}"));
+    }
+}
+
+fn keep_this(kind: &str, data: Vec<u8>, kept: impl FnOnce()) -> Result<()> {
+    // On GNOME the X server has the same clipboard.
+    if is_primary_selection_supported().is_err() {
+        return keep_on_x11(kind, &data, kept);
+    }
+    let mut options = copy::Options::new();
+    options.foreground(true);
+    let source = copy::Source::Bytes(data.into());
+    let copied = options.prepare_copy(source, copy::MimeType::Specific(kind.into()))?;
+    kept();
+    Ok(copied.serve()?)
+}
+
+/// How far a program has what it gets in parts, and as what.
+struct Sending {
+    kind: u32,
+    sent: usize,
+}
+
+fn keep_on_x11(kind: &str, data: &[u8], kept: impl FnOnce()) -> Result<()> {
+    let (connection, root) = x11::connect()?;
+    let window = unseen_window(&connection, &root)?;
+    let names = match kind {
+        TEXT => &["UTF8_STRING", TEXT, "text/plain;charset=UTF-8"][..],
+        _ => &[kind],
+    };
+    let kinds: Vec<_> = names
+        .iter()
+        .map(|name| atom(&connection, name))
+        .collect::<Result<_>>()?;
+    let clipboard = atom(&connection, "CLIPBOARD")?;
+    let targets = atom(&connection, "TARGETS")?;
+    let parts = atom(&connection, "INCR")?;
+    // (With room for the rest of the request.)
+    let most = connection.maximum_request_bytes() - 64;
+
+    connection.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)?;
+    let owner = connection.get_selection_owner(clipboard)?.reply()?.owner;
+    if owner != window {
+        bail!("another program keeps the clipboard");
+    }
+    kept();
+
+    let answer = |ask: &SelectionRequestEvent, property: u32| -> Result<()> {
+        let told = SelectionNotifyEvent {
+            response_type: SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: ask.time,
+            requestor: ask.requestor,
+            selection: ask.selection,
+            target: ask.target,
+            property,
+        };
+        connection.send_event(false, ask.requestor, EventMask::NO_EVENT, told)?;
+        Ok(())
+    };
+    let listen = |to: Window, mask: EventMask| -> Result<()> {
+        let mask = ChangeWindowAttributesAux::new().event_mask(mask);
+        connection.change_window_attributes(to, &mask)?;
+        Ok(())
+    };
+    let mut sending: HashMap<(Window, u32), Sending> = HashMap::new();
+    let mut taken = false;
+    // What a program is still getting goes on when something else is copied.
+    while !taken || !sending.is_empty() {
+        connection.flush()?;
+        let event = if taken {
+            next(&connection, Instant::now() + LONGEST_WAIT)?
+        } else {
+            connection.wait_for_event()?
+        };
+        match event {
+            Event::SelectionClear(_) => taken = true,
+            Event::SelectionRequest(ask) => {
+                let (to, replace) = (ask.requestor, PropMode::REPLACE);
+                // (Old programs name none.)
+                let into = if ask.property == x11rb::NONE {
+                    ask.target
+                } else {
+                    ask.property
+                };
+                if ask.target == targets {
+                    let all = [&kinds[..], &[targets]].concat();
+                    connection.change_property32(replace, to, into, AtomEnum::ATOM, &all)?;
+                    answer(&ask, into)?;
+                } else if !kinds.contains(&ask.target) {
+                    answer(&ask, x11rb::NONE)?;
+                } else if data.len() <= most {
+                    connection.change_property8(replace, to, into, ask.target, data)?;
+                    answer(&ask, into)?;
+                } else {
+                    // The program takes this away when it is ready for the first part.
+                    listen(to, EventMask::PROPERTY_CHANGE)?;
+                    let length = u32::try_from(data.len()).unwrap_or(u32::MAX);
+                    connection.change_property32(replace, to, into, parts, &[length])?;
+                    let (kind, sent) = (ask.target, 0);
+                    sending.insert((to, into), Sending { kind, sent });
+                    answer(&ask, into)?;
+                }
+            }
+            Event::PropertyNotify(told) if told.state == Property::DELETE => {
+                let (to, into) = (told.window, told.atom);
+                let Some(one) = sending.get_mut(&(to, into)) else {
+                    continue;
+                };
+                // The last part is empty.
+                let part = &data[one.sent..data.len().min(one.sent + PART)];
+                connection.change_property8(PropMode::REPLACE, to, into, one.kind, part)?;
+                one.sent += part.len();
+                if part.is_empty() {
+                    sending.remove(&(to, into));
+                    if !sending.keys().any(|(window, _)| *window == to) {
+                        listen(to, EventMask::NO_EVENT)?;
+                    }
+                }
+            }
+            // (Also when a window is gone before it has everything.)
+            _ => {}
+        }
+    }
+    Ok(connection.flush()?)
 }
 
 /// One of the ways in which a program offers what it copied.
@@ -115,12 +300,7 @@ const NO_FORMATS: [&str; 7] = [
 
 fn on_x11() -> Result<Vec<Format>> {
     let (connection, root) = x11::connect()?;
-    let window = connection.generate_id()?;
-    let options = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
-    let kind = WindowClass::INPUT_ONLY;
-    connection
-        .create_window(0, window, root.root, 0, 0, 1, 1, 0, kind, 0, &options)?
-        .check()?;
+    let window = unseen_window(&connection, &root)?;
     let asking = Asking {
         clipboard: atom(&connection, "CLIPBOARD")?,
         into: atom(&connection, "SHARECRAB_CLIPBOARD")?,
@@ -154,6 +334,25 @@ fn on_x11() -> Result<Vec<Format>> {
     Ok(formats)
 }
 
+fn unseen_window(connection: &RustConnection, root: &Root) -> Result<Window> {
+    let window = connection.generate_id()?;
+    let options = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+    let kind = WindowClass::INPUT_ONLY;
+    connection
+        .create_window(0, window, root.root, 0, 0, 1, 1, 0, kind, 0, &options)?
+        .check()?;
+    Ok(window)
+}
+
+fn next(connection: &RustConnection, end: Instant) -> Result<Event> {
+    loop {
+        if let Some(event) = connection.poll_for_event()? {
+            return Ok(event);
+        }
+        wait(connection.stream(), end)?;
+    }
+}
+
 fn atom(connection: &RustConnection, name: &str) -> Result<u32> {
     Ok(connection
         .intern_atom(false, name.as_bytes())?
@@ -182,7 +381,7 @@ impl Asking {
         self.connection.flush()?;
         let end = Instant::now() + LONGEST_WAIT;
         loop {
-            match self.next(end)? {
+            match next(&self.connection, end)? {
                 Event::SelectionNotify(told) if told.target == target => {
                     if told.property == x11rb::NONE {
                         bail!("the program does not hand it out");
@@ -191,15 +390,6 @@ impl Asking {
                 }
                 _ => {}
             }
-        }
-    }
-
-    fn next(&self, end: Instant) -> Result<Event> {
-        loop {
-            if let Some(event) = self.connection.poll_for_event()? {
-                return Ok(event);
-            }
-            wait(self.connection.stream(), end)?;
         }
     }
 
@@ -213,7 +403,7 @@ impl Asking {
         while whole < MOST {
             let end = Instant::now() + LONGEST_WAIT;
             loop {
-                match self.next(end)? {
+                match next(&self.connection, end)? {
                     Event::PropertyNotify(told)
                         if told.atom == self.into && told.state == Property::NEW_VALUE =>
                     {
@@ -241,5 +431,39 @@ impl Asking {
         self.connection.delete_property(self.window, self.into)?;
         self.connection.flush()?;
         Ok((answer.bytes_after.into(), answer.type_))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// More than one request holds arrives whole, and what keeps it ends when something else is copied.
+    #[test]
+    #[ignore = "needs an X server, and takes its clipboard"]
+    fn keeps_a_large_picture_until_the_next_copy() {
+        let keeper = |kind: &'static str, length: usize| {
+            let (kept, wait) = mpsc::channel();
+            let keeper = std::thread::spawn(move || {
+                keep_on_x11(kind, &vec![7; length], || kept.send(()).unwrap())
+            });
+            wait.recv().unwrap();
+            keeper
+        };
+        let on_it = || on_x11().unwrap();
+        let picture = |size| Format {
+            name: "image/png".into(),
+            size: Some(size),
+        };
+        let first = keeper("image/png", 40_000_001);
+        assert_eq!(on_it(), [picture(40_000_001)]);
+        let second = keeper("image/png", 1000);
+        first.join().unwrap().unwrap();
+        assert_eq!(on_it(), [picture(1000)]);
+        let third = keeper(TEXT, 5);
+        second.join().unwrap().unwrap();
+        assert_eq!(on_it().len(), 3);
+        assert!(!third.is_finished());
     }
 }

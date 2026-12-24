@@ -4,6 +4,7 @@ pub mod autostart;
 pub mod bgremove;
 pub mod capture;
 pub mod card;
+pub mod clipboard;
 pub mod dragout;
 pub mod files;
 pub mod fonts;

@@ -928,21 +928,14 @@ pub fn copy_image_with(img: &RgbaImage, saved_png: Option<&[u8]>) -> Result<(), 
             &png_owned
         }
     };
-    let dib = dib24(img);
     #[cfg(windows)]
     {
-        win_clipboard::set(&[(win_clipboard::Format::Png, png), (win_clipboard::Format::Dib, &dib)])
+        win_clipboard::set(&[(win_clipboard::Format::Png, png), (win_clipboard::Format::Dib, &dib24(img))])
     }
+    // (There a program asks for a PNG.)
     #[cfg(not(windows))]
     {
-        let _ = (png, dib);
-        let mut cb = clipboard().map_err(|e| e.to_string())?;
-        cb.set_image(arboard::ImageData {
-            width: img.width() as usize,
-            height: img.height() as usize,
-            bytes: std::borrow::Cow::Borrowed(img.as_raw()),
-        })
-        .map_err(|e| e.to_string())
+        crate::sys::clipboard::picture(png)
     }
 }
 
@@ -956,6 +949,7 @@ fn clipboard_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
 }
 
 /// BITMAPINFOHEADER + 24-bit bottom-up rows (each padded to 4 bytes): the classic CF_DIB.
+#[cfg(any(windows, test))]
 fn dib24(img: &RgbaImage) -> Vec<u8> {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let stride = (w * 3 + 3) & !3;
@@ -1065,22 +1059,14 @@ pub fn copy_text_and_files(text: &str, files: &[std::path::PathBuf]) -> Result<(
     win_clipboard::set(&[(win_clipboard::Format::Text, &t), (win_clipboard::Format::Files, &drop)])
 }
 
-/// The clipboard, also for what is on it after this is dropped.
-pub fn clipboard() -> Result<arboard::Clipboard, arboard::Error> {
-    // (Here the program that copied something hands it out itself, for as long as it has one of these.)
-    #[cfg(target_os = "linux")]
-    {
-        static KEPT: std::sync::OnceLock<std::sync::Mutex<arboard::Clipboard>> = std::sync::OnceLock::new();
-        if KEPT.get().is_none() {
-            let _ = KEPT.set(std::sync::Mutex::new(arboard::Clipboard::new()?));
-        }
-    }
-    arboard::Clipboard::new()
-}
-
 /// Whether the text is on the clipboard now: say "copied" only then.
 pub fn copy_text(text: &str) -> bool {
-    clipboard().and_then(|mut cb| cb.set_text(text.to_string())).is_ok()
+    crate::sys::clipboard::text(text).is_ok()
+}
+
+/// The file itself on the clipboard, ready to paste into a folder, chat or e-mail.
+pub fn copy_file(path: &Path) -> bool {
+    crate::sys::clipboard::file(path).is_ok()
 }
 
 /// Open something with its default handler: the default file manager for folders, the default
@@ -1216,10 +1202,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         }
     }
     if st.copy_file {
-        // The file itself, ready to paste into a folder, chat or e-mail.
-        if let Ok(mut cb) = clipboard() {
-            let _ = cb.set().file_list(&[&path]);
-        }
+        copy_file(&path);
     }
     if st.show_in_folder {
         show_in_folder(&path);

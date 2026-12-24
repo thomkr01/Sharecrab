@@ -2173,7 +2173,7 @@ impl Editor {
         }
         let words = self.one_text().map(|t| {
             let t = t.to_string();
-            let copy: Act = Rc::new(move |_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(t.clone())));
+            let copy: Act = Rc::new(move |_, _| { crate::tasks::copy_text(&t); });
             [item(true, "Edit text", "Enter", |e| e.edit_text(e.selected[0])), line(true, "Copy the words", "", copy)]
         });
         let on = self.menu_at.and_then(|p| self.handle_at(self.to_screen(p)));

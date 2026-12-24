@@ -36,7 +36,7 @@ Linux.
 | `keys` | `can()`, `listen(keys, heard)` |
 | `locked` | `watch()`, `Watch::is_locked()`, `Watch::locked_since()`, `Watch::last_locked()`, `Watch::last_lock()` |
 | `leave` | `listen(leaver)`, `hold(why)` |
-| `clipboard` | `Clipboard::new()`, `copy(picture)`, `formats()` |
+| `clipboard` | `copy_text(program, text)`, `copy_picture(program, png)`, `copy_file(program, file)`, `keep()`, `formats()` |
 | `drag` | `can()`, `offer(files)` |
 | `tray` | `can()`, `show(icon, tip, menu, chosen)`, `Shown::renew(icon, tip, menu)` |
 | `folders` | `list()` |
@@ -58,9 +58,15 @@ Linux.
 `picture()`, `listen()`, `keep()`, `kept()` and `forget_all()` can wait for the
 person, because the desktop can ask a question. Do not call them on the thread
 that draws. `notices::show()`, `open()` and `install()` can take some seconds. Keep the values from
-`listen()`, `Clipboard::new()` and `show()` for as long as they must work.
+`listen()` and `show()` for as long as they must work.
 After `Heard::Ended`, call `listen()` again. The clipboard has no `can()`,
-because `Clipboard::new()` itself fails if there is none.
+because copying itself fails if there is none.
+
+On Linux the program that copied something hands it out itself. So each copy
+starts `program`, which is Sharecrab, with `clipboard::KEEP` as its first argument.
+It must then only call `keep()`. That process has no window, and holds neither
+the name of the running copy, an icon nor a hotkey. It ends when something else is
+copied. What was copied thus stays when Sharecrab ends.
 
 ## How Linux does it
 

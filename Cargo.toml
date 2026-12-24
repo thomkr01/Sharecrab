@@ -111,6 +111,7 @@ gpui_platform_linux = { version = "=0.3.0", default-features = false, features =
 # What Linux does for Sharecrab, and the area picker there.
 sharecrab-linux = { path = "crates/system" }
 sharecrab-picker = { path = "crates/picker" }
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 async-channel = "2"
 libc = "0.2"
 # Pictures of cameras that send JPEG.

@@ -4807,7 +4807,6 @@ name = "sharecrab-linux"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "arboard",
  "ashpd 0.14.3",
  "async-channel",
  "async-io",

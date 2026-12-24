@@ -84,7 +84,7 @@ impl Recording {
 
 /// Put a finished recording on the clipboard as a file (pasted as the video itself).
 pub fn copy_recording(path: &Path) -> bool {
-    crate::tasks::clipboard().and_then(|mut cb| cb.set().file_list(&[path])).is_ok()
+    crate::tasks::copy_file(path)
 }
 
 /// `window`: record only this window; `region` is its frame.

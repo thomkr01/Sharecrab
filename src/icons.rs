@@ -3,7 +3,7 @@
 
 use geo::*;
 use gpui::{
-    anchored, canvas, deferred, div, point, prelude::*, px, quad, relative, size, AnyElement, App, BorderStyle, Bounds, BoxShadow, ClickEvent, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementId,
+    anchored, canvas, deferred, div, point, prelude::*, px, quad, relative, size, AnyElement, App, BorderStyle, Bounds, BoxShadow, ClickEvent, ContentMask, Context, CursorStyle, Div, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, GlobalElementId, HitboxBehavior, KeyDownEvent, LayoutId, LineCap, LineJoin, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
     PathStyle, Pixels, Point, RenderImage, ScrollEvent, ScrollHandle, SharedString, Stateful, StrokeOptions, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
 };
@@ -3135,7 +3135,7 @@ impl FieldState {
             }
             "c" | "x" if ctrl => {
                 if !self.sel.is_empty() && !self.password {
-                    cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.sel.clone()].to_string()));
+                    crate::tasks::copy_text(&self.text[self.sel.clone()]);
                     if k.key == "x" {
                         self.put(self.sel.clone(), "", window, cx);
                     }
