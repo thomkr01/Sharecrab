@@ -956,6 +956,15 @@ fn an_mp4_in_parts_can_be_edited_from_anywhere() {
             assert!((is - long).abs() < 0.1, "{sound} {start}: {is}");
         }
         std::fs::remove_file(to).unwrap();
+        // Ten pictures of 0.5 s each, from 0.25 s on.
+        let to = file.with_extension("png");
+        vidtools::sheet(&file, &to, 10, 1).unwrap();
+        let sheet = image::open(&to).unwrap().to_rgb8();
+        for n in 0..10u32 {
+            let p = sheet.get_pixel(6 + n * 326 + 160, 26 + 120).0;
+            assert!(near(p, shown(0.25 + n as f64 * 0.5)), "{sound} {n}: {p:?}");
+        }
+        std::fs::remove_file(to).unwrap();
     }
     std::fs::remove_file(file).unwrap();
 }

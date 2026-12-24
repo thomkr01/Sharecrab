@@ -476,7 +476,7 @@ pub(crate) mod mf {
     use crate::reading::Reader;
     pub use crate::soundtracks::every_sound;
     /// A picture as it was read, before `Stills::picture` makes pixels of it.
-    pub type Still = IMFSample;
+    pub struct Still(IMFSample, std::rc::Rc<Pictures>);
     use windows::core::{GUID, HSTRING};
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -2433,7 +2433,8 @@ pub(crate) mod mf {
         reader: Reader,
         /// The one of its streams that is read.
         stream: u32,
-        pictures: Pictures,
+        /// (Each picture keeps what was true for it.)
+        pictures: std::rc::Rc<Pictures>,
         /// How much later the file says its pictures start.
         late: i64,
         /// How long the file is: Windows refuses to jump past that.
@@ -2497,7 +2498,7 @@ pub(crate) mod mf {
                 }
                 let (late, _) = crate::mp4meta::starts_at(path);
                 let length = reader_length(&reader).unwrap_or(i64::MAX);
-                Ok(Stills { reader, stream, pictures, late, length, seen: 0, used: false, jumped: None, opened: (path.into(), gpu.cloned(), room.clone()), _trim: None, _session: session })
+                Ok(Stills { reader, stream, pictures: pictures.into(), late, length, seen: 0, used: false, jumped: None, opened: (path.into(), gpu.cloned(), room.clone()), _trim: None, _session: session })
             }
         }
 
@@ -2524,7 +2525,7 @@ pub(crate) mod mf {
         }
 
         /// The next picture and its time, until the video ends.
-        pub fn read(&mut self) -> Result<Option<(IMFSample, i64)>, String> {
+        pub fn read(&mut self) -> Result<Option<(Still, i64)>, String> {
             self.used = true;
             let Some(to) = self.jumped.take() else { return self.next() };
             let read = self.next();
@@ -2544,7 +2545,7 @@ pub(crate) mod mf {
             self.next()
         }
 
-        fn next(&mut self) -> Result<Option<(IMFSample, i64)>, String> {
+        fn next(&mut self) -> Result<Option<(Still, i64)>, String> {
             let e = |e: windows::core::Error| e.to_string();
             unsafe {
                 loop {
@@ -2557,10 +2558,10 @@ pub(crate) mod mf {
                         return Ok(None);
                     }
                     if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
-                        self.pictures = self.pictures.again(&self.reader, self.stream).map_err(e)?;
+                        self.pictures = self.pictures.again(&self.reader, self.stream).map_err(e)?.into();
                     }
                     if let Some(sample) = sample {
-                        return Ok(Some((sample, time - self.late)));
+                        return Ok(Some((Still(sample, self.pictures.clone()), time - self.late)));
                     }
                 }
             }
@@ -2572,9 +2573,9 @@ pub(crate) mod mf {
         }
 
         /// A picture that was read: its width, its height and its solid B,G,R,X pixels.
-        pub fn picture(&self, sample: &IMFSample) -> Result<(u32, u32, Vec<u8>), String> {
-            let (w, h) = self.pictures.size();
-            Ok((w, h, self.pictures.bgrx(sample)?))
+        pub fn picture(&self, Still(sample, pictures): &Still) -> Result<(u32, u32, Vec<u8>), String> {
+            let (w, h) = pictures.size();
+            Ok((w, h, pictures.bgrx(sample)?))
         }
     }
 

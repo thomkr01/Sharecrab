@@ -155,7 +155,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
     let mut video = crate::frames::Frames::open(from, &crate::icons::Room::default())?;
     for k in 0..n {
         let at = length * (k as f64 + 0.5) / n as f64;
-        let mut p = video.at(at)?;
+        let mut p = video.on_screen(at)?;
         p.bgra.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
         // (All as large as the first.)
         let (w, h) = *size.get_or_insert((p.width, p.height));

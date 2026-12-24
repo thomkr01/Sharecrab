@@ -30,6 +30,9 @@ pub struct Frames {
     /// The picture read last, with its time. (Before the decoder, which gives its memory back once
     /// nothing uses it.)
     last: Option<(i64, mf::Still)>,
+    /// The one before it, if it was read since the last jump and `on_screen` is asked.
+    earlier: Option<(i64, mf::Still)>,
+    keeps: bool,
     video: mf::Stills,
     /// The time of the one before it, or where the reading started.
     before: i64,
@@ -68,7 +71,7 @@ impl Frames {
     }
 
     fn on(path: &std::path::Path, card: bool, room: &Room) -> Result<Frames, String> {
-        Ok(Frames { video: mf::Stills::open(path, card, room)?, last: None, before: i64::MIN, opened: (path.into(), card, room.clone()) })
+        Ok(Frames { video: mf::Stills::open(path, card, room)?, last: None, earlier: None, keeps: false, before: i64::MIN, opened: (path.into(), card, room.clone()) })
     }
 
     /// The picture at `at` seconds: the first that starts there or later, as a player that jumps
@@ -78,28 +81,52 @@ impl Frames {
     }
 
     /// The same as long as `wanted`: a file without an index can take long.
-    pub fn at_while(&mut self, at: f64, mut wanted: impl FnMut() -> bool) -> Result<Picture, String> {
+    pub fn at_while(&mut self, at: f64, wanted: impl FnMut() -> bool) -> Result<Picture, String> {
+        self.find((at.max(0.0) * 1e7) as i64, wanted)?;
+        self.made(self.last.as_ref())
+    }
+
+    /// The picture that is on the screen at `at` seconds: a video can stand still for long. (Before its first
+    /// one, that one.)
+    pub fn on_screen(&mut self, at: f64) -> Result<Picture, String> {
         let want = (at.max(0.0) * 1e7) as i64;
+        // (What was read until now didn't keep the one before.)
+        if !std::mem::replace(&mut self.keeps, true) && self.last.take().is_some() {
+            self.before = 0;
+        }
+        self.find(want, || true)?;
+        self.made(self.last.as_ref().filter(|l| l.0 <= want + SAME).or(self.earlier.as_ref()).or(self.last.as_ref()))
+    }
+
+    fn made(&self, picture: Option<&(i64, mf::Still)>) -> Result<Picture, String> {
+        let (time, still) = picture.ok_or("Past the end of the video")?;
+        let (width, height, bgra) = self.video.picture(still)?;
+        Ok(Picture { width, height, bgra, time: *time as f64 / 1e7, whole: self.video.whole_size() })
+    }
+
+    /// Reads up to the first picture at or after `want` (100 ns).
+    fn find(&mut self, want: i64, mut wanted: impl FnMut() -> bool) -> Result<(), String> {
         match way(self.before, self.last.as_ref().map(|l| l.0), want) {
             Way::Keep => {}
             how => {
                 let mut jumped = how == Way::Jump && self.video.jump(want).is_ok();
                 // (A file without an index can only be read on, or again from its beginning.)
                 if how == Way::Jump && !jumped && self.last.as_ref().is_none_or(|l| l.0 >= want - SAME) {
-                    self.last = None;
+                    (self.last, self.earlier) = (None, None);
                     let (path, card, room) = &self.opened;
                     self.video = mf::Stills::open(path, *card, room)?;
                     self.video.jump(want)?;
                     jumped = true;
                 }
                 if jumped {
-                    self.last = None;
+                    (self.last, self.earlier) = (None, None);
                     // (At the start there's nothing earlier to have missed.)
                     self.before = if want <= SAME { i64::MIN } else { want - SAME - 1 };
                 }
                 while let Some((sample, time)) = self.video.read()? {
-                    if let Some((earlier, _)) = self.last.replace((time, sample)) {
-                        self.before = earlier;
+                    if let Some(earlier) = self.last.replace((time, sample)) {
+                        self.before = earlier.0;
+                        self.earlier = Some(earlier).filter(|_| self.keeps);
                     }
                     if time >= want - SAME {
                         break;
@@ -110,9 +137,7 @@ impl Frames {
                 }
             }
         }
-        let (time, sample) = self.last.as_ref().ok_or("Past the end of the video")?;
-        let (width, height, bgra) = self.video.picture(sample)?;
-        Ok(Picture { width, height, bgra, time: *time as f64 / 1e7, whole: self.video.whole_size() })
+        Ok(())
     }
 }
 
