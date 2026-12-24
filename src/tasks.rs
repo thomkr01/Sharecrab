@@ -743,6 +743,11 @@ fn clean_unsaved(dir: &Path, items: &[Item]) {
     }
 }
 
+/// Ask where to save a file. A name typed without its ending gets it: not every system's window adds it.
+pub fn ask_where(window: rfd::FileDialog, ext: &str) -> Option<PathBuf> {
+    window.save_file().map(|p| with_ending(p, ext))
+}
+
 /// A name typed in "Save as", with the ending of what's in the file.
 fn with_ending(path: PathBuf, ext: &str) -> PathBuf {
     let has = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -1180,14 +1185,13 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     let path = if st.save && st.save_dialog {
         // After-capture step "Save image to file with dialog".
         let suggested = new_path(&s, &info, window_capture, ext);
-        let picked = rfd::FileDialog::new()
+        let window = rfd::FileDialog::new()
             .set_title("Save the capture")
             .set_directory(suggested.parent().unwrap_or(Path::new(".")))
             .set_file_name(suggested.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-            .add_filter(format!("{} picture", ext.to_uppercase()), &[ext])
-            .save_file();
-        match picked {
-            Some(p) => with_ending(p, ext),
+            .add_filter(format!("{} picture", ext.to_uppercase()), &[ext]);
+        match ask_where(window, ext) {
+            Some(p) => p,
             None => {
                 shared.send(Event::Status("Not saved (Save as was cancelled).".into()));
                 return true;

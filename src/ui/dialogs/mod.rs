@@ -115,7 +115,7 @@ impl App {
     /// Ask where to save a picture, and save it there.
     fn save_as(&mut self, img: Arc<image::RgbaImage>, name: &'static str, cx: &mut Context<Self>) {
         let save = move || {
-            let to = rfd::FileDialog::new().add_filter("PNG picture", &["png"]).set_file_name(name).save_file()?;
+            let to = tasks::ask_where(rfd::FileDialog::new().add_filter("PNG picture", &["png"]).set_file_name(name), "png")?;
             Some(img.save(&to).map(|_| format!("Saved {}", to.display())).map_err(|e| e.to_string()))
         };
         ask(cx, save, |app, r, _| app.say(r));

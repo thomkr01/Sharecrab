@@ -174,7 +174,7 @@ impl App {
             let name = format!("Sharecrab-{:04}-{:02}-{:02}-backup.zip", t.year, t.month, t.day);
             app.shared.settings().save();
             let question = move || {
-                let to = rfd::FileDialog::new().set_title("Save a Sharecrab backup").set_file_name(name).add_filter("Sharecrab backup", &["zip"]).save_file()?;
+                let to = tasks::ask_where(rfd::FileDialog::new().set_title("Save a Sharecrab backup").set_file_name(name).add_filter("Sharecrab backup", &["zip"]), "zip")?;
                 Some((crate::backup::export(&to, true), to))
             };
             ask(cx, question, |app, (done, to), _| match done {

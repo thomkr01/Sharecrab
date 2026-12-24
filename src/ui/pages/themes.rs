@@ -76,7 +76,7 @@ pub(super) fn write_file(cx: &mut Context<App>, what: &'static str, file: &serde
     let name: String = file_name(file).chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
     ask(
         cx,
-        move || rfd::FileDialog::new().set_title(format!("Save as a {what} file")).set_file_name(format!("{name}.json")).add_filter(format!("Sharecrab {what}"), &["json"]).save_file(),
+        move || tasks::ask_where(rfd::FileDialog::new().set_title(format!("Save as a {what} file")).set_file_name(format!("{name}.json")).add_filter(format!("Sharecrab {what}"), &["json"]), "json"),
         move |app, f, _| match std::fs::write(&f, &text) {
             Ok(()) => tasks::show_in_folder(&f),
             Err(e) => app.toast(format!("Couldn't save the {what} file: {e}"), true),

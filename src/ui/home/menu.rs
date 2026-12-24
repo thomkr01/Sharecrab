@@ -201,7 +201,7 @@ impl App {
                 let name = format!("Sharecrab-debug-report-{}.txt", crate::naming::now().text().get(..10).unwrap_or("now"));
                 ask(
                     cx,
-                    move || rfd::FileDialog::new().set_file_name(&name).add_filter("Text", &["txt"]).save_file(),
+                    move || tasks::ask_where(rfd::FileDialog::new().set_file_name(&name).add_filter("Text", &["txt"]), "txt"),
                     |app, f, _| match std::fs::write(&f, crate::applog::report(&app.shared.settings())) {
                         Ok(()) => tasks::show_in_folder(&f),
                         Err(e) => app.toast(format!("Couldn't save the report: {e}"), true),
