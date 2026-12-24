@@ -312,6 +312,15 @@ fn forget_small(spelled: &[String], was: &Stamp) {
     }
 }
 
+/// The search still knows what's in it.
+fn keep_text(h: &mut dyn Held, u: &UnderWay) {
+    let name = one_name(&u.new);
+    let ids: Vec<u64> = h.items().iter().filter(|i| one_name(Path::new(&i.path)) == name).map(|i| i.id).collect();
+    if let Err(e) = crate::textindex::Index::new().moved(&ids, u.was.time(), &u.new) {
+        crate::applog::line(&format!("Error: the text in a moved picture has to be read again: {e}"));
+    }
+}
+
 /// The ways the history writes this path.
 fn spelled(h: &mut dyn Held, file: &Path) -> Vec<String> {
     let name = one_name(file);
@@ -363,6 +372,7 @@ fn finish_old(h: &mut dyn Held, data: &Path, u: &UnderWay) -> Step {
         Ok(()) => {
             cut();
             forget_small(&[u.old.to_string_lossy().into_owned()], &u.was);
+            keep_text(h, u);
             Step::Moved
         }
         Err(e) => match switch(h, data, &u.new, &u.old) {
@@ -821,6 +831,7 @@ fn put_right(h: &mut dyn Held, data: &Path, u: &UnderWay) -> io::Result<Option<S
                     forget_small(&names, &u.was);
                     switch(h, data, &u.old, &u.new)?;
                 }
+                keep_text(h, u);
             } else if at_old {
                 return Ok(Some(format!("A file that was being moved can't be found: {}", u.old.display())));
             }

@@ -303,6 +303,22 @@ impl Index {
         self.append([Line { id: item.id, time: time(Path::new(&item.path))?, text: None, window: item.window.clone() }].into_iter())
     }
 
+    /// These pictures lie on another drive now, and are the same. Their text stays theirs: not every drive
+    /// keeps a file's time as exactly as the one before.
+    pub fn moved(&self, ids: &[u64], was: std::time::SystemTime, to: &Path) -> Result<()> {
+        let (was, now) = (count(was), time(to)?);
+        if was == now || !self.is_on() {
+            return Ok(());
+        }
+        let lock = self.lock();
+        lock.held()?;
+        let (lines, damaged) = self.lines()?;
+        if damaged {
+            self.keep(&lock, |_| true)?;
+        }
+        self.append(lines.into_iter().filter(|l| l.time == was && ids.contains(&l.id)).map(|l| Line { time: now, ..l }))
+    }
+
     fn append(&self, lines: impl Iterator<Item = Line>) -> Result<()> {
         let mut new = Vec::new();
         for l in lines {
@@ -367,8 +383,11 @@ fn joined(lines: impl Iterator<Item = Line>) -> Vec<Line> {
 
 /// When a file was last changed.
 fn time(path: &Path) -> Result<u64> {
-    let t = std::fs::metadata(path)?.modified()?;
-    Ok(t.duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0))
+    Ok(count(std::fs::metadata(path)?.modified()?))
+}
+
+fn count(t: std::time::SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
 }
 
 /// Is the file on this PC? One that is only in the cloud would be downloaded to be read.
@@ -494,6 +513,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Moved to a drive that keeps times less exactly: what was read stays, for that picture only.
+    #[test]
+    fn a_moved_picture_keeps_its_text() {
+        let place = Place::new();
+        let path = place.read(1, "a.png", "sign in");
+        place.taken(2, "b.png", "The title");
+        let was = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let cut = |path: &str, to: u64| File::options().write(true).open(path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(to)).unwrap();
+        let time = was.duration_since(UNIX_EPOCH).unwrap().as_secs() / 2 * 2;
+        cut(&path, time);
+        place.1.moved(&[1], was, Path::new(&path)).unwrap();
+        place.1.check().unwrap();
+        let texts = place.1.texts();
+        assert!(texts[&1].text == simple("sign in") && texts[&2].window == simple("The title"));
+        // One that was changed before it was moved has other text.
+        cut(&path, time - 60);
+        place.1.moved(&[1], was, Path::new(&path)).unwrap();
+        place.1.check().unwrap();
+        assert!(!place.1.texts().contains_key(&1));
     }
 
     #[test]
