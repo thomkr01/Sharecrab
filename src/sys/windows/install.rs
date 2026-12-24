@@ -55,10 +55,11 @@ impl Options {
     /// What an install begins with: the choices as they are now, or the usual ones where Sharecrab is new.
     pub fn current(p: &Places) -> Options {
         let auto_update = crate::settings::Settings::load().auto_install_update;
+        let desktop = is_ours(p, &p.desktop);
         if installed_version(p).is_none() {
-            return Options { auto_update, ..Options::default() };
+            return Options { desktop, auto_update, ..Options::default() };
         }
-        Options { desktop: p.desktop.exists(), autostart: crate::autostart::installed_is_enabled(), print_screen: crate::autostart::print_screen_is_free(), auto_update }
+        Options { desktop, autostart: crate::autostart::installed_is_enabled(), print_screen: crate::autostart::print_screen_is_free(), auto_update }
     }
 }
 
@@ -525,13 +526,23 @@ fn shortcut_before(p: &Places, name: &str) -> Option<PathBuf> {
     (crate::autostart::reg::get_dword(OWN_KEY, name) == Some(1) && prior.is_file() && !is_ours(p, &prior)).then_some(prior)
 }
 
+/// Sharecrab's shortcut goes, and the one that was there before comes back. One that starts something else
+/// stays as it is.
+fn put_back(p: &Places, path: &Path, name: &str) -> Result<(), String> {
+    if path.is_file() && !is_ours(p, path) {
+        return Ok(());
+    }
+    if let Some(prior) = shortcut_before(p, name) {
+        std::fs::copy(prior, path).map_err(|e| format!("Could not restore {}: {e}", path.display()))?;
+    } else if path.is_file() {
+        std::fs::remove_file(path).map_err(|e| format!("Could not remove {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 fn restore_shortcuts(p: &Places) -> Result<(), String> {
     for (path, name) in [(&p.start_menu, "StartMenuBefore"), (&p.desktop, "DesktopBefore")] {
-        if let Some(prior) = shortcut_before(p, name) {
-            std::fs::copy(prior, path).map_err(|e| format!("Could not restore {}: {e}", path.display()))?;
-        } else if path.is_file() {
-            std::fs::remove_file(path).map_err(|e| format!("Could not remove {}: {e}", path.display()))?;
-        }
+        put_back(p, path, name)?;
     }
     for name in ["StartMenuBefore", "DesktopBefore"] {
         let _ = std::fs::remove_file(p.dir.join(name));
@@ -603,10 +614,8 @@ fn list(p: &Places, desktop: bool) -> Result<(), String> {
     shortcut(&p.start_menu, &exe, "Screenshots, recordings and uploads")?;
     if desktop {
         shortcut(&p.desktop, &exe, "Screenshots, recordings and uploads")?;
-    } else if let Some(prior) = shortcut_before(p, "DesktopBefore") {
-        std::fs::copy(prior, &p.desktop).map_err(|e| e.to_string())?;
     } else {
-        let _ = std::fs::remove_file(&p.desktop);
+        put_back(p, &p.desktop, "DesktopBefore")?;
     }
     // Settings › Apps.
     let k = &p.uninstall_key;
@@ -662,7 +671,7 @@ impl takeover::Place for Taking<'_> {
         !copies_of(&self.exe).is_empty()
     }
     fn settle(&self) -> Result<(), String> {
-        list(self.p, self.p.desktop.exists())
+        list(self.p, is_ours(self.p, &self.p.desktop))
     }
 }
 
@@ -908,6 +917,13 @@ mod tests {
         }
         assert_eq!(installed_version(&p), None);
         assert!(!Options::current(&p).desktop);
+        // It also stays there, and Sharecrab's own goes.
+        put_back(&p, &p.desktop, "NoneBefore").unwrap();
+        assert!(p.desktop.is_file());
+        shortcut(&p.desktop, &exe, "test").unwrap();
+        put_back(&p, &p.desktop, "NoneBefore").unwrap();
+        assert!(!p.desktop.exists());
+        shortcut(&p.desktop, &src, "test").unwrap();
         // Taking off: the same steps as uninstall() for these parts.
         for lnk in [&p.start_menu, &p.desktop] {
             std::fs::remove_file(lnk).unwrap();
