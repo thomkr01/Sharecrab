@@ -1,24 +1,16 @@
-//! Every distribution brings other fonts, and none has icons for programs: Sharecrab has its own.
+//! Every distribution brings other fonts, and none has icons for programs: Sharecrab has its own for text
+//! and icons.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Fonts for text and their files, the ones most like Arial first.
-const TEXT: [(&str, &str); 12] = [
-    ("Arial", "arial.ttf"),
-    ("Arial", "Arial.ttf"),
-    ("Liberation Sans", "LiberationSans-Regular.ttf"),
-    ("Arimo", "Arimo-Regular.ttf"),
-    ("Arimo", "Arimo[wght].ttf"),
-    ("Noto Sans", "NotoSans-Regular.ttf"),
-    ("Noto Sans", "NotoSans[wdth,wght].ttf"),
-    ("Adwaita Sans", "AdwaitaSans-Regular.ttf"),
-    ("Open Sans", "OpenSans-Regular.ttf"),
-    ("Ubuntu Sans", "UbuntuSans[wdth,wght].ttf"),
-    ("Ubuntu", "Ubuntu-R.ttf"),
-    ("DejaVu Sans", "DejaVuSans.ttf"),
-];
+/// The text's font, with letters as wide as Arial's, so that every page is laid out as on Windows
+/// (CREDITS.md).
+const TEXT: &[u8] = include_bytes!("../../../assets/fonts/LiberationSans-Regular.ttf");
+const TEXT_BOLD: &[u8] = include_bytes!("../../../assets/fonts/LiberationSans-Bold.ttf");
+
+/// Fonts with every letter as wide, and their files.
 const MONO: [(&str, &str); 7] = [
     ("Liberation Mono", "LiberationMono-Regular.ttf"),
     ("Noto Sans Mono", "NotoSansMono-Regular.ttf"),
@@ -57,18 +49,18 @@ fn files() -> &'static HashMap<String, PathBuf> {
     })
 }
 
-fn first(of: &[(&'static str, &str)]) -> Option<(&'static str, &'static Path)> {
-    of.iter().find_map(|(family, file)| Some((*family, files().get(*file)?.as_path())))
+pub fn text_font() -> &'static str {
+    "Liberation Sans"
 }
 
-pub fn text_font() -> &'static str {
-    static F: OnceLock<&'static str> = OnceLock::new();
-    F.get_or_init(|| first(&TEXT).map_or("sans-serif", |f| f.0))
+/// The font on the banner's card.
+pub fn banner_font() -> &'static str {
+    text_font()
 }
 
 /// The file of the text's font.
 pub fn text_file() -> Option<Vec<u8>> {
-    std::fs::read(first(&TEXT)?.1).ok()
+    Some(TEXT.into())
 }
 
 /// The file of the font for what's drawn into a picture.
@@ -79,7 +71,7 @@ pub fn drawing_file() -> Option<Vec<u8>> {
 /// Every letter as wide.
 pub fn mono_font() -> &'static str {
     static F: OnceLock<&'static str> = OnceLock::new();
-    F.get_or_init(|| first(&MONO).map_or("monospace", |f| f.0))
+    F.get_or_init(|| MONO.iter().find(|(_, file)| files().contains_key(*file)).map_or("monospace", |f| f.0))
 }
 
 /// Signs of Fluent System Icons (CREDITS.md), where Windows' font has the ones that mean the same.
@@ -89,10 +81,10 @@ pub fn icon_font() -> &'static str {
 
 const ICONS: &[u8] = include_bytes!("../../../assets/icons/linux.ttf");
 
-/// Make the icons known before a window is drawn.
+/// Make them known before a window is drawn.
 pub fn add(cx: &gpui::App) {
-    if let Err(e) = cx.text_system().add_fonts(vec![ICONS.into()]) {
-        crate::applog::line(&format!("Error: the icons couldn't be loaded: {e}"));
+    if let Err(e) = cx.text_system().add_fonts([TEXT, TEXT_BOLD, ICONS].map(Into::into).into()) {
+        crate::applog::line(&format!("Error: the fonts couldn't be loaded: {e}"));
     }
 }
 

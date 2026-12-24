@@ -807,6 +807,7 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
                 .items_center()
                 .gap(px(TEXT_GAP))
                 .opacity(text_shown)
+                .font_family(crate::sys::fonts::banner_font())
                 .child(div().text_size(px(TITLE_SIZE)).font_weight(FontWeight::SEMIBOLD).text_color(gpui::rgb(0xeef2f8)).child(title.to_string()))
                 .children(line.map(|l| div().text_size(px(LINE_SIZE)).text_color(gpui::rgb(0xaebbd4)).child(l)))
         }))

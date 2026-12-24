@@ -17,6 +17,11 @@ pub fn text_font() -> &'static str {
     F.get_or_init(|| if font_there("arial.ttf") { "Arial" } else { "Segoe UI" })
 }
 
+/// The font on the banner's card.
+pub fn banner_font() -> &'static str {
+    "Segoe UI"
+}
+
 fn read(files: [&str; 2]) -> Option<Vec<u8>> {
     files.iter().find_map(|f| std::fs::read(folder().join(f)).ok())
 }
