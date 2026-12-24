@@ -897,6 +897,8 @@ pub(crate) mod mf {
             let mut open = 1 + audio.count();
             let mut at = 0i64;
             let mut held: Option<(Vec<u8>, i64)> = None;
+            // Sound that is read before the first picture is: a decoder can hold several back.
+            let mut early: Vec<(u32, IMFSample, i64)> = Vec::new();
             let mut shown: Shown<(IMFSample, std::rc::Rc<Pictures>)> = Shown::new(&parts);
             while open > 0 {
                 let Some((idx, flags, time, sample)) = next_sample(&mut reader, at)? else { break };
@@ -914,7 +916,7 @@ pub(crate) mod mf {
                 if video {
                     // Pictures before the start (decoding begins at the key picture before it).
                     // (Where the first part begins with a picture from before it, its sound begins there too.)
-                    if !edit.parts.is_empty() && sample.is_some() && base.is_none() && time + EDGE < parts[0].0 {
+                    if sample.is_some() && base.is_none() && time + EDGE < parts[0].0 {
                         base = Some((parts[0].0, 0));
                     }
                     let when = if over { i64::MAX } else { time };
@@ -934,16 +936,15 @@ pub(crate) mod mf {
                         last = last.max(t + s.GetSampleDuration().unwrap_or(frame).max(1));
                     }
                 }
+                if !video && !ended && time + EDGE >= start {
+                    early.extend(sample.map(|s| (idx, s, time)));
+                }
                 if ended {
                     reader.leave(idx);
                     open = open.saturating_sub(1);
-                    continue;
                 }
-                let Some(s) = sample else { continue };
-                if let (false, Some((b, _))) = (video, base) {
-                    if time < b {
-                        continue;
-                    }
+                let Some((b, _)) = base else { continue };
+                for (idx, s, time) in early.drain(..).filter(|s| s.2 >= b) {
                     let Some((track, first, out)) = audio.read(idx, &s, time - b)? else { continue };
                     let mut put = |start: u64, pcm: &[i16]| match &mut mix {
                         Some(mix) => mix.through(crate::audio::Chunk { track, start, samples: pcm.to_vec() }, |start, pcm| writer.write_audio(0, start, &pcm)),
@@ -975,17 +976,15 @@ pub(crate) mod mf {
                 // (Times in what's saved are counted from its first picture.)
                 last = parts.iter().map(|p| p.1 - p.0).sum::<i64>() - base.map_or(0, |b| b.1);
             }
-            if let Some((prev, pt)) = held.take() {
-                writer.write(&prev, pt, (last - pt).max(frame))?;
-            }
-            if let Some(mix) = &mut mix {
-                let from = mix.at();
-                writer.write_audio(0, from, &mix.rest())?;
-            }
-            if base.is_none() {
+            let Some((prev, pt)) = held.take() else {
                 drop(writer);
                 let _ = std::fs::remove_file(to);
                 return Err("no pictures in that part of the video".into());
+            };
+            writer.write(&prev, pt, (last - pt).max(frame))?;
+            if let Some(mix) = &mut mix {
+                let from = mix.at();
+                writer.write_audio(0, from, &mix.rest())?;
             }
             let encoder = writer.encoder_name();
             writer.finish(last)?;
