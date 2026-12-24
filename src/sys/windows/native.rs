@@ -812,10 +812,14 @@ pub unsafe fn center_window(hwnd: HWND) {
 }
 
 /// Give a window this much room inside (at 100 %), in the middle of the screen the pointer is on.
-pub unsafe fn center_window_sized(hwnd: HWND, (w, h): (f32, f32)) {
+pub unsafe fn center_window_sized(hwnd: HWND, size: (f32, f32)) {
     // There first: it then has that screen's scale.
     center_window(hwnd);
-    let k = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+    center_at_scale(hwnd, size, windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd).max(96));
+}
+
+unsafe fn center_at_scale(hwnd: HWND, (w, h): (f32, f32), dpi: u32) {
+    let k = dpi as f32 / 96.0;
     let (mut all, mut inside): (RECT, RECT) = std::mem::zeroed();
     GetWindowRect(hwnd, &mut all);
     GetClientRect(hwnd, &mut inside);
@@ -827,20 +831,40 @@ pub unsafe fn center_window_sized(hwnd: HWND, (w, h): (f32, f32)) {
 
 /// This size, or what the taskbar leaves free of the screen that has most of `at`.
 unsafe fn at_most_free(at: &RECT, (w, h): (i32, i32)) -> (i32, i32) {
+    free_of(at).map_or((w, h), |free| (w.min(free.0), h.min(free.1)))
+}
+
+/// What the taskbar leaves free of the screen that has most of `at`: width, height.
+unsafe fn free_of(at: &RECT) -> Option<(i32, i32)> {
     use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
     let mut screen: MONITORINFO = std::mem::zeroed();
     screen.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
     if GetMonitorInfoW(MonitorFromRect(at, MONITOR_DEFAULTTONEAREST), &mut screen) == 0 {
-        return (w, h);
+        return None;
     }
     let free = screen.rcWork;
-    (w.min(free.right - free.left), h.min(free.bottom - free.top))
+    Some((free.right - free.left, free.bottom - free.top))
+}
+
+/// The scale (96 is 100 %) that a card is drawn at, which has `size` at 100 %: that of its screen, or a
+/// smaller one where the whole card has no room there. Its buttons must be seen on every screen.
+fn card_scale(hwnd: isize, size: (f32, f32)) -> u32 {
+    unsafe {
+        let mut at: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd as _, &mut at);
+        let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd as _).max(96);
+        free_of(&at).map_or(dpi, |free| scale_in(dpi, size, free))
+    }
+}
+
+pub fn scale_in(dpi: u32, (w, h): (f32, f32), free: (i32, i32)) -> u32 {
+    dpi.min((free.0 as f32 * 96.0 / w) as u32).min((free.1 as f32 * 96.0 / h) as u32).max(1)
 }
 
 /// The window as a bare card: no title bar or frame, round corners, `size` inside (at 100 %), in the
 /// middle of the screen.
 pub fn as_card(hwnd: isize, size: (f32, f32)) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SendMessageW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, WM_DPICHANGED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME};
     let h = hwnd as HWND;
     unsafe {
         let style = GetWindowLongPtrW(h, GWL_STYLE);
@@ -850,12 +874,42 @@ pub fn as_card(hwnd: isize, size: (f32, f32)) {
         let (round, no_border): (u32, u32) = (2, 0xFFFF_FFFE);
         windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, 33, &round as *const u32 as _, 4);
         windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, 34, &no_border as *const u32 as _, 4);
-        center_window_sized(h, size);
+        // There first: it then has that screen's scale.
+        center_window(h);
+        let dpi = card_scale(hwnd, size);
+        // Everything on the card is drawn at that scale, as on a screen that has it.
+        let mut at: RECT = std::mem::zeroed();
+        GetWindowRect(h, &mut at);
+        SendMessageW(h, WM_DPICHANGED, (dpi | dpi << 16) as usize, &raw const at as isize);
+        center_at_scale(h, size, dpi);
     }
 }
 
+/// Move a card with the pointer. On a screen that needs another scale, it's fitted again after the move.
+pub fn drag_card(hwnd: isize, size: (f32, f32), cx: &gpui::App) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO, GUI_INMOVESIZE};
+    drag_window(hwnd);
+    let clock = cx.background_executor().clone();
+    cx.foreground_executor()
+        .spawn(async move {
+            loop {
+                clock.timer(std::time::Duration::from_millis(100)).await;
+                let mut now = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..unsafe { std::mem::zeroed() } };
+                if unsafe { GetGUIThreadInfo(windows_sys::Win32::System::Threading::GetCurrentThreadId(), &mut now) } == 0 || now.flags & GUI_INMOVESIZE == 0 {
+                    break;
+                }
+            }
+            let mut inside: RECT = unsafe { std::mem::zeroed() };
+            let there = unsafe { GetClientRect(hwnd as HWND, &mut inside) } != 0;
+            if there && inside.right != (size.0 * card_scale(hwnd, size) as f32 / 96.0).round() as i32 {
+                as_card(hwnd, size);
+            }
+        })
+        .detach();
+}
+
 /// Move a window with the pointer, as by its title bar (asked after the press, not inside it).
-pub fn drag_window(hwnd: isize) {
+fn drag_window(hwnd: isize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, HTCAPTION, WM_NCLBUTTONDOWN};
     unsafe {
         windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();

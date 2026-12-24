@@ -1372,6 +1372,8 @@ pub(crate) mod setup {
         new: bool,
         /// How far the C on the card is, for the shutter.
         turn: std::rc::Rc<std::cell::Cell<crate::icons::Turn>>,
+        /// The scale the card is drawn at, for the shutter.
+        scale: f32,
         /// When the work began and when its end was shown.
         began: Option<Instant>,
         done_at: Option<Instant>,
@@ -1417,6 +1419,7 @@ pub(crate) mod setup {
                 closing: false,
                 new: false,
                 turn: std::rc::Rc::new(std::cell::Cell::new(crate::icons::Turn { at: 0.0, then: Instant::now() })),
+                scale: 1.0,
                 began: None,
                 done_at: None,
                 text: Default::default(),
@@ -1504,10 +1507,10 @@ pub(crate) mod setup {
                 return false;
             };
             cx.background_executor().timer(std::time::Duration::from_secs_f32(early.max(0.0))).await;
-            let Ok(turn) = this.update(cx, |view, _| view.turn.get()) else { return false };
+            let Ok((turn, scale)) = this.update(cx, |view, _| (view.turn.get(), view.scale)) else { return false };
             let (w, h) = card_size(true);
             let (at, half) = crate::icons::banner_c(w, centred_top(w, h, work_height(w, h)));
-            let c = crate::sys::shutter::Turned { at, half, turn };
+            let c = crate::sys::shutter::Turned { scale, at, half, turn };
             use crate::ui::titlebar::with_bar;
             cx.background_executor().spawn(async move { crate::sys::shutter::play(hwnd, c, with_bar(crate::ui::ROOM, true), &exe) }).await
         }
@@ -1613,6 +1616,7 @@ pub(crate) mod setup {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             use Action::*;
             let hwnd = crate::ui::hwnd_of(window);
+            self.scale = window.scale_factor();
             // The preview of the whole way: the options, then the work, then done (nothing is installed).
             if let Some(flow) = self.flow {
                 let e = flow.elapsed().as_secs_f32();
@@ -1722,7 +1726,7 @@ pub(crate) mod setup {
             )
             .text_size(px(14.))
             .font_family("Segoe UI")
-            .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| crate::native::drag_window(hwnd));
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| crate::native::drag_card(hwnd, (w, h), cx));
             // The options, until they've faded out.
             let options_shown = if asking { 1.0 } else { 1.0 - since.map_or(1.0, |s| ease(s / (MOVE * 0.5))) };
             if options_shown > 0.0 {
@@ -1935,7 +1939,7 @@ pub(crate) mod setup {
                 window,
                 cx,
             )
-            .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| crate::native::drag_window(hwnd))
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| crate::native::drag_card(hwnd, UPDATE_CARD, cx))
         }
     }
 
@@ -2006,6 +2010,22 @@ pub(crate) mod setup {
             assert_eq!(tool_name(true, Some(crate::VERSION)), "Installer");
             assert_eq!(tool_name(true, Some("0.0.1")), "Updater");
             assert_eq!(tool_name(false, Some("0.0.1")), "Uninstaller");
+        }
+
+        /// The whole card, with its buttons, is on every screen, and as large as anywhere where there is room.
+        #[test]
+        fn the_card_fits_every_screen() {
+            for size in [card_size(true), card_size(false), UPDATE_CARD] {
+                for (wide, high) in [(640, 432), (800, 552), (1024, 720), (1280, 672), (1366, 720), (672, 1280), (1920, 1032), (3840, 2112)] {
+                    for dpi in (96..=480).step_by(6) {
+                        let drawn = crate::native::scale_in(dpi, size, (wide, high));
+                        let long = |points: f32, dpi: u32| (points * dpi as f32 / 96.0).round() as i32;
+                        assert!(long(size.0, drawn) <= wide && long(size.1, drawn) <= high, "{size:?} on {wide}x{high} at {dpi}: {drawn}");
+                        let room = long(size.0, dpi) <= wide && long(size.1, dpi) <= high;
+                        assert!(drawn == dpi || !room, "{size:?} on {wide}x{high} at {dpi}: {drawn}, needlessly small");
+                    }
+                }
+            }
         }
 
         #[test]

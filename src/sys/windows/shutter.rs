@@ -138,9 +138,11 @@ pub fn prepare() {
     let _ = code();
 }
 
-/// The C on the card: the middle of its picture and half the width, at 100 %, and how far its turn is.
+/// The C on the card: the scale the card is drawn at (1 is 100 %), the middle of the C's picture and half its
+/// width, at 100 %, and how far its turn is.
 #[derive(Clone, Copy)]
 pub struct Turned {
+    pub scale: f32,
     pub at: (f32, f32),
     pub half: f32,
     pub turn: Turn,
@@ -213,9 +215,9 @@ impl Scene {
         let border = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) - line.unwrap_or(1);
         let seen = RECT { left: x + border, top: y, right: x + w - border, bottom: y + h - border };
         let middle = ((seen.left + seen.right) as f32 / 2.0, (seen.top + seen.bottom) as f32 / 2.0);
-        // (The card shows the C's picture on whole pixels.)
-        let side = (c.half * 2.0 * k).round();
-        let place = |from: i32, at: f32, middle: f32| from as f32 + ((at - c.half) * k).round() + side / 2.0 - middle;
+        // (The card shows the C's picture on whole pixels. A small screen has a smaller card.)
+        let side = (c.half * 2.0 * c.scale).round();
+        let place = |from: i32, at: f32, middle: f32| from as f32 + ((at - c.half) * c.scale).round() + side / 2.0 - middle;
         let start = Start {
             at: (place(on.left, c.at.0, middle.0), place(on.top, c.at.1, middle.1)),
             half: side / 2.0,

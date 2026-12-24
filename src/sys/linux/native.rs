@@ -840,7 +840,7 @@ pub fn as_card(hwnd: isize, size: (f32, f32)) {
     window::resize(hwnd, size);
 }
 
-pub fn drag_window(hwnd: isize) {
+pub fn drag_card(hwnd: isize, _: (f32, f32), _: &gpui::App) {
     window::drag_pin(hwnd);
 }
 

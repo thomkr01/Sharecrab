@@ -58,7 +58,7 @@ impl Render for UpdateWindow {
                 cx,
             );
             // It moves with the pointer, as by a title bar.
-            return banner.on_mouse_down(MouseButton::Left, move |_, _, _| crate::native::drag_window(hwnd)).into_any_element();
+            return banner.on_mouse_down(MouseButton::Left, move |_, _, cx| crate::native::drag_card(hwnd, UPDATE_CARD, cx)).into_any_element();
         }
         // (Long notes get the room that's left.)
         window::framed(UPDATE_TITLE, crate::ui::titlebar::Bar::Other, sheet().p(px(18.0)).children(body.map(|b| b.h_full())), window)
