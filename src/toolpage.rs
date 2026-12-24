@@ -498,7 +498,7 @@ impl ToolPage {
                 let d = rfd::FileDialog::new();
                 let takes = tool.takes();
                 let kind = if tool.video() { "Videos" } else if tool == Tool::GifTrim { "GIFs" } else { "Pictures" };
-                let d = if takes.is_empty() { d } else { d.add_filter(kind, takes) };
+                let d = if takes.is_empty() { d } else { d.add_filter(kind, &crate::sys::files::kinds(takes)) };
                 if tool.one_file() { d.pick_file().map(|f| vec![f]) } else { d.pick_files() }
             };
             ask(cx, question, |app, f, _| app.tool_page.set_files(f));
@@ -678,7 +678,7 @@ impl ToolPage {
             Tool::Background => {
                 const GPU: &str = "Use the graphics card";
                 self.model = (s.bg_model.trim().to_string(), s.bg_gpu);
-                let choose = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().add_filter("Model", &["onnx"]).pick_file(), |app, f, cx| app.edit(cx, |s| s.bg_model = f.display().to_string())));
+                let choose = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().add_filter("Model", &crate::sys::files::kinds(&["onnx"])).pick_file(), |app, f, cx| app.edit(cx, |s| s.bg_model = f.display().to_string())));
                 let model = line
                     .child(text("Model"))
                     .child(field("model", s.bg_model.clone(), App::put(cx, |s, v| s.bg_model = v)).hint("an .onnx file").width(300.0))

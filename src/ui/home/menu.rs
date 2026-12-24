@@ -36,7 +36,7 @@ pub(super) fn box_line(cx: &Context<App>, label: &'static str, on: bool, set: fn
 
 /// Ask for a picture file, then go on with it.
 pub(in crate::ui) fn pick_picture(cx: &mut Context<App>, then: fn(&mut App, &Path, &mut Context<App>)) {
-    ask(cx, || rfd::FileDialog::new().add_filter("Pictures", crate::imgtools::PICTURES).pick_file(), move |app, f, cx| then(app, &f, cx));
+    ask(cx, || rfd::FileDialog::new().add_filter("Pictures", &crate::sys::files::kinds(crate::imgtools::PICTURES)).pick_file(), move |app, f, cx| then(app, &f, cx));
 }
 
 /// A line about the newest capture (or link); greyed out without one.

@@ -753,7 +753,8 @@ pub struct ExternalAction {
 
 impl Default for ExternalAction {
     fn default() -> Self {
-        ExternalAction { name: "Paint".into(), program: r"%windir%\system32\mspaint.exe".into(), args: "\"%input\"".into(), enabled: false, hidden: false }
+        let (name, program) = crate::sys::words::PAINT;
+        ExternalAction { name: name.into(), program: program.into(), args: "\"%input\"".into(), enabled: false, hidden: false }
     }
 }
 

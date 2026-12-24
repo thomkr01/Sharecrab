@@ -132,6 +132,17 @@ pub fn create_private(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
 }
 
+/// The endings of the files that a question offers. The desktops tell capital letters apart, and cameras
+/// write `.JPG`.
+pub fn kinds(endings: &[&'static str]) -> Vec<String> {
+    endings.iter().flat_map(|e| [e.to_string(), e.to_uppercase()]).collect()
+}
+
+/// A question for a program. (No name tells one from another file here.)
+pub fn programs(question: rfd::FileDialog) -> rfd::FileDialog {
+    question.set_directory("/usr/bin")
+}
+
 /// When it was changed: 100 ns since 1601, which is how the record of a move has it.
 pub fn changed(m: &Metadata) -> u64 {
     (m.mtime() * 10_000_000 + m.mtime_nsec() / 100 + 116_444_736_000_000_000).max(0) as u64

@@ -53,13 +53,16 @@ fn allowed(settings: &Settings) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ashpd::zbus::zvariant::Value;
+    use ashpd::zbus::Variant as Value;
 
     #[test]
     fn each_desktop_can_say_no() {
         let says = |part: &str, name: &str, value: Value| {
             let value = OwnedVariant::try_from(value).unwrap();
-            allowed(&HashMap::from([(part.into(), HashMap::from([(name.into(), value)]))]))
+            allowed(&HashMap::from([(
+                part.into(),
+                HashMap::from([(name.into(), value)]),
+            )]))
         };
         assert!(allowed(&HashMap::new()));
         assert!(!says(GNOME, "enable-animations", false.into()));

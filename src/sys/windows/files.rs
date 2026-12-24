@@ -98,6 +98,16 @@ pub fn create_alone(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).share_mode(0).open(path)
 }
 
+/// The endings of the files that a question offers, as Windows wants them.
+pub fn kinds(endings: &[&'static str]) -> Vec<&'static str> {
+    endings.to_vec()
+}
+
+/// A question for a file that offers only programs.
+pub fn programs(question: rfd::FileDialog) -> rfd::FileDialog {
+    question.add_filter("Programs", &["exe", "bat", "cmd"])
+}
+
 /// When it was changed: 100 ns since 1601.
 pub fn changed(m: &Metadata) -> u64 {
     m.last_write_time()

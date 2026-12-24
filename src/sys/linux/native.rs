@@ -447,6 +447,12 @@ pub fn reload_hotkeys() {
         drop(lock(&LISTENING).take());
         super::opener::look_for_print();
         super::look_for_hotkeys();
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| {
+            if let Some(started) = crate::STARTED.get() {
+                crate::applog::line(&format!("Startup time: {} ms", started.elapsed().as_millis()));
+            }
+        });
         if keys::can() != Can::Yes {
             crate::applog::line("Hotkeys: this desktop has none for Sharecrab (as it was started)");
             return;

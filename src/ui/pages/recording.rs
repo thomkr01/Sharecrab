@@ -55,7 +55,7 @@ pub(super) fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut C
     }
     let codec = row().children(settings::RECORDS.iter().map(|&c| pick(cx, settings::codec_label(c), s.video_codec == c, move |s| s.video_codec = c.into())));
     let browse = App::on(cx, |_, _, cx| {
-        ask(cx, || rfd::FileDialog::new().add_filter("ffmpeg", &["exe"]).pick_file(), |app, f, cx| app.edit(cx, |s| s.ffmpeg_path = f.display().to_string()));
+        ask(cx, || rfd::FileDialog::new().add_filter("ffmpeg", &crate::sys::files::kinds(&["exe"])).pick_file(), |app, f, cx| app.edit(cx, |s| s.ffmpeg_path = f.display().to_string()));
     });
     let ffmpeg = row()
         .child(field("ffmpeg-path", s.ffmpeg_path.clone(), App::put(cx, |s, v| s.ffmpeg_path = v)).hint("found automatically").width(160.0))
@@ -115,9 +115,9 @@ pub(super) fn replay_cards(s: &Settings, cx: &mut Context<App>) -> Div {
 pub(super) fn video_quality(s: &Settings, cx: &mut Context<App>) -> Div {
     let m = crate::capture::cursor_monitor();
     let sub = if s.auto_bitrate {
-        format!("Fitted to the recording; this screen at {} frames: up to {} kbps. Uses the graphics card's encoder when there is one.", s.record_fps, settings::quality_bitrate_kbps(m.w, m.h, s.record_fps, s.video_quality))
+        format!("Fitted to the recording; this screen at {} frames: up to {} kbps.{}", s.record_fps, settings::quality_bitrate_kbps(m.w, m.h, s.record_fps, s.video_quality), words::VIDEO_MAKER)
     } else {
-        "A fixed bitrate (the original's: 10000 kbps). Uses the graphics card's encoder when there is one.".to_string()
+        format!("A fixed bitrate (the original's: 10000 kbps).{}", words::VIDEO_MAKER)
     };
     let auto = check("auto-bitrate", s.auto_bitrate, "Automatic", App::put(cx, |s, v| s.auto_bitrate = v)).tip("1080p at 30 frames 10,000 kbps, 1440p at 30 15,500, 1440p at 60 31,000, 4K at 60 70,000. Still or simple pictures use much less.");
     let mut body = wrap().child(auto);
@@ -172,7 +172,7 @@ pub(super) fn sound_cards(s: &Settings, cx: &mut Context<App>) -> Div {
         card("\u{E767}", "Desktop volume", "How loud the desktop sound is in recordings and replay.", side(n))
     });
     let list = known(&MICS, crate::audio::microphones);
-    let mut all = vec![named("", "None"), named(settings::DEFAULT_MIC, settings::DEFAULT_MIC)];
+    let mut all = vec![named("", "None"), named(settings::DEFAULT_MIC, words::OWN_MIC)];
     all.extend(list.iter().map(|m| named(m, m)));
     let mut mic = choose(cx, "mic", all, &s.record_mic, |s, v| s.set_record_mic(v)).width(260.0);
     if s.record_mic.is_empty() {

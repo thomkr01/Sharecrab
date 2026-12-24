@@ -288,7 +288,7 @@ impl App {
             .children((whole && g.kind != Kind::Layered).then(|| slider("glass-even", "Even brightness", g.even, 100, " %", |g, v| g.even = v)))
             .children(whole.then(|| slider("glass-grain", "Grain", g.grain, 100, " %", |g, v| g.grain = v)));
         let picture = self.glass_samples.show("own", g, &palette(glass::dark(s), theme()), LARGE_SIZE, window);
-        let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a glass file").add_filter("Sharecrab glass", &["json"]).pick_file(), |app, f, cx| app.open_glass(&f, cx)));
+        let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a glass file").add_filter("Sharecrab glass", &crate::sys::files::kinds(&["json"])).pick_file(), |app, f, cx| app.open_glass(&f, cx)));
         let share = App::on(cx, |app, _, cx| write_file(cx, "glass", &own_file(&app.shared.settings())));
         col()
             .gap(px(SPACE_XL))

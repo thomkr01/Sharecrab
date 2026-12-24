@@ -135,14 +135,14 @@ impl Render for Leaving {
                     .detach();
                 });
                 col()
-                    .child(ask_head("\u{E74D}", "Uninstall Sharecrab?", "Your pictures are kept."))
-                    .child(row().justify_center().mt(px(10.0)).child(check("all", self.all, "Remove settings, history and logs", move |on, w, cx| tick(&on, w, cx))))
+                    .child(ask_head("\u{E74D}", "Uninstall Sharecrab?", "Your pictures and recordings are kept."))
+                    .child(row().justify_center().mt(px(10.0)).child(check("all", self.all, "Remove settings, history, logs and model", move |on, w, cx| tick(&on, w, cx))))
                     .child(ask_buttons(&[("Cancel", false), ("Uninstall", true)], move |k, w, cx| answer(&(k == 1), w, cx)))
             }
             Stage::Works => col().child(ask_head("\u{E74D}", "Removing Sharecrab\u{2026}", "")),
             Stage::Done(done) => {
                 let (icon, title, says) = match done {
-                    Ok(()) => ("\u{E930}", "Sharecrab is removed", "Your pictures are where they were."),
+                    Ok(()) => ("\u{E930}", "Sharecrab is removed", "Your pictures and recordings were kept."),
                     Err(why) => ("\u{E783}", "Sharecrab is still installed", why.as_str()),
                 };
                 col().child(ask_head(icon, title, says.to_string())).child(ask_buttons(&[("Close", true)], |_, window, _| window.remove_window()))

@@ -86,7 +86,7 @@ impl App {
                     let question = || {
                         let f = rfd::FileDialog::new()
                             .set_title("Pick a ShareX backup (ShareX › Application settings › Export backup)")
-                            .add_filter("ShareX backup", &["sxb", "zip"])
+                            .add_filter("ShareX backup", &crate::sys::files::kinds(&["sxb", "zip"]))
                             .pick_file()?;
                         Some(crate::sharex_import::read_backup(&f))
                     };
@@ -97,7 +97,7 @@ impl App {
                     ask(cx, question, |app, found, _| app.offer_import(found, false));
                 });
                 let buttons = wrap()
-                    .child(btn("From this PC's ShareX…").click(local))
+                    .children(cfg!(windows).then(|| btn("From this PC's ShareX…").click(local)))
                     .child(btn("From another PC: backup file (.sxb)…").click(file))
                     .child(btn("From a copied ShareX folder…").click(folder));
                 div().child(card_below("\u{E8C8}", "Bring over a ShareX setup", "Settings, folders, hotkeys, online destinations, history and saved files.", buttons))
@@ -183,7 +183,7 @@ impl App {
             });
         });
         let import = App::on(cx, |_, _, cx| {
-            let question = || rfd::FileDialog::new().set_title("Open a Sharecrab backup").add_filter("Sharecrab backup", &["zip"]).pick_file();
+            let question = || rfd::FileDialog::new().set_title("Open a Sharecrab backup").add_filter("Sharecrab backup", &crate::sys::files::kinds(&["zip"])).pick_file();
             ask(cx, question, |app, from, cx| match crate::backup::read(&from) {
                 Ok(Some(r)) => app.restore(r, cx),
                 Err(e) => app.toast(format!("Couldn't read the backup: {e}"), true),

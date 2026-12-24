@@ -24,3 +24,14 @@ pub const RECORDING_BAR: &str = "A small bar with the time, pause and stop. Kept
 pub const VIEWER_HOW: &str = "Open images and videos here. Turn on to choose file types in Windows. Turn off to remove the viewer from Open with.";
 pub const VIEWER_WHEN_INSTALLED: &str = "Open images and videos here. Install Sharecrab to use this switch for Windows defaults.";
 pub const VIEWER_TROUBLE: &str = "Windows could not update the viewer registration. Try again.";
+
+/// The program that the list of external actions has at first, switched off: its name and its place.
+pub const PAINT: (&str, &str) = ("Paint", r"%windir%\system32\mspaint.exe");
+
+/// The microphone that the system uses when nobody chose one.
+pub const OWN_MIC: &str = "Windows default microphone";
+
+/// What makes the video of a recording.
+pub const VIDEO_MAKER: &str = " Uses the graphics card's encoder when there is one.";
+
+pub const IN_GAMES: &str = "With a fullscreen game in front nothing pops up: captures take the whole game screen, recordings record it, read through the graphics driver (no black screenshots).";

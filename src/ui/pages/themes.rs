@@ -376,7 +376,7 @@ pub(super) fn custom_colours(s: &Settings, draft: &ThemeDraft, cx: &Context<App>
         let upload = App::on(cx, |_, _, cx| {
             ask(
                 cx,
-                || rfd::FileDialog::new().set_title("Choose your own logo").add_filter("Drawing or picture", &["svg", "png", "jpg", "jpeg", "webp", "bmp"]).pick_file().map(|f| read_logo(&f)),
+                || rfd::FileDialog::new().set_title("Choose your own logo").add_filter("Drawing or picture", &crate::sys::files::kinds(&["svg", "png", "jpg", "jpeg", "webp", "bmp"])).pick_file().map(|f| read_logo(&f)),
                 |app, logo, cx| app.own_logo(logo, cx),
             )
         });
@@ -466,7 +466,7 @@ pub(super) fn theme_preview(c: Palette) -> Div {
 
 /// Open, save and the guide for theme files.
 pub(super) fn theme_files(cx: &Context<App>) -> Div {
-    let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a theme file").add_filter("Sharecrab theme", &["json"]).pick_file(), |app, f, cx| app.open_theme(&f, cx)));
+    let open = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().set_title("Open a theme file").add_filter("Sharecrab theme", &crate::sys::files::kinds(&["json"])).pick_file(), |app, f, cx| app.open_theme(&f, cx)));
     let save = App::on(cx, |app, _, cx| {
         let Some(theme) = app.theme_draft.as_ref().map(|d| &d.theme) else { return };
         write_file(cx, "theme", &theme.to_file(&theme.name));

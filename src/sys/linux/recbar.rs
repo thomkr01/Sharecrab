@@ -73,7 +73,7 @@ fn place(area: Rect, width: f32, k: f32) -> Option<((i32, i32), Rect)> {
     Some(((bar.x, bar.y), kept))
 }
 
-/// How wide the part with the time is: the font can be much wider than the one of Windows.
+/// How wide the part with the time is: the person can have chosen a wider font.
 fn time_width(state: &State, cx: &App) -> f32 {
     let fonts = cx.text_system();
     let font = fonts.resolve_font(&gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(text_font()) });

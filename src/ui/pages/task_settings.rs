@@ -34,7 +34,7 @@ pub(super) fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {
             "stay-fullscreen",
             "\u{E740}",
             "Never take me out of fullscreen games",
-            "With a fullscreen game in front nothing pops up: captures take the whole game screen, recordings record it, read through the graphics driver (no black screenshots).",
+            words::IN_GAMES,
             s.never_leave_fullscreen,
             |s, v| s.never_leave_fullscreen = v,
         ))
@@ -82,7 +82,7 @@ pub(super) fn after_part(s: &Settings, cx: &mut Context<App>) -> Div {
             })
         }
         let choose = App::on(cx, move |_, _, cx| {
-            let question = || rfd::FileDialog::new().add_filter("Programs", &["exe", "bat", "cmd"]).pick_file();
+            let question = || crate::sys::files::programs(rfd::FileDialog::new()).pick_file();
             ask(cx, question, move |app, f, cx| {
                 app.edit(cx, |s| {
                     if let Some(a) = s.actions.get_mut(i) {

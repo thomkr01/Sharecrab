@@ -32,3 +32,14 @@ pub const SCROLL_COMMAND: &str = "When you're done, start the same capture again
 pub const VIEWER_HOW: &str = "Open images and videos here. Turn on to find it under Open with in your file manager, where you choose what opens a file. Turn off to remove it there.";
 pub const VIEWER_WHEN_INSTALLED: &str = "Open images and videos here. Install Sharecrab to find the viewer under Open with too.";
 pub const VIEWER_TROUBLE: &str = "The viewer couldn't be added to Open with, or removed from it. Try again.";
+
+/// The program that the list of external actions has at first, switched off: its name and its place.
+pub const PAINT: (&str, &str) = ("GIMP", "gimp");
+
+/// The microphone that the system uses when nobody chose one.
+pub const OWN_MIC: &str = "The system's default microphone";
+
+/// What makes the video of a recording. (Always Sharecrab itself.)
+pub const VIDEO_MAKER: &str = "";
+
+pub const IN_GAMES: &str = "With a fullscreen game in front nothing pops up: captures take the whole game screen, recordings record it.";
