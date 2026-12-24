@@ -33,6 +33,8 @@ struct PickState {
     start: Option<Color32>,
     /// The colour last shown, to notice a change made elsewhere.
     last: Option<Color32>,
+    /// For a colour that is never see-through.
+    solid: bool,
 }
 
 impl PickState {
@@ -53,7 +55,8 @@ impl PickState {
 
     /// Typed in the box: the colour, when it can be read.
     fn typed(&mut self, t: String) -> Option<Color32> {
-        let c = parse(&t);
+        // (On the way to #112233 stands #1122, which is see-through.)
+        let c = parse(&t).map(|c| if self.solid { Color32::from_rgb(c.r(), c.g(), c.b()) } else { c });
         self.text_bad = c.is_none() && !t.trim().is_empty();
         self.text = t;
         if let Some(c) = c {
@@ -63,7 +66,10 @@ impl PickState {
     }
 
     /// Changed on the wheel or a bar; the text follows.
-    fn turned(&mut self, hsva: [f32; 4]) -> Color32 {
+    fn turned(&mut self, mut hsva: [f32; 4]) -> Color32 {
+        if self.solid {
+            hsva[3] = 1.0;
+        }
         let c = from_hsva(hsva);
         self.hsva = hsva;
         self.last = Some(c);
@@ -102,14 +108,14 @@ pub fn button(id: impl Into<SharedString>, color: Color32, kept: Kept, set: impl
     Picker { id: id.into(), color, kept, set: Rc::new(set), keep: Rc::new(keep), swatch: false }
 }
 
-/// The same panel, opened by clicking a square of the colour.
+/// The same panel for a solid colour, opened by clicking a square of it.
 pub fn swatch(id: impl Into<SharedString>, color: Color32, kept: Kept, set: impl Fn(Color32, &mut Window, &mut App) + 'static, keep: impl Fn(Vec<Color32>, Vec<Color32>, &mut Window, &mut App) + 'static) -> impl IntoElement {
     Picker { id: id.into(), color, kept, set: Rc::new(set), keep: Rc::new(keep), swatch: true }
 }
 
 impl RenderOnce for Picker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let st = window.use_keyed_state(ElementId::Name(format!("{}-pick", self.id).into()), cx, |_, _| PickState::default());
+        let st = window.use_keyed_state(ElementId::Name(format!("{}-pick", self.id).into()), cx, |_, _| PickState { solid: self.swatch, ..Default::default() });
         // What it says would cover the open panel.
         let says = if st.read(cx).start.is_none() { "More colours: a colour wheel, opacity, hex, RGB or HSL, and your recent and favourite colours" } else { "" };
         let p = pal();
@@ -619,3 +625,24 @@ mod tests {
         assert_eq!((st.text.as_str(), st.start), ("#FF8800", Some(orange)));
     }
 }
+
+    /// A theme's colour is never see-through: what's typed sign by sign isn't written over on the way.
+    #[test]
+    fn a_solid_colour_is_typed_in_peace() {
+        let mut st = PickState { solid: true, ..Default::default() };
+        let mut kept = Color32::from_rgb(229, 57, 53);
+        st.show(kept);
+        for text in ["#112233", "#ff0000", "#11223380", "rgba(255, 136, 0, 0.5)"] {
+            for n in 1..=text.len() {
+                if let Some(c) = st.typed(text[..n].into()) {
+                    // (As the page keeps it.)
+                    kept = Color32::from_rgb(c.r(), c.g(), c.b());
+                }
+                st.show(kept);
+                assert_eq!(st.text, text[..n]);
+            }
+        }
+        assert_eq!(kept, Color32::from_rgb(255, 136, 0));
+        let [h, s, v, _] = st.hsva;
+        assert_eq!(st.turned([h, s, v, 0.5]).a(), 255);
+    }
