@@ -48,6 +48,11 @@ pub(super) fn in_settings(p: Page) -> bool {
     matches!(p, Page::AppSettings | Page::TaskSettings) || SETTINGS.iter().any(|c| c.show == Part::Page(p))
 }
 
+/// What the search finds each part by: name and words. (One that isn't shown here has none.)
+fn searched() -> [(&'static str, &'static str); SETTINGS.len()] {
+    SETTINGS.map(|c| if crate::sys::shows(c.name) { (c.name, c.words) } else { ("", "") })
+}
+
 impl App {
     /// The settings matching what's typed, from every page; one opens its page at it.
     pub(super) fn settings_results(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -64,8 +69,7 @@ impl App {
                 }
             });
         }
-        let pages = SETTINGS.map(|c| (c.name, c.words));
-        let hits = setsearch::find(&self.settings_search, &pages, &self.settings_found);
+        let hits = setsearch::find(&self.settings_search, &searched(), &self.settings_found);
         let mut body = col();
         if hits.is_empty() {
             body = body.child(weak("Nothing found."));
@@ -161,5 +165,19 @@ impl App {
             )
             .child(div().flex_1().min_w_0().h_full().pl(px(SPACE_XXL)).child(under_bar(top).child(div().relative().flex_1().min_h_0().w_full().child(right).child(scrollbar("settings-sideways", &self.seen.sideways).sideways()))))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (Without a desktop, as in most test runs, the toolbar is one that isn't shown.)
+    #[test]
+    fn the_search_finds_only_the_parts_that_are_shown() {
+        for (i, part) in SETTINGS.iter().enumerate() {
+            let found = setsearch::find(part.name, &searched(), &[]).contains(&Hit::Page(i));
+            assert_eq!(found, crate::sys::shows(part.name), "{}", part.name);
+        }
     }
 }
