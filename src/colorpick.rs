@@ -98,7 +98,7 @@ struct Picker {
     kept: Kept,
     set: Set<Color32>,
     keep: Keep,
-    /// The colour itself to click, not the rainbow circle.
+    /// The colour itself to click, not the rainbow circle. It's for solid colours.
     swatch: bool,
 }
 
@@ -117,11 +117,16 @@ impl RenderOnce for Picker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let st = window.use_keyed_state(ElementId::Name(format!("{}-pick", self.id).into()), cx, |_, _| PickState { solid: self.swatch, ..Default::default() });
         // What it says would cover the open panel.
-        let says = if st.read(cx).start.is_none() { "More colours: a colour wheel, opacity, hex, RGB or HSL, and your recent and favourite colours" } else { "" };
+        let open = st.read(cx).start.is_some();
+        let says = match self.swatch {
+            _ if open => "",
+            true => "Change this colour",
+            false => "More colours: a colour wheel, opacity, hex, RGB or HSL, and your recent and favourite colours",
+        };
         let p = pal();
         let circle = if self.swatch {
             let edge = if contrast(self.color, p.tile.on(p.window)) < 1.3 { p.weak } else { p.sep };
-            div().id("circle").size(px(30.0)).rounded(px(7.0)).border_1().border_color(edge).bg(self.color).cursor_pointer().hover(move |d| d.border_color(p.text)).tip("Change this colour")
+            div().id("circle").size(px(30.0)).rounded(px(7.0)).border_1().border_color(edge).bg(self.color).cursor_pointer().hover(move |d| d.border_color(p.text)).tip(says)
         } else {
             div().id("circle").size(px(22.0)).tip(says).child(pad(
             SharedString::from(format!("{}-circle", self.id)),
@@ -624,7 +629,6 @@ mod tests {
         st.show(orange);
         assert_eq!((st.text.as_str(), st.start), ("#FF8800", Some(orange)));
     }
-}
 
     /// A theme's colour is never see-through: what's typed sign by sign isn't written over on the way.
     #[test]
@@ -646,3 +650,4 @@ mod tests {
         let [h, s, v, _] = st.hsva;
         assert_eq!(st.turned([h, s, v, 0.5]).a(), 255);
     }
+}
