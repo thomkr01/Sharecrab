@@ -11,10 +11,8 @@ use crate::capture::Rect;
 use crate::clock::RecClock;
 use crate::gifrec::GifRecorder;
 #[cfg(windows)]
-use crate::gpu::HdrMode;
+use crate::{gpu::HdrMode, webcam::{Ring, RingLook}};
 use crate::webcam::Camera;
-#[cfg(windows)]
-use crate::webcam::{Ring, RingLook};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
