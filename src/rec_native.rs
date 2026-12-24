@@ -831,7 +831,7 @@ pub(crate) mod mf {
     #[allow(clippy::too_many_arguments)]
     pub fn transcode(from: &std::path::Path, to: &std::path::Path, kind: Kind, width: u32, start: i64, end: i64, sound: bool, edit: &Edit) -> Result<Transcoded, String> {
         // A graphics card makes only so many videos at once (NVIDIA's 12, of all programs together), and
-        // refuses one more only at its first pictures. The processor's encoder then makes the file.
+        // refuses one more, mostly only at its first pictures. The processor's encoder then makes the file.
         let make = |card| transcode_on(card, from, to, kind, width, start, end, sound, edit);
         match make(true) {
             Err(Fault::Writer(why)) => make(false).map_err(|_| why),
@@ -877,7 +877,8 @@ pub(crate) mod mf {
                     // (With 192 kbps of sound.)
                     has_room(from, to, long / all.max(1) as f64, Some((f64::from(kbps + 192 * tracks as u32) * long / 80_000.) as u64))?;
                     let setup = Setup { codec, tuned: true, card, ..OURS };
-                    let to = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup)? } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup)? };
+                    let to = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup) } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup) };
+                    let to = to.map_err(Fault::Writer)?;
                     Sink::Windows(to, vec![0; tracks])
                 }
                 Kind::WebM(quality) => {
