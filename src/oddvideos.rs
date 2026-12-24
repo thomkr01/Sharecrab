@@ -234,6 +234,16 @@ fn a_part_with_vp9_is_copied() {
         vidtools::trim(from, &to, 60., 0.).unwrap_err();
         std::fs::remove_file(to).unwrap();
     }
+    // A sheet of its pictures has one of each colour, below their times.
+    let to = file.with_extension("sheet.png");
+    vidtools::sheet(&unsaid, &to, 3, 1).unwrap();
+    let sheet = image::open(&to).unwrap().to_rgb8();
+    for (n, [colour]) in COLOURS.iter().enumerate() {
+        let p = sheet.get_pixel(6 + n as u32 * 326 + 160, 26 + 120);
+        assert!((0..3).all(|i| p[i].abs_diff(colour[i]) < 25), "{n}: {p:?}");
+    }
+    std::fs::remove_file(to).unwrap();
+    assert!([&said, &unsaid].iter().all(|f| (vidtools::length(f).unwrap() - 5.).abs() < 0.04));
     let (long, sounds, _) = mf::facts(&unsaid).unwrap();
     assert!((long - 5.).abs() < 0.04 && sounds == 1, "{long} {sounds}");
     for format in [convert::Format::H264, convert::Format::Vp9, convert::Format::Gif] {

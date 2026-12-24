@@ -1522,13 +1522,6 @@ pub(crate) mod viewer {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
     }
 
-    /// How long a video is, if Windows can read it.
-    fn seconds(path: &Path) -> Option<f64> {
-        use crate::rec_native::mf;
-        let _s = mf::Session::start().ok()?;
-        mf::duration(path).map(|t| t as f64 / 1e7).filter(|t| *t > 0.)
-    }
-
     /// The last time of a video that still has a picture, a little before its end.
     fn last_time(length: f64) -> f64 {
         (length - 0.05).max(0.)
@@ -2098,7 +2091,7 @@ pub(crate) mod viewer {
                 let video = Video::open(path.clone(), 0., &self.room, Arc::default(), card(window));
                 if !is_gif(&path) {
                     let length = video.length.clone();
-                    std::thread::spawn(move || seconds(&path).map(|t| length.set(t)));
+                    std::thread::spawn(move || crate::vidtools::length(&path).map(|t| length.set(t)));
                 }
                 Media::Video(video)
             } else {

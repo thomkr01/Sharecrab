@@ -133,20 +133,20 @@ pub fn export(from: &Path, format: Format, sound: bool, edit: &mf::Edit) -> Resu
     .map(|(to, ())| to)
 }
 
+/// How long a video is in seconds. (One that doesn't say it is read to its end.)
+pub fn length(path: &Path) -> Option<f64> {
+    let said = mf::Session::start().ok().and_then(|_s| mf::duration(path)).filter(|t| *t > 0);
+    said.map(|t| t as f64 / S).or_else(|| crate::matroska::length(path))
+}
+
 /// A sheet of pictures from across a video, with their times.
 pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, String> {
     let n = (cols * rows).clamp(1, 100);
-    let length = {
-        let _s = mf::Session::start()?;
-        mf::duration(from).unwrap_or(0)
-    };
-    if length <= 0 {
-        return Err("the video's length isn't known".into());
-    }
+    let length = length(from).ok_or("the video's length isn't known")?;
     let mut shots: Vec<(RgbaImage, i64)> = Vec::new();
     // One picture at the middle of each equal part.
     for k in 0..n {
-        let at = length as f64 / S * (k as f64 + 0.5) / n as f64;
+        let at = length * (k as f64 + 0.5) / n as f64;
         frames(from, at, 0.5, 1.0, 480, None, None, &[], |img, t| {
             shots.push((img, (at * S) as i64 + t));
             Err(String::new()) // one is enough
@@ -168,7 +168,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
         out = RgbaImage::from_raw(out.width(), out.height(), pm.data().to_vec()).ok_or("too big")?;
     }
     crate::imgtools::save(&out, to, 100)?;
-    Ok(format!("{} pictures from a {:.1} s video.", shots.len(), length as f64 / S))
+    Ok(format!("{} pictures from a {:.1} s video.", shots.len(), length))
 }
 
 /// Keep `start`..`end` seconds of a GIF (0 = to the end). Pictures are taken as the GIF shows them.
