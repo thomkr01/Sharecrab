@@ -104,6 +104,17 @@ pub fn scale(connection: &RustConnection) -> f64 {
     (dots.unwrap_or(96.) / 96.).clamp(1., 4.)
 }
 
+/// The name of the screen that the person chose as the main one.
+pub fn main_screen() -> Result<Option<String>> {
+    let (connection, root) = connect()?;
+    let monitors = connection.randr_get_monitors(root.root, true)?.reply()?;
+    let Some(main) = monitors.monitors.iter().find(|monitor| monitor.primary) else {
+        return Ok(None);
+    };
+    let name = connection.get_atom_name(main.name)?.reply()?.name;
+    Ok(Some(String::from_utf8_lossy(&name).into_owned()))
+}
+
 /// Other depths are rare, and `pixels` reads only these.
 pub fn can() -> bool {
     connect().is_ok_and(|(connection, root)| {

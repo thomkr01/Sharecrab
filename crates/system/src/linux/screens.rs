@@ -5,6 +5,8 @@
 //! is for the desktops that share only one screen at a time. There GNOME would
 //! flash, and screens with different scales lose sharpness.
 
+use std::{collections::HashMap, time::Duration};
+
 use anyhow::{Context, Result, bail, ensure};
 use ashpd::{
     Error,
@@ -47,6 +49,58 @@ pub fn list() -> Result<Vec<Screen>> {
         Session::X11 => x11::screens(),
         Session::Wayland => wayland::screens(),
     }
+}
+
+/// The main screen, as the person chose it. Where the desktop does not tell, the one at its corner.
+pub fn main() -> Result<Screen> {
+    let screens = list()?;
+    let names = match session().context(NO_DESKTOP)? {
+        Session::X11 => x11::main_screen().map(Vec::from_iter),
+        Session::Wayland => match wayland::order() {
+            Ok(order) if order.is_empty() => Ok(block_on(gnome_main())),
+            order => order,
+        },
+    };
+    let names = names.unwrap_or_else(|error| {
+        log::warn!("the main screen is unknown: {error:#}");
+        Vec::new()
+    });
+    choose(screens, &names).context("no screen is on")
+}
+
+/// The first of `names` that is there, else the screen at the corner, else any.
+fn choose(mut screens: Vec<Screen>, names: &[String]) -> Option<Screen> {
+    let named = |name: &String| screens.iter().position(|screen| screen.name == *name);
+    let corner = |screen: &Screen| (screen.place.x, screen.place.y) == (0, 0);
+    let index = names.iter().find_map(named);
+    let index = index.or_else(|| screens.iter().position(corner));
+    (!screens.is_empty()).then(|| screens.swap_remove(index.unwrap_or(0)))
+}
+
+/// How long the desktop may take to answer.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The names of the main screen on GNOME, more than one when screens show the same.
+/// Empty on other desktops.
+async fn gnome_main() -> Vec<String> {
+    const DISPLAYS: &str = "org.gnome.Mutter.DisplayConfig";
+    let place = "/org/gnome/Mutter/DisplayConfig";
+    type Name = (String, String, String, String);
+    type Extra = HashMap<String, zbus::OwnedVariant>;
+    type Mode = (String, i32, i32, f64, f64, Vec<f64>, Extra);
+    type Shown = (i32, i32, f64, u32, bool, Vec<Name>, Extra);
+    type State = (u32, Vec<(Name, Vec<Mode>, Extra)>, Vec<Shown>, Extra);
+    let asked = async {
+        let connection = zbus::connection::Builder::session().method_timeout(PATIENCE).build().await?;
+        let displays = portal::running(&connection, (DISPLAYS, place, DISPLAYS)).await?;
+        displays.call::<_, _, State>("GetCurrentState", &()).await
+    };
+    let Ok((_, _, shown, _)) = asked.await else {
+        return Vec::new();
+    };
+    let main = shown.into_iter().find(|screen| screen.4);
+    let names = main.map(|screen| screen.5).unwrap_or_default();
+    names.into_iter().map(|name| name.0).collect()
 }
 
 /// Freezes all screens at one moment, without those that sleep. Can wait for the person: the desktop may
@@ -212,6 +266,19 @@ mod tests {
         let pictures = cut(&whole, screens).unwrap();
         assert_eq!(pictures[0].image, RgbaImage::from_pixel(4, 4, left));
         assert_eq!(pictures[1].image, RgbaImage::from_pixel(8, 8, right));
+    }
+
+    #[test]
+    fn the_main_screen_is_the_named_one_else_the_one_at_the_corner() {
+        let screens = [-4, 0, 4].map(|x| screen(x, 4, 4, (4, 4)));
+        let chosen = |names: &[&str]| {
+            let names: Vec<_> = names.iter().map(|name| name.to_string()).collect();
+            choose(screens.to_vec(), &names).unwrap().name
+        };
+        assert_eq!(chosen(&["gone", "4", "-4"]), "4");
+        assert_eq!(chosen(&["gone"]), "0");
+        assert_eq!(choose(screens[..1].to_vec(), &[]).unwrap().name, "-4");
+        assert_eq!(choose(Vec::new(), &[]), None);
     }
 
     #[test]

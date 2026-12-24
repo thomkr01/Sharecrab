@@ -27,10 +27,15 @@ pub trait Film: Send {
     /// last call. Does not wait. An error means that the film has ended.
     fn look(&mut self) -> Result<Option<Instant>>;
 
-    /// Puts a part of the newest picture into `into`, blue first, four bytes for
-    /// a pixel and `stride` bytes for a row. `part` is in the screen's own pixels
-    /// and inside the screen.
-    fn read(&mut self, part: Place, into: &mut [u8], stride: usize) -> Result<()>;
+    /// Holds the newest picture of `part` for as long as `then` takes, so what it
+    /// reads of it in pieces is all from one moment. `part` is in the screen's own
+    /// pixels and inside the screen.
+    fn hold(&mut self, part: Place, then: Reads) -> Result<()>;
+
+    /// Puts a part of the newest picture into `into`, as [`Read`] does.
+    fn read(&mut self, part: Place, into: &mut [u8], stride: usize) -> Result<()> {
+        self.hold(part, &mut |read| read(part, into, stride))
+    }
 
     /// Where the pointer was at the last `look`, in the screen's own pixels, and whether a mouse
     /// button was held. Only X11 tells about the buttons, and also about places outside the screen.
@@ -58,6 +63,11 @@ pub fn can_point() -> Can {
         Can::No
     }
 }
+
+/// Puts a piece of what is held into memory, blue first, four bytes for a pixel and
+/// this many bytes for a row. The piece is in the screen's own pixels.
+pub type Read<'a> = dyn Fn(Place, &mut [u8], usize) -> Result<()> + 'a;
+pub type Reads<'a> = &'a mut dyn FnMut(&Read) -> Result<()>;
 
 pub fn can() -> Can {
     let can = match session() {

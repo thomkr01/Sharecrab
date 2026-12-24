@@ -20,7 +20,7 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-use super::{Film, Memory, Order};
+use super::{Film, Memory, Order, Reads};
 use crate::{Place, Screen};
 
 pub fn open(screens: &[Screen], pointer: bool) -> Result<Vec<Box<dyn Film>>> {
@@ -148,40 +148,48 @@ impl Film for Eye {
         Ok(new.then(Instant::now))
     }
 
-    fn read(&mut self, part: Place, into: &mut [u8], stride: usize) -> Result<()> {
+    fn hold(&mut self, part: Place, then: Reads) -> Result<()> {
         let Place { x, y, .. } = self.place;
         let (x, y) = (i16::try_from(x + part.x)?, i16::try_from(y + part.y)?);
         let (width, height) = (part.width.try_into()?, part.height.try_into()?);
-        let whole = Place { x: 0, y: 0, ..part };
         let row = part.width as usize * 4;
-        let memory = |bytes| Memory {
-            bytes,
-            stride: row,
-            order: Order::BLUE_FIRST,
-        };
         let format = ImageFormat::Z_PIXMAP;
         let (connection, root) = (&self.connection, self.root);
-        if let Some(Shared { segment, memory: shared }) = &self.shared {
+        let sent;
+        let bytes = if let Some(Shared { segment, memory: shared }) = &self.shared {
             ensure!(shared.len() >= row * part.height as usize, "too large a part");
             connection
                 .shm_get_image(root, x, y, width, height, u32::MAX, format.into(), *segment, 0)?
                 .reply()?;
-            memory(shared).copy(whole, into, stride)?;
+            &shared[..]
         } else {
-            let image = connection
+            sent = connection
                 .get_image(format, root, x, y, width, height, u32::MAX)?
                 .reply()?;
-            memory(&image.data).copy(whole, into, stride)?;
-        }
-        if let Some(Pointer { image }) = &self.pointer {
-            let place = Place {
-                x: x.into(),
-                y: y.into(),
-                ..part
+            &sent.data[..]
+        };
+        let memory = Memory {
+            bytes,
+            stride: row,
+            order: Order::BLUE_FIRST,
+        };
+        then(&|piece, into, stride| {
+            let within = Place {
+                x: piece.x - part.x,
+                y: piece.y - part.y,
+                ..piece
             };
-            draw_pointer(image, self.at, place, into, stride).context("the pointer")?;
-        }
-        Ok(())
+            memory.copy(within, into, stride)?;
+            if let Some(Pointer { image }) = &self.pointer {
+                let place = Place {
+                    x: self.place.x + piece.x,
+                    y: self.place.y + piece.y,
+                    ..piece
+                };
+                draw_pointer(image, self.at, place, into, stride).context("the pointer")?;
+            }
+            Ok(())
+        })
     }
 
     fn pointer(&self) -> Option<((i32, i32), bool)> {

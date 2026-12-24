@@ -83,6 +83,9 @@ pub fn share(
     pointer: CursorMode,
     called_off: &AtomicBool,
 ) -> Result<(Vec<Stream>, Shared)> {
+    // One question at a time: who comes second uses the answer to the first.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let (question, taken_back) = async_channel::bounded::<()>(1);
     {
         let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);

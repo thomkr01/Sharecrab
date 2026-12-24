@@ -38,7 +38,7 @@ use pipewire::{
 };
 use rustix::time::{ClockId, clock_gettime};
 
-use super::{Film, Memory, Order, Pointer, x11};
+use super::{Film, Memory, Order, Pointer, Reads, x11};
 use crate::{
     NoPicture, Picture, Place, Screen,
     system::{cast, pixels, wayland},
@@ -228,11 +228,14 @@ impl Cast {
 impl Film for Cast {
     fn look(&mut self) -> Result<Option<Instant>> {
         let mut state = self.shown.state();
-        state.newest()?;
+        if let Some(why) = &state.ended {
+            bail!("the shared screen ended: {why}");
+        }
+        // (None while it changes its form.)
         Ok(state.new.take())
     }
 
-    fn read(&mut self, part: Place, into: &mut [u8], stride: usize) -> Result<()> {
+    fn hold(&mut self, part: Place, then: Reads) -> Result<()> {
         let state = self.shown.state();
         let newest = state.newest()?;
         let (width, height) = newest.size;
@@ -243,7 +246,8 @@ impl Film for Cast {
             height,
         };
         ensure!(part.is_in(&whole), "the part is outside the screen");
-        newest.memory().copy(part, into, stride)
+        let memory = newest.memory();
+        then(&|part, into, stride| memory.copy(part, into, stride))
     }
 
     fn pointer(&self) -> Option<((i32, i32), bool)> {

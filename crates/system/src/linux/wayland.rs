@@ -15,6 +15,9 @@ use wayland_client::{
     protocol::{wl_output, wl_registry},
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
+use wayland_protocols_plasma::output_order::v1::client::kde_output_order_v1::{
+    self as kde_order, KdeOutputOrderV1,
+};
 
 use crate::{Place, Screen};
 
@@ -28,6 +31,36 @@ pub struct Output {
 pub fn screens() -> Result<Vec<Screen>> {
     let outputs = outputs(&Connection::connect_to_env()?)?;
     Ok(outputs.into_iter().map(|output| output.screen).collect())
+}
+
+/// The names of the screens on KDE, the main one first. Empty on other desktops.
+pub fn order() -> Result<Vec<String>> {
+    let connection = Connection::connect_to_env()?;
+    let (globals, mut queue) = registry_queue_init::<Order>(&connection)?;
+    let mut order = Order::default();
+    let asked = globals.bind::<KdeOutputOrderV1, _, _>(&queue.handle(), 1..=1, ());
+    if asked.is_ok() {
+        queue.roundtrip(&mut order)?;
+    }
+    Ok(order.0)
+}
+
+#[derive(Default)]
+struct Order(Vec<String>);
+
+impl Dispatch<KdeOutputOrderV1, ()> for Order {
+    fn event(
+        order: &mut Self,
+        _: &KdeOutputOrderV1,
+        event: kde_order::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let kde_order::Event::Output { output_name } = event {
+            order.0.push(output_name);
+        }
+    }
 }
 
 /// Whether the compositor has all of these parts, by the names of their interfaces.
@@ -233,3 +266,15 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Found {
 }
 
 delegate_noop!(Found: zxdg_output_manager_v1::ZxdgOutputManagerV1);
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Order {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}

@@ -50,7 +50,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1 as OldCopies,
 };
 
-use super::{Film, Memory, Order, Pointer, mouse::Mouse};
+use super::{Film, Memory, Order, Pointer, Reads, mouse::Mouse};
 use crate::{
     Place, Screen,
     system::{copy, cursor, wayland},
@@ -336,12 +336,15 @@ impl Film for Eye {
         Ok(new.or((self.draws && moved == Some(true)).then(Instant::now)))
     }
 
-    fn read(&mut self, part: Place, into: &mut [u8], stride: usize) -> Result<()> {
-        self.filming.read(part, into, stride)?;
-        match &self.mouse {
-            Some(mouse) if self.draws => mouse.draw(part, into, stride),
-            _ => Ok(()),
-        }
+    fn hold(&mut self, _: Place, then: Reads) -> Result<()> {
+        // The compositor fills the other buffer meanwhile.
+        then(&|part, into, stride| {
+            self.filming.read(part, into, stride)?;
+            match &self.mouse {
+                Some(mouse) if self.draws => mouse.draw(part, into, stride),
+                _ => Ok(()),
+            }
+        })
     }
 
     fn pointer(&self) -> Option<((i32, i32), bool)> {

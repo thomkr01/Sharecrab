@@ -65,6 +65,23 @@ pub async fn offered(name: &str) -> bool {
     offered.await.unwrap_or(false)
 }
 
+/// A program that runs already. Its number on the bus is asked first, because a call to
+/// its name could start it.
+pub async fn running(
+    connection: &zbus::Connection,
+    (name, path, interface): (&str, &str, &str),
+) -> zbus::Result<zbus::Proxy<'static>> {
+    let bus = zbus::fdo::DBusProxy::new(connection).await?;
+    let program = bus.get_name_owner(name.try_into()?).await?;
+    zbus::proxy::Builder::new(connection)
+        .destination(program)
+        .path(path.to_owned())
+        .interface(interface.to_owned())
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+}
+
 /// Whether the desktop has this part, such as `Screenshot`.
 pub async fn has(part: &str) -> bool {
     let version = async {

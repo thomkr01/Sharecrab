@@ -12,7 +12,7 @@ compile_error!("this system has no folder yet");
 
 pub use system::{
     around, autostart, backdrop, behind, blur, camera, clipboard, drag, film, folders, front,
-    install, instance, keys, leave, notices, open, outline, print, ring, screens, secrets, sound,
+    install, instance, keys, leave, locked, notices, open, outline, print, ring, screens, secrets, sound,
     trash, tray, viewer, wheel, windows,
 };
 
