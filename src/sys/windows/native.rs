@@ -1785,10 +1785,15 @@ struct Scrolling {
     bar: std::cell::Cell<HWND>,
 }
 
+/// One picture as a scrolling capture takes it.
+#[cfg(test)]
+pub fn scrolling_picture(r: Rect) -> Option<RgbaImage> {
+    crate::scrollcap::System::grab(&Scrolling { hotkeys: Vec::new(), bar: std::cell::Cell::new(null_mut()) }, r)
+}
+
 impl crate::scrollcap::System for Scrolling {
     fn grab(&self, r: Rect) -> Option<RgbaImage> {
-        // Use the same capture path as the picker, including DirectComposition windows.
-        capture::grab(r, false)
+        capture::grab_moving(r)
     }
 
     fn monitor_of(&self, area: Rect) -> Rect {

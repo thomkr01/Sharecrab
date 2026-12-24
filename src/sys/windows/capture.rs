@@ -64,7 +64,17 @@ pub fn cursor_monitor() -> Rect {
 
 /// Copy a part of the screen (screen coordinates, physical pixels).
 pub fn grab(r: Rect, with_cursor: bool) -> Option<RgbaImage> {
-    let mut px = grab_raw(r, with_cursor)?;
+    picture(r, with_cursor, false)
+}
+
+/// The same while the area moves, as when a page scrolls: Windows' own copy can hold a half-drawn
+/// step, so this waits for the driver's picture, whatever is shown there.
+pub fn grab_moving(r: Rect) -> Option<RgbaImage> {
+    picture(r, false, true)
+}
+
+fn picture(r: Rect, with_cursor: bool, moving: bool) -> Option<RgbaImage> {
+    let mut px = grab_raw(r, with_cursor, moving)?;
     for p in px.chunks_exact_mut(4) {
         p.swap(0, 2);
     }
@@ -156,7 +166,7 @@ pub fn gpu_drawn_window_over(r: Rect) -> bool {
 
 /// Top-down rows of blue, green, red, 255. Screens are read through the graphics driver, which
 /// sees exactly what's shown; GDI's copy is there for a screen the driver can't read.
-fn grab_raw(r: Rect, with_cursor: bool) -> Option<Vec<u8>> {
+fn grab_raw(r: Rect, with_cursor: bool, moving: bool) -> Option<Vec<u8>> {
     // (Also a last area that was on a screen that is gone now.)
     if r.w <= 0 || r.h <= 0 || !monitor_list().iter().any(|(m, _)| m.intersect(&r).is_some()) {
         return None;
@@ -188,7 +198,7 @@ fn grab_raw(r: Rect, with_cursor: bool) -> Option<Vec<u8>> {
         for (mon, _) in monitor_list() {
             let Some(part) = mon.intersect(&r).filter(|p| !parts.iter().any(|(q, _)| q == p)) else { continue };
             // A window drawn straight on the graphics card (apps made with GPUI or DirectComposition) is empty in GDI's copy: the driver's picture is needed, and waited for.
-            let needed = gpu_drawn_window_over(part);
+            let needed = moving || gpu_drawn_window_over(part);
             // GDI is as quick for a small part, and a driver that's ready for most of a screen.
             let quicker = part.w as i64 * part.h as i64 * 2 > mon.w as i64 * mon.h as i64;
             let px = if needed || quicker { crate::gamecap::read_screen(mon, part, needed) } else { None };

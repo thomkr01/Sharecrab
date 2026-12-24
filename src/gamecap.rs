@@ -325,6 +325,23 @@ pub fn grab_monitor(_target: Rect) -> Option<RgbaImage> {
 mod tests {
     use crate::rec_native::tests::not_compared;
 
+    /// A scrolling capture asks the driver, also in a small area without a window drawn on the graphics
+    /// card, where a screenshot is Windows' own copy.
+    #[test]
+    fn driver_gives_a_scrolling_area() {
+        if crate::capture::no_screen("driver_gives_a_scrolling_area") {
+            return;
+        }
+        let m = crate::capture::cursor_monitor();
+        let area = super::Rect { x: m.x + 100, y: m.y + 100, w: 200, h: 150 };
+        if crate::capture::gpu_drawn_window_over(area) || !crate::rec_native::hdr_parts(area, crate::gpu::HdrMode::Auto, false).is_empty() {
+            return not_compared("the driver is asked here anyway");
+        }
+        super::DEVICES.lock().unwrap().devices.clear();
+        crate::native::scrolling_picture(area).unwrap();
+        assert!(!super::DEVICES.lock().unwrap().devices.is_empty());
+    }
+
     /// Windows that are never shown: one with a title bar doesn't fill the screen, one as
     /// large as the screen without one does, a smaller one doesn't.
     #[test]
