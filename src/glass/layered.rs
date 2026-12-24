@@ -39,16 +39,13 @@ const LIGHT: [Place; 3] = [
 
 /// How bright the rim is. Light glass has none as measured: only from the upper half of the setting on.
 const RIM: f32 = 0.25;
-/// How far its light reaches into the pane.
-const GLOW: f32 = 26.0;
 /// The dark line outside: at the sides, at the lit faces, and the colour from beside the glass on the rim.
 const DARK_LINE: [f32; 3] = [0.46, 0.0, 0.7];
 const LIGHT_LINE: [f32; 3] = [0.14, 0.13, 0.22];
 /// How wide it is.
 const LINE: f32 = 0.5;
-/// How square the corners are. They begin further out than round ones of the same size.
+/// How square the corners are.
 const SQUARE: f32 = 0.55;
-const FURTHER: f32 = 1.21;
 /// The light comes from above.
 const ABOVE: f32 = 0.785;
 
@@ -85,11 +82,9 @@ pub fn bent(g: &Glass, dark: bool, scale: f32, flat: Pane) -> Pane {
     let [sides, faces, beside] = if dark { DARK_LINE } else { LIGHT_LINE };
     let rim = g.rim as f32 / GLASS.rim as f32;
     Pane {
-        corners: g.corners as f32 * FURTHER * scale,
         edge: g.edge as f32 * scale,
         bend: g.bend as f32 * scale,
         rim: RIM * if dark { rim } else { (rim - 1.0).max(0.0) },
-        glow: GLOW * scale,
         adds: 1.0,
         shadow: if dark { 0.30 } else { 0.14 },
         outline: [sides, faces, LINE * scale, beside],
@@ -134,7 +129,7 @@ mod tests {
     fn it_goes_evenly_from_mark_to_mark() {
         for dark in [true, false] {
             let own = palette(dark, 0);
-            let shown = |o: u32| dress(&Glass { opacity: o, ..GLASS }, &own, 214.0, 1.0).look.panes[1];
+            let shown = |o: u32| dress(&Glass { opacity: o, ..GLASS }, &own, 1.0).look.panes[0];
             for o in 0..100 {
                 let (a, b) = (shown(o), shown(o + 1));
                 for c in [[0.0; 3], [1.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.5; 3]] {

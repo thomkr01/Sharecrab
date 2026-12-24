@@ -28,7 +28,7 @@ pub use draw::Sample;
 #[cfg(windows)]
 pub use live::Live;
 pub use layered::MARKS;
-pub use looks::{dark, dress, in_use, Dress, Glass, Kind, MENU_GAP, OWN, READY, ROUNDEST, WIDEST};
+pub use looks::{dark, dress, in_use, Dress, Glass, Kind, OWN, READY, ROUNDEST, WIDEST};
 
 /// How the glass of a window is doing.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,7 +53,7 @@ pub fn sample(_: &gpui::Window, behind: &image::RgbaImage) -> windows::core::Res
 
 /// What the window itself draws of the glass: nothing, it is on a layer of its own.
 #[cfg(windows)]
-pub fn panes(_: &Look, _: f32, _: f32) -> Option<gpui::AnyElement> {
+pub fn panes(_: &Look, _: f32) -> Option<gpui::AnyElement> {
     None
 }
 

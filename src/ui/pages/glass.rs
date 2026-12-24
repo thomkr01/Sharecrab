@@ -53,7 +53,7 @@ impl GlassSamples {
     fn show(&mut self, id: &str, g: &Glass, own: &Palette, (w, h): (f32, f32), window: &Window) -> Div {
         let scale = window.scale_factor();
         let menu = w * 0.36;
-        let mut dress = glass::dress(&g.drawn(), own, menu, scale);
+        let mut dress = glass::dress(&g.drawn(), own, scale);
         // As the window, but smaller: so are the blur and the edges.
         let k = w / 520.0;
         let smaller = |blur: f32| (blur + k.log2()).max(0.0);
@@ -61,11 +61,6 @@ impl GlassSamples {
         dress.look.clearer = if g.kind == Kind::Layered { smaller(dress.look.clearer) } else { glass::halved_once(dress.look.blur) };
         for p in &mut dress.look.panes {
             (p.corners, p.edge, p.glow, p.bend) = (p.corners * k * 1.6, (p.edge * k * 1.6).max(1.0), p.glow * k * 1.6, p.bend * k * 1.6);
-            for at in &mut p.area[..] {
-                if at.abs() == glass::MENU_GAP * scale {
-                    *at *= 0.6;
-                }
-            }
         }
         let size = [w, h].map(|v| (v * scale).round() as u32);
         let known = self.made.get(id).filter(|m| m.0 == dress.look).map(|m| m.1.clone());
@@ -88,15 +83,21 @@ impl GlassSamples {
             .overflow_hidden()
             .bg(own.panel)
             .children(picture.map(|i| gpui::img(i).absolute().inset_0().size_full().rounded(px(5.0))))
-            .children(glass::panes(&dress.look, scale, 5.0))
-            .child(col().absolute().left(px(12.0 * u)).top(px(13.0 * u)).gap(px(7.0 * u)).child(row_of(16.0, 0.0)).child(row_of(20.0, 0.4)).child(row_of(13.0, 0.8)))
+            .children(glass::panes(&dress.look, 5.0))
+            .child(col().absolute().left(px(8.0 * u)).top(px(9.0 * u)).gap(px(7.0 * u)).child(row_of(16.0, 0.0)).child(row_of(20.0, 0.4)).child(row_of(13.0, 0.8)))
             .child(
                 col()
                     .absolute()
-                    .left(px(menu + 8.0 * u))
-                    .right(px(8.0 * u))
-                    .top(px(11.0 * u))
+                    .left(px(menu))
+                    .right(px(4.0 * u))
+                    .top(px(4.0 * u))
+                    .bottom(px(4.0 * u))
+                    .p(px(5.0 * u))
                     .gap(px(5.0 * u))
+                    .rounded(px(dress.round * k * 1.6))
+                    .border_1()
+                    .border_color(c.edge)
+                    .bg(c.panel)
                     .child(line(34.0, c.text))
                     .child(col().w_full().p(px(5.0 * u)).gap(px(4.0 * u)).rounded(px(3.0 * u)).bg(c.tile).child(line(40.0, c.text)).child(line(28.0, c.weak)))
                     .child(line(22.0, c.accent)),

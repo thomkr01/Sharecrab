@@ -9,9 +9,9 @@ use serde_json::{json, Value};
 /// How the numbers of a glass are used.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
-    /// The menu is a bent pane on a flat page.
+    /// Dark glass dims all that is behind it.
     Plain,
-    /// The bend goes around the whole window, and dark glass dims little but what is too bright for text.
+    /// Dark glass dims little but what is too bright for text.
     Around,
     /// Two layers of blur and measured tones (layered.rs). The opacity goes along its marks.
     Layered,
@@ -58,7 +58,7 @@ pub const READY: [(&str, &str, Glass); 7] = [
     ("frosted", "Frosted", Glass { blur: 95, opacity: 52, bend: 25, rim: 25, ..STANDARD }),
     ("acrylic", "Acrylic", Glass { blur: 80, opacity: 15, bend: 0, rim: 0, corners: 8, even: 90, grain: 20, ..STANDARD }),
     // The values of HyperGlass in RustyFiles, in the numbers of this glass (CREDITS.md).
-    ("hyperglass", "HyperGlass style", Glass { kind: Kind::Around, blur: 49, opacity: 10, bend: 77, rim: 12, corners: 8, saturation: 75, edge: 44, ..STANDARD }),
+    ("hyperglass", "HyperGlass style", Glass { kind: Kind::Around, blur: 49, opacity: 10, bend: 77, rim: 12, saturation: 75, edge: 44, ..STANDARD }),
     ("layered", LAYERED_NAME, layered::GLASS),
 ];
 
@@ -138,7 +138,44 @@ pub fn dark(s: &Settings) -> bool {
 /// How a glass is drawn with a theme, and the theme's colours as they are on it.
 pub struct Dress {
     pub look: Look,
+    /// Its `panel` is the sheet with the page, and `edge` the line around that.
     pub palette: Palette,
+    /// How round the sheet's corners are.
+    pub round: f32,
+}
+
+/// How strong a surface on the glass is. Between this and its own colour it goes with the opacity.
+struct Lift {
+    sheet: f32,
+    edge: Color32,
+    sep: Color32,
+    hover: Color32,
+    tile: Color32,
+    tile_hover: Color32,
+    field: Color32,
+    button: Color32,
+    button_hover: Color32,
+}
+
+const fn white(part: f32) -> Color32 {
+    Color32::from_white_alpha((part * 255.0 + 0.5) as u8)
+}
+
+const fn black(part: f32) -> Color32 {
+    Color32::from_black_alpha((part * 255.0 + 0.5) as u8)
+}
+
+impl Lift {
+    /// Quiet enough that the sheet stays one surface, and strong enough for small text on all of it.
+    fn on(p: &Palette) -> Lift {
+        if p.dark {
+            Lift { sheet: 0.45, edge: white(0.09), sep: white(0.08), hover: white(0.07), tile: white(0.055), tile_hover: white(0.09), field: black(0.22), button: white(0.08), button_hover: white(0.13) }
+        } else {
+            // (White on a white dialog would be no button.)
+            let (field, button, button_hover) = (p.field.gamma_multiply(0.60), p.button.gamma_multiply(0.70), p.button_hover.gamma_multiply(0.85));
+            Lift { sheet: 0.55, edge: black(0.07), sep: black(0.08), hover: black(0.045), tile: white(0.50), tile_hover: white(0.70), field, button, button_hover }
+        }
+    }
 }
 
 /// How bright what is behind may be, at most, on dark glass; and where `LIMIT` cares for the text.
@@ -146,8 +183,12 @@ const DIM: f32 = 0.44;
 const CLEARER_DIM: f32 = 0.8;
 /// The most light behind the text of dark glass that is dimmed less than `DIM`.
 pub const LIMIT: f32 = 0.139;
-/// Space around the menu's pane, and how wide the pane is.
-pub const MENU_GAP: f32 = 8.0;
+/// The least contrast of text. A little over the usual 4.5: the colours are rounded.
+const READ: f32 = 4.54;
+/// The corners of a window, as the desktop cuts them.
+const WINDOW_ROUND: f32 = 8.0;
+/// How far the light of the rim reaches into the window: only to its outermost pixels, for the text on it.
+const WINDOW_GLOW: f32 = 4.0;
 
 /// One surface of the glass: how it is drawn, and the darkest and the brightest it can get.
 struct Ground {
@@ -168,6 +209,8 @@ impl Ground {
     /// `share`: from as much as shows through while text can still be read (0) to solid (1).
     fn new(p: &Palette, base: Color32, colour: f32, g: &Glass, share: f32) -> Ground {
         let end = if p.dark { Color32::WHITE } else { Color32::BLACK };
+        // A row under the pointer still has to be readable.
+        let lifted = Lift::on(p).hover;
         let wanted = base.lerp_to_gamma(g.tint.unwrap_or(p.accent), g.strength as f32 / 100.0 * 0.8);
         // As much of the tint as text allows.
         let tint = (0..=20).map(|i| wanted.lerp_to_gamma(base, i as f32 / 20.0)).find(|c| contrast(end, *c) >= 7.0).unwrap_or(base);
@@ -182,7 +225,9 @@ impl Ground {
                 ..Default::default()
             },
         };
-        let glass = Pane { tint: [tint.r(), tint.g(), tint.b()].map(|v| v as f32 / 255.0), grain: g.grain as f32 * 0.0007, edge: 1.0, ..own };
+        let grain = g.grain as f32 * 0.0007;
+        // (Grain makes some spots brighter: the limit leaves room for it.)
+        let glass = Pane { tint: [tint.r(), tint.g(), tint.b()].map(|v| v as f32 / 255.0), grain, limit: own.limit * (1.0 - 2.7 * grain), edge: 1.0, ..own };
         // With its own brightness, nothing is darker than black or brighter than white.
         let behind = if g.even == 0 && matches!(g.kind, Kind::Plain | Kind::Tone) { &STRONGEST[..2] } else { &STRONGEST };
         let ends = |cover: f32| {
@@ -197,13 +242,17 @@ impl Ground {
                 let grey = 1.055 * (pane.limit + 0.002).powf(1.0 / 2.4) - 0.055 + grain;
                 ends[1] = Color32::from_gray((grey * 255.0).ceil() as u8);
             }
+            // So do some that get an even brightness.
+            if pane.even > 0.0 {
+                ends = [ends[0].lerp_to_gamma(Color32::BLACK, 0.015), ends[1].lerp_to_gamma(Color32::WHITE, 0.015)];
+            }
             ends
         };
         // Found by halving: this is asked for each frame.
         let (mut low, mut least) = (0, 100);
         while low < least {
             let mid = (low + least) / 2;
-            if ends(mid as f32 / 100.0).iter().all(|e| contrast(end, *e) >= if p.dark { 4.75 } else { 5.5 }) {
+            if ends(mid as f32 / 100.0).iter().all(|e| contrast(end, *e) >= if p.dark { 4.75 } else { 5.5 } && contrast(end, lifted.on(*e)) >= READ) {
                 least = mid;
             } else {
                 low = mid + 1;
@@ -215,78 +264,63 @@ impl Ground {
     }
 }
 
-/// `scale`: the window's, 1 at 100 %.
-pub fn dress(g: &Glass, p: &Palette, menu_width: f32, scale: f32) -> Dress {
+/// The window is one sheet of glass, bent at its own edge. The menu lies on it as it is, and the page on
+/// a quiet sheet with light cards. `scale`: the window's, 1 at 100 %.
+pub fn dress(g: &Glass, p: &Palette, scale: f32) -> Dress {
     let layered = g.kind == Kind::Layered;
     // Layered glass is never solid: only a tint of one's own covers what is behind.
     let share = if layered { g.strength as f32 / 200.0 } else { g.opacity as f32 / 100.0 };
-    // The menu lets more through, and both are solid at 100 %.
+    // The sheet covers some of it too, and all is solid at 100 %.
     let deep = share.powf(2.4);
-    let mut page = Ground::new(p, p.panel, 0.03, g, share);
-    // (A tone lies on the whole window, so the menu's pane is the same.)
-    let mut menu = if g.kind == Kind::Tone { Ground { ..page } } else { Ground::new(p, p.bg, 0.038, g, deep) };
-    let bent = Pane {
-        corners: g.corners as f32 * scale,
-        edge: g.edge as f32 * scale,
-        // Not up to the text, however wide the edge is.
-        glow: g.edge.min(STANDARD.edge) as f32 * scale,
-        bend: g.bend as f32 * scale,
-        rim: g.rim as f32 / if p.dark { 50.0 } else { 42.0 },
-        sharp: if g.even == 0 { 0.1 } else { 0.0 },
-        shadow: if p.dark { 0.35 } else { 0.18 },
-        ..menu.pane
-    };
-    let mut look = Look {
-        blur: (g.blur as f32 / 20.0 + scale.log2()).clamp(0.0, 5.0),
-        clearer: 0.0,
-        panes: vec![page.pane, Pane { area: [MENU_GAP * scale, MENU_GAP * scale, menu_width * scale, -MENU_GAP * scale], ..if layered { layered::bent(g, p.dark, scale, menu.pane) } else { bent } }],
-    };
-    if layered {
-        (look.blur, look.clearer) = layered::blurs(g, p.dark, scale);
+    let Ground { pane, ends } = Ground::new(p, p.bg, 0.038, g, deep);
+    let bent = if layered {
+        layered::bent(g, p.dark, scale, pane)
     } else {
-        look.clearer = halved_once(look.blur);
-    }
-    if g.kind == Kind::Around {
-        // (The light of the rim stays on the outermost pixels: there is text on the page.)
-        look.panes[0] = Pane { corners: bent.corners, edge: bent.edge, bend: bent.bend, rim: bent.rim, glow: 4.0 * scale, ..look.panes[0] };
-    }
+        Pane { edge: g.edge as f32 * scale, bend: g.bend as f32 * scale, rim: g.rim as f32 / if p.dark { 50.0 } else { 42.0 }, sharp: if g.even == 0 { 0.1 } else { 0.0 }, ..pane }
+    };
+    let blur = (g.blur as f32 / 20.0 + scale.log2()).clamp(0.0, 5.0);
+    let (blur, clearer) = if layered { layered::blurs(g, p.dark, scale) } else { (blur, halved_once(blur)) };
+    let look = Look { blur, clearer, panes: vec![Pane { corners: WINDOW_ROUND * scale, glow: WINDOW_GLOW * scale, ..bent }] };
 
-    // What the ends don't have: the pane's shadow on the page beside it, and the light inside its rim.
-    if p.dark {
-        menu.ends[1] = menu.ends[1].lerp_to_gamma(Color32::WHITE, look.panes[1].rim * 0.05);
-    } else {
-        page.ends[0] = page.ends[0].lerp_to_gamma(Color32::BLACK, look.panes[1].shadow * 0.25);
-    }
-
-    // Cards let some of the glass through.
-    let card = 0.5 + 0.5 * deep;
+    let lift = Lift::on(p);
     let mut on = *p;
-    let (hover, more) = ((card - 0.1).max(0.0), (card + 0.12).min(1.0));
-    let mut under = page.ends.to_vec();
-    for e in page.ends {
-        let tile = e.lerp_to_gamma(p.tile, card);
-        under.extend([tile, e.lerp_to_gamma(p.tile_hover, more), e.lerp_to_gamma(p.field, more), e.lerp_to_gamma(p.button, more), tile.lerp_to_gamma(p.field, more), tile.lerp_to_gamma(p.button, more)]);
+    on.panel = p.panel.gamma_multiply(lift.sheet + (1.0 - lift.sheet) * deep);
+    for (c, light) in [
+        (&mut on.edge, lift.edge),
+        (&mut on.sep, lift.sep),
+        (&mut on.hover, lift.hover),
+        (&mut on.tile, lift.tile),
+        (&mut on.tile_hover, lift.tile_hover),
+        (&mut on.field, lift.field),
+        (&mut on.button, lift.button),
+        (&mut on.button_hover, lift.button_hover),
+    ] {
+        *c = light.towards(*c, deep);
     }
-    under.extend(page.ends.map(|e| e.lerp_to_gamma(p.hover, hover)));
-    // Menus and dialogs stay solid.
-    under.extend([p.window, p.field, p.button, p.tile, p.hover]);
-    for (c, part) in [(&mut on.tile, card), (&mut on.tile_hover, more), (&mut on.hover, hover), (&mut on.field, more), (&mut on.button, more)] {
-        *c = c.gamma_multiply(part);
+    // Menus and dialogs stay solid. (Their rows are the page's too.)
+    let mut under = vec![p.window];
+    for sheet in ends.map(|e| on.panel.on(e)) {
+        let tile = on.tile.on(sheet);
+        under.extend([sheet, tile]);
+        under.extend([sheet, tile, p.window].into_iter().flat_map(|u| [on.tile_hover, on.hover, on.field, on.button].map(|c| c.on(u))));
     }
-    // On the menu's pane lie only ordinary text and marks: its icons, arrows and the bar of the open
-    // page. A mark can be told from what is under it at a contrast of 3.
-    let menu: Vec<Color32> = menu.ends.iter().flat_map(|e| [*e, e.lerp_to_gamma(p.hover, hover)]).collect();
+    // Beside the sheet lie only ordinary text and marks: the menu's icons and arrows, and the bar of the
+    // open page. A mark can be told from what is under it at a contrast of 3. (A
+    // button under the pointer has only ordinary text too.)
+    let pressed = ends.iter().flat_map(|e| [on.panel.on(*e), on.tile.on(on.panel.on(*e))]).chain([p.window]).map(|u| on.button_hover.on(u));
+    let bare: Vec<Color32> = ends.iter().flat_map(|e| [*e, on.hover.on(*e)]).collect();
     // What can be read already keeps its colour.
     let over = |c: Color32, least: f32, under: &[Color32]| if under.iter().all(|u| contrast(c, *u) >= least) { c } else { p.clear_over(c, least + 0.05, under) };
-    let clear = |c: Color32| over(over(c, 4.54, &under), 3.0, &menu);
-    on.text = over(clear(p.text), 4.54, &menu);
+    let clear = |c: Color32| over(over(c, READ, &under), 3.0, &bare);
+    let plain: Vec<Color32> = bare.iter().copied().chain(pressed).collect();
+    on.text = over(clear(p.text), READ, &plain);
     on.weak = clear(p.weak);
     on.accent = clear(p.accent);
     on.red = clear(p.red);
     on.green = clear(p.green);
     on.solid = clear(p.solid);
     on.icons = p.icons.map(clear);
-    Dress { look, palette: on }
+    Dress { look, palette: on, round: g.corners as f32 / 2.0 }
 }
 
 #[cfg(test)]
@@ -307,7 +341,7 @@ mod tests {
     #[test]
     fn a_tone_can_be_one_colour() {
         for (dark, g) in [(true, STANDARD), (false, STANDARD), (true, READY[2].2), (false, Glass { opacity: 0, ..STANDARD })] {
-            let pane = dress(&g.tone(), &palette(dark, 0), 214.0, 1.0).look.panes[0];
+            let pane = dress(&g.tone(), &palette(dark, 0), 1.0).look.panes[0];
             let [r, g, b, covers] = pane.flat();
             for c in STRONGEST {
                 let flat: [f32; 3] = std::array::from_fn(|i| c[i] * (1.0 - covers) + [r, g, b][i] * covers);
@@ -330,31 +364,38 @@ mod tests {
         let extreme = |opacity, tint| Glass { opacity, tint: Some(tint), strength: 100, ..STANDARD };
         let yellow = Color32::from_rgb(255, 240, 0);
         let navy = Color32::from_rgb(0, 0, 90);
-        let glasses: Vec<Glass> = READY.iter().map(|r| r.2).chain(READY.iter().map(|r| r.2.tone())).chain([0, 20, 70, 100].into_iter().flat_map(|o| [extreme(o, yellow).tone(), extreme(o, navy).tone(), extreme(o, yellow), extreme(o, navy), Glass { opacity: o, ..STANDARD }, Glass { even: 60, ..extreme(o, yellow) }, Glass { even: 100, grain: 100, ..extreme(o, navy) }, Glass { opacity: o, ..READY[4].2 }, Glass { opacity: o, saturation: 100, edge: WIDEST, ..READY[5].2 }, Glass { opacity: o, ..READY[6].2 }, Glass { opacity: o, saturation: 100, grain: 100, strength: 50, tint: Some(yellow), ..READY[6].2 }])).collect();
+        let mut glasses: Vec<Glass> = READY.iter().map(|r| r.2).chain(READY.iter().map(|r| r.2.tone())).chain([0, 20, 70, 100].into_iter().flat_map(|o| [extreme(o, yellow).tone(), extreme(o, navy).tone()])).collect();
+        // The ends and the middle of all that can be set.
+        for (kind, _) in Kind::IDS {
+            for i in 0..3 * 3 * 3 * 2 * 2 {
+                let [opacity, even, tint, saturation, grain] = [i % 3, i / 3 % 3, i / 9 % 3, i / 27 % 2 * 2, i / 54 * 2].map(|v| v * 50);
+                let (tint, strength) = [(None, 0), (Some(yellow), 100), (Some(navy), 60)][tint as usize / 50];
+                glasses.push(Glass { kind, opacity, even, tint, strength, saturation, grain, ..STANDARD });
+            }
+        }
         for (i, t) in themes().iter().enumerate() {
             for dark in [true, false] {
                 let own = palette(dark, i);
                 for g in &glasses {
-                    let d = dress(g, &own, 214.0, 1.0);
+                    let d = dress(g, &own, 1.0);
                     let p = d.palette;
                     let ok = |what: &str, c: Color32, under: Color32, least: f32| {
                         let is = contrast(c, under);
                         assert!(is >= least, "{} {dark} {g:?}: {what} {is:.2}", t.name);
                     };
-                    let over = |under: Color32, c: Color32| {
-                        let [r, g, b, a] = c.to_srgba_unmultiplied();
-                        under.lerp_to_gamma(Color32::from_rgb(r, g, b), a as f32 / 255.0)
-                    };
                     for e in ends(&d.look.panes[0]) {
-                        for under in [e, over(e, p.tile), over(e, p.tile_hover), over(e, p.hover), over(over(e, p.tile), p.field), over(over(e, p.tile), p.button), p.window] {
+                        let sheet = p.panel.on(e);
+                        let tile = p.tile.on(sheet);
+                        let surfaces = [sheet, tile, p.window].into_iter().flat_map(|u| [u, p.tile_hover.on(u), p.hover.on(u), p.field.on(u), p.button.on(u)]);
+                        for under in surfaces {
                             for (what, c) in [("text", p.text), ("small text", p.weak), ("accent", p.accent), ("red", p.red), ("green", p.green), ("icon", p.solid), ("first icon", p.icons[0]), ("last icon", p.icons[16])] {
                                 ok(what, c, under, 4.5);
                             }
                         }
-                    }
-                    assert!(d.look.panes[1].glow <= 26.0);
-                    for e in ends(&d.look.panes[1]) {
-                        for under in [e, over(e, p.hover)] {
+                        for under in [sheet, tile, p.window] {
+                            ok("text of a button", p.text, p.button_hover.on(under), 4.5);
+                        }
+                        for under in [e, p.hover.on(e)] {
                             ok("menu text", p.text, under, 4.5);
                             ok("menu arrow", p.weak, under, 2.95);
                             p.icons.into_iter().chain([p.solid]).for_each(|c| ok("menu icon", c, under, 2.95));
@@ -368,7 +409,7 @@ mod tests {
     #[test]
     fn grain_does_not_make_it_solid() {
         for g in READY.map(|r| r.2) {
-            let cover = |grain| dress(&Glass { grain, ..g }, &palette(true, 0), 214.0, 1.0).look.panes[0].cover;
+            let cover = |grain| dress(&Glass { grain, ..g }, &palette(true, 0), 1.0).look.panes[0].cover;
             assert!((1..=100).all(|n| cover(n) - cover(n - 1) < 0.03), "{g:?}");
         }
     }
@@ -377,14 +418,14 @@ mod tests {
     fn the_opacity_goes_from_as_clear_as_can_be_read_to_solid() {
         for dark in [true, false] {
             let own = palette(dark, 0);
-            let at = |opacity| dress(&Glass { opacity, ..STANDARD }, &own, 214.0, 1.0);
-            let covers: Vec<[f32; 2]> = (0..=100).map(|o| at(o)).map(|d| [d.look.panes[0].cover, d.look.panes[1].cover]).collect();
-            assert!(covers.windows(2).all(|c| c[0][0] < c[1][0] && c[0][1] <= c[1][1]) && covers[0][0] < 0.6);
+            let at = |opacity| dress(&Glass { opacity, ..STANDARD }, &own, 1.0);
+            let covers: Vec<[f32; 2]> = (0..=100).map(|o| at(o)).map(|d| [d.look.panes[0].cover, d.palette.panel.a() as f32 / 255.0]).collect();
+            assert!(covers.windows(2).all(|c| c[0][0] <= c[1][0] && c[0][1] <= c[1][1]) && covers[0][0] < 0.6 && covers[0][1] < 0.6);
             let solid = at(100);
             assert_eq!(covers[100], [1.0, 1.0]);
-            assert_eq!(shown(&solid.look.panes[0]), [own.panel; 2]);
-            assert_eq!(shown(&solid.look.panes[1]), [own.bg; 2]);
-            assert!(solid.palette.tile == own.tile && solid.palette.text == own.text && solid.palette.weak == own.weak);
+            assert_eq!(shown(&solid.look.panes[0]), [own.bg; 2]);
+            let p = solid.palette;
+            assert!([(p.panel, own.panel), (p.tile, own.tile), (p.field, own.field), (p.button, own.button), (p.hover, own.hover), (p.edge, own.edge), (p.text, own.text), (p.weak, own.weak)].iter().all(|(is, was)| is == was));
         }
     }
 

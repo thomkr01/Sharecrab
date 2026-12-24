@@ -114,7 +114,7 @@ impl RenderOnce for Picker {
         let says = if st.read(cx).start.is_none() { "More colours: a colour wheel, opacity, hex, RGB or HSL, and your recent and favourite colours" } else { "" };
         let p = pal();
         let circle = if self.swatch {
-            let edge = if contrast(self.color, p.tile) < 1.3 { p.weak } else { p.sep };
+            let edge = if contrast(self.color, p.tile.on(p.window)) < 1.3 { p.weak } else { p.sep };
             div().id("circle").size(px(30.0)).rounded(px(7.0)).border_1().border_color(edge).bg(self.color).cursor_pointer().hover(move |d| d.border_color(p.text)).tip("Change this colour")
         } else {
             div().id("circle").size(px(22.0)).tip(says).child(pad(

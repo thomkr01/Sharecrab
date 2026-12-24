@@ -41,15 +41,13 @@ fn a_pane_softens_and_tones_what_is_behind_it() {
             let wanted = pane.over(c.map(|v| v as f32 / 255.0)).map(|v| (v * 255.0).round() as i32);
             assert!(near(is.get_pixel(100, 50), wanted), "{c:?} {even}: {:?}, not {wanted:?}", is.get_pixel(100, 50));
         }
-        // The ready-made glasses too, on both of their panes.
+        // The ready-made glasses too.
         for (id, _, g) in super::READY {
             for dark in [true, false] {
-                let mut look = super::dress(&Glass { grain: 0, ..g }, &crate::icons::palette(dark, 0), 214.0, 1.0).look;
+                let look = super::dress(&Glass { grain: 0, ..g }, &crate::icons::palette(dark, 0), 1.0).look;
                 let is = sample.picture(&look, (900, 600)).unwrap();
-                for (pane, at) in look.panes.drain(..).zip([(560, 300), (110, 300)]) {
-                    let wanted = pane.over(c.map(|v| v as f32 / 255.0)).map(|v| (v * 255.0).round() as i32);
-                    assert!(near(is.get_pixel(at.0, at.1), wanted), "{id} {dark} {c:?}: {:?}, not {wanted:?}", is.get_pixel(at.0, at.1));
-                }
+                let wanted = look.panes[0].over(c.map(|v| v as f32 / 255.0)).map(|v| (v * 255.0).round() as i32);
+                assert!(near(is.get_pixel(450, 300), wanted), "{id} {dark} {c:?}: {:?}, not {wanted:?}", is.get_pixel(450, 300));
             }
         }
         // The grain is fine and stays small.

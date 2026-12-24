@@ -290,11 +290,6 @@ fn colour(i: usize, pal: &Palette) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
-}
-
 // ---------------------------------------------------------------- diagrams
 
 /// Which part of a diagram is at a point.
@@ -349,7 +344,7 @@ fn time_chart(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, names:
         for (i, v) in vals.iter().enumerate().filter(|v| *v.1 > 0.0) {
             let half = (w * 0.36).min(24.0);
             let r = Rect::from_min_max(Pos2::new(x(i) - half, y(*v).min(plot.bottom() - 2.0)), Pos2::new(x(i) + half, plot.bottom()));
-            let c = if hover == Some(i) { mix(pal.accent, pal.text, 0.35) } else { pal.accent };
+            let c = if hover == Some(i) { pal.accent.towards(pal.text, 0.35) } else { pal.accent };
             let round = px(3.0f32.min(r.height()));
             let corners = Corners { top_left: round, top_right: round, ..Default::default() };
             b.window.paint_quad(quad(Bounds::from(r), corners, c, px(0.0), Color32::TRANSPARENT, BorderStyle::Solid));
@@ -557,7 +552,7 @@ pub fn pick(id: impl Into<ElementId>, on: bool, text: impl Into<SharedString>, a
 }
 
 fn heat(v: f64, max: f64, pal: &Palette) -> Color32 {
-    if v <= 0.0 { pal.tile } else { mix(pal.tile, pal.accent, 0.22 + 0.78 * (v / max.max(1e-9)).sqrt() as f32) }
+    if v <= 0.0 { pal.tile } else { pal.tile.towards(pal.accent, 0.22 + 0.78 * (v / max.max(1e-9)).sqrt() as f32) }
 }
 
 const CARD_H: f32 = 52.0;
@@ -982,7 +977,7 @@ impl View {
 
     fn card(&self, c: Chart, d: &Rc<Drawing>, w: f32, h: f32) -> AnyElement {
         let p = pal();
-        let inside = Palette { bg: p.tile, tile: mix(p.tile, p.text, 0.08), hover: mix(p.tile, p.text, 0.05), sep: mix(p.tile, p.text, 0.12), ..p };
+        let inside = Palette { bg: p.tile, tile: p.tile.towards(p.text, 0.08), hover: p.tile.towards(p.text, 0.05), sep: p.tile.towards(p.text, 0.12), ..p };
         // Pointing at a diagram shows its pin and hide buttons; a pinned one always its pin.
         let pinned = self.choice.pinned.contains(&c.id());
         let over = self.pointer.card.get() == Some(c);

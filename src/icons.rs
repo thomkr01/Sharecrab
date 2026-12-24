@@ -4720,6 +4720,18 @@ pub mod geo {
         pub fn lerp_to_gamma(&self, o: Color32, t: f32) -> Color32 {
             Color32(std::array::from_fn(|i| (self.0[i] as f32 + (o.0[i] as f32 - self.0[i] as f32) * t).round() as u8))
         }
+        /// Part of the way to another colour, both see-through or not: what lies under them goes the same way.
+        pub fn towards(self, o: Color32, t: f32) -> Color32 {
+            let (here, there) = (self.a() as f32 * (1.0 - t), o.a() as f32 * t);
+            let all = here + there;
+            let [r, g, b, _] = self.lerp_to_gamma(o, if all > 0.0 { there / all } else { t }).0;
+            Color32([r, g, b, all.round() as u8])
+        }
+        /// What is seen where this lies on a solid colour.
+        pub fn on(self, under: Color32) -> Color32 {
+            let [r, g, b, a] = self.0;
+            under.lerp_to_gamma(Color32::from_rgb(r, g, b), a as f32 / 255.0)
+        }
     }
     impl From<Color32> for gpui::Hsla {
         fn from(c: Color32) -> gpui::Hsla {

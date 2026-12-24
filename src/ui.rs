@@ -26,9 +26,6 @@ use std::time::{Duration, Instant};
 
 pub const MENU_WIDTH: f32 = 205.0;
 
-/// With glass, the menu is a pane of its own with space around it.
-const GLASS_MENU: f32 = MENU_WIDTH + 14.0;
-
 /// The menu's width as last laid out, in pixels.
 pub static MENU_SHOWN_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -458,7 +455,7 @@ impl App {
     /// the window in, while the glass is there; none: it is solid. (Pictures of the app are too.)
     fn glass_behind(&mut self, s: &Settings, window: &mut Window) -> Option<crate::glass::Dress> {
         use crate::glass;
-        let dress = (s.glass && self.no_glass.is_none() && self.shot.is_none()).then(|| glass::dress(&glass::in_use(s).drawn(), &palette(glass::dark(s), theme()), GLASS_MENU - 5.0, window.scale_factor()));
+        let dress = (s.glass && self.no_glass.is_none() && self.shot.is_none()).then(|| glass::dress(&glass::in_use(s).drawn(), &palette(glass::dark(s), theme()), window.scale_factor()));
         self.glass.take_if(|g| !g.is_of(window));
         match (&mut self.glass, &dress) {
             (Some(live), Some(d)) => live.look(d.look.clone()),
@@ -484,9 +481,9 @@ impl App {
         dress.filter(|_| on)
     }
 
-    /// How wide the menu is now, with the space around it.
-    fn menu_width(&self) -> f32 {
-        if self.on_glass { GLASS_MENU } else { MENU_WIDTH }
+    /// How much of the window's width lies beside the page: the menu, and the glass around the sheet.
+    fn beside_page(&self) -> f32 {
+        MENU_WIDTH + if self.on_glass { SPACE_M + 2.0 } else { 0.0 }
     }
 
     /// Whether the main window is dark: its glass can be other than Sharecrab.
@@ -555,7 +552,8 @@ impl Render for App {
         self.look_for_installed();
         let s = self.shared.settings();
         let glass = self.glass_behind(&s, window);
-        let panes = glass.as_ref().and_then(|g| crate::glass::panes(&g.look, window.scale_factor(), 0.0));
+        let panes = glass.as_ref().and_then(|g| crate::glass::panes(&g.look, 0.0));
+        let round = glass.as_ref().map(|g| g.round);
         let lent = glass.map(|g| lend(g.palette, s.dark_theme));
         let glass = lent.is_some();
         let p = pal();
@@ -618,17 +616,30 @@ impl Render for App {
                 div()
                     .relative()
                     .flex_none()
-                    .w(px(self.menu_width()))
+                    .w(px(MENU_WIDTH))
                     .h_full()
                     .child(
                         div()
                             .size_full()
-                            .map(|d| if glass { d.pl(px(SPACE_XXL)).pr(px(7.0)).py(px(SPACE_XXL)) } else { d.bg(p.bg).border_r_1().border_color(p.edge).pl(px(SPACE_S)).pr(px(1.0)).py(px(SPACE_M)) })
+                            // (On glass, its first row is level with the page's, below the sheet's line.)
+                            .map(|d| if glass { d.pl(px(SPACE_M)).pr(px(SPACE_M)).pt(px(SPACE_S + 1.0)).pb(px(SPACE_M)) } else { d.bg(p.bg).border_r_1().border_color(p.edge).pl(px(SPACE_S)).pr(px(1.0)).py(px(SPACE_M)) })
                             .child(menu),
                     )
                     .child(measure.absolute().inset_0()),
             )
-            .child(div().flex_1().min_w_0().h_full().when(!glass, |d| d.bg(p.panel)).pl(px(SPACE_M)).pr(px(SPACE_XS)).pt(px(SPACE_M)).pb(px(SPACE_XS)).child(central))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .bg(p.panel)
+                    // On glass, the page is a sheet with the glass around it.
+                    .when_some(round, |d, round| d.mr(px(SPACE_M)).mb(px(SPACE_M)).rounded(px(round)).border_1().border_color(p.edge))
+                    .pl(px(SPACE_M))
+                    .pr(px(SPACE_XS))
+                    .pt(px(SPACE_M))
+                    .pb(px(SPACE_XS))
+                    .child(central),
+            )
             .children(dialogs)
             .child(toasts)
             .children(lent);

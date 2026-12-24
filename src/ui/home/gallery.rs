@@ -53,7 +53,7 @@ impl App {
         let found = self.found(cx);
         self.thumbs.sharp = s.sharp_gallery;
         // Beside the menu, without the page's edges and the scroll bar.
-        let room = f32::from(window.viewport_size().width) - self.menu_width() - 24.0;
+        let room = f32::from(window.viewport_size().width) - self.beside_page() - 24.0;
         let w = tile_width(room);
         let n = self.counted(found.len());
         let bar = wrap()

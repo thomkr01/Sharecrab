@@ -37,8 +37,8 @@ pub fn only_tone() -> bool {
 }
 
 /// What the window itself draws of the glass: the tone, where the blur is the desktop's.
-pub fn panes(look: &Look, scale: f32, round: f32) -> Option<AnyElement> {
-    only_tone().then(|| tone::panes(look, scale, round)).flatten()
+pub fn panes(look: &Look, round: f32) -> Option<AnyElement> {
+    only_tone().then(|| tone::panes(look, round)).flatten()
 }
 
 /// What the thread that watches the desktop and the window's own thread tell each other.
