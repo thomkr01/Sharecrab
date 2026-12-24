@@ -54,14 +54,14 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
     let keys: Vec<u32> = std::iter::once(0).chain(KEYS.iter().copied()).collect();
     let key_names: Vec<SharedString> = keys.iter().map(|k| if *k == 0 { "None".into() } else { settings::key_name(*k).into() }).collect();
     // Drawn as columns, each as wide as its widest.
-    let mut columns: [Div; 8] = std::array::from_fn(|i| if i < 7 { col().flex_none() } else { col().flex_1().min_w(px(100.0)) });
+    let mut columns: [Div; 7] = std::array::from_fn(|_| col().flex_none());
     for (i, (hk, same)) in s.hotkeys.iter().zip(repeats(&s.hotkeys)).enumerate() {
         let action = dropdown(format!("hotkey-action-{i}"), actions.iter().map(|a| a.label()), actions.iter().position(|a| *a == hk.action), at(cx, i, |h, k: usize| h.action = offered()[k])).width(200.0).says(hk.action.label());
         let values = keys.clone();
         let named = if hk.key == 0 { "None".into() } else { settings::key_name(hk.key) };
         let key = dropdown(format!("hotkey-key-{i}"), key_names.clone(), keys.iter().position(|k| *k == hk.key), at(cx, i, move |h, k: usize| h.key = values[k])).width(110.0).says(named);
         let remove = btn("✖").id(("hotkey-remove", i)).tip("Remove").click(App::on(cx, move |app, _, cx| app.edit(cx, |s| if i < s.hotkeys.len() { s.hotkeys.remove(i); })));
-        let clash = same.map(|first| format!("⚠ Same keys as \"{}\"", s.hotkeys[first].action.label())).unwrap_or_default();
+        let clash = same.map(|first| format!("⚠ Same keys as \"{}\"", s.hotkeys[first].action.label()));
         let cells = [
             setsearch::setting(hk.action.label(), "", div().relative().child(action)).into_any_element(),
             check(("ctrl", i), hk.ctrl, "Ctrl", at(cx, i, |h, v| h.ctrl = v)).into_any_element(),
@@ -70,12 +70,16 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
             check(("win", i), hk.win, words::SUPER, at(cx, i, |h, v| h.win = v)).into_any_element(),
             key.into_any_element(),
             remove.into_any_element(),
-            div().id(("hotkey-same", i)).text_size(px(NOTE_SIZE)).line_height(px(13.0)).children(same.is_some().then(|| label(&clash, pal().red))).tip(clash).into_any_element(),
         ];
         columns = std::array::from_fn({
             let mut pairs = columns.into_iter().zip(cells);
             move |_| pairs.next().map(|(c, cell)| c.child(div().h(px(26.0)).flex().flex_col().justify_center().child(cell))).unwrap_or_else(div)
         });
+        // Under the row, over all its columns.
+        if let Some(clash) = clash {
+            let mut says = Some(label(&clash, pal().red).absolute().left_0().whitespace_nowrap());
+            columns = columns.map(|c| c.child(div().relative().h(px(13.0)).text_size(px(NOTE_SIZE)).line_height(px(13.0)).children(says.take())));
+        }
     }
     // A new row starts without keys, so it never clashes with one that already works.
     let add = App::on(cx, |app, _, cx| app.edit(cx, |s| s.hotkeys.push(Hotkey { action: Action::ActiveMonitor, ctrl: false, alt: false, shift: false, win: false, key: 0 })));
