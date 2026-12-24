@@ -25,6 +25,7 @@ rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+fast_image_resize = { version = "6.2.0", features = ["only_u8x4"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }

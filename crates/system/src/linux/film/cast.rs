@@ -290,6 +290,16 @@ impl Cast {
         Ok(Some(state.newest()?.size))
     }
 
+    /// A part of the newest picture as the desktop sent it, blue first. A pointer that is drawn here isn't
+    /// in it.
+    pub fn bare(&self, part: Place) -> Result<Vec<u8>> {
+        let stride = part.width as usize * 4;
+        let mut dots = vec![0; stride * part.height as usize];
+        let state = self.shown.state();
+        state.newest()?.memory().copy(part, &mut dots, stride)?;
+        Ok(dots)
+    }
+
     /// The whole newest picture.
     pub fn picture(&self) -> Result<RgbaImage> {
         self.shown.state().picture()

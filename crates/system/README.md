@@ -219,8 +219,10 @@ on only while `read()` runs.
   each new place of the pointer. Without our extension, `around` only tells the screen with
   the pointer. `ring` cannot do anything there.
 - GNOME draws a filmed window with the scale of its screen rounded up, but tells the size
-  without that. `film/window.rs` corrects it, also for the pointer. The film keeps the scale that
-  it began with, so a window that goes to a screen with another scale can be cut off.
+  without that. `film/steady.rs` corrects it, also for the pointer, and the film keeps the scale
+  that it began with. A window from the list of GNOME can still be cut off: if it is wider than
+  half of a coarse screen and goes to one with twice the scale, GNOME sends only a part of it.
+  If it is maximized as it goes there or comes back, nothing tells its scale, and its size can be wrong.
 - A window that the person chose in the list of the desktop has no name and no place.
 - Wayland does not tell that a mouse button is held in another window. The ring then
   stays as it is.

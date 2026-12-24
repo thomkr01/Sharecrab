@@ -6,13 +6,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use ashpd::desktop::screencast::CursorMode;
 use image::RgbaImage;
 
-use super::{Film, Pointer, Reads, cast::Cast, copy, x11};
+use super::{Film, Pointer, Reads, copy, steady::Steady, x11};
 use crate::{
-    Place, Screen, Seen,
-    system::{Session, alone, around, cast, gnome, pixels, screens, session, sway},
+    Place, Seen,
+    system::{Session, alone, around, cast, gnome, pixels, session, sway},
 };
 
 /// The film of a window as it began. The window can move, and one that gets smaller leaves black.
@@ -74,71 +73,21 @@ pub fn of_window(seen: &Seen, place: Place, pointer: Pointer) -> Result<Option<F
 
 /// GNOME's film of a window shows all that its program draws, also its own shadow.
 fn on_gnome(id: &str, pointer: Pointer) -> Result<Filmed> {
-    let draws = pointer.drawn && uneven();
-    let mode = if pointer.drawn && !draws {
-        gnome::Pointer::Drawn
-    } else {
-        gnome::Pointer::Hidden
-    };
-    // (As with the screens, a film that also tells the pointer has fewer pictures.)
-    let pointing = (pointer.told || draws).then(|| gnome::film(id, gnome::Pointer::Told));
-    let pointing = pointing.transpose().unwrap_or_else(|error| {
-        log::warn!("no place of the pointer: {error:#}");
-        None
-    });
-    let mut film = Cast::of_window(gnome::film(id, mode)?, pointing, draws)?;
-    let whole = now(&mut film)?;
-    let all = part_with(&whole, 1).context("the window shows nothing")?;
-    let told = film.told().unwrap_or(whole.dimensions());
-    let finer = finer(told, all, &scales()?);
-    film.set_finer(finer);
-    let gnome::Room { place, drawn } = gnome::room(id)?;
-    // GNOME draws a window with a whole number of pixels for a unit.
-    let scale = f64::from(told.0) * finer / f64::from(drawn.width.max(1));
-    let scale = scale.round().max(1.) as i32;
+    let (film, gnome::Room { place, drawn }, scale) = Steady::of_window(id, pointer)?;
     let corner = ((place.x - drawn.x) * scale, (place.y - drawn.y) * scale);
+    let (width, height) = film.size();
     let long = |units: u32, all: u32, from: i32| {
         (units * scale as u32).min(all.saturating_sub(from.max(0) as u32))
     };
     let size = (
-        long(place.width, whole.width(), corner.0),
-        long(place.height, whole.height(), corner.1),
+        long(place.width, width, corner.0),
+        long(place.height, height, corner.1),
     );
     Ok(Filmed {
         film: Box::new(Own { film, corner }),
         size,
         place: Some(place),
     })
-}
-
-fn scales() -> Result<Vec<f64>> {
-    Ok(screens::list()?.iter().map(Screen::scale).collect())
-}
-
-/// Whether GNOME can tell a wrong size for a window, and draws the pointer at a wrong place in its film.
-fn uneven() -> bool {
-    let scales = scales().unwrap_or_default();
-    let uneven = |scale: &f64| scale.fract() != 0. || *scale != scales[0];
-    gnome::is_here() && scales.iter().any(uneven)
-}
-
-/// How much finer the picture of a window is than the size that GNOME `told`. `all` is what the window
-/// fills, but for what is quite clear at its edges. GNOME draws many windows with the scale of their
-/// screen rounded up, and tells the size of what their programs drew.
-fn finer(told: (u32, u32), all: Place, scales: &[f64]) -> f64 {
-    let finest = scales.iter().copied().fold(1., f64::max).ceil();
-    let can_be = scales.iter().flat_map(|scale| {
-        let drawn = scale.ceil();
-        [drawn, drawn / scale, drawn / finest]
-    });
-    let off = |finer: f64| {
-        let off = |told: u32, end: i32| (f64::from(told) * finer - f64::from(end)).abs();
-        off(told.0, all.x + all.width as i32) + off(told.1, all.y + all.height as i32)
-    };
-    can_be.fold(
-        1.,
-        |best, one| if off(one) < off(best) { one } else { best },
-    )
 }
 
 /// Whether the desktop has a list of its own, where the person chooses a window for a film.
@@ -150,17 +99,8 @@ pub fn can_choose() -> bool {
 /// Films the window that the person chooses in the desktop's own list. (This film doesn't tell where the
 /// pointer is: the desktop would ask once more for that.)
 pub fn chosen(pointer: bool, called_off: &AtomicBool) -> Result<Filmed> {
-    let draws = pointer && uneven();
-    let mode = match (pointer, draws) {
-        (_, true) => CursorMode::METADATA,
-        (true, _) => CursorMode::EMBEDDED,
-        _ => CursorMode::HIDDEN,
-    };
-    let mut film = Cast::of_window(cast::choose(mode, called_off)?, None, draws)?;
-    let whole = now(&mut film)?;
-    if let (Some(told), Some(all)) = (film.told(), part_with(&whole, 1)) {
-        film.set_finer(finer(told, all, &scales()?));
-    }
+    let film = Steady::chosen(pointer, called_off)?;
+    let whole = film.bare()?;
     let part = without_shadow(&whole);
     Ok(Filmed {
         film: Box::new(Own {
@@ -173,7 +113,7 @@ pub fn chosen(pointer: bool, called_off: &AtomicBool) -> Result<Filmed> {
 }
 
 /// How solid a pixel of a window is at least. A shadow is less.
-const SOLID: u8 = 128;
+pub(super) const SOLID: u8 = 128;
 /// No shadow is wider, on a screen with a scale of 2.
 const WIDEST_SHADOW: i32 = 200;
 
@@ -206,7 +146,7 @@ fn without_shadow(picture: &RgbaImage) -> Place {
 }
 
 /// The smallest part of the picture with all pixels that are at least this solid.
-fn part_with(picture: &RgbaImage, solid: u8) -> Option<Place> {
+pub(super) fn part_with(picture: &RgbaImage, solid: u8) -> Option<Place> {
     let dots = picture.enumerate_pixels();
     let dots = dots.filter(|(.., dot)| dot[3] >= solid);
     let dots = dots.map(|(x, y, _)| (x, y, x + 1, y + 1));
@@ -285,6 +225,11 @@ fn read(film: &mut dyn Film, (width, height): (u32, u32)) -> Result<RgbaImage> {
 
 /// A film that has a size of its own, and changes it.
 pub trait Changing: Film {
+    /// Makes sure that the size is the one of the newest picture.
+    fn renew(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     fn size(&self) -> (u32, u32);
 }
 
@@ -300,6 +245,7 @@ impl<F: Changing> Film for Own<F> {
     }
 
     fn hold(&mut self, part: Place, then: Reads) -> Result<()> {
+        self.film.renew()?;
         let (left, top) = self.corner;
         let in_film = |part: Place| Place {
             x: part.x + left,
@@ -351,32 +297,6 @@ fn black(part: Place, into: &mut [u8], stride: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_told_size_of_a_window_is_put_right() {
-        // What GNOME told, where the window ends in the picture, and the scales of the screens.
-        let cases: [(_, _, &[f64], f64); 6] = [
-            ((628, 429), (624, 425), &[1.], 1.),
-            ((1256, 858), (1250, 852), &[2., 1.], 1.),
-            ((785, 536), (1250, 852), &[1.25, 1.], 1.6),
-            ((1047, 715), (1250, 852), &[4. / 3., 5. / 3.], 1.2),
-            // One for X11, on the coarser screen.
-            ((400, 288), (200, 144), &[2., 1.], 0.5),
-            ((200, 144), (400, 288), &[2., 1.], 2.),
-        ];
-        for (told, (width, height), scales, wanted) in cases {
-            let all = Place {
-                x: 0,
-                y: 0,
-                width,
-                height,
-            };
-            assert!(
-                (finer(told, all, scales) - wanted).abs() < 0.001,
-                "{told:?}"
-            );
-        }
-    }
 
     /// A film of 3 x 2 dots, each with its own number.
     struct Dots;

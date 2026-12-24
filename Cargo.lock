@@ -4817,6 +4817,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "dirs 7.0.0",
+ "fast_image_resize",
  "flate2",
  "futures-lite",
  "image",

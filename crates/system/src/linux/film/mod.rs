@@ -19,6 +19,7 @@ use crate::{Can, Place, Screen};
 pub mod cast;
 pub mod copy;
 mod mouse;
+mod steady;
 pub mod window;
 pub mod x11;
 
