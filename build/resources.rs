@@ -1,4 +1,4 @@
-//! What Windows shows of a program file: its name, version and icon. For the program and its setup.
+//! What a program file for Windows needs: its name, version, icon and C library. For the program and its setup.
 
 /// (`more`: other resources.)
 pub fn add(name: &str, file: &str, icon: &str, more: &str) {
@@ -42,4 +42,15 @@ pub fn add(name: &str, file: &str, icon: &str, more: &str) {
         .set("OriginalFilename", file)
         .append_rc_content(more);
     res.compile().expect("Failed to embed the required Windows manifest and resources");
+    runtime();
+}
+
+/// A new Windows comes without Microsoft's C++ runtime (VCRUNTIME140.dll): the program holds that part itself.
+/// The rest of the C library (ucrt) belongs to Windows 10 and 11.
+fn runtime() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        for word in ["/NODEFAULTLIB:msvcrt.lib", "/NODEFAULTLIB:vcruntime.lib", "/NODEFAULTLIB:libucrt.lib", "/DEFAULTLIB:libcmt.lib", "/DEFAULTLIB:libvcruntime.lib", "/DEFAULTLIB:ucrt.lib"] {
+            println!("cargo:rustc-link-arg-bins={word}");
+        }
+    }
 }
