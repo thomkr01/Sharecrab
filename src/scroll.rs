@@ -509,6 +509,8 @@ impl Stitch {
         };
         self.missed = None;
         if dy == 0 {
+            // (The scroll bar can have moved. The next picture is compared with this one, also there.)
+            self.last = next;
             return Some(0);
         }
         self.place(next, hashes, (top, bottom), dy);
@@ -1065,5 +1067,14 @@ mod tests {
         let moved = s.add(shot(180, 200));
         let told = s.look_around(shot(120, 320), 60);
         assert!(told.is_none() || s.beyond() == (120, 0), "joined at {:?}: {moved:?}, then {told:?}", s.beyond());
+    }
+
+    /// The scroll bar at the edge moves while the area itself is even: the page is still seen to rest.
+    #[test]
+    fn a_moving_scroll_bar_does_not_hide_that_the_page_rests() {
+        let shot = |bar: u32| RgbaImage::from_fn(300, 100, |x, y| image::Rgba([if x > 290 && y / 10 == bar { 90 } else { 255 }, 255, 255, 255]));
+        let mut s = Stitch::new(shot(1));
+        assert_eq!(s.add(shot(2)), Some(0));
+        assert!(s.last() == &shot(2));
     }
 }
