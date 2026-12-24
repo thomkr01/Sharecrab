@@ -90,7 +90,7 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, m
     if let Some(e) = err {
         return Err(e);
     }
-    let all = mf::duration(from).unwrap_or(0);
+    let all = self::length(from).map_or(0, |t| (t * S) as i64);
     let length = parts.iter().map(|&(from, to, _)| to.min(all) - from).filter(|&part| part > 0).sum::<i64>() - first.unwrap_or(0);
     // (Its length can be missing, or wrong.)
     Ok(if length > last { length } else { last + step })

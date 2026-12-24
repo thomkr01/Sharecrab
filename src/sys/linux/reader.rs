@@ -842,19 +842,16 @@ pub fn facts(path: &Path) -> Option<Facts> {
     let info = reader.media_info();
     let said = info.time_base.zip(info.duration).map(|(clock, long)| time_of(clock, Timestamp::new(long.get() as i64))).filter(|l| *l > 0);
     let mut times = Vec::new();
-    let mut end = 0;
-    // (Files that a browser recorded don't say how long they are.)
-    while said.is_none() || times.len() < 200 {
+    while times.len() < 200 {
         let Ok(Some(p)) = reader.next_packet() else { break };
         let Some((id, clock, pictures)) = clocks.iter().find(|c| c.0 == p.track_id) else { continue };
-        let at = time_of(*clock, p.pts);
-        end = end.max(at + time_of(*clock, Timestamp::new(p.dur.get() as i64)));
-        if *pictures && times.len() < 200 && clocks.iter().find(|c| c.2).is_some_and(|c| c.0 == *id) {
-            times.push(at);
+        if *pictures && clocks.iter().find(|c| c.2).is_some_and(|c| c.0 == *id) {
+            times.push(time_of(*clock, p.pts));
         }
     }
     times.sort_unstable();
-    let length = said.unwrap_or(end);
+    // (Files that a browser recorded don't say how long they are.)
+    let length = said.or_else(|| crate::matroska::length(path).map(|l| (l * SECOND as f64) as i64)).unwrap_or(0);
     // (Times are whole milliseconds there: the mean of many is closer.)
     let common = most(times.windows(2).map(|t| t[1] - t[0]));
     let like: Vec<i64> = common.map(|c| times.windows(2).map(|t| t[1] - t[0]).filter(|d| (d - c).abs() <= 10_000).collect()).unwrap_or_default();
