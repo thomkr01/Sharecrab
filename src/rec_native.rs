@@ -2697,6 +2697,8 @@ struct Duplicator {
     /// capture also asks while nothing moves, and then Windows gives no new one.
     keep_until: Option<Instant>,
     whole: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
+    /// A picture came since the screen was opened. (Before it, Windows can give an empty one.)
+    seen: bool,
 }
 
 /// Screenshots asked of a screen reader that runs (a recording): Windows lets a program read each
@@ -2744,7 +2746,8 @@ fn ask_reader(screen: Rect, part: Rect, wait: Duration, look: (HdrMode, bool)) -
 /// Where the pictures come from.
 #[cfg(windows)]
 enum Source {
-    Screen(windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication, windows::Win32::Graphics::Dxgi::IDXGIOutput1),
+    /// (None: it couldn't be opened again.)
+    Screen(Option<windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication>, windows::Win32::Graphics::Dxgi::IDXGIOutput1),
     Window(WindowPictures),
 }
 
@@ -2930,7 +2933,7 @@ impl Duplicator {
         };
         let mut staging: Option<ID3D11Texture2D> = None;
         unsafe { device.CreateTexture2D(&sd, None, Some(&mut staging)).ok()? };
-        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None })
+        Some(Duplicator { from, device, ctx, latest, staging: staging?, origin, area, meta: Vec::new(), pointer: None, has_copy: false, hdr: HdrMode::default(), game: false, screen_hdr, painter: None, screen: None, keep_until: None, whole: None, seen: false })
     }
 
     fn is_window(&self) -> bool {
@@ -3023,7 +3026,7 @@ impl Duplicator {
                     let output1: IDXGIOutput1 = output.cast().ok()?;
                     let (dup, screen_hdr) = open_screen(&output1, &device)?;
                     let rel = Rect { x: area.x - mon.x, y: area.y - mon.y, w: area.w, h: area.h };
-                    let mut d = Self::with(Source::Screen(dup, output1), device, ctx, (area.x, area.y), rel, screen_hdr)?;
+                    let mut d = Self::with(Source::Screen(Some(dup), output1), device, ctx, (area.x, area.y), rel, screen_hdr)?;
                     d.screen = Some(mon);
                     if let Ok(mut r) = READING.lock() {
                         r.push(mon);
@@ -3043,7 +3046,7 @@ impl Duplicator {
         use windows::Win32::Graphics::Direct3D11::*;
         use windows::Win32::Graphics::Dxgi::*;
         let Source::Screen(dup, _) = &self.from else { return Some(self.poll_window(cursor)) };
-        let dup = dup.clone();
+        let dup = dup.clone()?;
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
@@ -3063,13 +3066,27 @@ impl Duplicator {
                     if let (Some(whole), Some(screen)) = (self.whole.clone(), self.screen) {
                         self.answer_asks(&whole, screen);
                     }
+                    if self.whole.is_none() && self.seen && self.asked() {
+                        // A screen that is opened again gives its picture, however still it is. (A
+                        // screenshot can have it open for a moment. `seen` is false then: only once.)
+                        drop(dup);
+                        for _ in 0..10 {
+                            let open = self.reopen();
+                            std::thread::sleep(Duration::from_millis(10));
+                            if open {
+                                break;
+                            }
+                        }
+                        return self.poll(cursor);
+                    }
                     return Some(false);
                 }
                 Err(_) => return None,
             }
             let tex = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok());
             self.note_asks();
-            if let (Some(tex), Some(screen)) = (&tex, self.screen) {
+            self.seen |= info.LastPresentTime != 0;
+            if let (Some(tex), Some(screen), true) = (&tex, self.screen, self.seen) {
                 self.answer_asks(tex, screen);
                 self.keep_whole(tex);
             }
@@ -3205,11 +3222,13 @@ impl Duplicator {
     /// Windows security prompt...), on the same device. False while it still can't.
     fn reopen(&mut self) -> bool {
         let Source::Screen(dup, output) = &mut self.from else { return false };
+        // (Windows opens a screen only once for a program.)
+        *dup = None;
+        (self.whole, self.seen) = (None, false);
         match unsafe { open_screen(output, &self.device) } {
             Some((new, hdr)) => {
-                *dup = new;
+                *dup = Some(new);
                 self.screen_hdr = hdr;
-                self.whole = None;
                 true
             }
             None => false,
@@ -3721,6 +3740,7 @@ impl Direct {
 
     /// While no pictures are taken: only give screenshots theirs.
     fn answer(&mut self) {
+        self.d.note_asks();
         if self.d.asked() && self.d.poll(self.cursor).is_none() {
             self.d.reopen();
         }
@@ -3839,8 +3859,11 @@ fn capture_loop(
         pace.wait();
         if clock.paused() {
             last_taken = None;
-            if let Some(d) = dupe.as_mut().filter(|d| d.asked()) {
-                d.poll(cursor);
+            if let Some(d) = dupe.as_mut() {
+                d.note_asks();
+                if d.asked() {
+                    d.poll(cursor);
+                }
             }
             continue;
         }
@@ -4458,44 +4481,45 @@ pub mod tests {
         }
     }
 
-    /// A scrolling capture during a recording asks again and again, also while the page rests and
-    /// Windows gives no new picture: each answer comes at once.
+    /// Screenshots during a recording, outside of the recorded area, while nothing moves and Windows
+    /// gives no new picture: each comes at once, also the first, and shows the screen.
     #[test]
     fn still_screen_during_a_recording() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::*;
         if crate::capture::no_screen("still_screen_during_a_recording") {
             return;
         }
         let _turn = one_at_a_time();
         let m = crate::capture::cursor_monitor();
-        let out = std::env::temp_dir().join(format!("sharecrab-still-{}.mp4", crate::naming::random_u64()));
-        let rec = start(Rect { x: m.x, y: m.y, w: 320, h: 240 }, 30, false, false, out.clone(), 4000, false).unwrap();
-        record(&rec, 200);
-        if !READING.lock().unwrap().contains(&m) {
+        // (A GIF and a video read the screen each in their own way.)
+        for gif in [false, true] {
+            let out = std::env::temp_dir().join(format!("sharecrab-still-{}.{}", crate::naming::random_u64(), if gif { "gif" } else { "mp4" }));
+            let rec = start(Rect { x: m.x, y: m.y, w: 320, h: 240 }, 10, false, false, out.clone(), 4000, gif).unwrap();
+            record(&rec, 200);
+            if !READING.lock().unwrap().contains(&m) {
+                rec.finish().unwrap();
+                let _ = std::fs::remove_file(&out);
+                return not_compared("the driver can't read this screen");
+            }
+            let part = Rect { x: m.x + 400, y: m.y + 100, w: 200, h: 120 };
+            std::thread::sleep(Duration::from_millis(500));
+            let since = Instant::now();
+            let still: Vec<_> = (0..5).map(|_| from_reader(m, part, Duration::from_millis(1500))).collect();
+            let took = since.elapsed();
+            // (Not before: Windows' own copy makes a new picture come.)
+            let mut gdi = crate::capture::GdiGrabber::new(part.w, part.h).unwrap();
+            let shown = gdi.grab(part.x, part.y, false).to_vec();
+            std::thread::sleep(Duration::from_millis(100));
+            let same = shown == gdi.grab(part.x, part.y, false) && still.windows(2).all(|w| w[0] == w[1]) && screen_busy(Some(part)).is_none();
             rec.finish().unwrap();
             let _ = std::fs::remove_file(&out);
-            return not_compared("the driver can't read this screen");
+            assert!(still.iter().all(|s| s.is_some()) && took < Duration::from_secs(1), "{:?} in {took:?}", still.iter().map(|s| s.is_some()).collect::<Vec<_>>());
+            if !same || !hdr_parts(part, HdrMode::Auto, false).is_empty() {
+                return not_compared("it moves, or Windows' copy can't show it");
+            }
+            for px in still.into_iter().flatten() {
+                assert!(px.chunks_exact(4).zip(shown.chunks_exact(4)).all(|(a, b)| a[..3] == b[..3]), "not what is on the screen");
+            }
         }
-        let part = Rect { x: m.x + 400, y: m.y + 100, w: 200, h: 120 };
-        let ask = std::thread::spawn(move || from_reader(m, part, Duration::from_secs(3)));
-        std::thread::sleep(Duration::from_millis(100));
-        // A window that comes makes one new picture.
-        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        let window = unsafe {
-            let w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, class.as_ptr(), std::ptr::null(), WS_POPUP, part.x, part.y, part.w, part.h, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
-            ShowWindow(w, SW_SHOWNOACTIVATE);
-            w
-        };
-        let first = ask.join().unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        let since = Instant::now();
-        let still: Vec<_> = (0..5).map(|_| from_reader(m, part, Duration::from_millis(1500)).is_some()).collect();
-        let took = since.elapsed();
-        unsafe { DestroyWindow(window) };
-        rec.finish().unwrap();
-        let _ = std::fs::remove_file(&out);
-        assert!(first.is_some());
-        assert!(still.iter().all(|s| *s) && took < Duration::from_secs(1), "{still:?} in {took:?}");
     }
 
     /// The same from a screen showing HDR: the part asked for is, to the last bit, what the whole
