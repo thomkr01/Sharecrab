@@ -80,8 +80,9 @@ pub fn uninstall(yes: bool) -> Result<(), String> {
 
 /// `all`: its settings and history too.
 fn remove(all: bool) -> Result<(), String> {
-    // (Another copy that runs isn't removed.)
-    let runs = system::program().is_ok_and(|exe| arguments_of(&exe).iter().any(|args| !crate::viewer::is_viewer(args)));
+    // (Another copy that runs isn't removed. A second question isn't the running Sharecrab.)
+    let is_running = |args: &Vec<_>| !crate::viewer::is_viewer(args) && !args.iter().any(|a| a == "--uninstall");
+    let runs = system::program().is_ok_and(|exe| arguments_of(&exe).iter().any(is_running));
     if runs && !crate::native::end_running() {
         return Err("Sharecrab is still busy, with an upload for example. Close it, then try again.".into());
     }
@@ -156,8 +157,10 @@ impl Render for Leaving {
 pub fn arguments_of(exe: &Path) -> Vec<Vec<std::ffi::OsString>> {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
-    let me = std::process::id().to_string();
-    let programs = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(|p| p.file_name() != *me);
+    let me = std::process::id();
+    // (Only the numbers are programs: "self" and "thread-self" there are this one again.)
+    let is_other = |p: &std::fs::DirEntry| p.file_name().to_str().and_then(|n| n.parse().ok()).is_some_and(|id: u32| id != me);
+    let programs = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(is_other);
     programs
         .filter_map(|p| {
             let runs = std::fs::read_link(p.path().join("exe")).ok()?;
@@ -171,6 +174,26 @@ pub fn arguments_of(exe: &Path) -> Vec<Vec<std::ffi::OsString>> {
             Some(line.strip_suffix(&[0]).unwrap_or(&line).split(|b| *b == 0).skip(1).map(|a| std::ffi::OsString::from_vec(a.to_vec())).collect())
         })
         .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn only_other_programs_are_found() {
+    let mine: Vec<_> = std::env::args_os().skip(1).collect();
+    let me = std::env::current_exe().unwrap();
+    // (Other programs may sleep too, but not this long.)
+    let mut other = std::process::Command::new("/bin/sleep").arg("61.25").spawn().unwrap();
+    let right = || !arguments_of(&me).contains(&mine) && arguments_of(Path::new("/bin/sleep")).contains(&vec!["61.25".into()]);
+    // (A program that is just starting has the name and arguments of the one that starts it, or none yet.)
+    let since = Instant::now();
+    let mut done = right();
+    while !done && since.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+        done = right();
+    }
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(done, "it found itself, or not the other one");
 }
 
 /// Videos other copies play hold nothing here: a running program's file can be replaced.
