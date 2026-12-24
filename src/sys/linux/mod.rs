@@ -34,6 +34,7 @@ pub mod rulerbar;
 pub mod screentest;
 pub mod scrollui;
 pub mod secrets;
+pub mod shutter;
 pub mod toast;
 pub mod toolbar;
 pub mod transcode;

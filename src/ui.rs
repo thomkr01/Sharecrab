@@ -217,6 +217,9 @@ struct CompareRun {
     report: Option<crate::compare::Report>,
 }
 
+/// The size inside the main window at 100 %, before it's changed.
+pub const ROOM: (f32, f32) = (1180.0, 760.0);
+
 /// How the main window opens.
 pub enum Opens {
     Centered,
@@ -224,6 +227,9 @@ pub enum Opens {
     Hidden,
     /// Where it was before an update (x, y, width, height, maximised), and its page.
     At(Vec<f32>, Option<String>),
+    /// Behind the shutter of the setup that installed it.
+    #[cfg(windows)]
+    Under(crate::shutter::Under),
 }
 
 /// What every window starts from: the theme's colours and the text's font and size.
@@ -284,7 +290,7 @@ pub fn start(cx: &mut Cx, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option
         .ok()
         .filter(|_| shot.is_some())
         .and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
-        .unwrap_or((1180.0, 760.0));
+        .unwrap_or(ROOM);
     open(cx, size, shared, rx, shot, opens);
 }
 
@@ -678,10 +684,13 @@ impl Render for App {
             .children(lent);
         let bar = titlebar::Bar::Main { on_glass: glass };
         let all = if self.shot.is_none() { window::framed(crate::APP_NAME, bar, page, window) } else { page.into_any_element() };
-        match panes {
+        let all = match panes {
             Some(panes) => div().relative().size_full().child(panes).child(all).into_any_element(),
             None => all,
-        }
+        };
+        #[cfg(target_os = "linux")]
+        let all = crate::shutter::over(all, window);
+        all
     }
 }
 

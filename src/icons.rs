@@ -556,6 +556,11 @@ pub fn animations_on() -> bool {
 /// The loading animation with its own name (one per place in a window), and whether its turn is over.
 /// Its frames are freed in the first frame it isn't shown.
 pub fn loading_as(key: &'static str, side: f32, done: bool, window: &mut Window, cx: &mut App) -> (Div, bool) {
+    loading_told(key, side, done, None, window, cx)
+}
+
+/// `turn` is told how far it is.
+fn loading_told(key: &'static str, side: f32, done: bool, turn: Option<Rc<Cell<Turn>>>, window: &mut Window, cx: &mut App) -> (Div, bool) {
     let state = window.use_keyed_state(key, cx, |_, cx| {
         cx.on_release(|l: &mut Loading, cx| {
             if let Some(old) = l.picture.take() {
@@ -567,6 +572,9 @@ pub fn loading_as(key: &'static str, side: f32, done: bool, window: &mut Window,
     });
     let over = state.update(cx, |l, _| {
         l.tick(done);
+        if let Some(turn) = turn {
+            turn.set(Turn { at: l.at, then: l.last });
+        }
         l.over()
     });
     if !over {
@@ -715,11 +723,13 @@ pub struct Banner<'a> {
     pub waves: f32,
     /// The C ends its turn and the waves fade out.
     pub done: bool,
+    /// Is told how far the C's turn is, at each picture.
+    pub turn: Option<Rc<Cell<Turn>>>,
 }
 
 impl Default for Banner<'_> {
     fn default() -> Self {
-        Banner { key: "banner", width: 520.0, height: 250.0, corner: 0.0, mark_top: None, title: None, line: None, text_shown: 1.0, progress: None, busy: true, done: false, waves: 1.0 }
+        Banner { key: "banner", width: 520.0, height: 250.0, corner: 0.0, mark_top: None, title: None, line: None, text_shown: 1.0, progress: None, busy: true, done: false, waves: 1.0, turn: None }
     }
 }
 
@@ -731,13 +741,13 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
         made: (usize, u32, u32),
         pictures: Option<(Arc<RenderImage>, Arc<RenderImage>)>,
     }
-    let Banner { key, width, height, corner, mark_top, title, line, text_shown, progress, busy, done, waves } = b;
+    let Banner { key, width, height, corner, mark_top, title, line, text_shown, progress, busy, done, waves, turn } = b;
     let scale = window.scale_factor();
     let (w, h) = ((width * scale).round().max(1.0) as u32, (height * scale).round().max(1.0) as u32);
     // The wordmark: 78% of the width, with room at both ends; measured from the banner's drawing, so
     // no letter is ever cut. Near the top with a title, else in the middle.
-    let (view, c) = wordmark_view();
-    let mark_w = width * 0.78;
+    let view = wordmark_view().0;
+    let mark_w = width * MARK_WIDE;
     let mark_h = mark_w * view[3] / view[2];
     let mark_top = mark_top.unwrap_or(if title.is_some() { height * 0.11 } else { (height * 0.78 - mark_h) / 2.0 });
     let mark_px = ((mark_w * scale).round().max(1.0) as u32, (mark_h * scale).round().max(1.0) as u32);
@@ -770,14 +780,13 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
     }
     // The C of the wordmark, in its picture. Standing
     // still, it shows its first frame (a turn that's over at once): the same picture it turns from.
-    let c_side = mark_w * c[2].max(c[3]) / view[2];
-    let c_centre = ((width - mark_w) / 2.0 + mark_w * (c[0] + c[2] / 2.0 - view[0]) / view[2], mark_top + mark_h * (c[1] + c[3] / 2.0 - view[1]) / view[3]);
-    let spin_side = c_side / SPIN_C;
+    let (c_centre, spin_half) = banner_c(width, mark_top);
+    let spin_side = 2.0 * spin_half;
     let names: [&'static str; 3] = match key {
         "setup-banner" => ["setup-banner-c", "setup-banner-still", "setup-banner-wave"],
         _ => ["banner-c", "banner-still", "banner-wave"],
     };
-    let (spin, _) = if busy { loading_as(names[0], spin_side, done, window, cx) } else { loading_as(names[1], spin_side, true, window, cx) };
+    let (spin, _) = if busy { loading_told(names[0], spin_side, done, turn, window, cx) } else { loading_as(names[1], spin_side, true, window, cx) };
     let wave_h = height * 0.28;
     let (wave_div, _) = wave(names[2], width, wave_h, done, window, cx);
     let layer = || div().absolute();
@@ -813,8 +822,19 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
         }))
 }
 
+/// The part of a banner's width that its wordmark takes.
+const MARK_WIDE: f32 = 0.78;
+
+/// The C that turns in the wordmark on a banner this wide, with the wordmark's top at `mark_top`: the middle
+/// of the loading animation, and half its width.
+pub fn banner_c(width: f32, mark_top: f32) -> ((f32, f32), f32) {
+    let (view, c) = wordmark_view();
+    let k = width * MARK_WIDE / view[2];
+    (((width - width * MARK_WIDE) / 2.0 + k * (c[0] + c[2] / 2.0 - view[0]), mark_top + k * (c[1] + c[3] / 2.0 - view[1])), k * c[2].max(c[3]) / 2.0 / SPIN_C)
+}
+
 /// The banner's background, its glows in the theme's colours, filling `w` by `h` (cut, not squeezed).
-fn banner_back(theme: usize, w: u32, h: u32) -> image::RgbaImage {
+pub fn banner_back(theme: usize, w: u32, h: u32) -> image::RgbaImage {
     let blades = with_theme(theme, Theme::blades);
     let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
     let svg = format!(
@@ -836,7 +856,7 @@ const BANNER: &str = include_str!("../docs/images/banner.svg");
 #[cfg(windows)]
 pub fn wordmark_height(width: f32) -> f32 {
     let view = wordmark_view().0;
-    width * 0.78 * view[3] / view[2]
+    width * MARK_WIDE * view[3] / view[2]
 }
 
 /// The banner's wordmark parts with these fills (gradient names), as path elements.
@@ -1007,7 +1027,37 @@ fn wave_rgba(theme: usize, w: u32, h: u32, t: f32, light: bool) -> image::RgbaIm
 /// halves: the upper one says which blade (red), its shade (green) and shine (blue), the lower one how
 /// solid it is (red) and the shadow under it (green).
 static LOADING: &[u8] = include_bytes!("../assets/brand/loading.webp");
-const LOADING_FRAMES: usize = 180;
+pub const LOADING_FRAMES: usize = 180;
+
+/// How far the loading animation was (in its pictures), and when.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(windows), allow(dead_code))] // (Only the setup asks.)
+pub struct Turn {
+    pub at: f32,
+    pub then: Instant,
+}
+
+/// The loading animation's pictures as it shows them, for something else that draws it.
+pub struct Turning(Loading);
+
+impl Turning {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Turning {
+        Turning(Loading::new(true))
+    }
+
+    /// Picture `n`, `pixels` wide, premultiplied.
+    pub fn picture(&mut self, n: usize, pixels: u32) -> image::RgbaImage {
+        let mut picture = shrink(self.0.paint(n, theme()), pixels);
+        for p in picture.pixels_mut() {
+            let solid = u32::from(p[3]);
+            for v in &mut p.0[..3] {
+                *v = ((u32::from(*v) * solid + 127) / 255) as u8;
+            }
+        }
+        picture
+    }
+}
 
 struct Loading {
     /// Where each frame's picture is in the file.
@@ -1322,6 +1372,13 @@ pub fn lit(back: Color32, text: Color32) -> Color32 {
 
 thread_local! {
     static PAL: Cell<Palette> = Cell::new(palette(true, theme()));
+}
+
+/// The logo's five blades in the theme's colours, red, green and blue from 0 to 1: where the light falls on
+/// each, and away from it.
+pub fn blades() -> [([f32; 3], [f32; 3]); 5] {
+    let part = |c: Color32| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
+    with_theme(theme(), |t| std::array::from_fn(|i| (part(t.logo_colours[i * 2]), part(t.logo_colours[i * 2 + 1]))))
 }
 
 /// The colours in use.

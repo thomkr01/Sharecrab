@@ -109,6 +109,7 @@ mod scroll;
 mod scrollcap;
 mod setsearch;
 mod settings;
+mod shutter;
 mod sqlite_read;
 #[cfg(windows)]
 mod soundtracks;
@@ -349,7 +350,17 @@ fn main() -> Ended {
         }
     }
 
+    #[cfg(windows)]
+    if let (ui::Opens::Centered, Some(under)) = (&opens, shutter::Under::from_arguments(&args)) {
+        opens = ui::Opens::Under(under);
+    }
+
     let _ = STARTED.set(std::time::Instant::now());
+    // (Nothing of its own yet: Sharecrab is new here. On Windows the setup shows the shutter.)
+    #[cfg(target_os = "linux")]
+    if shot.is_none() && matches!(opens, ui::Opens::Centered) && !settings::data_dir().exists() {
+        shutter::wanted();
+    }
     let mut settings = settings::Settings::load();
     if shot.is_none() && !bench {
         history::take_over(&std::env::temp_dir().join("Sharecrab").join("history.jsonl"), &history::path());

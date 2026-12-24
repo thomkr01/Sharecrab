@@ -81,6 +81,8 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
                 MAIN_OPEN.store(true, Ordering::SeqCst);
                 MAIN_PLACE.set(Some(window.window_bounds()));
                 let view = opened(window, cx);
+                // (The desktop's question about the hotkeys comes after the shutter.)
+                super::shutter::start(window, cx, ask_for_hotkeys);
                 view.update(cx, |_, cx| cx.observe_window_bounds(window, |_, window, _| MAIN_PLACE.set(Some(window.window_bounds()))).detach());
                 view
             })
@@ -99,7 +101,6 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
                             if let Some(WindowBounds::Windowed(place)) = back {
                                 set_place(window, place, cx);
                             }
-                            ask_for_hotkeys();
                         });
                     });
                 }

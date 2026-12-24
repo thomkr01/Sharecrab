@@ -23,6 +23,7 @@ pub mod rulerbar;
 pub mod screens;
 pub mod scrollui;
 pub mod secrets;
+pub mod shutter;
 pub mod toast;
 pub mod viewplace;
 pub mod window;

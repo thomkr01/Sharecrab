@@ -15,12 +15,14 @@ impl App {
         if let Opens::At(_, Some(page)) = &opens {
             self.open_named(page);
         }
+        let shutter = if let Opens::Under(shutter) = &opens { Some(*shutter) } else { None };
         outside(cx, move || {
             window::center_sized(hwnd, (w, h));
             match opens {
                 Opens::Hidden => {}
                 _ if aside => show_aside(hwnd),
                 Opens::Centered => raise_window(hwnd),
+                Opens::Under(_) => {}
                 Opens::At(p, _) => {
                     crate::native::put_back(hwnd, &p);
                     raise_window(hwnd);
@@ -31,6 +33,17 @@ impl App {
                 crate::updates::only_setup(crate::updates::UP);
             }
         });
+        if let Some(shutter) = shutter {
+            cx.spawn_in(window, async move |_, cx| {
+                while !shutter.may_show() {
+                    cx.background_executor().timer(Duration::from_millis(5)).await;
+                }
+                shutter.show(hwnd);
+                // The second call comes only when its first picture is drawn.
+                cx.on_next_frame(move |window, _| window.on_next_frame(move |_, _| shutter.drawn(hwnd)));
+            })
+            .detach();
+        }
         // Its loop has run for a second by then: the setup of an update may delete the version from before.
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;

@@ -380,27 +380,46 @@ impl App {
                     let secs = self.shared.settings().auto_capture_secs;
                     self.toast(if on { format!("Auto capture on: every {secs} s. Same hotkey or menu to stop.") } else { "Auto capture off.".to_string() }, false);
                 }
-                Event::HotkeyProblems(p) => {
-                    if p.is_empty() {
-                        if self.takeover.is_some() {
-                            self.toast("All hotkeys are Sharecrab's now.", false);
-                        }
-                        self.takeover = None;
-                    } else {
-                        // Ask (in a centered window) whether to take the keys back.
-                        let tried = self.takeover.as_ref().map(|t| t.tried).unwrap_or(false);
-                        self.takeover = Some(Takeover::detect(&p, tried));
-                        if self.hwnd != 0 {
-                            crate::native::message(
-                                "Some hotkeys are taken",
-                                if CAN_TAKE { "Open Sharecrab to take them over or pick other keys." } else { "Open Sharecrab to pick other keys." },
-                            );
-                        }
-                    }
+                // (The first thing to be seen behind the shutter is Sharecrab itself: it asks afterwards.)
+                #[cfg(windows)]
+                Event::HotkeyProblems(p) if crate::shutter::behind() => {
                     self.hotkey_problems = p;
+                    cx.spawn(async move |this, cx| {
+                        while crate::shutter::behind() {
+                            cx.background_executor().timer(Duration::from_millis(50)).await;
+                        }
+                        // (The newest ones by then. One that still waits as an event comes after these.)
+                        this.update(cx, |app, cx| {
+                            app.hotkeys_answered(app.hotkey_problems.clone());
+                            cx.notify();
+                        })
+                    })
+                    .detach();
                 }
+                Event::HotkeyProblems(p) => self.hotkeys_answered(p),
             }
         }
+    }
+
+    /// These hotkeys are other programs': ask about them. None: all are Sharecrab's.
+    fn hotkeys_answered(&mut self, p: Vec<String>) {
+        if p.is_empty() {
+            if self.takeover.is_some() {
+                self.toast("All hotkeys are Sharecrab's now.", false);
+            }
+            self.takeover = None;
+        } else {
+            // Ask (in a centered window) whether to take the keys back.
+            let tried = self.takeover.as_ref().map(|t| t.tried).unwrap_or(false);
+            self.takeover = Some(Takeover::detect(&p, tried));
+            if self.hwnd != 0 {
+                crate::native::message(
+                    "Some hotkeys are taken",
+                    if CAN_TAKE { "Open Sharecrab to take them over or pick other keys." } else { "Open Sharecrab to pick other keys." },
+                );
+            }
+        }
+        self.hotkey_problems = p;
     }
 
     pub(super) fn upload_path(&mut self, p: &Path) {

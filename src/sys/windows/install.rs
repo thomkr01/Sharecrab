@@ -323,6 +323,11 @@ fn open_windows(of: Vec<u32>) -> Vec<(isize, &'static str)> {
     f.found
 }
 
+/// The main window of this running Sharecrab, once it is on the screen.
+pub fn main_window_of(pid: u32) -> Option<isize> {
+    open_windows(vec![pid]).into_iter().find(|w| w.1 == MAIN).map(|w| w.0)
+}
+
 /// What you may still be working in, as a title: "The editor is still running".
 fn in_use(exe: &Path) -> Option<String> {
     let of = copies_of(exe);
@@ -1264,6 +1269,8 @@ pub(crate) mod setup {
     enum Stage {
         Ask,
         Working,
+        /// The shutter closes over the card and opens on Sharecrab.
+        Shutter,
         Done(Result<Vec<String>, String>),
     }
 
@@ -1358,6 +1365,10 @@ pub(crate) mod setup {
         restore: Option<String>,
         /// It closes what is open before it removes anything.
         closing: bool,
+        /// Sharecrab wasn't here before, and left no settings either: the shutter leads to it.
+        new: bool,
+        /// How far the C on the card is, for the shutter.
+        turn: std::rc::Rc<std::cell::Cell<crate::icons::Turn>>,
         /// When the work began and when its end was shown.
         began: Option<Instant>,
         done_at: Option<Instant>,
@@ -1401,6 +1412,8 @@ pub(crate) mod setup {
                     _ => Stage::Ask,
                 },
                 closing: false,
+                new: false,
+                turn: std::rc::Rc::new(std::cell::Cell::new(crate::icons::Turn { at: 0.0, then: Instant::now() })),
                 began: None,
                 done_at: None,
                 text: Default::default(),
@@ -1415,7 +1428,7 @@ pub(crate) mod setup {
             }
         }
 
-        fn start(&mut self, cx: &mut Context<Self>) {
+        fn start(&mut self, hwnd: isize, cx: &mut Context<Self>) {
             // (The uninstaller also starts again after something was in its way.)
             let again = !self.installing && matches!(self.stage, Stage::Done(Err(_)));
             if !(again || matches!(self.stage, Stage::Ask)) || self.preview {
@@ -1434,6 +1447,11 @@ pub(crate) mod setup {
                 self.remove_data,
                 self.viewer,
             );
+            // (Asked before the work, which saves settings.)
+            self.new = installing && self.had.is_none() && !Settings::path().exists() && crate::sys::pc::moves();
+            if self.new {
+                cx.background_spawn(async { crate::sys::shutter::prepare() }).detach();
+            }
             let work = cx.background_spawn(async move {
                 if !installing { return install::uninstall_asked(&places, remove, close); }
                 let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -1455,6 +1473,10 @@ pub(crate) mod setup {
             });
             cx.spawn(async move |this, cx| {
                 let result = work.await;
+                let shutter = this.update(cx, |view, _| view.has_shutter(&result)).unwrap_or(false);
+                if shutter && Self::shutter(&this, hwnd, cx).await {
+                    return cx.update(|cx| cx.quit());
+                }
                 let _ = this.update(cx, |view, cx| {
                     view.stage = Stage::Done(result);
                     cx.notify();
@@ -1463,14 +1485,38 @@ pub(crate) mod setup {
             .detach();
         }
 
+        /// The card has nothing more to say than where Sharecrab is.
+        fn has_shutter(&self, result: &Result<Vec<String>, String>) -> bool {
+            self.new && result.as_ref().is_ok_and(|lines| lines.len() == 1)
+        }
+
+        /// The shutter goes from the turning C to Sharecrab. False: Sharecrab didn't come up.
+        async fn shutter(this: &gpui::WeakEntity<Self>, hwnd: isize, cx: &mut gpui::AsyncApp) -> bool {
+            // (The working card is there a while, however fast the work is.)
+            let Ok((early, exe)) = this.update(cx, |view, cx| {
+                view.stage = Stage::Shutter;
+                cx.notify();
+                (HOLD - view.began.map_or(0.0, |b| b.elapsed().as_secs_f32()), view.places.exe())
+            }) else {
+                return false;
+            };
+            cx.background_executor().timer(std::time::Duration::from_secs_f32(early.max(0.0))).await;
+            let Ok(turn) = this.update(cx, |view, _| view.turn.get()) else { return false };
+            let (w, h) = card_size(true);
+            let (at, half) = crate::icons::banner_c(w, centred_top(w, h, work_height(w, h)));
+            let c = crate::sys::shutter::Turned { at, half, turn };
+            use crate::ui::titlebar::with_bar;
+            cx.background_executor().spawn(async move { crate::sys::shutter::play(hwnd, c, with_bar(crate::ui::ROOM, true), &exe) }).await
+        }
+
         fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
             use Action::*;
-            if self.preview || matches!(self.stage, Stage::Working) {
+            if self.preview || matches!(self.stage, Stage::Working | Stage::Shutter) {
                 return;
             }
             match action {
                 Close => window.remove_window(),
-                Start => self.start(cx),
+                Start => self.start(crate::ui::hwnd_of(window), cx),
                 Open => match std::process::Command::new(self.places.exe())
                     .current_dir(&self.places.dir)
                     .spawn()
@@ -1664,6 +1710,7 @@ pub(crate) mod setup {
                     text_shown,
                     busy: !asking,
                     done,
+                    turn: Some(self.turn.clone()),
                     waves: 0.5 + 0.5 * moved,
                     ..Default::default()
                 },
@@ -1763,7 +1810,7 @@ pub(crate) mod setup {
                 let weak = view.downgrade();
                 window.on_window_should_close(cx, move |_, cx| {
                     weak.upgrade()
-                        .is_none_or(|v| !matches!(v.read(cx).stage, Stage::Working))
+                        .is_none_or(|v| !matches!(v.read(cx).stage, Stage::Working | Stage::Shutter))
                 });
                 if let Some(path) = shot {
                     let hwnd =
