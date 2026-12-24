@@ -58,18 +58,25 @@ async fn show(cx: &mut AsyncApp) {
 /// how many units one of the window's is.
 fn place(area: Rect, width: f32, k: f32) -> Option<((i32, i32), Rect)> {
     let plane = Plane::now()?;
-    let mut screens: Vec<_> = plane.screens().collect();
+    let screens: Vec<_> = plane.screens().collect();
     let (x, y) = (area.x + area.w / 2, area.y + area.h / 2);
-    screens.sort_by_key(|(_, on)| !on.contains(x, y));
-    let sized = screens.iter().map(|(screen, on)| {
+    let mut order: Vec<_> = (0..screens.len()).collect();
+    order.sort_by_key(|i| !screens[*i].1.contains(x, y));
+    // (Over screens of different scales, each has its part of the area elsewhere than the plane says.)
+    let parts = plane.parts(area);
+    let mixed = parts.iter().any(|(screen, _)| screen.scale() != parts[0].0.scale());
+    let (found, bar) = order.into_iter().find_map(|i| {
+        let (screen, on) = screens[i];
         // How many pixels one of the desktop's units is there.
-        let pixels = over::area_on(&screen.name, *on, *on).map_or(1.0, |units| on.w as f32 / units.w.max(1) as f32);
-        (*on, ((width * k * pixels).ceil() as i32, (H as f32 * k * pixels).ceil() as i32))
-    });
-    let (found, bar) = beside(area, &sized.collect::<Vec<_>>())?;
+        let pixels = over::area_on(&screen.name, on, on).map_or(1.0, |units| on.w as f32 / units.w.max(1) as f32);
+        let size = ((width * k * pixels).ceil() as i32, (H as f32 * k * pixels).ceil() as i32);
+        let area = parts.iter().find(|(s, _)| mixed && s.name == screen.name).map_or(area, |part| part.1);
+        beside(area, &[(on, size)]).map(|(_, bar)| (i, bar))
+    })?;
+    let from = plane.area_of(area).map_or(0, |area| area.screen);
     let on = |i: usize, r: Rect| over::area_on(&screens[i].0.name, screens[i].1, r);
     let kept = Rect { x: area.x - EDGE, y: area.y - EDGE, w: area.w + 2 * EDGE, h: area.h + 2 * EDGE };
-    let (bar, kept) = (on(found, bar)?, on(0, kept)?);
+    let (bar, kept) = (on(found, bar)?, on(from, kept)?);
     Some(((bar.x, bar.y), kept))
 }
 

@@ -52,7 +52,10 @@ fn would_be_filmed() -> bool {
     let Some(filmed) = super::recording::filmed() else { return false };
     // (The largest preview fits in here also at 200 %, above a panel.)
     let corner = |r: Rect| Rect { x: r.x + r.w - r.w / 3, y: r.y + r.h / 2, w: r.w / 3, h: r.h - r.h / 2 };
-    super::capture::Plane::now().is_some_and(|plane| plane.screens().any(|(_, r)| corner(r).intersect(&filmed).is_some()))
+    super::capture::Plane::now().is_some_and(|plane| {
+        let filmed = plane.parts(filmed);
+        plane.screens().any(|(_, r)| filmed.iter().any(|(_, part)| corner(r).intersect(part).is_some()))
+    })
 }
 
 /// Before the screen is read: no desktop here keeps the preview out of the picture.

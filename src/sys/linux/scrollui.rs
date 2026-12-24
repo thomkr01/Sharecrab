@@ -76,8 +76,8 @@ pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage, turned: Optio
     let Some((plane, (screen, on))) = plane.as_ref().and_then(|plane| Some((plane, plane.screen_of(area)?))) else {
         return refused("The page can't be scrolled: the desktop doesn't tell where its screens are.".into());
     };
-    // Over screens of different scales, the picture and the area have no pixels in common.
-    if first.dimensions() != (area.w as u32, area.h as u32) {
+    // Over screens of different scales, the picture and the screens have no pixels in common.
+    if plane.parts(area).iter().any(|(part, _)| part.scale() != screen.scale()) {
         return refused("Scrolling capture needs an area on one screen. Select one that doesn't reach over the edge.".into());
     }
     let (wheel, film) = if scrolls() { (wheel::Wheel::new(screen.clone()).map(Some), Ok(None)) } else { (Ok(None), film_of(screen).map(Some)) };

@@ -63,6 +63,18 @@ impl Rect {
     }
 }
 
+/// The box around all of these.
+fn around(parts: impl Iterator<Item = Rect>) -> Option<Rect> {
+    parts.reduce(|all, one| {
+        Rect::from_edges(
+            all.x.min(one.x),
+            all.y.min(one.y),
+            all.right().max(one.right()),
+            all.bottom().max(one.bottom()),
+        )
+    })
+}
+
 /// The screens that no other one hides. X11 names each monitor, also when two
 /// of them show the same picture.
 pub fn apart(places: &[Place]) -> Vec<usize> {
@@ -177,7 +189,7 @@ impl Desk {
         self.screens[screen].scale()
     }
 
-    fn whole_screen(&self, screen: usize) -> Rect {
+    pub fn whole_screen(&self, screen: usize) -> Rect {
         let (width, height) = self.screens[screen].pixels;
         Rect::from_edges(0, 0, width as i32, height as i32)
     }
@@ -231,16 +243,8 @@ impl Desk {
 
     /// The box around all screens, in the pixels of one.
     pub fn bounds(&self, screen: usize) -> Rect {
-        (0..self.screens.len())
-            .map(|other| self.convert_rect(other, screen, self.whole_screen(other)))
-            .reduce(|all, one| {
-                Rect::from_edges(
-                    all.x.min(one.x),
-                    all.y.min(one.y),
-                    all.right().max(one.right()),
-                    all.bottom().max(one.bottom()),
-                )
-            })
+        let all = 0..self.screens.len();
+        around(all.map(|other| self.convert_rect(other, screen, self.whole_screen(other))))
             .expect("a desktop has a screen")
     }
 
@@ -254,7 +258,7 @@ impl Desk {
     }
 
     /// The screen with the largest scale, the first of them.
-    fn finest(&self, screens: impl DoubleEndedIterator<Item = usize>) -> usize {
+    pub fn finest(&self, screens: impl DoubleEndedIterator<Item = usize>) -> usize {
         screens
             .rev()
             .max_by(|a, b| self.scale(*a).total_cmp(&self.scale(*b)))
@@ -288,23 +292,43 @@ impl Desk {
 
     /// The top left corner of an area, counted over the whole desktop.
     pub fn position(&self, spot: Spot) -> (i32, i32) {
-        let (scale, (left, top)) = (self.scale(spot.screen), self.corners[spot.screen]);
-        (
-            nearest(left * scale) + spot.x,
-            nearest(top * scale) + spot.y,
-        )
+        let (x, y) = self.corner(spot.screen, self.scale(spot.screen));
+        (x + spot.x, y + spot.y)
+    }
+
+    /// Where a screen begins, if all of the desktop had this scale.
+    pub fn corner(&self, screen: usize, scale: f64) -> (i32, i32) {
+        let (left, top) = self.corners[screen];
+        (nearest(left * scale), nearest(top * scale))
+    }
+
+    fn touched(&self, area: Area) -> Vec<usize> {
+        (0..self.screens.len())
+            .filter(|screen| self.on_screen(area, *screen).is_some())
+            .collect()
     }
 
     /// The scale of the finest screen that shows a part of the area: its
     /// pixels are all kept, and the others are made larger.
     fn cut_scale(&self, area: Area) -> f64 {
-        let touched: Vec<_> = (0..self.screens.len())
-            .filter(|screen| self.on_screen(area, *screen).is_some())
-            .collect();
+        let touched = self.touched(area);
         if touched.is_empty() {
             return self.scale(area.screen);
         }
         self.scale(self.finest(touched.into_iter()))
+    }
+
+    /// The same area in the pixels of the finest screen that shows a part of it,
+    /// so it is as large as its picture. What lies beyond those screens is left
+    /// out. `None` if none shows it.
+    pub fn shown(&self, area: Area) -> Option<Area> {
+        let touched = self.touched(area);
+        let screen = (!touched.is_empty()).then(|| self.finest(touched.iter().copied()))?;
+        let screens = touched
+            .iter()
+            .map(|other| self.convert_rect(*other, screen, self.whole_screen(*other)));
+        let part = self.area_from(area, screen).overlap(&around(screens)?)?;
+        Some(Area { screen, part })
     }
 
     /// The pixels of a screen that an area needs, also those it needs in part.
@@ -322,6 +346,23 @@ impl Desk {
         .overlap(&self.whole_screen(screen))
     }
 
+    /// The pixels of a screen that the picture of an area needs, and where they
+    /// come to lie in it. Made larger, those at an edge can reach beyond it.
+    pub fn laid(&self, area: Area, screen: usize) -> Option<(Rect, Rect)> {
+        let part = self.source(area, screen)?;
+        let larger = self.cut_scale(area) / self.scale(area.screen);
+        let place = |x: i32, y: i32| {
+            let (x, y) = self.convert(screen, area.screen, (x.into(), y.into()));
+            (
+                nearest((x - f64::from(area.part.x)) * larger),
+                nearest((y - f64::from(area.part.y)) * larger),
+            )
+        };
+        let ((left, top), (right, bottom)) =
+            (place(part.x, part.y), place(part.right(), part.bottom()));
+        Some((part, Rect::from_edges(left, top, right, bottom)))
+    }
+
     /// The size of the picture that [`Self::cut`] makes.
     pub fn cut_size(&self, area: Area) -> (u32, u32) {
         let larger = self.cut_scale(area) / self.scale(area.screen);
@@ -336,25 +377,15 @@ impl Desk {
         let mut cut = RgbaImage::from_pixel(width, height, image::Rgba([0, 0, 0, 255]));
         let scale = self.cut_scale(area);
         for (screen, frame) in frames.iter().enumerate() {
-            let Some(part) = self.source(area, screen) else {
+            let Some((part, to)) = self.laid(area, screen) else {
                 continue;
             };
             let source = crop(frame, self.screens[screen].pixels.0, part);
-            // Where the pixels of this screen come to lie in the picture.
-            let larger = scale / self.scale(area.screen);
-            let place = |x: i32, y: i32| {
-                let (x, y) = self.convert(screen, area.screen, (x.into(), y.into()));
-                (
-                    i64::from(nearest((x - f64::from(area.part.x)) * larger)),
-                    i64::from(nearest((y - f64::from(area.part.y)) * larger)),
-                )
-            };
-            let (left, top) = place(part.x, part.y);
+            let (left, top) = (to.x.into(), to.y.into());
             if self.scale(screen) == scale {
                 imageops::replace(&mut cut, &source, left, top);
                 continue;
             }
-            let (right, bottom) = place(part.right(), part.bottom());
             let times = scale / self.scale(screen);
             // Twice as large is every pixel twice. Anything between needs a filter.
             let filter = if times.fract() == 0. {
@@ -362,7 +393,7 @@ impl Desk {
             } else {
                 imageops::FilterType::CatmullRom
             };
-            let (width, height) = ((right - left).max(1) as u32, (bottom - top).max(1) as u32);
+            let (width, height) = (to.width.max(1) as u32, to.height.max(1) as u32);
             let source = imageops::resize(&source, width, height, filter);
             imageops::replace(&mut cut, &source, left, top);
         }

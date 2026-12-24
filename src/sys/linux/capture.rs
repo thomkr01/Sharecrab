@@ -1,6 +1,7 @@
 //! Reading the screens. Each screen comes in its own pixels, and scales can differ, so all are laid
 //! out on one plane of pixels: a screen's corner is where the desktop has it, at the finest screen's
-//! scale. An area on one screen is then exactly its pixels, also when it's used again later.
+//! scale. An area on one screen is then exactly its pixels, also when it's used again later. One over
+//! several screens is counted from the finest of them, in its pixels, so it's as large as its picture.
 
 pub use crate::capture::Rect;
 use image::RgbaImage;
@@ -12,16 +13,20 @@ use std::time::{Duration, Instant};
 
 /// The screens on that plane.
 pub struct Plane {
-    screens: Vec<Screen>,
+    desk: Desk,
     pub(super) rects: Vec<Rect>,
 }
 
 impl Plane {
+    /// Needs at least one screen.
     pub fn new(screens: Vec<Screen>) -> Plane {
         let finest = screens.iter().map(Screen::scale).fold(1.0, f64::max);
-        let at = |units: i32| (units as f64 * finest).round() as i32;
-        let rects = screens.iter().map(|s| Rect { x: at(s.place.x), y: at(s.place.y), w: s.pixels.0 as i32, h: s.pixels.1 as i32 }).collect();
-        Plane { screens, rects }
+        let desk = Desk::new(screens);
+        let rects = desk.screens().iter().enumerate().map(|(i, s)| {
+            let (x, y) = desk.corner(i, finest);
+            Rect { x, y, w: s.pixels.0 as i32, h: s.pixels.1 as i32 }
+        });
+        Plane { rects: rects.collect(), desk }
     }
 
     pub fn now() -> Option<Plane> {
@@ -36,7 +41,7 @@ impl Plane {
     }
 
     pub fn whole(&self) -> Rect {
-        around(self.rects.iter().copied()).unwrap_or(Rect { x: 0, y: 0, w: 0, h: 0 })
+        self.rect_of(self.desk.whole())
     }
 
     /// The screen that the middle of this area is on, and its place on the plane.
@@ -46,49 +51,62 @@ impl Plane {
 
     /// Each screen, and its place on the plane.
     pub fn screens(&self) -> impl Iterator<Item = (&Screen, Rect)> {
-        self.screens.iter().zip(self.rects.iter().copied())
+        self.desk.screens().iter().zip(self.rects.iter().copied())
     }
 
     /// An area from the picker.
     pub fn rect_of(&self, area: Area) -> Rect {
-        let on = self.rects[area.screen];
-        let r = Rect { x: on.x + area.part.x, y: on.y + area.part.y, w: area.part.width, h: area.part.height };
-        if within(&r, &on) {
-            return r;
-        }
-        let desk = Desk::new(self.screens.clone());
-        let parts = (0..self.screens.len()).filter_map(|i| desk.on_screen(area, i).map(|p| Rect { x: self.rects[i].x + p.x, y: self.rects[i].y + p.y, w: p.width, h: p.height }));
-        around(parts).unwrap_or(r)
+        let Area { screen, part } = self.desk.shown(area).unwrap_or(area);
+        let on = self.rects[screen];
+        Rect { x: on.x + part.x, y: on.y + part.y, w: part.width, h: part.height }
+    }
+
+    /// An area of the plane, in the pixels of the screen that it's counted from. None: it's on no screen.
+    pub fn area_of(&self, r: Rect) -> Option<Area> {
+        let touched: Vec<_> = (0..self.rects.len()).filter(|i| r.intersect(&self.rects[*i]).is_some()).collect();
+        let screen = self.rects.iter().position(|on| within(&r, on)).or_else(|| (!touched.is_empty()).then(|| self.desk.finest(touched.into_iter())))?;
+        let on = self.rects[screen];
+        Some(Area { screen, part: desk::Rect { x: r.x - on.x, y: r.y - on.y, width: r.w, height: r.h } })
+    }
+
+    /// The part of an area that each screen shows, on the plane.
+    pub fn parts(&self, r: Rect) -> Vec<(&Screen, Rect)> {
+        let Some(area) = self.area_of(r) else { return Vec::new() };
+        let part = |(i, (screen, on)): (usize, (_, Rect))| self.desk.on_screen(area, i).map(|p| (screen, Rect { x: on.x + p.x, y: on.y + p.y, w: p.width, h: p.height }));
+        self.screens().enumerate().filter_map(part).collect()
+    }
+
+    /// The pixels of each screen that the picture of an area needs, and where they come to lie in it: see `Desk::laid`.
+    pub fn laid(&self, r: Rect) -> Vec<(&Screen, desk::Rect, desk::Rect)> {
+        let Some(area) = self.area_of(r) else { return Vec::new() };
+        self.desk.screens().iter().enumerate().filter_map(|(i, s)| self.desk.laid(area, i).map(|(from, to)| (s, from, to))).collect()
     }
 
     /// A place in the desktop's own units.
     pub fn rect_of_place(&self, p: Place) -> Option<Rect> {
-        let p = Rect { x: p.x, y: p.y, w: p.width as i32, h: p.height as i32 };
-        around(self.screens().filter_map(|(s, on)| {
-            let shown = p.intersect(&Rect { x: s.place.x, y: s.place.y, w: s.place.width as i32, h: s.place.height as i32 })?;
+        let r = Rect { x: p.x, y: p.y, w: p.width as i32, h: p.height as i32 };
+        let parts = self.screens().filter_map(|(s, on)| {
+            let shown = r.intersect(&Rect { x: s.place.x, y: s.place.y, w: s.place.width as i32, h: s.place.height as i32 })?;
             let at = |units: i32| (units as f64 * s.scale()).round() as i32;
             let (x, y) = (at(shown.x - s.place.x), at(shown.y - s.place.y));
             let part = Rect { x: on.x + x, y: on.y + y, w: at(shown.x + shown.w - s.place.x) - x, h: at(shown.y + shown.h - s.place.y) - y };
             part.intersect(&on)
-        }))
+        });
+        if let [part] = parts.collect::<Vec<_>>()[..] {
+            return Some(part);
+        }
+        let screen = self.desk.shown(self.desk.area_of(p, 0))?.screen;
+        Some(self.rect_of(self.desk.area_of(p, screen)))
     }
 
     /// The picture of an area of the plane.
     pub fn cut(&self, pictures: Vec<Picture>, r: Rect) -> Option<RgbaImage> {
-        let parts: Vec<(usize, Rect)> = self.rects.iter().enumerate().filter_map(|(i, s)| r.intersect(s).map(|p| (i, p))).collect();
-        let inside = |i: usize, p: Rect| Rect { x: p.x - self.rects[i].x, y: p.y - self.rects[i].y, ..p };
-        if let [(i, part)] = parts[..] {
-            let p = inside(i, part);
-            return Some(image::imageops::crop_imm(&pictures.get(i)?.image, p.x as u32, p.y as u32, p.w as u32, p.h as u32).to_image());
+        let area = self.desk.shown(self.area_of(r)?)?;
+        let p = area.part;
+        if self.desk.whole_screen(area.screen).overlap(&p) == Some(p) {
+            return Some(image::imageops::crop_imm(&pictures.get(area.screen)?.image, p.x as u32, p.y as u32, p.width as u32, p.height as u32).to_image());
         }
-        let &(base, _) = parts.iter().max_by(|a, b| self.screens[a.0].scale().total_cmp(&self.screens[b.0].scale()))?;
-        let desk = Desk::new(self.screens.clone());
-        let area = around(parts.iter().map(|&(i, p)| {
-            let p = inside(i, p);
-            let on_base = desk.area_from(Area { screen: i, part: desk::Rect { x: p.x, y: p.y, width: p.w, height: p.h } }, base);
-            Rect { x: on_base.x, y: on_base.y, w: on_base.width, h: on_base.height }
-        }))?;
-        Some(self.cut_across(pictures, Area { screen: base, part: desk::Rect { x: area.x, y: area.y, width: area.w, height: area.h } }))
+        Some(self.cut_across(pictures, area))
     }
 
     /// The picture of an area of the picker, exactly: on several screens with other scales, no part of the plane is it.
@@ -103,19 +121,12 @@ impl Plane {
             })
             .collect();
         let frames: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
-        Desk::new(self.screens.clone()).cut(area, &frames)
+        self.desk.cut(area, &frames)
     }
 }
 
 pub fn within(r: &Rect, of: &Rect) -> bool {
     r.intersect(of) == Some(*r)
-}
-
-fn around(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
-    rects.reduce(|a, b| {
-        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-        Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
-    })
 }
 
 /// How often the desktop is being asked for its pictures. Its question to the person can stay open for ever.
@@ -156,7 +167,7 @@ pub fn pictures(cursor: bool) -> Option<Vec<Picture>> {
 
 /// Where each screen is, and its scale as dots per inch (96 at 100 %).
 pub fn monitor_list() -> Vec<(Rect, u32)> {
-    Plane::now().map(|p| p.rects.iter().zip(&p.screens).map(|(r, s)| (*r, (s.scale() * 96.0).round() as u32)).collect()).unwrap_or_default()
+    Plane::now().map(|p| p.screens().map(|(s, r)| (r, (s.scale() * 96.0).round() as u32)).collect()).unwrap_or_default()
 }
 
 pub fn virtual_screen() -> Rect {
@@ -321,6 +332,35 @@ mod tests {
         assert_eq!(r, Rect { x: -2, y: 0, w: 4, h: 4 });
         let img = plane.cut(vec![shown(&screens[0], 10), shown(&screens[1], 20)], r).unwrap();
         assert_eq!((0..4).map(|x| img.get_pixel(x, 1).0[0]).collect::<Vec<_>>(), [12, 13, 20, 21]);
+    }
+
+    /// Each of 4 x 4 units, this one at 100 % beside one at 200 %. An area over both is as large as its picture,
+    /// and is the same one when it's used again.
+    #[test]
+    fn an_area_over_two_scales_stays_what_was_chosen() {
+        for (coarse, fine) in [(0, 4), (4, 0), (-4, 0)] {
+            for screens in [vec![screen(coarse, 4, (4, 4)), screen(fine, 4, (8, 8))], vec![screen(fine, 4, (8, 8)), screen(coarse, 4, (4, 4))]] {
+                let plane = Plane::new(screens.clone());
+                let pictures = || screens.iter().map(|s| shown(s, if s.pixels.0 == 4 { 10 } else { 100 })).collect();
+                // 4 units across, 2 of them on each, and the second line of units.
+                let r = plane.rect_of_place(Place { x: coarse.min(fine) + 2, y: 1, width: 4, height: 1 }).unwrap();
+                assert_eq!((r.w, r.h), (8, 2));
+                let on = |i: usize| screens[i].place.x;
+                let part = |i: usize| if screens[i].pixels.0 == 4 { desk::Rect { x: coarse.min(fine) + 2 - on(i), y: 1, width: 4, height: 1 } } else { desk::Rect { x: (coarse.min(fine) + 2 - on(i)) * 2, y: 2, width: 8, height: 2 } };
+                assert_eq!([0, 1].map(|i| plane.rect_of(Area { screen: i, part: part(i) })), [r; 2]);
+                let img = plane.cut(pictures(), r).unwrap();
+                assert_eq!(img.dimensions(), (8, 2));
+                let line: Vec<_> = img.pixels().take(8).map(|p| p.0[0]).collect();
+                assert_eq!(line, if coarse < fine { [12, 12, 13, 13, 100, 101, 102, 103] } else { [104, 105, 106, 107, 10, 10, 11, 11] });
+                // The film needs these pixels of each, and puts them there.
+                let laid = plane.laid(r).into_iter().map(|(s, from, to)| ((from.width, from.height), (to.x, to.width, to.height), s.pixels.0)).collect::<Vec<_>>();
+                let first = if coarse < fine { (0, 4) } else { (4, 0) };
+                assert!(laid.contains(&((2, 1), (first.0, 4, 2), 4)) && laid.contains(&((4, 2), (first.1, 4, 2), 8)), "{laid:?}");
+                // Everything.
+                let all = plane.cut(pictures(), plane.whole()).unwrap();
+                assert_eq!((all.dimensions(), all.get_pixel(15, 7).0[3]), ((16, 8), 255));
+            }
+        }
     }
 
     #[test]

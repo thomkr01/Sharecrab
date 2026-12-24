@@ -4,8 +4,10 @@ use super::capture::Plane;
 use crate::capture::Rect;
 use crate::clock::RecClock;
 use crate::rec_native::{Extras, Frame, Pace, QUEUE, REFRESH_AT_LEAST};
+use fast_image_resize::{images::{Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use sharecrab_linux::film::{self, Pointer};
 use sharecrab_linux::{screens, Can, Error, Place, Screen, Seen};
+use sharecrab_picker::desk;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -20,6 +22,7 @@ pub fn can() -> bool {
 /// The films of the screens that an area touches.
 struct Films {
     parts: Vec<(Part, Box<dyn film::Film>)>,
+    larger: Larger,
     /// The frame has places without a screen.
     gaps: bool,
     /// When the newest picture was on the screen, if `is_ready` was told that already.
@@ -41,24 +44,63 @@ struct Part {
     of: Of,
     /// In its own pixels.
     from: Place,
-    /// Where it is in the frame.
-    to: (usize, usize),
+    /// Where it is in the frame. Larger than `from` where another screen in the area is finer: then it can also
+    /// reach beyond the frame.
+    to: Rect,
 }
 
 fn parts(area: Rect) -> Result<Vec<Part>, Error> {
-    let part = |(screen, at): (&Screen, Rect)| {
-        let p = area.intersect(&at)?;
-        let from = Place { x: p.x - at.x, y: p.y - at.y, width: p.w as u32, height: p.h as u32 };
-        Some(Part { of: Of::Screen(screen.clone()), from, to: ((p.x - area.x) as usize, (p.y - area.y) as usize) })
+    let screens = screens::list()?;
+    if screens.is_empty() {
+        return Ok(Vec::new());
+    }
+    let part = |(screen, from, to): (&Screen, desk::Rect, desk::Rect)| Part {
+        of: Of::Screen(screen.clone()),
+        from: Place { x: from.x, y: from.y, width: from.width as u32, height: from.height as u32 },
+        to: Rect { x: to.x, y: to.y, w: to.width, h: to.height },
     };
-    Ok(Plane::new(screens::list()?).screens().filter_map(part).collect())
+    Ok(Plane::new(screens).laid(area).into_iter().map(part).collect())
+}
+
+/// Makes parts larger.
+#[derive(Default)]
+struct Larger {
+    tool: Resizer,
+    read: Vec<u8>,
+    made: Vec<u8>,
+}
+
+impl Larger {
+    /// A part whose pixels aren't the frame's (`frame` is `w` pixels wide), as `Desk::cut` makes it.
+    fn read(&mut self, film: &mut dyn film::Film, part: &Part, frame: &mut [u8], w: usize) -> Result<(), Error> {
+        let (from, to) = (part.from, part.to);
+        let bytes = |w: u32, h: u32| w as usize * h as usize * 4;
+        self.read.resize(bytes(from.width, from.height), 0);
+        film.read(from, &mut self.read, from.width as usize * 4)?;
+        let (wide, high) = (to.w.max(1) as u32, to.h.max(1) as u32);
+        self.made.resize(bytes(wide, high), 0);
+        // Twice as large is every pixel twice. Anything between needs a filter.
+        let how = if wide % from.width == 0 && high % from.height == 0 { ResizeAlg::Nearest } else { ResizeAlg::Convolution(FilterType::CatmullRom) };
+        let source = ImageRef::new(from.width, from.height, &self.read, PixelType::U8x4)?;
+        let mut made = Image::from_slice_u8(wide, high, &mut self.made, PixelType::U8x4)?;
+        self.tool.resize(&source, &mut made, &ResizeOptions::new().resize_alg(how).use_alpha(false))?;
+        let all = Rect { x: 0, y: 0, w: w as i32, h: (frame.len() / 4 / w) as i32 };
+        let Some(seen) = to.intersect(&all) else { return Ok(()) };
+        for y in seen.y..seen.y + seen.h {
+            let at = |row: i32, x: i32, wide: usize| (row as usize * wide + x as usize) * 4;
+            let (here, there) = (at(y, seen.x, w), at(y - to.y, seen.x - to.x, wide as usize));
+            let long = seen.w as usize * 4;
+            frame[here..here + long].copy_from_slice(&self.made[there..there + long]);
+        }
+        Ok(())
+    }
 }
 
 impl Films {
     fn open(area: Rect, parts: Vec<Part>, pointer: Pointer, called_off: &AtomicBool) -> Result<Films, Error> {
         if let [part @ Part { of: Of::Window(window, place), .. }] = &parts[..] {
             let film = film::of_window(window, *place, pointer)?.ok_or_else(|| Error::msg("this desktop films no window by itself"))?.film;
-            return Ok(Films { parts: vec![(part.clone(), film)], gaps: false, told: None });
+            return Ok(Films { parts: vec![(part.clone(), film)], larger: Larger::default(), gaps: false, told: None });
         }
         let screen = |p: &Part| match &p.of {
             Of::Screen(screen) => Some(screen.clone()),
@@ -66,8 +108,9 @@ impl Films {
         };
         let screens: Vec<_> = parts.iter().filter_map(screen).collect();
         let films = super::capture::asking(|| film::open(&screens, pointer, called_off))?;
-        let filmed: u64 = parts.iter().map(|p| u64::from(p.from.width) * u64::from(p.from.height)).sum();
-        Ok(Films { parts: parts.into_iter().zip(films).collect(), gaps: filmed < area.w as u64 * area.h as u64, told: None })
+        let all = Rect { x: 0, y: 0, ..area };
+        let filmed: i64 = parts.iter().filter_map(|p| p.to.intersect(&all)).map(|p| i64::from(p.w) * i64::from(p.h)).sum();
+        Ok(Films { parts: parts.into_iter().zip(films).collect(), larger: Larger::default(), gaps: filmed < i64::from(area.w) * i64::from(area.h), told: None })
     }
 
     /// Opens the same parts again after the screens changed. What is where can be another place now,
@@ -97,8 +140,13 @@ impl Films {
             frame.fill(0);
         }
         for (part, film) in &mut self.parts {
-            let (x, y) = part.to;
-            film.read(part.from, &mut frame[(y * w + x) * 4..], w * 4).map_err(|e| format!("{e:#}"))?;
+            let to = part.to;
+            let done = if (to.w as u32, to.h as u32) == (part.from.width, part.from.height) && to.x >= 0 && to.y >= 0 && (to.x + to.w) as usize <= w && (to.y + to.h) as usize * w * 4 <= frame.len() {
+                film.read(part.from, &mut frame[(to.y as usize * w + to.x as usize) * 4..], w * 4)
+            } else {
+                self.larger.read(film.as_mut(), part, frame, w)
+            };
+            done.map_err(|e| format!("{e:#}"))?;
         }
         Ok(())
     }
@@ -107,8 +155,9 @@ impl Films {
     fn ring(&self, size: i32) -> Option<((i32, i32), bool)> {
         self.parts.iter().find_map(|(part, film)| {
             let ((x, y), held) = film.pointer()?;
-            let along = |at: i32, from: i32, to: usize| at - from + to as i32 - size / 2;
-            Some(((along(x, part.from.x, part.to.0), along(y, part.from.y, part.to.1)), held))
+            let along = |at: i32, from: i32, long: u32, to: i32, longer: i32| (at - from) * longer / long.max(1) as i32 + to - size / 2;
+            let (from, to) = (part.from, part.to);
+            Some(((along(x, from.x, from.width, to.x, to.w), along(y, from.y, from.height, to.y, to.h)), held))
         })
     }
 }
@@ -150,7 +199,7 @@ pub fn prepare_chosen(pointer: Pointer, called_off: &AtomicBool) -> Result<Rect,
 fn ready_window(film::Filmed { film, size: (w, h), .. }: film::Filmed, (x, y): (i32, i32), of: Of, pointer: Pointer) -> Rect {
     let area = crate::rec_native::recorded_area(Rect { x, y, w: w as i32, h: h as i32 });
     let from = Place { x: 0, y: 0, width: area.w as u32, height: area.h as u32 };
-    ready().replace((area, pointer, Films { parts: vec![(Part { of, from, to: (0, 0) }, film)], gaps: false, told: None }));
+    ready().replace((area, pointer, Films { parts: vec![(Part { of, from, to: Rect { x: 0, y: 0, ..area } }, film)], larger: Larger::default(), gaps: false, told: None }));
     area
 }
 
