@@ -56,7 +56,7 @@ impl App {
         if !crate::install::is_installed_copy() && !preview {
             return None;
         }
-        let start = App::on(cx, move |app, _, _| match std::env::current_exe().and_then(|me| std::process::Command::new(me).arg("--uninstall").spawn()) {
+        let start = App::on(cx, move |app, _, _| match std::env::current_exe().and_then(|me| tasks::Started::new(std::process::Command::new(me).arg("--uninstall"))) {
             Ok(_) => {}
             Err(e) => app.toast(format!("Couldn't open the uninstaller: {e}"), true),
         });
