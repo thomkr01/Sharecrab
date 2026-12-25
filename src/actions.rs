@@ -67,6 +67,20 @@ pub enum Draws {
     InEditor,
 }
 
+impl Draws {
+    /// What follows then of these steps, that the person chose for this picture just now, or in the settings.
+    /// What was drawn on the screen needs no editor, unless they ask for one, and it's saved as in there.
+    fn steps(self, mut steps: tasks::Steps, just_now: bool) -> tasks::Steps {
+        match self {
+            Draws::No => {}
+            Draws::Done(_) if steps.annotate && !just_now => (steps.annotate, steps.save) = (false, true),
+            Draws::Done(_) => {}
+            Draws::InEditor => steps.annotate = true,
+        }
+        steps
+    }
+}
+
 /// A capture that waits out its delay.
 struct Delayed {
     shared: Arc<Shared>,
@@ -647,26 +661,21 @@ fn finish_as(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaImage> +
         Draws::No | Draws::InEditor => (None, false),
     };
     let asks = only.is_none() && !leaving && !in_game;
-    let mut steps = only.unwrap_or_else(|| tasks::Steps::from(&s));
+    let mut steps = draws.steps(only.unwrap_or_else(|| tasks::Steps::from(&s)), false);
     let menu = s.quick_task_menu && asks;
     // The menu comes once the picture is there: it could be in one that is read from the screen.
     let picture = if menu { now_or_later(true, picture) } else { Box::new(picture) };
     if menu {
         match native::quick_task_menu() {
-            Some(chosen) => steps = chosen,
+            Some(chosen) => steps = draws.steps(chosen, true),
             None => return,
         }
     }
     if in_game {
-        (steps.pin, steps.annotate) = (false, false);
+        (steps.pin, steps.annotate) = (false, draws == Draws::InEditor);
     }
     if leaving {
         steps.save_dialog = false;
-    }
-    match draws {
-        Draws::No => {}
-        Draws::Done(_) => steps.annotate = false,
-        Draws::InEditor => steps.annotate = true,
     }
     let review = s.after_capture_window && asks && draws != Draws::InEditor;
     // (The dialog belongs in front, before Sharecrab's window comes back: that one is waited for here.)
@@ -776,3 +785,21 @@ pub fn upload_clipboard(shared: &Arc<Shared>, _: bool) {
     });
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tasks::Steps;
+
+    /// Also when the editor was the only step.
+    #[test]
+    fn what_was_drawn_on_the_screen_is_never_dropped() {
+        let done = Draws::Done(frozen::End { edited: true, does: frozen::Does::Steps, leaving: false });
+        let editor = || Steps { annotate: true, ..Default::default() };
+        let saved = Steps { save: true, ..Default::default() };
+        assert_eq!(done.steps(editor(), false), saved);
+        assert_eq!(done.steps(editor(), true), editor(), "asked for in the menu");
+        let copied = Steps { copy_image: true, ..Default::default() };
+        assert_eq!(done.steps(copied.clone(), false), copied);
+        assert_eq!((Draws::No.steps(editor(), false), Draws::InEditor.steps(Steps::default(), false)), (editor(), editor()));
+    }
+}

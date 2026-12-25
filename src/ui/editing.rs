@@ -355,8 +355,10 @@ impl App {
                     (e.pending.clone(), e.source.clone(), e.unsaved(), e.is_original(img))
                 };
                 if let Some(mut p) = pending {
+                    // (What was drawn on the screen before is in it, too.)
+                    let edited = edited || p.info.edited;
                     // (Not `edited`: that's no longer so once a copy was saved or uploaded.)
-                    p.info.edited = !original;
+                    p.info.edited |= !original;
                     // A new capture: now run the rest of the after-capture steps with the drawing in it.
                     self.finish_capture(p, img.clone(), edited);
                     false
@@ -537,7 +539,8 @@ impl App {
             // Left as it was: a waiting capture goes on without the edits.
             let e = ed.read(cx);
             if let (Some(p), true) = (e.pending.clone(), e.unsaved()) {
-                self.finish_capture(p, e.original_image(), false);
+                let drawn = p.info.edited;
+                self.finish_capture(p, e.original_image(), drawn);
             }
         }
         match leave {
@@ -613,7 +616,7 @@ impl App {
         loop {
             if let Some(ed) = self.editor.clone().filter(|e| e.read(cx).at_stake()) {
                 let (img, mut pending) = ed.update(cx, |ed, _| (ed.finish(), ed.pending.clone().unwrap_or_else(|| as_it_is(""))));
-                pending.info.edited = !ed.read(cx).is_original(&img);
+                pending.info.edited |= !ed.read(cx).is_original(&img);
                 self.save_at_exit(img, crate::editor::Pending { source: "Edited".into(), ..pending }, cx);
             }
             if !self.next_editor(cx) {
