@@ -5,8 +5,9 @@ use crate::cutlist::Levels;
 use crate::faults::{self, Code};
 use crate::frames::Follower;
 use crate::icons::{Fitted, Room};
-use crate::imgtools::{gif, Shrink, LIMIT};
+use crate::imgtools::{gif, LIMIT};
 use crate::playback::{Audio, Output, View};
+use crate::shrink::Shrink;
 use crate::speaker::Speaker;
 #[cfg(windows)]
 use crate::sys::card::Surface;

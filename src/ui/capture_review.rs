@@ -49,7 +49,7 @@ fn send(
     let preview = if w.max(h) > MAX {
         let fit =
             |x: u32| ((u64::from(x) * u64::from(MAX) / u64::from(w.max(h))) as u32).max(1);
-        scaled = crate::imgtools::Shrink::default().make(original, (w, h), (fit(w), fit(h)));
+        scaled = crate::shrink::Shrink::default().make(original, (w, h), (fit(w), fit(h)));
         scaled.as_ref().ok_or(io::ErrorKind::InvalidData)?
     } else {
         original

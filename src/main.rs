@@ -127,6 +127,7 @@ mod setsearch;
 mod settings;
 mod shares;
 mod shutter;
+mod shrink;
 mod signs;
 mod sqlite_read;
 #[cfg(windows)]

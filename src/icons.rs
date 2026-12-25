@@ -1590,7 +1590,7 @@ impl Fitted {
         Fitted::by(&mut Default::default(), full, room)
     }
 
-    pub fn by(tool: &mut crate::imgtools::Shrink, full: Arc<RenderImage>, room: &Room) -> Fitted {
+    pub fn by(tool: &mut crate::shrink::Shrink, full: Arc<RenderImage>, room: &Room) -> Fitted {
         let mut small = |n: usize| {
             let from = pixels_of(&full, n);
             let to = room.smaller(from)?;
