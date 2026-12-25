@@ -2962,6 +2962,19 @@ mod tests {
         assert!(tall.contains(&b.height()), "{b:?}");
     }
 
+    /// Also in a part of the picture: nothing is left of a drawing that was taken back.
+    #[test]
+    fn a_drawing_taken_back_is_no_edit() {
+        let mut e = Editor::new(RgbaImage::from_pixel(60, 60, image::Rgba([9, 9, 9, 255])), None, None);
+        e.part = Some(Rect::from_min_size(pos2(10.0, 10.0), vec2(30.0, 20.0)));
+        e.add_for_test(Shape::new(Kind::Rect, pos2(12.0, 12.0), pos2(30.0, 25.0), Style { fill: true, ..STYLE }));
+        let drawn = e.finish();
+        assert!(!e.is_original(&drawn));
+        e.undo();
+        let back = e.finish();
+        assert!(e.is_original(&back) && e.unsaved());
+    }
+
     /// Turning with the grip: near a quarter turn it settles on it (Alt: freely); a turned box is
     /// picked, drawn and saved turned, and resizes along its own sides.
     #[test]

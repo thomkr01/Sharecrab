@@ -38,7 +38,14 @@ impl Frozen {
         let editor = cx.new(|_| editor);
         cx.subscribe(&editor, |f, _, out: &Outcome, cx| f.hear(out, cx)).detach();
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-        cx.on_release(|f, cx| f.editor.update(cx, |e, cx| e.free(cx))).detach();
+        let me = cx.entity_id();
+        cx.on_release(move |f, cx| {
+            if super::NOW.open().is_some_and(|view| view.entity_id() == me) {
+                f.screen_went(cx);
+            }
+            f.editor.update(cx, |e, cx| e.free(cx));
+        })
+        .detach();
         let area = Area::new(area, capture::Rect { x: 0, y: 0, w, h });
         Frozen { editor, area, on, shared, tell, leaving: false }
     }
@@ -65,7 +72,8 @@ impl Frozen {
     }
 
     fn end(&mut self, with: Option<(image::RgbaImage, Does)>, leaving: bool, cx: &App) {
-        let drawn = with.map(|(picture, does)| Drawn { picture, area: self.area.rect(), end: End { edited: self.editor.read(cx).unsaved(), does, leaving } });
+        let edited = |picture: &_| !self.editor.read(cx).is_original(picture);
+        let drawn = with.map(|(picture, does)| Drawn { area: self.area.rect(), end: End { edited: edited(&picture), does, leaving }, picture });
         super::NOW.end(drawn);
         self.over();
     }
@@ -78,6 +86,14 @@ impl Frozen {
     fn finish(&mut self, does: Does, cx: &mut Context<Self>) {
         let picture = self.editor.update(cx, |e, _| e.finish());
         self.end(Some((picture, does)), false, cx);
+    }
+
+    /// The window goes with its screen, before the drawing was over: what is drawn is kept.
+    fn screen_went(&mut self, cx: &mut App) {
+        if self.editor.read(cx).unsaved() {
+            let picture = self.editor.update(cx, |e, _| e.finish());
+            self.end(Some((picture, Does::Steps)), false, cx);
+        }
     }
 
     /// Takes it as it is, as Sharecrab ends.
@@ -93,7 +109,11 @@ impl Frozen {
     /// The picture as it is and whether something was drawn. Who waits is told that it's over.
     pub fn take(&mut self, cx: &mut Context<Self>) -> (image::RgbaImage, bool) {
         self.over();
-        self.editor.update(cx, |e, _| (e.finish(), e.unsaved()))
+        self.editor.update(cx, |e, _| {
+            let picture = e.finish();
+            let edited = !e.is_original(&picture);
+            (picture, edited)
+        })
     }
 
     /// Esc: what is drawn is dropped only when it's pressed twice.

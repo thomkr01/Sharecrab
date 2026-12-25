@@ -71,7 +71,7 @@ pub struct Drawn {
 /// How the drawing ended.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct End {
-    /// Something was drawn.
+    /// What was drawn is still in it.
     pub edited: bool,
     pub does: Does,
     /// Sharecrab ends: nothing can be asked any more.
@@ -153,7 +153,7 @@ pub fn take(cx: &mut App) -> Option<(RgbaImage, bool)> {
 pub fn made() -> Option<Drawn> {
     match NOW.take()? {
         Now::Made(drawn) => Some(drawn),
-        // (The window went with its screen.)
+        // (The window went with its screen, and nothing was drawn.)
         Now::Open(_) => None,
     }
 }
