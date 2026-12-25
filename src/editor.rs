@@ -179,8 +179,8 @@ const COLORS: [Color32; 9] = [
 ];
 
 impl Editor {
-    pub fn new(img: RgbaImage, source: Option<PathBuf>, pending: Option<Pending>) -> Editor {
-        let base = Arc::new(img);
+    pub fn new(img: impl Into<Arc<RgbaImage>>, source: Option<PathBuf>, pending: Option<Pending>) -> Editor {
+        let base = img.into();
         Editor {
             _used: source.as_deref().map(crate::tasks::InUse::start),
             source,
@@ -1509,10 +1509,24 @@ impl Editor {
         self.edit_selected(|s| s.style.color = c);
     }
 
-    /// Colour and size: for what's selected, else for what's drawn next.
+    /// Colour and size, for what's selected, else for what's drawn next; the adjustments and undo.
     fn options(&self, cx: &Context<Self>) -> gpui::Div {
-        let picked: Vec<&Shape> = self.selected.iter().filter_map(|&i| self.shapes.get(i)).collect();
-        let has_sel = !picked.is_empty();
+        let adjust = Self::act(cx, |e| {
+            e.adjust_open = !e.adjust_open;
+            e.adjusting = None;
+        });
+        wrap()
+            .flex_none()
+            .children(self.color_buttons(cx))
+            .child(split_line())
+            .children(self.style_sliders(cx))
+            .child(split_line())
+            .child(btn("🎚 Adjust").choice(self.adjust_open).tip("Light, contrast, colour, warmth, sharpness, turning and the background").click(adjust))
+            .child(btn("↶ Undo").enabled(!self.undo.is_empty()).tip("Ctrl+Z").click(Self::act(cx, Self::undo)))
+            .child(btn("↷ Redo").enabled(!self.redo.is_empty()).tip("Ctrl+Y").click(Self::act(cx, Self::redo)))
+    }
+
+    fn color_buttons(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let colors = COLORS.iter().enumerate().map(|(i, &c)| {
             // Round, the one in use ringed.
             let (on, set) = (self.style.color == c, Self::act(cx, move |e| e.set_color(c)));
@@ -1534,7 +1548,7 @@ impl Editor {
                         set(w, cx);
                     }
                 },
-            ))
+            )).into_any_element()
         });
         // The rainbow circle: every colour, opacity, typed colours, recent and favourites.
         let kept = crate::colorpick::Kept { recent: self.recent_colors.clone(), favorites: self.favorite_colors.clone() };
@@ -1544,8 +1558,14 @@ impl Editor {
             cx.notify();
         });
         let more = crate::colorpick::button("editor-colour", self.style.color, kept, Self::set(cx, Self::set_color), move |r, f, w, cx| keep((r, f), w, cx));
-        let mut line = wrap().flex_none().children(colors).child(more).child(split_line());
+        colors.chain([more.into_any_element()]).collect()
+    }
 
+    /// What can be set of what's selected, else of what's drawn next.
+    fn style_sliders(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let picked: Vec<&Shape> = self.selected.iter().filter_map(|&i| self.shapes.get(i)).collect();
+        let has_sel = !picked.is_empty();
+        let mut line = Vec::new();
         let slider = |name: &'static str, v: f32, lo: f64, hi: f64, set: fn(&mut Editor, f32)| {
             row().flex_none().child(name).child(num(name, v as f64, lo..=hi, Self::set(cx, move |e, v: f64| set(e, v as f32))).step(0.1).bare(100.0))
         };
@@ -1553,35 +1573,28 @@ impl Editor {
         let drawn = self.tool.draws().or(self.typing.is_some().then(|| Kind::Text(String::new()))).filter(|_| !has_sel).map(|k| (k.can(), self.style));
         let shown = |has: fn(&Can) -> bool| picked.iter().map(|s| (s.can(), s.style)).chain(drawn).find(|(can, _)| has(can)).map(|x| x.1);
         if let Some(Style { size, .. }) = shown(|c| c.size.is_some()) {
-            line = line.child(slider("Size", size, 10.0, 120.0, |e, v| {
+            line.push(slider("Size", size, 10.0, 120.0, |e, v| {
                 e.style.size = v;
                 e.edit_selected(|s| if s.can().size.is_some() { s.style.size = v });
-            }));
+            }).into_any_element());
         }
         if let Some(Style { width, .. }) = shown(|c| c.width) {
-            line = line.child(slider("Line", width, 1.0, 24.0, |e, v| {
+            line.push(slider("Line", width, 1.0, 24.0, |e, v| {
                 e.style.width = v;
                 e.edit_selected(|s| if s.can().width { s.style.width = v });
-            }));
+            }).into_any_element());
         }
         if let Some(Style { fill, .. }) = shown(|c| c.fill) {
             let set = Self::set(cx, |e, v| {
                 e.style.fill = v;
                 e.edit_selected(|s| if s.can().fill { s.style.fill = v });
             });
-            line = line.child(check("filled", fill, "Filled", set));
+            line.push(check("filled", fill, "Filled", set).into_any_element());
         }
         if self.tool == Tool::Step && !has_sel {
-            line = line.child(weak(format!("next: {}", self.step.next))).child(btn("restart at 1").small().click(Self::act(cx, |e| e.step.restart())));
+            line.extend([weak(format!("next: {}", self.step.next)).into_any_element(), btn("restart at 1").small().click(Self::act(cx, |e| e.step.restart())).into_any_element()]);
         }
-        let adjust = Self::act(cx, |e| {
-            e.adjust_open = !e.adjust_open;
-            e.adjusting = None;
-        });
-        line.child(split_line())
-            .child(btn("🎚 Adjust").choice(self.adjust_open).tip("Light, contrast, colour, warmth, sharpness, turning and the background").click(adjust))
-            .child(btn("↶ Undo").enabled(!self.undo.is_empty()).tip("Ctrl+Z").click(Self::act(cx, Self::undo)))
-            .child(btn("↷ Redo").enabled(!self.redo.is_empty()).tip("Ctrl+Y").click(Self::act(cx, Self::redo)))
+        line
     }
 
     /// The adjustments as the sliders show them.
@@ -1947,48 +1960,20 @@ impl Editor {
     }
 }
 
-impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The picture goes to the graphics card again only when it changed.
-        if !self.tex.as_ref().is_some_and(|t| Arc::ptr_eq(&t.0, &self.base)) {
-            self.free(cx);
-            self.tex = Some((self.base.clone(), Pic::new(&self.base)));
-        }
+impl Editor {
+    /// The editor without anything on it: it has the focus and all of the editor's keys.
+    fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         // The keys are the editor's from the start, the typed text's while there is one, and
         // another text box's (the colour's) while that one is typed in.
         let first = self.focus.is_none();
-        let (focus, text_focus) = self.focus.get_or_insert_with(|| (cx.focus_handle(), cx.focus_handle())).clone();
-        if first || window.focused(cx).is_none_or(|f| f == text_focus || f.contains(&focus, window)) {
-            window.focus(if self.typing.is_some() || self.ready_text().is_some() { &text_focus } else { &focus }, cx);
+        let (focus, text) = self.focuses(cx);
+        if first || window.focused(cx).is_none_or(|f| f == text || f.contains(&focus, window)) {
+            window.focus(if self.typing.is_some() || self.ready_text().is_some() { &text } else { &focus }, cx);
         }
-
-        let ed = cx.entity();
-        let paint = {
-            let ed = ed.clone();
-            move |b: &mut Brush, r: Rect, over: bool| {
-                let Brush { window, cx } = b;
-                ed.update(&mut **cx, |e, cx| e.paint(&mut Brush { window, cx }, r, over));
-            }
-        };
-        let touch = cx.processor(|e, t: Touch, _, cx| {
-            e.touch(t);
-            crate::sys::window::own_cursor(e.cursor());
-            // Only Select shows what the pointer is over.
-            if t.press != Press::Over || e.tool == Tool::Select {
-                cx.notify();
-            }
-        });
-        let canvas = popup("editor-menu", pad("editor-canvas", paint, touch).cursor(self.cursor().unwrap_or_default()), move |_, cx| ed.update(cx, |e, cx| e.context_menu(cx))).right_click().full();
-
-        let (text, text_keys) = (text_focus.clone(), text_focus.clone());
+        let text_keys = text.clone();
         div()
             .id("editor")
             .track_focus(&focus)
-            .size_full()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(SPACE_S))
             .capture_key_down(cx.listener(move |e, k: &KeyDownEvent, window, cx| {
                 if !text_keys.is_focused(window) {
                     return;
@@ -2018,11 +2003,54 @@ impl Render for Editor {
                     cx.notify();
                 }
             }))
+    }
+
+    fn focuses(&mut self, cx: &mut Context<Self>) -> (FocusHandle, FocusHandle) {
+        self.focus.get_or_insert_with(|| (cx.focus_handle(), cx.focus_handle())).clone()
+    }
+
+    /// The picture to draw on, with its right-click menu and the text being typed.
+    fn canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        // The picture goes to the graphics card again only when it changed.
+        if !self.tex.as_ref().is_some_and(|t| Arc::ptr_eq(&t.0, &self.base)) {
+            self.free(cx);
+            self.tex = Some((self.base.clone(), Pic::new(&self.base)));
+        }
+        let ed = cx.entity();
+        let paint = {
+            let ed = ed.clone();
+            move |b: &mut Brush, r: Rect, over: bool| {
+                let Brush { window, cx } = b;
+                ed.update(&mut **cx, |e, cx| e.paint(&mut Brush { window, cx }, r, over));
+            }
+        };
+        let touch = cx.processor(|e, t: Touch, _, cx| {
+            e.touch(t);
+            crate::sys::window::own_cursor(e.cursor());
+            // Only Select shows what the pointer is over.
+            if t.press != Press::Over || e.tool == Tool::Select {
+                cx.notify();
+            }
+        });
+        let canvas = popup("editor-menu", pad("editor-canvas", paint, touch).cursor(self.cursor().unwrap_or_default()), move |_, cx| ed.update(cx, |e, cx| e.context_menu(cx))).right_click().full();
+        let text = self.focuses(cx).1;
+        div().relative().flex().flex_1().min_h_0().w_full().overflow_hidden().child(canvas).children(self.typing_box(&text, window, cx))
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frame(window, cx)
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(SPACE_S))
             .child(self.tools(cx))
             .child(self.options(cx))
             .children(self.adjust_open.then(|| self.adjust_panel(cx)))
             .child(self.actions(cx))
-            .child(div().relative().flex().flex_1().min_h_0().w_full().overflow_hidden().child(canvas).children(self.typing_box(&text_focus, window, cx)))
+            .child(self.canvas(window, cx))
     }
 }
 
