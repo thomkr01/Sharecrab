@@ -237,7 +237,7 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
             None => rec.insert(crate::gifrec::GifRecorder::new(img.width(), img.height())?),
         };
         let t = from_t.max(start) - start;
-        r.push(&bgrx(img), t)?;
+        r.push_see_through(img, t)?;
         last = to_t.min(end) - start;
         kept += 1;
     }
@@ -261,6 +261,36 @@ mod tests {
         }
         drop(made);
         assert!(gif_trim(&from, &to, 0., 0.).unwrap().starts_with("3 of 3"));
+        [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    }
+
+    /// What is see-through in a GIF is so in a part of it: from its first picture on, where a picture takes one away,
+    /// and where one fills a hole again. Few colours stay exactly the same.
+    #[test]
+    fn a_trimmed_gif_stays_see_through() {
+        let from = std::env::temp_dir().join(format!("sharecrab-clear-{}.gif", crate::naming::random_u64()));
+        let to = from.with_extension("trimmed.gif");
+        let mut made = gif::Encoder::new(std::fs::File::create(&from).unwrap(), 9, 7, &[0, 0, 0, 200, 30, 10, 0, 90, 250, 9, 9, 9]).unwrap();
+        // Its own colours, black too, and 3 for "see-through".
+        let pictures: [fn(usize, usize) -> u8; 6] =
+            [|x, _| if x < 4 { 1 } else { 3 }, |x, _| if x < 4 { 3 } else { 0 }, |_, y| if y < 3 { 2 } else { 3 }, |_, _| 3, |x, y| if x == y { 0 } else { 3 }, |_, _| 1];
+        for (n, of) in pictures.iter().enumerate() {
+            // (The third is drawn over the second, the others on nothing.)
+            let dispose = if n == 1 { gif::DisposalMethod::Keep } else { gif::DisposalMethod::Background };
+            let buffer: Vec<u8> = (0..63).map(|i| of(i % 9, i / 9)).collect();
+            made.write_frame(&gif::Frame { width: 9, height: 7, delay: 50, transparent: Some(3), dispose, buffer: buffer.into(), ..Default::default() }).unwrap();
+        }
+        drop(made);
+        let shown = |file: &Path| {
+            let all = crate::imgtools::gif(file).unwrap().into_frames().collect_frames().unwrap();
+            all.into_iter().map(|f| f.into_buffer().pixels().map(|p| if p[3] == 0 { [0; 4] } else { p.0 }).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        let whole = shown(&from);
+        assert!(whole[2].contains(&[0, 0, 0, 255]) && whole[3].iter().all(|p| p[3] == 0));
+        for first in 0..pictures.len() {
+            gif_trim(&from, &to, first as f64 * 0.5, 0.).unwrap();
+            assert!(shown(&to) == whole[first..], "from picture {first}");
+        }
         [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
     }
 

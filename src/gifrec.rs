@@ -47,6 +47,10 @@ struct Meta {
     offset: u64,
     len: u32,
     scene: usize,
+    /// The see-through pixels (see `holes_of`); none: nothing is.
+    holes: Option<Arc<Vec<u8>>>,
+    /// Some of them were seen in the picture before: that one is taken away first.
+    cleared: bool,
 }
 
 pub struct GifRecorder {
@@ -54,6 +58,8 @@ pub struct GifRecorder {
     h: usize,
     /// The newest picture (B,G,R,X).
     last: Vec<u8>,
+    /// Its see-through pixels.
+    holes: Option<Arc<Vec<u8>>>,
     /// A window's round corners (their radius): see-through in the GIF.
     pub round: f32,
     /// How far the writing is (its second half), and whether it's to stop.
@@ -144,6 +150,20 @@ pub fn changed_rect(px: &[u8], shown: &[u8], w: usize, h: usize) -> Option<Rect>
     Some(Rect { x: left as i32, y: top as i32, w: (right - left + 1) as i32, h: (bottom - top + 1) as i32 })
 }
 
+/// A pixel that is less than this opaque isn't seen in a GIF.
+const SEEN: u8 = 128;
+/// No colour is here in the GIF yet.
+const NOTHING: u32 = 0xFF00_0000;
+
+/// One bit for each pixel that isn't seen; None: all are.
+fn holes_of(img: &image::RgbaImage) -> Option<Arc<Vec<u8>>> {
+    let mut holes = vec![0u8; (img.width() * img.height()) as usize / 8 + 1];
+    for (n, _) in img.pixels().enumerate().filter(|(_, p)| p[3] < SEEN) {
+        holes[n / 8] |= 1 << (n % 8);
+    }
+    holes.iter().any(|h| *h != 0).then(|| Arc::new(holes))
+}
+
 impl GifRecorder {
     pub fn new(w: u32, h: u32) -> Result<GifRecorder, String> {
         Self::with(w, h, true)
@@ -187,6 +207,7 @@ impl GifRecorder {
             w: w as usize,
             h: h as usize,
             last: vec![0; (w * h * 4) as usize],
+            holes: None,
             round: 0.0,
             look: Default::default(),
             first: true,
@@ -208,14 +229,35 @@ impl GifRecorder {
 
     /// One picture (top-down B,G,R,X rows) at `time` (100 ns). An unchanged one costs nothing.
     pub fn push(&mut self, px: &[u8], time: i64) -> Result<(), String> {
-        let rect = if self.first {
-            Rect { x: 0, y: 0, w: self.w as i32, h: self.h as i32 }
-        } else {
-            match changed_rect(px, &self.last, self.w, self.h) {
-                Some(r) => r,
-                None => return Ok(()),
-            }
-        };
+        let rect = if self.first { Some(self.whole()) } else { changed_rect(px, &self.last, self.w, self.h) };
+        rect.map_or(Ok(()), |rect| self.push_part(px, time, rect, false))
+    }
+
+    /// The same for a picture that can have see-through pixels, as those of a GIF. (A GIF has no half-clear ones.)
+    pub fn push_see_through(&mut self, img: &image::RgbaImage, time: i64) -> Result<(), String> {
+        let holes = holes_of(img);
+        // What isn't seen gets a colour that is there already, so that it takes none of the GIF's.
+        let any = img.pixels().find(|p| p[3] >= SEEN).map_or([0; 4], |p| [p[2], p[1], p[0], 0]);
+        let mut px = Vec::with_capacity(self.last.len());
+        for (p, last) in img.pixels().zip(self.last.chunks_exact(4)) {
+            let seen = [p[2], p[1], p[0], 0];
+            px.extend_from_slice(if p[3] >= SEEN { &seen } else if self.first { &any } else { last });
+        }
+        if holes == self.holes {
+            return self.push(&px, time);
+        }
+        let none = vec![0; self.w * self.h / 8 + 1];
+        let (now, before) = (holes.as_deref().unwrap_or(&none), self.holes.as_deref().unwrap_or(&none));
+        let cleared = !self.first && now.iter().zip(before).any(|(now, before)| now & !before != 0);
+        self.holes = holes;
+        self.push_part(&px, time, self.whole(), cleared)
+    }
+
+    fn whole(&self) -> Rect {
+        Rect { x: 0, y: 0, w: self.w as i32, h: self.h as i32 }
+    }
+
+    fn push_part(&mut self, px: &[u8], time: i64, rect: Rect, cleared: bool) -> Result<(), String> {
         if self.colours {
             self.scene_check(px, rect);
         }
@@ -253,7 +295,7 @@ impl GifRecorder {
         self.coarse = coarse;
         self.coarse_total += total + run;
         self.in_scene += 1;
-        self.frames.push(Meta { rect, time, offset: 0, len: 0, scene: self.scenes.len() });
+        self.frames.push(Meta { rect, time, offset: 0, len: 0, scene: self.scenes.len(), holes: self.holes.clone(), cleared });
         match self.to_store.as_ref().map(|t| t.send(block)) {
             Some(Ok(())) => Ok(()),
             _ => Err("the recording's temporary file can't be written".into()),
@@ -559,9 +601,9 @@ impl GifRecorder {
         let mappers: Vec<Mapper> = palettes.iter().map(|p| Mapper::new(p, dither)).collect();
         let mut src = std::fs::File::open(&self.path).map_err(|e| e.to_string())?;
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
-        // The recording's pictures (B,G,R) and what the GIF shows (a colour, 0xFF000000 before the first).
+        // The recording's pictures (B,G,R) and what the GIF shows (a colour, or NOTHING).
         let mut picture = vec![0u8; self.w * self.h * 3];
-        let mut shown = vec![0xFF00_0000u32; self.w * self.h];
+        let mut shown = vec![NOTHING; self.w * self.h];
         let cs = |t: i64| (t + 50_000) / 100_000;
         let mut batch: Vec<(gif::Frame<'static>, Option<Vec<u8>>)> = Vec::new();
         for (i, m) in self.frames.iter().enumerate() {
@@ -576,6 +618,9 @@ impl GifRecorder {
             let mut idx = vec![0u8; rw * rh];
             let mut idx_clear = vec![0u8; rw * rh];
             let whole = i == 0;
+            if m.cleared {
+                shown.fill(NOTHING);
+            }
             // Rows are independent: spread them over the processor's cores when there's much to do.
             let rows_per = if rw * rh < 60_000 { rh } else { rh.div_ceil(cores) }.max(1);
             let (x0, y0, w) = (m.rect.x as usize, m.rect.y as usize, self.w);
@@ -590,6 +635,7 @@ impl GifRecorder {
                     let (dx, dy) = (from_edge(x, w), from_edge(y, h));
                     dx > 0.0 && dy > 0.0 && dx.hypot(dy) > round
                 };
+                let hole = |x: usize, y: usize| m.holes.as_ref().is_some_and(|h| h[(y * w + x) / 8] >> ((y * w + x) % 8) & 1 != 0);
                 let work = |k: usize, pic: &mut [u8], shown: &mut [u32], idx: &mut [u8], idx_clear: &mut [u8]| {
                     let mut cache = map.cache();
                     let mut same = true;
@@ -602,11 +648,11 @@ impl GifRecorder {
                         let at_corners = (py.min(h - 1 - py) as f32) < round;
                         for x in 0..rw {
                             let (d, p) = (&delta[x * 3..][..3], &mut pic[x * 3..][..3]);
-                            let changed = whole || d != [0, 0, 0];
+                            let changed = whole || d != [0, 0, 0] || shown[x] == NOTHING;
                             for c in 0..3 {
                                 p[c] ^= d[c];
                             }
-                            if at_corners && outside(x0 + x, py) {
+                            if at_corners && outside(x0 + x, py) || hole(x0 + x, py) {
                                 (idx[x], idx_clear[x]) = (clear, clear);
                                 continue;
                             }
@@ -645,24 +691,42 @@ impl GifRecorder {
                 }
             }
             let until = self.frames.get(i + 1).map(|n| n.time).unwrap_or(end.max(m.time + 200_000));
-            let frame = gif::Frame {
-                // GIF delays are in hundredths of a second: both ends are rounded on the
-                // recording's own clock, so the GIF keeps its real length.
-                delay: (cs(until) - cs(m.time)).clamp(2, 65_535) as u16,
-                dispose: gif::DisposalMethod::Keep,
-                transparent: Some(clear),
-                left: m.rect.x as u16,
-                top: m.rect.y as u16,
-                width: rw as u16,
-                height: rh as u16,
-                palette: (which != 0).then(|| table(&palettes[which])),
-                buffer: idx_clear.into(),
-                ..Default::default()
-            };
             // Writing unchanged pixels again (when that gives exactly the same picture) sometimes
             // compresses better than leaving them out: both are tried, the smaller one is kept.
-            let other = (!whole && all_same.into_inner()).then_some(idx);
-            batch.push((frame, other));
+            let mut other = (!whole && all_same.into_inner()).then_some(idx);
+            let mut rect = m.rect;
+            // The next one has see-through pixels where this one is seen: after its time all of the picture goes.
+            let goes = self.frames.get(i + 1).is_some_and(|n| n.cleared);
+            if goes {
+                idx_clear = placed(&idx_clear, rect, self.whole(), clear);
+                other = other.map(|o| placed(&o, rect, self.whole(), clear));
+                rect = self.whole();
+            }
+            let frame = gif::Frame {
+                transparent: Some(clear),
+                left: rect.x as u16,
+                top: rect.y as u16,
+                width: rect.w as u16,
+                height: rect.h as u16,
+                palette: (which != 0).then(|| table(&palettes[which])),
+                ..Default::default()
+            };
+            // GIF delays are in hundredths of a second: both ends are rounded on the
+            // recording's own clock, so the GIF keeps its real length.
+            let mut lasts = (cs(until) - cs(m.time)).max(2);
+            let mut pixels = (idx_clear, other);
+            loop {
+                // A picture stands for at most 655 s: a longer one goes on with one that changes nothing.
+                let part = if lasts > LONGEST { (lasts - 2).min(LONGEST) } else { lasts };
+                lasts -= part;
+                let dispose = if goes && lasts == 0 { gif::DisposalMethod::Background } else { gif::DisposalMethod::Keep };
+                let (idx_clear, other) = std::mem::take(&mut pixels);
+                pixels.0 = if lasts > 0 { vec![clear; idx_clear.len()] } else { Vec::new() };
+                batch.push((gif::Frame { delay: part as u16, dispose, buffer: idx_clear.into(), ..frame.clone() }, other));
+                if lasts == 0 {
+                    break;
+                }
+            }
             if batch.len() >= cores {
                 write_batch(&mut enc, &mut batch)?;
             }
@@ -682,6 +746,18 @@ impl Drop for GifRecorder {
         }
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// The most time that a GIF can give one picture, in hundredths of a second.
+const LONGEST: i64 = u16::MAX as i64;
+
+/// The pixels of `rect` in a larger picture that is `clear` all around.
+fn placed(pixels: &[u8], rect: Rect, whole: Rect, clear: u8) -> Vec<u8> {
+    let mut all = vec![clear; (whole.w * whole.h) as usize];
+    for (y, row) in pixels.chunks_exact(rect.w as usize).enumerate() {
+        all[(rect.y as usize + y) * whole.w as usize + rect.x as usize..][..row.len()].copy_from_slice(row);
+    }
+    all
 }
 
 fn add(bins: &mut [Bin], coarse: &mut [u32], counts: &mut Option<Counts>, c: u32, n: u64) {
@@ -781,6 +857,21 @@ mod tests {
 
     fn noise(x: u32, y: u32, s: u32) -> u8 {
         ((x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263) ^ s.wrapping_mul(2_147_483_647)).wrapping_mul(1_274_126_177) >> 16) as u8
+    }
+
+    /// A picture that stands longer than a GIF can say of one, here for half an hour, keeps its time.
+    #[test]
+    fn a_still_picture_keeps_its_time() {
+        let out = std::env::temp_dir().join(format!("sharecrab-still-{}.gif", crate::naming::random_u64()));
+        let mut g = GifRecorder::new(8, 8).unwrap();
+        const S: i64 = 10_000_000;
+        g.push(&[9; 256], 0).unwrap();
+        g.push(&[200; 256], 1800 * S).unwrap();
+        g.finish(&out, 1801 * S, false).unwrap();
+        let shown = play(&std::fs::read(&out).unwrap());
+        let time = |light: bool| shown.iter().filter(|(p, _)| (p[0] > 99) == light).map(|(_, cs)| *cs as u64).sum::<u64>();
+        assert_eq!((time(false), time(true)), (180_000, 100));
+        std::fs::remove_file(out).unwrap();
     }
 
     /// Cancelled while it's written as a WebP, PNG or GIF: no file is left.
