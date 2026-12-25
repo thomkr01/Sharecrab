@@ -40,15 +40,13 @@ impl App {
         let Some((gone, it)) = self.deleting.take().filter(|_| yes) else { return };
         let (owner, id) = (self.hwnd, it.id);
         let used = tasks::InUse::start(Path::new(&it.path));
-        if matches!(gone, Gone::File) {
-            self.search.forget(&self.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&it.path)).map(|i| i.id).collect::<Vec<_>>());
-        }
         match gone {
             Gone::Entry => self.remove_item(id, cx),
             Gone::Online => self.delete_online(it, cx),
             // The file leaves the list once it's gone, unless its line holds what deletes its upload.
-            Gone::File => in_background(cx, move || crate::viewer::recycle(Path::new(&it.path), owner).then_some(()), move |app, (), cx| {
+            Gone::File => in_background(cx, move || crate::viewer::recycle(Path::new(&it.path), owner).then_some(it), move |app, it, cx| {
                 drop(used);
+                app.search.forget(&app.items.iter().filter(|i| i.path.eq_ignore_ascii_case(&it.path)).map(|i| i.id).collect::<Vec<_>>());
                 if app.items.iter().any(|i| i.id == id && !i.deletable()) {
                     app.remove_item(id, cx);
                 }
@@ -72,11 +70,11 @@ impl App {
         self.toast("Deleting the online copy\u{2026}", false);
         let (s, id) = (self.shared.settings(), it.id);
         self.deleting_online.push(id);
-        let work = move || Some(keys.into_iter().map(|k| (crate::upload::remove(&s, &k), k)).collect::<Vec<_>>());
-        in_background(cx, work, move |app, done, _| {
+        let work = move || keys.into_iter().map(|k| (crate::upload::remove(&s, &k), k)).collect::<Vec<_>>();
+        in_background_as(cx, Code::DeleteOnline, work, move |app, done, _| {
             app.deleting_online.retain(|i| *i != id);
             let mut gone = 0;
-            for (r, key) in done {
+            for (r, key) in done.into_iter().flatten() {
                 match r {
                     Ok(()) => {
                         gone += 1;
@@ -85,7 +83,7 @@ impl App {
                             history::append(it);
                         }
                     }
-                    Err(e) => app.shared.send(Event::Failed(format!("Couldn't delete the online copy: {e}"))),
+                    Err(e) => faults::report(Code::DeleteOnline, e),
                 }
             }
             if gone > 0 {

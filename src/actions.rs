@@ -5,6 +5,7 @@
 
 use crate::action::{Does, Filmed, Take};
 use crate::capture::{self, Rect};
+use crate::faults::{self, Code};
 use crate::frozen;
 use crate::naming::NameInfo;
 use crate::native;
@@ -294,11 +295,11 @@ pub fn call_off_delay() {
     d.shared.send(Event::Status("The capture was called off.".into()));
 }
 
-/// On the way out: wait for the capture that is being made or waits out its delay.
-pub fn all_done() {
+/// On the way out: wait for the capture that is being made or waits out its delay, `within` that time.
+pub fn all_done(within: std::time::Duration) {
     let since = std::time::Instant::now();
     let mut delayed = false;
-    while busy() && since.elapsed().as_secs() < 180 {
+    while busy() && since.elapsed() < within {
         // (The window doesn't come back after it.)
         delayed |= waiting().as_mut().map(|d| d.hidden = false).is_some();
         // (An area for one that waited out its delay is still picked.)
@@ -374,7 +375,10 @@ fn take_picture(shared: &Arc<Shared>, take: Take, settings: &crate::settings::Se
         Take::LastRegion if settings.last_region.is_some() => {
             let [x, y, w, h] = settings.last_region.unwrap_or_default();
             let r = Rect { x, y, w, h };
-            finish(shared, native::screen_picture(r, cursor), front, false, "Last region");
+            match native::screen_picture(r, cursor) {
+                None => no_picture_of(shared, r),
+                picture => finish(shared, picture, front, false, "Last region"),
+            }
         }
         Take::Analysis | Take::Pin => {
             if let Some(Picked { picture, .. }) = native::pick_area(shared, Pick::AreaOrWindow) {
@@ -485,18 +489,18 @@ pub fn take_from_game(shared: &Arc<Shared>, action: Action, mon: Rect, settings:
         }
         Take::Analysis => match game_screen() {
             Some(img) => tasks::start_analysis(shared.clone(), img),
-            None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
+            None => faults::report(Code::Screen, "no picture of the game's screen"),
         },
         Take::Qr => match game_screen() {
             Some(img) => {
                 let shared = shared.clone();
                 tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&img))));
             }
-            None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
+            None => faults::report(Code::Screen, "no picture of the game's screen"),
         },
         Take::Text => match game_screen() {
             Some(img) => tasks::start_ocr(shared.clone(), img),
-            None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
+            None => faults::report(Code::Screen, "no picture of the game's screen"),
         },
         Take::FixedRegion if settings.custom_region.is_some() => {
             let [x, y, w, h] = settings.custom_region.unwrap_or_default();
@@ -602,10 +606,17 @@ pub fn fixed_region(shared: &Arc<Shared>) -> Option<Rect> {
     Some(sel)
 }
 
+/// Say why there's no picture of the last region.
+fn no_picture_of(shared: &Shared, last: Rect) {
+    if last.intersect(&capture::virtual_screen()).is_some() {
+        return native::say_unread(shared);
+    }
+    shared.send(Event::Failed("The last region is on a screen that isn't connected. Capture a region once to change it.".into()));
+}
+
 pub fn finish(shared: &Arc<Shared>, img: Option<RgbaImage>, info: NameInfo, window: bool, source: &'static str) {
     let Some(img) = img else {
-        shared.send(Event::Failed(native::why_unread()));
-        return;
+        return native::say_unread(shared);
     };
     finish_with(shared, move || Some(img), info, window, source);
 }
@@ -662,8 +673,8 @@ fn finish_as(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaImage> +
     let here = steps.save_dialog && !review && !steps.annotate;
     let shared = shared.clone();
     let rest = move || {
-        let Some(img) = picture() else { return shared.send(Event::Failed(native::why_unread())) };
-        let pending = |steps| crate::editor::Pending { info: info.clone(), window, source: source.into(), steps: Some(steps) };
+        let Some(img) = picture() else { return native::say_unread(&shared) };
+        let pending = |steps| crate::editor::Pending { info: info.clone(), window, source: source.into(), steps: Some(steps), held: None };
         if review {
             return shared.send(Event::AfterCaptureWindow(Box::new((img, pending(steps)))));
         }
@@ -730,7 +741,7 @@ pub fn auto_capture_tick(shared: Arc<Shared>) {
             tasks::save_in_order(move || tasks::after_capture(&shared, img, info, false, tasks::AUTO))
         }
         None if told => {}
-        None => shared.send(Event::Failed("Auto capture couldn't read the screen.".into())),
+        None => no_picture_of(&shared, r),
     }
 }
 
@@ -765,4 +776,3 @@ pub fn upload_clipboard(shared: &Arc<Shared>, _: bool) {
     });
 }
 
-pub const UNREAD: &str = "Couldn't read the screen.";

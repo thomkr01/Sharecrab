@@ -146,7 +146,7 @@ impl App {
         let Some(im) = self.import.as_mut() else { return };
         im.running = true;
         let (found, choices, history, shared) = (im.found.clone(), im.choices.clone(), self.items.clone(), self.shared.clone());
-        tasks::spawn(move || {
+        tasks::spawn_as(Code::Import, move || {
             let out = crate::sharex_import::apply(&found, choices, &shared.settings(), &history);
             shared.send(Event::ShareXImported(Box::new(out)));
         });

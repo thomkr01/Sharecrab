@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 use crate::clock::RecClock;
+use crate::faults::{self, Code};
 
 /// The sound tracks' format: 48 kHz, stereo, 16 bit.
 pub const RATE: u32 = 48_000;
@@ -178,11 +179,22 @@ impl Track {
     }
 }
 
+/// What `heard` gives for one that broke off, which is told already.
+const BROKE: &str = "it broke off";
+
+/// The same as `hear`. One that breaks off is like a source that stops.
+fn heard(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> Result<(), String> {
+    faults::run(Code::RecordSound, || hear(source, t, volume, stop)).unwrap_or_else(|| Err(BROKE.into()))
+}
+
 fn capture(source: Source, track: usize, clock: Arc<RecClock>, volume: f32, stop: Arc<AtomicBool>, tx: Sender<Chunk>, wav: Option<PathBuf>) {
     let mut t = Track { track, clock, written: 0, tx, wav: wav.and_then(|p| Wav::create(&p)), mixed: false };
     // A source that can't be opened, or stops, still gives a track of the right length: silent.
-    if let Err(e) = hear(&source, &mut t, volume, &stop) {
-        crate::tasks::failed(format!("The recording goes on without {}: {e}", source.label()));
+    if let Err(e) = heard(&source, &mut t, volume, &stop) {
+        // (A device that isn't there, or that the person doesn't allow, is no fault. One that broke off is told already.)
+        if e != BROKE {
+            crate::tasks::failed(format!("The recording goes on without {}: {e}", source.label()));
+        }
         while !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(50));
             t.fill_silence(0);
@@ -205,18 +217,22 @@ pub fn listen(sources: Vec<(Source, f32)>, clock: Arc<RecClock>, tx: Sender<Chun
         let (stop, tx, clock, told) = (stop.clone(), tx.clone(), clock.clone(), told.clone());
         let job = move || {
             let mut t = Track { track, clock, written: 0, tx, wav: None, mixed: true };
+            let mut logged = false;
             while !stop.load(Ordering::SeqCst) {
                 let from = Instant::now();
-                let ended = hear(&source, &mut t, volume, &stop);
+                let ended = heard(&source, &mut t, volume, &stop);
                 let worked = from.elapsed() > LOOK_AGAIN;
                 if let Source::Microphone(_) = source {
                     if worked {
                         told.store(false, Ordering::SeqCst);
                     }
                     // (One that worked is tried again first.)
-                    if let Some(why) = ended.as_ref().err().filter(|_| !worked && !told.swap(true, Ordering::SeqCst)) {
+                    if let Some(why) = ended.as_ref().err().filter(|why| *why != BROKE && !worked && !told.swap(true, Ordering::SeqCst)) {
                         crate::tasks::failed(without_microphone(why));
                     }
+                } else if let Some(why) = ended.as_ref().err().filter(|_| !worked && !std::mem::replace(&mut logged, true)) {
+                    // (A computer without a sound output is no fault.)
+                    crate::applog::line(&format!("Replay goes on without {}: {why}", source.label()));
                 }
                 // Lost just now: at once. Not there: every few seconds.
                 let wait = if ended.is_ok() || worked { Duration::from_millis(100) } else { LOOK_AGAIN };

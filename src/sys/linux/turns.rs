@@ -58,7 +58,10 @@ impl Worker {
         let (to, pictures) = channel::<(Vec<u8>, i64, bool)>();
         let (done, from) = channel();
         let (ready, made) = channel();
+        // (A recording's, or that of the replay.)
+        let code = crate::faults::of_this_thread();
         let work = move || {
+            crate::faults::part_of(code);
             let mut encode = match make() {
                 Ok(encode) => encode,
                 Err(why) => return drop(ready.send(Err(why))),

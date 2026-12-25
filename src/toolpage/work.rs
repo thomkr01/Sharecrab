@@ -130,7 +130,10 @@ pub(super) fn beautify(job: &Job, out: &mut Outcome) -> Result<(), String> {
 }
 
 pub(super) fn compare(job: &Job, out: &mut Outcome) -> Result<(), String> {
-    let [a, b] = &job.files[..] else { return Err("choose exactly two pictures".into()) };
+    let [a, b] = &job.files[..] else {
+        out.error = Some("Choose exactly two pictures.".into());
+        return Ok(());
+    };
     let (same, diff) = it::compare(&open(a)?, &open(b)?)?;
     out.text = format!("{:.3} % of the pixels are identical", same * 100.0);
     if same < 1.0 {
@@ -220,7 +223,8 @@ pub(super) fn window(job: &Job, out: &mut Outcome) -> Result<(), String> {
 pub(super) fn background(job: &Job, out: &mut Outcome) -> Result<(), String> {
     let (model, card) = &job.with.model;
     if model.is_empty() {
-        return Err("choose a model first (or download the small one)".into());
+        out.error = Some("Choose a model first (or download the small one).".into());
+        return Ok(());
     }
     job.each(out, "no background", Some("png"), |i| crate::bgremove::remove(i, Path::new(model), *card))
 }

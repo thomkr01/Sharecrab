@@ -332,8 +332,14 @@ pub fn recycle(path: &Path, _owner: isize) -> bool {
         .set_description(format!("{name} can't go to the bin. Delete it for good?"))
         .set_buttons(rfd::MessageButtons::YesNo)
         .show();
+    // (A desktop without a program for questions: nobody saw it.)
+    if sure == rfd::MessageDialogResult::Cancel {
+        crate::faults::report_as(crate::faults::Code::Delete, "It can't go to the bin, and this desktop couldn't ask whether to delete it for good.", format!("{why:#}"));
+    }
     if sure == rfd::MessageDialogResult::Yes {
-        let _ = std::fs::remove_file(path);
+        if let Err(e) = std::fs::remove_file(path).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
+            crate::faults::report(crate::faults::Code::Delete, e);
+        }
     }
     path.symlink_metadata().is_err()
 }

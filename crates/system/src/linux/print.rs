@@ -92,7 +92,9 @@ async fn ask(
     let answer = answers.next().await.context("the desktop left")?;
     match answer.body().deserialize::<(u32, Answer)>()? {
         (0, answer) => Ok(Some(answer)),
+        // (GTK's window says 2 when Esc closes it.)
         (1, _) => Ok(None),
+        (2, _) if method == "PreparePrint" => Ok(None),
         _ => bail!("the desktop could not do it ({method})"),
     }
 }

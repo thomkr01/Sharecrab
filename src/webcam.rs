@@ -4,6 +4,7 @@
 //! recorder lays it over each frame.
 
 use crate::capture::Rect;
+use crate::faults::{self, Code};
 use crate::settings::Corner;
 use fast_image_resize::{images::{CroppedImage, Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -267,7 +268,7 @@ impl Camera {
             .name("webcam".into())
             .spawn(move || {
                 let mut told = false;
-                let r = read(
+                let filmed = || read(
                     &p,
                     area,
                     &s,
@@ -283,6 +284,9 @@ impl Camera {
                         q.fetch_add(1, Ordering::SeqCst);
                     },
                 );
+                let r = faults::run(Code::RecordCamera, filmed);
+                let broke = r.is_none();
+                let r = r.unwrap_or_else(|| Err("it broke off".into()));
                 match r {
                     Err(e) if !told => {
                         let _ = ready_tx.send(Err(e));
@@ -293,8 +297,11 @@ impl Camera {
                             *l = None;
                         }
                         q.fetch_add(1, Ordering::SeqCst);
-                        let why = r.err().map(|e| format!(" ({e})")).unwrap_or_default();
-                        crate::tasks::failed(format!("The webcam stopped{why}. The recording goes on without it."));
+                        // (One that was unplugged is no fault. One that broke off is told already.)
+                        if !broke {
+                            let why = r.err().map(|e| format!(" ({e})")).unwrap_or_default();
+                            crate::tasks::failed(format!("The webcam stopped{why}. The recording goes on without it."));
+                        }
                     }
                     _ => {}
                 }

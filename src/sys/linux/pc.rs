@@ -107,3 +107,20 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+/// The pipe to the program that started this one, for a thread that waits at it.
+pub fn pipe() -> impl std::io::Read + Send {
+    std::io::stdin()
+}
+
+/// This program ends here and now: nothing of it runs any more, also no way out of its own.
+pub fn end_now() -> ! {
+    unsafe { libc::_exit(101) }
+}
+
+/// Said by a program that is about to end. (The desktop keeps the message, or shows none.) Whether it was read.
+pub fn last_word(says: &str) -> bool {
+    crate::native::failure(says);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    false
+}

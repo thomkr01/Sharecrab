@@ -1,0 +1,220 @@
+//! The window's thread or the hotkeys' thread broke off. What it left half done can't be known, so nothing
+//! goes on in it: what is still being saved is finished, and Sharecrab starts again, in the tray, with the
+//! hotkeys back. The new one says what happened. It gets nothing of what was being done, so nothing is
+//! uploaded or copied again.
+//!
+//! When that happens to the new one too, soon after, it only says so and ends: never in a circle.
+
+use super::{unsaved, Code, Fault};
+use crate::tasks::{self, Event, Shared};
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Given to the new one. Its input ends when the old one is gone.
+pub const ARGUMENT: &str = "--after-fault";
+/// A new one that lasts this long can be started again itself.
+const SOON: Duration = Duration::from_secs(600);
+/// Saving, uploading and a recording's end get this long.
+const FINISHING: Duration = Duration::from_secs(180);
+
+/// When this program was started again.
+static AGAIN: OnceLock<Instant> = OnceLock::new();
+
+/// Sharecrab is on its way out.
+static LEAVING: AtomicBool = AtomicBool::new(false);
+
+pub fn leaving() {
+    LEAVING.store(true, Ordering::SeqCst);
+}
+
+/// Wait until the old one is gone, and with it its hotkeys and its name.
+pub fn wait_for_the_old(args: &[String]) {
+    if args.iter().any(|a| a == ARGUMENT) {
+        let _ = AGAIN.set(Instant::now());
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        // (Its input ends a moment before the rest of it is gone.)
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn soon_again(started: Option<Duration>) -> bool {
+    started.is_some_and(|since| since < SOON)
+}
+
+/// The last thing this program does. (Called while the thread breaks off: it must not wait for anything
+/// without an end, as that thread can hold a lock.)
+pub fn now(code: Code) -> ! {
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if ONCE.swap(true, Ordering::SeqCst) {
+        // The other one does it.
+        loop {
+            std::thread::park();
+        }
+    }
+    let host = std::thread::current().name() == Some(crate::native::THREAD);
+    if !host {
+        crate::native::window_gone();
+    } else if let Some(shared) = tasks::shared() {
+        crate::native::save_recording(&shared);
+    }
+    let (done, wait) = mpsc::channel();
+    std::thread::spawn(move || {
+        finish(host);
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(FINISHING);
+    keep(code);
+    // Exit was chosen, or a setup asked for it: that's the end.
+    if LEAVING.load(Ordering::SeqCst) {
+        crate::sys::pc::end_now();
+    }
+    if soon_again(AGAIN.get().map(Instant::elapsed)) {
+        crate::applog::line("Sharecrab ends: it was started again only a moment ago.");
+        // (Nothing comes up over a game: the next start says it.)
+        if crate::gamecap::fullscreen_foreground().is_none() {
+            let (says, said) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = says.send(crate::sys::pc::last_word(&format!("{} stopped, and starting it again didn't help. Error code: {}", crate::APP_NAME, code.text())));
+            });
+            if said.recv() == Ok(true) {
+                let _ = std::fs::remove_file(file());
+            }
+        }
+    } else {
+        crate::applog::line("Sharecrab starts again.");
+        let new = crate::sys::files::program_now().and_then(|me| Command::new(me).args([ARGUMENT, "--tray"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn());
+        match new {
+            // (It waits for the end of its input, which is this program's end.)
+            Ok(new) => std::mem::forget(new),
+            Err(e) => crate::applog::line(&format!("It couldn't: {}", super::cause::plain(&e.to_string()))),
+        }
+    }
+    crate::sys::pc::end_now()
+}
+
+/// What runs on other threads is finished, and what comes of it is kept as it comes: the time can run out, and no
+/// window does it any more. `host`: it's the hotkeys' thread that broke off.
+fn finish(host: bool) {
+    let Some(shared) = tasks::shared() else { return };
+    let (tx, rx) = mpsc::channel();
+    if let Ok(mut to) = shared.tx.lock() {
+        *to = tx;
+    }
+    let (done, wait) = mpsc::channel::<()>();
+    let to = shared.clone();
+    std::thread::spawn(move || {
+        for (img, p) in unsaved::take_all() {
+            save_as_taken(&to, img, p);
+        }
+        if host {
+            // (Nothing takes it any more, and its work would be waited for.)
+            crate::actions::give_up_delayed();
+        } else {
+            // (An area can stay unpicked as long as nobody looks, and a recording needs its time after it.)
+            crate::actions::all_done(FINISHING / 3);
+            crate::native::shutdown();
+        }
+        tasks::finish_work();
+        drop(done);
+    });
+    let mut last = false;
+    loop {
+        // What the window hasn't got yet comes first.
+        for event in tasks::unread().into_iter().chain(rx.try_iter()) {
+            keep_what_came(&shared, event);
+        }
+        if last {
+            break;
+        }
+        last = wait.recv_timeout(Duration::from_millis(50)) == Err(mpsc::RecvTimeoutError::Disconnected);
+    }
+    let unseen = super::UNSEEN.lock().map(|mut u| std::mem::take(&mut *u)).unwrap_or_default();
+    unseen.into_iter().for_each(keep);
+    // A history that couldn't be written a moment ago.
+    for _ in 0..20 {
+        if crate::history::write_left() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if !crate::history::leave() {
+        keep(Code::Lists);
+    }
+}
+
+/// (Whatever isn't kept is dropped: a file mover that waits for the window ends with that, and goes on at the
+/// next start.)
+fn keep_what_came(shared: &Arc<Shared>, event: Event) {
+    match event {
+        Event::Captured(item) | Event::Added(item) => _ = crate::history::append(&item),
+        Event::Uploaded { mut item, url, key, .. } => {
+            item.uploaded(url, key);
+            crate::history::append(&item);
+        }
+        // One that waits for a question or the editor is saved as it was taken. Its file comes as an event too.
+        Event::EditCapture(b) | Event::AfterCaptureWindow(b) => save_as_taken(shared, b.0, b.1),
+        // (Its files are moved already.)
+        Event::ShareXImported(mut out) => out.keep(shared, &crate::history::load()),
+        Event::NotSaved(n) => {
+            keep(n.code());
+            if let tasks::Held::Recording { rest, .. } = n.held {
+                rest();
+            }
+        }
+        Event::Fault(fault) => keep(fault.code),
+        // (Chosen before the window saw it.)
+        Event::Exit { .. } => leaving(),
+        _ => {}
+    }
+}
+
+fn save_as_taken(shared: &Arc<Shared>, img: image::RgbaImage, p: crate::editor::Pending) {
+    super::run(Code::Capture, || tasks::after_capture_with(shared, img, p.info, p.window, &p.source, tasks::Steps { save: true, ..Default::default() }));
+}
+
+// ------------------------------------------------------------- for the next start
+
+fn file() -> PathBuf {
+    crate::settings::data_dir().join("fault.txt")
+}
+
+/// The next start says it.
+pub fn keep(code: Code) {
+    let kept = std::fs::read_to_string(file()).unwrap_or_default();
+    if !codes_in(&kept).contains(&code) {
+        let _ = std::fs::write(file(), format!("{kept}{}\n", code.text()));
+    }
+}
+
+/// What the program before this one couldn't say any more.
+pub fn left_over() -> Vec<Fault> {
+    let Ok(kept) = std::fs::read_to_string(file()) else { return Vec::new() };
+    let _ = std::fs::remove_file(file());
+    codes_in(&kept).into_iter().map(|code| Fault { code, why: String::new() }).collect()
+}
+
+fn codes_in(kept: &str) -> Vec<Code> {
+    kept.lines().filter_map(|line| Code::ALL.iter().copied().find(|c| c.text() == line.trim())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_never_goes_round_in_a_circle() {
+        assert!(!soon_again(None), "a program the person started is started again");
+        assert!(soon_again(Some(Duration::from_secs(5))));
+        assert!(!soon_again(Some(SOON)));
+    }
+
+    #[test]
+    fn the_next_start_knows_the_codes() {
+        assert_eq!(codes_in("MAIN-01\nnonsense\nUPLOAD-01\r\n"), [Code::Program, Code::Upload]);
+        assert!(codes_in("").is_empty());
+    }
+}

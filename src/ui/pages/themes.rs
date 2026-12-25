@@ -77,9 +77,9 @@ pub(super) fn write_file(cx: &mut Context<App>, what: &'static str, file: &serde
     ask(
         cx,
         move || tasks::ask_where(rfd::FileDialog::new().set_title(format!("Save as a {what} file")).set_file_name(format!("{name}.json")).add_filter(format!("Sharecrab {what}"), &["json"]), "json"),
-        move |app, f, _| match std::fs::write(&f, &text) {
+        move |_, f, _| match tasks::write_whole(&f, text.as_bytes()) {
             Ok(()) => tasks::show_in_folder(&f),
-            Err(e) => app.toast(format!("Couldn't save the {what} file: {e}"), true),
+            Err(e) => crate::faults::report_as(Code::SaveAs, format!("Couldn't save the {what} file: {e}"), e),
         },
     );
 }

@@ -1,5 +1,6 @@
 //! Windows.
 
+mod alone;
 pub mod autostart;
 pub mod bgremove;
 pub mod capture;

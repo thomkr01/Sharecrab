@@ -1,5 +1,6 @@
 //! The main window: menu on the left, recent captures on the right, settings windows.
 
+use crate::faults::{self, Code};
 use crate::history::{self, Item, Kind};
 use crate::textindex::Index;
 use crate::textsearch::Search;
@@ -90,7 +91,7 @@ impl std::ops::DerefMut for Items {
 
 pub struct App {
     shared: Arc<Shared>,
-    rx: Receiver<Event>,
+    rx: tasks::Events,
     items: Items,
     /// The text in the pictures, and the search in it.
     index: Index,
@@ -175,6 +176,8 @@ pub struct App {
     moving: Option<Moving>,
     /// Told to end by Windows or the setup: no time for questions.
     forced: bool,
+    /// The faults that the person hasn't seen yet.
+    faults: dialogs::Faults,
     /// What a folder couldn't take, and what waits here for room (see `not_saved`).
     waiting: Option<Waiting>,
     /// Looking every few seconds if there's room for it.
@@ -271,10 +274,16 @@ pub fn ask<T: 'static, R: Send + 'static>(cx: &mut Context<T>, question: impl Fn
     if OPEN.swap(true, Ordering::SeqCst) {
         return;
     }
+    struct Closes;
+    impl std::ops::Drop for Closes {
+        fn drop(&mut self) {
+            OPEN.store(false, Ordering::SeqCst);
+        }
+    }
+    let closes = Closes;
     let question = move || {
-        let r = question();
-        OPEN.store(false, Ordering::SeqCst);
-        r
+        let _closes = closes;
+        question()
     };
     in_background(cx, question, then);
 }
@@ -286,14 +295,22 @@ pub fn s_of(n: usize) -> &'static str {
 
 /// Do something long off the window's thread, then go on with what came of it.
 pub fn in_background<T: 'static, R: Send + 'static>(cx: &mut Context<T>, question: impl FnOnce() -> Option<R> + Send + 'static, then: impl FnOnce(&mut T, R, &mut Context<T>) + 'static) {
-    let answer = cx.background_executor().spawn(async move { question() });
-    cx.spawn(async move |this, cx| {
-        if let Some(r) = answer.await {
-            let _ = this.update(cx, |t, cx| {
-                then(t, r, cx);
-                cx.notify();
-            });
+    in_background_as(cx, Code::Background, question, |t, r, cx| {
+        if let Some(r) = r.flatten() {
+            then(t, r, cx);
         }
+    });
+}
+
+/// The same with a code. `then` comes in any case: None when the job broke off, which the person knows by then.
+pub fn in_background_as<T: 'static, R: Send + 'static>(cx: &mut Context<T>, code: Code, job: impl FnOnce() -> R + Send + 'static, then: impl FnOnce(&mut T, Option<R>, &mut Context<T>) + 'static) {
+    let answer = faults::background(cx.background_executor(), code, job);
+    cx.spawn(async move |this, cx| {
+        let r = answer.await;
+        let _ = this.update(cx, |t, cx| {
+            then(t, r, cx);
+            cx.notify();
+        });
     })
     .detach();
 }

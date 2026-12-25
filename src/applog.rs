@@ -35,7 +35,8 @@ pub fn line(msg: &str) {
     let p = path();
     let key = p.display().to_string();
     let Ok(mut g) = FILE.lock() else { return };
-    if g.as_ref().is_none_or(|(k, _)| *k != key) {
+    // (Also when the folder was deleted or moved away meanwhile.)
+    if g.as_ref().is_none_or(|(k, _)| *k != key) || !p.exists() {
         let _ = std::fs::create_dir_all(folder());
         *g = std::fs::OpenOptions::new().create(true).append(true).open(&p).ok().map(|f| (key, f));
     }
@@ -94,18 +95,6 @@ fn path_start(text: &str) -> Option<(usize, usize)> {
             root.then_some((i, 1))
         }
     })
-}
-
-/// Write down a crash (where and why) before the program ends, so it can be sent along.
-pub fn catch_panics() {
-    let earlier = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let place = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-        let why = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
-        let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
-        line(&format!("CRASH in thread '{thread}' at {place}: {why}"));
-        earlier(info);
-    }));
 }
 
 /// The log's last `n` lines (this month's, then last month's when this one is short).

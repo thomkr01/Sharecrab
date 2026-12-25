@@ -64,6 +64,8 @@ impl App {
         let this = cx.weak_entity();
         window::on_closing(window, cx, move |_, cx| this.update(cx, |app, cx| app.closing(cx)).unwrap_or(true));
         window.focus(&self.focus, cx);
+        // (On Linux it's made when it comes up, and is active already.)
+        self.fault_into_page(cx);
         // What had the keyboard is gone: the window has it, so its keys keep working.
         cx.on_focus_lost(window, |_, window, cx| {
             cx.defer_in(window, |app, window, cx| {
@@ -77,6 +79,7 @@ impl App {
         // Back from another program, which may have moved or deleted files.
         cx.observe_window_activation(window, |app, window, cx| {
             if window.is_window_active() {
+                app.fault_into_page(cx);
                 app.look_for_files(cx);
                 app.tidy_thumbs(cx);
                 app.thumbs.try_photos_again();
@@ -93,6 +96,7 @@ impl App {
             // Hotkeys in games: listen for key presses now that the window system is running.
             crate::native::listen_keys();
         }
+        history::take_left();
         let mut items = history::load();
         crate::trace("history loaded");
         let mut imported = 0;
@@ -126,7 +130,7 @@ impl App {
             thumbs: Thumbs::new(shared.wake.clone()),
             saved_region: s.last_region,
             shared,
-            rx,
+            rx: tasks::Events::new(rx),
             items: Items(items, 0),
             index: Index::new(),
             search: Search::default(),
@@ -176,6 +180,7 @@ impl App {
             quitting: false,
             ended: false,
             forced: false,
+            faults: Default::default(),
             waiting: None,
             looking_for_room: false,
             full_told: None,
@@ -290,11 +295,11 @@ impl App {
                     app.after_upload = Some(AfterUploadView { item, url: "https://files.catbox.moe/example.png".into() });
                 }
             }
-            Ok("after-capture") => app.after_view.push_back(AfterView { img: crate::testimage::make(), pending: crate::editor::Pending { info: Default::default(), window: false, source: "Region".into(), steps: Some(tasks::Steps::from(&settings::Settings::default())) } }),
+            Ok("after-capture") => app.after_view.push_back(AfterView { img: crate::testimage::make().into(), pending: crate::editor::Pending { info: Default::default(), window: false, source: "Region".into(), steps: Some(tasks::Steps::from(&settings::Settings::default())), held: None } }),
             Ok("not-saved") => {
                 let folder = PathBuf::from(r"D:\Screenshots");
                 let img = crate::testimage::make();
-                app.waiting = Some(Waiting { full: true, says: tasks::is_full(&folder), folder, captures: vec![(img.clone(), as_it_is("Region")), (img, as_it_is("Region"))], size: 0, files: Vec::new(), open: true, shown: true, then: None });
+                app.waiting = Some(Waiting { full: true, says: tasks::is_full(&folder), folder, captures: vec![(img.clone().into(), as_it_is("Region")), (img.into(), as_it_is("Region"))], size: 0, files: Vec::new(), open: true, shown: true, then: None });
             }
             Ok("clip-preview") => app.clip = Some(ClipView::new(tasks::ClipContent::Picture(crate::testimage::make()))),
             Ok("clip-text") => app.clip = Some(ClipView::new(tasks::ClipContent::Text("Hello from the clipboard.\nA second line, uploaded as a text file.".into()))),
@@ -495,7 +500,7 @@ impl App {
     pub(super) fn tidy_thumbs(&self, cx: &mut Context<Self>) {
         if self.shot.is_none() {
             let paths: Vec<String> = self.items.iter().map(|i| i.path.clone()).collect();
-            cx.background_spawn(async move { crate::thumbs::keep_only(&paths) }).detach();
+            faults::background(cx.background_executor(), Code::Background, move || crate::thumbs::keep_only(&paths)).detach();
         }
     }
 
@@ -504,10 +509,10 @@ impl App {
     pub(super) fn look_for_files(&mut self, cx: &mut Context<Self>) {
         self.looked = (self.items.len(), self.items.first().map(|i| i.id));
         let paths: Vec<String> = self.items.iter().map(|i| i.path.clone()).collect();
-        let job = cx.background_spawn(async move { paths.into_iter().filter(|p| !Path::new(p).exists()).collect() });
+        let job = faults::background(cx.background_executor(), Code::Background, move || paths.into_iter().filter(|p| !Path::new(p).exists()).collect());
         let index = self.reader.is_some().then(|| self.index.clone());
         cx.spawn(async move |this, cx| {
-            let gone = job.await;
+            let Some(gone) = job.await else { return };
             let _ = this.update(cx, |app: &mut App, cx| {
                 if app.gone != gone {
                     // Those that are back get their small pictures now.
@@ -520,7 +525,7 @@ impl App {
             });
             // The text of what was changed or deleted goes, and what's new is read.
             if let Some(index) = index {
-                let _ = cx.background_spawn(async move { index.check() }).await;
+                let _ = faults::background(cx.background_executor(), Code::Background, move || index.check()).await;
                 let _ = this.update(cx, |app: &mut App, cx| {
                     app.search.stale();
                     app.wake_reader();

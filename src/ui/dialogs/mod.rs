@@ -11,7 +11,9 @@ mod importing;
 mod sharing;
 mod capture_asks;
 mod pins;
+mod fault;
 
+pub(in crate::ui) use fault::Faults;
 pub(in crate::ui) use updates::*;
 pub(super) use importing::Report;
 #[cfg(test)]
@@ -36,6 +38,7 @@ impl App {
             || self.deleting.is_some()
             || self.move_asked.is_some()
             || self.waiting.as_ref().is_some_and(|w| w.open)
+            || self.faults.over_page()
             || self.over_questions()
     }
 
@@ -65,6 +68,7 @@ impl App {
             self.delete_view(cx),
             self.move_view(cx),
             self.waiting_view(cx),
+            self.fault_view(cx),
         ];
         all.into_iter().flatten().collect()
     }
@@ -73,6 +77,12 @@ impl App {
     /// questions (and the editor's); the others wait for a button. Returns whether one took the key.
     pub(super) fn dialog_key(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if e.keystroke.key == "escape" && !e.is_held && close_box(window, cx) {
+            return true;
+        }
+        if self.faults.over_page() {
+            if e.keystroke.key == "escape" && !e.is_held {
+                self.fault_seen(cx);
+            }
             return true;
         }
         if self.waiting.as_ref().is_some_and(|w| w.open) {
@@ -105,21 +115,18 @@ impl App {
         self.shot.is_some() && self.leaving_key(e, cx)
     }
 
-    /// Say how something went: what was done, or why it couldn't be.
-    fn say(&mut self, r: Result<String, String>) {
-        match r {
-            Ok(m) => self.toast(m, false),
-            Err(e) => self.toast(e, true),
-        }
-    }
-
     /// Ask where to save a picture, and save it there.
     fn save_as(&mut self, img: Arc<image::RgbaImage>, name: &'static str, cx: &mut Context<Self>) {
         let save = move || {
             let to = tasks::ask_where(rfd::FileDialog::new().add_filter("PNG picture", &["png"]).set_file_name(name), "png")?;
-            Some(img.save(&to).map(|_| format!("Saved {}", to.display())).map_err(|e| e.to_string()))
+            let mut png = Vec::new();
+            let saved = tasks::png_bytes(&img, false, &mut png).and_then(|()| tasks::write_whole(&to, &png).map_err(|e| e.to_string()));
+            Some(saved.map(|_| format!("Saved {}", to.display())))
         };
-        ask(cx, save, |app, r, _| app.say(r));
+        ask(cx, save, |app, r, _| match r {
+            Ok(done) => app.toast(done, false),
+            Err(e) => crate::faults::report(Code::SaveAs, e),
+        });
     }
 }
 

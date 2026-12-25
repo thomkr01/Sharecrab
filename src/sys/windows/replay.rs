@@ -99,25 +99,30 @@ pub fn main_screen() -> Option<(Rect, String)> {
     }
 }
 
+/// Whether the PC is locked: nothing on the screen can be read then.
+pub fn locked() -> bool {
+    use windows_sys::Win32::System::RemoteDesktop::*;
+    let (mut info, mut len) = (std::ptr::null_mut(), 0u32);
+    unsafe {
+        if WTSQuerySessionInformationW(std::ptr::null_mut(), WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut info, &mut len) == 0 || info.is_null() {
+            return false;
+        }
+        let told = len as usize >= std::mem::size_of::<WTSINFOEXW>();
+        let info = info as *mut WTSINFOEXW;
+        let locked = told && (*info).Level == 1 && (*info).Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK;
+        WTSFreeMemory(info as _);
+        locked
+    }
+}
+
 impl World for Pc {
     fn screen(&self) -> Option<(Rect, String)> {
         main_screen()
     }
 
     fn locked(&self) -> Option<Instant> {
-        use windows_sys::Win32::System::RemoteDesktop::*;
-        let (mut info, mut len) = (std::ptr::null_mut(), 0u32);
-        unsafe {
-            if WTSQuerySessionInformationW(std::ptr::null_mut(), WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut info, &mut len) == 0 || info.is_null() {
-                return None;
-            }
-            let told = len as usize >= std::mem::size_of::<WTSINFOEXW>();
-            let info = info as *mut WTSINFOEXW;
-            let locked = told && (*info).Level == 1 && (*info).Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK;
-            WTSFreeMemory(info as _);
-            // (Nothing was read since it began.)
-            locked.then(Instant::now)
-        }
+        // (Nothing was read since it began.)
+        locked().then(Instant::now)
     }
 
     fn open(&self, area: Rect, plan: &Plan, _: &Arc<AtomicBool>) -> Result<Box<dyn Eyes>, String> {

@@ -217,8 +217,8 @@ fn has_in(name: &str, ask: impl FnOnce(&str) -> bool + Send + 'static, off: impl
     there().get(name).copied().flatten().unwrap_or(false)
 }
 
-pub fn sign_out(svc: Service) {
-    let _ = store(svc, None);
+pub fn sign_out(svc: Service) -> Result<(), String> {
+    store(svc, None)
 }
 
 // ---------------------------------------------------------------- signing in
@@ -266,7 +266,11 @@ pub fn sign_in(s: &Settings, svc: Service, k: &Account) -> Result<bool, String> 
             return Ok(false);
         }
         if started.elapsed().as_secs() > 180 {
-            return Err("no answer from the sign-in page within 3 minutes".into());
+            // (Left, most likely: its tab was closed.)
+            if let Some(shared) = crate::tasks::shared() {
+                shared.send(crate::tasks::Event::Status(format!("The sign-in to {} wasn't finished within 3 minutes.", svc.short())));
+            }
+            return Ok(false);
         }
         let (stream, _) = match listener.accept() {
             Ok(c) => c,
@@ -296,6 +300,10 @@ pub fn sign_in(s: &Settings, svc: Service, k: &Account) -> Result<bool, String> 
         }
         let why = get("error_description").or(get("error")).unwrap_or_else(|| "no code".into());
         let _ = w.write_all(page("Sharecrab wasn't signed in.").as_bytes());
+        // (Cancelled on the service's page.)
+        if get("error").as_deref() == Some("access_denied") {
+            return Ok(false);
+        }
         return Err(format!("the sign-in was refused: {why}"));
     };
     drop(listener);
@@ -320,7 +328,10 @@ fn access(s: &Settings, svc: Service, k: &Account) -> Result<String, String> {
     let (st, text) = answer(post(k.token).send_form(form.iter().map(|(a, b)| (*a, b.as_str()))))?;
     let v = ok(st, &text, "signing in again")?;
     if let Some(r) = field(&v, &["refresh_token"]) {
-        let _ = store(svc, Some(&r)); // some services hand out a new one each time
+        // Some services hand out a new one each time. (This upload goes on without it.)
+        if let Err(e) = store(svc, Some(&r)) {
+            crate::faults::report(crate::faults::Code::SignIn, format!("The new sign-in to {} couldn't be kept: {e}", svc.short()));
+        }
     }
     field(&v, &["access_token"]).ok_or_else(|| "the service gave no access".into())
 }
@@ -426,10 +437,13 @@ pub fn delete_at(files: &str, auth: &str, id: &str) -> Result<(u16, String), Str
     answer(agent().delete(format!("{files}/{}", enc(id))).config().http_status_as_error(false).build().header("Authorization", auth).call())
 }
 
+/// Said where an online copy isn't found, which is no fault: somebody deleted it there.
+pub const MAYBE_GONE: &str = "may be deleted already";
+
 /// "Not found" isn't "deleted": the file can still be online in another account.
 fn gone(name: &str, status: u16, text: &str) -> Result<(), String> {
     if status == 404 || status == 409 && text.contains("not_found") {
-        return Err(format!("{name} didn't find it. It may be deleted already, or it's in another account than the one signed in"));
+        return Err(format!("{name} didn't find it. It {MAYBE_GONE}, or it's in another account than the one signed in"));
     }
     ok(status, text, "deleting").map(|_| ())
 }

@@ -120,7 +120,7 @@ impl App {
             btn("Check for updates").click(App::on(cx, |app, _, _| {
                 app.update_checking = true;
                 let shared = app.shared.clone();
-                std::thread::spawn(move || crate::updates::look(&shared, false));
+                faults::spawn(Code::Download, move || crate::updates::look(&shared, false));
             }))
         }
         .enabled(!busy);

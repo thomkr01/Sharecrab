@@ -1,5 +1,6 @@
 //! Opening files, folders and links with the person's own programs.
 
+use crate::faults::{self, Code};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,13 +41,12 @@ pub fn look_for_print() {
 
 /// Print a picture through the desktop's print window. That window closes when
 /// Sharecrab ends, so Exit and an update wait for it, as for other work.
-pub fn print(file: &Path, picture: &image::RgbaImage, failed: impl FnOnce(String) + Send + 'static) {
+pub fn print(file: &Path, picture: &image::RgbaImage) {
     let title = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let picture = picture.clone();
-    crate::tasks::spawn(move || {
+    crate::tasks::spawn_as(Code::Print, move || {
         if let Err(e) = sharecrab_linux::print::picture(&title, &picture) {
-            crate::applog::line(&format!("Error: couldn't print: {e:#}"));
-            failed("Couldn't print the picture.".into());
+            faults::report_as(Code::Print, "", format!("{e:#}"));
         }
     });
 }

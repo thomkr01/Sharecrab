@@ -4,9 +4,12 @@
 use super::capture::{self, Plane};
 use super::{recording, replay};
 use super::scrollui;
+use super::unread::ASK_FIRST;
+pub use super::unread::{say_unread, unchosen, unread};
 use super::window::{self, MAIN};
-use crate::actions::{self, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
+use crate::actions::{self, Pick, Picked, Timer, HOTKEYS_OFF};
 use crate::capture::Rect;
+use crate::faults::{self, Code};
 use crate::naming::NameInfo;
 use crate::overlays;
 use crate::action::Does;
@@ -18,7 +21,7 @@ use gpui::AsyncApp;
 use image::RgbaImage;
 use sharecrab_linux::windows::{self, Presses};
 use sharecrab_picker::Help;
-use sharecrab_linux::{around, backdrop, front, instance, keys, notices, tray, Bound, Can, Change, Heard, Key, Listening, NoPicture, OtherWindow, Picture, Screen};
+use sharecrab_linux::{around, backdrop, front, instance, keys, notices, tray, Bound, Can, Change, Heard, Key, Listening, OtherWindow, Picture, Screen};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -67,7 +70,7 @@ pub fn run(action: Action, from_ui: bool) {
     }
     match SHARED.get().cloned() {
         // At once: the seconds would be gone once the helper thread has time.
-        Some(shared) if matches!(action.info().does, Does::AtOnce(_)) => drop(tasks::spawn(move || do_action(shared, action, from_ui))),
+        Some(shared) if matches!(action.info().does, Does::AtOnce(_)) => drop(tasks::spawn_as(Code::Action, move || do_action(shared, action, from_ui))),
         // (That thread waits for the person, and would do this after it.)
         Some(_) if actions::capturing() => crate::applog::line(&format!("{} skipped: another capture is still busy.", action.label())),
         _ => ask(Ask::Run(action, from_ui)),
@@ -128,6 +131,34 @@ pub fn shutdown() {
     super::highlight::end();
     // The desktop gives the hotkeys back.
     drop(lock(&LISTENING).take());
+}
+
+/// The name of the hotkeys' thread.
+pub const THREAD: &str = "sharecrab-host";
+
+/// The window's thread broke off.
+static NO_WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// The window's thread broke off: nothing waits for it any more.
+pub fn window_gone() {
+    NO_WINDOW.store(true, Ordering::SeqCst);
+}
+
+/// What the window's thread says to this one. None: nothing comes any more.
+pub(super) fn answer<T>(told: &Receiver<T>) -> Option<T> {
+    loop {
+        match told.recv_timeout(Duration::from_millis(250)) {
+            Ok(said) => return Some(said),
+            Err(RecvTimeoutError::Timeout) if !NO_WINDOW.load(Ordering::SeqCst) => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// The hotkeys' thread broke off: a recording that runs is finished all the same (`tasks::finish_work` waits for it).
+pub fn save_recording(shared: &Arc<Shared>) {
+    let shared = shared.clone();
+    crate::tasks::spawn(move || recording::finish(&shared));
 }
 
 // ---------------------------------------------------------------- one copy
@@ -354,12 +385,13 @@ pub fn spawn(shared: Arc<Shared>) {
             replay::renew(&replays);
         }
     });
-    let made = std::thread::Builder::new().name("sharecrab-host".into()).spawn(move || {
+    let made = std::thread::Builder::new().name(THREAD.into()).spawn(move || {
         let start = Instant::now();
         let (mut icon, mut looks) = (None, TRAY_AFTER.iter());
         let mut look_at = Some(start);
         let mut ends = false;
         // (A capture that waits out its delay is still made.)
+        crate::faults::needed_here();
         while !ends || busy() {
             if icon.is_none() && look_at.is_some_and(|at| at <= Instant::now()) {
                 icon = add_tray(&shared);
@@ -369,8 +401,8 @@ pub fn spawn(shared: Arc<Shared>) {
             let due = due_timer();
             let next = lock(&TIMERS).iter().flatten().map(|t| t.0).chain(look_at.filter(|_| icon.is_none())).min();
             match due {
-                Some(Timer::Auto) => actions::auto_capture_tick(shared.clone()),
-                Some(Timer::Delay) => actions::delay_over(),
+                Some(Timer::Auto) => _ = faults::action(|| actions::auto_capture_tick(shared.clone())),
+                Some(Timer::Delay) => _ = faults::action(actions::delay_over),
                 None => {}
             }
             let asked = match next.filter(|_| due.is_none()) {
@@ -380,10 +412,10 @@ pub fn spawn(shared: Arc<Shared>) {
             };
             match asked {
                 Ok(Ask::Run(action, from_ui)) => {
-                    do_action(shared.clone(), action, from_ui);
+                    faults::action(|| do_action(shared.clone(), action, from_ui));
                     renew(&shared, &icon);
                 }
-                Ok(Ask::Window(id)) => actions::capture_window(&shared, || capture::raise(&id)),
+                Ok(Ask::Window(id)) => _ = faults::action(|| actions::capture_window(&shared, || capture::raise(&id))),
                 Ok(Ask::ShowMain) => actions::open_main(&shared),
                 Ok(Ask::Tray) => renew(&shared, &icon),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -435,6 +467,13 @@ pub fn reload_hotkeys() {
     listen_again(false);
 }
 
+fn reload_soon() {
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(2));
+        reload_hotkeys();
+    });
+}
+
 /// `moved`: only the layout of the keyboard is another one.
 fn listen_again(moved: bool) {
     /// Those that didn't work the last time.
@@ -483,22 +522,32 @@ fn listen_again(moved: bool) {
         }
         let asked: Vec<Key> = wanted.iter().map(|w| w.1.clone()).collect();
         let actions: Vec<(String, Action)> = wanted.iter().map(|(hk, key)| (key.id.clone(), hk.action)).collect();
-        let heard = move |heard: Heard| match heard {
-            Heard::Pressed(id) => {
-                if let Some((_, action)) = actions.iter().find(|a| a.0 == id) {
-                    run(*action, false);
+        /// The thread that hears them broke off: they are asked for again.
+        struct Hears;
+        impl Drop for Hears {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    reload_soon();
                 }
             }
-            Heard::Moved => {
-                crate::applog::line("Hotkeys: the keyboard has another layout; asking again");
-                listen_again(true);
-            }
-            Heard::Ended => {
-                crate::applog::line("Hotkeys ended by the desktop; asking again");
-                std::thread::spawn(|| {
-                    std::thread::sleep(Duration::from_secs(2));
-                    reload_hotkeys();
-                });
+        }
+        let hears = Hears;
+        let heard = move |heard: Heard| {
+            let _kept = &hears;
+            match heard {
+                Heard::Pressed(id) => {
+                    if let Some((_, action)) = actions.iter().find(|a| a.0 == id) {
+                        run(*action, false);
+                    }
+                }
+                Heard::Moved => {
+                    crate::applog::line("Hotkeys: the keyboard has another layout; asking again");
+                    listen_again(true);
+                }
+                Heard::Ended => {
+                    crate::applog::line("Hotkeys ended by the desktop; asking again");
+                    reload_soon();
+                }
             }
         };
         match keys::listen(&asked, heard) {
@@ -717,6 +766,7 @@ pub fn announce(title: &str, path: &str) {
     notice(title.into(), format!("{name}\nClick to open it."), None, move || tasks::open_path(&path));
 }
 
+
 pub fn update_notice(version: &str, ready: bool, say: bool) {
     *lock(&UPDATE_TIP) = traymenu::update_tip(version, ready);
     renew_tray();
@@ -737,40 +787,6 @@ pub fn message(title: &str, text: &str) {
 /// Something didn't work, and there's no window to say it in.
 pub fn failure(text: &str) {
     message(crate::APP_NAME, text);
-}
-
-/// Why the screens couldn't be read the last time.
-static WHY: Mutex<Option<String>> = Mutex::new(None);
-/// The desktop has to ask first, and Sharecrab's window has to be in front for that.
-static ASK_FIRST: AtomicBool = AtomicBool::new(false);
-
-/// The screens couldn't be read: say what the person can do about it, instead of `UNREAD`.
-pub fn why_unread() -> String {
-    lock(&WHY).take().unwrap_or_else(|| UNREAD.into())
-}
-
-/// What to say when the person got no window from the desktop's list. None: they chose none.
-pub fn unchosen(why: &sharecrab_linux::Error) -> Option<String> {
-    (why.downcast_ref() != Some(&NoPicture::Refused)).then(|| format!("Couldn't read the window: {why:#}."))
-}
-
-pub fn unread(why: &sharecrab_linux::Error) {
-    let says = match why.downcast_ref::<NoPicture>() {
-        Some(NoPicture::NeedsWindow) => {
-            ASK_FIRST.store(true, Ordering::SeqCst);
-            window::raise_window(MAIN);
-            "The desktop asks you once if Sharecrab may take pictures, and only while its window is open. Try again now.".into()
-        }
-        Some(NoPicture::Refused) => "The desktop doesn't let Sharecrab take pictures. Allow screen sharing or screenshots for it in the desktop's settings, or answer yes the next time.".into(),
-        Some(NoPicture::SomeScreens) => "Share all screens with Sharecrab: you still choose the area yourself.".into(),
-        None => format!("Couldn't read the screen: {why:#}."),
-    };
-    let mut before = lock(&WHY);
-    if before.as_ref() != Some(&says) {
-        // (Not at each picture of the auto capture.)
-        crate::applog::line(&format!("Error: no picture of the screen: {why:#}"));
-    }
-    *before = Some(says);
 }
 
 // ---------------------------------------------------------------- the main window
@@ -794,6 +810,7 @@ pub fn put_away() -> bool {
     }
     let shown = window::visible(MAIN);
     if shown {
+        faults::put_away(true);
         window::hide(MAIN);
         while window::visible(MAIN) {
             std::thread::sleep(Duration::from_millis(5));
@@ -803,6 +820,7 @@ pub fn put_away() -> bool {
 }
 
 pub fn bring_back(_in_front: bool) {
+    faults::put_away(false);
     if !LEAVING.load(Ordering::SeqCst) {
         window::raise_window(MAIN);
     }
@@ -853,15 +871,15 @@ where
     F: std::future::Future<Output = Result<T, sharecrab_linux::Error>> + 'static,
 {
     let Some(pictures) = capture::pictures(false) else {
-        shared.send(Event::Failed(why_unread()));
+        say_unread(shared);
         return None;
     };
-    with_picker(shared, help, move |look, cx| picker(pictures, look, cx))
+    with_picker(help, move |look, cx| picker(pictures, look, cx))
 }
 
 /// Opens `picker` with the colour of its frame and with this help, and waits for what it gives back. None: it failed,
 /// which is said.
-fn with_picker<T, F>(shared: &Arc<Shared>, help: Help, picker: impl FnOnce(sharecrab_picker::Look, AsyncApp) -> F + Send + 'static) -> Option<T>
+fn with_picker<T, F>(help: Help, picker: impl FnOnce(sharecrab_picker::Look, AsyncApp) -> F + Send + 'static) -> Option<T>
 where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, sharecrab_linux::Error>> + 'static,
@@ -879,13 +897,12 @@ where
         })
         .detach();
     });
-    match told.recv() {
-        Ok(Ok(picked)) => Some(picked),
-        Ok(Err(e)) => {
-            shared.send(Event::Failed(format!("The area picker couldn't open: {e:#}.")));
+    match answer(&told)? {
+        Ok(picked) => Some(picked),
+        Err(e) => {
+            faults::report(Code::Action, format!("The area picker couldn't open: {e:#}."));
             None
         }
-        Err(_) => None,
     }
 }
 
@@ -942,7 +959,7 @@ fn help(wheel: bool, windows: bool, draws: bool) -> Help {
 /// An area picked while the screens go on, and how to take its picture. None: called off, or it can't be picked.
 fn pick_live(shared: &Arc<Shared>) -> Option<(Rect, impl Fn(bool) -> Option<RgbaImage> + Send + 'static)> {
     let Some(plane) = Plane::now() else {
-        shared.send(Event::Failed(UNREAD.into()));
+        say_unread(shared);
         return None;
     };
     let screens: Vec<Screen> = plane.screens().map(|(s, _)| s.clone()).collect();
@@ -950,7 +967,7 @@ fn pick_live(shared: &Arc<Shared>) -> Option<(Rect, impl Fn(bool) -> Option<Rgba
     let wheel = super::offers(Action::ScrollingCapture);
     let (help, given) = (help(wheel, !windows.is_empty(), false), windows.clone());
     let all = screens.clone();
-    let picked = with_picker(shared, help, move |look, mut cx| async move { sharecrab_picker::pick_live(all, windows, wheel, look, &mut cx).await })??;
+    let picked = with_picker(help, move |look, mut cx| async move { sharecrab_picker::pick_live(all, windows, wheel, look, &mut cx).await })??;
     super::over::pointed(picked.pointer);
     TURNED.set(picked.turned);
     let area = plane.rect_of(picked.area);
@@ -1036,7 +1053,7 @@ pub fn quick_task_menu() -> Option<Steps> {
         })
         .detach();
     });
-    let chosen = told.recv().ok().flatten()?;
+    let chosen = answer(&told)??;
     tasks.into_iter().nth(chosen).map(|t| t.1)
 }
 
@@ -1121,7 +1138,7 @@ pub use recording::{abort as abort_recording, begin as film, pause as pause_reco
 pub fn capture_chosen(shared: &Arc<Shared>, settings: &Settings) {
     match capture::chosen_window(settings.show_cursor) {
         Ok(picture) => actions::finish(shared, Some(picture), NameInfo::default(), true, "Window"),
-        Err(e) => unchosen(&e).into_iter().for_each(|why| shared.send(Event::Failed(why))),
+        Err(e) => unchosen(&e),
     }
 }
 

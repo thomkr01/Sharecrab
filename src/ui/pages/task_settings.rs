@@ -30,11 +30,11 @@ pub(super) fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {
     let sees = crate::sys::sees_windows().map(|(on, says)| {
         // (GNOME can take a moment for it.)
         let set = App::with(cx, |_, on, _, cx| {
-            let done = cx.background_spawn(async move { crate::sys::see_windows(on) });
+            let done = faults::background(cx.background_executor(), Code::Background, move || crate::sys::see_windows(on));
             cx.spawn(async move |app, cx| {
                 let done = done.await;
                 app.update(cx, |app, cx| {
-                    if let Err(e) = done {
+                    if let Some(Err(e)) = done {
                         app.toast(e, true);
                     }
                     cx.notify();

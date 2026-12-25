@@ -76,6 +76,10 @@ pub fn monitor_test() {
 }
 
 unsafe extern "system" fn test_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    crate::sys::pc::asked(|| test_does(w, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, msg, wp, lp))
+}
+
+unsafe fn test_does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let change = |how: &dyn Fn(&mut Test)| {
         test(how);
         InvalidateRect(w, null(), 0);
@@ -225,6 +229,10 @@ pub fn toolbar_place() -> Option<(i32, i32)> {
 static HOVER: AtomicIsize = AtomicIsize::new(-1);
 
 unsafe extern "system" fn bar_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    crate::sys::pc::asked(|| bar_does(w, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, msg, wp, lp))
+}
+
+unsafe fn bar_does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let k = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(w).max(96) as f32 / 96.0;
     let at = |lp: LPARAM| {
         let x = (lp & 0xFFFF) as i16 as f32 / k;
@@ -391,6 +399,10 @@ unsafe fn draw_ring(w: HWND, held: bool) {
 static RING_WAS: AtomicIsize = AtomicIsize::new(-1);
 
 unsafe extern "system" fn ring_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    crate::sys::pc::asked(|| ring_does(w, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, msg, wp, lp))
+}
+
+unsafe fn ring_does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER => {
             let held = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| GetAsyncKeyState(*k as i32) as u16 & 0x8000 != 0);

@@ -60,6 +60,16 @@ An old settings file does not have the field. It then gets the default.
 Add a name and a row in `src/sys/depends.rs`: the text on the screen, and the reason. Then say in
 `can_have` (`src/sys/linux/mod.rs`) when the desktop has it. The card takes its title from the row.
 
+## A task, and what it says when it fails
+
+1. Start each thread and each job of a window through `src/faults.rs`: `spawn`, `background`, `run` or
+   `attempt`. Then a failure ends only that task. A thread that another thread waits for begins with `part_of`.
+2. Give an error to `report` with a code. The window shows it, and the log gets the same code with the cause.
+   Do not report what the person cancelled.
+3. A new code is one row in `src/faults/codes.rs`: its name, its text, what failed, and what to do.
+
+A code that has been in a release keeps its text. A person can send it a long time after.
+
 ## Looks
 
 Sizes, corners, spaces, times and fixed colours have names in `src/style.rs`. Use a name before you type

@@ -756,7 +756,7 @@ pub fn data_dir() -> PathBuf {
 /// in the folder that's returned.
 pub fn remove_own_files() -> PathBuf {
     let d = data_dir();
-    for name in ["settings.json", "history.jsonl", "history.lock", "moving.json"] {
+    for name in ["settings.json", "history.jsonl", "history.lock", "history.left", "moving.json", "fault.txt"] {
         let _ = std::fs::remove_file(d.join(name));
     }
     for dir in ["Thumbnails", "Backup", "ShareX comparison", crate::keptedits::FOLDER] {
@@ -804,7 +804,7 @@ fn own_folder(documents: &[PathBuf], temp: &Path) -> PathBuf {
     if !own.join("settings.json").exists() && temp.join("settings.json").is_file() && std::fs::create_dir_all(&own).is_ok() {
         for name in ["history.jsonl", "settings.json"] {
             if !own.join(name).exists() {
-                let _ = std::fs::copy(temp.join(name), own.join(name));
+                let _ = std::fs::read(temp.join(name)).and_then(|bytes| crate::tasks::write_whole(&own.join(name), &bytes));
             }
         }
     }

@@ -2,6 +2,7 @@
 //! a program that's already running (a file manager, a browser) often isn't allowed to come to
 //! the front by itself, so its window stayed hidden behind Sharecrab's.
 
+use crate::faults::{report, Code};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -261,12 +262,12 @@ pub fn print_command(ext: &str) -> Option<String> {
 }
 
 /// Print a picture's file with the program Windows prints it with.
-pub fn print(file: &Path, _: &image::RgbaImage, failed: impl FnOnce(String)) {
+pub fn print(file: &Path, _: &image::RgbaImage) {
     let ext = file.extension().unwrap_or_default().to_string_lossy();
     if print_command(&ext).is_none() {
-        failed(format!("Windows has no printing set up for .{ext} pictures."));
+        report(Code::Print, format!("Windows has no printing set up for .{ext} pictures."));
     } else if !start_printing(file) {
-        failed("Couldn't open printing for the picture.".into());
+        report(Code::Print, "Windows couldn't open its printing window.");
     }
 }
 

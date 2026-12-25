@@ -11,14 +11,18 @@ impl App {
     /// A folder couldn't take a capture or a recording. One question for all of them, and what isn't
     /// saved waits here until there's room.
     pub(super) fn not_saved(&mut self, n: tasks::NotSaved, cx: &mut Context<Self>) {
+        let code = n.code();
+        // (Without the folder's name: from there on the log leaves everything out.)
+        faults::log(code, if n.full { n.says.replacen(&*n.folder.to_string_lossy(), "the folder", 1) } else { n.says.clone() });
+        let with_code = |says: String| format!("{says} Error code: {}.", code.text());
         let nothing = matches!(n.held, tasks::Held::Nothing);
         if nothing && self.quitting {
-            return self.say_at_next_start(n.says, cx);
+            return self.say_at_next_start(with_code(n.says), cx);
         }
         // Another folder took it: asked about once while this one is full, or not at all when the
         // folder just isn't there.
         if nothing && (!n.full || self.waiting.is_some() || self.full_told.as_ref() == Some(&n.folder)) {
-            return self.fail(n.says);
+            return self.fail(with_code(n.says));
         }
         let w = self.waiting.get_or_insert_with(|| Waiting { full: true, folder: PathBuf::new(), says: String::new(), captures: Vec::new(), size: 0, files: Vec::new(), open: false, shown: false, then: None });
         (w.full, w.folder, w.says) = (n.full, n.folder, n.says);
@@ -29,7 +33,7 @@ impl App {
                 if c.1.source == tasks::AUTO && crate::native::auto_capture_on() {
                     crate::native::run(Action::AutoCapture, false);
                 }
-                w.captures.push(*c);
+                w.captures.push(faults::hold(c.0, c.1));
                 w.size += size;
             }
             tasks::Held::Recording { files, rest } => w.files.push(Partial { files, rest }),
@@ -87,7 +91,8 @@ impl App {
                 w.map(|w| (w.folder.clone(), if w.files.is_empty() { w.size } else { 0 }, !w.captures.is_empty()))
             });
             let Ok(Some((folder, size, other))) = asked else { break };
-            let room = cx.background_executor().spawn(async move { tasks::takes(&folder, size) || other && tasks::other_folders().iter().any(|f| tasks::takes(f, size)) }).await;
+            let look = move || tasks::takes(&folder, size) || other && tasks::other_folders().iter().any(|f| tasks::takes(f, size));
+            let room = faults::background(cx.background_executor(), Code::Folder, look).await == Some(true);
             if room && this.update(cx, |app, cx| app.save_waiting(cx)).is_err() {
                 break;
             }
@@ -104,8 +109,8 @@ impl App {
         }
         let (shared, then) = (self.shared.clone(), w.then);
         let (tx, saved) = std::sync::mpsc::channel();
-        tasks::spawn(move || {
-            let done = w.captures.into_iter().map(|(img, p)| tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, p.steps.unwrap_or_default())).filter(|saved| *saved).count();
+        tasks::spawn_as(Code::Capture, move || {
+            let done = w.captures.into_iter().map(|(img, p)| faults::let_go(img, p)).filter_map(|(img, p)| faults::run(Code::Capture, || tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, p.steps.unwrap_or_default()))).filter(|saved| *saved).count();
             match done {
                 0 => {}
                 1 => shared.send(Event::Status("Your capture is saved now.".into())),
@@ -113,7 +118,8 @@ impl App {
             }
             let _ = tx.send(());
         });
-        in_background(cx, move || saved.recv().ok(), move |app, (), cx| {
+        // (Without an answer the job broke off: whoever waits goes on all the same.)
+        in_background_as(cx, Code::Capture, move || _ = saved.recv(), move |app, _, cx| {
             app.handle_events(cx);
             // It didn't work after all: it's asked about again, and Exit waits for that.
             match app.waiting.as_mut().filter(|w| !w.captures.is_empty()) {
@@ -138,10 +144,11 @@ impl App {
     /// The screenshots folder was another one before: its pictures can move along.
     pub(super) fn folder_changed(&mut self, before: PathBuf, cx: &mut Context<Self>) {
         let to = self.shared.settings().screenshots_root();
-        if before == to {
+        // (The same one again goes on with a move that failed.)
+        if before == to && self.move_from.is_empty() {
             return;
         }
-        if !self.move_from.contains(&before) {
+        if before != to && !self.move_from.contains(&before) {
             self.move_from.push(before);
         }
         match &self.moving {
@@ -204,7 +211,7 @@ impl App {
             #[cfg(test)]
             copy: false,
         };
-        tasks::spawn(move || {
+        tasks::spawn_as(Code::MoveFiles, move || {
             let report = mover.run();
             drop(alone);
             end.send(Event::MoveEnded(report));
@@ -219,14 +226,23 @@ impl App {
         let changed = !self.move_from.is_empty();
         match r.says() {
             Some(_) if matches!(r.early, Some(movefiles::Early::Gone(_))) && movefiles::was_told(&settings::data_dir()) => {}
-            Some((says, true)) => self.fail(says),
+            Some((says, true)) => {
+                // (Without the folder's name: from there on the log leaves everything out.)
+                let cause = match &r.early {
+                    Some(movefiles::Early::Full(_)) => "the drive is full",
+                    Some(movefiles::Early::Gone(_)) => "the drive is gone",
+                    _ => &says,
+                }
+                .to_string();
+                faults::report_as(Code::MoveFiles, says, cause);
+            }
             // (Stopped for another folder: the next question says enough.)
             Some((says, false)) if !changed || r.early.is_none() => self.toast(says, false),
             _ => {}
         }
-        // What is still in this one's old folders is asked about with the next folder, unless a click on
-        // Stop said no to that.
-        let left = r.early.as_ref().is_some_and(|e| changed || *e != movefiles::Early::Stopped);
+        // What is still in this one's old folders is asked about with the next folder, or this one chosen again,
+        // unless a click on Stop said no to that.
+        let left = r.early.is_none() && r.in_use + r.failed > 0 || r.early.as_ref().is_some_and(|e| changed || *e != movefiles::Early::Stopped);
         for f in was.filter(|_| left).into_iter().flat_map(|m| m.from) {
             if !self.move_from.contains(&f) {
                 self.move_from.push(f);

@@ -3,6 +3,7 @@
 use super::picker::picker;
 use super::{act, mono, put, Outcome, ToolPage};
 use crate::colorpick::to_hsva;
+use crate::faults::{self, Code};
 use crate::icons::{geo::*, *};
 use crate::style::*;
 use crate::ui::App;
@@ -119,14 +120,17 @@ pub(super) fn shorten(page: &mut ToolPage, wake: &Wake, cx: &mut Context<App>) -
     let w = wake.clone();
     let shorten = act(cx, move |t| {
         let (link, done, wake) = (t.here.link.trim().to_string(), t.done.clone(), w.clone());
-        std::thread::spawn(move || {
+        faults::spawn(Code::Shorten, move || {
             let mut out = Outcome::default();
             match crate::extras::shorten(&link) {
                 Ok(s) => {
                     let copied = crate::tasks::copy_text(&s);
                     out.text = if copied { format!("{s}\n(copied)") } else { s };
                 }
-                Err(e) => out.error = Some(e),
+                Err(e) => {
+                    faults::report(Code::Shorten, &e);
+                    out.error = Some(e);
+                }
             }
             if let Ok(mut d) = done.lock() {
                 *d = out;

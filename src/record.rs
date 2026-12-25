@@ -4,6 +4,7 @@
 #[cfg(windows)]
 use crate::capture::PickedWindow;
 use crate::capture::Rect;
+use crate::faults::{self, Code};
 use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
 use crate::tasks::{Event, Held, NotSaved, Shared};
@@ -33,7 +34,7 @@ pub struct Recording {
 fn watch_room(target: &Path) -> Arc<OnceLock<&'static str>> {
     let full = Arc::new(OnceLock::new());
     let (seen, target) = (Arc::downgrade(&full), target.to_path_buf());
-    std::thread::spawn(move || {
+    faults::spawn(Code::Record, move || {
         let Some(folder) = target.parent() else { return };
         // (As much is kept free in the file as on the drive.)
         let most = crate::sys::files::largest(folder).map_or(u64::MAX, |most| most - crate::tasks::LEAST_ROOM);
@@ -87,13 +88,33 @@ pub fn copy_recording(path: &Path) -> bool {
     crate::tasks::copy_file(path)
 }
 
+/// Not a fault: the person closed it.
+pub const GONE: &str = "The window was closed or minimised before the recording started.";
+
+/// Say why it didn't start. An empty reason is said already.
+pub fn no_start(shared: &Shared, why: String) {
+    shared.send(Event::Recording(false));
+    if why.is_empty() {
+        return;
+    }
+    let folder = shared.settings().screenshots_root();
+    if crate::tasks::nearly_full(&folder) {
+        let says = format!("{} There's no room for a recording.", crate::tasks::is_full(&folder));
+        shared.send(Event::NotSaved(Box::new(NotSaved { full: true, says, folder, held: Held::Nothing })));
+    } else if why == GONE {
+        shared.send(Event::Failed(why));
+    } else {
+        faults::report(Code::RecordStart, why);
+    }
+}
+
 /// `window`: record only this window; `region` is its frame.
 /// `game`: a fullscreen game is on this whole monitor.
 pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(windows)] window: Option<PickedWindow>, info: NameInfo) -> Result<Recording, String> {
     // Else the screen would be recorded where the window was.
     #[cfg(windows)]
     if window.is_some_and(|w| !w.shown()) {
-        return Err("The window was closed or minimised before the recording started.".into());
+        return Err(GONE.into());
     }
     let s = shared.settings();
     if crate::tasks::nearly_full(&s.screenshots_root()) {
@@ -149,7 +170,11 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         Err(_) if wanted && !crate::rec_native::mf::too_big_for_h264(w as u32, h as u32) => start(false).inspect(|_| shared.send(Event::Failed("H.265 couldn't start here, so this recording is H.264.".into()))),
         started => started,
     }
-    .map_err(|e| format!("Couldn't start recording: {e}"))?;
+    .map_err(|e| {
+        // (Nothing was recorded.)
+        let _ = std::fs::remove_file(&target);
+        format!("Couldn't start recording: {e}")
+    })?;
     if !gif {
         let with = if sound.is_empty() { String::new() } else { format!(", sound: {}", sound.join(" + ")) };
         shared.send(Event::Status(format!("Recording with {}{with}", native.encoder_name)));
@@ -168,15 +193,25 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     })
 }
 
+/// However its end goes, the window learns that it's over.
+struct Over(Arc<Shared>);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.send(Event::Recording(false));
+    }
+}
+
 /// Stop and throw the recording away.
 pub fn abort(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+    let over = Over(shared.clone());
+    crate::tasks::spawn_as(Code::Record, move || {
+        let _over = over;
         rec.native.discard();
         let _ = std::fs::remove_file(&rec.target);
         for f in crate::audio::wav_paths(&shared.settings().audio_plan(), &rec.target.with_extension("")) {
             let _ = std::fs::remove_file(f);
         }
-        shared.send(Event::Recording(false));
         shared.send(Event::Status("Recording thrown away.".into()));
     })
 }
@@ -204,18 +239,16 @@ fn made(path: &Path, kind: Kind, source: &str, (width, height): (u32, u32), wind
 /// "Copy image to clipboard" means the recording here (there's no picture to copy), as does "Copy
 /// file to clipboard".
 fn copy_steps(s: &crate::settings::Settings, path: &Path) {
-    if s.copy_file || s.copy_image {
-        copy_recording(path);
-    }
-    if s.copy_file_path {
-        crate::tasks::copy_text(&path.to_string_lossy());
+    let copied = !(s.copy_file || s.copy_image) || copy_recording(path);
+    if s.copy_file_path && !crate::tasks::copy_text(&path.to_string_lossy()) || !copied {
+        faults::told(Code::CopyText);
     }
 }
 
 /// Save what replay keeps, with what comes after a recording. But it's never uploaded by itself:
 /// everything that was on the screen is in it.
 pub fn save_replay(shared: Arc<Shared>, saver: crate::replay::Saver, mut info: NameInfo) -> std::thread::JoinHandle<()> {
-    crate::tasks::spawn(move || {
+    crate::tasks::spawn_as(Code::Replay, move || {
         let s = shared.settings();
         (info.width, info.height) = saver.size().unwrap_or_default();
         let to = crate::tasks::new_path(&s, &info, false, crate::movie::RECORDED);
@@ -227,13 +260,15 @@ pub fn save_replay(shared: Arc<Shared>, saver: crate::replay::Saver, mut info: N
                 copy_steps(&s, &saved.path);
                 shared.send(Event::Captured(made(&saved.path, Kind::Video, history::REPLAY, (saved.width, saved.height), info.window())));
             }
-            Err(e) => shared.send(Event::Failed(e)),
+            Err(e) if e.starts_with(crate::replay::NO_ROOM) => faults::report_as(Code::Full, e, "no room for the replay"),
+            Err(e) => faults::report(Code::Replay, e),
         }
     })
 }
 
 pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> {
-    crate::tasks::spawn(move || {
+    let over = Over(shared.clone());
+    crate::tasks::spawn_as(Code::Record, move || {
         // One channel per toast. A click can arrive before or after finalization.
         // Dropping the sender on any failure cancels the pending open.
         let ready = shared.settings().show_notification.then(|| crate::toast::recording(rec.gif));
@@ -245,33 +280,33 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
         let folder = rec.target.parent().is_some_and(crate::tasks::nearly_full).then(|| crate::tasks::chosen_folder(&rec.target, &shared.settings()));
         let no_room = |folder: &PathBuf, then: &str, held| Event::NotSaved(Box::new(NotSaved { full: true, folder: folder.clone(), says: format!("{} {then}", crate::tasks::is_full(folder)), held }));
         // Nothing that can be played: "Discard" takes away what there is.
-        let failed = |says: String, then: &str| {
-            shared.send(match &folder {
-                Some(folder) => no_room(folder, then, Held::Recording { files: vec![(rec.target.clone(), None)], rest: Box::new(|| {}) }),
-                None => Event::Failed(says),
-            })
+        let failed = |why: String, then: &str| match &folder {
+            Some(folder) => shared.send(no_room(folder, then, Held::Recording { files: vec![(rec.target.clone(), None)], rest: Box::new(|| {}) })),
+            None => faults::report_as(Code::Record, then, why),
         };
         let mut stopped = rec.full.get().map(|why| why.to_string());
         match rec.native.finish() {
             Ok(crate::rec_native::Done { cut: Some(why), .. }) => {
                 stopped.get_or_insert(why);
             }
-            Ok(crate::rec_native::Done { silent: Some(why), .. }) => shared.send(Event::Failed(format!("Some of the recording's sound is missing: {why}."))),
+            Ok(crate::rec_native::Done { silent: Some(why), .. }) => faults::report(Code::RecordSound, why),
             Ok(d) if d.dropped > d.frames / 10 && d.dropped > 5 => shared.send(Event::Status(format!(
                 "{} frames were skipped because the encoder couldn't keep up; a lower frame rate or bitrate helps.",
                 d.dropped
             ))),
             Ok(_) => {}
             Err(e) => {
-                failed(format!("The recording couldn't be finished: {e}"), "The recording couldn't be finished.");
-                shared.send(Event::Recording(false));
+                let there = rec.target.metadata().is_ok_and(|m| m.len() > 0);
+                failed(e, if there { "The recording couldn't be finished. What there is of it stays in the folder of the recordings." } else { "The recording couldn't be finished." });
                 return;
             }
         }
         let s = shared.settings();
         if !rec.target.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
-            failed("The recording couldn't be saved.".into(), "The recording couldn't be saved.");
-            shared.send(Event::Recording(false));
+            if rec.target.metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
+                let _ = std::fs::remove_file(&rec.target);
+            }
+            failed("no file, or an empty one".into(), "The recording couldn't be saved.");
             return;
         }
         // Nothing about this PC or the time in the file: the same video and sound, untouched.
@@ -299,19 +334,24 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             (Some(_), Some(folder)) => Some((folder, rest)),
             (stopped, _) => {
                 if let Some(why) = stopped {
-                    shared.send(Event::Failed(format!("The recording stopped early: {why}. It's saved up to there.")));
+                    faults::report(Code::Record, why);
                 }
                 rest();
                 None
             }
         };
-        shared.send(Event::Recording(false));
+        drop(over);
         let clip = (item.width, item.height);
         shared.send(Event::Captured(item));
         // The exact copy takes a little longer; the recording itself is ready already.
         let job = exact_job.lock().ok().and_then(|mut j| j.take());
-        if let (Some(job), Some(path)) = (job, rec.exact) {
-            match job.join().unwrap_or_else(|_| Err("it stopped unexpectedly".into())) {
+        if let Some(path) = rec.exact {
+            // (Half a copy goes, also when it broke off.)
+            let broke = |_| {
+                let _ = std::fs::remove_file(&path);
+                Err("it stopped unexpectedly".into())
+            };
+            match job.map_or_else(|| Err("it couldn't start".into()), |job| job.join().unwrap_or_else(broke)) {
                 Ok(missed) => {
                     if missed > 0 {
                         shared.send(Event::Status(format!("The exact copy is missing {missed} picture{} (the PC couldn't keep up); the others are exact.", crate::ui::s_of(missed as usize))));
@@ -320,7 +360,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
                     files.push((path, Some(item.id)));
                     shared.send(Event::Captured(item));
                 }
-                Err(e) => shared.send(Event::Status(format!("No exact copy of this recording: {e}."))),
+                Err(e) => faults::report(Code::RecordCopy, e),
             }
         }
         // Asked when all of it is there, so "Discard" takes all of it away.

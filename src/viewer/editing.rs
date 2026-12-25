@@ -4,6 +4,7 @@ use super::look::Act;
 use super::video::{last_time, Shown};
 use super::{Media, Viewer};
 use crate::convert::Format;
+use crate::faults::{self, Code};
 use crate::videoedit::{VideoEdit, SHORTEST, SMALL};
 use gpui::{div, prelude::*, Context, Window};
 
@@ -11,14 +12,12 @@ impl Viewer {
     pub(super) fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.format = Format::named(&crate::settings::Settings::kept_editor_format());
         let path = self.path.clone();
-        let job = cx.background_spawn({
+        let job = faults::background(cx.background_executor(), Code::Action, {
             let path = path.clone();
-            async move {
-                crate::rec_native::mf::facts(&path).filter(|f| f.0 > SHORTEST)
-            }
+            move || crate::rec_native::mf::facts(&path).filter(|f| f.0 > SHORTEST)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let facts = job.await;
+            let facts = job.await.flatten();
             let _ = this.update_in(cx, |view, window, cx| {
                 // (The button can be pressed twice: an open edit isn't replaced.)
                 if view.path != path || view.edit.is_some() {
@@ -136,16 +135,17 @@ impl Viewer {
         let sound = !video.muted;
         // (Closed meanwhile: it's still finished.)
         let work = crate::tasks::Work::start();
-        let job = cx.background_spawn(async move {
+        let job = faults::background(cx.background_executor(), Code::Convert, move || {
             let _work = work;
-            let done = crate::vidtools::export(&from, format, sound, &how);
+            // (What the person stopped is no fault.)
+            let done = crate::vidtools::export(&from, format, sound, &how).map_err(|e| if how.look.stopped() { e } else { faults::noted(Code::Convert, &e) });
             if done.is_ok() {
                 crate::keptedits::take(&crate::settings::data_dir(), &from);
             }
             done
         });
         cx.spawn_in(window, async move |this, cx| {
-            let done = job.await;
+            let done = job.await.unwrap_or_else(|| Err(faults::says(Code::Convert)));
             let _ = this.update_in(cx, |view, window, cx| {
                 match done {
                     Ok(_) if view.closes => window.remove_window(),

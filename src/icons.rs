@@ -4150,7 +4150,8 @@ pub fn ask_buttons(buttons: &[(&'static str, bool)], on: impl Fn(usize, &mut Win
     let on = Rc::new(on);
     row().justify_center().gap(px(10.0)).mt(px(12.0)).children(buttons.iter().enumerate().map(|(k, (s, main))| {
         let on = on.clone();
-        let b = btn(*s).click(move |w, cx| on(k, w, cx));
+        // (By its place: the words can change while the keyboard is on it.)
+        let b = btn(*s).id(("ask", k)).click(move |w, cx| on(k, w, cx));
         if *main { b.main().large() } else { b.large() }
     }))
 }

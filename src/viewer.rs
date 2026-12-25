@@ -15,6 +15,7 @@ pub use program::back_from_full;
 pub use program::{run, Place, FULL};
 
 use crate::convert::Format;
+use crate::faults::{self, Code};
 use crate::frames::STAYS;
 use crate::icons::{close_popup, menu_open, Fitted, Room};
 use crate::sys::viewplace::{place_now, say_it_closes};
@@ -22,7 +23,7 @@ use crate::timeline::Scrub;
 use crate::videoedit::VideoEdit;
 use look::Act;
 use files::{is_gif, is_video, neighbour, plays};
-use gpui::{prelude::*, Context, RenderImage, Window};
+use gpui::{Context, RenderImage, Window};
 use pictures::picture;
 use program::launch;
 use std::path::{Path, PathBuf};
@@ -189,20 +190,20 @@ impl Viewer {
             let video = Video::open(path.clone(), 0., &self.room, Arc::default(), card(window));
             if !is_gif(&path) {
                 let length = video.length.clone();
-                std::thread::spawn(move || crate::vidtools::length(&path).map(|t| length.set(t)));
+                faults::spawn(Code::Action, move || crate::vidtools::length(&path).map(|t| length.set(t)));
             }
             Media::Video(video)
         } else {
             if !self.loading {
                 self.loading = true;
-                let job = cx.background_spawn({
+                let job = faults::background(cx.background_executor(), Code::Action, {
                     let (path, here, room) = (path.clone(), self.here, self.room.clone());
-                    async move { picture(&path, here).map(|p| Fitted::new(p, &room)) }
+                    move || picture(&path, here).map(|p| Fitted::new(p, &room))
                 });
                 cx.spawn_in(window, async move |this, cx| {
-                    let loaded = job.await;
+                    let loaded = job.await.unwrap_or_else(|| Err(faults::says(Code::Action)));
                     let _ = this.update_in(cx, |view, window, cx| {
-                        view.loading = false;
+                        (view.loading, view.fitting) = (false, false);
                         if view.path == path {
                             view.show(loaded.map(Media::Picture).unwrap_or_else(Media::Note));
                             cx.notify();
@@ -252,9 +253,10 @@ impl Viewer {
         }
         let Some(full) = self.shown().filter(|p| !p.fits(&room)).map(|p| p.full.clone()) else { return };
         self.fitting = true;
-        let job = cx.background_spawn(async move { Fitted::new(full, &room) });
+        let job = faults::background(cx.background_executor(), Code::Action, move || Fitted::new(full, &room));
         cx.spawn_in(window, async move |this, cx| {
-            let made = job.await;
+            // (It stays stretched, and isn't tried for each picture that is drawn.)
+            let Some(made) = job.await else { return };
             let _ = this.update(cx, |view, cx| {
                 view.fitting = false;
                 let old = view.shown().filter(|p| Arc::ptr_eq(&p.full, &made.full)).map(|p| std::mem::replace(p, made));
@@ -278,9 +280,10 @@ impl Viewer {
     /// The shown picture at its full size, from its file.
     fn copy(&self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.path.clone();
-        let job = cx.background_spawn(async move { still(&path).and_then(|p| crate::tasks::copy_image(&p)) });
+        let job = faults::background(cx.background_executor(), Code::CopyPicture, move || still(&path).and_then(|p| crate::tasks::copy_image(&p)));
         cx.spawn_in(window, async move |_, cx| {
-            let title = job.await.map_or_else(|e| format!("Couldn't copy: {e}"), |()| "Copied to clipboard".into());
+            let done = job.await.map(|done| done.map_or_else(|e| faults::noted(Code::CopyPicture, &format!("Couldn't copy: {e}")), |()| "Copied to clipboard".into()));
+            let title = done.unwrap_or_else(|| faults::says(Code::CopyPicture));
             let _ = cx.update(|window, _| window.set_window_title(&title));
         })
         .detach();
@@ -294,13 +297,20 @@ impl Viewer {
             return;
         }
         let (path, owner) = (self.path.clone(), crate::ui::hwnd_of(window));
-        let job = cx.background_spawn({
+        let job = faults::background(cx.background_executor(), Code::Delete, {
             let path = path.clone();
-            async move { recycle(&path, owner) }
+            move || {
+                // (Only what this one meets.)
+                let _ = faults::untold();
+                recycle(&path, owner)
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let gone = job.await;
+            let gone = job.await.unwrap_or(false);
             let _ = this.update_in(cx, |view, window, cx| {
+                if let Some(code) = faults::untold().filter(|_| !gone) {
+                    window.set_window_title(&faults::says(code));
+                }
                 if gone && view.path == path {
                     view.path = neighbour(&path, true).unwrap_or(path);
                     view.load(window, cx);

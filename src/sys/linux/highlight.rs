@@ -1,7 +1,7 @@
 //! The pointer highlighter: a ring that goes with the pointer, over everything. Clicks go through it.
 
 use crate::webcam::ring_at;
-use crate::tasks::{Event, Shared};
+use crate::tasks::Shared;
 use sharecrab_linux::ring::{self, Look, Ring};
 use sharecrab_linux::Can;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -31,7 +31,7 @@ pub fn end() -> bool {
 }
 
 /// Shows the ring, or takes it away.
-pub fn toggle(shared: &Arc<Shared>) {
+pub fn toggle(_: &Arc<Shared>) {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     if end() {
         return;
@@ -41,17 +41,14 @@ pub fn toggle(shared: &Arc<Shared>) {
         let picture = ring_at(held, scale as f32);
         Look { pixels: picture.px, side: picture.w }
     };
-    let failed = {
-        let shared = shared.clone();
-        move |e| {
-            let ended = self::ring().take_if(|r| r.0 == number);
-            drop(ended);
-            shared.send(Event::Failed(format!("The pointer highlighter ended: {e:#}.")));
-        }
+    let failed = move |e| {
+        let ended = self::ring().take_if(|r| r.0 == number);
+        drop(ended);
+        crate::faults::report(crate::faults::Code::Action, format!("The pointer highlighter ended: {e:#}."));
     };
     let mut ring = ring();
     match Ring::new(Box::new(draw), failed) {
         Ok(new) => *ring = Some((number, new)),
-        Err(e) => shared.send(Event::Failed(format!("The pointer highlighter couldn't start: {e:#}."))),
+        Err(e) => crate::faults::report(crate::faults::Code::Action, format!("The pointer highlighter couldn't start: {e:#}.")),
     }
 }

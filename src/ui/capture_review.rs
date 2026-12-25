@@ -39,7 +39,7 @@ fn decode(code: i32) -> Option<Steps> {
 }
 
 fn send(
-    mut writer: impl Write,
+    writer: &mut impl Write,
     original: &RgbaImage,
     steps: &Steps,
     dark: bool,
@@ -101,7 +101,10 @@ pub fn ask(original: &RgbaImage, steps: &Steps, dark: bool) -> io::Result<Option
         .stdin(Stdio::piped())
         .stdout(if cfg!(windows) { Stdio::inherit() } else { Stdio::piped() })
         .spawn()?;
-    let result = send(child.stdin.take().unwrap(), original, steps, dark);
+    let mut input = child.stdin.take().unwrap();
+    let result = send(&mut input, original, steps, dark);
+    // (Open until there's an answer: the window goes when it ends, as with this program.)
+    let _input = result.is_ok().then_some(input);
     let done = child.wait_with_output()?;
     result?;
     let said = std::str::from_utf8(&done.stdout).ok().and_then(|s| s.trim().parse().ok());
@@ -159,6 +162,12 @@ pub fn run() {
     let Some(review) = read(io::stdin().lock()) else {
         std::process::exit(2)
     };
+    // The program that asked is gone, and nobody takes the answer.
+    let mut pipe = crate::sys::pc::pipe();
+    crate::faults::spawn(crate::faults::Code::Background, move || {
+        let _ = pipe.read(&mut [0]);
+        std::process::exit(0);
+    });
     crate::icons::run(move |cx: &mut App| {
         set_theme(review.dark);
         set_gradients(crate::settings::Settings::load().gradients);
@@ -217,7 +226,7 @@ fn check_pipe(original: &RgbaImage, steps: &Steps) -> io::Result<bool> {
         .arg("--check-review-input")
         .stdin(Stdio::piped())
         .spawn()?;
-    let sent = send(child.stdin.take().unwrap(), original, steps, true);
+    let sent = send(&mut child.stdin.take().unwrap(), original, steps, true);
     let status = child.wait()?;
     sent?;
     Ok(status.code() == Some(42))

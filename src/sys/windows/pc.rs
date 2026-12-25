@@ -85,3 +85,42 @@ pub fn step_back_whole() {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, IDLE_PRIORITY_CLASS};
     unsafe { SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS) };
 }
+
+/// What Windows asks of one of Sharecrab's windows: a fault must not go on into its code. None: it broke off.
+pub fn asked<T>(job: impl FnOnce() -> T) -> Option<T> {
+    crate::faults::run(crate::faults::Code::Action, job)
+}
+
+/// Whether Windows shows its own dark screen with a question: no other program sees that one.
+pub fn asks_for_administrator() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_READOBJECTS};
+    let shown = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
+    if !shown.is_null() {
+        unsafe { CloseDesktop(shown) };
+    }
+    shown.is_null()
+}
+
+/// The pipe to the program that started this one, for a thread that waits at it. It's no standard input any more:
+/// Windows lets whoever asks about a pipe wait while another one reads it, and drivers ask about that one as they load.
+pub fn pipe() -> impl std::io::Read + Send {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::System::Console::{SetStdHandle, STD_INPUT_HANDLE};
+    let pipe = unsafe { std::fs::File::from_raw_handle(std::io::stdin().as_raw_handle()) };
+    unsafe { SetStdHandle(STD_INPUT_HANDLE, std::ptr::null_mut()) };
+    pipe
+}
+
+/// This program ends here and now: nothing of it runs any more, also no way out of its own.
+pub fn end_now() -> ! {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    unsafe { TerminateProcess(GetCurrentProcess(), 101) };
+    std::process::abort()
+}
+
+/// Said by a program that is about to end, until it's answered. Whether it was read.
+pub fn last_word(says: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_SETFOREGROUND};
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(says).as_ptr(), wide(crate::APP_NAME).as_ptr(), MB_ICONERROR | MB_SETFOREGROUND) != 0 }
+}

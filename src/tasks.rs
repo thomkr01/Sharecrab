@@ -1,5 +1,6 @@
 //! What happens after a capture: save, copy, upload, remember.
 
+use crate::faults::{self, Code};
 use crate::history::{self, Item, Kind};
 use crate::textindex::Index;
 use crate::naming::{self, NameInfo};
@@ -7,8 +8,11 @@ use crate::settings::{ImageFormat, Settings};
 use image::RgbaImage;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
+
+mod leftovers;
+pub use leftovers::{clean_half_saved, clean_working_files};
 
 pub enum Event {
     Captured(Item),
@@ -20,6 +24,8 @@ pub enum Event {
     /// A capture has ended, and the window is back.
     CaptureOver,
     Failed(String),
+    /// A task ended by a fault, which has a code (it's in the log already).
+    Fault(crate::faults::Fault),
     /// The update Sharecrab's window was closed for didn't go through: the window comes back and says why.
     UpdateFailed(String),
     Status(String),
@@ -93,7 +99,7 @@ pub enum Event {
 /// Read text from a picture on a background thread and report it to the window.
 /// Ask the AI service about a picture; the answer comes as an event.
 pub fn start_analysis(shared: Arc<Shared>, img: RgbaImage) {
-    std::thread::spawn(move || {
+    faults::spawn(Code::Analyse, move || {
         shared.send(Event::Status("Asking about the picture\u{2026}".into()));
         let s = shared.settings();
         shared.send(Event::Analysis(crate::analyze::ask(&s, &img)));
@@ -101,7 +107,7 @@ pub fn start_analysis(shared: Arc<Shared>, img: RgbaImage) {
 }
 
 pub fn start_ocr(shared: Arc<Shared>, img: RgbaImage) {
-    std::thread::spawn(move || {
+    faults::spawn(Code::ReadText, move || {
         let s = shared.settings();
         shared.send(Event::Status("Reading the text…".into()));
         let result = crate::ocr::read_text(&img, &s.ocr_language, s.ocr_scale, s.ocr_single_line);
@@ -123,6 +129,27 @@ pub struct Shared {
     pub wake: crate::icons::Wake,
 }
 
+/// The window's end of `Shared::tx`. When the window's thread breaks off, what waits in it isn't lost.
+pub struct Events(Arc<Mutex<Receiver<Event>>>);
+
+static EVENTS: std::sync::OnceLock<Arc<Mutex<Receiver<Event>>>> = std::sync::OnceLock::new();
+
+impl Events {
+    pub fn new(rx: Receiver<Event>) -> Events {
+        let events = Arc::new(Mutex::new(rx));
+        let _ = EVENTS.set(events.clone());
+        Events(events)
+    }
+
+    pub fn next(&self) -> Option<Event> {
+        self.0.lock().ok()?.try_recv().ok()
+    }
+}
+
+pub fn unread() -> Vec<Event> {
+    EVENTS.get().and_then(|e| Some(e.lock().ok()?.try_iter().collect())).unwrap_or_default()
+}
+
 static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
 
 /// The running program's, for what goes wrong where it isn't at hand.
@@ -135,7 +162,11 @@ pub fn has_window() -> bool {
     SHARED.get().is_some()
 }
 
-/// Tell the person that something didn't work (the log only, in a program without the window).
+pub fn shared() -> Option<&'static Arc<Shared>> {
+    SHARED.get()
+}
+
+/// Tell the person that something didn't work, where that is no fault of a task: those go through `faults` (the log only, in a program without the window).
 pub fn failed(says: String) {
     match SHARED.get() {
         Some(s) => s.send(Event::Failed(says)),
@@ -148,7 +179,6 @@ impl Shared {
         // The local log keeps what happened; nothing leaves this PC.
         match &e {
             Event::Failed(m) => crate::applog::line(&format!("Error: {m}")),
-            Event::NotSaved(n) => crate::applog::line(&format!("Error: {}", n.says)),
             Event::Captured(it) => crate::applog::line(&format!("{} saved: {}", it.source, it.path)),
             Event::Uploaded { url, .. } => crate::applog::line(&format!("Upload completed: {url}")),
             Event::Recording(on) => crate::applog::line(if *on { "Screen recording started." } else { "Screen recording stopped." }),
@@ -197,6 +227,23 @@ pub fn encode(img: &RgbaImage, s: &Settings) -> Result<(Vec<u8>, &'static str), 
         return Ok((jpg, "jpg"));
     }
     Ok((buf, ext))
+}
+
+/// The same, and as a PNG when the chosen kind can't hold this picture (WebP and JPEG have a largest size):
+/// a capture isn't lost to that.
+pub fn encode_somehow(img: &RgbaImage, s: &Settings) -> Option<(Vec<u8>, &'static str)> {
+    let first = faults::caught(Code::Format, || encode(img, s));
+    if let Some(Ok(done)) = first {
+        return Some(done);
+    }
+    let png = Settings { image_format: ImageFormat::Png, auto_jpeg: false, ..s.clone() };
+    let done = faults::attempt(Code::Capture, || encode(img, &png))?;
+    // (The encoder's own words say nothing to a person.)
+    if let Some(Err(why)) = first {
+        faults::log(Code::Format, why);
+    }
+    faults::told(Code::Format);
+    Some(done)
 }
 
 /// Adapted from ShareX (SkiaImageHelpers.SaveJPEGAutoQuality), changed for Rust.
@@ -314,13 +361,18 @@ impl Drop for Work {
     }
 }
 
-/// `std::thread::spawn` for such work.
-pub fn spawn<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> std::thread::JoinHandle<T> {
+/// `faults::spawn` for such work.
+pub fn spawn_as(code: Code, job: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
     let work = Work::start();
     std::thread::spawn(move || {
         let _work = work;
-        job()
+        faults::run(code, job);
     })
+}
+
+/// The same for work that no code of its own fits.
+pub fn spawn(job: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
+    spawn_as(Code::Background, job)
 }
 
 pub fn working() -> bool {
@@ -408,9 +460,14 @@ pub fn save_in_order(job: impl FnOnce() + Send + 'static) {
     if SAVES.load(std::sync::atomic::Ordering::SeqCst) >= MOST_SAVES {
         saves_done();
     }
+    save_later(job);
+}
+
+/// The same for the window's thread, which never waits.
+pub fn save_later(job: impl FnOnce() + Send + 'static) {
     SAVES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let one = Save;
-    after_saves(move || {
+    after_saves_as(Code::Capture, move || {
         let _one = one;
         job();
     });
@@ -418,9 +475,13 @@ pub fn save_in_order(job: impl FnOnce() + Send + 'static) {
 
 /// Do something with the clipboard on another thread, once every capture taken before it is there.
 pub fn after_saves(job: impl FnOnce() + Send + 'static) {
+    after_saves_as(Code::Action, job);
+}
+
+fn after_saves_as(code: Code, job: impl FnOnce() + Send + 'static) {
     let mut last = LAST_SAVE.lock().unwrap_or_else(|e| e.into_inner());
     let before = last.take();
-    *last = Some(spawn(move || {
+    *last = Some(spawn_as(code, move || {
         if let Some(b) = before {
             let _ = b.join();
         }
@@ -445,7 +506,7 @@ pub fn saves_done() {
 /// file in the screenshots folder and uploaded.
 pub fn upload_content(shared: &Arc<Shared>, c: ClipContent) {
     let shared = shared.clone();
-    spawn(move || upload_content_here(&shared, c));
+    spawn_as(Code::Upload, move || upload_content_here(&shared, c));
 }
 
 /// The same on this thread.
@@ -481,7 +542,7 @@ pub fn upload_content_here(shared: &Arc<Shared>, c: ClipContent) {
             let p = new_path(&s, &NameInfo::default(), false, "txt");
             match keep(p, text.as_bytes(), &other_folders(), false) {
                 Ok((p, _)) => file(p),
-                Err(e) => shared.send(Event::Failed(e.says(&s))),
+                Err(e) => faults::report(e.code(), e.says(&s)),
             }
         }
     }
@@ -496,10 +557,11 @@ pub fn save_thumbnail(img: &RgbaImage, beside: &Path, s: &Settings) -> Result<Pa
     let stem = beside.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = beside.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| "png".into());
     let to = beside.with_file_name(format!("{stem}-thumbnail.{ext}"));
-    // In the kind its ending says: a big capture may have become a JPEG by itself.
-    let image_format = if ["jpg", "jpeg"].iter().any(|j| ext.eq_ignore_ascii_case(j)) { ImageFormat::Jpeg } else { s.image_format };
+    // In the kind its ending says: a big capture may have become a JPEG by itself, or a PNG.
+    let is = |kinds: &[&str]| kinds.iter().any(|k| ext.eq_ignore_ascii_case(k));
+    let image_format = if is(&["jpg", "jpeg"]) { ImageFormat::Jpeg } else if is(&["png"]) { ImageFormat::Png } else { s.image_format };
     let (bytes, _) = encode(&small, &Settings { auto_jpeg: false, image_format, ..s.clone() })?;
-    std::fs::write(&to, bytes).map_err(|e| e.to_string())?;
+    write_whole(&to, &bytes).map_err(|e| e.to_string())?;
     Ok(to)
 }
 
@@ -613,16 +675,17 @@ pub fn quick_tasks() -> Vec<(&'static str, Steps)> {
     ]
 }
 
-/// The steps that change the picture itself (before it's copied or saved).
+/// The steps that change the picture itself (before it's copied or saved). One that breaks off leaves it as
+/// it was.
 pub fn image_steps(img: RgbaImage, st: &Steps, s: &Settings) -> RgbaImage {
     let mut img = img;
     if st.beautify {
         let [a, b] = s.beautify_colours;
-        img = crate::imgtools::beautify(&img, s.beautify_pad, s.beautify_radius, a, b);
+        img = faults::run(Code::Effects, || crate::imgtools::beautify(&img, s.beautify_pad, s.beautify_radius, a, b)).unwrap_or(img);
     }
     if st.effects {
         let e = crate::imgtools::Effect::ALL[s.effect.min(crate::imgtools::Effect::ALL.len() - 1)];
-        img = crate::imgtools::effect(&img, e, s.effect_strength);
+        img = faults::run(Code::Effects, || crate::imgtools::effect(&img, e, s.effect_strength)).unwrap_or(img);
     }
     img
 }
@@ -649,9 +712,9 @@ impl Drop for Started {
     }
 }
 
-/// Run the enabled actions (other programs) on a file. How many were started.
-pub fn run_actions(s: &Settings, file: &Path) -> Result<usize, String> {
-    let mut n = 0;
+/// Run the enabled actions (other programs) on a file. How many were started, or which ones weren't.
+pub fn run_actions(s: &Settings, file: &Path) -> Result<usize, (String, String)> {
+    let (mut n, mut failed, mut causes) = (0, Vec::new(), Vec::new());
     for a in s.actions.iter().filter(|a| a.enabled && !a.program.trim().is_empty()) {
         let (program, args) = a.command(file);
         let mut cmd = std::process::Command::new(&program);
@@ -661,10 +724,15 @@ pub fn run_actions(s: &Settings, file: &Path) -> Result<usize, String> {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000);
         }
-        Started::new(&mut cmd).map_err(|e| format!("{}: {e}", a.name))?;
-        n += 1;
+        match Started::new(&mut cmd) {
+            Ok(_) => n += 1,
+            Err(e) => {
+                failed.push(format!("{}: {e}", a.name));
+                causes.push(e.to_string());
+            }
+        }
     }
-    Ok(n)
+    if failed.is_empty() { Ok(n) } else { Err((failed.join("; "), causes.join("; "))) }
 }
 
 pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) -> PathBuf {
@@ -688,50 +756,6 @@ pub fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
         n += 1;
     }
     path
-}
-
-/// Working files that were left behind (by a crash, for one), once they're a week old. Only those
-/// with Sharecrab's own names for them: captures can be in this place too. (The short videos that try
-/// an encoder are done in seconds, so those go sooner, and half a video can be large.)
-/// On Linux no one else empties this folder, so captures that weren't to be saved and packages of folders go too.
-pub fn clean_working_files(temp: &Path) {
-    if cfg!(target_os = "linux") {
-        let history = std::fs::read(history::path()).unwrap_or_default();
-        clean_unsaved(&temp.join("Sharecrab"), &history::parse(&String::from_utf8_lossy(&history)));
-    }
-    use crate::rec_native::mf::TRIED;
-    let week = std::time::Duration::from_secs(7 * 24 * 3600);
-    let names: [(PathBuf, &[(&str, &str)]); 2] =
-        [(temp.to_path_buf(), &[("sharecrab-gif-", ".tmp"), ("Sharecrab-uninstall-", ".exe")]), (temp.join("Sharecrab"), &[("text_", ".txt")])];
-    for (dir, names) in names {
-        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = f.file_name().to_string_lossy().into_owned();
-            let ours = names.iter().any(|(start, end)| name.starts_with(start) && name.ends_with(end));
-            let old = |by| f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > by));
-            let tried = name.strip_prefix(TRIED.0).and_then(|n| n.strip_suffix(TRIED.1)).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-            let half = dir == temp && name.starts_with(crate::imgtools::MADE);
-            if ours && old(week) || half && old(week / 7) || tried && old(std::time::Duration::from_secs(60)) {
-                let _ = std::fs::remove_file(f.path());
-            }
-        }
-    }
-}
-
-/// Captures and packages of folders in the working folder that are a week old. Not one that was changed since: the person saved it there.
-fn clean_unsaved(dir: &Path, items: &[Item]) {
-    const WEEK: u64 = 7 * 24 * 3600;
-    // (Uploaded once more, a capture has another line, without a size. That one doesn't tell when it was taken.)
-    let made = |i: &&Item| i.kind == Kind::Image && i.width > 0 || i.source == crate::extras::PACKED;
-    for i in items.iter().filter(made).filter(|i| i.unix + WEEK < naming::unix_time()) {
-        let file = Path::new(&i.path);
-        // (Each has its line right after it was written, in whole seconds.)
-        let as_taken = || file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t <= std::time::UNIX_EPOCH + std::time::Duration::from_secs(i.unix + 2));
-        if file.parent() == Some(dir) && as_taken() {
-            if let Some(_alone) = InUse::alone(file) {
-                let _ = std::fs::remove_file(file);
-            }
-        }
-    }
 }
 
 /// Ask where to save a file. A name typed without its ending gets it: not every system's window adds it.
@@ -801,6 +825,10 @@ pub struct Trouble {
 }
 
 impl Trouble {
+    pub fn code(&self) -> Code {
+        Code::unsaved(self.full())
+    }
+
     fn full(&self) -> bool {
         matches!(self.error.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded)
     }
@@ -855,6 +883,10 @@ pub enum Held {
 }
 
 impl NotSaved {
+    pub fn code(&self) -> Code {
+        Code::unsaved(self.full)
+    }
+
     pub fn new(t: &Trouble, s: &Settings, then: &str, held: Held) -> Box<Self> {
         Box::new(NotSaved { full: t.full(), folder: t.folder(s), says: format!("{} {then}", t.says(s)).trim_end().to_string(), held })
     }
@@ -1109,12 +1141,17 @@ pub fn copy_text_and_files(text: &str, files: &[std::path::PathBuf]) -> Result<(
 
 /// Whether the text is on the clipboard now: say "copied" only then.
 pub fn copy_text(text: &str) -> bool {
-    crate::sys::clipboard::text(text).is_ok()
+    copied(Code::CopyText, crate::sys::clipboard::text(text))
+}
+
+/// (Who asked says it to the person.)
+fn copied<E: std::fmt::Display>(code: Code, done: Result<(), E>) -> bool {
+    done.map_err(|e| faults::log(code, e)).is_ok()
 }
 
 /// The file itself on the clipboard, ready to paste into a folder, chat or e-mail.
 pub fn copy_file(path: &Path) -> bool {
-    crate::sys::clipboard::file(path).is_ok()
+    copied(Code::CopyText, crate::sys::clipboard::file(path))
 }
 
 /// Open something with its default handler: the default file manager for folders, the default
@@ -1156,7 +1193,7 @@ pub fn after_capture(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, windo
 }
 
 /// Run these after-capture steps on a capture (the editor, pinning, the quick task menu and the
-/// after-capture window have been dealt with before). False when no folder took it.
+/// after-capture window have been dealt with before). False: it isn't saved.
 pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, window_capture: bool, source: &str, st: Steps) -> bool {
     let s = shared.settings();
     let img = image_steps(img, &st, &s);
@@ -1165,7 +1202,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         start_analysis(shared.clone(), img.clone());
     }
     if st.qr {
-        let codes = crate::extras::qr_read(&img);
+        let codes = faults::run(Code::ReadText, || crate::extras::qr_read(&img)).unwrap_or_default();
         if !codes.is_empty() {
             shared.send(Event::QrFound(codes));
         }
@@ -1175,27 +1212,16 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
     }
     let needs_file = st.save || st.upload || st.print || st.actions || st.copy_file || st.copy_file_path || st.copy_folder_path || st.show_in_folder;
     if !needs_file {
-        if st.copy_image {
-            match copy_image(&img) {
-                Ok(()) => shared.send(Event::Status("Copied to clipboard".into())),
-                Err(e) => shared.send(Event::Failed(format!("Couldn't copy the picture: {e}"))),
-            }
+        if st.copy_image && faults::attempt(Code::CopyPicture, || copy_image(&img)).is_some() {
+            shared.send(Event::Status("Copied to clipboard".into()));
         }
         return true;
     }
-    let (bytes, ext) = match encode(&img, &s) {
-        Ok(v) => v,
-        Err(e) => {
-            shared.send(Event::Failed(format!("Couldn't encode the picture: {e}")));
-            return true;
-        }
-    };
+    let Some((bytes, ext)) = encode_somehow(&img, &s) else { return false };
     if st.copy_image {
         // The saved PNG goes on the clipboard as it is: encoded once, small, quick to paste.
         let saved_png = (ext == "png").then_some(&bytes[..]);
-        if let Err(e) = copy_image_with(&img, saved_png) {
-            shared.send(Event::Failed(format!("Couldn't copy the picture: {e}")));
-        }
+        faults::attempt(Code::CopyPicture, || copy_image_with(&img, saved_png));
     }
     let path = if st.save && st.save_dialog {
         // After-capture step "Save image to file with dialog".
@@ -1228,7 +1254,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         Err(e) => {
             // Nowhere to put it: the window keeps it, with the steps that are left.
             let steps = Steps { beautify: false, effects: false, annotate: false, copy_image: false, pin: false, save_dialog: false, analyze: false, qr: false, ocr: false, ..st };
-            let kept = (img, crate::editor::Pending { info, window: window_capture, source: source.into(), steps: Some(steps) });
+            let kept = (img, crate::editor::Pending { info, window: window_capture, source: source.into(), steps: Some(steps), held: None });
             shared.send(Event::NotSaved(NotSaved::new(&e, &s, "", Held::Capture(Box::new(kept), bytes.len() as u64))));
             return false;
         }
@@ -1250,33 +1276,33 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
         more: Default::default(),
     };
     if st.thumbnail && st.save {
-        if let Err(e) = save_thumbnail(&img, &path, &s) {
-            shared.send(Event::Failed(format!("Couldn't save the thumbnail: {e}")));
-        }
+        faults::attempt(Code::Thumbnail, || save_thumbnail(&img, &path, &s));
     }
+    let copy = |what: fn(&str) -> bool, of: &str| {
+        if faults::run(Code::CopyText, || what(of)) == Some(false) {
+            faults::told(Code::CopyText);
+        }
+    };
     if st.copy_file_path {
-        copy_text(&item.path);
+        copy(copy_text, &item.path);
     }
     if st.copy_folder_path {
-        if let Some(d) = path.parent() {
-            copy_text(&d.display().to_string());
-        }
+        copy(copy_text, &path.parent().unwrap_or(&path).display().to_string());
     }
     if st.copy_file {
-        copy_file(&path);
+        copy(|file| copy_file(Path::new(file)), &item.path);
     }
     if st.show_in_folder {
         show_in_folder(&path);
     }
     if st.print {
-        let shared = shared.clone();
-        crate::opener::print(&path, &img, move |why| shared.send(Event::Failed(why)));
+        crate::opener::print(&path, &img);
     }
     if st.actions {
         match run_actions(&s, &path) {
             Ok(0) => shared.send(Event::Status("No action is switched on (Settings \u{203A} After capture).".into())),
             Ok(_) => {}
-            Err(e) => shared.send(Event::Failed(format!("An action didn't start: {e}"))),
+            Err((why, cause)) => faults::report_as(Code::External, why, cause),
         }
     }
     if st.upload {
@@ -1294,7 +1320,7 @@ pub fn after_capture_with(shared: &Arc<Shared>, img: RgbaImage, info: NameInfo, 
 /// Fetch what a link points to (up to 200 MB), keep it in the screenshots folder, and upload it
 /// to the chosen destination.
 pub fn upload_from_link(shared: Arc<Shared>, link: String) {
-    spawn(move || {
+    spawn_as(Code::Fetch, move || {
         shared.send(Event::Status(format!("Fetching {link}\u{2026}")));
         let s = shared.settings();
         match fetch_link(&s, &link) {
@@ -1317,7 +1343,7 @@ pub fn upload_from_link(shared: Arc<Shared>, link: String) {
                 shared.send(Event::Captured(item.clone()));
                 start_upload(shared, item);
             }
-            Err(e) => shared.send(Event::Failed(format!("Couldn't fetch the link: {e}"))),
+            Err((code, e)) => faults::report(code, e),
         }
     });
 }
@@ -1346,13 +1372,23 @@ pub fn link_file_name(link: &str, content_type: &str) -> String {
     format!("download.{ext}")
 }
 
-fn fetch_link(s: &Settings, link: &str) -> Result<PathBuf, String> {
+/// What is there, and a name for it.
+fn fetched(link: &str) -> Result<(String, Vec<u8>), String> {
     let mut resp = crate::cloud::get(crate::cloud::agent(), link, &[]).map_err(|e| e.to_string())?;
     let kind = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let name = link_file_name(link, &kind);
     let data = read_at_most(resp.body_mut().as_reader(), 200 << 20).map_err(|e| e.to_string())?;
+    Ok((name, data))
+}
+
+fn fetch_link(s: &Settings, link: &str) -> Result<PathBuf, (Code, String)> {
+    let (name, data) = fetched(link).map_err(|e| (Code::Fetch, e))?;
+    let unsaved = |e: std::io::Error| {
+        let e = Trouble { path: s.screenshots_root(), error: e };
+        (e.code(), e.says(s))
+    };
     let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, None));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(unsaved)?;
     let p = Path::new(&name);
     let (stem, ext) = (p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default(), p.extension().map(|x| x.to_string_lossy().to_string()));
     let mut path = dir.join(&name);
@@ -1364,7 +1400,7 @@ fn fetch_link(s: &Settings, link: &str) -> Result<PathBuf, String> {
         });
         n += 1;
     }
-    std::fs::write(&path, &data).map_err(|e| e.to_string())?;
+    write_whole(&path, &data).map_err(unsaved)?;
     Ok(path)
 }
 
@@ -1384,17 +1420,35 @@ pub fn start_upload(shared: Arc<Shared>, item: Item) {
 /// Upload; `delete_after`: the file is deleted from this PC once it's uploaded.
 pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
     let used = InUse::start(Path::new(&item.path));
-    spawn(move || {
-        let _used = used;
+    spawn_as(Code::Upload, move || {
         let s = shared.settings();
+        let stops = crate::upload::stops();
         shared.send(Event::Status(format!("Uploading {} to {}…", item.file_name(), s.service.short())));
-        match crate::upload::send(&s, Path::new(&item.path)) {
+        // On a thread of its own: once everything is sent, only the server's answer is waited for, and a stop
+        // doesn't wait for that.
+        let (tell, told) = std::sync::mpsc::channel();
+        let (to, up, with) = (shared.clone(), item.clone(), s.clone());
+        faults::spawn(Code::Upload, move || {
+            let sent = crate::upload::send(&with, Path::new(&up.path));
+            // It's there all the same: its link goes into the history, so it can be deleted, and nowhere else.
+            if let Err(std::sync::mpsc::SendError((Ok(sent), _used))) = tell.send((sent, used)) {
+                to.send(Event::Uploaded { item: Box::new(up), url: sent.link, key: sent.key, copied: None });
+            }
+        });
+        let (sent, _used) = loop {
+            match told.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok((sent, used)) => break (sent, Some(used)),
+                // (It broke off, and that was told.)
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(_) if crate::upload::stops() != stops => break (Err("stopped".into()), None),
+                Err(_) => {}
+            }
+        };
+        drop(told);
+        match sent {
             Ok(crate::upload::Sent { link: mut url, key, note }) => {
                 if s.shorten_url {
-                    match crate::extras::shorten(&url) {
-                        Ok(short) => url = short,
-                        Err(e) => shared.send(Event::Failed(format!("Couldn't shorten the link: {e}"))),
-                    }
+                    url = faults::attempt(Code::Shorten, || crate::extras::shorten(&url)).unwrap_or(url);
                 }
                 if s.show_qr {
                     shared.send(Event::ShowQr(url.clone()));
@@ -1404,9 +1458,7 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                     open_url(&url);
                 }
                 if s.share_url {
-                    if let Err(e) = share_link(&s, &url) {
-                        shared.send(Event::Failed(format!("Couldn't share the link: {e}")));
-                    }
+                    faults::attempt(Code::Share, || share_link(&s, &url));
                 }
                 if s.after_upload_window {
                     shared.send(Event::AfterUpload(Box::new((item.clone(), url.clone()))));
@@ -1426,11 +1478,12 @@ pub fn start_upload_with(shared: Arc<Shared>, item: Item, delete_after: bool) {
                             shared.send(Event::Status(format!("{} deleted from this PC after uploading", item.file_name())));
                             shared.send(Event::FileGone);
                         }
-                        Err(e) => shared.send(Event::Failed(format!("Uploaded, but couldn't delete the file: {e}"))),
+                        Err(e) => faults::report(Code::AfterUpload, e),
                     }
                 }
             }
-            Err(e) => shared.send(Event::Failed(format!("Upload failed: {e}"))),
+            Err(_) if crate::upload::stops() != stops => shared.send(Event::Status("Upload stopped.".into())),
+            Err(e) => faults::report(Code::Upload, e),
         }
     });
 }
@@ -1509,7 +1562,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (file, told) = (dir.join("shot 1.png"), dir.join("shot 1.png.pid"));
         let action = crate::settings::ExternalAction { name: "tell".into(), program: "/bin/sh".into(), args: r#"-c "echo $$ > '%input.pid'""#.into(), enabled: true, hidden: true };
-        assert_eq!(run_actions(&Settings { actions: vec![action], ..Default::default() }, &file).unwrap(), 1);
+        // (One that can't start holds up none after it.)
+        let gone = crate::settings::ExternalAction { name: "gone".into(), program: dir.join("gone").to_string_lossy().into(), ..action.clone() };
+        assert!(run_actions(&Settings { actions: vec![gone, action], ..Default::default() }, &file).unwrap_err().0.starts_with("gone: "));
         let within = |what: &dyn Fn() -> bool| (0..100).any(|_| what() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
         let id = || std::fs::read_to_string(&told).unwrap_or_default().trim().to_string();
         assert!(within(&|| !id().is_empty()));
@@ -1645,7 +1700,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let img = RgbaImage::from_pixel(40, 20, image::Rgba([200, 10, 10, 255]));
         for (name, kind) in [("a.jpg", image::ImageFormat::Jpeg), ("c.JPEG", image::ImageFormat::Jpeg), ("b.png", image::ImageFormat::Png)] {
-            let to = save_thumbnail(&img, &dir.join(name), &Settings::default()).unwrap();
+            let to = save_thumbnail(&img, &dir.join(name), &Settings { image_format: ImageFormat::WebP, ..Default::default() }).unwrap();
             assert_eq!(image::guess_format(&std::fs::read(&to).unwrap()).unwrap(), kind, "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1664,6 +1719,12 @@ mod tests {
         let gone = [file("sharecrab-gif-1.tmp", 8), file("Sharecrab/text_ab.txt", 8), file("Sharecrab-uninstall-1.exe", 8), file("sharecrab-can-123.mp4", 1), file("sharecrab-made-1f.mp4", 2)];
         let kept = [file("sharecrab-gif-2.tmp", 6), file("Sharecrab/2026-12-01.png", 99), file("Sharecrab/a.zip", 99), file("sharecrab-12.mp4", 99), file("sharecrab-can-123.mp4.png", 99), file("sharecrab-can-dance.mp4", 99), file("sharecrab-can-7.mp4", 0), file("sharecrab-made-2f.mp4", 0), file("other.tmp", 99)];
         clean_working_files(&temp);
+        assert!(gone.iter().all(|p| !p.exists()) && kept.iter().all(|p| p.exists()));
+        // Half saved in a folder for captures.
+        let gone = [file("a.png", 2), file("sharecrab-1f.tmp", 2), file("sharecrab-ab12.tmp", 5)];
+        let kept = [file("b.jpg", 2), file("sharecrab-2f.tmp", 0), file("c.png", 0), file("d.png", 3), file("sharecrab-notes.tmp", 2), file("e.txt", 2)];
+        std::fs::write(&kept[0], "a picture").unwrap();
+        clean_half_saved(&temp);
         assert!(gone.iter().all(|p| !p.exists()) && kept.iter().all(|p| p.exists()));
         std::fs::remove_dir_all(&temp).unwrap();
     }
@@ -1699,10 +1760,10 @@ mod tests {
             items.extend(history::parse(&again.to_string()));
         }
         let editor = InUse::start(&used);
-        clean_unsaved(&dir, &items);
+        leftovers::clean_unsaved(&dir, &items);
         assert!(!gone.exists() && !packed.exists() && used.exists() && at_once.exists() && kept.iter().all(|p| p.exists()));
         drop(editor);
-        clean_unsaved(&dir, &items);
+        leftovers::clean_unsaved(&dir, &items);
         assert!(!used.exists() && kept.iter().all(|p| p.exists()));
         std::fs::remove_dir_all(&dir).unwrap();
     }

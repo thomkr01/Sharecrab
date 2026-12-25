@@ -52,12 +52,14 @@ pub fn before_save(file: &Path, keep: Option<usize>) {
     let d = file.with_file_name("Backup");
     let _ = std::fs::create_dir_all(&d);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let _ = std::fs::copy(file, d.join(&name));
+    // (Whole or not at all: on a full drive the copy from before stays.)
+    let copy = |to: &Path| std::fs::read(file).and_then(|bytes| crate::tasks::write_whole(to, &bytes));
+    let _ = copy(&d.join(&name));
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = file.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let weekly = d.join(weekly_name(&stem, &ext));
     if !weekly.exists() {
-        let _ = std::fs::copy(file, &weekly);
+        let _ = copy(&weekly);
     }
     if let Some(n) = keep {
         let prefix = format!("{stem}-");
@@ -102,7 +104,7 @@ pub fn set_aside(file: &Path) -> std::io::Result<Option<PathBuf>> {
 
 /// Were the settings or the history written? It's said when they weren't.
 pub fn check(file: &Path, written: std::io::Result<()>) -> bool {
-    written.map_err(|e| crate::tasks::failed(format!("Couldn't save {}: {e}", file.display()))).is_ok()
+    written.map_err(|e| crate::faults::report_as(crate::faults::Code::Lists, format!("Couldn't save {}: {e}.", file.display()), e)).is_ok()
 }
 
 /// Write settings (and history) into one backup file. Returns what was written.

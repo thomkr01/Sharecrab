@@ -14,6 +14,9 @@ use crate::settings::{self, Settings};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod measured;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Better {
     ShareX,
@@ -595,7 +598,7 @@ pub fn run(start_sharex: bool, on_screen: bool, say: &dyn Fn(&str)) -> Report {
         say("Encoding moving pictures both ways (nothing is shown)...");
         let frames = crate::testimage::moving(game, 2560, 1440, 45);
         let kbps = settings.bitrate_for(2560, 1440, 30);
-        let (sx, sc) = (crate::rec_native::encode_and_measure(&frames, 30, 10_000, true), crate::rec_native::encode_and_measure(&frames, 30, kbps, false));
+        let (sx, sc) = (measured::encode_and_measure(&frames, 30, 10_000, true), measured::encode_and_measure(&frames, 30, kbps, false));
         if let (Some(a), Some(b)) = (sx, sc) {
             let how = format!("45 made-up frames, 2560x1440 at 30: ShareX's own recorder settings read from its code (Main profile, 10000 kbps) and Sharecrab's (up to {kbps} kbps) through the same Windows encoder; brightness compared with the original frames");
             let better = if (a.1 - b.1).abs() < 0.2 { Better::Even } else if b.1 > a.1 { Better::Sharecrab } else { Better::ShareX };

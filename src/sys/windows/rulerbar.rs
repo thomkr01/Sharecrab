@@ -132,6 +132,10 @@ unsafe fn command(w: HWND, id: usize) {
 }
 
 unsafe extern "system" fn proc_(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    crate::sys::pc::asked(|| does(w, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, msg, wp, lp))
+}
+
+unsafe fn does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_LBUTTONDOWN => {
             // Dragging anywhere moves the bar.

@@ -433,6 +433,14 @@ fn cancel_or_reset() {
 }
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    crate::sys::pc::asked(|| does(hwnd, msg, wp, lp)).unwrap_or_else(|| {
+        // (The picker goes, instead of staying over the screen.)
+        PICK.with(|p| _ = p.try_borrow_mut().map(|mut p| p.as_mut().map(|st| st.done = true)));
+        DefWindowProcW(hwnd, msg, wp, lp)
+    })
+}
+
+unsafe fn does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let x = (lp & 0xFFFF) as i16 as i32;
     let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
     let with = |f: &mut dyn FnMut(&mut Pick)| PICK.with(|p| p.borrow_mut().as_mut().map(|st| f(st)));

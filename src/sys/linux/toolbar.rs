@@ -79,7 +79,7 @@ pub fn toggle_toolbar(actions: Vec<Action>, at: Option<(i32, i32)>) {
             let hwnd = match opened {
                 Ok(w) => w.update(cx, |_, window, _| hwnd_of(window)).ok(),
                 Err(e) => {
-                    crate::applog::line(&format!("Error: the toolbar couldn't be opened: {e:#}"));
+                    crate::faults::report_as(crate::faults::Code::Action, "The toolbar couldn't be opened.", format!("{e:#}"));
                     None
                 }
             };

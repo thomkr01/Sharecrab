@@ -162,9 +162,11 @@ impl GifRecorder {
         let mut file = BufWriter::with_capacity(1 << 20, std::fs::File::create(&path).map_err(|e| e.to_string())?);
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(3);
         let (spare_tx, spare) = std::sync::mpsc::channel();
+        let code = crate::faults::of_this_thread();
         let store = std::thread::Builder::new()
             .name("gif-store".into())
             .spawn(move || {
+                crate::faults::part_of(code);
                 let (mut at, mut list) = (0u64, Vec::new());
                 for block in rx {
                     let packed = lz4_flex::block::compress(&block);
@@ -342,6 +344,9 @@ impl GifRecorder {
     }
 
     fn write_exact(&self, out: &Path, end: i64, stop: &std::sync::atomic::AtomicBool) -> Result<u64, String> {
+        if self.frames.is_empty() {
+            return Err("nothing was recorded".into());
+        }
         if self.w > 16_383 || self.h > 16_383 {
             return Err("too big for an exact copy (16,383 pixels a side)".into());
         }
@@ -703,7 +708,7 @@ fn add(bins: &mut [Bin], coarse: &mut [u32], counts: &mut Option<Counts>, c: u32
 
 fn write_batch<W: Write>(enc: &mut gif::Encoder<W>, batch: &mut Vec<(gif::Frame<'static>, Option<Vec<u8>>)>) -> Result<(), String> {
     let frames = std::mem::take(batch);
-    let ready: Vec<gif::Frame> = std::thread::scope(|s| {
+    let ready: Result<Vec<gif::Frame>, _> = std::thread::scope(|s| {
         let jobs: Vec<_> = frames
             .into_iter()
             .map(|(mut a, other)| {
@@ -723,9 +728,10 @@ fn write_batch<W: Write>(enc: &mut gif::Encoder<W>, batch: &mut Vec<(gif::Frame<
                 })
             })
             .collect();
-        jobs.into_iter().filter_map(|j| j.join().ok()).collect()
+        jobs.into_iter().map(|j| j.join()).collect()
     });
-    for f in ready {
+    // (One that is missing would damage all after it.)
+    for f in ready.map_err(|_| "a picture of it failed")? {
         enc.write_lzw_pre_encoded_frame(&f).map_err(|e| e.to_string())?;
     }
     Ok(())

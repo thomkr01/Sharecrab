@@ -48,15 +48,15 @@ pub(super) fn picture(from: Source, (w, h): (f32, f32), window: &mut Window, cx:
         let made = match from {
             Source::File(i) => {
                 let path = i.path.clone();
-                cx.background_executor().spawn(async move { crate::imgtools::open(Path::new(&path)).ok().map(|i| shrunk(i.into(), 1600)) })
+                faults::background(cx.background_executor(), Code::Background, move || crate::imgtools::open(Path::new(&path)).ok().map(|i| shrunk(i.into(), 1600)))
             }
             Source::Image(i) => {
                 let i = image::DynamicImage::ImageRgba8(i.clone());
-                cx.background_executor().spawn(async move { Some(shrunk(i, 4096)) })
+                faults::background(cx.background_executor(), Code::Background, move || Some(shrunk(i, 4096)))
             }
         };
         cx.spawn(async move |this, cx| {
-            let pic = made.await;
+            let pic = made.await.flatten();
             let _ = this.update(cx, |s, cx| {
                 s.0 = pic;
                 cx.notify();
@@ -115,11 +115,7 @@ impl App {
                             let _ = this.update(cx, |app, _| {
                                 let (shared, url) = (app.shared.clone(), url.clone());
                                 // Pushbullet's answer can take a while.
-                                tasks::spawn(move || {
-                                    if let Err(e) = tasks::share_link_with(&shared.settings(), svc, &url) {
-                                        shared.send(Event::Failed(format!("Couldn't share the link: {e}")));
-                                    }
-                                });
+                                tasks::spawn_as(Code::Share, move || _ = faults::attempt(Code::Share, || tasks::share_link_with(&shared.settings(), svc, &url)));
                             });
                         })
                     };
@@ -144,15 +140,15 @@ impl App {
     pub(in crate::ui) fn apply_capture(&mut self, v: AfterView, cx: &mut Context<Self>) {
         let steps = v.pending.steps.clone().unwrap_or_default();
         if steps.pin {
-            self.add_pin(v.img.clone(), cx);
+            self.add_pin((*v.img).clone(), cx);
         }
         if steps.annotate {
             self.open_editor(crate::editor::Editor::new(v.img, None, Some(v.pending)), cx);
         } else {
             let shared = self.shared.clone();
-            let p = v.pending;
-            tasks::spawn(move || {
-                tasks::after_capture_with(&shared, v.img, p.info, p.window, &p.source, steps);
+            tasks::spawn_as(Code::Capture, move || {
+                let (img, p) = faults::let_go(v.img, v.pending);
+                tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps);
             });
         }
     }

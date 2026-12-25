@@ -130,16 +130,16 @@ impl App {
         let register = k.register;
         let help = format!("Files go into your own {} and get a link anyone with it can open. {} wants each program registered once, free: ", name, name) + k.how;
         let account = if Self::has_secret(name, cx) {
-            row().child(label(&format!("✔ Signed in to {}", name), pal().accent)).child(btn("Sign out").small().click(App::on(cx, move |_, _, cx| in_background(cx, move || Some(crate::cloud::sign_out(svc)), |_, (), _| {}))))
+            row().child(label(&format!("✔ Signed in to {}", name), pal().accent)).child(btn("Sign out").small().click(App::on(cx, move |_, _, cx| in_background(cx, move || crate::cloud::sign_out(svc).err(), move |app, e, _| app.toast(format!("Couldn't sign out of {}: {e}", svc.short()), true)))))
         } else {
             let sign_in = App::on(cx, move |app, _, _| {
                 let (shared, s) = (app.shared.clone(), app.shared.settings());
                 app.toast(format!("Sign in to {} in your browser…", name), false);
-                std::thread::spawn(move || {
+                faults::spawn(Code::SignIn, move || {
                     shared.send(match crate::cloud::sign_in(&s, svc, &k) {
                         Ok(false) => return,
                         Ok(true) => Event::Status(format!("Signed in to {name}.")),
-                        Err(e) => Event::Failed(format!("Signing in to {name} didn't work: {e}")),
+                        Err(e) => return faults::report(Code::SignIn, e),
                     });
                 });
             });
@@ -169,9 +169,10 @@ impl App {
             }
             app.upload_test = Some(Tested { place: tested.clone(), says: "Testing…".into() });
             let work = move || {
+                let stops = crate::upload::stops();
                 let p = crate::sys::files::working_folder().join("sharecrab-test.png");
                 let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([79, 195, 247, 255]));
-                Some(match img.save(&p).map_err(|e| e.to_string()).and_then(|_| crate::upload::send(&s, &p)) {
+                match img.save(&p).map_err(|e| e.to_string()).and_then(|_| crate::upload::send(&s, &p)) {
                     Ok(sent) => {
                         // The tiny picture goes again where that can be done from here.
                         let after = match sent.key {
@@ -184,15 +185,25 @@ impl App {
                         };
                         Ok(format!("Test worked: {} {after} {}", sent.link, sent.note.unwrap_or_default()).trim_end().to_string())
                     }
-                    Err(e) => Err(format!("Test failed: {e}")),
-                })
+                    // ("Stop uploads" was clicked.)
+                    Err(_) if crate::upload::stops() != stops => Ok("The test was stopped.".into()),
+                    Err(e) => Err(e),
+                }
             };
-            in_background(cx, work, move |app, done: Result<String, String>, _| {
+            in_background_as(cx, Code::TestUpload, work, move |app, done: Option<Result<String, String>>, _| {
                 // Beside the button, unless the page was left or another place tested meanwhile, and as a message.
                 if let Some(t) = app.upload_test.as_mut().filter(|t| t.place == tested) {
-                    t.says = done.clone().unwrap_or_else(|e| e);
+                    t.says = match &done {
+                        Some(Ok(says)) => says.clone(),
+                        Some(Err(e)) => format!("Test failed: {e}"),
+                        None => "Test failed.".into(),
+                    };
                 }
-                app.shared.send(done.map_or_else(Event::Failed, Event::Status));
+                match done {
+                    Some(Ok(says)) => app.toast(says, false),
+                    Some(Err(e)) => faults::report(Code::TestUpload, e),
+                    None => {}
+                }
             });
         });
         action_row(btn(format!("Test {} with a tiny picture", s.service.short())).id("test-upload").main().large().click(test), self.upload_test.as_ref().and_then(|t| t.beside(s)))

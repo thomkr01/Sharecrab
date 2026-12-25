@@ -180,7 +180,7 @@ impl App {
             };
             ask(cx, question, |app, (done, to), _| match done {
                 Ok(what) => app.toast(format!("Saved {what} to {} — don't share it: it can hold upload keys.", to.display()), false),
-                Err(e) => app.toast(format!("Couldn't save the backup: {e}"), true),
+                Err(e) => crate::faults::report(Code::SaveAs, e),
             });
         });
         let import = App::on(cx, |_, _, cx| {

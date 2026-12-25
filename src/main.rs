@@ -85,6 +85,7 @@ mod release_check {
 use vidtools::playback;
 use install::associations;
 mod extras;
+mod faults;
 mod frames;
 mod frozen;
 mod gamecap;
@@ -98,6 +99,7 @@ mod imgtools;
 mod inspect;
 mod jpegcodes;
 mod keptedits;
+mod locks;
 mod monitortest;
 mod movefiles;
 mod naming;
@@ -210,6 +212,8 @@ pub static BENCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 type Ended = Result<(), String>;
 
 fn main() -> Ended {
+    // (Until it's known that this is Sharecrab itself, and not one of its windows with a program of its own.)
+    faults::watch_over(true);
     #[cfg(target_os = "linux")]
     sys::start();
     #[cfg(windows)]
@@ -336,6 +340,7 @@ fn main() -> Ended {
     // Started by the person: the running Sharecrab shows its window. Started for the tray, by
     // Windows or by an update: it stays out of sight (nothing may come up over a game).
     let quiet_start = minimized || args.iter().any(|a| a == "--after-update" || a == "--minimized" || a == "--tray");
+    faults::wait_for_the_old(&args);
     if shot.is_none() && !bench && native::signal_existing_instance(!quiet_start) {
         if let Some(p) = &edit {
             // That copy is still starting: the picture waits for it.
@@ -389,7 +394,7 @@ fn main() -> Ended {
     }
     viewer::set_preferred(settings.internal_viewer);
     applog::set_enabled(!settings.disable_logging && shot.is_none() && !bench);
-    applog::catch_panics();
+    faults::watch_over(false);
     applog::line("Sharecrab starting.");
     applog::line(&format!("Version: {}", crate::VERSION));
     applog::line(&format!("Build: {}", if cfg!(debug_assertions) { "Debug" } else { "Release" }));
@@ -424,19 +429,25 @@ fn main() -> Ended {
     });
     tasks::is_shared(&shared);
     tasks::spawn(|| tasks::clean_working_files(&sys::files::working_folder()));
-    if shot.is_none() && !bench && shared.settings().replay_hotkey_added {
+    if shot.is_none() && !bench {
         // (Not work to finish at the end: a folder in the network can take its time.)
         let s = shared.settings();
-        std::thread::spawn(move || replay::clean_up(&s));
+        std::thread::spawn(move || {
+            if s.replay_hotkey_added {
+                replay::clean_up(&s);
+            }
+            tasks::clean_half_saved(&s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, None)));
+        });
     }
     if let (true, Some(v)) = (args.iter().any(|a| a == "--after-update"), shared.settings().update_failed) {
-        tasks::failed(format!("Sharecrab {v} couldn't be installed. Try it again in Settings \u{203A} About."));
+        faults::report(faults::Code::Update, format!("Sharecrab {v} couldn't be installed."));
     }
     let mut left = shared.settings.lock().map(|mut s| std::mem::take(&mut s.at_next_start)).unwrap_or_default();
     if shot.is_none() && !bench {
         if !left.is_empty() {
             shared.settings().save();
         }
+        faults::left_over().into_iter().for_each(|f| shared.send(tasks::Event::Fault(f)));
         // (A video's drive can take its time.)
         std::thread::spawn(move || {
             left.extend(keptedits::news(&settings::data_dir()));

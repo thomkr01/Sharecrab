@@ -285,7 +285,7 @@ pub fn save(img: &RgbaImage, path: &Path, jpeg_quality: u8) -> Result<(), String
             c.into_inner()
         }
     };
-    std::fs::write(path, bytes).map_err(|e| e.to_string())
+    crate::tasks::write_whole(path, &bytes).map_err(|e| e.to_string())
 }
 
 fn over(d: &mut Rgba<u8>, s: &Rgba<u8>) {
@@ -628,7 +628,7 @@ pub fn strip(path: &Path) -> Result<PathBuf, String> {
         _ => return Err(format!("only {} files", STRIPPED.join(", "))),
     };
     let out = beside(path, "no metadata", ext);
-    std::fs::write(&out, clean.ok_or("the picture is damaged")?).map_err(|e| e.to_string())?;
+    crate::tasks::write_whole(&out, &clean.ok_or("the picture is damaged")?).map_err(|e| e.to_string())?;
     Ok(out)
 }
 

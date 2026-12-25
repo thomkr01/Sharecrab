@@ -6,12 +6,13 @@ use super::capture;
 use super::{film, native, replay};
 use crate::actions::{self, Pick, Picked};
 use crate::capture::Rect;
+use crate::faults::{self, Code};
 use crate::naming::NameInfo;
 use crate::overlays::recording::State;
 use crate::record::{self, Recording};
 use crate::action::Filmed;
 use crate::settings::Settings;
-use crate::tasks::{self, Event, Shared};
+use crate::tasks::{Event, Shared};
 use sharecrab_linux::film::{self as films, Pointer};
 use sharecrab_linux::{around, Seen};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -241,8 +242,7 @@ fn choose(shared: &Arc<Shared>, plan: Planned) {
             over();
             shared.send(Event::Recording(false));
             // (That it was called off is said already.)
-            let why = chosen.err().filter(|_| !called_off).and_then(|e| native::unchosen(&e));
-            why.into_iter().for_each(|why| shared.send(Event::Failed(why)));
+            chosen.err().filter(|_| !called_off).iter().for_each(native::unchosen);
         }
     }
 }
@@ -283,7 +283,7 @@ fn start(shared: &Arc<Shared>, plan: Planned) {
         None => film::prepare(crate::rec_native::recorded_area(area), pointer, &CALLED_OFF),
     };
     let started = match started {
-        _ if gone => Err("The window was closed or minimised before the recording started.".into()),
+        _ if gone => Err(record::GONE.into()),
         // (Said already.)
         _ if CALLED_OFF.load(Ordering::SeqCst) => Err(String::new()),
         Ok(()) => {
@@ -292,7 +292,8 @@ fn start(shared: &Arc<Shared>, plan: Planned) {
         },
         Err(e) => {
             native::unread(&e);
-            Err(native::why_unread())
+            native::say_unread(shared);
+            Err(String::new())
         }
     };
     if started.is_err() {
@@ -319,13 +320,7 @@ fn start(shared: &Arc<Shared>, plan: Planned) {
         Err(e) => {
             drop(now);
             over();
-            shared.send(Event::Recording(false));
-            let folder = shared.settings().screenshots_root();
-            shared.send(if tasks::nearly_full(&folder) {
-                Event::NotSaved(Box::new(tasks::NotSaved { full: true, says: format!("{} There's no room for a recording.", tasks::is_full(&folder)), folder, held: tasks::Held::Nothing }))
-            } else {
-                Event::Failed(e)
-            });
+            record::no_start(shared, e);
         }
     }
 }
@@ -338,9 +333,9 @@ fn look_after(shared: &Arc<Shared>, at_once: Option<Planned>) {
         return;
     }
     let shared = shared.clone();
-    std::thread::spawn(move || {
+    faults::spawn(Code::Record, move || {
         if let Some(plan) = at_once {
-            start(&shared, plan);
+            try_start(&shared, plan);
         }
         while on() {
             std::thread::sleep(Duration::from_millis(200));
@@ -352,13 +347,27 @@ fn look_after(shared: &Arc<Shared>, at_once: Option<Planned>) {
                 (due, ended)
             };
             if let Some((plan, _)) = due {
-                start(&shared, plan);
+                try_start(&shared, plan);
             } else if ended {
                 stop(&shared);
             }
             tell();
         }
     });
+}
+
+/// A start that breaks off leaves nothing that the next one would wait for.
+fn try_start(shared: &Arc<Shared>, plan: Planned) {
+    if faults::run(Code::RecordStart, || start(shared, plan)).is_none() {
+        film::forget();
+        {
+            let mut now = now();
+            (now.starting, now.choosing) = (false, false);
+        }
+        CALLED_OFF.store(false, Ordering::SeqCst);
+        over();
+        record::no_start(shared, String::new());
+    }
 }
 
 fn over() {

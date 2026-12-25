@@ -5,7 +5,8 @@ use crate::action::Place;
 
 impl App {
     pub(super) fn handle_events(&mut self, cx: &mut Context<Self>) {
-        while let Ok(e) = self.rx.try_recv() {
+        faults::stand_in(Code::Program);
+        while let Some(e) = self.rx.next() {
             match e {
                 Event::Captured(item) => {
                     let s = self.shared.settings();
@@ -13,7 +14,7 @@ impl App {
                     let toasted = s.toast_preview && item.kind == Kind::Image;
                     if toasted {
                         let (path, shared) = (PathBuf::from(&item.path), self.shared.clone());
-                        std::thread::spawn(move || {
+                        faults::spawn(Code::Background, move || {
                             if let Ok(img) = crate::imgtools::open(&path) {
                                 crate::toast::show(img, Box::new(move || shared.send(tasks::Event::EditFile(path.clone()))));
                             }
@@ -46,6 +47,7 @@ impl App {
                     if error { self.fail(said) } else { self.toast(said, false) }
                 }
                 Event::Failed(m) => self.fail(m),
+                Event::Fault(f) => self.fault(f, cx),
                 Event::Move(job) => {
                     let mut held = Holding { app: self, old: Vec::new() };
                     job(&mut held);
@@ -101,6 +103,7 @@ impl App {
                 Event::CaptureOver => {
                     self.tell_failure();
                     self.show_waiting(cx);
+                    self.show_fault(cx);
                 }
                 Event::NotSaved(n) => self.not_saved(*n, cx),
                 Event::Exit { ask: true } => self.leave_all(Leave::Quit, cx),
@@ -136,7 +139,7 @@ impl App {
                         self.ocr = Some(OcrView { title: "What the picture shows", text, copied: false, link: 0 });
                         self.bring_to_front(cx);
                     }
-                    Err(e) => self.fail(format!("Couldn't analyse the picture: {e}")),
+                    Err(e) => faults::report(Code::Analyse, e),
                 },
                 Event::OcrText(r) => {
                     match r {
@@ -158,24 +161,15 @@ impl App {
                                 self.bring_to_front(cx);
                             }
                         }
-                        Err(e) => self.fail(format!("Couldn't read the text: {e}")),
+                        Err(e) => faults::report(Code::ReadText, e),
                     }
                 }
                 Event::ShareXImported(out) => {
                     let mut out = *out;
                     let before = self.shared.settings().screenshots_root();
-                    if let Ok(mut g) = self.shared.settings.lock() {
-                        out.onto(&g, &self.items);
-                        *g = out.settings.clone();
-                    }
-                    out.settings.save();
+                    out.keep(&self.shared, &self.items);
                     self.themed(&out.settings, cx);
-                    // Only the lines that the import changed or added are written.
-                    let line = |i: &Item| serde_json::to_string(i).unwrap_or_default();
-                    let was: std::collections::HashMap<u64, String> = self.items.iter().map(|i| (i.id, line(i))).collect();
-                    let changed: Vec<Item> = out.items.iter().filter(|i| was.get(&i.id) != Some(&line(i))).cloned().collect();
                     *self.items = out.items;
-                    history::change(move |all| history::put(all, changed.clone()));
                     crate::native::reload_hotkeys();
                     self.import = None;
                     self.report = Some(dialogs::Report { title: "Your ShareX setup is here", done: out.done, left_out: "Not brought over:", skipped: out.skipped });
@@ -187,7 +181,7 @@ impl App {
                     self.save_at_exit(img, pending, cx);
                 }
                 Event::EditCapture(b) => {
-                    let (img, pending) = *b;
+                    let (img, pending) = faults::hold(b.0, b.1);
                     self.open_editor(crate::editor::Editor::new(img, None, Some(pending)), cx);
                 }
                 Event::Pin(img) => self.add_pin(*img, cx),
@@ -215,9 +209,8 @@ impl App {
                 }
                 Event::ClosePins => self.close_pins(cx),
                 Event::AfterCaptureWindow(b) => {
-                    let (img, pending) = *b;
+                    let (img, pending) = faults::hold(b.0, b.1);
                     if self.shot.is_none() {
-                        let img = Arc::new(img);
                         self.reviews.push((img.clone(), pending.clone()));
                         let shared = self.shared.clone();
                         let dark = shared.settings().dark_theme;
@@ -236,7 +229,6 @@ impl App {
                 Event::CaptureReviewed(b) => {
                     let (img, mut pending, choice) = *b;
                     self.reviews.retain(|(r, _)| !Arc::ptr_eq(r, &img));
-                    let img = Arc::unwrap_or_clone(img);
                     match choice {
                         Ok(Some(steps)) => {
                             pending.steps = Some(steps);

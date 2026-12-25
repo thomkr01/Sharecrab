@@ -42,7 +42,7 @@ impl Pin {
     fn chose(&mut self, picked: i32, window: &mut Window, cx: &mut Context<Self>) {
         match picked {
             1 => {
-                let _ = tasks::copy_image(&self.img);
+                faults::attempt(Code::CopyPicture, || tasks::copy_image(&self.img));
             }
             2 => {
                 let img = self.img.clone();
@@ -152,9 +152,9 @@ impl App {
         let aside = self.shot.is_some();
         let img = Arc::new(img);
         let of = img.clone();
-        let made = cx.background_executor().spawn(async move { Pic::new(&of) });
+        let made = faults::background(cx.background_executor(), Code::Action, move || Pic::new(&of));
         cx.spawn(async move |this, cx| {
-            let pic = made.await;
+            let Some(pic) = made.await else { return };
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions { title: Some(super::PIN_TITLE.into()), ..Default::default() }),
                 kind: WindowKind::PopUp,
@@ -187,7 +187,7 @@ impl App {
                         window::show_pin(hwnd, size, aside);
                     }
                 }
-                Err(e) => crate::applog::line(&format!("Error: a pinned picture couldn't be opened: {e}")),
+                Err(e) => faults::report_as(Code::Action, "The picture couldn't be pinned.", e),
             }
         })
         .detach();

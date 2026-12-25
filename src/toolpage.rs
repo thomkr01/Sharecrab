@@ -10,6 +10,7 @@ mod work;
 
 pub use table::Tool;
 
+use crate::faults::{self, Code};
 use crate::icons::*;
 use crate::imgtools as it;
 use crate::settings::Settings;
@@ -286,17 +287,25 @@ impl ToolPage {
         self.picking = Some(Picking { tool: self.tool, filter: String::new(), chosen: Vec::new() });
     }
 
+    /// Work begins, unless other work still runs. However it ends, the page is free again.
+    fn busy(&self, wake: &Wake) -> Option<Free> {
+        let mut d = self.done.lock().ok().filter(|d| !d.running)?;
+        *d = Outcome { running: true, look: crate::movie::Look::waking(wake.clone()), ..Default::default() };
+        Some(Free(self.done.clone(), wake.clone()))
+    }
+
     pub fn run(&mut self, wake: Wake) {
-        let done = self.done.clone();
-        let look = crate::movie::Look::waking(wake.clone());
-        if let Ok(mut d) = done.lock() {
-            *d = Outcome { running: true, look: look.clone(), ..Default::default() };
-        }
+        let Some(done) = self.busy(&wake) else { return };
+        let look = done.0.lock().map(|d| d.look.clone()).unwrap_or_default();
         let job = work::Job { tool: self.tool, files: self.files.clone(), with: self.with.clone(), look };
-        crate::tasks::spawn(move || {
+        crate::tasks::spawn_as(Code::Tool, move || {
             let mut out = Outcome::default();
             let sizes: Vec<u64> = job.files.iter().map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).collect();
             if let Err(e) = job.run(&mut out) {
+                // (The page says a plain reason itself.)
+                if !job.look.stopped() && faults::plain(&e).is_none() {
+                    faults::report(Code::Tool, &e);
+                }
                 out.error = Some(e);
             }
             if out.files.len() == sizes.len() {
@@ -304,11 +313,28 @@ impl ToolPage {
             }
             out.sizes = out.files.iter().map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).collect();
             out.fresh = true;
-            if let Ok(mut d) = done.lock() {
-                *d = out;
-            }
-            wake.wake();
+            done.with(out);
         });
+    }
+}
+
+/// Ends a tool's work on the page, also when that broke off.
+struct Free(Arc<Mutex<Outcome>>, Wake);
+
+impl Free {
+    fn with(self, out: Outcome) {
+        if let Ok(mut d) = self.0.lock() {
+            *d = out;
+        }
+    }
+}
+
+impl std::ops::Drop for Free {
+    fn drop(&mut self) {
+        if let Ok(mut d) = self.0.lock() {
+            d.running = false;
+        }
+        self.1.wake();
     }
 }
 
@@ -373,6 +399,16 @@ fn result_card(d: &Outcome, thumbs: &mut Thumbs, scale: f32) -> Div {
 mod tests {
     use super::*;
     use image::RgbaImage;
+
+    /// One that broke off frees the page too.
+    #[test]
+    fn a_tool_that_broke_off_frees_the_page() {
+        let (t, w) = (ToolPage::default(), Wake::default());
+        let first = t.busy(&w).unwrap();
+        assert!(t.busy(&w).is_none());
+        drop(first);
+        assert!(t.busy(&w).is_some());
+    }
 
     /// Run works on its own thread and leaves the new picture beside the original.
     #[test]

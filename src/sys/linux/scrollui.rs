@@ -55,6 +55,22 @@ fn press(what: Option<Command>) -> Option<Command> {
     std::mem::replace(&mut *PRESSED.lock().unwrap_or_else(|e| e.into_inner()), what)
 }
 
+/// It runs, however it ends.
+struct Runs;
+
+impl Runs {
+    fn start() -> Runs {
+        RUNNING.store(true, Ordering::SeqCst);
+        Runs
+    }
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The scrolling capture was asked for again, or Sharecrab ends: the running one ends with what it has.
 /// False: none runs.
 pub fn finish_running() -> bool {
@@ -89,7 +105,7 @@ pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage, turned: Optio
     press(None);
     ASKED_AGAIN.store(false, Ordering::SeqCst);
     NO_BAR.store(false, Ordering::SeqCst);
-    RUNNING.store(true, Ordering::SeqCst);
+    let _runs = Runs::start();
     // The picker can still be on the screen for a moment. A picture that changes is the page, which the
     // person scrolls already.
     let mut before = None;
@@ -103,9 +119,7 @@ pub fn capture(shared: &Arc<Shared>, area: Rect, first: RgbaImage, turned: Optio
     }
     // Where the desktop doesn't tell when the button is let go, the bar or the message ends it.
     let start = Start { first: Some(first), by_hand: turned.is_some(), hold: turned.is_some() && system.keys().is_some(), wheel: turned.unwrap_or(0) * NOTCH };
-    let long = scrollcap::capture(&system, shared, area, start);
-    RUNNING.store(false, Ordering::SeqCst);
-    long
+    scrollcap::capture(&system, shared, area, start)
 }
 
 fn film_of(screen: &Screen) -> Result<Box<dyn film::Film>, sharecrab_linux::Error> {
@@ -244,7 +258,7 @@ impl scrollcap::System for Scrolling<'_> {
                 open_bar(Some(place), None, shown, tell, cx);
             }
         });
-        let shown = told.recv().unwrap_or(false);
+        let shown = super::native::answer(&told).unwrap_or(false);
         if !shown {
             self.offer_ending();
         }

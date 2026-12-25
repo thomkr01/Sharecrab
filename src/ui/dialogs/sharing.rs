@@ -39,8 +39,10 @@ impl App {
         let there = q.img.is_some();
         let copy = App::on(cx, |app, _, _| {
             if let Some(img) = app.qr.as_ref().and_then(|q| q.img.as_ref()) {
-                let r = tasks::copy_image(img).map(|_| "QR code copied".to_string());
-                app.say(r);
+                match tasks::copy_image(img) {
+                    Ok(_) => app.toast("QR code copied", false),
+                    Err(e) => faults::report(Code::CopyPicture, e),
+                }
             }
         });
         let save = App::on(cx, |app, _, cx| {
@@ -114,7 +116,7 @@ impl App {
     pub(in crate::ui) fn upload_folder(&mut self, dir: PathBuf) {
         let shared = self.shared.clone();
         self.toast(format!("Packing {}…", dir.display()), false);
-        tasks::spawn(move || match crate::extras::zip_folder(&dir) {
+        tasks::spawn_as(Code::Pack, move || match crate::extras::zip_folder(&dir) {
             Ok(zip) => {
                 let item = Item {
                     id: history::new_id(),
@@ -134,7 +136,7 @@ impl App {
                 shared.send(Event::Captured(item.clone()));
                 tasks::start_upload(shared, item);
             }
-            Err(e) => shared.send(Event::Failed(format!("Couldn't pack the folder: {e}"))),
+            Err(e) => faults::report(Code::Pack, e),
         });
     }
 

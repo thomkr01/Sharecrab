@@ -10,6 +10,8 @@ use crate::tasks::read_at_most;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+mod keep;
+
 /// What was found in one ShareX setup.
 #[derive(Default, Clone)]
 pub struct Found {
@@ -20,6 +22,8 @@ pub struct Found {
     pub hotkeys: Option<Value>,
     pub uploaders: Option<Value>,
     pub history_db: Option<Vec<u8>>,
+    /// What is there and can't be read, with why.
+    pub damaged: Vec<String>,
     /// Every folder on this PC where ShareX kept saved files.
     pub locations: Vec<Location>,
 }
@@ -226,7 +230,7 @@ fn in_bases(path: &str, bases: &[PathBuf]) -> Vec<PathBuf> {
 fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> usize {
     let _ = std::fs::create_dir_all(dst);
     let mut failed = 0;
-    let Ok(rd) = std::fs::read_dir(src) else { return 0 };
+    let Ok(rd) = std::fs::read_dir(src) else { return src.exists() as usize };
     for e in rd.flatten() {
         let p = e.path();
         let target = dst.join(e.file_name());
@@ -382,48 +386,20 @@ pub struct Outcome {
     from: (Settings, Vec<Item>),
 }
 
-impl Outcome {
-    /// What the import changed, on top of what the settings and the history are by now: captures
-    /// and choices made while it ran stay.
-    pub fn onto(&mut self, now: &Settings, items: &[Item]) {
-        let fields = |s: &Settings| serde_json::to_value(s).ok();
-        if let (Some(from), Some(Value::Object(new)), Some(mut all)) = (fields(&self.from.0), fields(&self.settings), fields(now)) {
-            for (k, v) in new {
-                if from[&k] != v {
-                    all[&k] = v;
-                }
-            }
-            if let Ok(s) = serde_json::from_value(all) {
-                self.settings = s;
-            }
-        }
-        let was: std::collections::HashMap<u64, &Item> = self.from.1.iter().map(|i| (i.id, i)).collect();
-        let mut out: std::collections::HashMap<u64, Item> = std::mem::take(&mut self.items).into_iter().map(|i| (i.id, i)).collect();
-        for i in items {
-            let mut i = i.clone();
-            if let (Some(new), Some(was)) = (out.remove(&i.id), was.get(&i.id)) {
-                if new.path != was.path {
-                    i.path = new.path;
-                }
-                if i.url.is_empty() && was.url.is_empty() {
-                    (i.url, i.uploads) = (new.url, new.uploads);
-                }
-                i.more.extend(new.more);
-            }
-            self.items.push(i);
-        }
-        // Those that weren't in the history before; one that was, and is gone now, was removed.
-        self.items.extend(out.into_values().filter(|i| !was.contains_key(&i.id)));
-        self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+/// A settings file of ShareX, when there is one.
+fn json_file(path: &Path) -> Result<Option<Value>, String> {
+    match std::fs::File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        file => file.and_then(|f| read_at_most(f, MOST_IN_A_PART)).map_err(|e| e.to_string()).and_then(as_json).map(Some).map_err(|e| unreadable(&path.file_name().unwrap_or_default().to_string_lossy(), &e)),
     }
 }
 
-fn json_file(path: &Path) -> Option<Value> {
-    as_json(read_at_most(std::fs::File::open(path).ok()?, MOST_IN_A_PART).ok()?)
+fn as_json(bytes: Vec<u8>) -> Result<Value, String> {
+    serde_json::from_slice(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes)).map_err(|e| e.to_string())
 }
 
-fn as_json(bytes: Vec<u8>) -> Option<Value> {
-    serde_json::from_slice(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes)).ok()
+fn unreadable(file: &str, why: &str) -> String {
+    format!("{file} can't be read: {why}")
 }
 
 /// ShareX's personal folder on this PC: PersonalPath.cfg beside ShareX, portable mode, or
@@ -485,17 +461,23 @@ fn expand_env(s: &str) -> String {
 }
 
 pub fn read_folder(dir: &Path) -> Result<Found, String> {
+    let mut damaged = Vec::new();
+    let mut json = |name: &str| json_file(&dir.join(name)).unwrap_or_else(|e| {
+        damaged.push(e);
+        None
+    });
     let mut f = Found {
         label: dir.display().to_string(),
         folder: Some(dir.to_path_buf()),
-        app: json_file(&dir.join("ApplicationConfig.json")),
-        hotkeys: json_file(&dir.join("HotkeysConfig.json")),
-        uploaders: json_file(&dir.join("UploadersConfig.json")),
+        app: json("ApplicationConfig.json"),
+        hotkeys: json("HotkeysConfig.json"),
+        uploaders: json("UploadersConfig.json"),
         history_db: std::fs::read(dir.join("History.db")).ok(),
+        damaged,
         locations: Vec::new(),
     };
     if f.is_empty() {
-        return Err("no ShareX settings were found in that folder".into());
+        return Err(f.damaged.pop().unwrap_or_else(|| "no ShareX settings were found in that folder".into()));
     }
     f.locations = find_locations(&f);
     Ok(f)
@@ -510,17 +492,26 @@ pub fn read_backup(file: &Path) -> Result<Found, String> {
         let Ok(entry) = zip.by_index(i) else { continue };
         let Ok(name) = entry.name().map(|n| n.replace('\\', "/")) else { continue };
         let base = name.rsplit('/').next().unwrap_or("").to_string();
-        let bytes = || read_at_most(entry, MOST_IN_A_PART).ok();
-        match base.as_str() {
-            "ApplicationConfig.json" => found.app = bytes().and_then(as_json),
-            "HotkeysConfig.json" => found.hotkeys = bytes().and_then(as_json),
-            "UploadersConfig.json" => found.uploaders = bytes().and_then(as_json),
-            "History.db" => found.history_db = bytes(),
-            _ => {}
+        if !["ApplicationConfig.json", "HotkeysConfig.json", "UploadersConfig.json", "History.db"].contains(&base.as_str()) {
+            continue;
+        }
+        let read = read_at_most(entry, MOST_IN_A_PART).map_err(|e| e.to_string());
+        if base == "History.db" {
+            match read {
+                Ok(bytes) => found.history_db = Some(bytes),
+                Err(e) => found.damaged.push(unreadable(&base, &e)),
+            }
+            continue;
+        }
+        match read.and_then(as_json) {
+            Ok(v) if base == "ApplicationConfig.json" => found.app = Some(v),
+            Ok(v) if base == "HotkeysConfig.json" => found.hotkeys = Some(v),
+            Ok(v) => found.uploaders = Some(v),
+            Err(e) => found.damaged.push(unreadable(&base, &e)),
         }
     }
     if found.is_empty() {
-        return Err("the backup holds no ShareX settings".into());
+        return Err(found.damaged.pop().unwrap_or_else(|| "the backup holds no ShareX settings".into()));
     }
     // Files from the history that also exist on this PC.
     found.locations = find_locations(&found);
@@ -547,7 +538,7 @@ fn flag_set(v: &Value, path: &[&str]) -> Option<Vec<String>> {
 pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -> Outcome {
     let mut st = current.clone();
     let mut done = Vec::new();
-    let mut skipped = Vec::new();
+    let mut skipped = found.damaged.clone();
     let mut items: Vec<Item> = history.to_vec();
 
     if let (true, Some(app)) = (ch.settings, &found.app) {
@@ -1313,6 +1304,20 @@ mod tests {
         assert!(!copied(Path::new("/proc/self/mem"), &to) && !to.exists());
         assert!(copied(Path::new("/proc/self/maps"), &to) && to.exists());
         std::fs::remove_file(to).unwrap();
+    }
+
+    /// A damaged settings file is said, a missing one isn't.
+    #[test]
+    fn a_damaged_file_in_the_folder() {
+        let d = std::env::temp_dir().join(format!("sharecrab-imp-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("ApplicationConfig.json"), "\u{feff}{}").unwrap();
+        assert!(json_file(&d.join("ApplicationConfig.json")).unwrap().is_some());
+        assert!(json_file(&d.join("HotkeysConfig.json")).unwrap().is_none());
+        std::fs::write(d.join("HotkeysConfig.json"), "{\"half\":").unwrap();
+        assert!(json_file(&d.join("HotkeysConfig.json")).unwrap_err().starts_with("HotkeysConfig.json can't be read"));
+        assert!(!copied(&d, &d.join("copy")) && !d.join("copy").exists());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// ShareX's own History.db on this PC (when there is one), read by Sharecrab's Rust reader

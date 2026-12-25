@@ -21,7 +21,7 @@ pub fn download_small() -> Result<std::path::PathBuf, String> {
     }
     std::fs::create_dir_all(model_dir()).map_err(|e| e.to_string())?;
     let to = model_dir().join("u2netp.onnx");
-    std::fs::write(&to, data).map_err(|e| e.to_string())?;
+    crate::tasks::write_whole(&to, &data).map_err(|e| e.to_string())?;
     Ok(to)
 }
 

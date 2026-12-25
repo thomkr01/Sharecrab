@@ -4,10 +4,12 @@
 pub use crate::replay::most_megabytes as replay_megabytes;
 pub use super::rulerbar::{ruler_open, toggle_ruler};
 pub use super::screens::{highlighter_on, monitor_test as test_monitor, toggle_toolbar, toolbar_open, toolbar_place};
-use crate::actions::{self, do_action, fixed_region, Draws, finish, finish_with, now_or_later, open_main, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
+pub use super::alone::{alone, signal_existing_instance};
+use crate::actions::{self, do_action, fixed_region, Draws, finish, finish_with, now_or_later, open_main, Pick, Picked, Timer, HOTKEYS_OFF};
 pub use crate::actions::{auto_capture_on, busy};
 use crate::action::{Does, Filmed};
 use crate::capture::{self, Rect};
+use crate::faults::{self, Code};
 use crate::naming::NameInfo;
 use crate::settings::Action;
 use crate::tasks::{self, Event, Shared};
@@ -174,7 +176,7 @@ const WM_TRAY: u32 = WM_APP + 100;
 // The test build has its own, so it runs beside the installed Sharecrab without waking or closing it.
 /// The helper window's name: the test build's, then the released one's.
 const HOST_CLASSES: [&str; 2] = ["SharecrabDevHost", "SharecrabHost"];
-const HOST_CLASS: &str = HOST_CLASSES[if cfg!(debug_assertions) { 0 } else { 1 }];
+pub const HOST_CLASS: &str = HOST_CLASSES[if cfg!(debug_assertions) { 0 } else { 1 }];
 const REGION_CLASS: &str = "SharecrabRegion";
 
 static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -201,7 +203,7 @@ fn main_window() -> HWND {
     MAIN_HWND.load(Ordering::SeqCst) as HWND
 }
 
-fn wide(s: &str) -> Vec<u16> {
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -239,6 +241,21 @@ pub fn shutdown() {
     }
 }
 
+/// The name of the hotkeys' thread.
+pub const THREAD: &str = "sharecrab-host";
+
+/// The window's thread broke off. (Nothing here waits for it.)
+pub fn window_gone() {}
+
+/// The hotkeys' thread, this one, broke off: a recording that runs is finished all the same (`tasks::finish_work`
+/// waits for it).
+pub fn save_recording(shared: &Arc<Shared>) {
+    let running = HOST.try_with(|h| h.try_borrow_mut().ok()?.as_mut()?.recording.take()).ok().flatten();
+    if let Some(rec) = running {
+        crate::record::stop(shared.clone(), rec);
+    }
+}
+
 /// Windows signs out or shuts down now, and nothing holds it any more.
 static SIGNING_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -259,67 +276,15 @@ pub fn still_runs() -> (&'static str, &'static str) {
     ("Still running in the tray", "Hotkeys keep working. Right-click the tray icon for the menu or to exit.")
 }
 
-/// What to say when the screens couldn't be read.
-pub fn why_unread() -> String {
-    UNREAD.into()
-}
-
-/// The test build and the installed Sharecrab share one history: as long as this is kept, the other
-/// one doesn't start.
-pub struct Alone(isize);
-
-impl Drop for Alone {
-    fn drop(&mut self) {
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0 as _) };
+/// Say that the screens couldn't be read.
+pub fn say_unread(shared: &Shared) {
+    if super::replay::locked() {
+        return shared.send(Event::Failed(faults::LOCKED.into()));
     }
-}
-
-/// The name of the other one is returned when it's running.
-pub fn alone() -> Result<Alone, &'static str> {
-    let (mutex, program) = if cfg!(debug_assertions) { ("Local\\SharecrabSingleInstance", "Sharecrab") } else { ("Local\\SharecrabDevSingleInstance", "DevSharecrab") };
-    keep_name(mutex).ok_or(program)
-}
-
-/// None when a program has this name already.
-fn keep_name(mutex: &str) -> Option<Alone> {
-    let name = wide(mutex);
-    let m = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, name.as_ptr()) };
-    if m.is_null() {
-        return None;
+    if super::pc::asks_for_administrator() {
+        return shared.send(Event::Failed("The screen can't be read while Windows asks for an administrator.".into()));
     }
-    let first = unsafe { GetLastError() } != ERROR_ALREADY_EXISTS;
-    let kept = Alone(m as isize);
-    first.then_some(kept)
-}
-
-#[test]
-fn one_of_two_programs_at_a_time() {
-    let name = format!("Local\\SharecrabTest{:x}", crate::naming::random_u64());
-    let first = keep_name(&name);
-    assert!(first.is_some() && keep_name(&name).is_none());
-    drop(first);
-    assert!(keep_name(&name).is_some());
-}
-
-/// When another copy is already running, return true; `wake`: it shows its window (only when the
-/// person started this one).
-pub fn signal_existing_instance(wake: bool) -> bool {
-    unsafe {
-        let name = wide(if cfg!(debug_assertions) { "Local\\SharecrabDevSingleInstance" } else { "Local\\SharecrabSingleInstance" });
-        let m = windows_sys::Win32::System::Threading::CreateMutexW(null(), 1, name.as_ptr());
-        if !m.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
-            let class = wide(HOST_CLASS);
-            let h = FindWindowW(class.as_ptr(), null());
-            if wake && !h.is_null() {
-                AllowSetForegroundWindow(ASFW_ANY);
-                PostMessageW(h, WM_SHOW_MAIN, 0, 0);
-            }
-            return true;
-        }
-        // Keep the mutex for the life of the process.
-        let _ = m;
-        false
-    }
+    faults::report(Code::Screen, "no picture of the screen");
 }
 
 struct Host {
@@ -350,12 +315,13 @@ thread_local! {
 
 pub fn spawn(shared: Arc<Shared>) {
     std::thread::Builder::new()
-        .name("sharecrab-host".into())
+        .name(THREAD.into())
         .spawn(move || unsafe { host_thread(shared) })
         .ok();
 }
 
 unsafe fn host_thread(shared: Arc<Shared>) {
+    crate::faults::needed_here();
     let hinst = GetModuleHandleW(null());
     let class = wide(HOST_CLASS);
     let wc = WNDCLASSW {
@@ -544,7 +510,12 @@ unsafe fn register_hotkeys(hwnd: HWND) {
     });
 }
 
+/// (A fault must not go on into Windows' code.)
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    crate::faults::action(|| host_does(hwnd, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
+}
+
+unsafe fn host_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // Explorer (or another tray) asks every program to add its tray icon
     // again: after Explorer restarts, or when a tray of its own starts.
     let created = TASKBAR_CREATED.load(Ordering::SeqCst);
@@ -1423,6 +1394,11 @@ fn combo_press(vk: u32, scan: u32, extended: bool, down: bool) -> Option<usize> 
 }
 
 unsafe extern "system" fn key_watch(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    crate::sys::pc::asked(|| key_seen(code, wp, lp));
+    CallNextHookEx(null_mut(), code, wp, lp)
+}
+
+unsafe fn key_seen(code: i32, wp: WPARAM, lp: LPARAM) {
     if code == HC_ACTION as i32 {
         let k = &*(lp as *const KBDLLHOOKSTRUCT);
         if modifier_bit(k.vkCode) & EARLY_KEYS.load(Ordering::SeqCst) != 0 {
@@ -1451,7 +1427,6 @@ unsafe extern "system" fn key_watch(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
             }
         }
     }
-    CallNextHookEx(null_mut(), code, wp, lp)
 }
 
 /// A classic menu (any program's, the taskbar's too) or a Windows 11 taskbar flyout (hidden
@@ -1516,7 +1491,7 @@ fn whole_screen(shared: &Arc<Shared>) -> Option<(Rect, RgbaImage)> {
     let screen = capture::virtual_screen();
     let picture = screen_picture(screen, false);
     if picture.is_none() {
-        shared.send(Event::Failed(UNREAD.into()));
+        say_unread(shared);
     }
     picture.map(|p| (screen, p))
 }
@@ -1529,6 +1504,7 @@ pub fn put_away() -> bool {
     unsafe {
         let shown = !main.is_null() && IsWindowVisible(main) != 0 && IsIconic(main) == 0;
         if shown {
+            crate::faults::put_away(true);
             ShowWindow(main, SW_HIDE);
         }
         shown
@@ -1538,6 +1514,7 @@ pub fn put_away() -> bool {
 /// Our own window comes back; not `in_front`: where it is, and what is in use stays so. (Not waited
 /// for: at a sign-out that window waits for this thread.)
 pub fn bring_back(in_front: bool) {
+    crate::faults::put_away(false);
     unsafe { ShowWindowAsync(main_window(), if in_front { SW_SHOW } else { SW_SHOWNA }) };
 }
 
@@ -1956,13 +1933,23 @@ unsafe fn start_recording(shared: &Arc<Shared>, plan: Planned) {
         }
     });
     let shared = shared.clone();
-    std::thread::spawn(move || {
+    let comes = Started;
+    faults::spawn(Code::RecordStart, move || {
+        let _comes = comes;
         // Windows lets a program read a screen only once at a time. (Replay starts again by itself.)
         drop(replay);
         let rec = crate::record::start(&shared, area, gif, game, window, info);
         let _ = done.send(rec);
-        PostMessageW(HOST_HWND.load(Ordering::SeqCst) as HWND, WM_RECORDS, 0, 0);
     });
+}
+
+/// However a start went, the hotkeys' thread looks at it.
+struct Started;
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        unsafe { PostMessageW(HOST_HWND.load(Ordering::SeqCst) as HWND, WM_RECORDS, 0, 0) };
+    }
 }
 
 /// While a recording is being started, `action` waits until it runs. False: none is.
@@ -1978,7 +1965,7 @@ unsafe fn recording_started() {
     }) else {
         return;
     };
-    match started.recv().unwrap_or_else(|_| Err("Couldn't start recording.".into())) {
+    match started.recv().unwrap_or(Err(String::new())) {
         Ok(rec) => {
             HOST.with(|h| {
                 if let Some(host) = h.borrow_mut().as_mut() {
@@ -1996,13 +1983,7 @@ unsafe fn recording_started() {
         }
         Err(e) => {
             recording_over();
-            shared.send(Event::Recording(false));
-            let folder = shared.settings().screenshots_root();
-            shared.send(if tasks::nearly_full(&folder) {
-                Event::NotSaved(Box::new(tasks::NotSaved { full: true, says: format!("{} There's no room for a recording.", tasks::is_full(&folder)), folder, held: tasks::Held::Nothing }))
-            } else {
-                Event::Failed(e)
-            });
+            crate::record::no_start(&shared, e);
         }
     }
 }
@@ -2423,6 +2404,7 @@ unsafe fn open_about() {
     }
 }
 
+
 /// Tell about a new version even while Sharecrab sits hidden in the tray (it starts that way
 /// with Windows): a Windows notification that opens About when clicked, and a dot on the tray
 /// icon (seen wherever the icon is, the hidden-icons pop-up included) until it's installed.
@@ -2619,20 +2601,25 @@ unsafe fn select_region<T>(img: &RgbaImage, origin: Rect, windows: Vec<Rect>, th
             DispatchMessageW(&msg);
         }
     }
-    // (From here on the window only stays as it is.)
-    let Some(state) = REGION.with(|r| r.borrow_mut().take()) else {
-        DestroyWindow(hwnd);
-        return None;
-    };
+    // (From here on the window only stays as it is. It goes however this ends: it covers every screen.)
+    let _goes = Covers(hwnd);
+    let state = REGION.with(|r| r.borrow_mut().take())?;
     for i in 0..3 {
         let dc = [state.bright, state.dim, state.back][i];
         SelectObject(dc, state.olds[i]);
         DeleteObject(state.bitmaps[i] as _);
         DeleteDC(dc);
     }
-    let made = state.result.map(|r| then(hwnd, Rect { x: r.x + origin.x, y: r.y + origin.y, w: r.w, h: r.h }));
-    DestroyWindow(hwnd);
-    made
+    state.result.map(|r| then(hwnd, Rect { x: r.x + origin.x, y: r.y + origin.y, w: r.w, h: r.h }))
+}
+
+/// The picker's window.
+struct Covers(HWND);
+
+impl Drop for Covers {
+    fn drop(&mut self) {
+        unsafe { DestroyWindow(self.0) };
+    }
 }
 
 fn update_hover() {
@@ -2666,6 +2653,14 @@ fn current_selection(st: &Region) -> Option<Rect> {
 }
 
 unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    crate::sys::pc::asked(|| region_does(hwnd, msg, wp, lp)).unwrap_or_else(|| {
+        // (The picker goes, instead of staying over the screen.)
+        REGION.with(|r| _ = r.try_borrow_mut().map(|mut r| r.as_mut().map(|st| st.done = true)));
+        DefWindowProcW(hwnd, msg, wp, lp)
+    })
+}
+
+unsafe fn region_does(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let x = (lp & 0xFFFF) as i16 as i32;
     let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
     match msg {

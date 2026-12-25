@@ -14,6 +14,11 @@ pub fn stop_all() {
     STOPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Changes when the person stops the uploads.
+pub fn stops() -> u64 {
+    STOPS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Bytes on their way up, which stop when Stop uploads is used.
 pub struct Stoppable {
     data: std::io::Cursor<Vec<u8>>,
@@ -22,13 +27,13 @@ pub struct Stoppable {
 
 impl Stoppable {
     pub fn new(data: Vec<u8>) -> Stoppable {
-        Stoppable { data: std::io::Cursor::new(data), started: STOPS.load(std::sync::atomic::Ordering::SeqCst) }
+        Stoppable { data: std::io::Cursor::new(data), started: stops() }
     }
 }
 
 impl std::io::Read for Stoppable {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if STOPS.load(std::sync::atomic::Ordering::SeqCst) != self.started {
+        if stops() != self.started {
             return Err(std::io::Error::other("stopped"));
         }
         // Small pieces, so a stop is noticed quickly.
@@ -266,7 +271,7 @@ fn post_file(u: &Uploader, path: &Path) -> Result<String, Failure> {
     }
     let mut resp = crate::cloud::send(req, body).map_err(|e| Failure {
         status: if let ureq::Error::StatusCode(c) = &e { Some(*c) } else { None },
-        why: if STOPS.load(std::sync::atomic::Ordering::SeqCst) > 0 && e.to_string().contains("stopped") { "stopped".into() } else { e.to_string() },
+        why: if stops() > 0 && e.to_string().contains("stopped") { "stopped".into() } else { e.to_string() },
     })?;
     // The answer can be a page elsewhere: the keys go there only when it's the same server.
     if resp.status().is_redirection() {

@@ -237,6 +237,30 @@ pub fn write_left() -> bool {
     write_kept(&path(), &mut kept()).is_ok()
 }
 
+/// The last thing before the end: what still can't be written waits in a file of its own for the next start.
+/// Whether nothing is lost.
+pub fn leave() -> bool {
+    let p = path();
+    let mut kept = kept();
+    write_kept(&p, &mut kept).is_ok() || leave_beside(&p, &kept)
+}
+
+fn leave_beside(p: &Path, kept: &[Change]) -> bool {
+    let lines: String = kept.iter().filter_map(|c| if let Change::Lines(l) = c { Some(l.as_str()) } else { None }).collect();
+    let all = kept.iter().all(|c| matches!(c, Change::Lines(_)));
+    (lines.is_empty() || crate::tasks::write_whole(&p.with_extension("left"), lines.as_bytes()).is_ok()) && all
+}
+
+/// What `leave` left, at a start.
+pub fn take_left() {
+    let left = path().with_extension("left");
+    if let Ok(lines) = std::fs::read_to_string(&left) {
+        // (Not written now either, it's kept again.)
+        save(Change::Lines(lines));
+        let _ = std::fs::remove_file(left);
+    }
+}
+
 /// Whether it's written. When it isn't, that was said, and it's tried again until it is.
 fn save(change: Change) -> bool {
     let p = path();
@@ -666,6 +690,19 @@ mod tests {
 
     fn a_line(id: u32, name: &str) -> String {
         format!("{{\"id\":{id},\"kind\":\"Image\",\"path\":\"C:/x/{name}.png\",\"unix\":1}}\n")
+    }
+
+    /// What can't be written before the end waits beside the history. (A change to all of it can't.)
+    #[test]
+    fn lines_that_are_left_wait_beside() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-left-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("history.jsonl");
+        assert!(leave_beside(&p, &[]) && !p.with_extension("left").exists());
+        assert!(leave_beside(&p, &[Change::Lines("a\n".into()), Change::Lines("b\n".into())]));
+        assert!(!leave_beside(&p, &[Change::Edit(Box::new(|_| {})), Change::Lines("c\n".into())]));
+        assert_eq!(std::fs::read_to_string(p.with_extension("left")).unwrap(), "c\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// What couldn't be written is kept, and goes in once, before what is newer. Another Sharecrab's lines stay.

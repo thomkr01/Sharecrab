@@ -121,10 +121,11 @@ impl App {
             return self.editor_ready(ed, cx);
         }
         self.opening += 1;
-        let make = ed.drawn();
-        let job = cx.background_spawn(async move { make() });
+        let job = faults::background(cx.background_executor(), Code::Action, ed.drawn());
         cx.spawn(async move |this, cx| {
-            ed.set_drawn(job.await);
+            if let Some(drawn) = job.await {
+                ed.set_drawn(drawn);
+            }
             let _ = this.update(cx, |app, cx| {
                 app.opening -= 1;
                 app.editor_ready(ed, cx);
@@ -162,15 +163,17 @@ impl App {
         self.opening += 1;
         let path = p.to_path_buf();
         let used = tasks::InUse::start(p);
-        let job = cx.background_spawn({
+        let job = faults::background(cx.background_executor(), Code::Action, {
             let path = path.clone();
-            async move { crate::viewer::still(&path) }
+            move || crate::viewer::still(&path)
         });
         cx.spawn(async move |this, cx| {
             let img = job.await;
             let _ = this.update(cx, |app, cx| {
                 app.opening -= 1;
-                app.opened(&path, img, cx);
+                if let Some(img) = img {
+                    app.opened(&path, img, cx);
+                }
                 cx.notify();
             });
             drop(used);
@@ -391,7 +394,7 @@ impl App {
             Outcome::Copy(img) => {
                 match tasks::copy_image(img) {
                     Ok(()) => self.toast("Copied to clipboard", false),
-                    Err(e) => self.toast(e, true),
+                    Err(e) => faults::report(Code::CopyPicture, e),
                 }
                 true
             }
@@ -436,11 +439,7 @@ impl App {
     /// The editor's picture couldn't be saved: it stays there.
     pub(super) fn still_in_editor(&mut self, t: &tasks::Trouble, cx: &mut Context<Self>) {
         let n = tasks::NotSaved::new(t, &self.shared.settings(), "The picture is still open in the editor: save it again when there's room.", tasks::Held::Nothing);
-        if n.full {
-            self.not_saved(*n, cx);
-        } else {
-            self.toast(n.says, true);
-        }
+        self.not_saved(*n, cx);
     }
 
     /// A capture that waited in the editor: the rest of its after-capture steps, with this picture.
@@ -451,7 +450,7 @@ impl App {
         if edited {
             steps.save = true;
         }
-        tasks::after_saves(move || {
+        tasks::save_later(move || {
             tasks::after_capture_with(&shared, img, p.info, p.window, &p.source, steps);
         });
     }
@@ -590,12 +589,14 @@ impl App {
         if let Some(w) = self.waiting.take() {
             w.files.into_iter().for_each(|f| (f.rest)());
             for (img, pending) in w.captures {
+                let (img, pending) = faults::let_go(img, pending);
                 self.save_at_exit(img, pending, cx);
             }
         }
-        let unanswered: Vec<_> = self.reviews.drain(..).chain(self.after_view.drain(..).map(|v| (Arc::new(v.img), v.pending))).collect();
+        let unanswered: Vec<_> = self.reviews.drain(..).chain(self.after_view.drain(..).map(|v| (v.img, v.pending))).collect();
         for (img, pending) in unanswered {
-            self.save_at_exit(Arc::unwrap_or_clone(img), pending, cx);
+            let (img, pending) = faults::let_go(img, pending);
+            self.save_at_exit(img, pending, cx);
         }
         if let Some((img, edited)) = crate::frozen::take(cx) {
             let mut pending = as_it_is("Region");
@@ -637,7 +638,7 @@ impl App {
     /// what to say when that folder didn't take it and another one did.
     pub(super) fn save_new_picture(&mut self, img: &image::RgbaImage, taken: crate::editor::Pending) -> Result<(Item, Option<String>), tasks::Trouble> {
         let s = self.shared.settings();
-        let (bytes, ext) = tasks::encode(img, &s).map_err(|e| tasks::Trouble { path: s.screenshots_root(), error: std::io::Error::other(e) })?;
+        let (bytes, ext) = tasks::encode_somehow(img, &s).ok_or_else(|| tasks::Trouble { path: s.screenshots_root(), error: std::io::Error::other("no picture format can hold it") })?;
         let info = crate::naming::NameInfo { width: img.width(), height: img.height(), ..taken.info };
         let path = tasks::new_path(&s, &info, taken.window, ext);
         let (path, wrong) = tasks::keep(path, &bytes, &tasks::other_folders(), false)?;

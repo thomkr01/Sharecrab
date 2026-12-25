@@ -70,8 +70,10 @@ pub fn keep(data: &Path, video: &Path, cuts: &State) {
 pub fn take(data: &Path, video: &Path) -> Option<State> {
     let name = crate::tasks::one_name(video);
     let (file, kept) = all(data).find(|(_, k)| crate::tasks::one_name(&k.video) == name)?;
+    // (On a drive that isn't there now: kept until it is.)
+    let fits = kept.fits()?;
     let _ = std::fs::remove_file(file);
-    kept.fits()?.then_some(kept.cuts)
+    fits.then_some(kept.cuts)
 }
 
 /// What to say at a start, once for each edit. One whose video is gone or changed is let go.

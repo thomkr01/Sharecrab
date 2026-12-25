@@ -42,7 +42,7 @@ pub fn open() {
             });
             cx.spawn(async move |_| {
                 if let Err(e) = opened.await {
-                    crate::tasks::failed(format!("The monitor test couldn't open: {e}."));
+                    crate::faults::report(crate::faults::Code::Action, format!("The monitor test couldn't open: {e}."));
                 }
             })
             .detach();

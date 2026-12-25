@@ -6,7 +6,7 @@ use super::*;
 /// picked on the screen any more.
 fn finish(cut_off: bool) {
     if !cut_off {
-        crate::actions::all_done();
+        crate::actions::all_done(Duration::from_secs(180));
     }
     crate::native::shutdown();
     tasks::finish_work();
@@ -38,6 +38,8 @@ impl App {
         if std::mem::replace(&mut self.quitting, true) {
             return;
         }
+        faults::leaving();
+        self.leave_faults();
         hide(self.hwnd);
         self.close_pins(cx);
         self.leave_move();
@@ -62,7 +64,7 @@ impl App {
     /// when that's answered.
     pub(super) fn end(&mut self, cx: &mut Context<Self>) {
         let cut_off = crate::native::signing_out();
-        let done = cx.background_executor().spawn(async move { finish(cut_off) });
+        let done = faults::background(cx.background_executor(), Code::Program, move || finish(cut_off));
         cx.spawn(async move |this, cx| {
             done.await;
             let _ = this.update(cx, |app, cx| match app.settled(cx) {
@@ -84,6 +86,8 @@ impl App {
             return;
         }
         (self.quitting, self.forced, self.ended) = (true, true, true);
+        faults::leaving();
+        self.leave_faults();
         self.leave_move();
         self.handle_events(cx);
         self.save_all(cx);
@@ -133,7 +137,7 @@ impl App {
             crate::applog::line(&format!("Error: closed with {} unanswered upload question{}", left.len(), s_of(left.len())));
             self.edit(cx, |s| s.at_next_start.push(format!("{what} not uploaded: Sharecrab closed before you answered. Every file is kept.")));
         }
-        if !history::write_left() {
+        if !history::leave() {
             self.say_at_next_start("The last changes to your history couldn't be saved. Every file is kept.".into(), cx);
         }
         Some(true)
@@ -144,6 +148,7 @@ impl App {
         hide(self.hwnd);
         self.thumbs.clear(cx);
         self.search.let_go();
+        self.fault_left(cx);
         if !self.shared.settings().told_about_tray {
             self.edit(cx, |s| s.told_about_tray = true);
             let (title, how) = crate::native::still_runs();
@@ -214,7 +219,7 @@ impl App {
             }
             // The update window on its own, when it's open (the card while an update downloads).
             let alone = this.update(cx, |app, cx| app.update_window.and_then(|w| w.update(cx, |_, window, _| hwnd_of(window)).ok())).ok().flatten();
-            let picture = cx.background_executor().spawn(async move {
+            let picture = faults::background(cx.background_executor(), Code::Background, move || {
                 if let Some(dir) = path.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }

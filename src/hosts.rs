@@ -353,6 +353,9 @@ fn catbox_delete(at: &str, hash: &str, file: &str) -> Result<(), String> {
     if (200..300).contains(&status) && text.to_ascii_lowercase().contains("successfully deleted") {
         return Ok(());
     }
+    if ["exist", "no such file", "not found"].iter().any(|none| text.to_ascii_lowercase().contains(none)) {
+        return Err(format!("Catbox didn't find it. It {}", cloud::MAYBE_GONE));
+    }
     Err(format!("Catbox answered {status} {}", text.trim().replace(hash, "\u{2026}").chars().take(200).collect::<String>()))
 }
 
@@ -364,7 +367,7 @@ fn imgur_delete(at: &str, client: &str, id: &str) -> Result<(), String> {
     }
     // Not Imgur's whole answer: it repeats the delete key.
     Err(match status {
-        404 => "Imgur didn't find it; it may be deleted already".into(),
+        404 => format!("Imgur didn't find it. It {}", cloud::MAYBE_GONE),
         _ => format!("Imgur answered {status}"),
     })
 }
@@ -414,8 +417,11 @@ mod tests {
         catbox_delete(&at, "hash9", "a.png").unwrap();
         let asked = asked.join().unwrap();
         assert!(asked.ends_with("reqtype=deletefiles&userhash=hash9&files=a.png"), "{asked}");
-        let (at, asked) = serve(200, "No such file for hash9");
+        let (at, asked) = serve(200, "Wrong user hash9");
         assert!(!catbox_delete(&at, "hash9", "a.png").unwrap_err().contains("hash9"));
+        asked.join().unwrap();
+        let (at, asked) = serve(412, "File doesn't exist?");
+        assert!(catbox_delete(&at, "hash9", "a.png").unwrap_err().contains(cloud::MAYBE_GONE));
         asked.join().unwrap();
         for key in ["nonsense", "page:https://x.test", ":x"] {
             assert!(remove(&s, key).unwrap_err().contains("isn't one Sharecrab knows"), "{key}");

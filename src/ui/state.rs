@@ -52,7 +52,7 @@ pub(super) struct Waiting {
     pub(super) folder: PathBuf,
     pub(super) says: String,
     /// They are only here, with the steps that are left.
-    pub(super) captures: Vec<(image::RgbaImage, crate::editor::Pending)>,
+    pub(super) captures: Vec<(Arc<image::RgbaImage>, crate::editor::Pending)>,
     /// What `captures` need on the drive.
     pub(super) size: u64,
     /// Recordings that had no room for more.
@@ -73,12 +73,12 @@ pub(super) struct Partial {
 /// The steps for a picture that is only to be saved.
 pub(super) fn as_it_is(source: &str) -> crate::editor::Pending {
     let steps = tasks::Steps { save: true, ..Default::default() };
-    crate::editor::Pending { info: Default::default(), window: false, source: source.into(), steps: Some(steps) }
+    crate::editor::Pending { info: Default::default(), window: false, source: source.into(), steps: Some(steps), held: None }
 }
 
 /// The after-capture window's capture.
 pub(super) struct AfterView {
-    pub(super) img: image::RgbaImage,
+    pub(super) img: Arc<image::RgbaImage>,
     pub(super) pending: crate::editor::Pending,
 }
 

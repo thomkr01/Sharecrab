@@ -522,13 +522,23 @@ pub fn renew(shared: &Arc<Shared>) {
     let _ = tell.send(());
     *wake = Some(tell);
     let shared = shared.clone();
-    let made = std::thread::Builder::new().name("replay-host".into()).spawn(move || loop {
-        let at_once = told.recv_timeout(Duration::from_secs(1)).is_ok();
-        look(&shared, at_once);
-        let mut wake = open(&WAKE);
-        if !shared.settings().replay && told.try_recv().is_err() {
-            *wake = None;
-            return;
+    let made = std::thread::Builder::new().name("replay-host".into()).spawn(move || {
+        const LOOKS: Duration = Duration::from_secs(1);
+        let mut wait = LOOKS;
+        loop {
+            let at_once = told.recv_timeout(wait).is_ok();
+            // One that breaks off starts anew, later each time.
+            wait = if crate::faults::run(crate::faults::Code::Replay, || look(&shared, at_once)).is_some() {
+                LOOKS
+            } else {
+                *open(&HOST) = None;
+                (wait * 2).min(LOOKS * 60)
+            };
+            let mut wake = open(&WAKE);
+            if !shared.settings().replay && told.try_recv().is_err() {
+                *wake = None;
+                return;
+            }
         }
     });
     if made.is_err() {

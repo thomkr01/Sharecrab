@@ -8,6 +8,7 @@ mod paint;
 mod shapes;
 mod tools;
 
+use crate::faults::{self, Code};
 use crate::stepnumbers::Numbering;
 use crate::style::*;
 use crate::icons::{geo::*, *};
@@ -33,6 +34,8 @@ pub struct Pending {
     pub source: String,
     /// The steps chosen for this capture (None: the settings').
     pub steps: Option<crate::tasks::Steps>,
+    /// It's only in the window so far.
+    pub held: Option<Arc<crate::faults::Held>>,
 }
 
 pub enum Outcome {
@@ -1721,12 +1724,12 @@ impl Editor {
     fn remove_background(&mut self, model: PathBuf, gpu: bool, cx: &mut Context<Self>) {
         self.removing = true;
         let base = self.base.clone();
-        let work = cx.background_executor().spawn({
+        let work = faults::background(cx.background_executor(), Code::Action, {
             let base = base.clone();
-            async move { crate::bgremove::remove(&base, &model, gpu) }
+            move || crate::bgremove::remove(&base, &model, gpu)
         });
         cx.spawn(async move |this, cx| {
-            let done = work.await;
+            let done = work.await.unwrap_or_else(|| Err(Code::Action.what().into()));
             let _ = this.update(cx, |e, cx| {
                 e.removing = false;
                 match done {
@@ -1737,7 +1740,7 @@ impl Editor {
                         e.new_base(Arc::new(img));
                         e.note = None;
                     }
-                    Err(m) => e.note = Some(m),
+                    Err(m) => e.note = Some(faults::noted(Code::Action, &m)),
                 }
                 cx.notify();
             });

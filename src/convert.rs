@@ -277,6 +277,30 @@ fn with_ffmpeg(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<S
     Err(format!("ffmpeg couldn't make it: {why}"))
 }
 
+/// Whether ffmpeg still gets on: its time or its file changes.
+struct Moves {
+    seen: (i64, Option<(std::time::SystemTime, u64)>),
+    since: std::time::Instant,
+}
+
+impl Moves {
+    /// It ends a video by going through the whole file once more, and says nothing meanwhile: a slow drive takes
+    /// its time for that, but the file changes.
+    const STUCK: std::time::Duration = std::time::Duration::from_secs(600);
+
+    fn stopped(&mut self, time: i64, to: Option<&Path>, stuck: std::time::Duration) -> bool {
+        // (Not each time: the file can be in a network.)
+        if self.since.elapsed() < stuck / 4 {
+            return false;
+        }
+        let file = to.and_then(|to| to.metadata().ok()).and_then(|m| Some((m.modified().ok()?, m.len())));
+        if self.seen != (time, file) {
+            *self = Moves { seen: (time, file), since: std::time::Instant::now() };
+        }
+        self.since.elapsed() >= stuck
+    }
+}
+
 /// ffmpeg to its end, or until `look` is to stop: whether it made the `length` (100 ns), and its errors.
 fn run(cmd: &mut std::process::Command, length: i64, look: &mf::Look) -> Result<(bool, String), String> {
     use std::{io::{BufRead, Read}, process::Stdio};
@@ -284,11 +308,16 @@ fn run(cmd: &mut std::process::Command, length: i64, look: &mf::Look) -> Result<
     std::os::unix::process::CommandExt::process_group(cmd, 0); // (All that it starts can be ended with it.)
     let mut ff = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("ffmpeg didn't start: {e}"))?;
     let (out, err) = (ff.stdout.take(), ff.stderr.take());
+    let to = cmd.get_args().last().map(std::path::PathBuf::from);
+    let time = std::sync::atomic::AtomicI64::new(0);
+    let mut moves = Moves { seen: (0, None), since: std::time::Instant::now() };
+    let mut stuck = false;
     std::thread::scope(|s| {
         s.spawn(|| {
             for line in out.into_iter().flat_map(|out| std::io::BufReader::new(out).lines()).map_while(Result::ok) {
                 // (These are millionths, whatever the name says.)
                 if let Some(t) = line.strip_prefix("out_time_ms=").and_then(|t| t.parse::<i64>().ok()) {
+                    time.store(t, std::sync::atomic::Ordering::Relaxed);
                     look.saved(t.saturating_mul(10), length);
                 }
             }
@@ -299,7 +328,8 @@ fn run(cmd: &mut std::process::Command, length: i64, look: &mf::Look) -> Result<
             String::from_utf8_lossy(&said).into_owned()
         });
         let ended = loop {
-            if look.stopped() {
+            stuck = stuck || moves.stopped(time.load(std::sync::atomic::Ordering::Relaxed), to.as_deref(), Moves::STUCK);
+            if look.stopped() || stuck {
                 // (What is found as ffmpeg can be a small program that starts the real one.)
                 #[cfg(windows)]
                 {
@@ -318,6 +348,9 @@ fn run(cmd: &mut std::process::Command, length: i64, look: &mf::Look) -> Result<
             }
         };
         look.goes_on()?;
+        if stuck {
+            return Err("ffmpeg stood still for 10 minutes, so it was stopped".into());
+        }
         Ok((ended.is_ok_and(|e| e.is_some_and(|e| e.success())), said.join().unwrap_or_default()))
     })
 }
@@ -342,6 +375,25 @@ mod tests {
     fn sizes_are_even() {
         assert_eq!(even_size(0), "crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0");
         assert_eq!(even_size(301), "scale='trunc(min(301,iw)/2)*2':-2:flags=lanczos");
+    }
+
+    /// Slow work that still gets on is never stopped.
+    #[test]
+    fn a_stuck_ffmpeg_is_noticed() {
+        let to = std::env::temp_dir().join(format!("sharecrab-moves-{}", crate::naming::random_u64()));
+        std::fs::write(&to, "1").unwrap();
+        let stuck = std::time::Duration::from_millis(200);
+        let mut moves = Moves { seen: (0, None), since: std::time::Instant::now() };
+        let mut within = |time: &mut dyn FnMut() -> i64| (0..30).any(|_| {
+            std::thread::sleep(stuck / 10);
+            moves.stopped(time(), Some(&to), stuck)
+        });
+        let mut time = 0;
+        assert!(!within(&mut || { time += 1; time }), "its time goes on");
+        let mut long = 1;
+        assert!(!within(&mut || { long += 1; std::fs::write(&to, vec![0; long]).unwrap(); 30 }), "its file changes");
+        assert!(within(&mut || 30));
+        std::fs::remove_file(to).unwrap();
     }
 
     /// Stands in for ffmpeg in the next test: it's at half of a second, and doesn't end.

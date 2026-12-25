@@ -70,6 +70,17 @@ pub struct Start {
     pub wheel: i32,
 }
 
+/// The bar beside the page goes however the capture ends.
+struct Bar<'a, S: System>(&'a S, bool);
+
+impl<S: System> Drop for Bar<'_, S> {
+    fn drop(&mut self) {
+        if self.1 {
+            self.0.hide_bar();
+        }
+    }
+}
+
 /// Scroll the page under an area and join its pictures into one long one. Stops at the end of the
 /// page, when Esc is pressed, or at 30,000 pixels. The pointer is put over the area to scroll it
 /// and put back afterwards.
@@ -134,6 +145,7 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
     let mut released_at: Option<std::time::Instant> = None;
     // The bar: progress and buttons, left out of the pictures. Without it, Esc and hotkeys still work.
     let has_bar = system.show_bar(area, auto);
+    let bar = Bar(system, has_bar);
     if !has_bar && !auto && !system.hears_esc() && system.scrolls() {
         // The person would have no way to end it. Sharecrab ends it where the page ends.
         auto = true;
@@ -336,9 +348,7 @@ pub fn capture<S: System>(system: &S, shared: &Arc<Shared>, area: Rect, start: S
         }
     }
     drop(outline);
-    if has_bar {
-        system.hide_bar();
-    }
+    drop(bar);
     if moved_pointer {
         system.point_at(back.0, back.1);
     }

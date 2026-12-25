@@ -47,45 +47,6 @@ pub fn encode_still(img: &image::RgbaImage, out: &Path, secs: f64, fps: u32, kbp
     wr.finish()
 }
 
-/// Encode given RGBA frames and look at the result: bytes, and the average brightness PSNR
-/// (brightness only, so no colour-standard guess is involved). `sharex`: ShareX's encoder set-up.
-#[cfg(windows)]
-pub fn encode_and_measure(frames: &[image::RgbaImage], fps: u32, kbps: u32, sharex: bool) -> Option<(u64, f64)> {
-    let (w, h) = frames.first()?.dimensions();
-    let out = std::env::temp_dir().join(format!("sharecrab-measure-{}.mp4", crate::naming::random_u64()));
-    let run = || -> Result<(u64, f64), String> {
-        let _s = mf::Session::start()?;
-        let wr = mf::Writer::set_up(&out, w, h, fps, kbps, 0, if sharex { mf::SHAREX } else { mf::OURS })?;
-        let d = 10_000_000 / fps as i64;
-        for (i, f) in frames.iter().enumerate() {
-            let px: Vec<u8> = f.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-            wr.write(&px, i as i64 * d, d)?;
-        }
-        wr.finish()?;
-        let size = std::fs::metadata(&out).map_err(|e| e.to_string())?.len();
-        let (mut k, mut sum) = (0usize, 0.0f64);
-        mf::decode(&out, |rgba, _, _, _| {
-            if let Some(f) = frames.get(k) {
-                let y = |p: &[u8]| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
-                let (mut e, mut c) = (0f64, 0f64);
-                for (a, b) in rgba.chunks_exact(4).zip(f.as_raw().chunks_exact(4)).step_by(3) {
-                    e += (y(a) - y(b)).powi(2);
-                    c += 1.0;
-                }
-                sum += 10.0 * (65025.0 / (e / c).max(1e-9)).log10();
-            }
-            k += 1;
-        })?;
-        if k < frames.len() {
-            return Err(format!("{k} of {} frames came back", frames.len()));
-        }
-        Ok((size, sum / frames.len() as f64))
-    };
-    let r = run();
-    let _ = std::fs::remove_file(&out);
-    r.ok()
-}
-
 /// Write given B,G,R,X frames as a GIF with the recorder's own GIF encoder (for the comparison).
 #[cfg(windows)]
 pub fn encode_gif_frames(frames: &[Vec<u8>], w: u32, h: u32, fps: u32, out: &Path) -> Result<(), String> {
@@ -218,6 +179,7 @@ impl Exact {
         let job = std::thread::Builder::new()
             .name("exact-copy".into())
             .spawn(move || {
+                crate::faults::part_of(crate::faults::Code::RecordCopy);
                 let mut end = 0;
                 for f in rx {
                     end = f.time;
@@ -327,6 +289,13 @@ pub struct Done {
     pub unchanged: u64,
 }
 
+/// One that nobody finishes (its task broke off) doesn't go on filming: its file ends there.
+impl Drop for NativeRec {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
 impl NativeRec {
     /// Stop without finishing the file (it's thrown away).
     pub fn discard(self) {
@@ -352,13 +321,14 @@ impl NativeRec {
     /// Stop and wait for the file to be finished.
     pub fn finish(mut self) -> Result<Done, String> {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(c) = self.capture.take() {
-            let _ = c.join();
-        }
-        let (frames, cut, silent) = match self.encoder.take() {
+        let broke = self.capture.take().is_some_and(|c| c.join().is_err());
+        let (frames, mut cut, silent) = match self.encoder.take() {
             Some(h) => h.join().unwrap_or_else(|_| Err("the recorder stopped unexpectedly".into()))?,
             None => (0, None, None),
         };
+        if broke {
+            cut.get_or_insert_with(|| "the screen's pictures stopped unexpectedly".into());
+        }
         Ok(Done {
             frames,
             cut,
@@ -439,6 +409,7 @@ pub fn start_with(
     let encoder = std::thread::Builder::new()
         .name("recorder-encoder".into())
         .spawn(move || {
+            crate::faults::part_of(crate::faults::Code::Record);
             if gif {
                 encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, round, discard2, exact_out, exact2)
             } else {
@@ -452,12 +423,15 @@ pub fn start_with(
             let _ = encoder.join();
             return Err(e);
         }
-        Err(_) => return Err("the Windows video encoder didn't start".into()),
+        Err(_) => return Err("the video encoder didn't start".into()),
     };
     let (stop2, dropped2, unchanged2, clock2) = (stop.clone(), dropped.clone(), unchanged.clone(), clock.clone());
     let capture = std::thread::Builder::new()
         .name("recorder-capture".into())
-        .spawn(move || capture_loop(area, fps, cursor, game, stop2, dropped2, unchanged2, frame_tx, free_rx, clock2, extras))
+        .spawn(move || {
+            crate::faults::part_of(crate::faults::Code::Record);
+            capture_loop(area, fps, cursor, game, stop2, dropped2, unchanged2, frame_tx, free_rx, clock2, extras)
+        })
         .map_err(|e| e.to_string())?;
     Ok(NativeRec {
         exact,
@@ -3883,7 +3857,10 @@ fn start_direct(area: Rect, fps: u32, cursor: bool, game: bool, out: PathBuf, bi
     let (stop2, dropped2, unchanged2) = (stop.clone(), dropped.clone(), unchanged.clone());
     let handle = std::thread::Builder::new()
         .name("recorder-direct".into())
-        .spawn(move || record_direct(area, fps, cursor, game, &out, bitrate_kbps, stop2, dropped2, unchanged2, ready_tx, audio, clock2, extras, exact2, discard2))
+        .spawn(move || {
+            crate::faults::part_of(crate::faults::Code::Record);
+            record_direct(area, fps, cursor, game, &out, bitrate_kbps, stop2, dropped2, unchanged2, ready_tx, audio, clock2, extras, exact2, discard2)
+        })
         .map_err(|e| e.to_string())?;
     match ready_rx.recv_timeout(Duration::from_secs(10)) {
         Ok(Ok(name)) => Ok(NativeRec { exact, stop, discard, clock, capture: None, encoder: Some(handle), dropped, unchanged, encoder_name: name }),
@@ -4485,7 +4462,10 @@ fn encode_gif(
     }
     let n = rec.finish(out, end, dither).map_err(|e| cut.clone().unwrap_or(e))?;
     if let (Some(to), Ok(mut s)) = (exact, slot.lock()) {
-        *s = std::thread::Builder::new().name("exact-copy".into()).spawn(move || rec.finish_exact(&to, end, &discard).map(|_| 0)).ok();
+        *s = std::thread::Builder::new().name("exact-copy".into()).spawn(move || {
+            crate::faults::part_of(crate::faults::Code::RecordCopy);
+            rec.finish_exact(&to, end, &discard).map(|_| 0)
+        }).ok();
     }
     Ok((n, cut, None))
 }

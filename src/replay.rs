@@ -201,7 +201,7 @@ impl Shelf {
             return Err(why.clone());
         }
         let parts: Vec<_> = self.parts.iter().skip_while(|p| p.key.is_none()).take_while(|p| p.end <= upto).cloned().collect();
-        let Some(key) = parts.first().and_then(|p| p.key) else { return Err("there is nothing to save yet".into()) };
+        let Some(key) = parts.first().and_then(|p| p.key) else { return Err(NOT_YET[1].into()) };
         let end = parts.last().map_or(0, |p| p.end);
         let at = |t: i64| (units(t, RATE).saturating_sub(self.sound_at) as usize * 2).min(self.sound.len());
         Ok(Clip { head: self.head.clone(), size: self.size, key, sound: self.sound.range(at(key)..at(end)).copied().collect(), parts })
@@ -440,16 +440,17 @@ impl Drop for Replay {
 /// Run after run, until it's switched off. After a fault the next one waits longer and longer.
 fn keep_going(plan: &Plan, world: &dyn World, own: &Own) {
     const LONGEST: u64 = 10;
-    let mut wait = 0;
+    let (mut wait, mut told) = (0, false);
     while !own.stopped() {
         let from = Instant::now();
-        let ended = run(plan, world, own);
+        // (One that broke off starts again too, a while later.)
+        let ended = crate::faults::run(crate::faults::Code::Replay, || run(plan, world, own)).unwrap_or_else(|| Err("It stopped unexpectedly.".into()));
         *open(&own.kept) = None;
         if own.stopped() {
             return;
         }
         if from.elapsed() > Duration::from_secs(60) {
-            wait = 0;
+            (wait, told) = (0, false);
         }
         if let Some(why) = world.over() {
             return own.say(State::Over(why));
@@ -460,10 +461,15 @@ fn keep_going(plan: &Plan, world: &dyn World, own: &Own) {
                 own.rest(Duration::from_millis(200));
             }
             Err(why) => {
-                own.say(State::Waiting(why));
+                own.say(State::Waiting(why.clone()));
                 if world.locked().is_some() {
                     own.rest(Duration::from_secs(1));
                     continue;
+                }
+                // (Most are over at once: another screen, a graphics card that starts again. And a screen that is
+                // switched off is none.)
+                if wait == LONGEST && world.screen().is_some() && !std::mem::replace(&mut told, true) {
+                    crate::faults::report(crate::faults::Code::Replay, why);
                 }
                 wait = (wait * 2).clamp(1, LONGEST);
                 own.rest(Duration::from_secs(wait));
@@ -648,9 +654,9 @@ impl Saver {
         let _saving = match SAVING.try_lock() {
             Ok(s) => s,
             Err(TryLockError::Poisoned(s)) => s.into_inner(),
-            Err(TryLockError::WouldBlock) => return Err("The last replay is still being saved.".into()),
+            Err(TryLockError::WouldBlock) => return Err(NOT_YET[0].into()),
         };
-        let kept = open(&self.0.kept).clone().ok_or("Replay has nothing to save yet.")?;
+        let kept = open(&self.0.kept).clone().ok_or(NOT_YET[1])?;
         // Up to this moment: the newest pictures are still in the encoder.
         let (now, until) = (kept.clock.ticks(), Instant::now() + Duration::from_millis(1500));
         self.0.hurry.store(true, Ordering::SeqCst);
@@ -670,6 +676,12 @@ impl Saver {
         Ok(Saved { path, width, height })
     }
 }
+
+/// No folder has room for it. What replay keeps stays there.
+pub const NO_ROOM: &str = "There is no room for the replay in";
+
+/// Why it isn't saved now, though nothing is wrong.
+pub const NOT_YET: [&str; 2] = ["The last replay is still being saved.", "Replay has nothing to save yet."];
 
 /// One save at a time: another would use the same working files, also one from before an off and on.
 static SAVING: Mutex<()> = Mutex::new(());
@@ -708,7 +720,7 @@ fn make(clip: Clip, to: &Path, others: &[PathBuf]) -> Result<PathBuf, String> {
     let folder = std::iter::once(own)
         .chain(others.iter().map(|o| o.as_path()))
         .find(|f| crate::tasks::takes(f, needed))
-        .ok_or_else(|| format!("There is no room for the replay in {}.", own.display()))?;
+        .ok_or_else(|| format!("{NO_ROOM} {}.", own.display()))?;
     let done = write_in(clip, folder, to.file_stem().unwrap_or_default());
     clean(folder);
     done.map_err(|e| format!("The replay couldn't be saved: {e}"))

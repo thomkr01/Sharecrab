@@ -4,6 +4,7 @@
 //! A video's is its first picture, with its length and size kept beside it. (An iPhone photo's
 //! size is kept too: only Windows can tell it, and it's asked in another process.)
 
+use crate::faults::Code;
 use crate::icons::{Pic, Wake};
 use crate::videothumb::{self, Facts};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -94,7 +95,8 @@ fn maker(name: String, jobs: std::sync::Arc<std::sync::Mutex<Receiver<(u32, Stri
         .spawn(move || loop {
             let job = jobs.lock().ok().and_then(|r| r.recv().ok());
             let Some((side, path)) = job else { break };
-            let img = make(&path, side).map(|t| (Pic::new(&t), cache_file(&path, side).and_then(|c| kept_facts(&c))));
+            // (A file that breaks the reader has no picture. The next one gets its turn.)
+            let img = crate::faults::caught(Code::Background, || make(&path, side)).unwrap_or(Err("its reader stopped".into())).map(|t| (Pic::new(&t), cache_file(&path, side).and_then(|c| kept_facts(&c))));
             let _ = done.send(((side, path), img));
             wake.wake();
         })

@@ -2,6 +2,7 @@
 
 use super::files::is_gif;
 use crate::cutlist::Levels;
+use crate::faults::{self, Code};
 use crate::frames::Follower;
 use crate::icons::{Fitted, Room};
 use crate::imgtools::{gif, Shrink, LIMIT};
@@ -219,21 +220,22 @@ impl Video {
         // (Pictures on the graphics card are there at once, and take its memory.)
         let (ready, rx) = sync_channel(if view.card.is_some() { 3 } else { 5 });
         let (solid, place, keeps) = (!gif, room.clone(), slow.clone());
-        std::thread::spawn(move || prepare(made, ready, solid, &place, &keeps));
+        faults::spawn(Code::Action, move || prepare(made, ready, solid, &place, &keeps));
         let source = path.clone();
         let wanted = view.clone();
         let begins = Arc::new(std::sync::OnceLock::new());
         let found = begins.clone();
-        std::thread::spawn(move || {
+        faults::spawn(Code::Action, move || {
             if let Some(at) = crate::matroska::begins(&source) {
                 let _ = found.set(at);
             }
             let emit = |pts, data| tx.send(Ok((pts, data))).is_ok();
-            let result = if gif {
+            let play = || if gif {
                 stream_gif(&source, emit)
             } else {
                 crate::playback::play_for(&wanted, &source, offset, emit)
             };
+            let result = faults::caught(Code::Action, play).unwrap_or_else(|| Err(faults::says(Code::Action)));
             if let Err(e) = result {
                 let _ = tx.send(Err(e));
             }

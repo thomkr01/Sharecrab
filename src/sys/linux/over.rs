@@ -196,7 +196,7 @@ pub async fn open<V: Render>(title: &'static str, spot: Spot, keys: TakesKeys, s
 /// many units one of the window's is. Without a screen for it, the window goes.
 pub async fn put(window: gpui::AnyWindowHandle, near: Option<(i32, i32)>, size: impl FnOnce(f32) -> Size<Pixels>, cx: &mut AsyncApp, at: impl FnOnce(&Screen, Size<Pixels>, f32) -> (f32, f32)) -> gpui::Result<()> {
     let mut wanted = Some((size, at));
-    cx.background_executor().spawn(async { look_up_screens() }).await;
+    crate::faults::background(cx.background_executor(), crate::faults::Code::Background, look_up_screens).await;
     // (A second at most.)
     for _ in 0..100 {
         let done = window.update(cx, |_, window, cx| {
