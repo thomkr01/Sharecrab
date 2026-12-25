@@ -3703,12 +3703,13 @@ fn record_direct(
     let mut pending: Option<(windows::Win32::Media::MediaFoundation::IMFSample, i64)> = None;
     let mut count = 0u64;
     let mut result: Result<(), String> = Ok(());
-    while !stop.load(Ordering::SeqCst) && result.is_ok() {
+    let begun = Instant::now();
+    while goes_on(&stop, last_time >= 0, begun) && result.is_ok() {
         pace.wait();
         for c in sound_rx.try_iter() {
             let _ = writer.write_audio(c.track, c.start, &c.samples);
         }
-        if clock.paused() {
+        if clock.paused() && !stop.load(Ordering::SeqCst) {
             // Right after the pause a fresh picture is taken.
             last_taken = None;
             d.answer();
@@ -3946,6 +3947,13 @@ impl Direct {
     }
 }
 
+/// A recording goes on until it's stopped. One that is stopped at once still gets its first picture, if
+/// that comes within a second.
+#[cfg(windows)]
+fn goes_on(stop: &AtomicBool, taken: bool, begun: Instant) -> bool {
+    !stop.load(Ordering::SeqCst) || (!taken && begun.elapsed() < Duration::from_secs(1))
+}
+
 /// However still the screen is, a fresh picture at least this often (in case a change wasn't
 /// reported, for example video drawn straight by the graphics card).
 pub const REFRESH_AT_LEAST: Duration = Duration::from_millis(500);
@@ -3985,9 +3993,10 @@ fn capture_loop(
     clock.begin();
     let mut pace = Pace::new(frame);
     let mut last_time: i64 = -1;
-    while !stop.load(Ordering::SeqCst) {
+    let begun = Instant::now();
+    while goes_on(&stop, last_time >= 0, begun) {
         pace.wait();
-        if clock.paused() {
+        if clock.paused() && !stop.load(Ordering::SeqCst) {
             last_taken = None;
             if let Some(d) = dupe.as_mut() {
                 d.note_asks();
@@ -4736,6 +4745,32 @@ pub mod tests {
         // a busy computer the recording starts a little later.)
         let (moments, wanted) = (done.frames + done.unchanged + done.dropped, last as u64 * 30 / 10_000_000);
         assert!(moments as u64 + 2 >= wanted, "{moments} moments, {wanted} wanted");
+    }
+
+    /// Stopped at once, also while it's paused: the file has a picture.
+    #[test]
+    fn records_a_picture_when_stopped_at_once() {
+        let _turn = one_at_a_time();
+        let m = crate::capture::cursor_monitor();
+        for (gif, pause) in [(true, false), (true, true), (false, false), (false, true)] {
+            let out = std::env::temp_dir().join(format!("sharecrab-once-{}.{}", crate::naming::random_u64(), if gif { "gif" } else { "mp4" }));
+            let _gone = Gone([out.clone(), out.with_extension("none")]);
+            let rec = start(Rect { x: m.x, y: m.y, w: 320, h: 240 }, 30, false, false, out.clone(), 4000, gif).unwrap();
+            rec.clock.set_paused(pause);
+            rec.finish().unwrap();
+            let mut n = 0;
+            if gif {
+                let data = std::fs::read(&out).unwrap();
+                let mut dec = gif::DecodeOptions::new().read_info(&data[..]).unwrap();
+                while dec.read_next_frame().unwrap().is_some() {
+                    n += 1;
+                }
+            } else {
+                let _s = mf::Session::start().unwrap();
+                mf::decode(&out, |_, _, _, _| n += 1).unwrap();
+            }
+            assert!(n >= 1, "GIF {gif}, paused {pause}: no picture");
+        }
     }
 
     /// A window is read by itself where no screen shows it, and after many changes at once the

@@ -509,6 +509,9 @@ impl GifRecorder {
 
     /// Choose the colours and write the GIF; the last picture lasts until `end`.
     pub fn finish(&mut self, out: &Path, end: i64, dither: bool) -> Result<u64, String> {
+        if self.frames.is_empty() {
+            return Err("nothing was recorded".into());
+        }
         self.close_scene();
         self.seal()?;
         let (palettes, of_scene) = choose_palettes(&self.scenes, &self.look)?;
@@ -534,7 +537,7 @@ impl GifRecorder {
             }
             t
         };
-        let Some(first) = palettes.first() else { return Err("nothing was recorded".into()) };
+        let first = &palettes[0];
         let file = std::fs::File::create(out).map_err(|e| e.to_string())?;
         let mut enc = gif::Encoder::new(BufWriter::with_capacity(1 << 20, file), self.w as u16, self.h as u16, &table(first)).map_err(|e| e.to_string())?;
         enc.set_repeat(gif::Repeat::Infinite).map_err(|e| e.to_string())?;
