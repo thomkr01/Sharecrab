@@ -123,11 +123,9 @@ impl Edit {
         if self.parts.is_empty() { vec![(start, if end > start { end } else { i64::MAX }, 0)] } else { self.parts.clone() }
     }
 
-    /// When the last picture of `parts` ends in what's saved, whose own time would be over at `last`. The
-    /// first one is `first` after the beginning of the parts: times in what's saved are counted from it.
-    pub fn over(&self, parts: &[(i64, i64, u32)], first: i64, last: i64) -> i64 {
-        // (Windows gives the first picture of some MKV files 1 ms before 0.)
-        let all = parts.iter().map(|p| p.1 - p.0).sum::<i64>().saturating_sub(first);
+    /// When the last picture of `parts` ends in what's saved, whose own time would be over at `last`.
+    pub fn over(&self, parts: &[(i64, i64, u32)], last: i64) -> i64 {
+        let all = parts.iter().map(|p| p.1 - p.0).sum::<i64>();
         // (An edit's last picture stays to the end of its part, however long it was to stay.)
         if self.parts.is_empty() { last.min(all) } else { all }
     }
@@ -294,14 +292,12 @@ mod tests {
         assert_eq!(maker.name().as_deref(), Some("card"), "a yes stays");
     }
 
-    /// All of a video ends where its last picture does, also when its first one comes a little before 0.
+    /// All of a video ends where its last picture does.
     #[test]
     fn a_whole_video_ends_with_its_last_picture() {
         let all = Edit::default();
-        for first in [-10_000, 0, 10_000] {
-            assert_eq!(all.over(&all.saved(0, 0), first, 80_000_000), 80_000_000);
-        }
-        assert_eq!(all.over(&all.saved(0, 22_000_000), 0, 25_000_000), 22_000_000);
+        assert_eq!(all.over(&all.saved(0, 0), 80_000_000), 80_000_000);
+        assert_eq!(all.over(&all.saved(0, 22_000_000), 25_000_000), 22_000_000);
     }
 
     #[test]

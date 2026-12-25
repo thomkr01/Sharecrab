@@ -893,8 +893,9 @@ pub(crate) mod mf {
                 reader.jump(start + late).map_err(e)?;
             }
             let frame = 10_000_000 / fps as i64;
-            // Where the first picture is in the source, and in what's saved.
-            let mut base: Option<(i64, i64)> = None;
+            // Where what's saved begins in the source, once there is a picture. (One that comes later is shown from
+            // there on, so that no sound before it is lost.)
+            let mut base = None;
             let mut last = 0i64;
             let mut open = 1 + audio.count();
             let mut at = 0i64;
@@ -922,23 +923,23 @@ pub(crate) mod mf {
                     // Pictures before the start (decoding begins at the key picture before it).
                     // (Where the first part begins with a picture from before it, its sound begins there too.)
                     if sample.is_some() && base.is_none() && time + EDGE < parts[0].0 {
-                        base = Some((parts[0].0, 0));
+                        base = Some(parts[0].0);
                     }
                     let when = if over { i64::MAX } else { time };
                     let picture = sample.clone().filter(|_| !over).map(|s| (s, pictures.clone()));
-                    for ((s, pictures), source, new) in shown.at(when, picture) {
+                    for ((s, pictures), _, new) in shown.at(when, picture) {
                         edit.look.saved(new, long);
-                        let b = base.get_or_insert((source, new)).1;
+                        base.get_or_insert(parts[0].0);
                         let mut px = cut(crate::gpu::fit(pictures.bgrx(&s)?, pictures.size(), all)?, all.0, part);
                         px = crate::gpu::stretched(px, (w, h), (ow, oh))?;
                         // Each picture lasts until the next one. (Never back: some joined files start over.)
-                        let mut t = (new - b).max(0);
+                        let mut t = 0;
                         if let Some((prev, pt)) = held.take() {
-                            t = t.max(pt + 1);
+                            t = new.max(pt + 1);
                             writer.write(&prev, pt, t - pt)?;
                         }
                         held = Some((px, t));
-                        last = last.max(t + s.GetSampleDuration().ok().filter(|stays| *stays > 0).unwrap_or(frame));
+                        last = last.max(t.max(new) + s.GetSampleDuration().ok().filter(|stays| *stays > 0).unwrap_or(frame));
                     }
                 }
                 if !video && !ended && time + EDGE >= start {
@@ -949,7 +950,7 @@ pub(crate) mod mf {
                     open = open.saturating_sub(1);
                     ended_now.extend(audio.track(idx));
                 }
-                let Some((b, _)) = base else { continue };
+                let Some(b) = base else { continue };
                 for (idx, s, time) in early.drain(..).filter(|s| s.2 >= b) {
                     let Some((track, first, out)) = audio.read(idx, &s, time - b)? else { continue };
                     let mut put = |start: u64, pcm: &[i16]| match &mut mix {
@@ -985,7 +986,7 @@ pub(crate) mod mf {
                     ended_now.drain(..).try_for_each(|track| to.sound_ends(track)).map_err(Fault::Writer)?;
                 }
             }
-            last = edit.over(&parts, base.map_or(0, |b| b.1), last);
+            last = edit.over(&parts, last);
             let Some((prev, pt)) = held.take() else {
                 drop(writer);
                 let _ = std::fs::remove_file(to);
@@ -2173,9 +2174,9 @@ pub(crate) mod mf {
                 }
                 seen = seen.max(time);
                 let Some(&(_, out, video)) = streams.iter().find(|s| s.0 == idx) else { continue };
-                let time = time - if video { late } else { sound_late.iter().find(|s| s.0 == idx).map_or(0, |s| s.1) };
+                let mut time = time - if video { late } else { sound_late.iter().find(|s| s.0 == idx).map_or(0, |s| s.1) };
                 // Where pictures are stored out of order, each is decoded some time before it's shown.
-                let decoded = sample.as_ref().filter(|_| video).and_then(|s| s.GetUINT64(&MFSampleExtension_DecodeTimestamp).ok()).map(|at| at as i64 - late);
+                let mut decoded = sample.as_ref().filter(|_| video).and_then(|s| s.GetUINT64(&MFSampleExtension_DecodeTimestamp).ok()).map(|at| at as i64 - late);
                 // (The end is by when a picture is decoded: the ones before it can be stored after it.)
                 let ended = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || (decoded.unwrap_or(time) > end && end > start);
                 if ended {
@@ -2206,8 +2207,10 @@ pub(crate) mod mf {
                         }
                         continue;
                     }
-                    let b = *base.get_or_insert(time);
-                    let ahead = decoded.map_or(0, |d| (b - d).max(0));
+                    // (One that comes later than the start is shown from there on, so that no sound before it is lost.)
+                    let b = *base.get_or_insert(time.min(start.max(0)));
+                    (time, decoded) = (b, decoded.map(|d| d.min(b)));
+                    let ahead = decoded.map_or(0, |d| b - d);
                     shift = Some(ahead);
                     if let Some((_, at, _)) = &mut sound {
                         *at = ahead as u64 * crate::audio::RATE as u64 / 10_000_000;
@@ -2267,6 +2270,10 @@ pub(crate) mod mf {
             match reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample)) {
                 Err(_) if ends_at(&reader, seen) => return Ok(key),
                 read => read?,
+            }
+            // (Nothing comes before that time.)
+            if seen == 0 && at > time {
+                return Ok(time);
             }
             seen = seen.max(at);
             let clean = sample.as_ref().is_some_and(|s| s.GetUINT32(&MFSampleExtension_CleanPoint) == Ok(1));

@@ -69,8 +69,8 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
         return Err(crate::movie::ENDS_BEFORE.into());
     }
     let first = if whole { 0 } else { key_place(file.as_deref_mut(), pictures, start) };
-    // Everything starts with the first picture.
-    let base = if whole { 0 } else { pictures.shown(&pictures.samples[first]) };
+    // Everything starts with the first picture. (Where that one comes later than the start, the sound before it isn't lost.)
+    let base = if whole { 0 } else { pictures.shown(&pictures.samples[first]).min(start) };
     let end = if end > start { end } else { i64::MAX };
     let mut parts = Vec::new();
     for t in tracks.iter().filter(|t| std::ptr::eq(*t, pictures) || t.sound) {
@@ -82,6 +82,9 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
         if !kept.is_empty() {
             parts.push(Part::new(t, kept, base));
         }
+    }
+    if parts.iter().all(|p| p.from.sound) {
+        return Err("There is no picture in that part.".into());
     }
     let holds = parts.iter().map(Part::holds).collect();
     let e = |e: std::io::Error| e.to_string();

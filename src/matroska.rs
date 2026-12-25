@@ -270,10 +270,12 @@ pub fn copy(from: &Path, to: &Path, start: f64, end: f64) -> Result<f64, String>
     if key >= until {
         return Err("There is no picture in that part.".into());
     }
+    // (Where the first picture comes later than the start, the sound before it isn't lost.)
+    let begin = key.min(start);
     let mut blocks = open()?;
     let made = File::create(to).map_err(|e| format!("Couldn't create the file: {e}"))?;
     let part = Part { out: BufWriter::new(made), at: 0, cluster: Vec::new(), time: 0, cues: Vec::new(), ends: End::new(&blocks) };
-    let steps = part.write(&mut blocks, from, (key, until)).map_err(|e| format!("Couldn't copy the video: {e}"))?;
+    let steps = part.write(&mut blocks, from, (begin, until)).map_err(|e| format!("Couldn't copy the video: {e}"))?;
     Ok(steps as f64 * step)
 }
 
@@ -459,6 +461,9 @@ mod tests {
         assert_eq!(all(&to).iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(), [(2, 0), (1, 50)]);
         assert_eq!(copy(&file, &to, 15., 0.), Ok(16.7));
         assert_eq!(copy(&file, &to, 0., 1.), Err("There is no picture in that part.".into()));
+        // The sound before a first picture that comes later than the start is kept.
+        copy(&file, &to, 0., 1.6).unwrap();
+        assert_eq!(all(&to).iter().map(|b| (b.0, b.1)).collect::<Vec<_>>(), [(1, 0), (2, 1500)]);
         // Pictures that are stored behind later sound.
         let ahead = [num(0xE7, 0), simple(block(2, 0, 0x80)), simple(block(1, 6000, 0x80)), simple(block(2, 500, 0))].concat();
         std::fs::write(&file, [el(HEADER, &el(0x4282, b"webm")), el(SEGMENT, &[info, tracks, el(CLUSTER, &ahead)].concat())].concat()).unwrap();

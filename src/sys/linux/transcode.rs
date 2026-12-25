@@ -56,8 +56,8 @@ struct Sounds<'a> {
 }
 
 impl Sounds<'_> {
-    /// Samples of the source from `first` on (48 kHz frames from its beginning). `base`: where the first
-    /// saved picture is in it (100 ns).
+    /// Samples of the source from `first` on (48 kHz frames from its beginning). `base`: where what's
+    /// saved begins in it (100 ns).
     fn put(&mut self, to: &mut Sink, base: i64, track: usize, first: u64, pcm: &[i16]) -> Answer<()> {
         let frame = |t: i64| (t.max(0) as u128 * u128::from(RATE) / 10_000_000) as u64;
         let base = frame(base);
@@ -131,8 +131,9 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
     drop(first);
     reader.jump(start)?;
     let frame = 10_000_000 / i64::from(fps);
-    // Where the first picture is in the source, and in what's saved.
-    let mut base: Option<(i64, i64)> = None;
+    // Where what's saved begins in the source, once there is a picture. (One that comes later is shown from there on,
+    // so that no sound before it is lost.)
+    let mut base = None;
     let mut last = 0i64;
     let mut held: Option<(Vec<u8>, i64)> = None;
     let mut shown: Shown<Rc<Picture>> = Shown::new(&parts);
@@ -147,7 +148,7 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
                 if end > start && at as i128 * 10_000_000 / i128::from(RATE) >= i128::from(end) {
                     reader.leave_sound(track);
                     heard[track] = false;
-                } else if let Some((b, _)) = base {
+                } else if let Some(b) = base {
                     sounds.put(&mut writer, b, track, at, &samples)?;
                 } else {
                     early.push((track, at, samples));
@@ -164,24 +165,24 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
         };
         // (Where the first part begins with a picture from before it, its sound begins there too.)
         if !edit.parts.is_empty() && picture.is_some() && base.is_none() && when + EDGE < parts[0].0 {
-            base = Some((parts[0].0, 0));
+            base = Some(parts[0].0);
         }
-        for (p, source, new) in shown.at(when, picture) {
+        for (p, _, new) in shown.at(when, picture) {
             edit.look.saved(new, long);
-            let b = base.get_or_insert((source, new)).1;
+            base.get_or_insert(parts[0].0);
             let (w, h, px) = p.pixels()?;
             let px = crate::gpu::cut(crate::gpu::fit(px, (w, h), all)?, all.0, part);
             let px = crate::gpu::stretched(px, (part.2, part.3), (ow, oh))?;
             // Each picture lasts until the next one. (Never back: some joined files start over.)
-            let mut t = (new - b).max(0);
+            let mut t = 0;
             if let Some((before, at)) = held.take() {
-                t = t.max(at + 1);
+                t = new.max(at + 1);
                 writer.write(&before, at, t - at)?;
             }
             held = Some((px, t));
-            last = last.max(t + if p.stays > 0 { p.stays } else { frame });
+            last = last.max(t.max(new) + if p.stays > 0 { p.stays } else { frame });
         }
-        if let Some((b, _)) = base {
+        if let Some(b) = base {
             for (track, at, samples) in early.drain(..) {
                 sounds.put(&mut writer, b, track, at, &samples)?;
             }
@@ -190,7 +191,7 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
             break;
         }
     }
-    last = edit.over(&parts, base.map_or(0, |b| b.1), last);
+    last = edit.over(&parts, last);
     if let Some((before, at)) = held.take() {
         writer.write(&before, at, (last - at).max(EDGE))?;
     }
@@ -312,5 +313,70 @@ mod tests {
             std::fs::remove_file(ends).unwrap();
             std::fs::remove_file(stays).unwrap();
         }
+    }
+
+    /// Sound that begins 14 seconds before the first picture: all of it is heard, and a copy, a part and a converted
+    /// video have all of it from their start on.
+    #[test]
+    #[cfg_attr(not(feature = "h264"), ignore = "It makes a video with H.264.")]
+    fn sound_before_a_late_first_picture_is_kept() {
+        use crate::playback::{play_for, Output, View};
+        let pictures: Vec<_> = (0..60).map(|n| (n as f64 / 10., 40 + n as u8 * 3)).collect();
+        let film = film("late", Codec::H264, &pictures, 6., 20, 0);
+        let mut tracks = crate::testvideos::stored(&film, &[]);
+        tracks[0].packets.iter_mut().for_each(|p| p.0 += 14_000);
+        let mkv = film.with_extension("mkv");
+        crate::testvideos::mkv(&mkv, &tracks);
+        let mp4 = crate::testvideos::temp("late");
+        trim(&mkv, &mp4, 0., 0.).unwrap();
+        let mut wrong = Vec::new();
+        // (When their first picture and their last sound come. A converted video shows the first one from its start on.)
+        let mut files = vec![("mkv", mkv.clone(), 14., 20.), ("its copy", mp4.clone(), 14., 20.)];
+        let part = crate::testvideos::temp("late");
+        trim(&mkv, &part, 2., 0.).unwrap();
+        files.push(("a copy from 2 s", part, 12., 18.));
+        for (name, format) in [("as MP4", Format::H264), ("as WebM", Format::Vp9)] {
+            let to = crate::testvideos::temp("late").with_extension(format.ext());
+            transcode(&mp4, &to, format.transcoder(1).unwrap(), 0, 0, 0, true, &Default::default()).unwrap();
+            files.push((name, to, 0., 20.));
+        }
+        let edit = Edit { parts: vec![(20_000_000, 200_000_000, 0)], ..Default::default() };
+        files.push(("edited from 2 s", export(&mp4, Format::H264, true, &edit).unwrap(), 0., 18.));
+        for (name, file, late, over) in &files {
+            let (shown, begins, ends, long) = seen(file);
+            let line = format!("{name}: pictures {:?} to {:?}, sound {begins:.2} to {ends:.2}, {long:.2} s", shown.first(), shown.last());
+            eprintln!("{line}");
+            if (shown[0].0 - late).abs() > 0.1 || begins > 0.1 || (ends - over).abs() > 0.1 || (shown[1].0 - over + 5.9).abs() > 0.1 {
+                wrong.push(line);
+            }
+            for (way, other) in [("here", false), ("the other reader", true)] {
+                let mut heard: Vec<(f64, f64)> = Vec::new();
+                let mut first = None;
+                let emit = |t: f64, out| {
+                    match out {
+                        Output::Picture { .. } => drop(first.get_or_insert(t)),
+                        Output::Sound(a) => {
+                            let end = t + a.samples.len() as f64 / f64::from(a.channels) / f64::from(a.rate);
+                            match heard.last_mut().filter(|h| (h.1 - t).abs() < 0.05) {
+                                Some(before) => before.1 = end,
+                                None => heard.push((t, end)),
+                            }
+                        }
+                        _ => {}
+                    }
+                    true
+                };
+                let view = View::default();
+                if other { crate::sys::linux::mf::play_for(&view, file, 0., emit) } else { play_for(&view, file, 0., emit) }.unwrap();
+                let line = format!("{name} played by {way}: first picture {first:?}, sound {heard:.2?}");
+                eprintln!("{line}");
+                if first.is_none_or(|t: f64| (t - late).abs() > 0.1) || heard.len() != 1 || heard[0].0 > 0.05 || heard[0].1 < long - 0.1 {
+                    wrong.push(line);
+                }
+            }
+        }
+        files.iter().for_each(|f| std::fs::remove_file(&f.1).unwrap());
+        std::fs::remove_file(film).unwrap();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

@@ -1112,11 +1112,12 @@ fn sound_in_parts_can_have_holes() {
             let key = video.read().unwrap().unwrap().1 as f64 / 1e7;
             let right = parts.iter().map(|p| p.1).rfind(|s| *s <= start).unwrap_or(parts[0].1);
             assert!((key - right).abs() < 0.001, "{parts:?} {start}: {key}");
-            // A trim begins with that picture, wherever the sound is read from.
+            // A trim begins with that picture, or at the start when that comes before the first one, wherever the
+            // sound is read from.
             let to = file.with_extension("trim.mp4");
             vidtools::trim(&file, &to, start, 4.9).unwrap();
             let long = mf::duration(&to).unwrap() as f64 / 1e7;
-            assert!((long - (4.9 - right)).abs() < 0.1, "{parts:?} {start}: {long}");
+            assert!((long - (4.9 - right.min(start))).abs() < 0.1, "{parts:?} {start}: {long}");
             std::fs::remove_file(to).unwrap();
         }
     }
