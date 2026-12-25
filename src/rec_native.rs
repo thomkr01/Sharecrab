@@ -292,15 +292,24 @@ pub struct NativeRec {
     pub encoder_name: String,
 }
 
-/// How many pictures an encoder wrote, and why it stopped early when it did.
-type Written = (u64, Option<String>);
+/// How many pictures an encoder wrote, why it stopped early when it did, and why some of the sound is missing.
+type Written = (u64, Option<String>, Option<String>);
+
+/// Writes the sound that has come. The pictures go on without a piece that fails, and the first reason is `lost`.
+fn write_sound(writer: &mf::Writer, came: &Receiver<crate::audio::Chunk>, lost: &mut Option<String>) {
+    for c in came.try_iter() {
+        if let Err(e) = writer.write_audio(c.track, c.start, &c.samples) {
+            lost.get_or_insert(e);
+        }
+    }
+}
 
 /// The end of a recording. One that broke off is still a recording up to there, when its file
 /// could be closed.
-fn written(result: Result<(), String>, closed: Result<Option<String>, String>, count: u64) -> Result<Written, String> {
+fn written(result: Result<(), String>, closed: Result<Option<String>, String>, count: u64, lost: Option<String>) -> Result<Written, String> {
     match (result, closed) {
-        (Ok(()), closed) => closed.map(|short| (count, short)),
-        (Err(why), Ok(_)) if count > 1 => Ok((count, Some(why))),
+        (Ok(()), closed) => closed.map(|short| (count, short, lost)),
+        (Err(why), Ok(_)) if count > 1 => Ok((count, Some(why), lost)),
         (Err(why), _) => Err(why),
     }
 }
@@ -310,6 +319,8 @@ pub struct Done {
     pub frames: u64,
     /// Why it stopped before it was asked to.
     pub cut: Option<String>,
+    /// Why some of its sound is missing.
+    pub silent: Option<String>,
     pub dropped: u64,
     /// Moments nothing in the area changed: no picture taken, nothing encoded.
     #[cfg(windows)]
@@ -344,13 +355,14 @@ impl NativeRec {
         if let Some(c) = self.capture.take() {
             let _ = c.join();
         }
-        let (frames, cut) = match self.encoder.take() {
+        let (frames, cut, silent) = match self.encoder.take() {
             Some(h) => h.join().unwrap_or_else(|_| Err("the recorder stopped unexpectedly".into()))?,
-            None => (0, None),
+            None => (0, None, None),
         };
         Ok(Done {
             frames,
             cut,
+            silent,
             dropped: self.dropped.load(Ordering::SeqCst),
             #[cfg(windows)]
             unchanged: self.unchanged.load(Ordering::SeqCst),
@@ -3769,14 +3781,12 @@ fn record_direct(
     let mut last_time: i64 = -1;
     let mut last_taken: Option<Instant> = None;
     let mut pending: Option<(windows::Win32::Media::MediaFoundation::IMFSample, i64)> = None;
-    let mut count = 0u64;
+    let (mut count, mut lost) = (0u64, None);
     let mut result: Result<(), String> = Ok(());
     let begun = Instant::now();
     while goes_on(&stop, last_time >= 0, begun) && result.is_ok() {
         pace.wait();
-        for c in sound_rx.try_iter() {
-            let _ = writer.write_audio(c.track, c.start, &c.samples);
-        }
+        write_sound(&writer, &sound_rx, &mut lost);
         if held(&clock, &stop, last_time >= 0) {
             // Right after the pause a fresh picture is taken.
             last_taken = None;
@@ -3829,16 +3839,14 @@ fn record_direct(
     if let Some(s) = sound {
         s.finish();
     }
-    for c in sound_rx.try_iter() {
-        let _ = writer.write_audio(c.track, c.start, &c.samples);
-    }
+    write_sound(&writer, &sound_rx, &mut lost);
     if let Some((p, pt)) = pending.take() {
         if result.is_ok() {
             result = writer.write_sample(&p, (end - pt).max(1));
             count += 1;
         }
     }
-    written(result, writer.end(), count)
+    written(result, writer.end(), count, lost)
 }
 
 /// The direct path's pictures: the screen (or a window), webcam, ring and pointer come together on
@@ -4210,7 +4218,7 @@ fn encode_mp4(
     };
     let _ = ready.send(Ok(writer.encoder_name()));
     let duration = 10_000_000 / fps as i64;
-    let mut count = 0u64;
+    let (mut count, mut lost) = (0u64, None);
     let mut result = Ok(());
     // Each picture is written once the next one (or the end) arrives, lasting exactly until
     // then: unchanged moments cost nothing and the video still shows them.
@@ -4224,9 +4232,7 @@ fn encode_mp4(
         let f = match frames.recv_timeout(Duration::from_millis(20)) {
             Ok(f) => f,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                for c in sound_rx.try_iter() {
-                    let _ = writer.write_audio(c.track, c.start, &c.samples);
-                }
+                write_sound(&writer, &sound_rx, &mut lost);
                 continue;
             }
             Err(_) => break,
@@ -4234,9 +4240,7 @@ fn encode_mp4(
         if let Some(start) = start_sound.take() {
             sound = Some(start());
         }
-        for c in sound_rx.try_iter() {
-            let _ = writer.write_audio(c.track, c.start, &c.samples);
-        }
+        write_sound(&writer, &sound_rx, &mut lost);
         if let Some(p) = pending.take() {
             if result.is_ok() {
                 result = writer.write(&p.px, p.time, (f.time - p.time).max(1));
@@ -4261,16 +4265,14 @@ fn encode_mp4(
     if let Some(s) = sound {
         s.finish();
     }
-    for c in sound_rx.try_iter() {
-        let _ = writer.write_audio(c.track, c.start, &c.samples);
-    }
+    write_sound(&writer, &sound_rx, &mut lost);
     if let Some(p) = pending.take() {
         if result.is_ok() {
             result = writer.write(&p.px, p.time, duration);
             count += 1;
         }
     }
-    written(result, writer.end(), count)
+    written(result, writer.end(), count, lost)
 }
 
 /// Pictures for a GIF, kept as they come; the GIF is written once its colours are known.
@@ -4310,13 +4312,33 @@ fn encode_gif(
         let _ = free.send(f.px);
     }
     if discard.load(Ordering::SeqCst) {
-        return Ok((0, None));
+        return Ok((0, None, None));
     }
     let n = rec.finish(out, end, dither).map_err(|e| cut.clone().unwrap_or(e))?;
     if let (Some(to), Ok(mut s)) = (exact, slot.lock()) {
         *s = std::thread::Builder::new().name("exact-copy".into()).spawn(move || rec.finish_exact(&to, end, &discard).map(|_| 0)).ok();
     }
-    Ok((n, cut))
+    Ok((n, cut, None))
+}
+
+#[cfg(test)]
+mod sound_tests {
+    /// Sound that can't be written is known when the recording ends.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lost_sound_is_told() {
+        use super::*;
+        // (A file there is no room for.)
+        let writer = mf::Writer::set_up(Path::new("/dev/full"), 64, 64, 10, 500, 1, mf::Setup { codec: crate::movie::Codec::Vp9 }).unwrap();
+        let (tx, came) = std::sync::mpsc::channel();
+        let noise = |n: u64| (0..96_000u64).map(|k| ((k * 7919 + n * 104_729) % 20_011) as i16).collect();
+        (0..20).for_each(|n| tx.send(crate::audio::Chunk { track: 0, start: n * 48_000, samples: noise(n) }).unwrap());
+        let mut lost = None;
+        (0..10).for_each(|n| _ = writer.write(&[90; 64 * 64 * 4], n * 20_000_000, 20_000_000));
+        write_sound(&writer, &came, &mut lost);
+        assert!(lost.is_some() && came.try_recv().is_err());
+        assert_eq!(written(Ok(()), Ok(None), 9, lost.clone()).unwrap(), (9, None, lost));
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -4488,7 +4510,7 @@ pub mod tests {
         }
         let done = encode_mp4(&out, w, h, 15, 2000, mf::OURS, frame_rx, free_tx, ready_tx, crate::audio::AudioPlan::default(), Default::default(), None);
         assert!(frame_tx.send(Frame { px: Vec::new(), time: 0 }).is_err(), "it goes on with nothing to write to");
-        assert_eq!(done, Ok((16, Some("frame too small".into()))));
+        assert_eq!(done, Ok((16, Some("frame too small".into()), None)));
         let mut n = 0;
         {
             let _s = mf::Session::start().unwrap();

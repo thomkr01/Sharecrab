@@ -256,6 +256,7 @@ pub fn stop(shared: Arc<Shared>, rec: Recording) -> std::thread::JoinHandle<()> 
             Ok(crate::rec_native::Done { cut: Some(why), .. }) => {
                 stopped.get_or_insert(why);
             }
+            Ok(crate::rec_native::Done { silent: Some(why), .. }) => shared.send(Event::Failed(format!("Some of the recording's sound is missing: {why}."))),
             Ok(d) if d.dropped > d.frames / 10 && d.dropped > 5 => shared.send(Event::Status(format!(
                 "{} frames were skipped because the encoder couldn't keep up; a lower frame rate or bitrate helps.",
                 d.dropped
