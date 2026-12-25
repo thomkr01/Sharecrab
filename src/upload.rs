@@ -453,6 +453,18 @@ pub mod tests {
         }
     }
 
+    /// Text with a JSON text in it, and so on for many layers, is an error or a value: it once ended the program.
+    #[test]
+    fn many_layers_of_json_are_read_or_refused() {
+        let mut text = String::from("1");
+        for _ in 0..400 {
+            let all = format!("{}{text}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
+            text = format!(r#"{{"$serde_json::private::RawValue":"{all}"}}"#);
+        }
+        assert!(import_sxcu(&text).is_err());
+        assert_eq!(fill("{json:url}", &text), None);
+    }
+
     #[test]
     fn sxcu_import() {
         let f = r#"{"Name":"Mine","RequestMethod":"POST","RequestURL":"https://x.test/up","Body":"MultipartFormData",
