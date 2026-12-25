@@ -39,6 +39,9 @@ pub struct Track {
 
 /// More than this is no index of a real file.
 const LARGEST: u64 = 256 << 20;
+/// More pictures and pieces of sound than any video has (10 hours at 144 a second and their sound are
+/// half as many). A few bytes can name four thousand million.
+const MOST_SAMPLES: usize = 1 << 24;
 
 struct Table<'a>(&'a [u8]);
 
@@ -76,7 +79,7 @@ fn plain_sound(entry: &[u8]) -> Option<u32> {
 /// So many moments of plain sound go in one piece.
 const TOGETHER: u32 = 2048;
 
-fn track(trak: &[u8], movie: u32) -> Option<Track> {
+fn track(trak: &[u8], movie: u32, room: &mut usize) -> Option<Track> {
     let tkhd = Table(inside(trak, b"tkhd")?);
     let id = tkhd.u32(if *tkhd.0.first()? == 1 { 20 } else { 12 })?;
     let seen = tkhd.0.get(if tkhd.0[0] == 1 { 52 } else { 40 }..)?.get(..44)?.to_vec();
@@ -95,7 +98,8 @@ fn track(trak: &[u8], movie: u32) -> Option<Track> {
         entries.push(entry.to_vec());
         kinds = rest;
     }
-    let samples = samples(table, sound.then(|| plain_sound(entries.first()?)).flatten()).unwrap_or_default();
+    let samples = samples(table, sound.then(|| plain_sound(entries.first()?)).flatten(), *room).unwrap_or_default();
+    *room -= samples.len();
     let (begins, waits) = edits(trak).unwrap_or_default();
     let waits = (i128::from(waits) * 10_000_000 / i128::from(movie.max(1))) as i64;
     (!entries.is_empty()).then_some(Track { id, sound, clock, entries, samples, begins, waits, seen })
@@ -117,7 +121,7 @@ fn edits(trak: &[u8]) -> Option<(i64, i64)> {
     None
 }
 
-fn samples(table: &[u8], plain: Option<u32>) -> Option<Vec<Sample>> {
+fn samples(table: &[u8], plain: Option<u32>, room: usize) -> Option<Vec<Sample>> {
     let places: Vec<u64> = match inside(table, b"stco") {
         Some(d) => Table(d).list::<1>().map(|[at]| at.into()).collect(),
         None => Table(inside(table, b"co64")?).list::<2>().map(|[a, b]| u64::from(a) << 32 | u64::from(b)).collect(),
@@ -144,6 +148,9 @@ fn samples(table: &[u8], plain: Option<u32>) -> Option<Vec<Sample>> {
         let kind = kind.saturating_sub(1).min(255) as u8;
         left -= here;
         while here > 0 {
+            if all.len() >= room {
+                return None;
+            }
             let many = plain.map_or(1, |_| TOGETHER.min(here));
             let size = match same {
                 Some(one) => one.checked_mul(many)?,
@@ -186,7 +193,7 @@ fn samples(table: &[u8], plain: Option<u32>) -> Option<Vec<Sample>> {
 type Usual = HashMap<u32, [u32; 3]>;
 
 /// The samples of one part of a file in parts, which begins at `start`.
-fn part(moof: &[u8], start: u64, usual: &Usual, tracks: &mut [Track]) -> Option<()> {
+fn part(moof: &[u8], start: u64, usual: &Usual, tracks: &mut [Track], room: &mut usize) -> Option<()> {
     for traf in boxes(moof).filter(|b| b.0 == b"traf").map(|b| b.1) {
         let head = Table(inside(traf, b"tfhd")?);
         let (flags, id) = (head.u32(0)?, head.u32(4)?);
@@ -228,9 +235,12 @@ fn part(moof: &[u8], start: u64, usual: &Usual, tracks: &mut [Track]) -> Option<
                 place = base.checked_add_signed((from as i32).into())?;
             }
             let first = next(flags & 4 != 0)?;
-            for n in 0..count {
-                let stays = next(flags & 0x100 != 0)?.unwrap_or(here[0]);
-                let size = next(flags & 0x200 != 0)?.unwrap_or(here[1]);
+            // (Plain sound that's stored moment by moment goes in pieces, as in `samples`.)
+            let together = if flags & 0xF00 == 0 && track.sound && track.entries.first().and_then(|e| plain_sound(e)) == Some(here[1]) { TOGETHER } else { 1 };
+            for n in (0..count).step_by(together as usize) {
+                let many = together.min(count - n);
+                let stays = next(flags & 0x100 != 0)?.unwrap_or(here[0]).checked_mul(many)?;
+                let size = next(flags & 0x200 != 0)?.unwrap_or(here[1]).checked_mul(many)?;
                 let own = next(flags & 0x400 != 0)?;
                 let moved = next(flags & 0x800 != 0)?.unwrap_or(0) as i32;
                 let how = own.or(first.filter(|_| n == 0)).unwrap_or(here[2]);
@@ -238,6 +248,7 @@ fn part(moof: &[u8], start: u64, usual: &Usual, tracks: &mut [Track]) -> Option<
                 if stays == 0 && size == 0 && flags & 0xF00 == 0 {
                     break;
                 }
+                *room = room.checked_sub(1)?;
                 track.samples.push(Sample { at: place, size, decoded, shown: decoded + i64::from(moved), stays, key: how & 0x1_0000 == 0, kind });
                 decoded += i64::from(stays);
                 place += u64::from(size);
@@ -252,6 +263,7 @@ pub fn read(file: &mut File) -> Option<Vec<Track>> {
     let length = file.metadata().ok()?.len();
     let mut tracks: Option<Vec<Track>> = None;
     let mut usual = Usual::new();
+    let mut room = MOST_SAMPLES;
     let mut at = 0;
     while at + 8 <= length {
         let mut head = [0u8; 16];
@@ -273,13 +285,13 @@ pub fn read(file: &mut File) -> Option<Vec<Track>> {
             file.take(size - read).read_to_end(&mut body).ok()?;
             if let Some(tracks) = &mut tracks {
                 // (A broken part: what's before it is still there.)
-                if part(&body, at, &usual, tracks).is_none() {
+                if part(&body, at, &usual, tracks, &mut room).is_none() {
                     break;
                 }
             } else if kind == b"moov" {
                 let head = Table(inside(&body, b"mvhd")?);
                 let movie = head.u32(if *head.0.first()? == 1 { 20 } else { 12 })?;
-                tracks = Some(boxes(&body).filter(|b| b.0 == b"trak").filter_map(|b| track(b.1, movie)).collect());
+                tracks = Some(boxes(&body).filter(|b| b.0 == b"trak").filter_map(|b| track(b.1, movie, &mut room)).collect());
                 let more = inside(&body, b"mvex");
                 for t in more.into_iter().flat_map(boxes).filter(|b| b.0 == b"trex").map(|b| Table(b.1)) {
                     usual.insert(t.u32(4)?, [t.u32(12)?, t.u32(16)?, t.u32(20)?]);
@@ -353,4 +365,48 @@ pub fn open(path: &Path) -> Option<(File, Vec<Track>)> {
     let mut file = File::open(path).ok()?;
     let tracks = read(&mut file)?;
     Some((file, tracks))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testvideos::{boxed, temp};
+
+    /// A few hundred bytes that name four thousand million pictures, in the tables and in a part.
+    #[test]
+    fn a_few_bytes_name_no_billions() {
+        let be = |n: &[u32]| n.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<u8>>();
+        let entry = boxed(b"avc1", &[0; 78]);
+        let file = temp("billions").with_extension("mp4");
+        let film = |kind: &[u8], entry: &[u8], tables: [Vec<u8>; 4], more: Vec<u8>, part: Vec<u8>| {
+            let table = boxed(b"stbl", &[boxed(b"stsd", &[be(&[0, 1]), entry.to_vec()].concat()), tables.concat()].concat());
+            let media = [boxed(b"mdhd", &be(&[0, 0, 0, 1000, 1000])), boxed(b"hdlr", &[&[0; 8], kind, &[0; 13]].concat()), boxed(b"minf", &table)].concat();
+            let trak = boxed(b"trak", &[boxed(b"tkhd", &[be(&[0, 0, 0, 1]), vec![0; 68]].concat()), boxed(b"mdia", &media)].concat());
+            let moov = boxed(b"moov", &[boxed(b"mvhd", &be(&[0, 0, 0, 1000, 1000])), trak, more].concat());
+            std::fs::write(&file, [boxed(b"ftyp", b"isom"), moov, part].concat()).unwrap();
+            super::open(&file).unwrap().1.remove(0).samples
+        };
+        let of = |tables, more, part| film(b"vide", &entry, tables, more, part).len();
+        let tables = |places: &[u32], runs: &[u32], sizes: &[u32], times: &[u32]| [boxed(b"stco", &be(places)), boxed(b"stsc", &be(runs)), boxed(b"stsz", &be(sizes)), boxed(b"stts", &be(times))];
+        let n = u32::MAX;
+        assert!(of(tables(&[0, 1, 0], &[0, 1, 1, n, 1], &[0, 1, n], &[0, 1, n, 1]), Vec::new(), Vec::new()) <= super::MOST_SAMPLES);
+        let usual = boxed(b"mvex", &boxed(b"trex", &be(&[0, 1, 1, 1, 1, 0])));
+        let part = boxed(b"moof", &boxed(b"traf", &[boxed(b"tfhd", &be(&[0, 1])), boxed(b"trun", &be(&[0, n]))].concat()));
+        let none = || tables(&[0, 0], &[0, 0], &[0, 0, 0], &[0, 0]);
+        assert!(of(none(), usual, part) <= super::MOST_SAMPLES);
+
+        // An hour of plain sound in a part, where each moment counts as one, is all there.
+        let hour = 3600 * 48_000;
+        let entry = boxed(b"sowt", &[&[0; 16][..], &[0, 2, 0, 16], &[0; 8]].concat());
+        let usual = boxed(b"mvex", &boxed(b"trex", &be(&[0, 1, 1, 1, 4, 0])));
+        let part = boxed(b"moof", &boxed(b"traf", &[boxed(b"tfhd", &be(&[0, 1])), boxed(b"trun", &be(&[0, hour]))].concat()));
+        let sound = film(b"soun", &entry, none(), usual, part);
+        // Packets of 1024 moments stay what they are, so that a trim can end between them.
+        let usual = boxed(b"mvex", &boxed(b"trex", &be(&[0, 1, 1, 1024, 4096, 0])));
+        let part = boxed(b"moof", &boxed(b"traf", &[boxed(b"tfhd", &be(&[0, 1])), boxed(b"trun", &be(&[0, 47]))].concat()));
+        let packets = film(b"soun", &entry, none(), usual, part);
+        assert!(packets.len() == 47 && packets.iter().all(|s| (s.stays, s.size) == (1024, 4096)));
+        assert_eq!(sound.iter().map(|s| (u64::from(s.stays), u64::from(s.size))).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)), (u64::from(hour), u64::from(hour) * 4));
+        assert!(sound.len() < 100_000);
+        std::fs::remove_file(file).unwrap();
+    }
 }
