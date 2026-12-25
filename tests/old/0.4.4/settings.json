@@ -1,0 +1,325 @@
+{
+  "dark_theme": false,
+  "colour_theme": "custom",
+  "custom_theme": "{\"dark\":{\"accent\":\"#4A72A4\",\"bg\":\"#C5ED1F\",\"button\":\"#B2DA0C\",\"button_hover\":\"#6F97C9\",\"edge\":\"#3D6597\",\"field\":\"#7AA2D4\",\"hover\":\"#BCE416\",\"icons\":[\"#8090A0\",\"#8490A0\",\"#8890A0\",\"#8C90A0\",\"#9090A0\"],\"panel\":\"#84ACDE\",\"sep\":\"#DE0638\",\"text\":\"#ADD507\",\"tile\":\"#2E5688\",\"tile_hover\":\"#EB1345\",\"weak\":\"#F82052\",\"window\":\"#7098CA\"},\"light\":{\"accent\":\"#DA0234\",\"bg\":\"#557DAF\",\"button\":\"#426A9C\",\"button_hover\":\"#FF2759\",\"edge\":\"#CDF527\",\"field\":\"#EA1244\",\"hover\":\"#2C5486\",\"icons\":[\"#1090A0\",\"#1490A0\",\"#1890A0\",\"#1C90A0\",\"#2090A0\"],\"panel\":\"#F41C4E\",\"sep\":\"#4E76A8\",\"text\":\"#3D6597\",\"tile\":\"#BEE618\",\"tile_hover\":\"#7BA3D5\",\"weak\":\"#88B0E2\",\"window\":\"#00285A\"},\"logo\":\"lagoon\",\"name\":\"Made-up theme\"}",
+  "saved_themes": [
+    "{\"dark\":{\"accent\":\"#4A72A4\",\"bg\":\"#C5ED1F\",\"button\":\"#B2DA0C\",\"button_hover\":\"#6F97C9\",\"edge\":\"#3D6597\",\"field\":\"#7AA2D4\",\"hover\":\"#BCE416\",\"icons\":[\"#8090A0\",\"#8490A0\",\"#8890A0\",\"#8C90A0\",\"#9090A0\"],\"panel\":\"#84ACDE\",\"sep\":\"#DE0638\",\"text\":\"#ADD507\",\"tile\":\"#2E5688\",\"tile_hover\":\"#EB1345\",\"weak\":\"#F82052\",\"window\":\"#7098CA\"},\"light\":{\"accent\":\"#DA0234\",\"bg\":\"#557DAF\",\"button\":\"#426A9C\",\"button_hover\":\"#FF2759\",\"edge\":\"#CDF527\",\"field\":\"#EA1244\",\"hover\":\"#2C5486\",\"icons\":[\"#1090A0\",\"#1490A0\",\"#1890A0\",\"#1C90A0\",\"#2090A0\"],\"panel\":\"#F41C4E\",\"sep\":\"#4E76A8\",\"text\":\"#3D6597\",\"tile\":\"#BEE618\",\"tile_hover\":\"#7BA3D5\",\"weak\":\"#88B0E2\",\"window\":\"#00285A\"},\"logo\":\"lagoon\",\"name\":\"Made-up theme\"}",
+    "{\"dark\":{\"accent\":\"#4A72A4\",\"bg\":\"#C5ED1F\",\"button\":\"#B2DA0C\",\"button_hover\":\"#6F97C9\",\"edge\":\"#3D6597\",\"field\":\"#7AA2D4\",\"hover\":\"#BCE416\",\"icons\":[\"#8090A0\",\"#8490A0\",\"#8890A0\",\"#8C90A0\",\"#9090A0\"],\"panel\":\"#84ACDE\",\"sep\":\"#DE0638\",\"text\":\"#ADD507\",\"tile\":\"#2E5688\",\"tile_hover\":\"#EB1345\",\"weak\":\"#F82052\",\"window\":\"#7098CA\"},\"light\":{\"accent\":\"#DA0234\",\"bg\":\"#557DAF\",\"button\":\"#426A9C\",\"button_hover\":\"#FF2759\",\"edge\":\"#CDF527\",\"field\":\"#EA1244\",\"hover\":\"#2C5486\",\"icons\":[\"#1090A0\",\"#1490A0\",\"#1890A0\",\"#1C90A0\",\"#2090A0\"],\"panel\":\"#F41C4E\",\"sep\":\"#4E76A8\",\"text\":\"#3D6597\",\"tile\":\"#BEE618\",\"tile_hover\":\"#7BA3D5\",\"weak\":\"#88B0E2\",\"window\":\"#00285A\"},\"logo_picture\":\"iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAACYUlEQVR42u3UMQEAAAQAQXEkFkwhCmjghivww0dWD/BTiAAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAYABiAAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAYABiAAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAYABCAEGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAYABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABAAYAGABgAIABgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAEABgAYAGAAgAGAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQAGABgAYACAAQCXBR3TJmLN0QY6AAAAAElFTkSuQmCC\",\"name\":\"Made-up night\"}"
+  ],
+  "gradients": false,
+  "colour_blind": true,
+  "close_to_tray": false,
+  "show_notification": false,
+  "toast_preview": false,
+  "internal_viewer": true,
+  "start_in_tray": false,
+  "editor_guides": false,
+  "editor_recent_colors": [
+    [
+      255,
+      0,
+      0,
+      255
+    ],
+    [
+      0,
+      128,
+      0,
+      128
+    ]
+  ],
+  "editor_favorite_colors": [
+    [
+      1,
+      2,
+      3,
+      4
+    ]
+  ],
+  "screenshots_folder": "D:\\Made-up\\Shots",
+  "subfolder_pattern": "%y/%mo",
+  "name_pattern": "%y-%mo-%d_%ra{4}",
+  "name_pattern_window": "%t_%ra{6}",
+  "image_format": "Jpeg",
+  "jpeg_quality": 77,
+  "auto_jpeg": true,
+  "fast_png": true,
+  "lossless_default_applied": true,
+  "text_hotkey_added": true,
+  "auto_jpeg_kb": 4096,
+  "auto_jpeg_quality": true,
+  "show_cursor": false,
+  "capture_delay_secs": 2.5,
+  "copy_image": false,
+  "save_image": false,
+  "upload_image": true,
+  "copy_file_path": true,
+  "open_folder": true,
+  "open_editor": true,
+  "pin_to_screen": true,
+  "save_as_dialog": true,
+  "copy_file": true,
+  "play_sound": false,
+  "copy_url": false,
+  "open_url": true,
+  "shorten_url": true,
+  "show_qr": true,
+  "auto_capture_secs": 90,
+  "auto_capture_last_region": true,
+  "record_mic": "made-up record_mic",
+  "record_desktop_audio": true,
+  "audio_wav_files": true,
+  "mic_volume": 80,
+  "desktop_volume": 120,
+  "webcam": true,
+  "webcam_device": "made-up webcam_device",
+  "webcam_corner": "TopLeft",
+  "webcam_round": true,
+  "webcam_width": 25,
+  "webcam_margin": 32,
+  "webcam_mirror": true,
+  "exact_copy": true,
+  "exact_copy_default_off": true,
+  "hdr_mode": "Exact",
+  "record_bar": false,
+  "record_delay_secs": 3,
+  "record_length_secs": 45,
+  "stats_pinned": [
+    "made-up-chart",
+    "another"
+  ],
+  "stats_hidden": [
+    "a-hidden-one"
+  ],
+  "stats_columns": 3,
+  "hotkeys": [
+    {
+      "action": "Region",
+      "ctrl": true,
+      "alt": true,
+      "shift": false,
+      "win": false,
+      "key": 82
+    },
+    {
+      "action": "RecordGif",
+      "ctrl": false,
+      "alt": false,
+      "shift": false,
+      "win": true,
+      "key": 71
+    },
+    {
+      "action": "Ruler",
+      "ctrl": false,
+      "alt": false,
+      "shift": false,
+      "win": false,
+      "key": 0
+    }
+  ],
+  "service": "Custom",
+  "imgur_client_id": "made-up imgur_client_id",
+  "imgur_unofficial": true,
+  "catbox_userhash": "made-up catbox_userhash",
+  "litterbox_time": "72h",
+  "uploader": {
+    "enabled": true,
+    "name": "first one",
+    "request_url": "https://example.com/first-one",
+    "file_form_name": "upload",
+    "headers": [
+      [
+        "Authorization",
+        "Bearer not-a-real-token"
+      ]
+    ],
+    "arguments": [
+      [
+        "folder",
+        "made-up"
+      ],
+      [
+        "public",
+        "1"
+      ]
+    ],
+    "url_template": "{json:data.link}",
+    "delete_template": "{json:data.delete}"
+  },
+  "custom_uploaders": [
+    {
+      "enabled": true,
+      "name": "first one",
+      "request_url": "https://example.com/first-one",
+      "file_form_name": "upload",
+      "headers": [
+        [
+          "Authorization",
+          "Bearer not-a-real-token"
+        ]
+      ],
+      "arguments": [
+        [
+          "folder",
+          "made-up"
+        ],
+        [
+          "public",
+          "1"
+        ]
+      ],
+      "url_template": "{json:data.link}",
+      "delete_template": "{json:data.delete}"
+    },
+    {
+      "enabled": false,
+      "name": "second one",
+      "request_url": "https://example.com/second-one",
+      "file_form_name": "upload",
+      "headers": [
+        [
+          "Authorization",
+          "Bearer not-a-real-token"
+        ]
+      ],
+      "arguments": [
+        [
+          "folder",
+          "made-up"
+        ],
+        [
+          "public",
+          "1"
+        ]
+      ],
+      "url_template": "{json:data.link}",
+      "delete_template": "{json:data.delete}"
+    }
+  ],
+  "vgyme_user_key": "made-up vgyme_user_key",
+  "dropbox_app_key": "made-up dropbox_app_key",
+  "onedrive_client_id": "made-up onedrive_client_id",
+  "gdrive_client_id": "made-up gdrive_client_id",
+  "gdrive_client_secret": "made-up gdrive_client_secret",
+  "sharex_import_asked": true,
+  "backup_cleanup": true,
+  "backup_keep": 7,
+  "never_leave_fullscreen": false,
+  "autostart_listed": true,
+  "print_screen_claimed": true,
+  "admin_keys": false,
+  "admin_keys_asked": true,
+  "ffmpeg_path": "made-up ffmpeg_path",
+  "record_fps": 60,
+  "gif_fps": 20,
+  "gif_stats_mode": "made-up gif_stats_mode",
+  "gif_dither": "made-up gif_dither",
+  "gif_bayer_scale": 4,
+  "record_crf": 23,
+  "record_preset": "made-up record_preset",
+  "video_codec": "libx265",
+  "record_use_bitrate": true,
+  "record_bitrate_kbps": 4500,
+  "record_cursor": false,
+  "recorder_native": false,
+  "native_bitrate_kbps": 12000,
+  "auto_bitrate": false,
+  "video_quality": 2,
+  "sharp_gallery": true,
+  "shrink_png": false,
+  "bitrate_restored": true,
+  "ocr_language": "made-up ocr_language",
+  "ocr_scale": 1.5,
+  "ocr_single_line": true,
+  "ocr_auto_copy": true,
+  "last_region": [
+    10,
+    20,
+    300,
+    400
+  ],
+  "custom_region": [
+    -1920,
+    0,
+    1280,
+    720
+  ],
+  "ai_endpoint": "https://example.com/v1/chat/completions",
+  "ai_model": "made-up ai_model",
+  "ai_prompt": "made-up ai_prompt",
+  "toolbar_actions": [
+    "Ocr",
+    "Region",
+    "VideoConverter"
+  ],
+  "toolbar_open": true,
+  "toolbar_place": [
+    40,
+    -50
+  ],
+  "bg_model": "made-up bg_model",
+  "bg_gpu": false,
+  "window_transparent": true,
+  "record_highlight": true,
+  "scroll_yourself": true,
+  "save_thumbnail": true,
+  "thumbnail_width": 320,
+  "quick_task_menu": true,
+  "after_capture_window": true,
+  "beautify_image": true,
+  "add_effects": true,
+  "print_image": true,
+  "run_actions": true,
+  "copy_folder_path": true,
+  "analyze_image": true,
+  "scan_qr": true,
+  "do_ocr": true,
+  "before_upload_window": true,
+  "delete_after_upload": true,
+  "beautify_pad": 24,
+  "beautify_radius": 9.5,
+  "beautify_colours": [
+    [
+      1,
+      2,
+      3
+    ],
+    [
+      250,
+      251,
+      252
+    ]
+  ],
+  "effect": 2,
+  "effect_strength": 40.5,
+  "actions": [
+    {
+      "name": "Made-up tool",
+      "program": "C:\\Made-up\\tool.exe",
+      "args": "--open \"%input\"",
+      "enabled": true,
+      "hidden": true
+    }
+  ],
+  "after_upload_window": true,
+  "share_url": true,
+  "share_service": "Reddit",
+  "share_custom": "made-up share_custom",
+  "pushbullet_token": "made-up pushbullet_token",
+  "auto_check_update": false,
+  "check_prerelease": true,
+  "auto_download_update": true,
+  "auto_install_update": false,
+  "update_installed": "0.0.1",
+  "after_update_window": [
+    1.0,
+    2.0,
+    800.0,
+    600.0,
+    1.0
+  ],
+  "update_repo": "example/made-up",
+  "disable_logging": true,
+  "told_about_tray": true
+}

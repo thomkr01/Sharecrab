@@ -1,0 +1,5 @@
+{"id":1,"kind":"Image","path":"C:\\Made-up\\Shots\\one.png","unix":1700000001,"url":"https://example.com/one.png","source":"Region","width":800,"height":600,"bytes":12345}
+{"id":2,"kind":"Video","path":"C:\\Made-up\\Shots\\two é中.mp4","unix":1700000002,"url":"https://example.com/two-b.mp4","uploads":[["https://example.com/two-a.mp4","made-up-delete-key"],["https://example.com/two-b.mp4",""]]}
+{"id":3,"kind":"Gif","path":"C:\\Made-up\\Shots\\three.gif","unix":1700000003}
+{"id":4,"kind":"File","path":"C:\\Made-up\\Shots\\four.txt","unix":1700000004}
+{"id":5,"kind":"File","path":"C:\\Made-up\\Shots\\five.zip","unix":1700000005,"url":"https://example.com/five.zip","source":"Upload"}

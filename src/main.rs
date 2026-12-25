@@ -106,6 +106,8 @@ mod newer;
 mod photos;
 mod nav;
 mod ocr;
+#[cfg(test)]
+mod oldfiles;
 mod overlays;
 mod rec_native;
 mod replay;

@@ -1,0 +1,17 @@
+{
+  "name": "Made-up glass",
+  "glass": {
+    "blur": 33,
+    "opacity": 44,
+    "tint_strength": 25,
+    "bend": 66,
+    "rim": 40,
+    "corners": 12,
+    "even": 15,
+    "grain": 5,
+    "saturation": 70,
+    "edge": 30,
+    "tint": "#123456",
+    "kind": "layered"
+  }
+}

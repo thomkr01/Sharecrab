@@ -1,0 +1,50 @@
+{
+  "name": "Made-up theme",
+  "dark": {
+    "bg": "#C5ED1F",
+    "panel": "#84ACDE",
+    "tile": "#2E5688",
+    "tile_hover": "#EB1345",
+    "hover": "#BCE416",
+    "sep": "#DE0638",
+    "edge": "#3D6597",
+    "field": "#7AA2D4",
+    "button": "#B2DA0C",
+    "button_hover": "#6F97C9",
+    "window": "#7098CA",
+    "text": "#ADD507",
+    "weak": "#F82052",
+    "accent": "#4A72A4",
+    "icons": [
+      "#8090A0",
+      "#8490A0",
+      "#8890A0",
+      "#8C90A0",
+      "#9090A0"
+    ]
+  },
+  "light": {
+    "bg": "#557DAF",
+    "panel": "#F41C4E",
+    "tile": "#BEE618",
+    "tile_hover": "#7BA3D5",
+    "hover": "#2C5486",
+    "sep": "#4E76A8",
+    "edge": "#CDF527",
+    "field": "#EA1244",
+    "button": "#426A9C",
+    "button_hover": "#FF2759",
+    "window": "#00285A",
+    "text": "#3D6597",
+    "weak": "#88B0E2",
+    "accent": "#DA0234",
+    "icons": [
+      "#1090A0",
+      "#1490A0",
+      "#1890A0",
+      "#1C90A0",
+      "#2090A0"
+    ]
+  },
+  "logo": "lagoon"
+}
