@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// A short camera-shutter click made in code (no sound file shipped), played without waiting.
 pub fn play_capture_sound() {
     static CLICK: std::sync::OnceLock<Vec<i16>> = std::sync::OnceLock::new();
-    crate::sys::pc::play(CLICK.get_or_init(shutter), RATE);
+    crate::os::pc::play(CLICK.get_or_init(shutter), RATE);
 }
 
 const RATE: u32 = 44_100;
@@ -54,7 +54,7 @@ pub fn qr_image(text: &str, module_px: u32) -> Result<RgbaImage, String> {
 /// Every QR code found in a picture. Another program looks for them (`--read-qr`): the library stops on some
 /// pictures that only look like a code, and that doesn't stop Sharecrab.
 pub fn qr_read(img: &RgbaImage) -> Vec<String> {
-    crate::sys::files::own_program().map(|exe| read_by(std::process::Command::new(exe).arg("--read-qr"), img)).unwrap_or_default()
+    crate::os::files::own_program().map(|exe| read_by(std::process::Command::new(exe).arg("--read-qr"), img)).unwrap_or_default()
 }
 
 /// A capture waits for it.
@@ -131,7 +131,7 @@ pub fn shorten(url: &str) -> Result<String, String> {
 }
 
 fn temp_dir() -> PathBuf {
-    let d = crate::sys::files::working_folder().join("Sharecrab");
+    let d = crate::os::files::working_folder().join("Sharecrab");
     let _ = std::fs::create_dir_all(&d);
     d
 }

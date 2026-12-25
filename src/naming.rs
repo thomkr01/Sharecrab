@@ -215,7 +215,7 @@ pub fn named(dir: &Path, base: &str, after: &str, ext: &str) -> PathBuf {
     let dot = if ext.is_empty() { "" } else { "." };
     loop {
         let name = format!("{base}{after}{dot}{ext}");
-        if crate::sys::files::takes_name(dir, name.as_ref()) || base.pop().is_none() {
+        if crate::os::files::takes_name(dir, name.as_ref()) || base.pop().is_none() {
             return dir.join(name);
         }
     }
@@ -231,7 +231,7 @@ pub fn with_room(dir: &Path, base: &str) -> String {
 /// `file`, by a shorter name when its drive doesn't take the one it has.
 pub fn fitting(file: &Path) -> PathBuf {
     let (dir, part) = (file.parent().unwrap_or(Path::new("")), |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned());
-    match crate::sys::files::takes_name(dir, file.file_name().unwrap_or_default()) {
+    match crate::os::files::takes_name(dir, file.file_name().unwrap_or_default()) {
         true => file.into(),
         false => named(dir, &part(file.file_stem()), "", &part(file.extension())),
     }

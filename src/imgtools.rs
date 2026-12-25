@@ -90,7 +90,7 @@ pub fn beside(src: &Path, what: &str, ext: &str) -> PathBuf {
 /// Make a file beside `src`, named after it and `what`: `make` gets a place for it. It's beside `src`
 /// only when it's whole, also when Sharecrab ends in the middle, and not when `look` is to stop.
 pub fn make_beside<T>(src: &Path, what: &str, ext: &str, look: &crate::movie::Look, make: impl FnOnce(&Path) -> Result<T, String>) -> Result<(PathBuf, T), String> {
-    let made = crate::sys::files::working_folder().join(format!("{MADE}{:x}.{ext}", crate::naming::random_u64()));
+    let made = crate::os::files::working_folder().join(format!("{MADE}{:x}.{ext}", crate::naming::random_u64()));
     // (A file on another drive can't be renamed to it. It's copied under this name first.)
     let near = src.with_file_name(made.with_extension("tmp").file_name().unwrap_or_default());
     let place = |file: &Path| {

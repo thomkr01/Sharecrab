@@ -170,7 +170,7 @@ impl Pane {
 pub fn missing() -> Option<&'static str> {
     use windows_sys::Win32::UI::{Accessibility::HIGHCONTRASTW, WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST}};
     // Windows leaves a window out of the pictures of its screen from version 24H2.
-    if crate::sys::pc::windows_build() < 26100 {
+    if crate::os::pc::windows_build() < 26100 {
         return Some("It needs Windows 11, version 24H2 or later.");
     }
     let mut c: HIGHCONTRASTW = unsafe { std::mem::zeroed() };

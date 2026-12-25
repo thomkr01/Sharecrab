@@ -709,9 +709,9 @@ pub(crate) mod playback {
     //! Content probing, track selection and decoding. The output sink supplies the
     //! clock and device, keeping the codecs independent of the window and OS.
     use crate::gpu::Yuv;
-    pub use crate::sys::card::Card;
+    pub use crate::os::card::Card;
     #[cfg(windows)]
-    pub use crate::sys::card::Surface;
+    pub use crate::os::card::Surface;
     use rusty_h264_decoder::{Decoder16, StreamDecoder, StreamInfo, YuvFrame, YuvFrame16};
     use std::{collections::VecDeque, path::Path};
     use symphonia::core::{
@@ -1681,7 +1681,7 @@ pub(crate) mod playback {
                     shown("played", &file, &View::default(), size, false);
                     shown("played by Windows", &file, &View::default(), size, true);
                     shown("made smaller", &file, &View::new(None, Room::of(200., 200.)), size, true);
-                    shown("on the card", &file, &View::new(mf::shared_device().and_then(crate::sys::card::shared), Room::default()), size, true);
+                    shown("on the card", &file, &View::new(mf::shared_device().and_then(crate::os::card::shared), Room::default()), size, true);
                     mf::play_soft(&file, |_, out| {
                         if let Output::Picture { width, height, bgra, .. } = out {
                             assert_eq!((width, height), size);

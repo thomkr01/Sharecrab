@@ -42,7 +42,7 @@ pub fn later(shared: &Arc<Shared>, id: u64, path: &Path) {
         let (tx, rx) = std::sync::mpsc::channel::<(u64, PathBuf)>();
         let (shared, again) = (shared.clone(), tx.clone());
         let _ = std::thread::Builder::new().name("squeeze".into()).spawn(move || {
-            crate::sys::pc::step_back();
+            crate::os::pc::step_back();
             for (id, path) in rx {
                 // Let pasting and uploading go first; never compete with a game.
                 std::thread::sleep(Duration::from_secs(3));

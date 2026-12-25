@@ -38,7 +38,7 @@ struct Other {
 
 impl Other {
     fn start() -> std::io::Result<Other> {
-        let mut process = Command::new(crate::sys::files::own_program()?).arg("--read-text").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut process = Command::new(crate::os::files::own_program()?).arg("--read-text").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
         let (Some(paths), Some(out)) = (process.stdin.take(), process.stdout.take()) else { return Err(std::io::ErrorKind::BrokenPipe.into()) };
         let (send, answers) = std::sync::mpsc::channel();
         // (Its own thread, so that waiting for an answer can be broken off. It ends with the process.)
@@ -87,7 +87,7 @@ pub fn once(img: &image::RgbaImage, larger: f32) -> Answer {
     use std::os::fd::AsRawFd;
     let folder = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
     let path = folder.join(format!("sharecrab-text-{:016x}.bmp", crate::naming::random_u64()));
-    let file = crate::sys::files::create_private(&path).and_then(|file| std::fs::remove_file(&path).map(|()| file)).map_err(|e| e.to_string())?;
+    let file = crate::os::files::create_private(&path).and_then(|file| std::fs::remove_file(&path).map(|()| file)).map_err(|e| e.to_string())?;
     img.write_to(&mut std::io::BufWriter::new(&file), image::ImageFormat::Bmp).map_err(|e| e.to_string())?;
     let ask = Ask { path: format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd()), to_see: Some(larger) };
     let answer = Other::start().map_err(|e| e.to_string())?.read(&ask, || true);
@@ -211,7 +211,7 @@ pub fn work(index: &Index, wake: &Receiver<()>, may: impl Fn(&Item) -> bool, tol
 /// waits until the PC has mains power.
 pub fn good_moment(item: &Item) -> bool {
     let new = crate::naming::unix_time().saturating_sub(item.unix) < 600;
-    crate::gamecap::fullscreen_foreground().is_none() && !crate::native::recording() && (new || !crate::sys::pc::on_battery())
+    crate::gamecap::fullscreen_foreground().is_none() && !crate::native::recording() && (new || !crate::os::pc::on_battery())
 }
 
 /// For the check of a finished program: does it read its test picture?
@@ -234,7 +234,7 @@ pub fn serve() {
         // (Without memory left it ends in a way that is reported all the same: without the text.)
         let _ = WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP);
     }
-    crate::sys::pc::step_back_whole();
+    crate::os::pc::step_back_whole();
     let (send, asks) = std::sync::mpsc::channel::<Ask>();
     std::thread::spawn(move || {
         let reader = Reader::new();

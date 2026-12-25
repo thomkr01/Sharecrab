@@ -68,8 +68,8 @@ pub fn keep(data: &Path, video: &Path, cuts: &State) {
 
 /// The cuts that were kept for a video. They are the editor's from now on.
 pub fn take(data: &Path, video: &Path) -> Option<State> {
-    let name = crate::tasks::one_name(video);
-    let (file, kept) = all(data).find(|(_, k)| crate::tasks::one_name(&k.video) == name)?;
+    let name = crate::os::files::one_name(video);
+    let (file, kept) = all(data).find(|(_, k)| crate::os::files::one_name(&k.video) == name)?;
     // (On a drive that isn't there now: kept until it is.)
     let fits = kept.fits()?;
     let _ = std::fs::remove_file(file);

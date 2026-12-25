@@ -77,7 +77,7 @@ impl Index {
     pub fn new() -> Index {
         // The installed copy and the test build share it, as they share the history.
         // (Tests keep away from the person's own.)
-        let dir = crate::sys::files::local_folder().filter(|_| !cfg!(test)).unwrap_or_else(|| std::env::temp_dir().join("Sharecrab"));
+        let dir = crate::os::files::local_folder().filter(|_| !cfg!(test)).unwrap_or_else(|| std::env::temp_dir().join("Sharecrab"));
         let history = crate::history::path();
         Index { file: dir.join("text.jsonl"), away: history.starts_with(std::env::temp_dir()), history }
     }
@@ -248,7 +248,7 @@ impl Index {
             .iter()
             .filter_map(|i| match time(Path::new(&i.path)) {
                 Ok(t) => Some((i.id, Some(t))),
-                Err(e) if e.kind() == ErrorKind::NotFound && crate::sys::files::drive_there(Path::new(&i.path)) => None,
+                Err(e) if e.kind() == ErrorKind::NotFound && crate::os::files::drive_there(Path::new(&i.path)) => None,
                 Err(_) => Some((i.id, None)),
             })
             .collect();
@@ -422,7 +422,7 @@ fn ids(items: &[Item], paths: &[&Path]) -> HashSet<u64> {
 }
 
 fn key(path: &str) -> String {
-    crate::tasks::one_name(Path::new(path))
+    crate::os::files::one_name(Path::new(path))
 }
 
 fn same(a: &str, b: &str) -> bool {

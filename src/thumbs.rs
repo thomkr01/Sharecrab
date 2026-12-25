@@ -283,7 +283,7 @@ impl Thumbs {
 
     /// The person may have installed what was missing for these.
     pub fn try_photos_again(&mut self) {
-        let again = |t: &Thumb| matches!(t, Thumb::Failed(why) if crate::sys::photos::needs_a_part(why));
+        let again = |t: &Thumb| matches!(t, Thumb::Failed(why) if crate::os::photos::needs_a_part(why));
         self.map.retain(|_, t| !again(t));
         self.order.retain(|key| self.map.contains_key(key));
     }
