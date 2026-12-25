@@ -283,6 +283,17 @@ pub fn asked_action(args: &[String]) -> Option<Action> {
     COMMANDS.iter().find(|c| c.0 == asked).map(|c| c.1)
 }
 
+/// What to say when no command has this word: nothing would come of it.
+pub fn unknown_word(args: &[String]) -> Option<String> {
+    let at = args.iter().position(|a| by_key(std::slice::from_ref(a)))?;
+    if asked_action(args).is_some() {
+        return None;
+    }
+    let words: Vec<_> = COMMANDS.iter().map(|c| c.0.split(' ').skip(1)).filter_map(|mut c| (c.next()? == args[at]).then(|| c.next())?).collect();
+    let wrong = args.get(at + 1).map(|a| format!(", not \u{201C}{a}\u{201D}")).unwrap_or_default();
+    Some(format!("{} takes one of these{wrong}: {}.", args[at], words.join(", ")))
+}
+
 pub struct Alone {
     _until_dropped: Option<std::fs::File>,
 }
@@ -1227,8 +1238,30 @@ mod tests {
         assert!(asked_action(&args("--capture")) == Some(Action::Region));
         assert!(asked_action(&args("--capture nothing")).is_none());
         assert!(asked_action(&args("--minimized")).is_none());
-        // (Here no desktop runs that could do it, and `own_action` says so.)
+        // A word that is wrong or missing is said, with the right ones.
+        for known in ["--capture region", "--capture", "--pin", "--window on-top", "--minimized", "--edit a.png"] {
+            assert_eq!(unknown_word(&args(known)), None, "{known}");
+        }
+        assert_eq!(unknown_word(&args("--window ontop")).unwrap(), "--window takes one of these, not \u{201C}ontop\u{201D}: on-top, borderless.");
+        assert!(unknown_word(&args("--capture regoin")).unwrap().contains("region, screen, live-region"));
+        assert!(unknown_word(&args("--show")).unwrap().starts_with("--show takes one of these: toolbar"));
+        // (Here no desktop runs that could do it, and `do_action` says so.)
         assert!(asked_action(&args("--window on-top")) == Some(Action::TopMost));
+    }
+
+    /// Here no window can lie over the others. Settings from another desktop, or a command, can still ask for one.
+    #[test]
+    fn what_is_not_here_is_said() {
+        let (tell, told) = channel();
+        let shared = Arc::new(Shared { settings: Mutex::new(Settings::default()), tx: Mutex::new(tell), wake: Default::default() });
+        for action in [Action::TrayMenu, Action::PinClipboard, Action::ClosePins, Action::PinRegion] {
+            // (Another test can be in the middle of a capture.)
+            let says = (0..50).find_map(|_| {
+                actions::do_action(shared.clone(), action, false);
+                told.recv_timeout(Duration::from_millis(100)).ok()
+            });
+            assert!(matches!(&says, Some(Event::Failed(says)) if says.ends_with("isn't in Sharecrab for this desktop.")), "{}", action.label());
+        }
     }
 
     /// The helper thread is with the person until the area is picked. Afterwards nothing that was asked for

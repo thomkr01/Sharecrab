@@ -311,6 +311,9 @@ fn main() -> Ended {
 
     #[cfg(target_os = "linux")]
     {
+        if let Some(says) = native::unknown_word(&args) {
+            return Err(says);
+        }
         // A key of the desktop: no window comes with it.
         minimized |= native::by_key(&args);
     }
