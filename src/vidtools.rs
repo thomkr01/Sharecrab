@@ -222,7 +222,8 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
         let f = f.map_err(|e| e.to_string())?;
         all += 1;
         let (n, d) = f.delay().numer_denom_ms();
-        let len = (n as i64 * 10_000) / d.max(1) as i64;
+        // (As the viewer plays it: none is over at once.)
+        let len = ((n as i64 * 10_000) / d.max(1) as i64).max(100_000);
         let (from_t, to_t) = (at, at + len);
         at = to_t;
         if to_t <= start || from_t >= end {
@@ -246,6 +247,20 @@ pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A GIF whose pictures say no time plays, and so it can be trimmed.
+    #[test]
+    fn a_gif_without_times_is_trimmed() {
+        let from = std::env::temp_dir().join(format!("sharecrab-no-times-{}.gif", crate::naming::random_u64()));
+        let to = from.with_extension("trimmed.gif");
+        let mut made = gif::Encoder::new(std::fs::File::create(&from).unwrap(), 8, 8, &[0, 0, 0, 255, 255, 255, 255, 0, 0]).unwrap();
+        for colour in 0..3 {
+            made.write_frame(&gif::Frame { width: 8, height: 8, delay: 0, buffer: vec![colour; 64].into(), ..Default::default() }).unwrap();
+        }
+        drop(made);
+        assert!(gif_trim(&from, &to, 0., 0.).unwrap().starts_with("3 of 3"));
+        [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    }
 
     /// How strong a tone is in 48 kHz stereo sound (its left channel), 1.0 = full scale.
     fn tone(samples: &[i16], hz: f64) -> f64 {
