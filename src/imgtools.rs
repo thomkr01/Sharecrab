@@ -140,6 +140,15 @@ pub const MADE: &str = "sharecrab-made-";
 /// The most a decoded picture may take.
 pub(crate) const LIMIT: u64 = 512 * 1024 * 1024;
 
+/// A GIF, with a limit on what one picture of it may take. (The library has none of its own, and 43
+/// bytes can ask for 17 GB.)
+pub(crate) fn gif(path: &Path) -> Result<image::codecs::gif::GifDecoder<std::io::BufReader<std::fs::File>>, String> {
+    let file = std::io::BufReader::new(std::fs::File::open(path).map_err(|e| e.to_string())?);
+    let mut decoder = image::codecs::gif::GifDecoder::new(file).map_err(|e| e.to_string())?;
+    decoder.set_limits(image::Limits::default()).map_err(|e| e.to_string())?;
+    Ok(decoder)
+}
+
 /// A picture file as it's meant to look: upright, in the colours its profile means, and with the
 /// light values of HDR and EXR files brought to the screen's. The running Sharecrab lets another
 /// program read it (`viewer::still`).
@@ -1511,9 +1520,7 @@ pub(crate) mod viewer {
         let mut pts = 0.;
         let mut loops = 0u32;
         loop {
-            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-            let decoder =
-                image::codecs::gif::GifDecoder::new(BufReader::new(file)).map_err(|e| e.to_string())?;
+            let decoder = super::gif(path)?;
             if decoder.total_bytes() > LIMIT / 8 {
                 return Err("GIF frame exceeds memory budget".into());
             }

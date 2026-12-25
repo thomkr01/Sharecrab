@@ -152,6 +152,10 @@ impl GifRecorder {
     }
 
     fn with(w: u32, h: u32, colours: bool) -> Result<GifRecorder, String> {
+        // (A GIF file can say that it's 0 pixels wide.)
+        if w == 0 || h == 0 {
+            return Err("the picture has no size".into());
+        }
         let stored = Arc::new(AtomicU64::new(0));
         let stored2 = stored.clone();
         let path = crate::sys::files::working_folder().join(format!("sharecrab-gif-{}.tmp", crate::naming::random_u64()));

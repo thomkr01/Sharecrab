@@ -212,8 +212,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
 
 /// Keep `start`..`end` seconds of a GIF (0 = to the end). Pictures are taken as the GIF shows them.
 pub fn gif_trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, String> {
-    let file = std::io::BufReader::new(std::fs::File::open(from).map_err(|e| e.to_string())?);
-    let frames = image::codecs::gif::GifDecoder::new(file).map_err(|e| e.to_string())?.into_frames();
+    let frames = crate::imgtools::gif(from)?.into_frames();
     let (start, end) = ((start * S) as i64, if end > start { (end * S) as i64 } else { i64::MAX });
     let mut rec: Option<crate::gifrec::GifRecorder> = None;
     let (mut at, mut all, mut kept, mut last) = (0i64, 0, 0, 0i64);
@@ -270,6 +269,20 @@ mod tests {
             (re, im) = (re + *s as f64 * a.cos(), im + *s as f64 * a.sin());
         }
         2.0 * re.hypot(im) / (samples.len() / 2).max(1) as f64 / 32768.0
+    }
+
+    /// A tiny GIF that asks for 17 GB is refused.
+    #[test]
+    fn a_gif_with_a_huge_picture_is_refused() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-gif-huge-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("huge.gif"), dir.join("out.gif"));
+        std::fs::write(&from, b"\x47\x49\x46\x38\x39\x61\x08\x00\x08\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x21\xf9\x04\x00\x0a\x00\x00\x00\x2c\x00\x00\x00\x00\xff\xff\xff\xff\x00\x02\x02\x44\x01\x00\x3b").unwrap();
+        assert!(gif_trim(&from, &to, 0.0, 0.0).is_err());
+        // One that is 0 pixels wide, too.
+        std::fs::write(&from, b"\x47\x49\x46\x38\x39\x61\x00\x00\x10\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x21\xf9\x04\x00\x0a\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b").unwrap();
+        assert!(gif_trim(&from, &to, 0.0, 0.0).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A screen that stood still has a picture only now and then: after a cut, the one that was on
