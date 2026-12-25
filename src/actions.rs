@@ -70,9 +70,11 @@ pub enum Draws {
 impl Draws {
     /// What follows then of these steps, that the person chose for this picture just now, or in the settings.
     /// What was drawn on the screen needs no editor, unless they ask for one, and it's saved as in there.
+    /// When Sharecrab ends, nothing can be asked: it's saved in any case.
     fn steps(self, mut steps: tasks::Steps, just_now: bool) -> tasks::Steps {
         match self {
             Draws::No => {}
+            Draws::Done(end) if end.leaving => (steps.annotate, steps.save, steps.save_dialog) = (false, true, false),
             Draws::Done(_) if steps.annotate && !just_now => (steps.annotate, steps.save) = (false, true),
             Draws::Done(_) => {}
             Draws::InEditor => steps.annotate = true,
@@ -674,9 +676,6 @@ fn finish_as(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaImage> +
     if in_game {
         (steps.pin, steps.annotate) = (false, draws == Draws::InEditor);
     }
-    if leaving {
-        steps.save_dialog = false;
-    }
     let review = s.after_capture_window && asks && draws != Draws::InEditor;
     // (The dialog belongs in front, before Sharecrab's window comes back: that one is waited for here.)
     let here = steps.save_dialog && !review && !steps.annotate;
@@ -793,10 +792,12 @@ mod tests {
     /// Also when the editor was the only step.
     #[test]
     fn what_was_drawn_on_the_screen_is_never_dropped() {
-        let done = Draws::Done(frozen::End { edited: true, does: frozen::Does::Steps, leaving: false });
+        let made = |leaving| Draws::Done(frozen::End { edited: true, does: frozen::Does::Steps, leaving });
+        let done = made(false);
         let editor = || Steps { annotate: true, ..Default::default() };
         let saved = Steps { save: true, ..Default::default() };
         assert_eq!(done.steps(editor(), false), saved);
+        assert_eq!(made(true).steps(Steps { save_dialog: true, ..Default::default() }, false), saved, "nothing can be asked any more");
         assert_eq!(done.steps(editor(), true), editor(), "asked for in the menu");
         let copied = Steps { copy_image: true, ..Default::default() };
         assert_eq!(done.steps(copied.clone(), false), copied);
