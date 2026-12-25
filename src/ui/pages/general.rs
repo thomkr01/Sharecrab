@@ -9,8 +9,9 @@ impl App {
             Part::Task(k) => (("task", k), self.task_part(k, s, cx)),
             Part::Page(p) => (("page", 0), self.page_part(p, s, window, cx)),
         };
+        let least = if matches!(show, Part::Page(Page::Hotkeys)) { HOTKEYS_LEAST } else { 420.0 };
         // Narrower than this, it goes sideways (the wheel still scrolls the whole part).
-        let mut d = div().id(id).w_full().overflow_x_scroll().track_scroll(&self.seen.sideways).child(body.min_w(px(420.0)));
+        let mut d = div().id(id).w_full().overflow_x_scroll().track_scroll(&self.seen.sideways).child(body.min_w(px(least)));
         d.style().restrict_scroll_to_axis = Some(true);
         d.into_any_element()
     }

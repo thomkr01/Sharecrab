@@ -10,6 +10,11 @@ pub(super) const KEYS: &[u32] = &[
     0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A,
 ];
 
+/// The least width for the names of the actions.
+const NAMES: f32 = 200.0;
+/// The least width of the page: a whole row, up to its remove button.
+pub(super) const HOTKEYS_LEAST: f32 = 660.0;
+
 /// The actions that work on this system.
 fn offered() -> Vec<Action> {
     Action::ALL.into_iter().filter(|a| crate::sys::offers(*a)).collect()
@@ -53,10 +58,10 @@ pub(super) fn hotkey_settings(s: &Settings, problems: &[String], cx: &mut Contex
     let actions = offered();
     let keys: Vec<u32> = std::iter::once(0).chain(KEYS.iter().copied()).collect();
     let key_names: Vec<SharedString> = keys.iter().map(|k| if *k == 0 { "None".into() } else { settings::key_name(*k).into() }).collect();
-    // Drawn as columns, each as wide as its widest.
-    let mut columns: [Div; 7] = std::array::from_fn(|_| col().flex_none());
+    // Drawn as columns, each as wide as its widest. Only the names give way when there is less room.
+    let mut columns: [Div; 7] = std::array::from_fn(|i| if i == 0 { col().min_w(px(NAMES)) } else { col().flex_none() });
     for (i, (hk, same)) in s.hotkeys.iter().zip(repeats(&s.hotkeys)).enumerate() {
-        let action = dropdown(format!("hotkey-action-{i}"), actions.iter().map(|a| a.label()), actions.iter().position(|a| *a == hk.action), at(cx, i, |h, k: usize| h.action = offered()[k])).width(200.0).says(hk.action.label());
+        let action = dropdown(format!("hotkey-action-{i}"), actions.iter().map(|a| a.label()), actions.iter().position(|a| *a == hk.action), at(cx, i, |h, k: usize| h.action = offered()[k])).width(NAMES).says(hk.action.label());
         let values = keys.clone();
         let named = if hk.key == 0 { "None".into() } else { settings::key_name(hk.key) };
         let key = dropdown(format!("hotkey-key-{i}"), key_names.clone(), keys.iter().position(|k| *k == hk.key), at(cx, i, move |h, k: usize| h.key = values[k])).width(110.0).says(named);
