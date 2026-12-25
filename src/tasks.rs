@@ -1365,15 +1365,10 @@ pub fn link_file_name(link: &str, content_type: &str) -> String {
 }
 
 fn fetch_link(s: &Settings, link: &str) -> Result<PathBuf, String> {
-    use std::io::Read;
     let mut resp = crate::cloud::agent().get(link).header("User-Agent", "Sharecrab").call().map_err(|e| e.to_string())?;
     let kind = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let name = link_file_name(link, &kind);
-    let mut data = Vec::new();
-    resp.body_mut().as_reader().take(200 * 1024 * 1024 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-    if data.len() > 200 * 1024 * 1024 {
-        return Err("it's bigger than 200 MB".into());
-    }
+    let data = read_at_most(resp.body_mut().as_reader(), 200 << 20).map_err(|e| e.to_string())?;
     let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, None));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let p = Path::new(&name);

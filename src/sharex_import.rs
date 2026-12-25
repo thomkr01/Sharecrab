@@ -5,8 +5,9 @@
 
 use crate::history::{Item, Kind};
 use crate::settings::{codec_of, Action, Hotkey, ImageFormat, Service, Settings};
+use crate::backup::MOST_IN_A_PART;
+use crate::tasks::read_at_most;
 use serde_json::Value;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// What was found in one ShareX setup.
@@ -358,8 +359,11 @@ impl Outcome {
 }
 
 fn json_file(path: &Path) -> Option<Value> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+    as_json(read_at_most(std::fs::File::open(path).ok()?, MOST_IN_A_PART).ok()?)
+}
+
+fn as_json(bytes: Vec<u8>) -> Option<Value> {
+    serde_json::from_slice(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes)).ok()
 }
 
 /// ShareX's personal folder on this PC: PersonalPath.cfg beside ShareX, portable mode, or
@@ -443,22 +447,15 @@ pub fn read_backup(file: &Path) -> Result<Found, String> {
     let mut zip = zip::ZipArchive::new(reader).map_err(|e| format!("not a ShareX backup: {e}"))?;
     let mut found = Found { label: file.display().to_string(), ..Default::default() };
     for i in 0..zip.len() {
-        let Ok(mut entry) = zip.by_index(i) else { continue };
+        let Ok(entry) = zip.by_index(i) else { continue };
         let Ok(name) = entry.name().map(|n| n.replace('\\', "/")) else { continue };
         let base = name.rsplit('/').next().unwrap_or("").to_string();
-        if entry.size() > 256 * 1024 * 1024 {
-            continue;
-        }
-        let mut bytes = Vec::new();
-        if entry.read_to_end(&mut bytes).is_err() {
-            continue;
-        }
-        let as_json = || serde_json::from_slice::<Value>(strip_bom(&bytes)).ok();
+        let bytes = || read_at_most(entry, MOST_IN_A_PART).ok();
         match base.as_str() {
-            "ApplicationConfig.json" => found.app = as_json(),
-            "HotkeysConfig.json" => found.hotkeys = as_json(),
-            "UploadersConfig.json" => found.uploaders = as_json(),
-            "History.db" => found.history_db = Some(bytes),
+            "ApplicationConfig.json" => found.app = bytes().and_then(as_json),
+            "HotkeysConfig.json" => found.hotkeys = bytes().and_then(as_json),
+            "UploadersConfig.json" => found.uploaders = bytes().and_then(as_json),
+            "History.db" => found.history_db = bytes(),
             _ => {}
         }
     }
@@ -468,10 +465,6 @@ pub fn read_backup(file: &Path) -> Result<Found, String> {
     // Files from the history that also exist on this PC.
     found.locations = find_locations(&found);
     Ok(found)
-}
-
-fn strip_bom(b: &[u8]) -> &[u8] {
-    b.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(b)
 }
 
 fn s<'a>(v: &'a Value, path: &[&str]) -> Option<&'a Value> {

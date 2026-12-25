@@ -245,6 +245,12 @@ pub fn effective(s: &Settings) -> Result<Uploader, String> {
     Ok(u)
 }
 
+/// The custom uploader in a file that somebody made.
+pub fn uploader_file(path: &Path) -> Result<Uploader, String> {
+    let bytes = std::fs::File::open(path).and_then(|f| crate::tasks::read_at_most(f, 1 << 20)).map_err(|e| e.to_string())?;
+    import_sxcu(&String::from_utf8(bytes).map_err(|e| e.to_string())?)
+}
+
 /// Read a ShareX custom uploader file (.sxcu, JSON) into our uploader settings.
 pub fn import_sxcu(text: &str) -> Result<Uploader, String> {
     let v: serde_json::Value =
@@ -463,6 +469,18 @@ pub mod tests {
         }
         assert!(import_sxcu(&text).is_err());
         assert_eq!(fill("{json:url}", &text), None);
+    }
+
+    #[test]
+    fn a_far_too_big_uploader_file_is_refused() {
+        let file = std::env::temp_dir().join(format!("sharecrab-uploader-{}.sxcu", crate::naming::random_u64()));
+        let with = |spaces: usize| {
+            std::fs::write(&file, format!(r#"{{"RequestURL":"https://x.test/up"}}{}"#, " ".repeat(spaces))).unwrap();
+            uploader_file(&file)
+        };
+        assert_eq!(with(1000).unwrap().request_url, "https://x.test/up");
+        assert_eq!(with(1 << 20).unwrap_err(), "it's bigger than 1 MB");
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

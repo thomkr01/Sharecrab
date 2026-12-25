@@ -214,7 +214,7 @@ impl App {
     pub(super) fn uploader_part(&mut self, s: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let import = App::on(cx, |_, _, cx| {
             ask(cx, || rfd::FileDialog::new().add_filter("Custom uploader", &crate::sys::files::kinds(&["sxcu", "json"])).pick_file(), |app, f, cx| {
-                match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| crate::upload::import_sxcu(&t)) {
+                match crate::upload::uploader_file(&f) {
                     Ok(u) => {
                         app.toast(format!("Imported \"{}\"", u.name), false);
                         app.edit(cx, |s| {
