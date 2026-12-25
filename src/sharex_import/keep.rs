@@ -50,7 +50,8 @@ impl Outcome {
             self.items.push(i);
         }
         // Those that weren't in the history before; one that was, and is gone now, was removed.
-        self.items.extend(out.into_values().filter(|i| !was.contains_key(&i.id)));
+        // (ShareX's files can have come in by themselves meanwhile, at the first start.)
+        crate::history::add_missing(&mut self.items, out.into_values().filter(|i| !was.contains_key(&i.id)).collect());
         self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
     }
 }

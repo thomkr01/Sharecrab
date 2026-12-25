@@ -88,6 +88,19 @@ impl App {
         .detach();
     }
 
+    /// ShareX's earlier captures go into the history, beside what was captured since the start.
+    fn add_previous(&mut self, found: Vec<Item>) {
+        let added = history::add_missing(&mut self.items, found.clone());
+        if added == 0 {
+            return;
+        }
+        self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
+        if self.shot.is_none() {
+            history::change(move |all| _ = history::add_missing(all, found.clone()));
+            self.toast(format!("Added {added} earlier capture{} to your history (files stay where they are).", s_of(added)), false);
+        }
+    }
+
     pub(super) fn new(hwnd: isize, cx: &mut Context<App>, shared: Arc<Shared>, rx: Receiver<Event>, shot: Option<PathBuf>) -> App {
         let s = shared.settings();
         if shot.is_none() {
@@ -99,15 +112,8 @@ impl App {
         history::take_left();
         let mut items = history::load();
         crate::trace("history loaded");
-        let mut imported = 0;
-        if items.is_empty() && !history::path().exists() {
-            items = history::import_previous();
-            imported = items.len();
-            if shot.is_none() {
-                let found = items.clone();
-                history::change(move |all| _ = history::add_missing(all, found.clone()));
-            }
-        }
+        // (Begun once, it goes on at the next start until it's done.)
+        let previous = s.sharex_files_missing || (items.is_empty() && !history::path().exists());
         items.sort_by_key(|i| std::cmp::Reverse(i.unix));
         let mut move_says = None;
         if shot.is_none() && movefiles::unfinished(&settings::data_dir()) {
@@ -222,10 +228,26 @@ impl App {
         }
         // First start next to ShareX: offer to bring its setup over.
         let preview_import = std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() == Ok("import");
-        if (app.shot.is_none() && !app.shared.settings().sharex_import_asked) || preview_import {
-            if let Some(dir) = crate::sharex_import::find_local() {
-                app.offer_import(crate::sharex_import::read_folder(&dir), true);
-            }
+        let offer = (app.shot.is_none() && !app.shared.settings().sharex_import_asked) || preview_import;
+        if previous {
+            app.edit(cx, |s| s.sharex_files_missing = true);
+        }
+        if previous || offer {
+            let read = move || {
+                let files = previous.then(history::import_previous);
+                (files, offer.then(crate::sharex_import::find_local).flatten().map(|dir| crate::sharex_import::read_folder(&dir)))
+            };
+            in_background_as(cx, Code::Import, read, move |app, read, cx| {
+                let Some((files, found)) = read else { return };
+                if let Some(files) = files {
+                    app.add_previous(files);
+                    app.edit(cx, |s| s.sharex_files_missing = false);
+                }
+                // (A backup can have answered it meanwhile.)
+                if let Some(found) = found.filter(|_| preview_import || !app.shared.settings().sharex_import_asked) {
+                    app.offer_import(found, true);
+                }
+            });
         }
         // Preview of a settings window, for checking how it looks.
         match std::env::var("SHARECRAB_PREVIEW_WINDOW").as_deref() {
@@ -370,9 +392,6 @@ impl App {
             // "tried" shows the prompt as it looks after a take-over that didn't free every key.
             let tried = std::env::var("SHARECRAB_PREVIEW_HOTKEY_PROMPT").is_ok_and(|v| v == "tried");
             app.takeover = Some(Takeover { snipping: true, sharex: true, tried });
-        }
-        if imported > 0 && app.shot.is_none() {
-            app.toast(format!("Added {imported} earlier captures to your history (files stay where they are)."), false);
         }
         if app.shot.is_none() {
             app.read_pictures();

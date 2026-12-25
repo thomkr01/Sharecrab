@@ -79,9 +79,13 @@ impl App {
             }
             5 => self.backup_part(s, cx),
             _ => {
-                let local = App::on(cx, |app, _, _| match crate::sharex_import::find_local() {
-                    Some(dir) => app.offer_import(crate::sharex_import::read_folder(&dir), false),
-                    None => app.toast("ShareX isn't set up on this PC. Use a backup from another PC instead.", true),
+                let local = App::on(cx, |_, _, cx| {
+                    let read = || crate::sharex_import::find_local().map(|dir| crate::sharex_import::read_folder(&dir));
+                    in_background_as(cx, Code::Import, read, |app, found, _| match found {
+                        Some(Some(found)) => app.offer_import(found, false),
+                        None => {}
+                        Some(None) => app.toast("ShareX isn't set up on this PC. Use a backup from another PC instead.", true),
+                    });
                 });
                 let file = App::on(cx, |_, _, cx| {
                     let question = || {
@@ -89,12 +93,15 @@ impl App {
                             .set_title("Pick a ShareX backup (ShareX › Application settings › Export backup)")
                             .add_filter("ShareX backup", &crate::sys::files::kinds(&["sxb", "zip"]))
                             .pick_file()?;
-                        Some(crate::sharex_import::read_backup(&f))
+                        crate::faults::run(Code::Import, || crate::sharex_import::read_backup(&f))
                     };
                     ask(cx, question, |app, found, _| app.offer_import(found, false));
                 });
                 let folder = App::on(cx, |_, _, cx| {
-                    let question = || Some(crate::sharex_import::read_folder(&rfd::FileDialog::new().set_title("Pick the ShareX folder (it holds ApplicationConfig.json)").pick_folder()?));
+                    let question = || {
+                        let f = rfd::FileDialog::new().set_title("Pick the ShareX folder (it holds ApplicationConfig.json)").pick_folder()?;
+                        crate::faults::run(Code::Import, || crate::sharex_import::read_folder(&f))
+                    };
                     ask(cx, question, |app, found, _| app.offer_import(found, false));
                 });
                 let buttons = wrap()
@@ -184,12 +191,15 @@ impl App {
             });
         });
         let import = App::on(cx, |_, _, cx| {
-            let question = || rfd::FileDialog::new().set_title("Open a Sharecrab backup").add_filter("Sharecrab backup", &crate::sys::files::kinds(&["zip"])).pick_file();
-            ask(cx, question, |app, from, cx| match crate::backup::read(&from) {
-                Ok(Some(r)) => app.restore(r, cx),
-                Err(e) => app.toast(format!("Couldn't read the backup: {e}"), true),
+            let question = || {
+                let from = rfd::FileDialog::new().set_title("Open a Sharecrab backup").add_filter("Sharecrab backup", &crate::sys::files::kinds(&["zip"])).pick_file()?;
                 // Not a Sharecrab backup: maybe one from ShareX.
-                Ok(None) => app.offer_import(crate::sharex_import::read_backup(&from), false),
+                crate::faults::run(Code::Import, || crate::backup::read(&from).map(|r| r.ok_or_else(|| crate::sharex_import::read_backup(&from))))
+            };
+            ask(cx, question, |app, read, cx| match read {
+                Ok(Ok(r)) => app.restore(r, cx),
+                Err(e) => app.toast(format!("Couldn't read the backup: {e}"), true),
+                Ok(Err(found)) => app.offer_import(found, false),
             });
         });
         let folder = btn("Open backup folder").click(|_, _| {

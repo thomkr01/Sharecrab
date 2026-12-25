@@ -321,6 +321,9 @@ pub struct Settings {
     pub gdrive_client_secret: String,
     /// The "bring over your ShareX setup" question was answered.
     pub sharex_import_asked: bool,
+    /// The files that ShareX saved before Sharecrab came aren't in the history yet: the first look
+    /// for them didn't end.
+    pub sharex_files_missing: bool,
     /// Remove old weekly backups, keeping the newest `backup_keep`.
     pub backup_cleanup: bool,
     pub backup_keep: u32,
@@ -608,6 +611,7 @@ impl Default for Settings {
             gdrive_client_id: String::new(),
             gdrive_client_secret: String::new(),
             sharex_import_asked: false,
+            sharex_files_missing: false,
             backup_cleanup: false,
             backup_keep: 10,
             never_leave_fullscreen: true,
@@ -1087,6 +1091,7 @@ impl Settings {
     fn keep_from(&mut self, here: &Settings) -> Vec<String> {
         // Answered questions stay answered, and what was set up once on this PC isn't set up again.
         self.sharex_import_asked = true;
+        self.sharex_files_missing = here.sharex_files_missing;
         (self.autostart_listed, self.print_screen_claimed) = (here.autostart_listed, here.print_screen_claimed);
         self.search_pictures &= here.search_pictures;
         // (Fewer would delete some that are kept here.)

@@ -27,6 +27,10 @@ impl App {
 
     /// Offer to bring over a ShareX setup found in a folder or backup file.
     pub(in crate::ui) fn offer_import(&mut self, found: Result<crate::sharex_import::Found, String>, automatic: bool) {
+        // (It was read in the background: another one can be open, or being brought over, by now.)
+        if self.import.is_some() {
+            return;
+        }
         match found {
             Ok(found) => {
                 let mut choices = crate::sharex_import::Choices::default();
