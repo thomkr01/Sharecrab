@@ -9,6 +9,7 @@ use crate::history::{self, Item, Kind};
 use crate::naming::{self, NameInfo};
 use crate::tasks::{Event, Held, NotSaved, Shared};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 pub struct Recording {
@@ -29,9 +30,16 @@ pub struct Recording {
     window: String,
 }
 
+/// The drive with the temporary files takes no more of a GIF. (Only that file goes there, and it's removed at the end:
+/// it may use more of the drive than what is kept.)
+fn no_room_to_work() -> bool {
+    crate::tasks::room(&crate::sys::files::working_folder()).is_some_and(|free| free < 20 << 20)
+}
+
 /// Looks every second if there's still room for a recording. (In a thread of its own: a drive in
-/// the network can take its time.) Ends with the recording.
-fn watch_room(target: &Path) -> Arc<OnceLock<&'static str>> {
+/// the network can take its time.) Ends with the recording. `stored`: a GIF is written at the end, from a
+/// temporary file that has so many bytes now.
+fn watch_room(target: &Path, stored: Option<Arc<AtomicU64>>) -> Arc<OnceLock<&'static str>> {
     let full = Arc::new(OnceLock::new());
     let (seen, target) = (Arc::downgrade(&full), target.to_path_buf());
     faults::spawn(Code::Record, move || {
@@ -39,8 +47,11 @@ fn watch_room(target: &Path) -> Arc<OnceLock<&'static str>> {
         // (As much is kept free in the file as on the drive.)
         let most = crate::sys::files::largest(folder).map_or(u64::MAX, |most| most - crate::tasks::LEAST_ROOM);
         while let Some(full) = seen.upgrade() {
-            let why = if crate::tasks::nearly_full(folder) {
+            let later = stored.as_ref().map_or(0, |s| crate::gifrec::needs(s.load(Ordering::Relaxed)));
+            let why = if crate::tasks::room(folder).is_some_and(|free| free < crate::tasks::LEAST_ROOM + later) {
                 Some("the drive is almost full")
+            } else if stored.is_some() && no_room_to_work() {
+                Some("the drive with the temporary files is almost full")
             } else {
                 target.metadata().is_ok_and(|m| m.len() > most).then_some("a file on this drive can't be larger than 4 GB")
             };
@@ -91,6 +102,9 @@ pub fn copy_recording(path: &Path) -> bool {
 /// Not a fault: the person closed it.
 pub const GONE: &str = "The window was closed or minimised before the recording started.";
 
+/// Not a fault: a GIF keeps its pictures there until it is written.
+const NO_ROOM_TO_WORK: &str = "There's no room for a GIF recording. The drive with the temporary files is almost full.";
+
 /// Say why it didn't start. An empty reason is said already.
 pub fn no_start(shared: &Shared, why: String) {
     shared.send(Event::Recording(false));
@@ -101,7 +115,7 @@ pub fn no_start(shared: &Shared, why: String) {
     if crate::tasks::nearly_full(&folder) {
         let says = format!("{} There's no room for a recording.", crate::tasks::is_full(&folder));
         shared.send(Event::NotSaved(Box::new(NotSaved { full: true, says, folder, held: Held::Nothing })));
-    } else if why == GONE {
+    } else if why == GONE || why == NO_ROOM_TO_WORK {
         shared.send(Event::Failed(why));
     } else {
         faults::report(Code::RecordStart, why);
@@ -119,6 +133,9 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     let s = shared.settings();
     if crate::tasks::nearly_full(&s.screenshots_root()) {
         return Err("There's no room for a recording.".into());
+    }
+    if gif && no_room_to_work() {
+        return Err(NO_ROOM_TO_WORK.into());
     }
     // H.264 needs even sizes.
     let w = (region.w / 2 * 2).max(2);
@@ -150,6 +167,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
     });
     // Lossless pictures of a game would be gigabytes a minute.
     let exact = (s.exact_copy && !game).then(|| target.with_extension("webp")).filter(|p| !p.exists());
+    let stored = Arc::new(AtomicU64::new(0));
     let start = |h265: bool| {
         let extras = crate::rec_native::Extras {
             camera: camera.clone(),
@@ -161,6 +179,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
             #[cfg(windows)]
             window,
             h265,
+            stored: stored.clone(),
         };
         crate::rec_native::start_with(region, fps, s.record_cursor, game, target.clone(), s.bitrate_for(w, h, fps), gif, plan.clone(), extras)
     };
@@ -180,7 +199,7 @@ pub fn start(shared: &Arc<Shared>, region: Rect, gif: bool, game: bool, #[cfg(wi
         shared.send(Event::Status(format!("Recording with {}{with}", native.encoder_name)));
     }
     Ok(Recording {
-        full: watch_room(&target),
+        full: watch_room(&target, gif.then_some(stored)),
         exact,
         native,
         target,

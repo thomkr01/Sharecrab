@@ -17,7 +17,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 mod colours;
+mod room;
 use colours::{choose_palettes, Mapper};
+pub use room::needs;
+use room::{end_at, Room};
 
 /// Colour bins: 6 bits per channel.
 const BINS: usize = 1 << 18;
@@ -70,8 +73,14 @@ pub struct GifRecorder {
     stored: Arc<AtomicU64>,
     /// Count colours (needed for a GIF, not for the exact copy).
     colours: bool,
+    /// What fits is enough: a recording can't be made again. The GIF is then shorter when a drive gets full.
+    pub short: bool,
+    /// Why it's shorter.
+    pub cut: Option<String>,
+    /// The most bytes a file can take (a full drive in tests).
+    most: u64,
     path: PathBuf,
-    store: Option<std::thread::JoinHandle<Result<Vec<(u64, u32)>, String>>>,
+    store: Option<std::thread::JoinHandle<Stored>>,
     to_store: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
     spare: std::sync::mpsc::Receiver<Vec<u8>>,
     // The current scene.
@@ -83,6 +92,9 @@ pub struct GifRecorder {
     in_scene: usize,
     scenes: Vec<Scene>,
 }
+
+/// Where each picture is in the temporary file and its size, and why no more could be written.
+type Stored = (Vec<(u64, u32)>, Option<String>);
 
 /// Colours counted one by one (open addressing), up to `MOST` of them.
 struct Counts {
@@ -166,23 +178,30 @@ fn holes_of(img: &image::RgbaImage) -> Option<Arc<Vec<u8>>> {
 
 impl GifRecorder {
     pub fn new(w: u32, h: u32) -> Result<GifRecorder, String> {
-        Self::with(w, h, true)
+        Self::with(w, h, true, u64::MAX, Default::default())
+    }
+
+    /// For a recording: `stored` tells the bytes in the temporary file.
+    pub fn for_recording(w: u32, h: u32, stored: Arc<AtomicU64>) -> Result<GifRecorder, String> {
+        let mut rec = Self::with(w, h, true, u64::MAX, stored)?;
+        rec.short = true;
+        Ok(rec)
     }
 
     /// Only for an exact copy: colours aren't counted.
     pub fn for_exact(w: u32, h: u32) -> Result<GifRecorder, String> {
-        Self::with(w, h, false)
+        Self::with(w, h, false, u64::MAX, Default::default())
     }
 
-    fn with(w: u32, h: u32, colours: bool) -> Result<GifRecorder, String> {
+    fn with(w: u32, h: u32, colours: bool, most: u64, stored: Arc<AtomicU64>) -> Result<GifRecorder, String> {
         // (A GIF file can say that it's 0 pixels wide.)
         if w == 0 || h == 0 {
             return Err("the picture has no size".into());
         }
-        let stored = Arc::new(AtomicU64::new(0));
         let stored2 = stored.clone();
         let path = crate::os::files::working_folder().join(format!("sharecrab-gif-{}.tmp", crate::naming::random_u64()));
-        let mut file = BufWriter::with_capacity(1 << 20, std::fs::File::create(&path).map_err(|e| e.to_string())?);
+        // (Each picture is written at once, so it's known which ones are there.)
+        let mut file = Room { file: std::fs::File::create(&path).map_err(|e| e.to_string())?, left: most };
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(3);
         let (spare_tx, spare) = std::sync::mpsc::channel();
         let code = crate::faults::of_this_thread();
@@ -193,14 +212,15 @@ impl GifRecorder {
                 let (mut at, mut list) = (0u64, Vec::new());
                 for block in rx {
                     let packed = lz4_flex::block::compress(&block);
-                    file.write_all(&packed).map_err(|e| format!("no room for the recording: {e}"))?;
+                    if let Err(e) = file.write_all(&packed) {
+                        return (list, Some(format!("no room for the recording: {e}")));
+                    }
                     list.push((at, packed.len() as u32));
                     at += packed.len() as u64;
                     stored2.store(at, Ordering::Relaxed);
                     let _ = spare_tx.send(block);
                 }
-                file.flush().map_err(|e| e.to_string())?;
-                Ok(list)
+                (list, None)
             })
             .map_err(|e| e.to_string())?;
         Ok(GifRecorder {
@@ -214,6 +234,9 @@ impl GifRecorder {
             frames: Vec::new(),
             stored,
             colours,
+            short: false,
+            cut: None,
+            most,
             path,
             store: Some(store),
             to_store: Some(tx),
@@ -358,10 +381,17 @@ impl GifRecorder {
         self.stored.load(Ordering::Relaxed)
     }
 
-    /// Everything is in the temporary file.
+    /// Everything is in the temporary file, or as much as it took.
     fn seal(&mut self) -> Result<(), String> {
         drop(self.to_store.take());
-        let list = self.store.take().ok_or("already finished")?.join().unwrap_or_else(|_| Err("the recording's temporary file failed".into()))?;
+        let (list, cut) = self.store.take().ok_or("already finished")?.join().map_err(|_| "the recording's temporary file failed")?;
+        if let Some(why) = cut {
+            if !self.short || list.is_empty() {
+                return Err(why);
+            }
+            self.frames.truncate(list.len());
+            self.cut = Some(why);
+        }
         for (m, (at, len)) in self.frames.iter_mut().zip(list) {
             m.offset = at;
             m.len = len;
@@ -575,14 +605,21 @@ impl GifRecorder {
         self.scenes = Vec::new();
         self.bins = Vec::new();
         self.counts = None;
-        let r = self.write(out, end, dither, &palettes, &of_scene);
-        if r.is_err() {
+        let mut safe = (0, 0);
+        let r = self.write(out, end, dither, &palettes, &of_scene, &mut safe);
+        r.or_else(|why| {
+            let (pictures, bytes) = safe;
+            if self.short && pictures > 0 && self.look.goes_on().is_ok() && end_at(out, bytes).is_ok() {
+                self.cut = Some(why);
+                return Ok(pictures);
+            }
             let _ = std::fs::remove_file(out);
-        }
-        r
+            Err(why)
+        })
     }
 
-    fn write(&self, out: &Path, end: i64, dither: bool, palettes: &[Vec<[u8; 3]>], of_scene: &[usize]) -> Result<u64, String> {
+    /// `safe`: how many pictures are in the file for certain, and where the last of them ends.
+    fn write(&self, out: &Path, end: i64, dither: bool, palettes: &[Vec<[u8; 3]>], of_scene: &[usize], safe: &mut (u64, u64)) -> Result<u64, String> {
         let table = |p: &[[u8; 3]]| -> Vec<u8> {
             // Index 255 is "leave as it is".
             let mut t: Vec<u8> = p.iter().flatten().copied().collect();
@@ -595,7 +632,7 @@ impl GifRecorder {
             t
         };
         let first = &palettes[0];
-        let file = std::fs::File::create(out).map_err(|e| e.to_string())?;
+        let file = Room { file: std::fs::File::create(out).map_err(|e| e.to_string())?, left: self.most };
         let mut enc = gif::Encoder::new(BufWriter::with_capacity(1 << 20, file), self.w as u16, self.h as u16, &table(first)).map_err(|e| e.to_string())?;
         enc.set_repeat(gif::Repeat::Infinite).map_err(|e| e.to_string())?;
         let mappers: Vec<Mapper> = palettes.iter().map(|p| Mapper::new(p, dither)).collect();
@@ -729,6 +766,9 @@ impl GifRecorder {
             }
             if batch.len() >= cores {
                 write_batch(&mut enc, &mut batch)?;
+                let file = enc.get_mut();
+                file.flush().map_err(|e| e.to_string())?;
+                *safe = (i as u64 + 1, file.get_mut().file.stream_position().map_err(|e| e.to_string())?);
             }
         }
         write_batch(&mut enc, &mut batch)?;
@@ -872,6 +912,70 @@ mod tests {
         let time = |light: bool| shown.iter().filter(|(p, _)| (p[0] > 99) == light).map(|(_, cs)| *cs as u64).sum::<u64>();
         assert_eq!((time(false), time(true)), (180_000, 100));
         std::fs::remove_file(out).unwrap();
+    }
+
+    /// A drive that gets full while it records or while the GIF is written: what fits is a GIF that plays.
+    /// Something that can be made again is whole or nothing.
+    #[test]
+    fn a_full_drive_makes_a_recording_shorter() {
+        let out = std::env::temp_dir().join(format!("sharecrab-full-{}.gif", crate::naming::random_u64()));
+        let pictures: Vec<Vec<u8>> = (0..60).map(|t| (0..160 * 120 * 4).map(|i| noise(i, t, 1)).collect()).collect();
+        let made = |most: u64, room_after: u64, short: bool| {
+            let mut g = GifRecorder::with(160, 120, true, most, Default::default()).unwrap();
+            g.short = short;
+            let lost = pictures.iter().zip(0i64..).any(|(px, t)| g.push(px, t * 1_000_000).is_err());
+            g.most = room_after;
+            let n = g.finish(&out, 60_000_000, true);
+            (n, g.cut.is_some() || lost)
+        };
+        // 57,600 bytes for a picture in the temporary file, and about half of that in the GIF.
+        for (most, room_after) in [(1_000_000, u64::MAX), (u64::MAX, 1_000_000)] {
+            let (n, cut) = made(most, room_after, true);
+            let n = n.unwrap();
+            assert!(cut && (1..60).contains(&n), "{n} pictures");
+            assert_eq!(play(&std::fs::read(&out).unwrap()).len() as u64, n);
+            std::fs::remove_file(&out).unwrap();
+            assert!(made(most, room_after, false).0.is_err() && !out.exists());
+        }
+        assert!(made(1000, u64::MAX, true).0.is_err() && made(u64::MAX, 1000, true).0.is_err() && !out.exists(), "not one picture");
+        assert_eq!(made(u64::MAX, u64::MAX, true), (Ok(60), false));
+        let _ = std::fs::remove_file(&out);
+    }
+
+    /// A GIF is less than half as large as its temporary file: `needs` counts on it.
+    #[test]
+    #[ignore = "takes a while"]
+    fn a_gif_needs_less_than_was_kept_free() {
+        let (w, h) = (640u32, 400u32);
+        let kinds: [(&str, fn(u32, u32, u32) -> [u8; 3]); 6] = [
+            ("noise", |x, y, t| [noise(x, y, t), noise(y, x, t + 7), noise(x, t, y)]),
+            ("slide", |x, y, t| [(x + t * 3) as u8, (y * 2 + t) as u8, ((x + y) / 3 + t) as u8]),
+            ("fade", |_, _, t| [t as u8 * 3, 100, 200 - t as u8]),
+            ("film", |x, y, t| {
+                let (a, b) = ((x + t * 4) as f32 / 37.0, (y + t) as f32 / 23.0);
+                let v = (a.sin() * b.cos() * 70.0 + (a * 2.3).cos() * 40.0 + 128.0) as i32 + i32::from(noise(x, y, t) % 5);
+                [v as u8, (v * 3 / 4) as u8, (255 - v) as u8]
+            }),
+            ("text", |x, y, t| if noise(x / 2, (y + t * 5) / 2, 3) > 200 && (y + t * 5) % 20 > 6 { [20; 3] } else { [250; 3] }),
+            ("still noise, moving", |x, y, t| [noise(x + t * 2, y, 1), noise(x + t * 2, y, 2), noise(x + t * 2, y, 3)]),
+        ];
+        for (name, of) in kinds {
+            let mut g = GifRecorder::new(w, h).unwrap();
+            for t in 0..40 {
+                let bgrx = |i| {
+                    let [b, g, r] = of(i % w, i / w, t);
+                    [b, g, r, 0]
+                };
+                let px: Vec<u8> = (0..w * h).flat_map(bgrx).collect();
+                g.push(&px, i64::from(t) * 1_000_000).unwrap();
+            }
+            let out = std::env::temp_dir().join(format!("sharecrab-share-{}.gif", crate::naming::random_u64()));
+            g.finish(&out, 40_000_000, true).unwrap();
+            let (gif, stored) = (std::fs::metadata(&out).unwrap().len(), g.stored());
+            println!("{name}: stored {stored}, GIF {gif}, {:.2}", gif as f64 / stored as f64);
+            assert!(gif < needs(stored), "{name}");
+            let _ = std::fs::remove_file(&out);
+        }
     }
 
     /// Cancelled while it's written as a WebP, PNG or GIF: no file is left.

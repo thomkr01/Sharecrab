@@ -85,6 +85,8 @@ pub struct Extras {
     pub window: Option<PickedWindow>,
     /// The video in H.265 instead of H.264.
     pub h265: bool,
+    /// The bytes that a GIF's temporary file has so far.
+    pub stored: Arc<AtomicU64>,
 }
 
 /// Whether a recording like this can be H.265: tried with real pictures on the graphics card it will
@@ -146,6 +148,7 @@ impl Default for Extras {
             #[cfg(windows)]
             window: None,
             h265: false,
+            stored: Default::default(),
         }
     }
 }
@@ -405,13 +408,13 @@ pub fn start_with(
     let round = 0.0;
     #[cfg(windows)]
     let round = extras.window.and_then(|w| crate::capture::corner_radius(w.hwnd as _)).unwrap_or(0.0);
-    let (clock2, discard2, dither, exact_out, exact2, setup) = (clock.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone(), extras.setup());
+    let (clock2, discard2, dither, exact_out, exact2, setup, stored) = (clock.clone(), discard.clone(), extras.gif_dither, extras.exact.clone(), exact.clone(), extras.setup(), extras.stored.clone());
     let encoder = std::thread::Builder::new()
         .name("recorder-encoder".into())
         .spawn(move || {
             crate::faults::part_of(crate::faults::Code::Record);
             if gif {
-                encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, round, discard2, exact_out, exact2)
+                encode_gif(&out, w as u32, h as u32, frame_rx, free_tx, ready_tx, dither, round, discard2, exact_out, exact2, stored)
             } else {
                 encode_mp4(&out, w as u32, h as u32, fps, bitrate_kbps, setup, frame_rx, free_tx, ready_tx, audio, clock2, exact_out.and_then(|p| Exact::start(p, w as u32, h as u32, &exact2, discard2)))
             }
@@ -4461,8 +4464,9 @@ fn encode_gif(
     discard: Arc<AtomicBool>,
     exact: Option<PathBuf>,
     slot: ExactSlot,
+    stored: Arc<AtomicU64>,
 ) -> Result<Written, String> {
-    let mut rec = match GifRecorder::new(w, h) {
+    let mut rec = match GifRecorder::for_recording(w, h, stored) {
         Ok(r) => r,
         Err(e) => {
             let _ = ready.send(Err(e.clone()));
@@ -4487,6 +4491,7 @@ fn encode_gif(
         return Ok((0, None, None));
     }
     let n = rec.finish(out, end, dither).map_err(|e| cut.clone().unwrap_or(e))?;
+    let cut = rec.cut.take().or(cut);
     if let (Some(to), Ok(mut s)) = (exact, slot.lock()) {
         *s = std::thread::Builder::new().name("exact-copy".into()).spawn(move || {
             crate::faults::part_of(crate::faults::Code::RecordCopy);
