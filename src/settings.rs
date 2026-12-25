@@ -1092,10 +1092,14 @@ impl Settings {
     }
 
     fn keep_from(&mut self, here: &Settings) -> Vec<String> {
-        // Answered questions stay answered.
+        // Answered questions stay answered, and what was set up once on this PC isn't set up again.
         self.sharex_import_asked = true;
         (self.autostart_listed, self.print_screen_claimed) = (here.autostart_listed, here.print_screen_claimed);
         self.search_pictures &= here.search_pictures;
+        // (Fewer would delete some that are kept here.)
+        if here.backup_cleanup {
+            self.backup_keep = self.backup_keep.max(here.backup_keep);
+        }
         if self.editor_format.is_empty() {
             self.editor_format = here.editor_format.clone();
         }
@@ -1117,18 +1121,16 @@ impl Settings {
                 off.push(format!("The action \"{}\" ({}): switch it on in Settings › After capture.", a.name, a.program));
             }
         }
-        let to = |s: &Settings| (s.service, s.uploader.clone(), s.catbox_userhash.clone(), s.vgyme_user_key.clone());
         // (Uploads that wait for an answer here don't go by themselves.)
         let asks = |s: &Settings| [s.before_upload_window, s.after_capture_window, s.quick_task_menu];
         let asked = self.before_upload_window || asks(self).iter().zip(asks(here)).all(|(file, here)| *file >= here);
-        if self.upload_image && !(here.upload_image && to(self) == to(here) && asked) {
+        if self.upload_image && !(here.upload_image && self.uploads_to() == here.uploads_to() && asked) {
             self.upload_image = false;
             // Switched on again, they ask as before.
             [self.before_upload_window, self.after_capture_window, self.quick_task_menu] = std::array::from_fn(|n| asks(self)[n] || asks(here)[n]);
             off.push(format!("Upload every capture after it's taken ({}): switch it on in Settings › Destinations.", self.service.label()));
         }
-        let shares = |s: &Settings| (s.share_service, s.share_custom.clone(), s.pushbullet_token.clone());
-        if self.share_url && !(here.share_url && shares(self) == shares(here)) {
+        if self.share_url && !(here.share_url && self.shares_to() == here.shares_to()) {
             self.share_url = false;
             off.push(format!("Share the link with {}: tick it in the After upload tasks menu.", self.share_service.label()));
         }
@@ -1173,6 +1175,24 @@ impl Settings {
             }
         }
         off
+    }
+
+    /// Who gets the uploads: the service, and what of the settings chooses an account or a server there.
+    fn uploads_to(&self) -> (Service, Option<&Uploader>, &str) {
+        let (uploader, account) = match self.service {
+            Service::Custom => (Some(&self.uploader), ""),
+            // (What Imgur refuses goes to Catbox.)
+            Service::Catbox | Service::Imgur => (None, self.catbox_userhash.trim()),
+            Service::Vgyme => (None, self.vgyme_user_key.trim()),
+            // (The sign-in isn't in the settings: it is this PC's.)
+            Service::Litterbox | Service::Uguu | Service::Dropbox | Service::OneDrive | Service::GoogleDrive => (None, ""),
+        };
+        (self.service, uploader, account)
+    }
+
+    /// The same for shared links.
+    fn shares_to(&self) -> (ShareService, Option<&str>) {
+        (self.share_service, self.share_service.info().asks.map(|asks| (asks.get)(self)))
     }
 
     /// Settings saved before new file names began with the program get that once, unless the pattern
@@ -1722,7 +1742,7 @@ mod tests {
         assert_eq!((&s.ffmpeg_path, &s.ai_endpoint), (&mine.ffmpeg_path, &mine.ai_endpoint));
 
         s.actions.extend([action("theirs"), action("another")]);
-        s.uploader.request_url = "https://theirs.example".into();
+        (s.service, s.uploader.request_url) = (Service::Custom, "https://theirs.example".into());
         (s.share_service, s.share_custom) = (ShareService::Custom, "theirs".into());
         let off = s.keep_from(&mine);
         // Each one is named, with where it is switched on.
@@ -1785,6 +1805,49 @@ mod tests {
         // A folder of this computer comes along.
         let mut local = Settings { screenshots_folder: "/pictures".into(), ..Default::default() };
         assert!(local.only_as_in(&here).is_empty() && local.screenshots_folder == "/pictures");
+    }
+
+    /// One's own older backup: only what the chosen service uses counts.
+    #[test]
+    fn a_backup_keeps_uploading_to_the_same_place() {
+        let theirs = Uploader { request_url: "https://theirs.example".into(), ..Default::default() };
+        let stays = |service: Service, change: fn(&mut Settings)| {
+            let here = Settings { service, upload_image: true, uploader: theirs.clone(), ..Default::default() };
+            let mut s = here.clone();
+            change(&mut s);
+            let off = s.keep_from(&here);
+            assert_eq!(off.is_empty(), s.upload_image, "{off:?}");
+            s.upload_image
+        };
+        let (server, hash, key): (fn(&mut Settings), fn(&mut Settings), fn(&mut Settings)) =
+            (|s| s.uploader = Uploader::default(), |s| s.catbox_userhash = "theirs".into(), |s| s.vgyme_user_key = "theirs".into());
+        assert_eq!(Service::ALL.map(|v| stays(v, server)), Service::ALL.map(|v| v != Service::Custom));
+        assert_eq!(Service::ALL.map(|v| stays(v, hash)), Service::ALL.map(|v| ![Service::Catbox, Service::Imgur].contains(&v)));
+        assert_eq!(Service::ALL.map(|v| stays(v, key)), Service::ALL.map(|v| v != Service::Vgyme));
+        assert!(!stays(Service::Uguu, |s| s.service = Service::Litterbox));
+        // Links: another one's address of the custom service matters only where that is chosen.
+        let shares = |share_service| {
+            let here = Settings { share_service, share_url: true, ..Default::default() };
+            let mut s = Settings { share_custom: "theirs".into(), ..here.clone() };
+            s.keep_from(&here);
+            s.share_url
+        };
+        // What is off here stays off, also to the same place.
+        let here = Settings::default();
+        let mut s = Settings { upload_image: true, share_url: true, ..here.clone() };
+        assert_eq!((s.keep_from(&here).len(), s.upload_image, s.share_url), (2, false, false));
+        assert!(shares(ShareService::Email) && shares(ShareService::Pushbullet) && !shares(ShareService::Custom));
+    }
+
+    /// A backup from a copy that wasn't installed doesn't switch these on again.
+    #[test]
+    fn a_backup_leaves_what_was_set_up_on_this_pc() {
+        for (there, here) in [(false, true), (true, false)] {
+            let with = |on| Settings { autostart_listed: on, print_screen_claimed: on, backup_cleanup: true, backup_keep: if on { 30 } else { 5 }, ..Default::default() };
+            let text = serde_json::to_string(&with(there).for_file()).unwrap();
+            let s = Settings::restored(&text, &with(here)).unwrap().0;
+            assert_eq!((s.autostart_listed, s.print_screen_claimed, s.backup_keep), (here, here, 30));
+        }
     }
 
     #[test]
