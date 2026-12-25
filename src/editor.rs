@@ -3857,6 +3857,24 @@ mod tests {
         assert!(drawn("a\u{AD}b").abs_diff(drawn("ab")) < 3, "{} {}", drawn("a\u{AD}b"), drawn("ab"));
     }
 
+    /// Letters that change places or stand on each other are saved as the window shows them.
+    #[test]
+    fn joined_letters_are_saved_as_shown() {
+        let Some(font) = label_font() else { return };
+        let wide = |text: &str| layout_text(&font, text, 40.0).width;
+        // (Each is one sign of several letters, and the next one starts where it ends.)
+        for one in ["कि", "को", "কো", "கொ", "കൊ", "ਕਿ", "ကြော", "ក្រោ"] {
+            let known = !matches!(crate::signs::split(&font, one)[..], [Piece::Letters(_)]);
+            let (one_wide, three) = (wide(one), wide(&one.repeat(3)));
+            assert!(!known || (three - one_wide * 3.0).abs() < 1.0, "{one}: {one_wide} wide, three of them {three}");
+        }
+        // An accent of its own stands on its letter.
+        for (parts, whole) in [("e\u{301}", "é"), ("n\u{303}a", "ña")] {
+            let (parts, whole) = (layout_text(&font, parts, 40.0), layout_text(&font, whole, 40.0));
+            assert!((parts.width - whole.width).abs() < 0.5 && (parts.ink.max - whole.ink.max).length() < 1.5 && (parts.ink.min - whole.ink.min).length() < 1.5, "{:?} {:?}", parts.ink, whole.ink);
+        }
+    }
+
     /// Text that is read from right to left is saved in that order and with its letters joined, as the window shows it.
     #[test]
     fn right_to_left_text_is_saved_as_shown() {

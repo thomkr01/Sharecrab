@@ -4788,6 +4788,7 @@ dependencies = [
  "rusty_aac",
  "rusty_h264-decoder",
  "rusty_webm",
+ "rustybuzz",
  "serde",
  "serde_json",
  "sha1",

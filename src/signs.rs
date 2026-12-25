@@ -50,13 +50,18 @@ fn backwards(c: char) -> bool {
     matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI)
 }
 
+/// It stands on the letter before it, such as an accent.
+fn on_another(c: char) -> bool {
+    bidi_class(c) == BidiClass::NSM && !unseen(c)
+}
+
 fn has(font: &FontRef, text: &str) -> bool {
     !text.chars().any(|c| !unseen(c) && missing(font, c))
 }
 
 /// The font has all of this text, and it's drawn one letter after the other.
 pub fn plain(font: &FontRef, text: &str) -> bool {
-    has(font, text) && !text.chars().any(|c| backwards(c) || unseen(c))
+    has(font, text) && !text.chars().any(|c| backwards(c) || on_another(c) || unseen(c))
 }
 
 /// What the font has, and the signs between, as they stand from left to right.
@@ -74,7 +79,7 @@ pub fn split<'a>(font: &FontRef, text: &'a str) -> Vec<Piece<'a>> {
             let from_right = levels[run.start].is_rtl();
             let start = pieces.len();
             for (text, other) in fonts.parts(font, &text[run]) {
-                let letters = other.is_none() && (!from_right || text.trim().is_empty());
+                let letters = other.is_none() && (text.trim().is_empty() || !from_right && !text.chars().any(on_another));
                 let sign = if letters { None } else { fonts.sign(font, other, text, from_right) };
                 pieces.push(sign.map_or(Piece::Letters(text), Piece::Sign));
             }
@@ -175,6 +180,29 @@ fn text_in(group: &usvg::Group) -> Option<&usvg::Text> {
     })
 }
 
+/// Several glyphs can make one sign together, such as a letter and a vowel before it, and usvg goes on after
+/// the widest of them. How much further each letter has to stand for them all to fit, at the size `EM`; the last
+/// one is for what follows the text.
+fn further(font: &fontdb::Database, index: u32, text: &str, from_right: bool) -> Option<Vec<f32>> {
+    let shape = |bytes: &[u8]| {
+        let font = rustybuzz::Face::from_slice(bytes, index)?;
+        let mut letters = rustybuzz::UnicodeBuffer::new();
+        letters.push_str(text);
+        letters.set_direction(if from_right { rustybuzz::Direction::RightToLeft } else { rustybuzz::Direction::LeftToRight });
+        let glyphs = rustybuzz::shape(&font, &[], letters);
+        let wide: Vec<(u32, i32)> = glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()).map(|(g, at)| (g.cluster, at.x_advance)).collect();
+        let mut more = vec![0.0; text.chars().count() + 1];
+        let mut left = 0;
+        for sign in wide.chunk_by(|a, b| a.0 == b.0) {
+            more[text[..sign[0].0 as usize].chars().count()] = left as f32 * EM / font.units_per_em() as f32;
+            left = sign.iter().map(|g| g.1).sum::<i32>() - sign.iter().map(|g| g.1).max()?.max(0);
+        }
+        *more.last_mut()? = left as f32 * EM / font.units_per_em() as f32;
+        Some(more)
+    };
+    font.with_face_data(font.faces().find(|f| f.index == index)?.id, |bytes, _| shape(bytes))?
+}
+
 impl Sign {
     fn new(font: Arc<fontdb::Database>, index: u32, text: &str, from_right: bool) -> Option<Sign> {
         // (An empty place, as wide as its signs.)
@@ -182,37 +210,25 @@ impl Sign {
             let width = text.chars().count() as f32;
             return Some(Sign { text: text.into(), width, ink: Rect::NOTHING, outline: Some(Vec::new()), tree: None });
         }
+        let seen = text.trim_end();
+        let shaped = if from_right { seen } else { text };
+        let mut more = further(&font, index, shaped, from_right)?;
+        let after = more.pop()?;
         let mut options = usvg::Options { fontdb: font, ..Default::default() };
         options.font_resolver.select_font = Box::new(move |_, all| all.faces().find(|f| f.index == index).map(|f| f.id));
         options.font_resolver.select_fallback = Box::new(|_, _, _| None);
         // (Alone, a sign without a direction of its own would go the other way, and so would spaces at the end.)
-        let whole = match text.trim_end() {
-            seen if from_right => format!("{}\u{202E}{seen}", &text[seen.len()..]),
-            _ => text.to_string(),
-        };
-        let signs: String = whole.chars().map(|c| format!("&#{};", c as u32)).collect();
-        let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"><text xml:space=\"preserve\" font-size=\"{EM}\">{signs}</text></svg>");
+        let first = if from_right { format!("{}\u{202E}", &text[seen.len()..]) } else { String::new() };
+        let signs: String = first.chars().chain(shaped.chars()).map(|c| format!("&#{};", c as u32)).collect();
+        let more: String = first.chars().map(|_| 0.0).chain(more).map(|x| format!("{x} ")).collect();
+        let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"><text xml:space=\"preserve\" font-size=\"{EM}\" dx=\"{more}\">{signs}</text></svg>");
         let tree = usvg::Tree::from_str(&svg, &options).ok()?;
         let drawn = text_in(tree.root())?;
         let outline = drawn.flattened().children().iter().map(|n| if let usvg::Node::Path(p) = n { Some(p.data().segments()) } else { None }).collect::<Option<Vec<_>>>();
         let b = drawn.stroke_bounding_box();
-        // (Its box is only as wide as the widest of the signs that belong together, such as the two of a flag.)
-        let glyphs = || drawn.layouted().iter().flat_map(|s| &s.positioned_glyphs);
-        let face = glyphs().next()?.font;
-        let right = tree.fontdb().with_face_data(face, |bytes, index| {
-            let font = FontRef::try_from_slice_and_index(bytes, index).ok()?;
-            // (A sign that only says how another one looks becomes a space here, which takes no place.)
-            let space = font.glyph_id(' ').0;
-            let end = |g: &usvg::layout::PositionedGlyph| {
-                let at = g.transform();
-                at.tx + at.sx * font.h_advance_unscaled(ab_glyph::GlyphId(g.id.0))
-            };
-            Some(glyphs().filter(|g| g.id.0 != space).map(end).fold(0.0, f32::max))
-        });
-        let right = right.flatten().unwrap_or(0.0).max(drawn.bounding_box().right());
         Some(Sign {
             text: text.into(),
-            width: right / EM,
+            width: (drawn.bounding_box().right() + after) / EM,
             ink: Rect::from_min_max(pos2(b.left() / EM, b.top() / EM), pos2(b.right() / EM, b.bottom() / EM)),
             outline: outline.map(|paths| paths.into_iter().flatten().collect()),
             tree: Some(tree),

@@ -40,6 +40,8 @@ rten = { version = "0.28.0", default-features = false, features = ["onnx_format"
 rten-tensor = "0.28.0"
 gpui = { version = "=0.3.0", default-features = false }
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts"] }
+# (The one that resvg lays out text with.)
+rustybuzz = "0.20.1"
 # rusty_h264 0.19.0, changed: it decodes on several threads while the file is read, and some
 # damaged files don't end the program any more.
 rusty_h264-decoder = { git = "https://github.com/thomkr01/rusty_h264", rev = "1a31e1b4f6110cf7ff6300d5ab7679f8e86c1ae4", default-features = false, features = ["std", "asm"] }
