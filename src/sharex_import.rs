@@ -1671,5 +1671,13 @@ mod tests {
         let app = serde_json::json!({ "UseCustomScreenshotsPath": true, "CustomScreenshotsPath": "Shots" });
         let out = apply(&Found { app: Some(app), ..Default::default() }, Choices::default(), &Settings::default(), &[]);
         assert!(out.settings.screenshots_folder.is_empty() && out.skipped.iter().any(|s| s.contains("Shots")));
+        // A backup file can be somebody else's: uploading stays off, also to the place that is chosen here.
+        let app = serde_json::json!({ "DefaultTaskSettings": { "AfterCaptureJob": "SaveImageToFile, UploadImageToHost", "AfterUploadJob": "CopyURLToClipboard, ShareURL" } });
+        let mut found = Found { app: Some(app), ..Default::default() };
+        let out = apply(&found, Choices::default(), &Settings::default(), &[]);
+        assert!(!out.settings.upload_image && !out.settings.share_url && out.settings.copy_url);
+        assert!(["every capture", "Share the link"].iter().all(|what| out.skipped.iter().any(|s| s.contains(what))), "{:?}", out.skipped);
+        found.folder = Some(std::env::temp_dir().join("ShareX"));
+        assert!(apply(&found, Choices::default(), &Settings::default(), &[]).settings.upload_image, "ShareX's own folder");
     }
 }

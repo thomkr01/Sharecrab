@@ -1404,6 +1404,7 @@ impl Settings {
     fn keep_from(&mut self, here: &Settings) -> Vec<String> {
         // Answered questions stay answered.
         self.sharex_import_asked = true;
+        (self.autostart_listed, self.print_screen_claimed) = (here.autostart_listed, here.print_screen_claimed);
         self.search_pictures &= here.search_pictures;
         if self.editor_format.is_empty() {
             self.editor_format = here.editor_format.clone();
@@ -1415,9 +1416,9 @@ impl Settings {
         self.only_as_in(here)
     }
 
-    /// Settings from a file can be somebody else's. A program starts by itself only if it does here already.
-    /// Captures and links go by themselves only to where they go from here, and the AI key only to the service
-    /// here. Gives a line for each thing left out, with where to set it.
+    /// Settings from a file can be somebody else's. What starts, sends, records or deletes something by itself
+    /// is on only if it is here already. Captures and links go by themselves only to where they go from here, and
+    /// the AI key only to the service here. Gives a line for each thing left out, with where to set it.
     pub fn only_as_in(&mut self, here: &Settings) -> Vec<String> {
         let mut off = Vec::new();
         for a in self.actions.iter_mut().filter(|a| a.enabled) {
@@ -1427,14 +1428,47 @@ impl Settings {
             }
         }
         let to = |s: &Settings| (s.service, s.uploader.clone(), s.catbox_userhash.clone(), s.vgyme_user_key.clone());
-        if self.upload_image && to(self) != to(here) {
+        // (Uploads that wait for an answer here don't go by themselves.)
+        let asks = |s: &Settings| [s.before_upload_window, s.after_capture_window, s.quick_task_menu];
+        let asked = self.before_upload_window || asks(self).iter().zip(asks(here)).all(|(file, here)| *file >= here);
+        if self.upload_image && !(here.upload_image && to(self) == to(here) && asked) {
             self.upload_image = false;
+            // Switched on again, they ask as before.
+            [self.before_upload_window, self.after_capture_window, self.quick_task_menu] = std::array::from_fn(|n| asks(self)[n] || asks(here)[n]);
             off.push(format!("Upload every capture after it's taken ({}): switch it on in Settings › Destinations.", self.service.label()));
         }
         let shares = |s: &Settings| (s.share_service, s.share_custom.clone(), s.pushbullet_token.clone());
-        if self.share_url && shares(self) != shares(here) {
+        if self.share_url && !(here.share_url && shares(self) == shares(here)) {
             self.share_url = false;
             off.push(format!("Share the link with {}: tick it in the After upload tasks menu.", self.share_service.label()));
+        }
+        if here.record_mic.trim().is_empty() && !self.record_mic.trim().is_empty() {
+            self.set_record_mic(String::new());
+            off.push("The microphone, in recordings and replay: choose it in Settings › Screen recording.".into());
+        }
+        for (on, on_here, what) in [
+            (&mut self.run_actions, here.run_actions, "Run other programs (actions): tick it in the After capture tasks menu."),
+            (&mut self.print_image, here.print_image, "Print: tick it in the After capture tasks menu."),
+            (&mut self.analyze_image, here.analyze_image, "Analyse the picture (AI): tick it in the After capture tasks menu."),
+            (&mut self.delete_after_upload, here.delete_after_upload, "Delete the file after uploading: tick it in the After capture tasks menu."),
+            (&mut self.shorten_url, here.shorten_url, "Shorten URL (is.gd): tick it in the After upload tasks menu."),
+            (&mut self.replay, here.replay, "Replay: switch it on in Settings › Screen recording."),
+            (&mut self.replay_mic, here.replay_mic, "The microphone in replay: tick it in Settings › Screen recording."),
+            (&mut self.record_desktop_audio, here.record_desktop_audio, "Record desktop sound: switch it on in Settings › Screen recording."),
+            (&mut self.webcam, here.webcam, "The webcam in recordings: switch it on in Settings › Screen recording."),
+            (&mut self.backup_cleanup, here.backup_cleanup, "Clean up old weekly backups: switch it on in Settings › Log and backups."),
+        ] {
+            // (Only what this computer shows is named.)
+            let shown = crate::sys::shows(what.split(':').next().unwrap_or_default());
+            if std::mem::replace(on, *on && on_here) && !on_here && shown {
+                off.push(what.into());
+            }
+        }
+        // (A folder on another computer: each capture would go there.)
+        let folder = self.screenshots_folder.trim_start().replace('/', r"\");
+        if self.screenshots_folder != here.screenshots_folder && [r"\\", r"\??\"].iter().any(|net| folder.starts_with(net)) {
+            let theirs = std::mem::replace(&mut self.screenshots_folder, here.screenshots_folder.clone());
+            off.push(format!("The screenshots folder ({theirs}): choose it in Settings › Files and folders."));
         }
         // (The AI key here is for the service here.)
         if self.ai_endpoint != here.ai_endpoint {
@@ -2008,6 +2042,59 @@ mod tests {
         assert_eq!(off.len(), 4);
         assert_eq!(s.actions.iter().map(|a| a.enabled).collect::<Vec<_>>(), [true, false, false]);
         assert!(!s.upload_image && !s.share_url);
+    }
+
+    /// What is off here stays off, also when it would go to the same place, and each one is named.
+    #[test]
+    fn a_backup_leaves_off_what_is_off_here() {
+        let on = |s: &Settings| [s.upload_image, s.share_url, s.run_actions, s.print_image, s.analyze_image, s.delete_after_upload, s.shorten_url, s.replay, s.replay_mic, s.webcam, !s.record_mic.is_empty(), s.record_desktop_audio, s.backup_cleanup, !s.screenshots_folder.is_empty()];
+        let all = Settings {
+            upload_image: true,
+            share_url: true,
+            run_actions: true,
+            print_image: true,
+            analyze_image: true,
+            delete_after_upload: true,
+            shorten_url: true,
+            replay: true,
+            replay_mic: true,
+            webcam: true,
+            record_mic: DEFAULT_MIC.into(),
+            record_desktop_audio: true,
+            backup_cleanup: true,
+            screenshots_folder: r"\\theirs\shots".into(),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&all.clone().for_file()).unwrap();
+        // One's own changes nothing.
+        let (own, off) = Settings::restored(&text, &all).unwrap();
+        assert!(off.is_empty() && on(&own) == [true; 14], "{off:?}");
+        let here = Settings { autostart_listed: true, print_screen_claimed: true, record_desktop_audio: false, ..Default::default() };
+        let (theirs, off) = Settings::restored(&text, &here).unwrap();
+        assert_eq!(on(&theirs), [false; 14]);
+        // (The microphone is one line, for recordings and replay.)
+        assert_eq!(off.len(), 12 + crate::sys::shows("Print") as usize, "{off:?}");
+        assert!(off.iter().all(|line| line.contains("Settings › ") || line.contains(" tasks menu")), "{off:?}");
+        // Answered here already: Sharecrab doesn't add itself to what starts with the desktop again.
+        assert!(theirs.autostart_listed && theirs.print_screen_claimed);
+        // Asked about here, in any way: it isn't sent without a question, also when it is switched on again.
+        let asks: [fn(&mut Settings) -> &mut bool; 3] = [|s| &mut s.before_upload_window, |s| &mut s.after_capture_window, |s| &mut s.quick_task_menu];
+        for ask in asks {
+            let mut asking = all.clone();
+            *ask(&mut asking) = true;
+            let mut file = all.clone();
+            assert_eq!(file.only_as_in(&asking).len(), 1);
+            assert!(!file.upload_image && *ask(&mut file));
+            // Asked about in both, or only in the file.
+            assert!(asking.clone().only_as_in(&asking).is_empty() && asking.only_as_in(&all).is_empty());
+        }
+        for net in [r"\/theirs\shots", "/\\theirs/shots", "//theirs/shots", r"\??\UNC\theirs\shots"] {
+            let mut file = Settings { screenshots_folder: net.into(), ..Default::default() };
+            assert!(file.only_as_in(&here).len() == 1 && file.screenshots_folder.is_empty(), "{net}");
+        }
+        // A folder of this computer comes along.
+        let mut local = Settings { screenshots_folder: "/pictures".into(), ..Default::default() };
+        assert!(local.only_as_in(&here).is_empty() && local.screenshots_folder == "/pictures");
     }
 
     #[test]
