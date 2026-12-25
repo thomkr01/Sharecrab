@@ -1564,6 +1564,8 @@ pub(crate) mod viewer {
 
     /// So many seconds before its time, sound goes to the speaker.
     const EARLY: f64 = 0.12;
+    /// Beside the time of a video whose sound can't be heard.
+    const NO_SOUND: &str = "No audio output";
 
     struct Video {
         path: PathBuf,
@@ -1985,8 +1987,12 @@ pub(crate) mod viewer {
                         let (now, off) = (Instant::now(), pts - self.time());
                         let far = std::time::Duration::from_secs_f64(off.abs());
                         let at = if off < 0. { now.checked_sub(far).unwrap_or(now) } else { now + far };
-                        if !self.speaker.get_or_insert_with(Speaker::new).write(audio, at) {
-                            self.status = "No audio output".into();
+                        // (The speaker tries again by itself.)
+                        let heard = self.speaker.get_or_insert_with(Speaker::new).write(audio, at);
+                        if !heard {
+                            self.status = NO_SOUND.into();
+                        } else if self.status == NO_SOUND {
+                            self.status.clear();
                         }
                     }
                     _ => {}
