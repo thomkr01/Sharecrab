@@ -106,7 +106,13 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("webcam.rs", 6, "each system reads a camera its own way"),
 ];
 
+/// The shared code's files, which `sys` is not part of.
 fn sources() -> Vec<(String, String)> {
+    every_source().into_iter().filter(|(name, _)| !name.starts_with("sys/")).collect()
+}
+
+/// Every .rs file under src (its name from there) without its tests and comment lines.
+pub(crate) fn every_source() -> Vec<(String, String)> {
     fn look(folder: &Path, found: &mut Vec<PathBuf>) {
         for path in std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()) {
             if path.is_dir() {
@@ -120,7 +126,7 @@ fn sources() -> Vec<(String, String)> {
     let mut found = Vec::new();
     look(&src, &mut found);
     let named = found.iter().map(|p| (p.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"), p));
-    named.filter(|(name, _)| !name.starts_with("sys/")).map(|(name, p)| (name, without_tests(&std::fs::read_to_string(p).unwrap()))).collect()
+    named.map(|(name, p)| (name, without_tests(&std::fs::read_to_string(p).unwrap()))).collect()
 }
 
 /// The lines of a file without its test modules, which are at its ends.

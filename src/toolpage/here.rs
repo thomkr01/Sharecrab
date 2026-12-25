@@ -160,7 +160,7 @@ fn watched(w: crate::netmon::Watch) -> Div {
                 let x = r.left() + i as f32 * bw;
                 let (hgt, c) = match a {
                     Some(ms) => (r.height() * (ms / top).clamp(0.04, 1.0), pal().accent),
-                    None => (r.height(), Color32::from_rgb(0xE5, 0x40, 0x40)),
+                    None => (r.height(), NO_ANSWER),
                 };
                 b.fill(Rect::from_min_max(pos2(x, r.bottom() - hgt), pos2(x + bw - 1.0, r.bottom())), 0.0, c);
             }

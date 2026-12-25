@@ -185,7 +185,7 @@ pub(super) fn colour(id: impl Into<ElementId>, c: [u8; 3], set: impl Fn([u8; 3],
         col()
             .w(px(W))
             .child(row().gap(px(SPACE_XS)).children(parts).child(btn("📋").small().tip("Click to copy color values").click(move |_, _| { tasks::copy_text(&format!("{}, {}, {}", c[0], c[1], c[2])); })))
-            .child(div().h(px(20.0)).rounded(px(3.0)).bg(now))
+            .child(div().h(px(20.0)).rounded(px(ROUND_BAR)).bg(now))
             .child(div().relative().h(px(18.0)).flex().children(rainbow).child(div().absolute().inset_0().child(slide("hue", (h, 0.5), |[_, s, v, a], x, _| [x, s, v, a]))))
             .child(
                 div()

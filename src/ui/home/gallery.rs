@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The width of the empty gallery's large buttons.
+const EMPTY_BUTTON_W: f32 = 150.0;
+
 /// Tiles in this much room: their width and height, and how many side by side.
 pub(in crate::ui) fn grid(room: f32) -> (f32, f32, usize) {
     let w = tile_width(room);
@@ -131,9 +134,9 @@ impl App {
             .child(col().min_w_0().gap(px(SPACE_M)).children(shown.iter().map(|(_, does)| text(*does).truncate())));
         let buttons = wrap()
             .justify_center()
-            .child(btn("Capture region").size(150.0, 32.0).click(App::on(cx, |app, _, _| app.run(Action::Region))))
-            .child(btn("Entire screen").size(150.0, 32.0).click(App::on(cx, |app, _, _| app.run(Action::Fullscreen))))
-            .child(btn("Upload a file").size(150.0, 32.0).click(App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().pick_file(), |app, f, _| app.upload_path(&f)))));
+            .child(btn("Capture region").size(EMPTY_BUTTON_W, BUTTON_H).click(App::on(cx, |app, _, _| app.run(Action::Region))))
+            .child(btn("Entire screen").size(EMPTY_BUTTON_W, BUTTON_H).click(App::on(cx, |app, _, _| app.run(Action::Fullscreen))))
+            .child(btn("Upload a file").size(EMPTY_BUTTON_W, BUTTON_H).click(App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().pick_file(), |app, f, _| app.upload_path(&f)))));
         // (In the middle also with the room for the scroll bar.)
         let page = div()
             .flex()
@@ -183,7 +186,7 @@ impl App {
                     Kind::Image => ("…", ""),
                 };
                 let says = weak(says).text_size(px(NOTE_SIZE)).h(px(15.0)).line_height(px(15.0));
-                inside.rounded(px(2.0)).bg(p.bg.gamma_multiply(0.9)).pt(px(6.5)).gap(px(7.5)).child(icon(glyph, 30.0, p.weak)).child(says)
+                inside.rounded(px(ROUND_MARK)).bg(p.bg.gamma_multiply(0.9)).pt(px(6.5)).gap(px(7.5)).child(icon(glyph, 30.0, p.weak)).child(says)
             }
         };
         let online = !it.url.is_empty();

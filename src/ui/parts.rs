@@ -23,7 +23,7 @@ pub(crate) fn bar_button(id: &'static str, i: &str, label: String) -> Stateful<D
     reach(row().id(id).relative())
         .flex_none()
         .max_w_full()
-        .h(px(28.0))
+        .h(px(CHOICE_H))
         .px(px(SPACE_XL))
         .rounded(px(CARD_ROUND))
         .bg(p.tile)
@@ -42,7 +42,7 @@ pub(crate) fn under_bar(bar: Div) -> Div {
 /// A video's length, in the corner of its small picture.
 pub(crate) fn length_badge(length: String) -> Div {
     let dark = Color32::from_black_alpha(170);
-    div().absolute().right(px(4.0)).bottom(px(4.0)).px(px(5.0)).rounded(px(3.0)).bg(dark).text_color(Color32::WHITE).text_size(px(11.5)).line_height(px(16.0)).child(length)
+    div().absolute().right(px(4.0)).bottom(px(4.0)).px(px(5.0)).rounded(px(ROUND_BAR)).bg(dark).text_color(Color32::WHITE).text_size(px(11.5)).line_height(px(16.0)).child(length)
 }
 
 /// A small picture, with its length on it when it's a video's.

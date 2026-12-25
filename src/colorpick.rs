@@ -2,6 +2,7 @@
 //! opacity, a box that reads every common way of writing a colour (hex, rgb, hsl, hsv, names),
 //! and the recent and favourite colours.
 
+use crate::style::*;
 use crate::icons::{geo::*, *};
 use gpui::{div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Bounds, ElementId, Entity, MouseButton, SharedString, Window};
 use std::rc::Rc;
@@ -126,7 +127,7 @@ impl RenderOnce for Picker {
         let p = pal();
         let circle = if self.swatch {
             let edge = if contrast(self.color, p.tile.on(p.window)) < 1.3 { p.weak } else { p.sep };
-            div().id("circle").size(px(30.0)).rounded(px(7.0)).border_1().border_color(edge).bg(self.color).cursor_pointer().hover(move |d| d.border_color(p.text)).tip(says)
+            div().id("circle").size(px(30.0)).rounded(px(ROUND_SWATCH)).border_1().border_color(edge).bg(self.color).cursor_pointer().hover(move |d| d.border_color(p.text)).tip(says)
         } else {
             div().id("circle").size(px(22.0)).tip(says).child(pad(
             SharedString::from(format!("{}-circle", self.id)),
@@ -274,8 +275,8 @@ fn panel(p: Picker, st: Entity<PickState>, cx: &App) -> AnyElement {
                 checker(b, r, 8.0);
             }
             b.window.paint_quad(gpui::fill(Bounds::from(r), linear_gradient(90.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0))));
-            b.edge(r.expand(1.0), 3.0, 1.0, Color32::from_gray(90));
-            b.edge(Rect::from_center_size(pos2(r.left() + value * r.width(), r.center().y), vec2(8.0, 22.0)), 3.0, 2.0, Color32::WHITE);
+            b.edge(r.expand(1.0), ROUND_BAR, 1.0, Color32::from_gray(90));
+            b.edge(Rect::from_center_size(pos2(r.left() + value * r.width(), r.center().y), vec2(8.0, 22.0)), ROUND_BAR, 2.0, Color32::WHITE);
         };
         col().gap(px(4.0)).child(small(label)).child(div().flex_none().w(px(WIDE)).h(px(16.0)).child(pad(name(label), paint, turn(f))))
     };
@@ -302,9 +303,9 @@ fn panel(p: Picker, st: Entity<PickState>, cx: &App) -> AnyElement {
                 if c.a() < 255 {
                     checker(b, r.shrink(1.0), 4.0);
                 }
-                b.fill(r.shrink(1.0), 3.0, c);
+                b.fill(r.shrink(1.0), ROUND_BAR, c);
                 let edge = if on { pal().select } else if over { Color32::WHITE } else { Color32::from_gray(70) };
-                b.edge(r, 4.0, if on { 2.0 } else { 1.0 }, edge);
+                b.edge(r, ROUND_SMALL, if on { 2.0 } else { 1.0 }, edge);
             },
             move |t, w, cx| {
                 if t.press == Press::Up && t.rect.contains(t.at) {

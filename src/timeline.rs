@@ -81,7 +81,7 @@ pub fn line(length: Option<f64>, now: f64, held: bool, on: impl Fn(Press, f64, &
                 let bar = |to: f32| Rect::from_min_max(pos2(r.left() + SIDE, y - thick / 2.), pos2(to, y + thick / 2.));
                 b.fill(bar(r.right() - SIDE), thick / 2., pal().button);
                 b.fill(bar(x), thick / 2., pal().accent);
-                b.dot(pos2(x, y), if large { 8. } else { 6. }, Color32::from_rgb(0xf1, 0xf5, 0xfa));
+                b.dot(pos2(x, y), if large { 8. } else { 6. }, crate::style::LIGHT_INK);
             },
             move |t: Touch, _, cx| {
                 let Some(length) = length.filter(|_| t.button == gpui::MouseButton::Left && t.press != Press::Over) else { return };
@@ -114,7 +114,7 @@ pub fn playhead_colour() -> Color32 {
 
 /// The colour of its handles and of what's selected.
 pub fn handle_colour() -> Color32 {
-    Color32::from_rgb(0xf1, 0xf5, 0xfa)
+    crate::style::LIGHT_INK
 }
 
 /// The part of a time line that's in view: all of it until it's zoomed in.

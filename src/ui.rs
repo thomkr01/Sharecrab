@@ -384,7 +384,7 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
                 cx.background_executor().timer(Duration::from_millis(20)).await;
             }
             crate::updates::only_setup(crate::updates::UP);
-            cx.background_executor().timer(Duration::from_secs(1)).await;
+            cx.background_executor().timer(LOOP_PROVEN).await;
             crate::updates::only_setup(crate::updates::ANSWERS);
         })
         .detach();

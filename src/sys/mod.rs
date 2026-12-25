@@ -28,4 +28,4 @@ pub fn key_commands() -> Option<KeyCommands> {
 }
 
 #[cfg(test)]
-mod parity;
+pub(crate) mod parity;

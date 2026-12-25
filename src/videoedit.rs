@@ -2,6 +2,7 @@
 //! track, the playhead and the trim handles; what a press on them does; and the edit's own buttons'
 //! work (split, delete, undo). It doesn't play anything: it says where the player should be.
 
+use crate::style::*;
 use crate::cutlist::{CutList, Levels, Row, State, SHORT};
 use crate::icons::{geo::*, pad, pal, At, Brush, Press, Touch};
 use crate::strip::Strip;
@@ -442,8 +443,8 @@ impl VideoEdit {
                 let y = slider.center().y;
                 let knob = slider.left() + (row.volume / LOUDEST).clamp(0., 1.) * slider.width();
                 let bar = |to: f32| Rect::from_min_max(pos2(slider.left(), y - 2.), pos2(to, y + 2.));
-                b.fill(bar(slider.right()), 2., pal().button);
-                b.fill(bar(knob), 2., if row.muted { pal().weak } else { pal().accent });
+                b.fill(bar(slider.right()), ROUND_MARK, pal().button);
+                b.fill(bar(knob), ROUND_MARK, if row.muted { pal().weak } else { pal().accent });
                 b.dot(pos2(knob, y), 6., tl::handle_colour());
             }
             b.clip(time, |b| {
@@ -455,7 +456,7 @@ impl VideoEdit {
                     for track in std::iter::once(None).chain((0..tracks).map(Some)) {
                         let r = layout.row(track);
                         let r = Rect::from_min_max(pos2(left + 1., r.top()), pos2((right - 1.).max(left + 2.), r.bottom()));
-                        b.fill(r, 3., pal().tile);
+                        b.fill(r, ROUND_BAR, pal().tile);
                         b.clip(r, |b| match track {
                             None => {
                                 for slot in slots.iter().filter(|s| s.piece == i) {
@@ -477,7 +478,7 @@ impl VideoEdit {
                             }
                         });
                         let chosen = selected.is_some_and(|s| s.0 == i && (s.1.is_none() || s.1 == track));
-                        b.edge(r, 3., if chosen { 2. } else { 1. }, if chosen { tl::handle_colour() } else { pal().sep });
+                        b.edge(r, ROUND_BAR, if chosen { 2. } else { 1. }, if chosen { tl::handle_colour() } else { pal().sep });
                     }
                 }
                 // What the handles cut away is dim.
@@ -491,7 +492,7 @@ impl VideoEdit {
             b.clip(Rect::from_min_max(pos2(time.left() - HANDLE, all.top()), pos2(time.right() + HANDLE, all.bottom())), |b| {
                 for (at, start) in [(trimmed.0, true), (trimmed.1, false)] {
                     let h = tl::handle(x(at), rows_top, rows_end, start);
-                    b.fill(h, 4., tl::handle_colour());
+                    b.fill(h, ROUND_SMALL, tl::handle_colour());
                     b.line(pos2(h.center().x, h.center().y - 8.), pos2(h.center().x, h.center().y + 8.), 2., pal().tile);
                 }
                 tl::playhead(b, x(head), all.top(), rows_end);

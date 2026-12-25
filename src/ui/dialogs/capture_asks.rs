@@ -17,8 +17,8 @@ pub(super) fn read_only(f: Field) -> Div {
 /// Something is being done: an arc going round.
 pub(super) fn spinner(window: &mut Window) -> Div {
     window.request_animation_frame();
-    let ms = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() % 1257;
-    let turn = ms as f32 / 200.0;
+    let ms = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() % SPINNER_PERIOD_MS;
+    let turn = ms as f32 / SPINNER_RADIAN_MS;
     div().flex_none().size(px(16.0)).child(
         gpui::canvas(|_, _, _| {}, move |b, _, window, cx| {
             let c = Rect::from(b).center();

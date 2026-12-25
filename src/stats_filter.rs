@@ -1,6 +1,7 @@
 //! Filters of the Stats page: which captures the diagrams look at. Each is set from its own menu,
 //! or by clicking a part of a diagram; every one in use shows as a small button that removes it.
 
+use crate::style::*;
 use crate::icons::{btn, check, col, field, pal, popup, row, rule, scroll, small, strong, Tipped};
 use crate::stats::{date, day_text, days, face, pick, weekday, Rec, KINDS, MONTHS, SIZES, WEEKDAYS};
 use gpui::{div, prelude::*, px, AnyElement, App, Div, SharedString, Window};
@@ -254,7 +255,7 @@ impl Filter {
                     f.month = Some(y * 12 + m - 1);
                 }
             });
-            let d = div().id(t).px(px(4.0)).py(px(1.0)).rounded(px(4.0)).cursor_pointer().child(t);
+            let d = div().id(t).px(px(4.0)).py(px(1.0)).rounded(px(ROUND_SMALL)).cursor_pointer().child(t);
             let d = if self.range == r { d.bg(p.select) } else { d.hover(move |s| s.bg(p.button)) };
             d.on_click(move |_, w, cx| act(w, cx))
         });
@@ -290,7 +291,7 @@ impl Filter {
             let (_, m, n) = date(d);
             let inside = self.range.is_some_and(|(a, b)| d >= a && d <= b);
             let this = m == month.rem_euclid(12) + 1;
-            let mut square = div().id(d as usize).flex().size(px(24.0)).items_center().justify_center().rounded(px(4.0)).text_color(if d > today || !this { p.weak.gamma_multiply(0.6) } else { p.text }).child(n.to_string());
+            let mut square = div().id(d as usize).flex().size(px(24.0)).items_center().justify_center().rounded(px(ROUND_SMALL)).text_color(if d > today || !this { p.weak.gamma_multiply(0.6) } else { p.text }).child(n.to_string());
             if inside {
                 square = square.bg(p.select);
             } else if d <= today {

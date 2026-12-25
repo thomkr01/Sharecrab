@@ -74,17 +74,17 @@ impl GlassSamples {
             Some(made)
         });
         let c = dress.palette;
-        let line = |wide: f32, colour: Color32| div().flex_none().w(px(wide * u)).h(px(3.0 * u)).rounded(px(2.0 * u)).bg(colour);
-        let row_of = |wide: f32, at: f32| row().gap(px(4.0 * u)).child(div().flex_none().size(px(5.0 * u)).rounded(px(2.0 * u)).bg(c.icon_at(at))).child(line(wide, c.text));
+        let line = |wide: f32, colour: Color32| div().flex_none().w(px(wide * u)).h(px(3.0 * u)).rounded(px(ROUND_MARK * u)).bg(colour);
+        let row_of = |wide: f32, at: f32| row().gap(px(4.0 * u)).child(div().flex_none().size(px(5.0 * u)).rounded(px(ROUND_MARK * u)).bg(c.icon_at(at))).child(line(wide, c.text));
         div()
             .relative()
             .flex_none()
             .w(px(w))
             .h(px(h))
-            .rounded(px(5.0))
+            .rounded(px(ROUND_PREVIEW))
             .overflow_hidden()
             .bg(own.panel)
-            .children(picture.map(|i| gpui::img(i).absolute().inset_0().size_full().rounded(px(5.0))))
+            .children(picture.map(|i| gpui::img(i).absolute().inset_0().size_full().rounded(px(ROUND_PREVIEW))))
             .children(glass::panes(&dress.look, 5.0))
             .child(col().absolute().left(px(8.0 * u)).top(px(9.0 * u)).gap(px(7.0 * u)).child(row_of(16.0, 0.0)).child(row_of(20.0, 0.4)).child(row_of(13.0, 0.8)))
             .child(
@@ -101,7 +101,7 @@ impl GlassSamples {
                     .border_color(c.edge)
                     .bg(c.panel)
                     .child(line(34.0, c.text))
-                    .child(col().w_full().p(px(5.0 * u)).gap(px(4.0 * u)).rounded(px(3.0 * u)).bg(c.tile).child(line(40.0, c.text)).child(line(28.0, c.weak)))
+                    .child(col().w_full().p(px(5.0 * u)).gap(px(4.0 * u)).rounded(px(ROUND_BAR * u)).bg(c.tile).child(line(40.0, c.text)).child(line(28.0, c.weak)))
                     .child(line(22.0, c.accent)),
             )
     }

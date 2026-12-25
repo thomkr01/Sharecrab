@@ -46,7 +46,7 @@ impl App {
         }
         // Its loop has run for a second by then: the setup of an update may delete the version from before.
         cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
+            cx.background_executor().timer(LOOP_PROVEN).await;
             crate::updates::only_setup(crate::updates::ANSWERS);
         })
         .detach();

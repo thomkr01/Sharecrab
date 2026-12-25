@@ -462,11 +462,11 @@ pub(super) fn read_logo(path: &std::path::Path) -> Result<String, String> {
 /// A small window in the custom theme's colours: the menu, a card, text, buttons and a text box.
 pub(super) fn theme_preview(c: Palette) -> Div {
     let item = |glyph: &str, name: &str, at: f32, chosen: bool| {
-        let r = row().relative().gap(px(7.0)).h(px(24.0)).px(px(SPACE_M)).rounded(px(ROUND_SMALL)).child(icon(glyph, 13.0, c.icon_at(at))).child(div().text_size(px(SMALL)).text_color(c.text).child(name.to_string()));
-        if chosen { r.bg(c.hover).child(div().absolute().left_0().top(px(6.0)).w(px(3.0)).h(px(12.0)).rounded(px(2.0)).bg(c.accent)) } else { r }
+        let r = row().relative().gap(px(7.0)).h(px(PREVIEW_ROW_H)).px(px(SPACE_M)).rounded(px(ROUND_SMALL)).child(icon(glyph, 13.0, c.icon_at(at))).child(div().text_size(px(SMALL)).text_color(c.text).child(name.to_string()));
+        if chosen { r.bg(c.hover).child(div().absolute().left_0().top(px(6.0)).w(px(3.0)).h(px(12.0)).rounded(px(ROUND_MARK)).bg(c.accent)) } else { r }
     };
     let menu = col().w(px(96.0)).h_full().flex_none().bg(c.bg).border_r_1().border_color(c.edge).p(px(SPACE_S)).gap(px(SPACE_XXS)).child(item("\u{E91B}", "Gallery", 0.0, false)).child(item("\u{E722}", "Capture", 0.33, true)).child(item("\u{E898}", "Upload", 0.66, false)).child(item("\u{E713}", "Settings", 1.0, false));
-    let button = |label: &str, back: Color32, ink: Color32| div().px(px(SPACE_L)).h(px(24.0)).flex().items_center().rounded(px(ROUND_SMALL)).bg(back).text_color(ink).text_size(px(SMALL)).child(label.to_string());
+    let button = |label: &str, back: Color32, ink: Color32| div().px(px(SPACE_L)).h(px(PREVIEW_ROW_H)).flex().items_center().rounded(px(ROUND_SMALL)).bg(back).text_color(ink).text_size(px(SMALL)).child(label.to_string());
     let card = col()
         .gap(px(SPACE_XXS))
         .p(px(SPACE_M))
@@ -482,7 +482,7 @@ pub(super) fn theme_preview(c: Palette) -> Div {
         .bg(c.panel)
         .child(div().text_color(c.text).child("Settings"))
         .child(card)
-        .child(div().h(px(24.0)).px(px(SPACE_M)).flex().items_center().rounded(px(ROUND_SMALL)).bg(c.field).border_1().border_color(c.sep).text_size(px(SMALL)).text_color(c.weak).child("Text box"))
+        .child(div().h(px(PREVIEW_ROW_H)).px(px(SPACE_M)).flex().items_center().rounded(px(ROUND_SMALL)).bg(c.field).border_1().border_color(c.sep).text_size(px(SMALL)).text_color(c.weak).child("Text box"))
         .child(row().gap(px(SPACE_S)).child(button("Save", c.accent, c.on_accent())).child(button("Cancel", c.button, c.text)));
     col()
         .flex_none()

@@ -45,11 +45,11 @@ pub(super) fn compare_chart(c: &crate::compare::Chart, green: Color32) -> Div {
     let max = c.sharex.max(c.sharecrab).max(1e-9);
     let bars = [("ShareX", c.sharex, Better::ShareX), ("Sharecrab", c.sharecrab, Better::Sharecrab)].map(|(name, v, side)| {
         let best = better == side;
-        let bar = div().h_full().rounded(px(3.0)).w(gpui::relative((v / max) as f32)).min_w(px(if v > 0.0 { 3.0 } else { 0.0 })).bg(if best { green } else { p.weak.gamma_multiply(0.7) });
+        let bar = div().h_full().rounded(px(ROUND_BAR)).w(gpui::relative((v / max) as f32)).min_w(px(if v > 0.0 { 3.0 } else { 0.0 })).bg(if best { green } else { p.weak.gamma_multiply(0.7) });
         let value = if best { strong(c.value(v)).text_color(green) } else { text(c.value(v)) };
         row()
             .child(weak(name).flex_none().w(px(72.0)))
-            .child(div().flex_1().min_w(px(40.0)).h(px(16.0)).rounded(px(3.0)).bg(p.weak.gamma_multiply(0.12)).child(bar))
+            .child(div().flex_1().min_w(px(40.0)).h(px(16.0)).rounded(px(ROUND_BAR)).bg(p.weak.gamma_multiply(0.12)).child(bar))
             .child(value.flex_none().w(px(90.0)).whitespace_nowrap())
     });
     col().max_w(px(720.0)).my(px(SPACE_XS)).child(wrap().child(strong(c.title.clone())).child(small(format!("{} · {hint}", c.area)))).children(bars)

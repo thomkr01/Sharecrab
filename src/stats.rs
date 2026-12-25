@@ -2,6 +2,7 @@
 //! as many columns as fit, sized so whole rows fill the window. Everything is worked out from the
 //! history on this PC.
 
+use crate::style::*;
 use crate::history::{Item, Kind};
 use crate::icons::{check, col, geo::*, icon, icon_over, pad, pal, row, scroll, small, strong, text_font, weak, wrap, At, Brush, Press, Tipped, SMALL};
 use crate::settings::Settings;
@@ -345,7 +346,7 @@ fn time_chart(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, names:
             let half = (w * 0.36).min(24.0);
             let r = Rect::from_min_max(Pos2::new(x(i) - half, y(*v).min(plot.bottom() - 2.0)), Pos2::new(x(i) + half, plot.bottom()));
             let c = if hover == Some(i) { pal.accent.towards(pal.text, 0.35) } else { pal.accent };
-            let round = px(3.0f32.min(r.height()));
+            let round = px(ROUND_BAR.min(r.height()));
             let corners = Corners { top_left: round, top_right: round, ..Default::default() };
             b.window.paint_quad(quad(Bounds::from(r), corners, c, px(0.0), Color32::TRANSPARENT, BorderStyle::Solid));
         }
@@ -424,10 +425,10 @@ fn ring(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, parts: &[(St
     for (i, (name, v)) in parts.iter().enumerate() {
         let q = row(i);
         if on == Some(i) {
-            b.fill(q, 4.0, pal.hover);
+            b.fill(q, ROUND_SMALL, pal.hover);
         }
         let y = q.center().y;
-        b.fill(Rect::from_center_size(Pos2::new(names + 5.0, y), Vec2::splat(10.0)), 3.0, colour(i, pal));
+        b.fill(Rect::from_center_size(Pos2::new(names + 5.0, y), Vec2::splat(10.0)), ROUND_BAR, colour(i, pal));
         let share = format!("{}   {:.0} %", value(*v, space), v * 100.0 / total);
         let wr = b.text(Pos2::new(q.right() - 6.0, y), At::RightMid, &share, 13.0, pal.weak);
         fitted(b, Pos2::new(names + 18.0, y), name, 13.0, pal.text, wr.left() - names - 26.0);
@@ -464,13 +465,13 @@ fn bars(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, parts: &[(St
     for (i, (name, v)) in parts.iter().enumerate() {
         let r = Rect::from_min_size(rect.min + Vec2::new(0.0, i as f32 * each), Vec2::new(rect.width(), each));
         if on == Some(i) {
-            b.fill(r, 4.0, pal.hover);
+            b.fill(r, ROUND_SMALL, pal.hover);
         }
         fitted(b, Pos2::new(r.left() + 4.0, r.center().y), name, 13.0, pal.text, names - 10.0);
         let room = (r.width() - names - 64.0).max(20.0);
         let full = Rect::from_min_size(Pos2::new(r.left() + names, r.center().y - thick / 2.0), Vec2::new(room, thick));
-        b.fill(full, 4.0, pal.tile);
-        b.fill(Rect::from_min_size(full.min, Vec2::new((room * (*v / max) as f32).max(3.0), thick)), 4.0, if coloured { colour(i, pal) } else { pal.accent });
+        b.fill(full, ROUND_SMALL, pal.tile);
+        b.fill(Rect::from_min_size(full.min, Vec2::new((room * (*v / max) as f32).max(3.0), thick)), ROUND_SMALL, if coloured { colour(i, pal) } else { pal.accent });
         b.text(Pos2::new(full.right() + 8.0, r.center().y), At::LeftMid, &value(*v, space), 13.0, pal.weak);
     }
     Box::new(hit)
@@ -494,9 +495,9 @@ fn hours_map(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, cells: 
         b.text(Pos2::new(rect.left(), o.y + (d as f32 + 0.5) * cell.y), At::LeftMid, WEEKDAYS[d], TINY, pal.weak);
         for (h, v) in row.iter().enumerate() {
             let r = Rect::from_min_size(o + Vec2::new(h as f32 * cell.x, d as f32 * cell.y), cell).shrink(1.0);
-            b.fill(r, 3.0, heat(*v, max, pal));
+            b.fill(r, ROUND_BAR, heat(*v, max, pal));
             if on == Some(d * 24 + h) {
-                b.edge(r.expand(1.5), 4.5, 1.5, pal.text);
+                b.edge(r.expand(1.5), ROUND_BAR + 1.5, 1.5, pal.text);
             }
         }
     }
@@ -531,9 +532,9 @@ fn year_map(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, amounts:
             last = m;
         }
         let r = Rect::from_min_size(o + Vec2::new(col as f32 * cell.x, row as f32 * cell.y), cell).shrink(if cell.x < 7.0 { 0.5 } else { 1.0 });
-        b.fill(r, 2.0, heat(*v, max, pal));
+        b.fill(r, ROUND_MARK, heat(*v, max, pal));
         if on == Some(i) {
-            b.edge(r.expand(1.5), 3.5, 1.5, pal.text);
+            b.edge(r.expand(1.5), ROUND_MARK + 1.5, 1.5, pal.text);
         }
     }
     Box::new(hit)
@@ -542,7 +543,7 @@ fn year_map(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, amounts:
 /// A button of a row of choices, without what it does.
 pub fn face(id: impl Into<ElementId>, on: bool, text: impl Into<SharedString>) -> Stateful<Div> {
     let p = pal();
-    let d = div().id(id).flex().flex_none().items_center().h(px(28.0)).px(px(12.0)).rounded(px(6.0)).text_size(px(13.0)).whitespace_nowrap().cursor_pointer().child(text.into());
+    let d = div().id(id).flex().flex_none().items_center().h(px(CHOICE_H)).px(px(12.0)).rounded(px(ROUND)).text_size(px(13.0)).whitespace_nowrap().cursor_pointer().child(text.into());
     if on { d.bg(p.select) } else { d.bg(p.tile).hover(move |s| s.bg(p.tile_hover)) }
 }
 
@@ -663,7 +664,7 @@ const HIDE: &str = "\u{ED1A}";
 fn tool(id: &'static str, i: &str, on: bool, pal: &Palette, tip: &'static str, act: impl Fn(&mut Window, &mut Cx) + 'static) -> Stateful<Div> {
     let over = pal.sep;
     let shown = if on { icon(i, 13.0, pal.accent) } else { icon_over("tool", i, 13.0, pal.weak, pal.text) };
-    crate::icons::reach(div().id(id).relative()).group("tool").flex().flex_none().w(px(24.0)).h(px(20.0)).items_center().justify_center().rounded(px(4.0)).cursor_default().hover(move |s| s.bg(over)).child(shown).on_click(move |_, w, cx| act(w, cx)).tip(tip)
+    crate::icons::reach(div().id(id).relative()).group("tool").flex().flex_none().w(px(24.0)).h(px(20.0)).items_center().justify_center().rounded(px(ROUND_SMALL)).cursor_default().hover(move |s| s.bg(over)).child(shown).on_click(move |_, w, cx| act(w, cx)).tip(tip)
 }
 
 /// Changes the settings (through `App::edit`).
@@ -845,7 +846,7 @@ impl StatsPage {
             let p = pal();
             let [dates, times] = self.filter.preview(&set, today);
             let menus = [dates, times, diagrams_menu(&choice, &put, window)];
-            return col().items_start().gap(px(10.0)).children(menus.map(|m| div().p(px(6.0)).rounded(px(6.0)).bg(p.window).border_1().border_color(p.button_hover).child(m))).into_any_element();
+            return col().items_start().gap(px(10.0)).children(menus.map(|m| div().p(px(6.0)).rounded(px(ROUND)).bg(p.window).border_1().border_color(p.button_hover).child(m))).into_any_element();
         }
         // What every diagram counts, how far back the time ones look, and the filters. Always in reach.
         let mut bar = wrap().flex_none().gap(px(4.0));
@@ -998,7 +999,7 @@ impl View {
             .child(div().flex_none().mr(px(tools)).text_size(px(TINY)).text_color(p.weak).child(d.side.clone()));
         let legend = matches!(d.plot, Plot::Year { .. }).then(|| {
             let word = |t: &'static str| div().text_size(px(TINY)).text_color(p.weak).child(t);
-            row().flex_none().h(px(20.0)).gap(px(4.0)).child(word("Less")).children([0.0, 0.1, 0.35, 0.65, 1.0].map(|k| div().size(px(11.0)).rounded(px(2.0)).bg(heat(k, 1.0, &inside)))).child(word("More"))
+            row().flex_none().h(px(20.0)).gap(px(4.0)).child(word("Less")).children([0.0, 0.1, 0.35, 0.65, 1.0].map(|k| div().size(px(11.0)).rounded(px(ROUND_MARK)).bg(heat(k, 1.0, &inside)))).child(word("More"))
         });
         let pointer = self.pointer.clone();
         div()
@@ -1070,7 +1071,7 @@ impl View {
         };
         let says = numbers.charts[c as usize].parts.get(i).filter(|_| self.pointer.tip.get())?.0.clone();
         let p = pal();
-        let said = div().max_w(px(380.0)).px(px(9.0)).py(px(6.0)).rounded(px(5.0)).bg(p.window).border_1().border_color(p.button_hover).font_family(text_font()).text_size(px(SMALL)).line_height(relative(1.3)).child(says);
+        let said = div().max_w(px(380.0)).px(px(9.0)).py(px(6.0)).rounded(px(ROUND_TIP)).bg(p.window).border_1().border_color(p.button_hover).font_family(text_font()).text_size(px(SMALL)).line_height(relative(1.3)).child(says);
         // Beside the pointer, not under it.
         Some(deferred(anchored().position(q.into()).offset(point(px(8.0), px(14.0))).snap_to_window_with_margin(px(8.0)).child(said)).with_priority(1).into_any_element())
     }

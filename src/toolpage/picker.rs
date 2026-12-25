@@ -2,6 +2,7 @@
 
 use crate::colorpick::{from_hsva, to_hsva};
 use crate::icons::{geo::*, *};
+use crate::style::ROUND_MARK;
 use gpui::{div, linear_color_stop, linear_gradient, prelude::*, px, App as Cx, ElementId, MouseButton, Window};
 
 /// A colour to choose: its red, green and blue, a square of its shades, and the hues.
@@ -77,7 +78,7 @@ impl RenderOnce for Picker {
         col()
             .items_start()
             .child(numbers)
-            .child(div().id("chosen").w(px(WIDE)).h(px(TALL)).rounded(px(2.0)).bg(color).tip("Selected color"))
+            .child(div().id("chosen").w(px(WIDE)).h(px(TALL)).rounded(px(ROUND_MARK)).bg(color).tip("Selected color"))
             .child(div().size(px(WIDE)).child(shades))
             .child(div().id("hue").w(px(WIDE)).h(px(TALL)).child(hues).tip("Hue"))
     }

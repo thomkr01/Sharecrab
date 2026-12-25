@@ -6,7 +6,7 @@ use super::*;
 pub(super) fn kv_list(title: &'static str, list: &[(String, String)], of: fn(&mut Settings) -> &mut Vec<(String, String)>, window: &mut Window, cx: &mut Context<App>) -> Div {
     let open = window.use_keyed_state(title, cx, |_, _| false);
     let shown = *open.read(cx);
-    let head = reach(row().id(title).relative()).min_h(px(22.0)).cursor_pointer().child(icon(if shown { "\u{E70D}" } else { "\u{E76C}" }, 10.0, pal().weak)).child(title).on_click(move |_, _, cx| {
+    let head = reach(row().id(title).relative()).min_h(px(ROW_H)).cursor_pointer().child(icon(if shown { "\u{E70D}" } else { "\u{E76C}" }, 10.0, pal().weak)).child(title).on_click(move |_, _, cx| {
         open.update(cx, |o, cx| {
             *o = !*o;
             cx.notify();

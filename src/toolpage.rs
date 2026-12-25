@@ -90,7 +90,7 @@ impl ToolPage {
             let w = wake.clone();
             let go = act(cx, move |t| t.run(w.clone()));
             let ready = !d.running && (!self.files.is_empty() || self.tool.no_files());
-            let button = btn(verb).id("run-tool").main().size(110.0, 32.0).enabled(ready).click(go);
+            let button = btn(verb).id("run-tool").main().size(110.0, BUTTON_H).enabled(ready).click(go);
             page = page.child(action_row(button, self.saves()));
         }
         if d.running {

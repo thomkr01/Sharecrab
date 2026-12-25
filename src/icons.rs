@@ -1,6 +1,7 @@
 //! Sharecrab's own controls, drawn with GPUI: icons beside text, buttons, switches, text boxes,
 //! sliders, number boxes, dropdowns, menus, scroll areas and questions. GPUI brings none of these.
 
+use crate::style::*;
 use geo::*;
 use gpui::{
     anchored, canvas, deferred, div, point, prelude::*, px, quad, relative, size, AnyElement, App, BorderStyle, Bounds, BoxShadow, ClickEvent, ContentMask, Context, CursorStyle, Div, ElementId,
@@ -532,8 +533,7 @@ pub fn logo(theme: usize, side: f32, window: &Window) -> Div {
     div().flex_none().size(px(side)).child(gpui::img(picture).size_full())
 }
 
-/// Seconds to fade between the still logo and the turning one, at the start and at the end.
-pub const SPIN_FADE: f32 = 0.3;
+pub use crate::style::{MENU_LINE, SPIN_FADE, TURN};
 
 /// How much of the turning logo shows over the still one (0 to 1), from the seconds since the click
 /// and since the turn ended. The turning logo's first and last frames are a shaded drawing of the logo,
@@ -582,9 +582,6 @@ fn loading_told(key: &'static str, side: f32, done: bool, turn: Option<Rc<Cell<T
     }
     (state.update(cx, |l, _| l.show(l.at as usize % LOADING_FRAMES, side, side, window)), over)
 }
-
-/// Seconds of one turn of the About logo.
-pub const TURN: f32 = 3.0;
 
 /// How far one turn is (0 to 1) at `t` seconds after its start: it starts and ends slowly.
 pub fn turn_at(t: f32) -> f32 {
@@ -1930,7 +1927,7 @@ impl Render for Tip {
         let p = pal();
         // Beside the pointer, not under it.
         div().pl(px(8.0)).pt(px(14.0)).child(
-            div().max_w(px(380.0)).px(px(9.0)).py(px(6.0)).rounded(px(5.0)).bg(p.window).border_1().border_color(p.button_hover).font_family(text_font()).text_size(px(SMALL)).text_color(p.text).line_height(relative(1.3)).child(self.0.clone()),
+            div().max_w(px(380.0)).px(px(9.0)).py(px(6.0)).rounded(px(ROUND_TIP)).bg(p.window).border_1().border_color(p.button_hover).font_family(text_font()).text_size(px(SMALL)).text_color(p.text).line_height(relative(1.3)).child(self.0.clone()),
         )
     }
 }
@@ -2161,7 +2158,7 @@ impl RenderOnce for Btn {
             .px(px(if self.label.is_empty() { 7.0 } else { 10.0 }))
             .py(px(if self.small { 1.0 } else { 4.0 }))
             .min_h(px(if self.small { 20.0 } else { 26.0 }))
-            .rounded(px(4.0))
+            .rounded(px(ROUND_SMALL))
             .bg(back)
             .text_color(c)
             .whitespace_nowrap()
@@ -2190,8 +2187,8 @@ impl RenderOnce for Btn {
 pub fn check(id: impl Into<ElementId>, on: bool, s: impl Into<SharedString>, set: impl Fn(bool, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     let p = pal();
     let s: SharedString = s.into();
-    let mut d = row().id(id).gap(px(6.0)).min_h(px(22.0)).flex_none().max_w_full().cursor_pointer().child(
-        div().flex().flex_none().items_center().justify_center().size(px(16.0)).rounded(px(3.0)).border_1().border_color(if on { p.accent } else { p.weak }).bg(if on { p.accent } else { p.field }).children(on.then(|| icon("✔", 11.0, p.on_accent()))),
+    let mut d = row().id(id).gap(px(6.0)).min_h(px(ROW_H)).flex_none().max_w_full().cursor_pointer().child(
+        div().flex().flex_none().items_center().justify_center().size(px(16.0)).rounded(px(ROUND_BAR)).border_1().border_color(if on { p.accent } else { p.weak }).bg(if on { p.accent } else { p.field }).children(on.then(|| icon("✔", 11.0, p.on_accent()))),
     );
     if !s.is_empty() {
         d = d.child(text(s));
@@ -2206,6 +2203,9 @@ pub struct Switch {
     on: bool,
     set: Set<bool>,
 }
+/// The height of a switch's track and the width of its knob. Both are round at their ends.
+const SWITCH_H: f32 = 20.0;
+const SWITCH_KNOB: f32 = 12.0;
 pub fn switch(id: impl Into<ElementId>, on: bool, set: impl Fn(bool, &mut Window, &mut App) + 'static) -> Switch {
     Switch { id: id.into(), on, set: Rc::new(set) }
 }
@@ -2219,7 +2219,7 @@ impl RenderOnce for Switch {
             if s.0 != on {
                 *s = (on, Some(Instant::now()));
             }
-            s.1.map(|at| (at.elapsed().as_secs_f32() / 0.1).min(1.0)).unwrap_or(1.0)
+            s.1.map(|at| (at.elapsed().as_secs_f32() / SWITCH_GLIDE).min(1.0)).unwrap_or(1.0)
         });
         if t < 1.0 {
             window.request_animation_frame();
@@ -2231,8 +2231,8 @@ impl RenderOnce for Switch {
             .cursor_pointer()
             .child(if on { "On" } else { "Off" })
             .child(
-                div().relative().w(px(40.0)).h(px(20.0)).rounded(px(10.0)).border_1().border_color(if on { p.accent } else { p.weak }).bg(if on { p.accent } else { Color32::TRANSPARENT }).child(
-                    div().absolute().top(px(3.0)).left(px(3.0 + 20.0 * x)).size(px(12.0)).rounded(px(6.0)).bg(if on { p.bg } else { p.weak }),
+                div().relative().w(px(40.0)).h(px(SWITCH_H)).rounded(px(SWITCH_H / 2.0)).border_1().border_color(if on { p.accent } else { p.weak }).bg(if on { p.accent } else { Color32::TRANSPARENT }).child(
+                    div().absolute().top(px(3.0)).left(px(3.0 + 20.0 * x)).size(px(SWITCH_KNOB)).rounded(px(SWITCH_KNOB / 2.0)).bg(if on { p.bg } else { p.weak }),
                 ),
             )
             .on_click(move |_, w, cx| set(!on, w, cx))
@@ -2598,7 +2598,7 @@ impl Num {
     /// What has the keyboard for it: the arrows change it by this much.
     fn arrows(&self, id: &str, by: f64) -> Stateful<Div> {
         let n = self.clone();
-        let d = div().id(SharedString::from(format!("{}-{id}", n.id))).relative().rounded(px(4.0));
+        let d = div().id(SharedString::from(format!("{}-{id}", n.id))).relative().rounded(px(ROUND_SMALL));
         if n.off {
             return d;
         }
@@ -2625,14 +2625,17 @@ impl Num {
                 SharedString::from(format!("{id}-slide")),
                 move |b, r, over| {
                     let p = pal();
+                    // Half the thickness of the track and of a mark: both are round at their ends.
+                    const TRACK_HALF: f32 = 2.5;
+                    const MARK_HALF: f32 = 1.0;
                     let y = r.center().y;
                     let (l, rr) = (r.left() + 7.0, r.right() - 7.0);
                     let x = l + (rr - l) * t;
-                    b.fill(Rect::from_min_max(pos2(l - 4.0, y - 2.5), pos2(rr + 4.0, y + 2.5)), 2.5, p.button);
-                    b.fill(Rect::from_min_max(pos2(l - 4.0, y - 2.5), pos2(x, y + 2.5)), 2.5, p.select);
+                    b.fill(Rect::from_min_max(pos2(l - 4.0, y - TRACK_HALF), pos2(rr + 4.0, y + TRACK_HALF)), TRACK_HALF, p.button);
+                    b.fill(Rect::from_min_max(pos2(l - 4.0, y - TRACK_HALF), pos2(x, y + TRACK_HALF)), TRACK_HALF, p.select);
                     for m in &marks {
                         let at = l + (rr - l) * m;
-                        b.fill(Rect::from_min_max(pos2(at - 1.0, y - 6.0), pos2(at + 1.0, y + 6.0)), 1.0, p.weak);
+                        b.fill(Rect::from_min_max(pos2(at - MARK_HALF, y - 6.0), pos2(at + MARK_HALF, y + 6.0)), MARK_HALF, p.weak);
                     }
                     b.dot(pos2(x, y), if over { 7.0 } else { 6.0 }, if p.dark { Color32::from_gray(0xC8) } else { p.accent });
                 },
@@ -2705,7 +2708,7 @@ impl RenderOnce for NumBox {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.0))
+            .rounded(px(ROUND_SMALL))
             .border_1()
             .border_color(p.button)
             .bg(p.field)
@@ -2856,7 +2859,7 @@ pub fn search_field(id: &'static str, value: &str, hint: &str, width: Option<f32
     let cross = div()
         .id(SharedString::from(format!("{id}-empty")))
         .p(px(3.0))
-        .rounded(px(4.0))
+        .rounded(px(ROUND_SMALL))
         .cursor_pointer()
         .hover(move |d| d.bg(p.button_hover))
         .tip("Clear")
@@ -2983,7 +2986,7 @@ impl RenderOnce for Field {
             None => d.w_full(),
         };
         if !self.bare {
-            d = d.pl(px(self.sides.0)).pr(px(self.sides.1)).py(px(4.0)).rounded(px(4.0)).border_1().border_color(if focused { p.accent } else { p.button }).bg(p.field);
+            d = d.pl(px(self.sides.0)).pr(px(self.sides.1)).py(px(4.0)).rounded(px(ROUND_SMALL)).border_1().border_color(if focused { p.accent } else { p.button }).bg(p.field);
         }
         if let Some(c) = self.color {
             d = d.text_color(c);
@@ -3677,7 +3680,7 @@ impl RenderOnce for Popup {
                 .min_w(least)
                 .max_h(tall)
                 .p(px(6.0))
-                .rounded(px(6.0))
+                .rounded(px(ROUND))
                 .bg(p.window)
                 .border_1()
                 .border_color(p.button_hover)
@@ -3748,8 +3751,6 @@ impl Mi {
     }
 }
 
-/// A line's height. A menu shows at least four of them, also in a window of its own that is no larger.
-pub const MENU_LINE: f32 = 26.0;
 
 #[derive(IntoElement)]
 pub struct Menu(pub Vec<Mi>);
@@ -3773,7 +3774,7 @@ impl RenderOnce for Menu {
         let line = |k: usize, label: &str, on: Option<bool>, off: bool, more: bool| {
             let (i, t) = lead(label);
             let col = if off { p.text.gamma_multiply(0.4) } else { p.text };
-            let mut r = row().id(k).relative().flex_none().h(px(MENU_LINE)).px(px(8.0)).rounded(px(4.0)).text_color(col).whitespace_nowrap();
+            let mut r = row().id(k).relative().flex_none().h(px(MENU_LINE)).px(px(8.0)).rounded(px(ROUND_SMALL)).text_color(col).whitespace_nowrap();
             if ticks {
                 r = r.child(div().flex_none().w(px(14.0)).children((on == Some(true)).then(|| icon("✔", 12.0, p.accent))));
             }
@@ -3836,7 +3837,7 @@ impl RenderOnce for Menu {
                         let panel = div()
                             .occlude()
                             .p(px(6.0))
-                            .rounded(px(6.0))
+                            .rounded(px(ROUND))
                             .bg(p.window)
                             .border_1()
                             .border_color(p.button_hover)
@@ -3912,7 +3913,7 @@ impl RenderOnce for Drop {
             .max_w(px(self.width.max(320.0)))
             .h(px(26.0))
             .px(px(9.0))
-            .rounded(px(4.0))
+            .rounded(px(ROUND_SMALL))
             .bg(p.button)
             .hover(move |s| s.bg(p.button_hover))
             .cursor_pointer()
@@ -3941,7 +3942,7 @@ impl RenderOnce for Drop {
                 .children(items.into_iter().enumerate().map(|(i, s)| {
                     let set = set.clone();
                     let note = notes.get(i).map(|n| div().text_size(px(SMALL)).line_height(px(16.0)).text_color(if at == Some(i) { p.text } else { p.weak }).child(n.clone()));
-                    let d = reach(div().id(i).relative()).flex_none().px(px(8.0)).py(px(3.0)).rounded(px(4.0)).whitespace_nowrap().cursor_pointer().child(s).children(note);
+                    let d = reach(div().id(i).relative()).flex_none().px(px(8.0)).py(px(3.0)).rounded(px(ROUND_SMALL)).whitespace_nowrap().cursor_pointer().child(s).children(note);
                     let d = if at == Some(i) { d.bg(p.select) } else { d.hover(move |s| s.bg(p.button)) };
                     d.on_click(move |_, w, cx| {
                         close_popup(cx);
@@ -4103,7 +4104,7 @@ impl RenderOnce for Over {
                     .max_w(relative(0.96))
                     .max_h(relative(0.96))
                     .p(px(18.0))
-                    .rounded(px(8.0))
+                    .rounded(px(ROUND_LARGE))
                     .bg(p.window)
                     .border_1()
                     .border_color(p.button_hover)

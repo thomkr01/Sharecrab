@@ -1,6 +1,7 @@
 //! The search of Settings: what every setting says of itself, collected while the pages are
 //! built, what matches it, the list of results and the mark on the one opened.
 
+use crate::style::*;
 use crate::icons::*;
 use crate::textsearch::simple;
 use gpui::{canvas, div, point, prelude::*, px, Div, ScrollHandle};
@@ -87,7 +88,7 @@ pub fn setting(title: &str, sub: &str, d: Div) -> Div {
         },
         |_, _, _, _| {},
     );
-    d.child(bring.absolute().inset_0()).child(div().absolute().inset_0().rounded(px(6.0)).border_2().border_color(pal().accent))
+    d.child(bring.absolute().inset_0()).child(div().absolute().inset_0().rounded(px(ROUND)).border_2().border_color(pal().accent))
 }
 
 /// Marks a setting and brings its page to it. What's given back takes the mark away again.

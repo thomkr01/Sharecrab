@@ -189,7 +189,7 @@ pub(super) fn beautify(page: &mut ToolPage, _: &Settings, cx: &Context<App>) -> 
         .children(c.colours.iter().enumerate().map(|(i, [r, g, b])| {
             let c = Color32::from_rgb(*r, *g, *b);
             let set = put(cx, move |to, c: Color32| to.colours[i] = [c.r(), c.g(), c.b()]);
-            let face = div().w(px(40.0)).h(px(18.0)).rounded(px(3.0)).bg(c).border_1().border_color(pal().button).cursor_pointer();
+            let face = div().w(px(40.0)).h(px(18.0)).rounded(px(ROUND_BAR)).bg(c).border_1().border_color(pal().button).cursor_pointer();
             popup(("colour", i), face, move |_, _| picker("pick", c, set).into_any_element())
         }))
 }

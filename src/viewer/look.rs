@@ -4,14 +4,11 @@ use super::files::is_gif;
 use super::video::{Shown, Video, FINISHED, LOADING};
 use super::{Media, Viewer, BAR};
 use crate::convert::Format;
-use crate::icons::{ask_buttons, ask_delete, ask_head, col, geo::Color32, icon, lit, mouse_used, over, pal, text_font, Tipped, BODY};
-use crate::style::{ROUND, SPACE_M, SPACE_WIDE, SPACE_XL, SPACE_XS, SPACE_XXL};
+use crate::icons::{ask_buttons, ask_delete, ask_head, col, icon, lit, mouse_used, over, pal, text_font, Tipped, BODY};
+use crate::style::{LIGHT_INK, ROUND, SPACE_M, SPACE_WIDE, SPACE_XL, SPACE_XS, SPACE_XXL};
 use crate::timeline::{self, Scrub, SIDE, SMALL_TEXT};
 use gpui::{div, img, prelude::*, px, AnyElement, Context, Div, ObjectFit, StyledImage, Window};
 use std::sync::Arc;
-
-/// Text and signs on the dark ground.
-const WHITE: Color32 = Color32::from_rgb(0xf1, 0xf5, 0xfa);
 
 /// What the buttons at the bottom do (`Viewer::press`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,10 +95,10 @@ fn large_play(cx: &Context<Viewer>) -> Div {
         .cursor_pointer()
         .bg(pal().field.gamma_multiply(0.78))
         .border_2()
-        .border_color(WHITE)
+        .border_color(LIGHT_INK)
         .hover(|s| s.bg(pal().button_hover))
         // The triangle looks centred a little to the right.
-        .child(icon("\u{E768}", 48., WHITE).ml(px(6.)))
+        .child(icon("\u{E768}", 48., LIGHT_INK).ml(px(6.)))
         .on_click(cx.listener(|view, _, window, cx| {
             view.clicked = false;
             view.press(Act::PlayPause, window, cx);
@@ -149,7 +146,7 @@ impl Render for Viewer {
             .bg(pal().field)
             .font_family(text_font())
             .text_size(px(BODY))
-            .text_color(WHITE)
+            .text_color(LIGHT_INK)
             .child(
                 div()
                     .relative()
@@ -341,7 +338,7 @@ impl Viewer {
 
     fn button(&self, b: Button, cx: &Context<Self>) -> AnyElement {
         let act = b.act;
-        let (back, over, ink) = if b.main { (gpui::Hsla::from(pal().accent), lit(pal().accent, pal().on_accent()), pal().on_accent()) } else { (gpui::Hsla::from(gpui::rgba(0)), pal().button_hover, WHITE) };
+        let (back, over, ink) = if b.main { (gpui::Hsla::from(pal().accent), lit(pal().accent, pal().on_accent()), pal().on_accent()) } else { (gpui::Hsla::from(gpui::rgba(0)), pal().button_hover, LIGHT_INK) };
         let ink = if b.off { pal().weak } else { ink };
         let button = div()
             .id(("act", act as usize))
