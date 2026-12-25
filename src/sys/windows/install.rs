@@ -1763,7 +1763,7 @@ pub(crate) mod setup {
 
     pub fn run(mode: Mode, shot: Option<PathBuf>) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        crate::icons::run(move |cx: &mut App| {
+        crate::sys::run(move |cx: &mut App| {
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -1914,7 +1914,7 @@ pub(crate) mod setup {
 
     /// Do a downloaded update (`work`) on a card. `shot`: a picture of the card instead (nothing is installed).
     pub fn run_update(version: String, work: impl FnOnce(Box<dyn FnOnce()>) -> Updated + Send + 'static, shot: Option<PathBuf>) {
-        crate::icons::run(move |cx: &mut App| {
+        crate::sys::run(move |cx: &mut App| {
             let settings = Settings::load();
             set_colour_blind(settings.colour_blind);
             set_theme(settings.dark_theme);

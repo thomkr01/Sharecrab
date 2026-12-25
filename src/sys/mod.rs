@@ -18,6 +18,19 @@ pub use crate::os::{card, clipboard, files, fonts, once, pc, photos, secrets};
 mod depends;
 pub use depends::{shows, Depends};
 
+/// GPUI, for every process that shows its windows.
+pub fn run(start: impl FnOnce(&mut gpui::App) + 'static) {
+    gpui::Application::new_inaccessible(window::platform()).run(|cx| {
+        // Text in shades of its own colour, without coloured edges.
+        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
+        // The pointer stays in sight while typing.
+        cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
+        fonts::add(cx);
+        window::start(cx);
+        start(cx)
+    });
+}
+
 /// Why there are no hotkeys, and the commands to bind keys to instead, each with what it does.
 pub type KeyCommands = (&'static str, Vec<(&'static str, &'static str)>);
 

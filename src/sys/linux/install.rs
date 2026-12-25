@@ -68,7 +68,7 @@ pub fn uninstall(yes: bool) -> Result<(), String> {
     if yes {
         return remove(false);
     }
-    crate::icons::run(|cx| {
+    crate::sys::run(|cx| {
         let s = crate::settings::Settings::load();
         set_theme(s.dark_theme);
         set_colours(&s.colour_theme, &s.custom_theme);

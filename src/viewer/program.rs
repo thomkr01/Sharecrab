@@ -44,7 +44,7 @@ pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
     let mut before = before.split(',').map(|n| n.parse().unwrap_or(0));
     let before: Place = std::array::from_fn(|_| before.next().unwrap_or(0));
     let path = std::path::absolute(&path).unwrap_or(path);
-    crate::icons::run(move |cx: &mut App| {
+    crate::sys::run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 crate::tasks::finish_work();

@@ -15,17 +15,25 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// GPUI, for every process that shows its windows.
-pub fn run(start: impl FnOnce(&mut App) + 'static) {
-    gpui::Application::new_inaccessible(crate::sys::window::platform()).run(|cx| {
-        // Text in shades of its own colour, without coloured edges.
-        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
-        // The pointer stays in sight while typing.
-        cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
-        crate::sys::fonts::add(cx);
-        crate::sys::window::start(cx);
-        start(cx)
-    });
+/// What the controls ask of the program they are in. main.rs gives it before there is any window.
+pub struct Program {
+    /// The saved theme: its name, the text of its file, and whether the colour-blind colours are on.
+    pub theme: fn() -> (String, String, bool),
+    /// Opens a link in the person's browser.
+    pub open: fn(&str),
+}
+
+static PROGRAM: std::sync::OnceLock<Program> = std::sync::OnceLock::new();
+
+pub fn in_program(program: Program) {
+    let _ = PROGRAM.set(program);
+}
+
+/// (Tests have no program: links open nothing there, and the theme is the first.)
+fn open_url(url: &str) {
+    if let Some(p) = PROGRAM.get() {
+        (p.open)(url);
+    }
 }
 
 pub type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -339,9 +347,9 @@ static COLOUR_BLIND_ON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU
 pub fn theme() -> usize {
     use std::sync::atomic::Ordering::Relaxed;
     if THEME.load(Relaxed) == usize::MAX || COLOUR_BLIND_ON.load(Relaxed) == 2 {
-        let saved = if cfg!(test) { Default::default() } else { crate::settings::Settings::load() };
-        let _ = THEME.compare_exchange(usize::MAX, choose_theme(&saved.colour_theme, &saved.custom_theme), Relaxed, Relaxed);
-        let _ = COLOUR_BLIND_ON.compare_exchange(2, u8::from(saved.colour_blind), Relaxed, Relaxed);
+        let (name, file, colour_blind) = PROGRAM.get().map(|p| (p.theme)()).unwrap_or_default();
+        let _ = THEME.compare_exchange(usize::MAX, choose_theme(&name, &file), Relaxed, Relaxed);
+        let _ = COLOUR_BLIND_ON.compare_exchange(2, u8::from(colour_blind), Relaxed, Relaxed);
     }
     shown(THEME.load(Relaxed))
 }
@@ -551,7 +559,7 @@ pub fn spin_shown(since_click: f32, since_end: Option<f32>) -> f32 {
 
 /// Whether the system lets animations show, for a click that plays one.
 pub fn animations_on() -> bool {
-    crate::sys::pc::moves()
+    crate::os::pc::moves()
 }
 
 /// The loading animation with its own name (one per place in a window), and whether its turn is over.
@@ -569,7 +577,7 @@ fn loading_told(key: &'static str, side: f32, done: bool, turn: Option<Rc<Cell<T
             }
         })
         .detach();
-        Loading::new(crate::sys::pc::moves())
+        Loading::new(crate::os::pc::moves())
     });
     let over = state.update(cx, |l, _| {
         l.tick(done);
@@ -633,7 +641,7 @@ pub fn wave(key: &'static str, width: f32, height: f32, done: bool, window: &mut
         .detach();
         Wave { began: Instant::now(), ended: None, picture: None }
     });
-    let moving = crate::sys::pc::moves();
+    let moving = crate::os::pc::moves();
     let (w, h) = ((width * window.scale_factor()).round().max(1.0) as u32, (height * window.scale_factor()).round().max(1.0) as u32);
     let (picture, old, shown, over) = state.update(cx, |s, _| {
         if done && s.ended.is_none() {
@@ -812,7 +820,7 @@ pub fn banner(b: Banner, window: &mut Window, cx: &mut App) -> Div {
                 .items_center()
                 .gap(px(TEXT_GAP))
                 .opacity(text_shown)
-                .font_family(crate::sys::fonts::banner_font())
+                .font_family(crate::os::fonts::banner_font())
                 .child(div().text_size(px(TITLE_SIZE)).font_weight(FontWeight::SEMIBOLD).text_color(gpui::rgb(0xeef2f8)).child(title.to_string()))
                 .children(line.map(|l| div().text_size(px(LINE_SIZE)).text_color(gpui::rgb(0xaebbd4)).child(l)))
         }))
@@ -1409,7 +1417,7 @@ pub fn set_gradients(on: bool) {
     GRADIENTS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub use crate::sys::fonts::{icon_font, mono_font, text_font};
+pub use crate::os::fonts::{icon_font, mono_font, text_font};
 
 /// Wakes the window from any thread: something is waiting for it.
 #[derive(Clone, Default)]
@@ -1951,7 +1959,7 @@ pub fn link(id: impl Into<ElementId>, s: &str, act: impl Fn(&mut Window, &mut Ap
 
 pub fn hyperlink(s: &str, url: &str) -> Stateful<Div> {
     let u = url.to_string();
-    link(SharedString::from(format!("link-{url}")), s, move |_, _| crate::tasks::open_url(&u))
+    link(SharedString::from(format!("link-{url}")), s, move |_, _| open_url(&u))
 }
 
 // ------------------------------------------------------------- release notes
@@ -2031,7 +2039,7 @@ pub fn notes(md: &str) -> Div {
             .collect();
         let links: (Vec<_>, Vec<_>) = bits.into_iter().filter_map(|b| Some((b.at, b.url?))).unzip();
         let shown = gpui::StyledText::new(all).with_highlights(looks);
-        div().min_w_0().child(gpui::InteractiveText::new(("note", k), shown).on_click(links.0, move |i, _, _| crate::tasks::open_url(&links.1[i])))
+        div().min_w_0().child(gpui::InteractiveText::new(("note", k), shown).on_click(links.0, move |i, _, _| open_url(&links.1[i])))
     };
     let shown = |k: usize, l: &str| {
         let s = l.trim();
@@ -3045,7 +3053,7 @@ fn word_end(t: &str, i: usize) -> usize {
 
 /// Selected text to the clipboard. False: it isn't there, so it must not be cut.
 pub fn copy_words(text: &str, cx: &mut App) -> bool {
-    crate::tasks::copy_text(text) || crate::sys::clipboard::text_of_window(text, cx)
+    crate::os::clipboard::text(text).is_ok() || crate::os::clipboard::text_of_window(text, cx)
 }
 
 impl FieldState {

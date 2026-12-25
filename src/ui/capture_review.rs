@@ -168,7 +168,7 @@ pub fn run() {
         let _ = pipe.read(&mut [0]);
         std::process::exit(0);
     });
-    crate::icons::run(move |cx: &mut App| {
+    crate::sys::run(move |cx: &mut App| {
         set_theme(review.dark);
         set_gradients(crate::settings::Settings::load().gradients);
         cx.on_window_closed(|cx, _| {

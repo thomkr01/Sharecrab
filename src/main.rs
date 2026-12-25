@@ -222,6 +222,13 @@ fn main() -> Ended {
     faults::watch_over(true);
     #[cfg(target_os = "linux")]
     sys::start();
+    icons::in_program(icons::Program {
+        theme: || {
+            let saved = settings::Settings::load();
+            (saved.colour_theme, saved.custom_theme, saved.colour_blind)
+        },
+        open: tasks::open_url,
+    });
     #[cfg(windows)]
     if let Some(code) = native::adminkeys::command() {
         std::process::exit(code);
@@ -478,7 +485,7 @@ fn main() -> Ended {
         shared.send(tasks::Event::EditFile(p));
     }
     trace("opening the window");
-    crate::icons::run(move |cx| ui::start(cx, shared, rx, shot, opens));
+    crate::sys::run(move |cx| ui::start(cx, shared, rx, shot, opens));
     Ok(())
 }
 
