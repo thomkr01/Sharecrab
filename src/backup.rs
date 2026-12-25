@@ -137,7 +137,8 @@ pub const MOST_IN_A_PART: u64 = 256 << 20;
 
 /// What a Sharecrab backup file holds.
 pub struct Restored {
-    pub settings: Option<crate::settings::Settings>,
+    /// The text of the file (see `Settings::restored`).
+    pub settings: Option<String>,
     pub history: Vec<crate::history::Item>,
 }
 
@@ -161,14 +162,13 @@ pub fn read(from: &Path) -> Result<Option<Restored>, String> {
     if settings_text.is_none() && history_text.is_none() {
         return Ok(None);
     }
-    let settings = match settings_text {
-        Some(t) => Some(crate::settings::Settings::parse(&t).map_err(|e| format!("the settings in it can't be read: {e}"))?),
-        None => None,
-    };
+    if let Some(t) = &settings_text {
+        crate::settings::Settings::parse(t).map_err(|e| format!("the settings in it can't be read: {e}"))?;
+    }
     let history = history_text
         .map(|t| crate::history::parse(&t))
         .unwrap_or_default();
-    Ok(Some(Restored { settings, history }))
+    Ok(Some(Restored { settings: settings_text, history }))
 }
 
 #[cfg(test)]

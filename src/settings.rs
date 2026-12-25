@@ -1364,9 +1364,29 @@ impl Settings {
         true
     }
 
-    /// Settings from a backup, on their way to take the place of `here`: what an older backup
-    /// doesn't know stays as it is on this PC.
-    pub fn keep_from(&mut self, here: &Settings) {
+    /// The settings in a backup, to take the place of `here`: what an older backup doesn't know stays as it is on
+    /// this PC.
+    pub fn restored(text: &str, here: &Settings) -> serde_json::Result<Settings> {
+        let mut file: serde_json::Value = serde_json::from_str(text)?;
+        let held = |s: Settings| crate::newer::value(&s.for_file());
+        let (old, new, here_now) = (held(Settings::parse("{}")?)?, held(Settings::default())?, held(here.clone())?);
+        if let (Some(file), serde_json::Value::Object(here)) = (file.as_object_mut(), here_now) {
+            for (name, value) in here {
+                // (Where an older file means something else than a new one, `load` brings it up to date.)
+                if !file.contains_key(&name) && old.get(&name) == new.get(&name) {
+                    file.insert(name, value);
+                }
+            }
+        }
+        let mut s = Settings::parse(&file.to_string())?;
+        s.keep_from(here);
+        // Replay's hotkey from here doesn't take the keys of another one.
+        let used: Vec<_> = s.hotkeys.iter().filter(|h| h.action != Action::SaveReplay).map(Hotkey::combo).collect();
+        s.hotkeys.iter_mut().filter(|h| h.action == Action::SaveReplay && used.contains(&h.combo())).for_each(|h| h.key = 0);
+        Ok(s)
+    }
+
+    fn keep_from(&mut self, here: &Settings) {
         // Answered questions stay answered.
         self.sharex_import_asked = true;
         self.search_pictures &= here.search_pictures;
@@ -1867,6 +1887,27 @@ mod tests {
         assert!(!Settings::default().name_the_program());
     }
 
+    /// What an older version didn't know isn't in its backup, and stays as it is here.
+    #[test]
+    fn an_older_backup_leaves_newer_settings() {
+        let mut here = Settings { hotkeys: default_hotkeys(), saved_themes: vec!["{}".into()], saved_glasses: vec!["{}".into()], jpeg_quality: 70, ..Default::default() };
+        here.set_replay(true, |_| true);
+        let keys = here.hotkeys.iter().find(|h| h.action == Action::SaveReplay).unwrap().clone();
+        let own = Hotkey { action: Action::Region, ..keys.clone() };
+        let mut file = serde_json::json!({ "jpeg_quality": 61, "hotkeys": [] });
+        let read = |file: &serde_json::Value| Settings::restored(&file.to_string(), &here).unwrap();
+        let s = read(&file);
+        assert_eq!((s.jpeg_quality, s.replay, &s.saved_themes, &s.saved_glasses), (61, true, &here.saved_themes, &here.saved_glasses));
+        assert_eq!(s.hotkeys, [keys]);
+        // It's brought up to date as an older file is.
+        assert!(!s.text_hotkey_added && !s.lossless_default_applied);
+        file["hotkeys"] = serde_json::json!([own]);
+        file["saved_themes"] = serde_json::json!([]);
+        let s = read(&file);
+        assert!(s.saved_themes.is_empty());
+        assert_eq!(s.hotkeys.iter().map(|h| (h.action, h.key != 0)).collect::<Vec<_>>().into_iter().filter(|h| h.1).collect::<Vec<_>>(), [(Action::Region, true)]);
+    }
+
     #[test]
     fn a_backup_keeps_the_replay_key_and_button() {
         use std::io::Write;
@@ -1881,8 +1922,8 @@ mod tests {
         zip.write_all(&std::fs::read(&file).unwrap()).unwrap();
         zip.finish().unwrap();
         // Opened, then saved as the settings and read at the next start.
-        let mut restored = crate::backup::read(&zipped).unwrap().unwrap().settings.unwrap();
-        restored.keep_from(&Settings::default());
+        let text = crate::backup::read(&zipped).unwrap().unwrap().settings.unwrap();
+        let restored = Settings::restored(&text, &Settings::default()).unwrap();
         assert!(restored.write(&file));
         let (again, _) = Settings::read(&file).unwrap();
         let _ = std::fs::remove_dir_all(&dir);

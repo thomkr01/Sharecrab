@@ -217,8 +217,8 @@ impl App {
     pub(super) fn restore(&mut self, r: crate::backup::Restored, cx: &mut Context<Self>) {
         let what = if r.settings.is_some() { "settings and " } else { "" };
         let before = self.shared.settings().screenshots_root();
-        if let Some(mut restored) = r.settings {
-            restored.keep_from(&self.shared.settings());
+        // (`backup::read` has seen that they can be read.)
+        if let Some(restored) = r.settings.and_then(|text| Settings::restored(&text, &self.shared.settings()).ok()) {
             self.edit(cx, |s| *s = restored);
         }
         let added = history::add_missing(&mut self.items, r.history.clone());
