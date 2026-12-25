@@ -72,7 +72,7 @@ impl Pin {
     #[cfg(not(windows))]
     fn menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            let chosen = crate::sys::menu::choose(MENU.map(Into::into).into(), None, cx).await;
+            let chosen = crate::sys::menu::choose_for(&this, MENU.map(Into::into).into(), cx).await;
             let _ = this.update_in(cx, |pin, window, cx| {
                 pin.chose(chosen.map_or(0, |i| i as i32 + 1), window, cx);
             });

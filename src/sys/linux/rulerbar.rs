@@ -193,7 +193,7 @@ impl Ruler {
 
     fn menu(&self, window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |ruler, cx| {
-            let chosen = super::menu::choose(RULER_MENU.map(Into::into).into(), None, cx).await;
+            let chosen = super::menu::choose_for(&ruler, RULER_MENU.map(Into::into).into(), cx).await;
             let _ = ruler.update_in(cx, |ruler, window, cx| {
                 match chosen {
                     Some(0) => ruler.turn(window),

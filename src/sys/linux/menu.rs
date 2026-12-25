@@ -6,7 +6,7 @@ use super::over;
 use super::window::{for_desktop, pressed_outside, take_keys, Keys};
 use crate::icons::{pal, row, text_font, MENU_LINE};
 use crate::style::{ROUND, ROUND_SMALL, SPACE_M, SPACE_S, SPACE_XS};
-use gpui::{canvas, div, point, prelude::*, px, AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, SharedString, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
+use gpui::{canvas, div, point, prelude::*, px, AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point, SharedString, Size, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
 use sharecrab_linux::screens;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -106,6 +106,22 @@ fn size_of(lines: &[Line], cx: &App) -> Size<Pixels> {
 /// menu goes instead of to the pointer, in the desktop's units.
 pub async fn choose(lines: Vec<Line>, at: Option<(i32, i32)>, cx: &mut AsyncApp) -> Option<usize> {
     let (told, chosen) = async_channel::bounded(1);
+    chosen_in(lines, at, told, chosen, cx).await
+}
+
+/// The same at the pointer for one of Sharecrab's own windows: when that closes, its menu goes too.
+pub async fn choose_for<T: 'static>(owner: &WeakEntity<T>, lines: Vec<Line>, cx: &mut AsyncApp) -> Option<usize> {
+    let (told, chosen) = async_channel::bounded(1);
+    let gone = told.clone();
+    let _until_then = owner.update(cx, |_, cx| {
+        cx.on_release(move |_, _| {
+            let _ = gone.try_send(None);
+        })
+    });
+    chosen_in(lines, None, told, chosen, cx).await
+}
+
+async fn chosen_in(lines: Vec<Line>, at: Option<(i32, i32)>, told: Told, chosen: async_channel::Receiver<Option<usize>>, cx: &mut AsyncApp) -> Option<usize> {
     *OPEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(told.clone());
     let mut windows = Vec::new();
     let opened = if over::on_x11() { at_pointer(lines, at, told, &mut windows, cx).await } else { over_each_screen(lines, told, &mut windows, cx).await };
