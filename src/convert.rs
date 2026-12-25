@@ -223,6 +223,15 @@ fn again(from: &Path, to: &Path, o: &Options, look: &mf::Look, kind: mf::Kind) -
     ))
 }
 
+/// What ffmpeg does to the pictures: at most `width` wide (0: as they are), and no odd size, which not every
+/// encoder takes.
+fn even_size(width: u32) -> String {
+    match width {
+        0 => "crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0".into(),
+        _ => format!("scale='trunc(min({width},iw)/2)*2':-2:flags=lanczos"),
+    }
+}
+
 fn with_ffmpeg(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<String, String> {
     let ff = o.ffmpeg.as_deref().ok_or("This kind needs ffmpeg, and none was found on this PC. Choose it in Settings \u{203A} Screen recording, or pick MP4 (H.264), WebM, WMV, GIF, WebP or PNG, which Sharecrab makes itself.")?;
     let all = mf::Session::start().ok().and_then(|_s| mf::duration(from)).map_or(0., |all| all as f64 / S);
@@ -243,9 +252,7 @@ fn with_ffmpeg(from: &Path, to: &Path, o: &Options, look: &mf::Look) -> Result<S
         if o.end > o.start {
             cmd.args(["-t", &format!("{:.3}", o.end - o.start)]);
         }
-        if o.width > 0 {
-            cmd.args(["-vf", &format!("scale='min({},iw)':-2:flags=lanczos", o.width)]);
-        }
+        cmd.args(["-vf", &even_size(o.width)]);
         cmd.arg("-c:v").args(encoder).args(["-pix_fmt", "yuv420p"]);
         if o.sound {
             cmd.args(["-c:a", "aac", "-b:a", "192k"]);
@@ -328,6 +335,13 @@ mod tests {
         }
         assert_eq!((Format::named(""), Format::named("Wmv")), (Format::USUAL, Format::USUAL));
         assert_eq!(crate::settings::Settings::parse("{}").unwrap().editor_format, "");
+    }
+
+    /// Not every encoder takes odd sizes, so ffmpeg gives it none.
+    #[test]
+    fn sizes_are_even() {
+        assert_eq!(even_size(0), "crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0");
+        assert_eq!(even_size(301), "scale='trunc(min(301,iw)/2)*2':-2:flags=lanczos");
     }
 
     /// Stands in for ffmpeg in the next test: it's at half of a second, and doesn't end.
