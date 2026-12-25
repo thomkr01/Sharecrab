@@ -470,6 +470,7 @@ impl Editor {
     }
 
     fn duplicate_selected(&mut self) {
+        self.commit_typing();
         let picked = self.picked_shapes();
         self.add_copies(picked, vec2(16.0, 16.0));
     }
@@ -918,6 +919,7 @@ impl Editor {
     }
 
     fn undo(&mut self) {
+        self.commit_typing();
         self.drop_selection();
         if let Some(s) = self.undo.pop() {
             self.redo.push((self.base.clone(), self.shapes.clone(), self.step));
@@ -926,6 +928,10 @@ impl Editor {
     }
 
     fn redo(&mut self) {
+        // (A new text goes on being typed.)
+        if self.editing.is_some() {
+            self.commit_typing();
+        }
         self.drop_selection();
         if let Some(s) = self.redo.pop() {
             self.undo.push((self.base.clone(), self.shapes.clone(), self.step));
@@ -1443,6 +1449,9 @@ impl Editor {
                 Some(i) if is_text(self, i) => self.edit_text(i),
                 _ => {
                     let at = self.snap_point(at, &[], self.catch(), mods.alt);
+                    // What is chosen now is for the new text, not for the one before it.
+                    self.selected.clear();
+                    self.sel_snapped = false;
                     self.typing = Some((at, String::new()));
                 }
             },
@@ -1718,6 +1727,7 @@ impl Editor {
 
     /// Turn or mirror the picture. Drawings are turned with it: drawn in first.
     fn turn_picture(&mut self, t: crate::photo_edit::Turn) {
+        self.commit_typing();
         self.snapshot();
         let mut recipe = crate::photo_edit::Recipe::default();
         recipe.turn(t);
@@ -2089,7 +2099,8 @@ impl Editor {
                 }
                 match k.keystroke.key.as_str() {
                     "enter" => e.commit_typing(),
-                    // A retyped text stays as it was.
+                    // Esc closes an open panel first. (A retyped text stays as it was.)
+                    "escape" if close_popup(cx) => {}
                     "escape" => _ = e.stop_typing(),
                     _ => return,
                 }
@@ -2488,11 +2499,55 @@ mod tests {
         e.commit_typing();
         assert_eq!((texts(&e), &e.selected[..]), (vec!["two".to_string(), "changed".into()], &[1][..]));
         let mut e = typing();
+        e.duplicate_selected();
+        assert_eq!(texts(&e), ["changed", "two", "changed"]);
+        let mut e = typing();
+        e.undo();
+        assert_eq!(texts(&e), ["one", "two"], "only the typing is taken back");
+        e.redo();
+        assert_eq!(texts(&e), ["changed", "two"]);
+        let mut e = typing();
+        e.turn_picture(crate::photo_edit::Turn::Right);
+        e.undo();
+        assert_eq!(texts(&e), ["changed", "two"]);
+        let mut e = typing();
         e.delete_selected();
         e.commit_typing();
         assert_eq!(texts(&e), ["two"]);
         e.undo();
         assert_eq!(texts(&e), ["changed", "two"], "what was typed isn't lost");
+    }
+
+    #[test]
+    fn a_new_text_leaves_the_one_before_it_alone() {
+        let mut e = white(400, 300);
+        e.place(Rect::from_min_size(Pos2::ZERO, vec2(408.0, 308.0)), 1.0);
+        let text = e.text(pos2(20.0, 40.0), "one".into());
+        e.add_for_test(text);
+        e.set_tool(Tool::Text);
+        e.edit_text(0);
+        e.commit_typing();
+        let was = e.shapes[0].clone();
+        e.click(pos2(200.0, 200.0), Modifiers::default());
+        assert!(e.typing.is_some());
+        e.set_color(Color32::from_rgb(1, 2, 3));
+        assert!(e.shapes[0] == was);
+    }
+
+    /// What is changed after the picture was saved is a change again, also in a step that had begun before.
+    #[test]
+    fn a_change_after_saving_counts() {
+        let mut e = white(40, 40);
+        let lighter = |light| Some(crate::imgtools::Adjust { light, ..Default::default() });
+        e.sliding = lighter(-30.0);
+        e.apply_levels();
+        e.mark_saved();
+        e.sliding = lighter(-60.0);
+        e.apply_levels();
+        assert!(e.unsaved());
+        e.mark_saved();
+        e.undo();
+        assert!(e.unsaved());
     }
 
     /// Deleting or cutting a step closes the gap, and one undo brings back the step and the numbers.
