@@ -3120,12 +3120,14 @@ mod other_window_tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    /// A never shown window of a thread that answers, or hangs until the sender is dropped.
+    /// A window outside the screens, of a thread that answers, or hangs until the sender is dropped. It is a shown
+    /// one: Windows does not put a never shown window on top for a program that has run in the background for a while.
     fn window(hangs: bool) -> (isize, std::sync::mpsc::Sender<()>) {
         let (made, w) = std::sync::mpsc::channel();
         let (keep, end) = std::sync::mpsc::channel::<()>();
         std::thread::spawn(move || unsafe {
-            let w = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, null_mut(), null_mut(), null_mut(), null());
+            let (ex, style) = (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+            let w = CreateWindowExW(ex, wide("STATIC").as_ptr(), null(), style, -32000, -32000, 300, 200, null_mut(), null_mut(), null_mut(), null());
             made.send(w as isize).unwrap();
             if hangs {
                 let _ = end.recv_timeout(Duration::from_secs(20));
