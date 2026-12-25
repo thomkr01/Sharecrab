@@ -39,7 +39,7 @@ The setup of a release. Set `SHARECRAB_VERSION` to the version that you build. T
 
 ```powershell
 $env:SHARECRAB_VERSION = '0.5.0'
-$env:SHARECRAB_NOTES = Get-Content dist\notes.md -Raw
+$env:SHARECRAB_NOTES = Get-Content dist\notes.md -Raw -Encoding utf8
 $env:SHARECRAB_REPO = 'thomkr01/Sharecrab'
 cargo build --release --locked --target x86_64-pc-windows-msvc --bin sharecrab
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
