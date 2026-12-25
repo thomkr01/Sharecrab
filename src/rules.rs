@@ -12,7 +12,6 @@ const LONGER: &[(&str, usize)] = &[
     ("audio.rs", 900),
     ("compare.rs", 1750),
     ("editor.rs", 1950),
-    ("gifrec.rs", 1000),
     ("icons.rs", 3850),
     ("oddvideos.rs", 1100),
     ("rec_native.rs", 3750),
