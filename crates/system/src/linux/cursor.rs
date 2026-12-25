@@ -2,6 +2,7 @@
 //! screen, as Sway does. It tells the place with it.
 
 use std::{
+    collections::HashMap,
     os::unix::net::UnixStream,
     time::{Duration, Instant},
 };
@@ -70,11 +71,28 @@ struct Watching {
     screens: Vec<Screen>,
 }
 
-/// The screen with the pointer, and the pixel of it.
+/// The screen with the pointer, and the pixel of each screen where it was last. (Sway also tells that
+/// of a screen that it left.)
 #[derive(Default)]
 struct Told {
     on: Option<usize>,
-    at: Option<(usize, i32, i32)>,
+    at: HashMap<usize, (i32, i32)>,
+}
+
+impl Told {
+    fn hear(&mut self, index: usize, event: session::Event) {
+        match event {
+            session::Event::Enter => self.on = Some(index),
+            session::Event::Leave if self.on == Some(index) => self.on = None,
+            session::Event::Position { x, y } => _ = self.at.insert(index, (x, y)),
+            _ => {}
+        }
+    }
+
+    fn at(&self) -> Option<(usize, i32, i32)> {
+        let on = self.on?;
+        self.at.get(&on).map(|&(x, y)| (on, x, y))
+    }
 }
 
 impl Watching {
@@ -100,7 +118,7 @@ impl Watching {
     }
 
     fn at(&self) -> Option<(i32, i32)> {
-        let (index, x, y) = self.told.at.filter(|at| Some(at.0) == self.told.on)?;
+        let (index, x, y) = self.told.at()?;
         let screen = &self.screens[index];
         let units = |pixel: i32| (f64::from(pixel) / screen.scale()).floor() as i32;
         Some((screen.place.x + units(x), screen.place.y + units(y)))
@@ -116,12 +134,7 @@ impl Dispatch<Session, usize> for Told {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        match event {
-            session::Event::Enter => told.on = Some(*index),
-            session::Event::Leave if told.on == Some(*index) => told.on = None,
-            session::Event::Position { x, y } => told.at = Some((*index, x, y)),
-            _ => {}
-        }
+        told.hear(*index, event);
     }
 }
 
@@ -142,3 +155,21 @@ delegate_noop!(Told: ignore WlSeat);
 delegate_noop!(Told: Sources);
 delegate_noop!(Told: Source);
 delegate_noop!(Told: Copies);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_place_on_a_screen_that_it_left_does_not_count() {
+        let mut told = Told::default();
+        told.hear(0, session::Event::Enter);
+        told.hear(0, session::Event::Position { x: 320, y: 310 });
+        told.hear(1, session::Event::Position { x: 580, y: 400 });
+        assert_eq!(told.at(), Some((0, 320, 310)));
+        told.hear(0, session::Event::Leave);
+        assert_eq!(told.at(), None);
+        told.hear(1, session::Event::Enter);
+        assert_eq!(told.at(), Some((1, 580, 400)));
+    }
+}
