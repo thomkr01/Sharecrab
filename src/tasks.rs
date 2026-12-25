@@ -973,7 +973,7 @@ pub fn is_in(path: &Path) -> String {
 /// Where captures go when their own folder can't take them.
 pub fn other_folders() -> Vec<PathBuf> {
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    std::iter::once(crate::settings::data_dir().join("Screenshots")).chain(home.map(|h| h.join("Pictures"))).collect()
+    std::iter::once(crate::settings::own_screenshots()).chain(home.map(|h| h.join("Pictures"))).collect()
 }
 
 pub fn copy_image(img: &RgbaImage) -> Result<(), String> {
