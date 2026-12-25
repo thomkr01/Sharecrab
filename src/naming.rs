@@ -103,6 +103,8 @@ const MONTHS: [&str; 12] = [
 /// %ra{n} %rn{n} %rx{n} %pn %t %width %height %un %cn %i
 /// Longest file name before the extension (NamePatternMaxLength, MECHANICS.md).
 pub const MAX_NAME_LENGTH: usize = 100;
+/// Its longest in bytes: Linux takes 255, with the extension and what else is added.
+const MAX_NAME_BYTES: usize = 200;
 /// Longest window title used by %t (NamePatternMaxTitleLength).
 pub const MAX_TITLE_LENGTH: usize = 50;
 
@@ -200,7 +202,7 @@ fn filled(pattern: &str, info: &NameInfo, counter: u64) -> String {
 }
 
 /// Make text safe as a file name: invalid characters are removed (SanitizeFileName with ""),
-/// then the name is cut to MAX_NAME_LENGTH characters. A file has to have a name: a random one when
+/// then the name is cut to MAX_NAME_LENGTH characters and MAX_NAME_BYTES. A file has to have a name: a random one when
 /// nothing is left.
 pub fn sanitize(s: &str) -> String {
     let cleaned = cleaned(s);
@@ -208,7 +210,8 @@ pub fn sanitize(s: &str) -> String {
 }
 
 fn cleaned(s: &str) -> String {
-    let cleaned: String = remove_invalid(s).chars().take(MAX_NAME_LENGTH).collect();
+    let mut cleaned: String = remove_invalid(s).chars().take(MAX_NAME_LENGTH).collect();
+    cleaned.truncate(cleaned.floor_char_boundary(MAX_NAME_BYTES));
     cleaned.trim().trim_end_matches('.').to_string()
 }
 
@@ -277,5 +280,7 @@ mod tests {
         let long = NameInfo { title: "x".repeat(80), ..Default::default() };
         assert_eq!(expand("%t", &long, 0).len(), 50);
         assert_eq!(expand(&"a".repeat(150), &NameInfo::default(), 0).len(), 100);
+        // A Japanese letter has three bytes.
+        assert_eq!(expand(&"あ".repeat(90), &NameInfo::default(), 0), "あ".repeat(66));
     }
 }

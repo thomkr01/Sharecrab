@@ -799,8 +799,8 @@ pub fn read_at_most(from: impl Read, most: u64) -> std::io::Result<Vec<u8>> {
 
 /// Write a whole file or nothing: what was there stays until the new one is complete.
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    // (A name of its own: two threads can write the same file.)
-    let tmp = path.with_extension(format!("{}.{:x}.tmp", path.extension().unwrap_or_default().to_string_lossy(), crate::naming::random_u64()));
+    // (A name of its own: two threads can write the same file. A short one: the file's can be as long as names can be.)
+    let tmp = path.with_file_name(format!("sharecrab-{:x}.tmp", crate::naming::random_u64()));
     let done = stand_in_full(path).and_then(|()| std::fs::write(&tmp, bytes)).and_then(|()| {
         let _only = Placing::start(path);
         std::fs::rename(&tmp, path)
@@ -1467,6 +1467,15 @@ pub fn open_url(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file whose name is as long as names can be is saved too.
+    #[test]
+    fn a_long_name_is_written() {
+        let file = std::env::temp_dir().join("あ".repeat(83) + ".png");
+        write_whole(&file, b"picture").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"picture");
+        std::fs::remove_file(&file).unwrap();
+    }
 
     #[test]
     fn a_file_is_in_use_until_the_last_is_done() {
