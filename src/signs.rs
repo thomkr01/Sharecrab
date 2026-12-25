@@ -286,6 +286,20 @@ mod tests {
         crate::sys::fonts::other_files().iter().find(|f| f.0.ends_with(name)).and_then(|f| std::fs::read(&f.0).ok())
     }
 
+    /// A window doesn't look at the marks after a sign that ask for colours or for none, so they change nothing here.
+    #[test]
+    fn marks_choose_no_other_font() {
+        let Some(own) = crate::sys::fonts::text_file() else { return };
+        let own = FontRef::try_from_slice(&own).unwrap();
+        let mut fonts = Fonts { files: None, own: BTreeMap::new(), signs: None };
+        for sign in ["❤", "☺", "©", "™", "✓", "1", "a"] {
+            let alone = fonts.parts(&own, sign)[0].1;
+            for mark in ['\u{FE0F}', '\u{FE0E}'] {
+                assert_eq!(fonts.parts(&own, &format!("{sign}{mark}"))[0].1, alone, "{sign}");
+            }
+        }
+    }
+
     /// Groups of Arabic digits stand from right to left, also where the text's own font has them.
     #[test]
     fn arabic_digits_are_put_in_order() {
