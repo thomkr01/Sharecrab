@@ -61,6 +61,11 @@ pub fn let_go(hwnd: isize) {
     hold(hwnd, None, false);
 }
 
+/// Something is at stake in this window.
+pub fn holds_window(hwnd: isize) -> bool {
+    holds().iter().any(|h| h.hwnd == hwnd)
+}
+
 fn first_hold() -> Option<String> {
     holds().first().map(|h| h.why.clone())
 }

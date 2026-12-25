@@ -254,8 +254,13 @@ pub fn minimised(hwnd: isize) -> bool {
     hwnd == MAIN && MAIN_AWAY.load(Ordering::SeqCst)
 }
 
+/// (What a window still saves goes on only as long as it's there: it is minimised, or stays open where the
+/// desktop minimises nothing. It closes when that is done, or says why it failed.)
 pub fn hide(hwnd: isize) {
     later(move |cx| {
+        if hwnd != MAIN && super::leaving::holds_window(hwnd) {
+            return with(hwnd, cx, |window, _| window.minimize_window());
+        }
         with(hwnd, cx, |window, _| window.remove_window());
         if hwnd == MAIN {
             MAIN_HANDLE.set(None);
@@ -543,3 +548,47 @@ pub fn platform() -> Rc<dyn gpui::Platform> {
 
 /// GPUI shows every pointer of the desktop here.
 pub fn own_cursor(_: Option<CursorStyle>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nothing;
+
+    impl gpui::Render for Nothing {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// What a window still saves would go with it: it stays until that is done.
+    #[test]
+    fn a_window_that_saves_is_not_removed() {
+        static DONE: AtomicBool = AtomicBool::new(false);
+        gpui::Application::new_inaccessible(gpui_platform_linux::current_platform(true)).run(|cx| {
+            start(cx);
+            cx.spawn(async |cx| {
+                let mut open = [None; 2];
+                for window in &mut open {
+                    let made = cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Nothing)));
+                    *window = made.await.ok().map(AnyWindowHandle::from);
+                }
+                let [saves, other] = open.map(Option::unwrap);
+                super::super::leaving::hold(number(saves), Some("Your edited video is being saved."), false);
+                hide(number(saves));
+                hide(number(other));
+                later(move |cx| {
+                    let left = cx.update(|cx| cx.windows());
+                    super::super::leaving::let_go(number(saves));
+                    hide(number(saves));
+                    later(move |cx| {
+                        DONE.store(left == [saves] && cx.update(|cx| cx.windows()).is_empty(), Ordering::SeqCst);
+                        cx.update(|cx| cx.quit());
+                    });
+                });
+            })
+            .detach();
+        });
+        assert!(DONE.load(Ordering::SeqCst));
+    }
+}
