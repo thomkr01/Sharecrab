@@ -2125,6 +2125,7 @@ pub(crate) mod playback {
         /// A trim and a conversion end, though Windows' writer waits for the track that is behind: here none comes
         /// any more, or not for long.
         #[test]
+        #[cfg_attr(not(feature = "h264"), ignore = "It makes a video with H.264.")]
         fn a_track_that_ends_early_stops_nothing() {
             let _s = crate::rec_native::mf::Session::start().unwrap();
             let file = temp("behind");
