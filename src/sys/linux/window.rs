@@ -84,8 +84,8 @@ pub fn keep_main<V: Render>(options: impl Fn(&mut App) -> WindowOptions + 'stati
                 MAIN_AWAY.store(false, Ordering::SeqCst);
                 MAIN_PLACE.set(Some(window.window_bounds()));
                 let view = opened(window, cx);
-                // (The desktop's question about the hotkeys comes after the shutter.)
-                super::shutter::start(window, cx, ask_for_hotkeys);
+                // (The desktop's questions come after the shutter.)
+                super::shutter::start(window, cx, ask_the_desktop);
                 view.update(cx, |_, cx| {
                     cx.observe_window_bounds(window, |_, window, _| MAIN_PLACE.set(Some(window.window_bounds()))).detach();
                     cx.observe_window_activation(window, |_, window, _| MAIN_AWAY.store(!window.is_window_active(), Ordering::SeqCst)).detach();
@@ -160,11 +160,14 @@ pub fn open_at(at: &[f32]) {
     MAIN_PLACE.set(Some(if at[4] == 1.0 { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }));
 }
 
-/// Ask the desktop for the hotkeys, once. It can show the person a question then, and a window of
-/// Sharecrab that opens later would cover it: with a window, this waits until it's on the screen.
-pub fn ask_for_hotkeys() {
+/// Ask the desktop for the hotkeys and for replay's screen, once. It can show the person questions then, and
+/// a window of Sharecrab that opens later would cover them: with a window, this waits until it's on the screen.
+pub fn ask_the_desktop() {
     static ASKED: std::sync::Once = std::sync::Once::new();
-    ASKED.call_once(crate::native::reload_hotkeys);
+    ASKED.call_once(|| {
+        crate::native::reload_hotkeys();
+        crate::native::renew_replay();
+    });
 }
 
 /// The window's number for Sharecrab.

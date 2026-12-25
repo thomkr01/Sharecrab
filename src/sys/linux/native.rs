@@ -382,7 +382,13 @@ pub fn spawn(shared: Arc<Shared>) {
     // (GNOME can take a while to answer at sign-in.)
     std::thread::spawn(super::settle_windows);
     super::leaving::listen();
-    replay::renew(&shared);
+    // (Where the desktop asks the person about it, replay starts with `window::ask_the_desktop`.)
+    let replays = shared.clone();
+    std::thread::spawn(move || {
+        if !sharecrab_linux::film::is_asked_for() {
+            replay::renew(&replays);
+        }
+    });
     let made = std::thread::Builder::new().name("sharecrab-host".into()).spawn(move || {
         let start = Instant::now();
         let (mut icon, mut looks) = (None, TRAY_AFTER.iter());

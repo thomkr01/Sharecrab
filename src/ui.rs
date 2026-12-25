@@ -390,7 +390,7 @@ fn open(cx: &mut Cx, size: (f32, f32), shared: Arc<Shared>, rx: Receiver<Event>,
         .detach();
     }
     if hidden {
-        window::ask_for_hotkeys();
+        window::ask_the_desktop();
     } else {
         raise_window(window::MAIN);
     }
