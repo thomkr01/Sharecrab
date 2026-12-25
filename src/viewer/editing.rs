@@ -1,6 +1,6 @@
 //! The viewer while a video is edited: its playhead, its buttons, its crop, and saving it.
 
-use super::look::SAVE_AS;
+use super::look::Act;
 use super::video::{last_time, Shown};
 use super::{Media, Viewer};
 use crate::convert::Format;
@@ -244,19 +244,19 @@ impl Viewer {
     }
 
     /// The buttons while a video is edited.
-    pub(super) fn edit_action(&mut self, action: &str) {
+    pub(super) fn edit_action(&mut self, act: Act) {
         let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
         if edit.saving {
-            if action == "Cancel" {
+            if act == Act::Cancel {
                 edit.look.stop();
             }
             return;
         }
-        match action {
-            "Play / pause" => self.edit_play(),
-            "Mute" => video.mute(),
-            "Split" => edit.split(),
-            "Delete" => {
+        match act {
+            Act::PlayPause => self.edit_play(),
+            Act::Mute => video.mute(),
+            Act::Split => edit.split(),
+            Act::Delete => {
                 let gone = edit.selected.is_some_and(|s| s.1.is_none());
                 if edit.delete() && gone {
                     // (The playhead goes to what took the piece's place.)
@@ -268,18 +268,20 @@ impl Viewer {
                     edit.want = Some(edit.head);
                 }
             }
-            "Undo" => edit.undo(false),
-            "Redo" => edit.undo(true),
-            "Crop" => edit.cropping = true,
-            "Whole picture" => {
+            Act::Undo => edit.undo(false),
+            Act::Redo => edit.undo(true),
+            Act::Crop => edit.cropping = true,
+            Act::WholePicture => {
                 edit.cropping = false;
                 edit.set_crop(None);
             }
             // (The button itself: its list does the rest.)
-            SAVE_AS => {}
-            // Cancel (also by Esc) asks first when there's something to lose.
-            _ if edit.list.changed() => self.quits = true,
-            _ => self.drop_edit(),
+            Act::SaveAs => {}
+            // (Also by Esc.) It asks first when there's something to lose.
+            Act::Cancel if edit.list.changed() => self.quits = true,
+            Act::Cancel => self.drop_edit(),
+            // (The player's: pressed in the moment the editor opened.)
+            Act::Back | Act::Forward | Act::EditVideo | Act::EditPhoto | Act::FullScreen | Act::FileLocation => {}
         }
     }
 

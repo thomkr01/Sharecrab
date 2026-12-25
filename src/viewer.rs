@@ -20,6 +20,7 @@ use crate::icons::{close_popup, menu_open, Fitted, Room};
 use crate::sys::viewplace::{place_now, say_it_closes};
 use crate::timeline::Scrub;
 use crate::videoedit::VideoEdit;
+use look::Act;
 use files::{is_gif, is_video, neighbour, plays};
 use gpui::{prelude::*, Context, RenderImage, Window};
 use pictures::picture;
@@ -405,21 +406,23 @@ impl Viewer {
     }
 
     /// A button was pressed.
-    fn press(&mut self, action: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    fn press(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         if self.leaving {
             return;
         }
-        match action {
-            _ if self.edit.is_some() => self.edit_action(action),
-            "Edit video" => self.start_edit(window, cx),
-            "Edit photo" => edit(&self.path),
-            "Full screen" => self.full_screen(window),
-            "Open file location" => crate::tasks::show_in_folder(&self.path),
-            _ => {
-                if let Media::Video(video) = &mut self.media {
-                    video.control(action);
-                }
-            }
+        match (act, &mut self.media) {
+            _ if self.edit.is_some() => self.edit_action(act),
+            (Act::PlayPause, Media::Video(video)) => video.play_pause(),
+            (Act::Mute, Media::Video(video)) => video.mute(),
+            (Act::Back, Media::Video(video)) => video.skip(-10.),
+            (Act::Forward, Media::Video(video)) => video.skip(10.),
+            (Act::PlayPause | Act::Mute | Act::Back | Act::Forward, _) => {}
+            (Act::EditVideo, _) => self.start_edit(window, cx),
+            (Act::EditPhoto, _) => edit(&self.path),
+            (Act::FullScreen, _) => self.full_screen(window),
+            (Act::FileLocation, _) => crate::tasks::show_in_folder(&self.path),
+            // (The editor's: pressed in the moment it closed.)
+            (Act::Split | Act::Delete | Act::Undo | Act::Redo | Act::Crop | Act::WholePicture | Act::SaveAs | Act::Cancel, _) => {}
         }
         cx.notify();
     }
@@ -495,13 +498,13 @@ impl Viewer {
                 "escape" if plain && menu_open(window) && close_popup(cx) => {}
                 "enter" if plain && menu_open(window) && close_popup(cx) => self.save_edit(self.format(), window, cx),
                 "escape" if plain && window.is_fullscreen() => self.full_screen(window),
-                "escape" if plain => self.edit_action("Cancel"),
+                "escape" if plain => self.edit_action(Act::Cancel),
                 "f11" | "f" if plain => self.full_screen(window),
-                "space" if plain => self.edit_action("Play / pause"),
-                "s" if plain => self.edit_action("Split"),
-                "delete" | "backspace" if plain => self.edit_action("Delete"),
-                "z" if k.modifiers.control && !k.modifiers.shift => self.edit_action("Undo"),
-                "y" | "z" if k.modifiers.control => self.edit_action("Redo"),
+                "space" if plain => self.edit_action(Act::PlayPause),
+                "s" if plain => self.edit_action(Act::Split),
+                "delete" | "backspace" if plain => self.edit_action(Act::Delete),
+                "z" if k.modifiers.control && !k.modifiers.shift => self.edit_action(Act::Undo),
+                "y" | "z" if k.modifiers.control => self.edit_action(Act::Redo),
                 "left" if !k.modifiers.control => self.edit_step(if k.modifiers.shift { -10. } else { -1. }),
                 "right" if !k.modifiers.control => self.edit_step(if k.modifiers.shift { 10. } else { 1. }),
                 _ => {}

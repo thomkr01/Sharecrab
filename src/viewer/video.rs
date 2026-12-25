@@ -384,16 +384,6 @@ impl Video {
             speaker.wake(rate, channels);
         }
     }
-    /// One of the player's buttons.
-    pub(super) fn control(&mut self, action: &str) {
-        match action {
-            "Play / pause" => self.play_pause(),
-            "Mute" => self.mute(),
-            "-10 s" => self.skip(-10.),
-            "+10 s" => self.skip(10.),
-            _ => {}
-        }
-    }
     /// After the end it starts over.
     pub(super) fn play_pause(&mut self) {
         if self.ended {
@@ -428,7 +418,7 @@ impl Video {
         }
     }
     /// Jump `by` seconds. A paused video stays paused; after the end it plays again.
-    fn skip(&mut self, by: f64) {
+    pub(super) fn skip(&mut self, by: f64) {
         let end = self.length.get().map_or(f64::MAX, |&l| last_time(l));
         self.seek((self.time() + by).min(end).max(0.), !self.paused || self.ended);
     }
@@ -722,7 +712,7 @@ mod tests {
         (v.ended, v.status) = (true, "Finished".into());
         v.again();
         assert_eq!((v.offset, v.paused, v.ended, v.waiting, v.status.as_str()), (6., false, true, true, "Finished"));
-        v.control("Play / pause");
+        v.play_pause();
         assert_eq!((v.offset, v.paused, v.ended, v.waiting), (0., false, false, false));
     }
 
@@ -743,8 +733,8 @@ mod tests {
         // Played for a while in a small window, it's asked for again.
         v.tried = room.get();
         (v.paused, v.pictures) = (true, 1);
-        v.control("Play / pause");
-        v.control("Play / pause");
+        v.play_pause();
+        v.play_pause();
         assert!(v.paused && v.wants_larger());
     }
 

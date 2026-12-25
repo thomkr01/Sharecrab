@@ -11,18 +11,38 @@ use std::sync::Arc;
 
 const WHITE: Color32 = Color32::from_rgb(0xf1, 0xf5, 0xfa);
 
+/// What the buttons at the bottom do (`Viewer::press`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Act {
+    PlayPause,
+    Mute,
+    Back,
+    Forward,
+    EditVideo,
+    EditPhoto,
+    FullScreen,
+    FileLocation,
+    // Only while a video is edited:
+    Split,
+    Delete,
+    Undo,
+    Redo,
+    Crop,
+    WholePicture,
+    /// The save button, which opens the list of file types.
+    SaveAs,
+    Cancel,
+}
+
 /// A button at the bottom: an icon, a word, or both.
-struct Tool {
-    action: &'static str,
+struct Button {
+    act: Act,
     icon: &'static str,
     word: &'static str,
     tip: &'static str,
     main: bool,
     off: bool,
 }
-
-/// The editor's save button, which opens the list of file types.
-pub(super) const SAVE_AS: &str = "Save as\u{2026}";
 
 /// The save button with its list: the kinds this PC can make, the last one marked.
 fn save_as(button: impl IntoElement, last: Format, cx: &Context<Viewer>) -> impl IntoElement {
@@ -38,9 +58,9 @@ fn save_as(button: impl IntoElement, last: Format, cx: &Context<Viewer>) -> impl
     .face(button)
 }
 
-impl Tool {
-    fn new(action: &'static str, icon: &'static str, tip: &'static str) -> Self {
-        Self { action, icon, word: "", tip, main: false, off: false }
+impl Button {
+    fn new(act: Act, icon: &'static str, tip: &'static str) -> Self {
+        Self { act, icon, word: "", tip, main: false, off: false }
     }
     fn word(self, word: &'static str) -> Self {
         Self { word, ..self }
@@ -115,19 +135,19 @@ impl Render for Viewer {
                 }
                 let gif = is_gif(&video.path);
                 let still = video.paused || video.ended;
-                let play = Tool::new("Play / pause", if still { "\u{E768}" } else { "\u{E769}" }, "Play or pause (Space)").main();
-                let sound = Tool::new("Mute", if video.muted { "\u{E74F}" } else { "\u{E767}" }, "Sound on or off");
+                let play = Button::new(Act::PlayPause, if still { "\u{E768}" } else { "\u{E769}" }, "Play or pause (Space)").main();
+                let sound = Button::new(Act::Mute, if video.muted { "\u{E74F}" } else { "\u{E767}" }, "Sound on or off");
                 if let Some(edit) = &self.edit {
                     left.extend([play, sound]);
                     let (at, length) = edit.times();
                     says = format!("{} / {}", timeline::clock(at), timeline::clock(length));
-                    middle.push(Tool::new("Split", "\u{E8C6}", "Cut at the playhead (S)").word("Split"));
-                    middle.push(Tool::new("Delete", "\u{E74D}", "Delete what is selected (Delete)").word("Delete").off(!edit.can_delete()));
-                    middle.push(Tool::new("Undo", "\u{E7A7}", "Undo (Ctrl+Z)").off(!edit.list.can_undo()));
-                    middle.push(Tool::new("Redo", "\u{E7A6}", "Redo (Ctrl+Y)").off(!edit.list.can_redo()));
-                    middle.push(if edit.cropping { Tool::new("Whole picture", "\u{E7A8}", "").word("Whole picture") } else { Tool::new("Crop", "\u{E7A8}", "").word("Crop") });
-                    right.push(Tool::new(SAVE_AS, "", "").word(SAVE_AS).main());
-                    right.push(Tool::new("Cancel", "", "").word("Cancel"));
+                    middle.push(Button::new(Act::Split, "\u{E8C6}", "Cut at the playhead (S)").word("Split"));
+                    middle.push(Button::new(Act::Delete, "\u{E74D}", "Delete what is selected (Delete)").word("Delete").off(!edit.can_delete()));
+                    middle.push(Button::new(Act::Undo, "\u{E7A7}", "Undo (Ctrl+Z)").off(!edit.list.can_undo()));
+                    middle.push(Button::new(Act::Redo, "\u{E7A6}", "Redo (Ctrl+Y)").off(!edit.list.can_redo()));
+                    middle.push(if edit.cropping { Button::new(Act::WholePicture, "\u{E7A8}", "").word("Whole picture") } else { Button::new(Act::Crop, "\u{E7A8}", "").word("Crop") });
+                    right.push(Button::new(Act::SaveAs, "", "").word("Save as\u{2026}").main());
+                    right.push(Button::new(Act::Cancel, "", "").word("Cancel"));
                 } else if gif {
                     // A GIF of one picture has nothing to play.
                     if !video.ended || video.pictures > 1 {
@@ -145,11 +165,11 @@ impl Render for Viewer {
                         None => whole(now),
                     };
                     played = Some((length, now));
-                    middle.push(Tool::new("-10 s", "", "Back 10 seconds").word("\u{2212}10 s"));
+                    middle.push(Button::new(Act::Back, "", "Back 10 seconds").word("\u{2212}10 s"));
                     middle.push(play);
-                    middle.push(Tool::new("+10 s", "", "Forward 10 seconds").word("+10 s"));
+                    middle.push(Button::new(Act::Forward, "", "Forward 10 seconds").word("+10 s"));
                     right.push(sound);
-                    right.push(Tool::new("Edit video", "\u{E70F}", "").word("Edit video"));
+                    right.push(Button::new(Act::EditVideo, "\u{E70F}", "").word("Edit video"));
                 }
                 if video.frame.is_some() && held.is_none() && !matches!(video.status.as_str(), "" | "Finished" | "Loading…") {
                     says = format!("{says}  {}", video.status);
@@ -173,7 +193,7 @@ impl Render for Viewer {
                         .child(icon("\u{E768}", 48., WHITE).ml(px(6.)))
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.clicked = false;
-                            view.press("Play / pause", window, cx);
+                            view.press(Act::PlayPause, window, cx);
                         }));
                     stage = stage.child(div().absolute().inset_0().flex().items_center().justify_center().child(big));
                 }
@@ -183,15 +203,15 @@ impl Render for Viewer {
                 let photo = img(image.drawn().clone()).id(("photo", Arc::as_ptr(&image.full) as usize));
                 stage = stage.child(photo.size_full().object_fit(ObjectFit::Contain));
                 if image.full.frame_count() == 1 {
-                    right.push(Tool::new("Edit photo", "\u{E70F}", "").word("Edit photo"));
+                    right.push(Button::new(Act::EditPhoto, "\u{E70F}", "").word("Edit photo"));
                 }
             }
             // (Narrow enough for the arrows at the sides.)
             Media::Note(text) => stage = stage.child(div().p_6().max_w(px(480.)).text_center().child(text.clone())),
         }
         if !editing {
-            right.push(Tool::new("Full screen", if window.is_fullscreen() { "\u{E73F}" } else { "\u{E740}" }, "Full screen (F11)"));
-            right.push(Tool::new("Open file location", "\u{E8B7}", "Open file location"));
+            right.push(Button::new(Act::FullScreen, if window.is_fullscreen() { "\u{E73F}" } else { "\u{E740}" }, "Full screen (F11)"));
+            right.push(Button::new(Act::FileLocation, "\u{E8B7}", "Open file location"));
         }
         let video = match &self.media {
             Media::Video(video) => Some((video.time(), video.frame.as_ref().map(Shown::size))),
@@ -235,13 +255,13 @@ impl Render for Viewer {
         }
         let saving = self.edit.as_ref().is_some_and(|e| e.saving);
         let last = self.format();
-        let group = |tools: Vec<Tool>| {
+        let group = |tools: Vec<Button>| {
             div().flex().flex_none().items_center().gap_1().children(tools.into_iter().map(|tool| {
-                let action = tool.action;
+                let act = tool.act;
                 let (back, over, ink) = if tool.main { (gpui::Hsla::from(pal().accent), lit(pal().accent, pal().on_accent()), pal().on_accent()) } else { (gpui::Hsla::from(gpui::rgba(0)), pal().button_hover, WHITE) };
                 let ink = if tool.off { pal().weak } else { ink };
                 let button = div()
-                    .id(action)
+                    .id(("act", act as usize))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -257,15 +277,15 @@ impl Render for Viewer {
                     .when(!tool.off, |d| d.cursor_pointer().hover(move |s| s.bg(over)))
                     .when(!tool.icon.is_empty(), |d| d.child(icon(tool.icon, 16., ink)))
                     .when(!tool.word.is_empty(), |d| d.child(tool.word))
-                    .when(action == SAVE_AS, |d| d.child(icon("\u{E70D}", 10., ink)))
+                    .when(act == Act::SaveAs, |d| d.child(icon("\u{E70D}", 10., ink)))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         if !tool.off {
-                            view.press(action, window, cx)
+                            view.press(act, window, cx)
                         }
                     }))
                     .tip(tool.tip);
                 // (No list while a file is being saved.)
-                if action == SAVE_AS && !saving { save_as(button, last, cx).into_any_element() } else { button.into_any_element() }
+                if act == Act::SaveAs && !saving { save_as(button, last, cx).into_any_element() } else { button.into_any_element() }
             }))
         };
         // The sides are equally wide, so the middle stays in the middle.
