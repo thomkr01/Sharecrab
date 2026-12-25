@@ -704,6 +704,13 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         }
         if !list.is_empty() {
             done.push(format!("{} hotkeys", list.len()));
+            // ShareX has no replay: its hotkey stays, without keys when ShareX uses them.
+            for mut own in st.hotkeys.iter().filter(|h| h.action == Action::SaveReplay).cloned() {
+                if list.iter().any(|h| h.combo() == own.combo()) {
+                    own.key = 0;
+                }
+                list.push(own);
+            }
             st.hotkeys = list;
         }
     }
@@ -1386,6 +1393,9 @@ mod tests {
         assert_eq!(Path::new(&st.screenshots_folder), std::env::temp_dir().join("ShareX").join("Screenshots"));
         assert_eq!(st.hotkeys.len(), 1);
         assert_eq!(st.hotkeys[0].key, 0x31);
+        // Replay's hotkey stays, as ShareX has none.
+        let replays = Settings { hotkeys: vec![crate::settings::replay_hotkey()], ..Default::default() };
+        assert_eq!(apply(&found, Choices::default(), &replays, &[]).settings.hotkeys[1..], replays.hotkeys);
         assert!(out.skipped.iter().any(|s| s.contains("NetworkMonitor")));
         // A folder that has no place here isn't taken.
         let app = serde_json::json!({ "UseCustomScreenshotsPath": true, "CustomScreenshotsPath": "Shots" });
