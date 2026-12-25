@@ -47,6 +47,7 @@ pub const KEEP: &str = "--keep-copied";
 const KEPT: &str = "kept";
 
 const TEXT: &str = "text/plain;charset=utf-8";
+const FILES: &str = "text/uri-list";
 /// What one request can't hold goes to an X11 program in parts of this size.
 const PART: usize = 1 << 18;
 
@@ -61,7 +62,7 @@ pub fn copy_picture(program: &Path, png: &[u8]) -> Result<()> {
 
 pub fn copy_file(program: &Path, file: &Path) -> Result<()> {
     let file = std::path::absolute(file)?;
-    copy(program, "text/uri-list", address_of(&file).as_bytes())
+    copy(program, FILES, address_of(&file).as_bytes())
 }
 
 /// On Linux the program that copied something hands it out itself. A second process does that, so what
@@ -110,36 +111,54 @@ pub fn keep() {
     }
 }
 
+/// The kinds under which it is offered, each with its data.
+fn offered(kind: &str, data: Vec<u8>) -> Vec<(&str, Vec<u8>)> {
+    // (The file managers of Xfce, Cinnamon and MATE paste a file only from this one.)
+    let copied = (kind == FILES).then(|| {
+        let copied = [b"copy\n", &data[..]].concat();
+        ("x-special/gnome-copied-files", copied)
+    });
+    [(kind, data)].into_iter().chain(copied).collect()
+}
+
 fn keep_this(kind: &str, data: Vec<u8>, kept: impl FnOnce()) -> Result<()> {
     // On GNOME the X server has the same clipboard.
     if is_primary_selection_supported().is_err() {
-        return keep_on_x11(kind, &data, kept);
+        return keep_on_x11(kind, data, kept);
     }
     let mut options = copy::Options::new();
     options.foreground(true);
-    let source = copy::Source::Bytes(data.into());
-    let copied = options.prepare_copy(source, copy::MimeType::Specific(kind.into()))?;
+    let sources = offered(kind, data).into_iter();
+    let sources = sources.map(|(kind, data)| copy::MimeSource {
+        source: copy::Source::Bytes(data.into()),
+        mime_type: copy::MimeType::Specific(kind.into()),
+    });
+    let copied = options.prepare_copy_multi(sources.collect())?;
     kept();
     Ok(copied.serve()?)
 }
 
 /// How far a program has what it gets in parts, and as what.
-struct Sending {
+struct Sending<'a> {
     kind: u32,
+    data: &'a [u8],
     sent: usize,
 }
 
-fn keep_on_x11(kind: &str, data: &[u8], kept: impl FnOnce()) -> Result<()> {
+fn keep_on_x11(kind: &str, data: Vec<u8>, kept: impl FnOnce()) -> Result<()> {
     let (connection, root) = x11::connect()?;
     let window = unseen_window(&connection, &root)?;
-    let names = match kind {
-        TEXT => &["UTF8_STRING", TEXT, "text/plain;charset=UTF-8"][..],
-        _ => &[kind],
-    };
-    let kinds: Vec<_> = names
-        .iter()
-        .map(|name| atom(&connection, name))
-        .collect::<Result<_>>()?;
+    let offered = offered(kind, data);
+    let mut kinds = Vec::new();
+    for (kind, data) in &offered {
+        let names = match *kind {
+            TEXT => &["UTF8_STRING", TEXT, "text/plain;charset=UTF-8"][..],
+            _ => &[*kind],
+        };
+        for name in names {
+            kinds.push((atom(&connection, name)?, &data[..]));
+        }
+    }
     let clipboard = atom(&connection, "CLIPBOARD")?;
     let targets = atom(&connection, "TARGETS")?;
     let parts = atom(&connection, "INCR")?;
@@ -192,12 +211,17 @@ fn keep_on_x11(kind: &str, data: &[u8], kept: impl FnOnce()) -> Result<()> {
                     ask.property
                 };
                 if ask.target == targets {
-                    let all = [&kinds[..], &[targets]].concat();
+                    let all = kinds.iter().map(|(kind, _)| *kind);
+                    let all: Vec<_> = all.chain([targets]).collect();
                     connection.change_property32(replace, to, into, AtomEnum::ATOM, &all)?;
                     answer(&ask, into)?;
-                } else if !kinds.contains(&ask.target) {
+                    continue;
+                }
+                let Some(&(kind, data)) = kinds.iter().find(|(kind, _)| *kind == ask.target) else {
                     answer(&ask, x11rb::NONE)?;
-                } else if data.len() <= most {
+                    continue;
+                };
+                if data.len() <= most {
                     connection.change_property8(replace, to, into, ask.target, data)?;
                     answer(&ask, into)?;
                 } else {
@@ -205,8 +229,8 @@ fn keep_on_x11(kind: &str, data: &[u8], kept: impl FnOnce()) -> Result<()> {
                     listen(to, EventMask::PROPERTY_CHANGE)?;
                     let length = u32::try_from(data.len()).unwrap_or(u32::MAX);
                     connection.change_property32(replace, to, into, parts, &[length])?;
-                    let (kind, sent) = (ask.target, 0);
-                    sending.insert((to, into), Sending { kind, sent });
+                    let sent = 0;
+                    sending.insert((to, into), Sending { kind, data, sent });
                     answer(&ask, into)?;
                 }
             }
@@ -216,7 +240,7 @@ fn keep_on_x11(kind: &str, data: &[u8], kept: impl FnOnce()) -> Result<()> {
                     continue;
                 };
                 // The last part is empty.
-                let part = &data[one.sent..data.len().min(one.sent + PART)];
+                let part = &one.data[one.sent..one.data.len().min(one.sent + PART)];
                 connection.change_property8(PropMode::REPLACE, to, into, one.kind, part)?;
                 one.sent += part.len();
                 if part.is_empty() {
@@ -446,7 +470,7 @@ mod tests {
         let keeper = |kind: &'static str, length: usize| {
             let (kept, wait) = mpsc::channel();
             let keeper = std::thread::spawn(move || {
-                keep_on_x11(kind, &vec![7; length], || kept.send(()).unwrap())
+                keep_on_x11(kind, vec![7; length], || kept.send(()).unwrap())
             });
             wait.recv().unwrap();
             keeper
@@ -465,5 +489,20 @@ mod tests {
         second.join().unwrap().unwrap();
         assert_eq!(on_it().len(), 3);
         assert!(!third.is_finished());
+    }
+
+    /// The file managers of Xfce, Cinnamon and MATE look for a name of their own.
+    #[test]
+    #[ignore = "needs an X server, and takes its clipboard"]
+    fn a_file_can_be_pasted_in_every_file_manager() {
+        let (kept, wait) = mpsc::channel();
+        std::thread::spawn(move || {
+            keep_on_x11(FILES, b"file:///a".to_vec(), || kept.send(()).unwrap())
+        });
+        wait.recv().unwrap();
+        let formats = on_x11().unwrap().into_iter();
+        let formats: Vec<_> = formats.map(|format| (format.name, format.size)).collect();
+        let wanted = [(FILES, 9), ("x-special/gnome-copied-files", 14)];
+        assert_eq!(formats, wanted.map(|(name, size)| (name.into(), Some(size))));
     }
 }
