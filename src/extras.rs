@@ -94,9 +94,7 @@ pub fn shorten(url: &str) -> Result<String, String> {
             _ => format!("%{b:02X}"),
         })
         .collect();
-    let mut resp = crate::cloud::agent().get(&format!("https://is.gd/create.php?format=simple&url={enc}"))
-        .header("User-Agent", "Sharecrab")
-        .call()
+    let mut resp = crate::cloud::get(crate::cloud::agent(), &format!("https://is.gd/create.php?format=simple&url={enc}"), &[])
         .map_err(|e| e.to_string())?;
     let text = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
     let text = text.trim().to_string();

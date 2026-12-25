@@ -252,7 +252,7 @@ fn agent_name() -> String {
 
 /// A page as text (200 only).
 fn get_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
-    let mut resp = agent.get(url).header("User-Agent", &agent_name()).call().map_err(|e| e.to_string())?;
+    let mut resp = crate::cloud::get(agent, url, &[("User-Agent", &agent_name())]).map_err(|e| e.to_string())?;
     match resp.status().as_u16() {
         200 => resp.body_mut().with_config().limit(8 * 1024 * 1024).read_to_string().map_err(|e| e.to_string()),
         s => Err(format!("{url} answered {s}")),
@@ -269,11 +269,12 @@ fn from_api(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Release
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
     let cache: serde_json::Value = std::fs::read_to_string(api_cache()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let cached = (cache["url"].as_str() == Some(url.as_str())).then(|| (cache["etag"].as_str().unwrap_or(""), cache["body"].as_str().unwrap_or("")));
-    let mut req = agent.get(&url).header("User-Agent", &agent_name()).header("Accept", "application/vnd.github+json");
+    let name = agent_name();
+    let mut headers = vec![("User-Agent", name.as_str()), ("Accept", "application/vnd.github+json")];
     if let Some((etag, _)) = cached.filter(|(e, b)| !e.is_empty() && !b.is_empty()) {
-        req = req.header("If-None-Match", etag);
+        headers.push(("If-None-Match", etag));
     }
-    let mut resp = req.call().map_err(|e| Api::Other(e.to_string()))?;
+    let mut resp = crate::cloud::get(agent, &url, &headers).map_err(|e| Api::Other(e.to_string()))?;
     let status = resp.status().as_u16();
     let header = |n: &str| resp.headers().get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
     let body = match status {
@@ -889,7 +890,7 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
         }
     }
     let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(300))).build().new_agent();
-    let mut resp = agent.get(url).header("User-Agent", &format!("Sharecrab/{}", crate::VERSION)).call().map_err(|e| e.to_string())?;
+    let mut resp = crate::cloud::get(&agent, url, &[("User-Agent", &agent_name())]).map_err(|e| e.to_string())?;
     // Read in pieces, so the About page can show how far it is.
     let total = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     let _shown = Downloading::start(&r.version, total);
@@ -912,7 +913,7 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
     }
     // The release's fingerprint must match: a damaged or swapped file is never started.
     let sum_url = r.checksum.as_ref().ok_or("this release has no SHA-256 fingerprint")?;
-    let mut s = agent.get(sum_url).header("User-Agent", &format!("Sharecrab/{}", crate::VERSION)).call().map_err(|e| e.to_string())?;
+    let mut s = crate::cloud::get(&agent, sum_url, &[("User-Agent", &agent_name())]).map_err(|e| e.to_string())?;
     let text = s.body_mut().read_to_string().map_err(|e| e.to_string())?;
     let want = expected_sha256(&text).ok_or("the release's .sha256 file can't be read")?;
     let got = sha256_hex(&bytes);

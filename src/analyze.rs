@@ -35,7 +35,7 @@ pub fn ask(s: &Settings, img: &RgbaImage) -> Result<String, String> {
         }]
     })
     .to_string();
-    let mut req = ureq::post(s.ai_endpoint.trim()).config().http_status_as_error(false)
+    let mut req = ureq::post(s.ai_endpoint.trim()).config().http_status_as_error(false).max_redirects(0).max_redirects_will_error(false)
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         // A model on this PC can think for minutes.
         .timeout_recv_response(Some(std::time::Duration::from_secs(600)))

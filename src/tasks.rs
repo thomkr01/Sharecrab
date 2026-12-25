@@ -525,7 +525,11 @@ pub fn share_link_with(s: &Settings, service: crate::settings::ShareService, url
                 .header("Access-Token", s.pushbullet_token.trim())
                 .header("Content-Type", "application/json")
                 .send(body.as_bytes())
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?
+                .status()
+                .is_success()
+                .then_some(())
+                .ok_or("Pushbullet sent the link on to another address")?;
             Ok(())
         }
     }
@@ -1365,7 +1369,7 @@ pub fn link_file_name(link: &str, content_type: &str) -> String {
 }
 
 fn fetch_link(s: &Settings, link: &str) -> Result<PathBuf, String> {
-    let mut resp = crate::cloud::agent().get(link).header("User-Agent", "Sharecrab").call().map_err(|e| e.to_string())?;
+    let mut resp = crate::cloud::get(crate::cloud::agent(), link, &[]).map_err(|e| e.to_string())?;
     let kind = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let name = link_file_name(link, &kind);
     let data = read_at_most(resp.body_mut().as_reader(), 200 << 20).map_err(|e| e.to_string())?;

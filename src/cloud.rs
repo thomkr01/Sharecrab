@@ -158,10 +158,44 @@ fn agent_waiting(answer: std::time::Duration) -> ureq::Agent {
         // Each piece, not all of them together.
         .timeout_per_read(Some(answer))
         .timeout_per_write(Some(answer))
+        // `get` follows them.
+        .max_redirects(0)
+        .max_redirects_will_error(false)
         // Nothing is kept between uploads.
         .max_idle_connections(0)
         .build()
         .new_agent()
+}
+
+/// Fetch an address, and go on to where the server says it is. (The library's own way ends the program when the
+/// connection breaks in the middle of such an answer, and sends every header on to another server.)
+pub fn get(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)]) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    let (mut at, mut headers) = (url.trim().to_string(), headers);
+    for _ in 0..10 {
+        let mut request = agent.get(&at).config().max_redirects(0).max_redirects_will_error(false).build();
+        let named = headers.iter().any(|h| h.0.eq_ignore_ascii_case("user-agent"));
+        for (k, v) in headers.iter().chain((!named).then_some(&("User-Agent", "Sharecrab"))) {
+            request = request.header(*k, *v);
+        }
+        let answer = request.call()?;
+        let Some(to) = leads_to(&answer, &at)? else { return Ok(answer) };
+        if to.origin() != url::Url::parse(&at).map_err(|_| ureq::Error::RedirectFailed)?.origin() {
+            headers = &[];
+        }
+        at = to.into();
+    }
+    Err(ureq::Error::TooManyRedirects)
+}
+
+/// The web address that an answer from `at` sends on to. An error: to none, or away from a safe connection.
+pub fn leads_to(answer: &ureq::http::Response<ureq::Body>, at: &str) -> Result<Option<url::Url>, ureq::Error> {
+    if !matches!(answer.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        return Ok(None);
+    }
+    let from = url::Url::parse(at).ok();
+    let to = from.as_ref().zip(answer.headers().get("location").and_then(|l| l.to_str().ok())).and_then(|(from, l)| from.join(l).ok());
+    let safe = from.is_some_and(|f| f.scheme() == "https");
+    to.filter(|to| to.scheme() == "https" || to.scheme() == "http" && !safe).map(Some).ok_or(ureq::Error::RedirectFailed)
 }
 
 pub fn post(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
@@ -461,8 +495,72 @@ fn gone(name: &str, status: u16, text: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// A server on this computer: an answer for each request, and what it was asked.
+    pub fn answers(list: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let one = |text: String| {
+                let (mut c, _) = l.accept().unwrap();
+                c.set_read_timeout(Some(std::time::Duration::from_millis(300))).unwrap();
+                let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+                while let Ok(n @ 1..) = std::io::Read::read(&mut c, &mut buf) {
+                    got.extend_from_slice(&buf[..n]);
+                }
+                std::io::Write::write_all(&mut c, text.as_bytes()).unwrap();
+                String::from_utf8_lossy(&got).to_ascii_lowercase()
+            };
+            list.into_iter().map(one).collect()
+        });
+        (at, asked)
+    }
+
+    pub const DONE: &str = "HTTP/1.1 200 X\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+
+    /// The connection breaks in the middle of an answer that leads elsewhere, and the address is known already.
+    #[test]
+    fn a_redirect_can_be_cut_off() {
+        let (at, asked) = answers(vec!["HTTP/1.1 302 X\r\nLocation: /b?c=1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n".into(), DONE.into()]);
+        assert_eq!(get(agent(), &at, &[("key", "abc")]).unwrap().body_mut().read_to_string().unwrap(), "ok");
+        let asked = asked.join().unwrap();
+        assert!(asked[1].starts_with("get /b?c=1 ") && asked[1].contains("key: abc"), "{asked:?}");
+    }
+
+    /// Every kind of it, an address without its server, several after each other, and one that never ends.
+    #[test]
+    fn redirects_are_followed() {
+        let sends = |status: u16, to: &str| format!("HTTP/1.1 {status} X\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let kinds = [301, 302, 303, 307, 308];
+        let (at, asked) = answers(kinds.iter().map(|s| sends(*s, &format!("to-{s}"))).chain([DONE.into()]).collect());
+        assert_eq!(get(agent(), &format!("{at}/a/b"), &[]).unwrap().status(), 200);
+        let asked: Vec<_> = asked.join().unwrap().iter().map(|a| a.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect();
+        assert_eq!(asked, ["get /a/b", "get /a/to-301", "get /a/to-302", "get /a/to-303", "get /a/to-307", "get /a/to-308"]);
+        let (at, asked) = answers(vec![sends(302, "/again"); 10]);
+        assert!(matches!(get(agent(), &at, &[]), Err(ureq::Error::TooManyRedirects)));
+        asked.join().unwrap();
+        // Never from a safe connection to an open one, nor to anything but the web, nor to nowhere.
+        let leads = |from: &str, to: &str| {
+            let answer = ureq::http::Response::builder().status(302).header("location", to).body(ureq::Body::builder().data("")).unwrap();
+            leads_to(&answer, from).ok().flatten().map(String::from)
+        };
+        assert_eq!(leads("https://a.test/x", "//b.test/y").as_deref(), Some("https://b.test/y"));
+        assert_eq!(leads("http://a.test/x", "https://a.test/y").as_deref(), Some("https://a.test/y"));
+        for (from, to) in [("https://a.test", "http://a.test"), ("http://a.test", "file:///etc/passwd"), ("http://a.test", "http://")] {
+            assert_eq!(leads(from, to), None, "{to}");
+        }
+    }
+
+    #[test]
+    fn keys_go_to_no_other_server() {
+        let (other, asked_other) = answers(vec![DONE.into()]);
+        let (at, asked) = answers(vec![format!("HTTP/1.1 302 X\r\nLocation: {other}/b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")]);
+        assert!(get(agent(), &at, &[("key", "abc")]).is_ok());
+        assert!(asked.join().unwrap()[0].contains("key: abc"));
+        assert!(!asked_other.join().unwrap()[0].contains("abc"));
+    }
 
     /// A server that takes everything and says nothing doesn't hold an upload for ever.
     #[test]

@@ -378,6 +378,15 @@ fn post_file(u: &Uploader, path: &Path) -> Result<String, Failure> {
         status: if let ureq::Error::StatusCode(c) = &e { Some(*c) } else { None },
         why: if STOPS.load(std::sync::atomic::Ordering::SeqCst) > 0 && e.to_string().contains("stopped") { "stopped".into() } else { e.to_string() },
     })?;
+    // The answer can be a page elsewhere: the keys go there only when it's the same server.
+    if resp.status().is_redirection() {
+        let same = |to: &url::Url| url::Url::parse(u.request_url.trim()).is_ok_and(|from| from.origin() == to.origin());
+        // (307 and 308 want the whole file again.)
+        let to = crate::cloud::leads_to(&resp, u.request_url.trim()).ok().flatten().filter(|_| matches!(resp.status().as_u16(), 301..=303));
+        let to = to.ok_or_else(|| Failure { status: Some(resp.status().as_u16()), why: "the server sends uploads on to another address".into() })?;
+        let headers: Vec<_> = u.headers.iter().filter(|(k, _)| same(&to) && !k.is_empty()).map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        resp = crate::cloud::get(crate::cloud::agent(), to.as_str(), &headers).map_err(|e| e.to_string())?;
+    }
     Ok(resp.body_mut().read_to_string().map_err(|e| e.to_string())?)
 }
 
@@ -469,6 +478,27 @@ pub mod tests {
         }
         assert!(import_sxcu(&text).is_err());
         assert_eq!(fill("{json:url}", &text), None);
+    }
+
+    #[test]
+    fn an_upload_key_goes_to_no_other_server() {
+        use crate::cloud::tests::{answers, DONE};
+        let file = std::env::temp_dir().join(format!("sharecrab-moved-{:x}.txt", crate::naming::random_u64()));
+        std::fs::write(&file, "x").unwrap();
+        let (other, asked_other) = answers(vec![DONE.into()]);
+        let (at, asked) = answers(vec![format!("HTTP/1.1 302 X\r\nLocation: {other}/done\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")]);
+        let u = Uploader { request_url: at, headers: vec![("Key".into(), "abc".into())], ..Default::default() };
+        assert_eq!(post_file(&u, &file).unwrap(), "ok");
+        assert!(asked.join().unwrap()[0].contains("key: abc"));
+        let asked = asked_other.join().unwrap();
+        assert!(asked[0].starts_with("get /done ") && !asked[0].contains("abc"), "{asked:?}");
+        for status in [301, 303, 307, 308] {
+            let (at, asked) = answers([format!("HTTP/1.1 {status} X\r\nLocation: done\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), DONE.into()].into_iter().take(if status < 304 { 2 } else { 1 }).collect());
+            let sent = post_file(&Uploader { request_url: at, ..u.clone() }, &file);
+            assert_eq!(sent.map_err(|e| e.status), if status < 304 { Ok("ok".into()) } else { Err(Some(status)) });
+            assert_eq!(asked.join().unwrap().get(1).map(|a| a.starts_with("get /done ") && a.contains("key: abc")), (status < 304).then_some(true));
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

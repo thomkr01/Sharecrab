@@ -4801,6 +4801,7 @@ dependencies = [
  "unicode-bidi",
  "unicode-segmentation",
  "ureq",
+ "url",
  "windows",
  "windows-collections",
  "windows-core",
