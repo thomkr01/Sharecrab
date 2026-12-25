@@ -47,7 +47,7 @@ fn picture(sign: &str) -> bool {
 
 /// It's read from right to left, or makes other signs so.
 fn backwards(c: char) -> bool {
-    matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI)
+    matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN | BidiClass::RLE | BidiClass::RLO | BidiClass::RLI)
 }
 
 fn has(font: &FontRef, text: &str) -> bool {
@@ -258,5 +258,29 @@ fn put_pictures(group: &usvg::Group, at: resvg::tiny_skia::Transform, to: &mut r
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A font of this computer.
+    fn file(name: &str) -> Option<Vec<u8>> {
+        crate::sys::fonts::other_files().iter().find(|f| f.0.ends_with(name)).and_then(|f| std::fs::read(&f.0).ok())
+    }
+
+    /// Groups of Arabic digits stand from right to left, also where the text's own font has them.
+    #[test]
+    fn arabic_digits_are_put_in_order() {
+        let Some(bytes) = file("DejaVuSans.ttf").or_else(|| file("segoeui.ttf")) else { return };
+        let font = FontRef::try_from_slice(&bytes).unwrap();
+        let text = "٠١٢ ٣٤٥";
+        assert!(!plain(&font, text));
+        let first = match &split(&font, text)[0] {
+            Piece::Letters(text) => text.to_string(),
+            Piece::Sign(s) => s.text.clone(),
+        };
+        assert_eq!(first, "٣٤٥");
     }
 }
