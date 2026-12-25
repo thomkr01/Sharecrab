@@ -112,6 +112,7 @@ mod naming;
 mod netmon;
 mod newer;
 mod photos;
+mod plaintext;
 mod nav;
 mod ocr;
 mod os;

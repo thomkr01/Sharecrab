@@ -3,7 +3,7 @@
 
 use crate::style::*;
 use crate::icons::*;
-use crate::textsearch::simple;
+use crate::plaintext::simple;
 use gpui::{canvas, div, point, prelude::*, px, Div, ScrollHandle};
 use std::cell::{Cell, RefCell};
 

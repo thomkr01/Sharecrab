@@ -10,7 +10,8 @@
 //! The file being there means that the search in pictures is on, for every copy that runs.
 
 use crate::history::{Item, Kind};
-use crate::textsearch::{simple, Texts, Words};
+use crate::plaintext::simple;
+use crate::textsearch::{Texts, Words};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
