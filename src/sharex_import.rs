@@ -907,7 +907,8 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         let verb = if moving { "moved" } else { "copied" };
         let mut line = format!("{copied} file{} {verb} from {} to {}", crate::ui::s_of(copied), loc.display(), dest_base.display());
         if added > 0 {
-            line += &format!(" ({added} weren't in the history and were added)");
+            let were = if added == 1 { ["wasn't", "was"] } else { ["weren't", "were"] };
+            line += &format!(" ({added} {} in the history and {} added)", were[0], were[1]);
         }
         done.push(line);
         if failed > 0 {
