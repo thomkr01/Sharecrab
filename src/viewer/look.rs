@@ -1,12 +1,12 @@
 //! What the viewer shows: the picture, the buttons at the bottom, the time line and the questions.
 
 use super::files::is_gif;
-use super::video::{Shown, FINISHED, LOADING};
+use super::video::{Shown, Video, FINISHED, LOADING};
 use super::{Media, Viewer, BAR};
 use crate::convert::Format;
-use crate::icons::{geo::Color32, icon, lit, mouse_used, pal, text_font, Tipped, BODY};
+use crate::icons::{ask_buttons, ask_delete, ask_head, col, geo::Color32, icon, lit, mouse_used, over, pal, text_font, Tipped, BODY};
 use crate::timeline::{self, Scrub, SIDE, SMALL_TEXT};
-use gpui::{div, img, prelude::*, px, rgb, Context, ObjectFit, StyledImage, Window};
+use gpui::{div, img, prelude::*, px, rgb, AnyElement, Context, Div, ObjectFit, StyledImage, Window};
 use std::sync::Arc;
 
 const WHITE: Color32 = Color32::from_rgb(0xf1, 0xf5, 0xfa);
@@ -44,20 +44,6 @@ struct Button {
     off: bool,
 }
 
-/// The save button with its list: the kinds this PC can make, the last one marked.
-fn save_as(button: impl IntoElement, last: Format, cx: &Context<Viewer>) -> impl IntoElement {
-    let formats: Vec<Format> = Format::EDITED.into_iter().filter(|f| f.possible(|| {})).collect();
-    let (labels, notes): (Vec<_>, Vec<_>) = formats.iter().map(|f| (f.label(), f.note())).unzip();
-    let at = formats.iter().position(|f| *f == last);
-    let view = cx.weak_entity();
-    crate::icons::dropdown("save-as", labels, at, move |i, window, cx| {
-        let format = formats[i];
-        let _ = view.update(cx, |view, cx| view.save_edit(format, window, cx));
-    })
-    .notes(notes)
-    .face(button)
-}
-
 impl Button {
     fn new(act: Act, icon: &'static str, tip: &'static str) -> Self {
         Self { act, icon, word: "", tip, main: false, off: false }
@@ -75,272 +61,81 @@ impl Button {
     }
 }
 
+/// The buttons on the left, in the middle and on the right.
+#[derive(Default)]
+struct Buttons {
+    left: Vec<Button>,
+    middle: Vec<Button>,
+    right: Vec<Button>,
+}
+
+/// The save button with its list: the kinds this PC can make, the last one marked.
+fn save_as(button: impl IntoElement, last: Format, cx: &Context<Viewer>) -> impl IntoElement {
+    let formats: Vec<Format> = Format::EDITED.into_iter().filter(|f| f.possible(|| {})).collect();
+    let (labels, notes): (Vec<_>, Vec<_>) = formats.iter().map(|f| (f.label(), f.note())).unzip();
+    let at = formats.iter().position(|f| *f == last);
+    let view = cx.weak_entity();
+    crate::icons::dropdown("save-as", labels, at, move |i, window, cx| {
+        let format = formats[i];
+        let _ = view.update(cx, |view, cx| view.save_edit(format, window, cx));
+    })
+    .notes(notes)
+    .face(button)
+}
+
+/// The large play button in the middle of a video that stands still.
+fn large_play(cx: &Context<Viewer>) -> Div {
+    let big = div()
+        .id("play-here")
+        .occlude()
+        .size(px(112.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .bg(pal().field.gamma_multiply(0.78))
+        .border_2()
+        .border_color(rgb(0xf1f5fa))
+        .hover(|s| s.bg(pal().button_hover))
+        // The triangle looks centred a little to the right.
+        .child(icon("\u{E768}", 48., WHITE).ml(px(6.)))
+        .on_click(cx.listener(|view, _, window, cx| {
+            view.clicked = false;
+            view.press(Act::PlayPause, window, cx);
+        }));
+    div().absolute().inset_0().flex().items_center().justify_center().child(big)
+}
+
+/// To the next picture in the folder, or the one before, at a side of the picture.
+fn arrow(id: &'static str, sign: &'static str, forward: bool, cx: &Context<Viewer>) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .occlude()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .my_auto()
+        .h(px(72.))
+        .w(px(44.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .rounded_md()
+        .text_2xl()
+        .bg(pal().panel.gamma_multiply(0.69))
+        .hover(|s| s.bg(pal().button_hover))
+        .child(sign)
+        .on_click(cx.listener(move |view, _, window, cx| view.step(forward, window, cx)))
+}
+
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A click on a list's button leaves no one with the keyboard: the viewer takes it back.
-        if window.focused(cx).is_none() {
-            window.focus(&self.focus, cx);
-        }
-        crate::icons::begin_view(window);
-        self.hold_sign_out(window);
-        for old in self.retired.drain(..) {
-            let _ = window.drop_image(old);
-        }
-        self.edit_tick(window);
-        self.video_rests(window, cx);
-        if let (Some(scrub), Media::Video(video)) = (&mut self.scrub, &mut self.media) {
-            video.follow(scrub, window);
-        }
-        self.refit(window, cx);
-        let view = cx.weak_entity();
-        let measure = self.room.measure(move |_, cx| {
-            let _ = view.update(cx, |_, cx| cx.notify());
-        });
-        let mut stage = div()
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|view, e: &gpui::MouseDownEvent, window, _| {
-                // Both clicks on the picture: the first one may have been on the play button.
-                if e.click_count == 1 {
-                    view.clicked = true;
-                } else if std::mem::take(&mut view.clicked) {
-                    view.full_screen(window);
-                }
-            }))
-            .min_w_0()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .relative()
-            .overflow_hidden()
-            .child(measure);
-        let editing = self.edit.is_some();
-        // At the bottom: what it says and the buttons on the left, in the middle and on the right.
-        let mut says = String::new();
-        let (mut left, mut middle, mut right) = (Vec::new(), Vec::new(), Vec::new());
-        // Where the time line is held, and the player's time line: its length once known, and how far it is.
-        let held = self.scrub.as_ref().map(Scrub::at);
-        let mut played = None;
-        match &mut self.media {
-            Media::Video(video) => {
-                video.tick(window);
-                if let Some(frame) = &video.frame {
-                    stage = stage.child(match frame {
-                        Shown::Memory(p, _) => img(p.drawn().clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
-                        #[cfg(windows)]
-                        Shown::Card(p) => crate::sys::card::drawn(p.clone()),
-                    });
-                } else {
-                    stage = stage.child(div().p_6().child(video.status.clone()));
-                }
-                let gif = is_gif(&video.path);
-                let still = video.stands_still();
-                let play = Button::new(Act::PlayPause, if still { "\u{E768}" } else { "\u{E769}" }, "Play or pause (Space)").main();
-                let sound = Button::new(Act::Mute, if video.muted { "\u{E74F}" } else { "\u{E767}" }, "Sound on or off");
-                if let Some(edit) = &self.edit {
-                    left.extend([play, sound]);
-                    let (at, length) = edit.times();
-                    says = format!("{} / {}", timeline::clock(at), timeline::clock(length));
-                    middle.push(Button::new(Act::Split, "\u{E8C6}", "Cut at the playhead (S)").word("Split"));
-                    middle.push(Button::new(Act::Delete, "\u{E74D}", "Delete what is selected (Delete)").word("Delete").off(!edit.can_delete()));
-                    middle.push(Button::new(Act::Undo, "\u{E7A7}", "Undo (Ctrl+Z)").off(!edit.list.can_undo()));
-                    middle.push(Button::new(Act::Redo, "\u{E7A6}", "Redo (Ctrl+Y)").off(!edit.list.can_redo()));
-                    middle.push(if edit.cropping { Button::new(Act::WholePicture, "\u{E7A8}", "").word("Whole picture") } else { Button::new(Act::Crop, "\u{E7A8}", "").word("Crop") });
-                    right.push(Button::new(Act::SaveAs, "", "").word("Save as\u{2026}").main());
-                    right.push(Button::new(Act::Cancel, "", "").word("Cancel"));
-                } else if gif {
-                    // A GIF of one picture has nothing to play.
-                    if !video.ended || video.pictures > 1 {
-                        middle.push(play);
-                    }
-                } else {
-                    let whole = |t: f64| crate::videothumb::clock(t as u64);
-                    let length = video.length.get().copied();
-                    let now = held.unwrap_or_else(|| match length {
-                        Some(length) if video.ended => length,
-                        _ => video.time().min(length.unwrap_or(f64::MAX)),
-                    });
-                    says = match length {
-                        Some(length) => format!("{} / {}", whole(now), whole(length)),
-                        None => whole(now),
-                    };
-                    played = Some((length, now));
-                    middle.push(Button::new(Act::Back, "", "Back 10 seconds").word("\u{2212}10 s"));
-                    middle.push(play);
-                    middle.push(Button::new(Act::Forward, "", "Forward 10 seconds").word("+10 s"));
-                    right.push(sound);
-                    right.push(Button::new(Act::EditVideo, "\u{E70F}", "").word("Edit video"));
-                }
-                if video.frame.is_some() && held.is_none() && !["", FINISHED, LOADING].contains(&video.status.as_str()) {
-                    says = format!("{says}  {}", video.status);
-                }
-                // Stopped: a large play button in the middle. (While editing it would be in the way.)
-                if video.frame.is_some() && !editing && held.is_none() && (video.paused || video.ended && !gif) {
-                    let big = div()
-                        .id("play-here")
-                        .occlude()
-                        .size(px(112.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .bg(pal().field.gamma_multiply(0.78))
-                        .border_2()
-                        .border_color(rgb(0xf1f5fa))
-                        .hover(|s| s.bg(pal().button_hover))
-                        // The triangle looks centred a little to the right.
-                        .child(icon("\u{E768}", 48., WHITE).ml(px(6.)))
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.clicked = false;
-                            view.press(Act::PlayPause, window, cx);
-                        }));
-                    stage = stage.child(div().absolute().inset_0().flex().items_center().justify_center().child(big));
-                }
-            }
-            Media::Picture(image) => {
-                // (An id of its own: an animation's place in its frames is kept under it.)
-                let photo = img(image.drawn().clone()).id(("photo", Arc::as_ptr(&image.full) as usize));
-                stage = stage.child(photo.size_full().object_fit(ObjectFit::Contain));
-                if image.full.frame_count() == 1 {
-                    right.push(Button::new(Act::EditPhoto, "\u{E70F}", "").word("Edit photo"));
-                }
-            }
-            // (Narrow enough for the arrows at the sides.)
-            Media::Note(text) => stage = stage.child(div().p_6().max_w(px(480.)).text_center().child(text.clone())),
-        }
-        if !editing {
-            right.push(Button::new(Act::FullScreen, if window.is_fullscreen() { "\u{E73F}" } else { "\u{E740}" }, "Full screen (F11)"));
-            right.push(Button::new(Act::FileLocation, "\u{E8B7}", "Open file location"));
-        }
-        let video = match &self.media {
-            Media::Video(video) => Some((video.time(), video.frame.as_ref().map(Shown::size))),
-            _ => None,
-        };
-        let view = cx.weak_entity();
-        let line = played.map(|(length, now)| {
-            timeline::line(length, now, held.is_some(), move |press, to, cx| {
-                let _ = view.update(cx, |viewer, cx| {
-                    viewer.scrubbed(press, to, length.unwrap_or(0.));
-                    cx.notify();
-                });
-            })
-            .into_any_element()
-        });
-        let mut crop = None;
-        if let (Some(edit), Some((_, size))) = (&self.edit, video) {
-            crop = size.filter(|_| edit.cropping).map(|s| self.crop_box(edit, s.0 as f32, s.1 as f32, cx).into_any_element());
-        }
-        // The editor's time line, under its buttons, with what it says below.
-        let mut below = None;
-        if let Some(edit) = &mut self.edit {
-            let width = f32::from(window.viewport_size().width);
-            let touched = cx.weak_entity();
-            let timeline = edit.element(width, &mut self.retired, window, move |t, _, cx| {
-                let _ = touched.update(cx, |viewer, cx| viewer.edit_touch(t, cx));
-            });
-            let says = edit.look.says().filter(|_| edit.saving).unwrap_or_else(|| edit.status());
-            let timeline = div().flex_none().w_full().child(timeline).on_scroll(cx.listener(|view, e: &gpui::ScrollEvent, _, cx| {
-                let by = e.delta.pixel_delta(px(20.));
-                let lines = if f32::from(by.y) != 0. { f32::from(by.y) } else { f32::from(by.x) } / 20.;
-                if let Some(edit) = &mut view.edit {
-                    edit.wheel(e.position.x.into(), lines, e.modifiers.control);
-                    cx.notify();
-                }
-            }));
-            let status = div().flex().flex_none().justify_between().gap_4().px(px(SIDE)).py_1().text_size(px(SMALL_TEXT)).text_color(pal().weak)
-                .child(div().min_w_0().truncate().child(says))
-                .child(div().flex_none().child("Ctrl + wheel: zoom    Wheel: scroll"));
-            below = Some(div().flex().flex_col().flex_none().bg(pal().bg).child(timeline).child(status));
-        }
-        let saving = self.edit.as_ref().is_some_and(|e| e.saving);
-        let last = self.format();
-        let group = |tools: Vec<Button>| {
-            div().flex().flex_none().items_center().gap_1().children(tools.into_iter().map(|tool| {
-                let act = tool.act;
-                let (back, over, ink) = if tool.main { (gpui::Hsla::from(pal().accent), lit(pal().accent, pal().on_accent()), pal().on_accent()) } else { (gpui::Hsla::from(gpui::rgba(0)), pal().button_hover, WHITE) };
-                let ink = if tool.off { pal().weak } else { ink };
-                let button = div()
-                    .id(("act", act as usize))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .h(px(40.))
-                    .min_w(px(40.))
-                    .when(!tool.word.is_empty(), |d| d.px_3())
-                    .map(|d| if tool.main { d.rounded_full() } else { d.rounded_md() })
-                    .whitespace_nowrap()
-                    .bg(back)
-                    .text_color(ink)
-                    .when(!tool.off, |d| d.cursor_pointer().hover(move |s| s.bg(over)))
-                    .when(!tool.icon.is_empty(), |d| d.child(icon(tool.icon, 16., ink)))
-                    .when(!tool.word.is_empty(), |d| d.child(tool.word))
-                    .when(act == Act::SaveAs, |d| d.child(icon("\u{E70D}", 10., ink)))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if !tool.off {
-                            view.press(act, window, cx)
-                        }
-                    }))
-                    .tip(tool.tip);
-                // (No list while a file is being saved.)
-                if act == Act::SaveAs && !saving { save_as(button, last, cx).into_any_element() } else { button.into_any_element() }
-            }))
-        };
-        // The sides are equally wide, so the middle stays in the middle.
-        let bar = div()
-            .flex()
-            .flex_none()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .min_h(px(BAR))
-            .px_3()
-            .py_1()
-            .bg(pal().bg)
-            .child(div().flex().flex_1().items_center().child(group(left)).child(div().min_w_0().truncate().text_color(pal().weak).child(says)))
-            .child(group(middle))
-            .child(div().flex().flex_1().justify_end().child(group(right)));
-        let arrow = |id: &'static str, sign: &'static str, forward: bool| {
-            div()
-                .id(id)
-                .occlude()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .my_auto()
-                .h(px(72.))
-                .w(px(44.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .rounded_md()
-                .text_2xl()
-                .bg(pal().panel.gamma_multiply(0.69))
-                .hover(|s| s.bg(pal().button_hover))
-                .child(sign)
-                .on_click(cx.listener(move |view, _, window, cx| view.step(forward, window, cx)))
-        };
-        let question = (self.asking || self.asks_to_close()).then(|| {
-            use crate::icons::{ask_buttons, ask_delete, ask_head, col, over};
-            let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-            let view = cx.weak_entity();
-            let asks = if self.asking {
-                ask_delete(format!("{name} goes to {}.", crate::sys::words::BIN), "Delete", move |yes, window, cx| {
-                    let _ = view.update(cx, |view, cx| view.answer(yes, window, cx));
-                })
-            } else {
-                let stay = cx.listener(|view, _: &(), window, cx| view.answer_close(0, window, cx));
-                let buttons = ask_buttons(&[("Cancel", false), ("Don't save", false), (crate::movie::by_kind("Save as MP4", "Save as WebM"), true)], move |k, window, cx| {
-                    let _ = view.update(cx, |view, cx| view.answer_close(k, window, cx));
-                });
-                let head = ask_head("\u{E74E}", "Save your changes?", format!("{name} has changes that aren't saved yet."));
-                over("leave-edit", 440.0, move |window, cx| stay(&(), window, cx), col().child(head).child(buttons))
-            };
-            div().absolute().inset_0().text_color(pal().text).child(asks)
-        });
+        self.catch_up(window, cx);
+        let played = self.played();
+        let stage = self.stage(cx);
+        let bar = self.bar(played, window, cx);
         let page = div()
             .relative()
             .size_full()
@@ -360,16 +155,281 @@ impl Render for Viewer {
                     .flex_1()
                     .min_h_0()
                     .child(stage)
-                    .when(!editing, |d| {
-                        d.child(arrow("previous", "‹", false).left(px(12.))).child(arrow("next", "›", true).right(px(12.)))
+                    .when(self.edit.is_none(), |d| {
+                        d.child(arrow("previous", "‹", false, cx).left(px(12.))).child(arrow("next", "›", true, cx).right(px(12.)))
                     })
-                    .children(crop),
+                    .children(self.crop(cx)),
             )
-            .children(line)
+            .children(played.map(|(length, now)| self.time_line(length, now, cx)))
             .child(bar)
-            .children(below)
-            .children(question);
+            .children(self.edit_line(window, cx))
+            .children(self.question(cx));
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         crate::sys::window::framed(&name, crate::ui::titlebar::Bar::Other, page, window)
+    }
+}
+
+impl Viewer {
+    /// Everything that has gone on since the window was last drawn.
+    fn catch_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A click on a list's button leaves no one with the keyboard: the viewer takes it back.
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
+        crate::icons::begin_view(window);
+        self.hold_sign_out(window);
+        for old in self.retired.drain(..) {
+            let _ = window.drop_image(old);
+        }
+        self.edit_tick(window);
+        self.video_rests(window, cx);
+        if let (Some(scrub), Media::Video(video)) = (&mut self.scrub, &mut self.media) {
+            video.follow(scrub, window);
+        }
+        self.refit(window, cx);
+        if let Media::Video(video) = &mut self.media {
+            video.tick(window);
+        }
+    }
+
+    /// The player's time line: its length once known, and how far it is, or where it's held.
+    /// A GIF has none, and the editor has its own.
+    fn played(&self) -> Option<(Option<f64>, f64)> {
+        let Media::Video(video) = &self.media else { return None };
+        if self.edit.is_some() || is_gif(&video.path) {
+            return None;
+        }
+        let length = video.length.get().copied();
+        let now = self.scrub.as_ref().map(Scrub::at).unwrap_or_else(|| match length {
+            Some(length) if video.ended => length,
+            _ => video.time().min(length.unwrap_or(f64::MAX)),
+        });
+        Some((length, now))
+    }
+
+    /// The picture, or what is said in its place.
+    fn stage(&self, cx: &mut Context<Self>) -> Div {
+        let view = cx.weak_entity();
+        let measure = self.room.measure(move |_, cx| {
+            let _ = view.update(cx, |_, cx| cx.notify());
+        });
+        let stage = div()
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|view, e: &gpui::MouseDownEvent, window, _| {
+                // Both clicks on the picture: the first one may have been on the play button.
+                if e.click_count == 1 {
+                    view.clicked = true;
+                } else if std::mem::take(&mut view.clicked) {
+                    view.full_screen(window);
+                }
+            }))
+            .min_w_0()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .relative()
+            .overflow_hidden()
+            .child(measure);
+        match &self.media {
+            Media::Video(video) => {
+                let Some(frame) = &video.frame else { return stage.child(div().p_6().child(video.status.clone())) };
+                let picture = match frame {
+                    Shown::Memory(p, _) => img(p.drawn().clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                    #[cfg(windows)]
+                    Shown::Card(p) => crate::sys::card::drawn(p.clone()),
+                };
+                // (While editing the large button would be in the way.)
+                let stopped = self.edit.is_none() && self.scrub.is_none() && (video.paused || video.ended && !is_gif(&video.path));
+                stage.child(picture).when(stopped, |d| d.child(large_play(cx)))
+            }
+            Media::Picture(image) => {
+                // (An id of its own: an animation's place in its frames is kept under it.)
+                let photo = img(image.drawn().clone()).id(("photo", Arc::as_ptr(&image.full) as usize));
+                stage.child(photo.size_full().object_fit(ObjectFit::Contain))
+            }
+            // (Narrow enough for the arrows at the sides.)
+            Media::Note(text) => stage.child(div().p_6().max_w(px(480.)).text_center().child(text.clone())),
+        }
+    }
+
+    fn buttons(&self, window: &Window) -> Buttons {
+        let mut b = Buttons::default();
+        match &self.media {
+            Media::Video(video) => self.video_buttons(video, &mut b),
+            Media::Picture(image) if image.full.frame_count() == 1 => b.right.push(Button::new(Act::EditPhoto, "\u{E70F}", "").word("Edit photo")),
+            Media::Picture(_) | Media::Note(_) => {}
+        }
+        if self.edit.is_none() {
+            b.right.push(Button::new(Act::FullScreen, if window.is_fullscreen() { "\u{E73F}" } else { "\u{E740}" }, "Full screen (F11)"));
+            b.right.push(Button::new(Act::FileLocation, "\u{E8B7}", "Open file location"));
+        }
+        b
+    }
+
+    fn video_buttons(&self, video: &Video, b: &mut Buttons) {
+        let play = Button::new(Act::PlayPause, if video.stands_still() { "\u{E768}" } else { "\u{E769}" }, "Play or pause (Space)").main();
+        let sound = Button::new(Act::Mute, if video.muted { "\u{E74F}" } else { "\u{E767}" }, "Sound on or off");
+        if let Some(edit) = &self.edit {
+            b.left.extend([play, sound]);
+            b.middle.extend([
+                Button::new(Act::Split, "\u{E8C6}", "Cut at the playhead (S)").word("Split"),
+                Button::new(Act::Delete, "\u{E74D}", "Delete what is selected (Delete)").word("Delete").off(!edit.can_delete()),
+                Button::new(Act::Undo, "\u{E7A7}", "Undo (Ctrl+Z)").off(!edit.list.can_undo()),
+                Button::new(Act::Redo, "\u{E7A6}", "Redo (Ctrl+Y)").off(!edit.list.can_redo()),
+                if edit.cropping { Button::new(Act::WholePicture, "\u{E7A8}", "").word("Whole picture") } else { Button::new(Act::Crop, "\u{E7A8}", "").word("Crop") },
+            ]);
+            b.right.extend([Button::new(Act::SaveAs, "", "").word("Save as\u{2026}").main(), Button::new(Act::Cancel, "", "").word("Cancel")]);
+        } else if is_gif(&video.path) {
+            // A GIF of one picture has nothing to play.
+            if !video.ended || video.pictures > 1 {
+                b.middle.push(play);
+            }
+        } else {
+            b.middle.extend([
+                Button::new(Act::Back, "", "Back 10 seconds").word("\u{2212}10 s"),
+                play,
+                Button::new(Act::Forward, "", "Forward 10 seconds").word("+10 s"),
+            ]);
+            b.right.extend([sound, Button::new(Act::EditVideo, "\u{E70F}", "").word("Edit video")]);
+        }
+    }
+
+    /// How far it is, and what the video has to say, beside the buttons.
+    fn says(&self, played: Option<(Option<f64>, f64)>) -> String {
+        let Media::Video(video) = &self.media else { return String::new() };
+        let whole = |t: f64| crate::videothumb::clock(t as u64);
+        let says = match (&self.edit, played) {
+            (Some(edit), _) => {
+                let (at, length) = edit.times();
+                format!("{} / {}", timeline::clock(at), timeline::clock(length))
+            }
+            (None, Some((Some(length), now))) => format!("{} / {}", whole(now), whole(length)),
+            (None, Some((None, now))) => whole(now),
+            (None, None) => String::new(),
+        };
+        if video.frame.is_some() && self.scrub.is_none() && !["", FINISHED, LOADING].contains(&video.status.as_str()) {
+            return format!("{says}  {}", video.status);
+        }
+        says
+    }
+
+    /// The bar at the bottom.
+    fn bar(&self, played: Option<(Option<f64>, f64)>, window: &Window, cx: &Context<Self>) -> Div {
+        let Buttons { left, middle, right } = self.buttons(window);
+        // The sides are equally wide, so the middle stays in the middle.
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .min_h(px(BAR))
+            .px_3()
+            .py_1()
+            .bg(pal().bg)
+            .child(div().flex().flex_1().items_center().child(self.group(left, cx)).child(div().min_w_0().truncate().text_color(pal().weak).child(self.says(played))))
+            .child(self.group(middle, cx))
+            .child(div().flex().flex_1().justify_end().child(self.group(right, cx)))
+    }
+
+    fn group(&self, buttons: Vec<Button>, cx: &Context<Self>) -> Div {
+        div().flex().flex_none().items_center().gap_1().children(buttons.into_iter().map(|b| self.button(b, cx)))
+    }
+
+    fn button(&self, b: Button, cx: &Context<Self>) -> AnyElement {
+        let act = b.act;
+        let (back, over, ink) = if b.main { (gpui::Hsla::from(pal().accent), lit(pal().accent, pal().on_accent()), pal().on_accent()) } else { (gpui::Hsla::from(gpui::rgba(0)), pal().button_hover, WHITE) };
+        let ink = if b.off { pal().weak } else { ink };
+        let button = div()
+            .id(("act", act as usize))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .h(px(40.))
+            .min_w(px(40.))
+            .when(!b.word.is_empty(), |d| d.px_3())
+            .map(|d| if b.main { d.rounded_full() } else { d.rounded_md() })
+            .whitespace_nowrap()
+            .bg(back)
+            .text_color(ink)
+            .when(!b.off, |d| d.cursor_pointer().hover(move |s| s.bg(over)))
+            .when(!b.icon.is_empty(), |d| d.child(icon(b.icon, 16., ink)))
+            .when(!b.word.is_empty(), |d| d.child(b.word))
+            .when(act == Act::SaveAs, |d| d.child(icon("\u{E70D}", 10., ink)))
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if !b.off {
+                    view.press(act, window, cx)
+                }
+            }))
+            .tip(b.tip);
+        // (No list while a file is being saved.)
+        let saving = self.edit.as_ref().is_some_and(|e| e.saving);
+        if act == Act::SaveAs && !saving { save_as(button, self.format(), cx).into_any_element() } else { button.into_any_element() }
+    }
+
+    fn time_line(&self, length: Option<f64>, now: f64, cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        timeline::line(length, now, self.scrub.is_some(), move |press, to, cx| {
+            let _ = view.update(cx, |viewer, cx| {
+                viewer.scrubbed(press, to, length.unwrap_or(0.));
+                cx.notify();
+            });
+        })
+    }
+
+    /// The crop on the picture, while it's being set.
+    fn crop(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let edit = self.edit.as_ref().filter(|e| e.cropping)?;
+        let Media::Video(video) = &self.media else { return None };
+        let (w, h) = video.frame.as_ref()?.size();
+        Some(self.crop_box(edit, w as f32, h as f32, cx))
+    }
+
+    /// The editor's time line, under the buttons, with what it says below.
+    fn edit_line(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let edit = self.edit.as_mut()?;
+        let width = f32::from(window.viewport_size().width);
+        let touched = cx.weak_entity();
+        let timeline = edit.element(width, &mut self.retired, window, move |t, _, cx| {
+            let _ = touched.update(cx, |viewer, cx| viewer.edit_touch(t, cx));
+        });
+        let says = edit.look.says().filter(|_| edit.saving).unwrap_or_else(|| edit.status());
+        let timeline = div().flex_none().w_full().child(timeline).on_scroll(cx.listener(|view, e: &gpui::ScrollEvent, _, cx| {
+            let by = e.delta.pixel_delta(px(20.));
+            let lines = if f32::from(by.y) != 0. { f32::from(by.y) } else { f32::from(by.x) } / 20.;
+            if let Some(edit) = &mut view.edit {
+                edit.wheel(e.position.x.into(), lines, e.modifiers.control);
+                cx.notify();
+            }
+        }));
+        let status = div().flex().flex_none().justify_between().gap_4().px(px(SIDE)).py_1().text_size(px(SMALL_TEXT)).text_color(pal().weak)
+            .child(div().min_w_0().truncate().child(says))
+            .child(div().flex_none().child("Ctrl + wheel: zoom    Wheel: scroll"));
+        Some(div().flex().flex_col().flex_none().bg(pal().bg).child(timeline).child(status))
+    }
+
+    /// Whether the file is to be deleted, or what becomes of an edit that isn't saved.
+    fn question(&self, cx: &Context<Self>) -> Option<Div> {
+        if !self.asking && !self.asks_to_close() {
+            return None;
+        }
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let view = cx.weak_entity();
+        let asks = if self.asking {
+            ask_delete(format!("{name} goes to {}.", crate::sys::words::BIN), "Delete", move |yes, window, cx| {
+                let _ = view.update(cx, |view, cx| view.answer(yes, window, cx));
+            })
+        } else {
+            let stay = cx.listener(|view, _: &(), window, cx| view.answer_close(0, window, cx));
+            let buttons = ask_buttons(&[("Cancel", false), ("Don't save", false), (crate::movie::by_kind("Save as MP4", "Save as WebM"), true)], move |k, window, cx| {
+                let _ = view.update(cx, |view, cx| view.answer_close(k, window, cx));
+            });
+            let head = ask_head("\u{E74E}", "Save your changes?", format!("{name} has changes that aren't saved yet."));
+            over("leave-edit", 440.0, move |window, cx| stay(&(), window, cx), col().child(head).child(buttons))
+        };
+        Some(div().absolute().inset_0().text_color(pal().text).child(asks))
     }
 }
