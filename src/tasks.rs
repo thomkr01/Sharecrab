@@ -5,7 +5,7 @@ use crate::textindex::Index;
 use crate::naming::{self, NameInfo};
 use crate::settings::{ImageFormat, Settings};
 use image::RgbaImage;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -785,6 +785,16 @@ pub fn when_free<T>(wait: std::time::Duration, busy: fn(&std::io::Error) -> bool
         }
     }
     what()
+}
+
+/// All of a file or an answer from elsewhere, or an error when it holds more than `most` bytes.
+pub fn read_at_most(from: impl Read, most: u64) -> std::io::Result<Vec<u8>> {
+    let mut all = Vec::new();
+    from.take(most + 1).read_to_end(&mut all)?;
+    if all.len() as u64 > most {
+        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, format!("it's bigger than {} MB", most >> 20)));
+    }
+    Ok(all)
 }
 
 /// Write a whole file or nothing: what was there stays until the new one is complete.
