@@ -164,6 +164,10 @@ pub fn parse(text: &str) -> Vec<Item> {
     let mut at = std::collections::HashMap::new();
     for line in text.lines() {
         let Ok(mut item) = serde_json::from_str::<Item>(line) else { continue };
+        // (The clock can't go further than the year 9999 on every system.)
+        if item.unix > 253_402_300_799 {
+            item.unix = 0;
+        }
         if item.unix > 0 {
             item.time = local_time_text(std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.unix));
         }
@@ -521,6 +525,11 @@ pub fn new_id() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_that_no_clock_has() {
+        assert_eq!(parse(r#"{"id":1,"kind":"Image","path":"/a.png","unix":18446744073709551615}"#)[0].unix, 0);
+    }
 
     #[test]
     fn a_moving_webp_is_named_so() {
