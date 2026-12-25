@@ -20,7 +20,7 @@ use crate::{
     Place, Screen,
     system::{
         film::{Film, copy::Eye, window::Changing},
-        sway::{TREE, hear, inner_place, list, place, say, socket},
+        sway::{TREE, hear, inner_place, list, outer_place, place, say, socket},
     },
 };
 
@@ -375,7 +375,7 @@ fn find(tree: &Value, pid: u32, title: &str) -> (Option<Ours>, Vec<Window>) {
         if node["pid"].is_null() || node["visible"] != true {
             continue;
         }
-        let (outside, inside) = (place(&node["rect"]), inner_place(node));
+        let (outside, inside) = (outer_place(node), inner_place(node));
         if node["pid"] == pid {
             if node["name"] == title {
                 let front = node["focused"] == true;
@@ -523,7 +523,7 @@ mod tests {
     fn the_windows_below_ours_are_found_in_their_order() {
         let window = |pid: u32, name: &str, id: &str| {
             serde_json::json!({"pid": pid, "name": name, "visible": true, "focused": false,
-                "foreign_toplevel_identifier": id,
+                "foreign_toplevel_identifier": id, "border": "normal", "deco_rect": {"height": 15},
                 "rect": {"x": 10, "y": 20, "width": 100, "height": 50},
                 "window_rect": {"x": 2, "y": 0, "width": 96, "height": 48}})
         };
@@ -548,6 +548,14 @@ mod tests {
         );
         let ids: Vec<_> = below.iter().map(|window| window.id.as_str()).collect();
         assert_eq!(ids, ["tiled", "low"]);
+        // The title bar is a part of what's around it.
+        let around = Place {
+            x: 10,
+            y: 5,
+            width: 100,
+            height: 65,
+        };
+        assert_eq!((below[0].frame, below[0].place), (around, inside));
         assert_eq!(find(&tree, 8, "Ours").0, None);
         let tree = serde_json::json!({"nodes": [{"name": "__i3"}, {"name": "DP-1", "scale": 1.5,
             "rect": {"x": 0, "y": 0, "width": 1280, "height": 720}}]});

@@ -170,14 +170,6 @@ fn window(node: &Value) -> Seen {
         Some(kind) => kind.to_owned(),
         None => text(&node["window_properties"]["class"]),
     };
-    let place = place(&node["rect"]);
-    // The title bar isn't in it. A row of tabs belongs to several windows, and it is left out.
-    let bar = node["deco_rect"]["height"].as_i64().unwrap_or_default();
-    let bar = if node["border"] == "normal" {
-        bar as i32
-    } else {
-        0
-    };
     let inside = self::place(&node["window_rect"]);
     let states = [
         (node["type"] == "floating_con", "floating"),
@@ -194,16 +186,29 @@ fn window(node: &Value) -> Seen {
         title: text(&node["name"]),
         kind,
         process,
-        place: Place {
-            y: place.y - bar,
-            height: place.height + bar as u32,
-            ..place
-        },
+        place: outer_place(node),
         inside: Some((inside.width, inside.height)),
         front: is(node, "focused"),
         states: Seen::those(&states),
         owner: None,
         parts: None,
+    }
+}
+
+/// Where a window is, with its title bar.
+pub fn outer_place(node: &Value) -> Place {
+    let place = place(&node["rect"]);
+    // The title bar isn't in it. A row of tabs belongs to several windows, and it is left out.
+    let bar = node["deco_rect"]["height"].as_i64().unwrap_or_default();
+    let bar = if node["border"] == "normal" {
+        bar as i32
+    } else {
+        0
+    };
+    Place {
+        y: place.y - bar,
+        height: place.height + bar as u32,
+        ..place
     }
 }
 
