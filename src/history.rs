@@ -72,6 +72,9 @@ fn is_zero64(v: &u64) -> bool {
 /// `Item::source` of a saved replay.
 pub const REPLAY: &str = "Replay";
 
+/// In `Item::more`: where ShareX had the file.
+pub const SHAREX_PATH: &str = "sharex_path";
+
 impl Item {
     pub fn file_name(&self) -> String {
         std::path::Path::new(&self.path)
@@ -109,6 +112,15 @@ impl Item {
             self.uploads.push((url.clone(), key));
         }
         self.url = url;
+    }
+
+    /// Its file has another place now. ShareX still knows the old one, so that is kept: a later
+    /// import finds the entry by it.
+    pub fn moved_to(&mut self, new: &std::path::Path) {
+        let old = std::mem::replace(&mut self.path, new.to_string_lossy().into_owned());
+        if ["ShareX", "Imported"].contains(&self.source.as_str()) {
+            self.more.entry(SHAREX_PATH).or_insert_with(|| old.into());
+        }
     }
 
     /// Can one of its uploads be deleted?

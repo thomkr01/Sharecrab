@@ -3,7 +3,7 @@
 //! History.db) from this PC's ShareX folder, a ShareX folder copied from another PC, or a
 //! ShareX backup file (.sxb, a zip of those files). Nothing in the ShareX folder is changed.
 
-use crate::history::{Item, Kind};
+use crate::history::{Item, Kind, SHAREX_PATH};
 use crate::settings::{codec_of, Action, Hotkey, ImageFormat, Service, Settings};
 use crate::backup::MOST_IN_A_PART;
 use crate::tasks::read_at_most;
@@ -208,9 +208,6 @@ fn moved_file(p: &Path, target: PathBuf) -> Option<PathBuf> {
     };
     done.then_some(to)
 }
-
-/// Where ShareX had a file, in its item's line: its row is known by that when it's brought over again.
-const FROM: &str = "sharex_path";
 
 fn key(p: &str) -> String {
     p.strip_prefix(r"\\?\").unwrap_or(p).to_ascii_lowercase()
@@ -825,7 +822,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
     let mut known: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (n, i) in items.iter().enumerate() {
         known.entry(key(&i.path)).or_insert(n);
-        if let Some(from) = i.more.get(FROM).and_then(|f| f.as_str()) {
+        if let Some(from) = i.more.get(SHAREX_PATH).and_then(|f| f.as_str()) {
             known.entry(key(from)).or_insert(n);
         }
     }
@@ -856,7 +853,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                             .or_else(|| in_bases(&r.path, &earlier).iter().find_map(|p| known.get(&key(&p.to_string_lossy())).copied().filter(|_| same(p))));
                         let at = at.unwrap_or_else(|| {
                             if let Some(p) = here.as_ref().filter(|_| !there) {
-                                r.more.insert(FROM.into(), std::mem::replace(&mut r.path, p.to_string_lossy().into_owned()).into());
+                                r.more.insert(SHAREX_PATH.into(), std::mem::replace(&mut r.path, p.to_string_lossy().into_owned()).into());
                                 r.bytes = std::fs::metadata(p).map_or(0, |m| m.len());
                             }
                             r.id = own_id(r.unix);
@@ -969,7 +966,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
             let other = |i: &Item| key(&i.path) != key(&src_s) && Path::new(&i.path).is_file() && !same_contents(Path::new(&i.path), &dst);
             if let Some(&n) = known.get(&key(&src_s)).filter(|n| !other(&items[**n])).or_else(|| known.get(&key(&dst_s))) {
                 items[n].path = dst_s;
-                items[n].more.entry(FROM).or_insert_with(|| src_s.into());
+                items[n].more.entry(SHAREX_PATH).or_insert_with(|| src_s.into());
             } else if ch.history {
                 let unix = modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let ext = dst.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -992,7 +989,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                     height: 0,
                     bytes: len,
                     window: String::new(),
-                    more: [(FROM.to_string(), src_s.into())].into_iter().collect(),
+                    more: [(SHAREX_PATH.to_string(), src_s.into())].into_iter().collect(),
                 });
                 added += 1;
             }
@@ -1004,7 +1001,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                 let to = dest_base.join(rel);
                 if !it.exists() && to.is_file() {
                     let from = std::mem::replace(&mut it.path, to.to_string_lossy().into_owned());
-                    it.more.entry(FROM).or_insert_with(|| from.into());
+                    it.more.entry(SHAREX_PATH).or_insert_with(|| from.into());
                 }
             }
         }

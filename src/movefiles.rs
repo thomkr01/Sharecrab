@@ -295,11 +295,11 @@ fn switch(h: &mut dyn Held, data: &Path, old: &Path, new: &Path) -> io::Result<(
     let name = one_name(old);
     let mut changed: Vec<Item> = h.items().iter().filter(|i| one_name(Path::new(&i.path)) == name).cloned().collect();
     for i in &mut changed {
-        i.path = new.to_string_lossy().into_owned();
+        i.moved_to(new);
     }
     crate::history::append_synced(&data.join("history.jsonl"), &changed)?;
     for i in h.items().iter_mut().filter(|i| one_name(Path::new(&i.path)) == name) {
-        i.path = new.to_string_lossy().into_owned();
+        i.moved_to(new);
     }
     h.moved(old, new);
     Ok(())
