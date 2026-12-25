@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use sharecrab_linux::windows::Keyboard;
 use gpui::{
     AnyView, App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Entity, FocusHandle,
     Font, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -13,6 +14,7 @@ use crate::{
     Help,
     desk::{Rect, Spot},
     look,
+    open::keyboard,
     picking::{Picking, step},
     scene::{Lens, Scene, pixels, scene},
 };
@@ -77,6 +79,8 @@ pub struct Pane {
     pub parts: Vec<Part>,
     shown: Vec<Scene>,
     focus: FocusHandle,
+    /// Held where no window manager gives it to the window.
+    pub keyboard: Option<Keyboard>,
     /// What is drawn on, over the screen.
     pub over: Option<AnyView>,
 }
@@ -105,6 +109,7 @@ impl Pane {
             parts,
             shown: Vec::new(),
             focus,
+            keyboard: None,
             over: None,
         }
     }
@@ -113,6 +118,19 @@ impl Pane {
     pub fn find_pointer(&self, window: &Window, cx: &mut App) {
         let at = window.mouse_position();
         point_at(&self.shared, &self.parts, at, window, cx, |_, _| {});
+    }
+
+    /// Another program can take the keyboard while the person draws. A click brings it back.
+    fn keep_keyboard(&mut self, window: &Window) {
+        if self.keyboard.is_none() || window.is_window_active() {
+            return;
+        }
+        // Given back first: the other program is the one that gets it in the end.
+        drop(self.keyboard.take());
+        match keyboard(window) {
+            Ok(keyboard) => self.keyboard = Some(keyboard),
+            Err(error) => log::warn!("the drawing has no keyboard: {error:#}"),
+        }
     }
 
     fn scenes(&self, window: &Window, cx: &App) -> Vec<Scene> {
@@ -145,6 +163,7 @@ impl Render for Pane {
         let shared = self.shared.clone();
         let keys = self.shared.clone();
         let stays = shared.read(cx).stays;
+        let pane = cx.entity();
         div()
             .size_full()
             .when(!self.shared.read(cx).is_live(), |pane| pane.bg(black()))
@@ -156,6 +175,12 @@ impl Render for Pane {
                 canvas(
                     |_, _, _| (),
                     move |_, (), window, cx| {
+                        // (Each press, also one on what lies over the picture.)
+                        window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                pane.update(cx, |pane, _| pane.keep_keyboard(window));
+                            }
+                        });
                         // Also while a drag is outside the window.
                         if !stays {
                             window.set_window_cursor_style(CursorStyle::Crosshair);

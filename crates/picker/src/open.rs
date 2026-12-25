@@ -22,7 +22,6 @@ use crate::draw::{Pane, Part, Shared, cancel};
 /// The windows over the screens. [`Panes::close`] takes them away.
 pub struct Panes {
     pub windows: Vec<WindowHandle<Pane>>,
-    _keyboard: Option<Keyboard>,
 }
 
 /// X11 has one large screen for all monitors, and GPUI sees only that.
@@ -41,7 +40,6 @@ impl Panes {
     pub async fn open(shared: &Entity<Shared>, cx: &mut AsyncApp) -> Result<Self> {
         let mut panes = Self {
             windows: Vec::new(),
-            _keyboard: None,
         };
         let opened = if cx.update(|cx| on_x11(cx)) {
             panes.over_all(shared, cx).await
@@ -81,14 +79,11 @@ impl Panes {
         let window = open(shared, parts, WindowKind::PopUp, bounds, display.id(), cx).await?;
         self.windows.push(window);
         // No window manager looks after this window, so it asks for the keys itself.
-        let id = window.update(cx, |pane, window, cx| {
+        window.update(cx, |pane, window, cx| {
             pane.find_pointer(window, cx);
-            x11_number(window)
-        })?;
-        self._keyboard = Some(Keyboard::give_to(
-            id.context("the picker has no X11 window")?,
-        )?);
-        Ok(())
+            pane.keyboard = Some(keyboard(window)?);
+            Ok(())
+        })?
     }
 
     async fn over_each(&mut self, shared: &Entity<Shared>, cx: &mut AsyncApp) -> Result<()> {
@@ -197,6 +192,11 @@ pub fn feel_pointer(window: &Window) {
             .detach();
         });
     });
+}
+
+/// The keyboard for a window that no window manager looks after.
+pub fn keyboard(window: &Window) -> Result<Keyboard> {
+    Keyboard::give_to(x11_number(window).context("the picker has no X11 window")?)
 }
 
 fn x11_number(window: &Window) -> Option<u32> {
