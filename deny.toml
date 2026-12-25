@@ -1,0 +1,142 @@
+# What Sharecrab's libraries may be: cargo-deny 0.22.3 reads this file.
+# The one command, from the repository's folder:
+#
+#     cargo deny --locked --workspace check
+#
+# docs/dependencies.md says what to do when it fails.
+
+# Only what ships: the two systems of a release, with the default features.
+[graph]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
+# Security notices (https://rustsec.org). A vulnerability always fails.
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+ignore = [
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz has no fixes any more. No known fault. It goes when resvg is raised and fontfile text moves to harfrust." },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser has no fixes any more. No known fault. It comes with ab_glyph, rustybuzz, usvg 0.45 and GPUI's text layout." },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5 is now part of zbus 6. No known fault. It goes when accesskit, ashpd 0.11 and ksni move to zbus 6." },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 is now part of zbus 6. As above." },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 is now part of zbus 6. As above." },
+    # Withdrawn by their authors, without a security notice. To raise after 0.5.0.
+    { crate = "serde@1.0.229", reason = "withdrawn version, raise to 1.0.230 or newer" },
+    { crate = "serde_core@1.0.229", reason = "comes with serde 1.0.229" },
+    { crate = "serde_derive@1.0.229", reason = "comes with serde 1.0.229" },
+    { crate = "pin-project-lite@0.2.18", reason = "withdrawn version, raise to 0.2.19 or newer" },
+    { crate = "owned_ttf_parser@0.25.1", reason = "withdrawn version, raise to 0.25.3 or newer" },
+]
+
+# No GPL libraries, and nothing that costs money. The list holds only licences that
+# ask for no more than a credit, which CREDITS.md gives.
+[licenses]
+allow = [
+    "0BSD",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+exceptions = [
+    # Sharecrab itself.
+    { crate = "sharecrab", allow = ["GPL-3.0-only"] },
+    { crate = "sharecrab-linux", allow = ["GPL-3.0-only"] },
+    { crate = "sharecrab-picker", allow = ["GPL-3.0-only"] },
+    { crate = "sharecrab-setup", allow = ["GPL-3.0-only"] },
+    { crate = "sharecrab-swap", allow = ["GPL-3.0-only"] },
+    # MPL-2.0: changes to these files would have to be public. Used unchanged.
+    { crate = "dwrote", allow = ["MPL-2.0"] },
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+    { crate = "symphonia", allow = ["MPL-2.0"] },
+    { crate = "symphonia-bundle-flac", allow = ["MPL-2.0"] },
+    { crate = "symphonia-bundle-mp3", allow = ["MPL-2.0"] },
+    { crate = "symphonia-codec-aac", allow = ["MPL-2.0"] },
+    { crate = "symphonia-codec-alac", allow = ["MPL-2.0"] },
+    { crate = "symphonia-codec-pcm", allow = ["MPL-2.0"] },
+    { crate = "symphonia-codec-vorbis", allow = ["MPL-2.0"] },
+    { crate = "symphonia-common", allow = ["MPL-2.0"] },
+    { crate = "symphonia-core", allow = ["MPL-2.0"] },
+    { crate = "symphonia-format-isomp4", allow = ["MPL-2.0"] },
+    { crate = "symphonia-format-mkv", allow = ["MPL-2.0"] },
+    { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
+    # A list of certificates, not code.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    # The licence of the Independent JPEG Group: a credit, as for MIT.
+    { crate = "jpeg-encoder", allow = ["IJG"] },
+]
+
+# Only crates.io and these five addresses, each pinned to an exact commit.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+required-git-spec = "rev"
+allow-git = [
+    "https://github.com/thomkr01/gpui",
+    "https://github.com/thomkr01/rusty_h264",
+    "https://github.com/thomkr01/rusty_vp9",
+    "https://github.com/zed-industries/font-kit",
+    "https://github.com/zed-industries/xim-rs",
+]
+
+# One version of each library. Each older one that is in the program stands here by name,
+# so a new one fails.
+[bans]
+multiple-versions = "deny"
+skip = [
+    # Sharecrab's own version lags behind: raise ours (docs/dependencies.md).
+    { crate = "resvg@0.45.1", reason = "ours; GPUI uses 0.51" },
+    { crate = "usvg@0.45.1", reason = "comes with our resvg 0.45" },
+    { crate = "svgtypes@0.15.3", reason = "comes with our resvg 0.45" },
+    { crate = "kurbo@0.11.3", reason = "comes with our resvg 0.45" },
+    { crate = "roxmltree@0.20.0", reason = "comes with our resvg 0.45" },
+    { crate = "imagesize@0.13.0", reason = "comes with our resvg 0.45" },
+    { crate = "base64@0.22.1", reason = "comes with our resvg 0.45" },
+    { crate = "tiny-skia@0.11.4", reason = "comes with our resvg 0.45" },
+    { crate = "tiny-skia-path@0.11.4", reason = "comes with our resvg 0.45" },
+    { crate = "png@0.17.16", reason = "comes with our resvg 0.45" },
+    { crate = "windows-sys@0.60.2", reason = "ours and sharecrab-setup's; most libraries use 0.61" },
+    { crate = "ashpd@0.11.1", reason = "rfd 0.15 uses it; a newer rfd may not" },
+    { crate = "pollster@0.4.0", reason = "rfd 0.15 uses it; a newer rfd may not" },
+    { crate = "windows-sys@0.59.0", reason = "rfd 0.15 uses it; a newer rfd may not" },
+    { crate = "windows-targets@0.52.6", reason = "comes with windows-sys 0.59" },
+    { crate = "windows_x86_64_gnu@0.52.6", reason = "comes with windows-sys 0.59" },
+    { crate = "windows_x86_64_msvc@0.52.6", reason = "comes with windows-sys 0.59" },
+    # Come with other libraries: they go when those are raised.
+    { crate = "bitflags@1.3.2", reason = "used by linuxvideo 0.3.5, png 0.17.16" },
+    { crate = "dirs@6.0.0", reason = "used by zed-font-kit 0.14.1-zed" },
+    { crate = "foldhash@0.1.5", reason = "used by hashbrown 0.15.5" },
+    { crate = "font-types@0.11.3", reason = "used by read-fonts 0.37.0" },
+    { crate = "getrandom@0.2.17", reason = "used by ring 0.17.14" },
+    { crate = "getrandom@0.3.4", reason = "used by gpui 0.3.0, rand_core 0.9.5" },
+    { crate = "harfrust@0.5.2", reason = "used by cosmic-text 0.19.0" },
+    { crate = "hashbrown@0.14.5", reason = "used by zed-xim 0.4.0-zed" },
+    { crate = "hashbrown@0.15.5", reason = "used by petgraph 0.8.3" },
+    { crate = "hashbrown@0.16.1", reason = "used by gpu-allocator 0.28.0" },
+    { crate = "itertools@0.13.0", reason = "used by bindgen 0.72.1" },
+    { crate = "lock_api@0.4.14", reason = "used by parking_lot 0.12.5, spin 0.10.1, spin 0.9.9 and 1 more" },
+    { crate = "miniz_oxide@0.8.9", reason = "used by exr 1.74.3, png 0.17.16, png 0.18.1" },
+    { crate = "nom@7.1.3", reason = "used by cexpr 0.6.0" },
+    { crate = "parking_lot@0.12.5", reason = "used by arboard 3.7.0, wgpu-sync 31.0.1" },
+    { crate = "parking_lot_core@0.9.12", reason = "used by parking_lot 0.12.5" },
+    { crate = "read-fonts@0.37.0", reason = "used by harfrust 0.5.2, skrifa 0.40.0" },
+    { crate = "rustc-hash@1.1.0", reason = "used by naga 31.0.1, naga-types 31.0.1, wgpu-core 31.0.1" },
+    { crate = "shlex@1.3.0", reason = "used by bindgen 0.72.1" },
+    { crate = "skrifa@0.40.0", reason = "used by cosmic-text 0.19.0" },
+    { crate = "spin@0.9.9", reason = "used by flume 0.12.0" },
+    { crate = "syn@2.0.119", reason = "used by bindgen 0.72.1, derive_more-impl 2.1.1, enum-primitive-derive 0.3.0 and 17 more" },
+    { crate = "thiserror-impl@1.0.69", reason = "used by thiserror 1.0.69" },
+    { crate = "thiserror@1.0.69", reason = "used by filedescriptor 0.8.3, pulseaudio 0.3.2" },
+    { crate = "windows-link@0.2.1", reason = "used by backtrace 0.3.77, gethostname 1.1.0, jiff 1.1.1 and 13 more" },
+    { crate = "windows-sys@0.61.2", reason = "used by arboard 3.7.0, async-io 2.6.0, async-signal 0.2.14 and 13 more" },
+    { crate = "zbus@5.19.0", reason = "used by accesskit_unix 0.24.2, ashpd 0.11.1, atspi-common 0.13.0 and 2 more" },
+    { crate = "zbus_macros@5.19.0", reason = "used by zbus 5.19.0" },
+]
