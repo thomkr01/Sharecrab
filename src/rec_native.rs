@@ -3709,7 +3709,7 @@ fn record_direct(
         for c in sound_rx.try_iter() {
             let _ = writer.write_audio(c.track, c.start, &c.samples);
         }
-        if clock.paused() && !stop.load(Ordering::SeqCst) {
+        if held(&clock, &stop, last_time >= 0) {
             // Right after the pause a fresh picture is taken.
             last_taken = None;
             d.answer();
@@ -3954,6 +3954,13 @@ fn goes_on(stop: &AtomicBool, taken: bool, begun: Instant) -> bool {
     !stop.load(Ordering::SeqCst) || (!taken && begun.elapsed() < Duration::from_secs(1))
 }
 
+/// A pause holds the pictures back, also once the recording is stopped: what's on the screen then was not to
+/// be recorded. Only one that's stopped at once still takes its first picture.
+#[cfg(windows)]
+fn held(clock: &RecClock, stop: &AtomicBool, taken: bool) -> bool {
+    clock.paused() && (taken || !stop.load(Ordering::SeqCst))
+}
+
 /// However still the screen is, a fresh picture at least this often (in case a change wasn't
 /// reported, for example video drawn straight by the graphics card).
 pub const REFRESH_AT_LEAST: Duration = Duration::from_millis(500);
@@ -3996,7 +4003,7 @@ fn capture_loop(
     let begun = Instant::now();
     while goes_on(&stop, last_time >= 0, begun) {
         pace.wait();
-        if clock.paused() && !stop.load(Ordering::SeqCst) {
+        if held(&clock, &stop, last_time >= 0) {
             last_taken = None;
             if let Some(d) = dupe.as_mut() {
                 d.note_asks();
@@ -4771,6 +4778,25 @@ pub mod tests {
             }
             assert!(n >= 1, "GIF {gif}, paused {pause}: no picture");
         }
+    }
+
+    /// Stopped while it's paused: the screen isn't read again.
+    #[test]
+    fn takes_no_picture_when_stopped_while_paused() {
+        let _turn = one_at_a_time();
+        let m = crate::capture::cursor_monitor();
+        let out = std::env::temp_dir().join(format!("sharecrab-paused-{}.mp4", crate::naming::random_u64()));
+        let _gone = Gone([out.clone(), out.with_extension("none")]);
+        // A picture a second, so that the pause and the stop both come while the loop waits for the next one.
+        let rec = start(Rect { x: m.x, y: m.y, w: 320, h: 240 }, 1, false, false, out.clone(), 4000, false).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        rec.clock.set_paused(true);
+        let paused_at = rec.clock.ticks();
+        rec.finish().unwrap();
+        let _s = mf::Session::start().unwrap();
+        let mut last = -1;
+        mf::decode(&out, |_, _, _, t| last = t).unwrap();
+        assert!((0..paused_at - 2_000_000).contains(&last), "last picture at {last}, paused at {paused_at}");
     }
 
     /// A window is read by itself where no screen shows it, and after many changes at once the
