@@ -1,12 +1,42 @@
 //! Filters of the Stats page: which captures the diagrams look at. Each is set from its own menu,
 //! or by clicking a part of a diagram; every one in use shows as a small button that removes it.
 
+use crate::dates::{date, day_text, days, weekday, MONTHS, WEEKDAYS};
 use crate::style::*;
 use crate::icons::{btn, check, col, field, pal, popup, row, rule, scroll, small, strong, Tipped};
-use crate::stats::{date, day_text, days, face, pick, weekday, Rec, KINDS, MONTHS, SIZES, WEEKDAYS};
-use gpui::{div, prelude::*, px, AnyElement, App, Div, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Div, ElementId, SharedString, Stateful, Window};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+
+/// What the page needs of one history item.
+pub struct Rec {
+    /// Days since 1970 (local time), None when the time isn't known.
+    pub day: Option<i64>,
+    pub hour: usize,
+    pub bytes: u64,
+    pub kind: usize,
+    pub format: String,
+    pub program: String,
+    pub source: String,
+    pub host: String,
+    pub path: String,
+    /// The same capture (name, time and size) is in the history already, in another folder: its
+    /// file takes space too, but it's one capture.
+    pub copy: bool,
+}
+
+pub const KINDS: [&str; 4] = ["Screenshots", "Videos", "GIFs and exact copies", "Other files"];
+/// Sizes captures are sorted into: below so many KB, short and full name.
+pub const SIZES: [(u64, &str, &str); 8] = [
+    (50, "50 KB", "Under 50 KB"),
+    (100, "100", "50\u{2013}100 KB"),
+    (250, "250", "100\u{2013}250 KB"),
+    (500, "500", "250\u{2013}500 KB"),
+    (1024, "1 MB", "500 KB\u{2013}1 MB"),
+    (2048, "2", "1\u{2013}2 MB"),
+    (5120, "5", "2\u{2013}5 MB"),
+    (u64::MAX / 1024, "more", "Over 5 MB"),
+];
 
 /// Changes the filter (through `App::refilter`).
 pub type Change = Rc<dyn Fn(Box<dyn FnOnce(&mut Filter)>, &mut Window, &mut App)>;
@@ -54,6 +84,18 @@ pub struct Filter {
     month: Option<i64>,
     ending: bool,
     search: String,
+}
+
+/// A button of a row of choices, without what it does.
+fn face(id: impl Into<ElementId>, on: bool, text: impl Into<SharedString>) -> Stateful<Div> {
+    let p = pal();
+    let d = div().id(id).flex().flex_none().items_center().h(px(CHOICE_H)).px(px(12.0)).rounded(px(ROUND)).text_size(px(13.0)).whitespace_nowrap().cursor_pointer().child(text.into());
+    if on { d.bg(p.select) } else { d.bg(p.tile).hover(move |s| s.bg(p.tile_hover)) }
+}
+
+/// A button of a row of choices.
+pub fn pick(id: impl Into<ElementId>, on: bool, text: impl Into<SharedString>, act: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    crate::icons::reach(face(id, on, text).relative()).on_click(move |_, w, cx| act(w, cx))
 }
 
 /// Which of the sizes in `SIZES` a file belongs to.

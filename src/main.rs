@@ -17,6 +17,7 @@ mod colorpick;
 #[cfg(windows)]
 mod compare;
 mod cutlist;
+mod dates;
 mod editor;
 mod every;
 use editor::photo_edit;

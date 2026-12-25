@@ -2,14 +2,15 @@
 //! as many columns as fit, sized so whole rows fill the window. Everything is worked out from the
 //! history on this PC.
 
+use crate::dates::{date, day_text, days, weekday, MONTHS, WEEKDAYS};
 use crate::style::*;
 use crate::history::{Item, Kind};
 use crate::icons::{check, col, geo::*, icon, icon_over, pad, pal, row, scroll, small, strong, text_font, weak, wrap, At, Brush, Press, Tipped, SMALL};
 use crate::settings::Settings;
-use crate::stats_filter::{does, host_name, menu, size_of, Change, Filter, Pick};
+use crate::stats_filter::{does, host_name, menu, pick, size_of, Change, Filter, Pick, Rec, KINDS, SIZES};
 use crate::ui::{human_size, App, Palette, CARD_ROUND};
 use gpui::{
-    anchored, canvas, deferred, div, linear_color_stop, linear_gradient, point, prelude::*, px, quad, relative, AnyElement, App as Cx, BorderStyle, Bounds, Context, Corners, CursorStyle, Div, ElementId, MouseButton, ScrollHandle,
+    anchored, canvas, deferred, div, linear_color_stop, linear_gradient, point, prelude::*, px, quad, relative, AnyElement, App as Cx, BorderStyle, Bounds, Context, Corners, CursorStyle, Div, MouseButton, ScrollHandle,
     SharedString, Stateful, Task, Window,
 };
 use std::cell::{Cell, RefCell};
@@ -33,23 +34,6 @@ enum Shape1 {
     Total,
 }
 
-/// What the page needs of one history item.
-pub struct Rec {
-    /// Days since 1970 (local time), None when the time isn't known.
-    pub day: Option<i64>,
-    pub hour: usize,
-    pub bytes: u64,
-    pub kind: usize,
-    pub format: String,
-    pub program: String,
-    pub source: String,
-    pub host: String,
-    pub path: String,
-    /// The same capture (name, time and size) is in the history already, in another folder: its
-    /// file takes space too, but it's one capture.
-    pub copy: bool,
-}
-
 #[derive(Default)]
 pub struct StatsPage {
     by_space: bool,
@@ -62,53 +46,8 @@ pub struct StatsPage {
     scroll: ScrollHandle,
 }
 
-pub const KINDS: [&str; 4] = ["Screenshots", "Videos", "GIFs and exact copies", "Other files"];
-/// Sizes captures are sorted into: below so many KB, short and full name.
-pub const SIZES: [(u64, &str, &str); 8] = [
-    (50, "50 KB", "Under 50 KB"),
-    (100, "100", "50\u{2013}100 KB"),
-    (250, "250", "100\u{2013}250 KB"),
-    (500, "500", "250\u{2013}500 KB"),
-    (1024, "1 MB", "500 KB\u{2013}1 MB"),
-    (2048, "2", "1\u{2013}2 MB"),
-    (5120, "5", "2\u{2013}5 MB"),
-    (u64::MAX / 1024, "more", "Over 5 MB"),
-];
 const OTHERS: &str = "All others";
 const NO_PROGRAM: &str = "Regions and whole screens";
-
-/// Days since 1970 of a date, and back (Howard Hinnant's civil-day formulas).
-pub fn days(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
-}
-
-pub fn date(day: i64) -> (i64, i64, i64) {
-    let z = day + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m, doy - (153 * mp + 2) / 5 + 1)
-}
-
-/// 0 = Monday.
-pub fn weekday(day: i64) -> usize {
-    (day + 3).rem_euclid(7) as usize
-}
-
-pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-pub const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
-pub fn day_text(day: i64) -> String {
-    let (y, m, d) = date(day);
-    format!("{} {d} {} {y}", WEEKDAYS[weekday(day)], MONTHS[(m - 1) as usize])
-}
 
 /// The program a capture is of, when its name says so ("firefox_AbC123xYz9.png").
 pub fn program(stem: &str) -> Option<String> {
@@ -538,18 +477,6 @@ fn year_map(b: &mut Brush, rect: Rect, at: Option<Pos2>, pal: &Palette, amounts:
         }
     }
     Box::new(hit)
-}
-
-/// A button of a row of choices, without what it does.
-pub fn face(id: impl Into<ElementId>, on: bool, text: impl Into<SharedString>) -> Stateful<Div> {
-    let p = pal();
-    let d = div().id(id).flex().flex_none().items_center().h(px(CHOICE_H)).px(px(12.0)).rounded(px(ROUND)).text_size(px(13.0)).whitespace_nowrap().cursor_pointer().child(text.into());
-    if on { d.bg(p.select) } else { d.bg(p.tile).hover(move |s| s.bg(p.tile_hover)) }
-}
-
-/// A button of a row of choices.
-pub fn pick(id: impl Into<ElementId>, on: bool, text: impl Into<SharedString>, act: impl Fn(&mut Window, &mut Cx) + 'static) -> Stateful<Div> {
-    crate::icons::reach(face(id, on, text).relative()).on_click(move |_, w, cx| act(w, cx))
 }
 
 fn heat(v: f64, max: f64, pal: &Palette) -> Color32 {
@@ -1253,18 +1180,6 @@ fn streaks(list: impl Iterator<Item = i64>, today: i64) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dates_and_weekdays() {
-        assert_eq!(days(1970, 1, 1), 0);
-        for d in [-400, 0, 59, 11_016, 20_781, 30_000] {
-            let (y, m, dd) = date(d);
-            assert_eq!(days(y, m, dd), d);
-        }
-        // 24 November 2026 is a Tuesday.
-        assert_eq!(weekday(days(2026, 11, 24)), 1);
-        assert_eq!(day_text(days(2026, 11, 24)), "Tue 24 Nov 2026");
-    }
 
     #[test]
     fn programs_from_names() {

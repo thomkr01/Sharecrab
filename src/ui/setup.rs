@@ -287,7 +287,7 @@ impl App {
                 let before = app.place();
                 app.nav.leave(before);
                 app.stats_page.filter.pick(crate::stats_filter::Pick::Program("firefox".into()));
-                app.stats_page.filter.pick(crate::stats_filter::Pick::Days(crate::stats::days(2026, 11, 12), crate::stats::days(2026, 11, 24)));
+                app.stats_page.filter.pick(crate::stats_filter::Pick::Days(crate::dates::days(2026, 11, 12), crate::dates::days(2026, 11, 24)));
             }
             #[cfg(windows)]
             Ok("compare") => app.page = Page::Compare,

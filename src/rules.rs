@@ -17,7 +17,7 @@ const LONGER: &[(&str, usize)] = &[
     ("rec_native.rs", 3750),
     ("settings.rs", 1100),
     ("sharex_import.rs", 1150),
-    ("stats.rs", 1150),
+    ("stats.rs", 1100),
     ("sys/linux/native.rs", 950),
     ("sys/windows/install.rs", 1600),
     ("sys/windows/native.rs", 3000),
@@ -28,7 +28,7 @@ const LONGER: &[(&str, usize)] = &[
 /// How many modules can each reach all others of them: none of these can be used or changed by itself.
 /// Let a module ask for what it needs as a value, or move what two of them share into a third.
 // (The failsafe is one more: every part reports to it, and it tells the window and the log.)
-const IN_THE_RING: usize = 62;
+const IN_THE_RING: usize = 61;
 
 /// Numbers and colours typed where style.rs has a name, or should get one.
 const TYPED_SPACES: usize = 115;
