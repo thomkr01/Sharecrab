@@ -3,7 +3,7 @@
 pub use sharecrab_linux::install::{is_installed_copy, is_packed};
 use crate::icons::{ask_buttons, ask_head, check, col, row, set_colours, set_gradients, set_theme};
 use crate::sys::window;
-use gpui::{prelude::*, px, size, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowOptions};
+use gpui::{prelude::*, px, size, App, Bounds, Context, Entity, TitlebarOptions, Window, WindowBounds, WindowOptions};
 use crate::takeover::{self, Updated};
 use sharecrab_linux::install as system;
 use std::path::{Path, PathBuf};
@@ -80,7 +80,7 @@ pub fn uninstall(yes: bool) -> Result<(), String> {
             is_resizable: false,
             ..Default::default()
         };
-        let opened = cx.open_window(window::for_desktop(options), |_, cx| cx.new(|_| Leaving { all: false, stage: Stage::Asks }));
+        let opened = cx.open_window(window::for_desktop(options), |window, cx| leaving(Stage::Asks, window, cx));
         cx.spawn(async move |cx| {
             if let Err(e) = opened.await {
                 eprintln!("Sharecrab: the question couldn't be shown: {e}");
@@ -120,6 +120,14 @@ enum Stage {
     Asks,
     Works,
     Done(Result<(), String>),
+}
+
+/// (The program ends with this window, and the removal with the program: it stays until that is done.)
+fn leaving(stage: Stage, window: &mut Window, cx: &mut App) -> Entity<Leaving> {
+    let view = cx.new(|_| Leaving { all: false, stage });
+    let weak = view.downgrade();
+    window::on_closing(window, cx, move |_, cx| weak.read_with(cx, |view, _| !matches!(view.stage, Stage::Works)).unwrap_or(true));
+    view
 }
 
 impl Render for Leaving {
@@ -165,6 +173,28 @@ impl Render for Leaving {
         let page = crate::titlebar::sheet().flex().flex_col().justify_center().p(px(20.0)).child(body);
         window::framed(LEAVE, crate::titlebar::Bar::Other, page, window)
     }
+}
+
+/// Closing the window during the removal would stop it half way.
+#[cfg(test)]
+#[test]
+fn the_window_stays_during_the_removal() {
+    use std::sync::Mutex;
+    static LEFT: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+    gpui::Application::new_inaccessible(gpui_platform_linux::current_platform(true)).run(|cx| {
+        cx.spawn(async |cx| {
+            for stage in [Stage::Works, Stage::Asks, Stage::Done(Ok(()))] {
+                let opened = cx.update(|cx| cx.open_window(WindowOptions::default(), |window, cx| leaving(stage, window, cx)));
+                let opened = opened.await.unwrap();
+                let hwnd = opened.update(cx, |_, window, _| window::hwnd_of(window)).unwrap();
+                window::close_asked(hwnd, cx);
+                LEFT.lock().unwrap().push(opened.update(cx, |_, _, _| ()).is_ok());
+            }
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    assert_eq!(*LEFT.lock().unwrap(), [true, false, false]);
 }
 
 /// What each running copy of this program file was started with, but this one.
