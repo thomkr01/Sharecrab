@@ -1243,7 +1243,13 @@ impl Settings {
         if unknown.iter().any(|name| name == "service") {
             s.service = Service::Custom;
         }
+        s.install_only_what_is_downloaded(text);
         Ok(s.from_file())
+    }
+
+    /// A file from before updates could be installed silently doesn't say so. With downloads off there, that is off.
+    fn install_only_what_is_downloaded(&mut self, file: &str) {
+        self.auto_install_update &= self.auto_download_update || file.contains("\"auto_install_update\"");
     }
 
     /// What the settings file itself holds.
@@ -1380,6 +1386,7 @@ impl Settings {
         }
         let mut s = Settings::parse(&file.to_string())?;
         s.keep_from(here);
+        s.install_only_what_is_downloaded(text);
         // Replay's hotkey from here doesn't take the keys of another one.
         let used: Vec<_> = s.hotkeys.iter().filter(|h| h.action != Action::SaveReplay).map(Hotkey::combo).collect();
         s.hotkeys.iter_mut().filter(|h| h.action == Action::SaveReplay && used.contains(&h.combo())).for_each(|h| h.key = 0);
@@ -1682,6 +1689,11 @@ mod tests {
         let mut mixed = Settings { auto_download_update: true, auto_install_update: false, notify_update: false, ..Default::default() };
         mixed.set_update_when(mixed.update_when());
         assert!(mixed.notify_update, "download on, notify off: notifies, as its choice says");
+        // From before there was a silent install.
+        let off = r#"{"auto_download_update": false, "notify_update": true}"#;
+        assert_eq!(Settings::parse(off).unwrap().update_when(), 1);
+        assert_eq!(Settings::restored(off, &Settings::default()).unwrap().update_when(), 1);
+        assert_eq!(Settings::parse("{}").unwrap().update_when(), 3);
         for k in 0..UPDATE_WHEN.len() {
             let mut s = Settings::default();
             s.set_update_when(k);
