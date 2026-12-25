@@ -2224,6 +2224,8 @@ pub(crate) mod mf {
             let mut shift: Option<i64> = None;
             // Sound that's read before the first picture is, though it plays with it or after.
             let mut early: Vec<(u32, i64, IMFSample)> = Vec::new();
+            // Where pictures are stored out of order, they're shown this much later, and so is the end.
+            let mut late_shown = 0;
             // Pictures shown at the end or after it. They're only needed when one before it is built on them, which
             // comes after them then.
             let mut past: Vec<(u32, i64, IMFSample)> = Vec::new();
@@ -2264,15 +2266,16 @@ pub(crate) mod mf {
                     continue;
                 }
                 let Some(s) = sample else { continue };
-                if video && end > start && shift.is_some() && !sure && (time >= end || !past.is_empty()) {
+                let cut = end.saturating_add(late_shown);
+                if video && end > start && shift.is_some() && !sure && (time >= cut || !past.is_empty()) {
                     past.push((idx, read, s));
-                    if time < end {
+                    if time < cut {
                         needed.extend(past.drain(..));
                     }
                     continue;
                 }
                 // A picture that stands longer stays only until the end.
-                let rest = if video && end > start { end - time } else { 0 };
+                let rest = if video && end > start { cut - time } else { 0 };
                 if rest > 0 && s.GetSampleDuration().is_ok_and(|d| d > rest) {
                     s.SetSampleDuration(rest).map_err(e)?;
                 }
@@ -2292,6 +2295,8 @@ pub(crate) mod mf {
                     }
                     // (Where sound comes before it, it is shown from there on.)
                     let heard = early.iter().map(|e| e.1.max(start).max(0)).min().or_else(|| (time - start.max(0) > LATE).then(|| first_sound(from, start.max(0))).flatten());
+                    // (An edit list, which `late` is from, takes that delay off again.)
+                    late_shown = decoded.map_or(0, |d| (time - d - late.max(0)).max(0));
                     let b = *base.get_or_insert(heard.map_or(time, |h| time.min(h)));
                     (time, decoded) = (b, decoded.map(|d| d.min(b)));
                     let ahead = decoded.map_or(0, |d| b - d);
