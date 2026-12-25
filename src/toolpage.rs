@@ -141,6 +141,8 @@ impl Tool {
             "a video"
         } else if self == Tool::GifTrim {
             "a GIF"
+        } else if self == Tool::FolderList {
+            "a folder"
         } else if self.one_file() {
             "a file"
         } else {
@@ -760,13 +762,23 @@ impl ToolPage {
         })
     }
 
-    pub fn add_files(&mut self, files: impl IntoIterator<Item = PathBuf>) {
-        if self.tool.one_file() {
-            self.files.clear();
+    /// Files let go on the page. Returns what to say when the tool can't work on some: those are left out.
+    #[must_use]
+    pub fn add_files(&mut self, mut files: Vec<PathBuf>) -> Option<String> {
+        let given = files.len();
+        if !self.tool.no_files() {
+            files.retain(|f| self.tool.fits(f));
         }
-        self.files.extend(files);
-        self.picking = None;
-        self.keep_one();
+        let left_out = files.len() < given;
+        if !files.is_empty() {
+            if self.tool.one_file() {
+                self.files.clear();
+            }
+            self.files.extend(files);
+            self.picking = None;
+            self.keep_one();
+        }
+        left_out.then(|| format!("This tool works on {}: what doesn't fit was left out.", self.tool.takes_name()))
     }
 
     /// The files to work on, in place of those chosen before.
@@ -1232,7 +1244,7 @@ mod tests {
         let from = dir.join("a.png");
         RgbaImage::from_pixel(40, 20, image::Rgba([200, 10, 10, 255])).save(&from).unwrap();
         let mut t = ToolPage { w: 20, ..Default::default() };
-        t.add_files([from.clone()]);
+        assert_eq!(t.add_files(vec![from.clone()]), None);
         t.run(Wake::default());
         let started = std::time::Instant::now();
         while t.done.lock().unwrap().running {
@@ -1260,8 +1272,18 @@ mod tests {
         assert_eq!(fit(Tool::Clipboard, &[&from]), [from.clone()]);
         // A tool for one file keeps only the last one given.
         t.tool = Tool::Hash;
-        t.add_files([dir.join("b.png")]);
+        assert_eq!(t.add_files(vec![dir.join("b.png")]), None);
         assert_eq!(t.files, [dir.join("b.png")]);
+        // What is dropped on the page has to fit too, and what was chosen stays.
+        assert!(t.add_files(vec![folder.clone()]).is_some_and(|says| says.contains("a file")));
+        assert_eq!(t.files, [dir.join("b.png")]);
+        t.tool = Tool::VideoSheet;
+        t.set_files(Vec::new());
+        assert!(t.add_files(vec![from.clone(), video.clone()]).is_some_and(|says| says.contains("a video")));
+        assert_eq!(t.files, [video.clone()]);
+        t.tool = Tool::Clipboard;
+        assert_eq!(t.add_files(vec![from.clone()]), None);
+        assert_eq!(t.files, [video, from.clone()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

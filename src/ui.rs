@@ -664,7 +664,9 @@ impl Render for App {
                 }
                 if app.page == Page::Tools {
                     // On the tools page, dropped files are what the tool works on.
-                    app.tool_page.add_files(files.paths().to_vec());
+                    if let Some(says) = app.tool_page.add_files(files.paths().to_vec()) {
+                        app.toast(says, true);
+                    }
                 } else {
                     for f in files.paths() {
                         app.upload_path(f);
