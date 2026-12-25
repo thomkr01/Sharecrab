@@ -247,7 +247,7 @@ pub fn copy(from: &Path, to: &Path, start: f64, end: f64) -> Result<f64, String>
     let step = blocks.scale as f64 / 1e9;
     let until = if end > start { (end / step).round() as i64 } else { i64::MAX };
     let start = (start / step).round() as i64;
-    let (mut key, mut ends) = (None, End::new(&blocks));
+    let (mut key, mut sound, mut ends) = (None, None::<i64>, End::new(&blocks));
     while let Some(b) = blocks.next() {
         let picture = b.track == blocks.picture;
         ends.add(b.time, picture);
@@ -257,6 +257,9 @@ pub fn copy(from: &Path, to: &Path, start: f64, end: f64) -> Result<f64, String>
                 break;
             }
             key = Some(b.time);
+        }
+        if !picture && b.time >= start {
+            sound = Some(sound.map_or(b.time, |s| s.min(b.time)));
         }
         blocks.skip(&b);
     }
@@ -271,7 +274,7 @@ pub fn copy(from: &Path, to: &Path, start: f64, end: f64) -> Result<f64, String>
         return Err("There is no picture in that part.".into());
     }
     // (Where the first picture comes later than the start, the sound before it isn't lost.)
-    let begin = key.min(start);
+    let begin = sound.map_or(key, |s| s.min(key));
     let mut blocks = open()?;
     let made = File::create(to).map_err(|e| format!("Couldn't create the file: {e}"))?;
     let part = Part { out: BufWriter::new(made), at: 0, cluster: Vec::new(), time: 0, cues: Vec::new(), ends: End::new(&blocks) };

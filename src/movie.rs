@@ -117,15 +117,32 @@ pub struct Edit {
     pub look: Look,
 }
 
+/// Where what's saved of `parts` begins, in the source and counted from the beginning of the parts: with its first
+/// `picture`, or with `sound` that comes before that one. (What neither has isn't kept: the times of a piece of a
+/// longer video can begin much later than 0.)
+pub fn begins(parts: &[(i64, i64, u32)], picture: (i64, i64), sound: Option<i64>) -> (i64, i64) {
+    let mut before = 0;
+    for &(from, end, _) in parts {
+        let Some(at) = sound.map(|s| s.max(from)) else { break };
+        if at < end {
+            let new = before + at - from;
+            return if new < picture.1 { (at, new) } else { picture };
+        }
+        before += end - from;
+    }
+    picture
+}
+
 impl Edit {
     /// The parts that are saved: the ones named here, or all from `start` to `end` (end <= start: to the end).
     pub fn saved(&self, start: i64, end: i64) -> Vec<(i64, i64, u32)> {
         if self.parts.is_empty() { vec![(start, if end > start { end } else { i64::MAX }, 0)] } else { self.parts.clone() }
     }
 
-    /// When the last picture of `parts` ends in what's saved, whose own time would be over at `last`.
-    pub fn over(&self, parts: &[(i64, i64, u32)], last: i64) -> i64 {
-        let all = parts.iter().map(|p| p.1 - p.0).sum::<i64>();
+    /// When the last picture of `parts` ends in what's saved, whose own time would be over at `last`. It begins
+    /// `first` after the beginning of the parts: times in what's saved are counted from there.
+    pub fn over(&self, parts: &[(i64, i64, u32)], first: i64, last: i64) -> i64 {
+        let all = parts.iter().map(|p| p.1 - p.0).sum::<i64>().saturating_sub(first);
         // (An edit's last picture stays to the end of its part, however long it was to stay.)
         if self.parts.is_empty() { last.min(all) } else { all }
     }
@@ -296,8 +313,22 @@ mod tests {
     #[test]
     fn a_whole_video_ends_with_its_last_picture() {
         let all = Edit::default();
-        assert_eq!(all.over(&all.saved(0, 0), 80_000_000), 80_000_000);
-        assert_eq!(all.over(&all.saved(0, 22_000_000), 25_000_000), 22_000_000);
+        assert_eq!(all.over(&all.saved(0, 0), 0, 80_000_000), 80_000_000);
+        assert_eq!(all.over(&all.saved(0, 22_000_000), 0, 25_000_000), 22_000_000);
+        assert_eq!(all.over(&all.saved(0, 22_000_000), 5_000_000, 25_000_000), 17_000_000);
+    }
+
+    #[test]
+    fn what_is_saved_begins_with_the_first_thing_in_it() {
+        let whole = [(0, i64::MAX, 0)];
+        assert_eq!(begins(&whole, (0, 0), Some(0)), (0, 0));
+        assert_eq!(begins(&whole, (140, 140), Some(0)), (0, 0));
+        assert_eq!(begins(&whole, (600, 600), Some(590)), (590, 590));
+        assert_eq!(begins(&whole, (600, 600), Some(610)), (600, 600));
+        assert_eq!(begins(&whole, (600, 600), None), (600, 600));
+        // From the start on, and in a later part.
+        assert_eq!(begins(&[(20, 200, 0)], (140, 120), Some(0)), (20, 0));
+        assert_eq!(begins(&[(0, 50, 0), (100, 200, 0)], (140, 90), Some(120)), (120, 70));
     }
 
     #[test]

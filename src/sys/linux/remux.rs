@@ -70,7 +70,8 @@ pub fn copy(from: &Path, to: &Path, start: i64, end: i64) -> Answer<i64> {
     }
     let first = if whole { 0 } else { key_place(file.as_deref_mut(), pictures, start) };
     // Everything starts with the first picture. (Where that one comes later than the start, the sound before it isn't lost.)
-    let base = if whole { 0 } else { pictures.shown(&pictures.samples[first]).min(start) };
+    let heard = tracks.iter().filter(|t| t.sound).filter_map(|t| t.samples.iter().map(|s| t.shown(s)).find(|at| *at >= start)).min();
+    let base = if whole { 0 } else { pictures.shown(&pictures.samples[first]).min(heard.unwrap_or(i64::MAX)) };
     let end = if end > start { end } else { i64::MAX };
     let mut parts = Vec::new();
     for t in tracks.iter().filter(|t| std::ptr::eq(*t, pictures) || t.sound) {

@@ -2167,6 +2167,39 @@ pub(crate) mod playback {
             std::fs::remove_file(file).unwrap();
         }
 
+        /// The first picture can come long after the first sound: all of that is kept. Where both come late, as in a
+        /// piece of a longer video, what is made begins with them.
+        #[test]
+        #[cfg_attr(not(feature = "h264"), ignore = "It makes a video with H.264.")]
+        fn what_is_made_begins_with_the_first_sound() {
+            let _s = crate::rec_native::mf::Session::start().unwrap();
+            let file = temp("begins");
+            exact_pictures(&file, 64, 64, Kind { sound: true, starts: 60, ..PLAIN }, &[HD; 600]);
+            for later in [0, 14_000] {
+                let mkv = file.with_extension(format!("{later}.mkv"));
+                let mut tracks = stored(&file, &[]);
+                tracks[0].packets.truncate(60);
+                tracks[0].packets.iter_mut().for_each(|p| p.0 += 14_000);
+                tracks[1].packets.iter_mut().for_each(|p| p.0 += later);
+                let ends = tracks[1].packets.last().unwrap().0;
+                mkv_with(&mkv, &tracks, 20_000. + later as f64, true);
+                for copied in [true, false] {
+                    let made = temp("begins-made");
+                    let start = if copied { 2. } else { 0. };
+                    let o = crate::convert::Options { format: crate::convert::Format::USUAL, quality: 1, width: 0, start: 0., end: 0., fps: 30., sound: true, ffmpeg: None };
+                    if copied { crate::vidtools::trim(&mkv, &made, start, 0.) } else { crate::convert::convert(&mkv, &made, &o, &Default::default()) }.unwrap();
+                    let (all, begin) = (stored(&made, &[]), later.max((start * 1000.) as i64));
+                    let sound = &all[1].packets;
+                    let (first, last) = (sound[0].0, sound.last().unwrap().0);
+                    assert!(first < 100 && (last - (ends - begin)).abs() < 150, "{later} copied {copied}: {first} to {last}, {ends} in the source");
+                    assert_eq!(all[0].packets.len(), 60);
+                    std::fs::remove_file(made).unwrap();
+                }
+                std::fs::remove_file(mkv).unwrap();
+            }
+            std::fs::remove_file(file).unwrap();
+        }
+
         #[test]
         fn key_pictures_are_found() {
             assert!(is_key(&[0, 0, 0, 2, 9, 16, 0, 0, 0, 2, 101, 184], 4));

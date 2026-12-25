@@ -1,7 +1,7 @@
 //! Makes a video of another one: a part of it, smaller, of another kind.
 
 use super::mf::{Edit, Kind, Setup, Shown, Transcoded, Writer, EDGE, OURS};
-use crate::movie::has_room;
+use crate::movie::{begins, has_room};
 use super::reader::{Next, Picture, Reader};
 use crate::audio::{Chunk, Mixer, RATE};
 use std::io::{BufWriter, Write};
@@ -131,9 +131,9 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
     drop(first);
     reader.jump(start)?;
     let frame = 10_000_000 / i64::from(fps);
-    // Where what's saved begins in the source, once there is a picture. (One that comes later is shown from there on,
-    // so that no sound before it is lost.)
-    let mut base = None;
+    // Where what's saved begins, in the source and in its parts, once there is a picture. (Where sound comes before
+    // it, it is shown from there on.)
+    let mut base: Option<(i64, i64)> = None;
     let mut last = 0i64;
     let mut held: Option<(Vec<u8>, i64)> = None;
     let mut shown: Shown<Rc<Picture>> = Shown::new(&parts);
@@ -148,7 +148,7 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
                 if end > start && at as i128 * 10_000_000 / i128::from(RATE) >= i128::from(end) {
                     reader.leave_sound(track);
                     heard[track] = false;
-                } else if let Some(b) = base {
+                } else if let Some((b, _)) = base {
                     sounds.put(&mut writer, b, track, at, &samples)?;
                 } else {
                     early.push((track, at, samples));
@@ -165,24 +165,25 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
         };
         // (Where the first part begins with a picture from before it, its sound begins there too.)
         if !edit.parts.is_empty() && picture.is_some() && base.is_none() && when + EDGE < parts[0].0 {
-            base = Some(parts[0].0);
+            base = Some((parts[0].0, 0));
         }
-        for (p, _, new) in shown.at(when, picture) {
-            edit.look.saved(new, long);
-            base.get_or_insert(parts[0].0);
+        for (p, source, new) in shown.at(when, picture) {
+            let heard = early.iter().map(|s| (s.1 as i128 * 10_000_000 / i128::from(RATE)) as i64).min();
+            let b = base.get_or_insert_with(|| begins(&parts, (source, new), heard)).1;
+            edit.look.saved(new - b, long - b);
             let (w, h, px) = p.pixels()?;
             let px = crate::gpu::cut(crate::gpu::fit(px, (w, h), all)?, all.0, part);
             let px = crate::gpu::stretched(px, (part.2, part.3), (ow, oh))?;
             // Each picture lasts until the next one. (Never back: some joined files start over.)
             let mut t = 0;
             if let Some((before, at)) = held.take() {
-                t = new.max(at + 1);
+                t = (new - b).max(at + 1);
                 writer.write(&before, at, t - at)?;
             }
             held = Some((px, t));
-            last = last.max(t.max(new) + if p.stays > 0 { p.stays } else { frame });
+            last = last.max(t.max(new - b) + if p.stays > 0 { p.stays } else { frame });
         }
-        if let Some(b) = base {
+        if let Some((b, _)) = base {
             for (track, at, samples) in early.drain(..) {
                 sounds.put(&mut writer, b, track, at, &samples)?;
             }
@@ -191,7 +192,7 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
             break;
         }
     }
-    last = edit.over(&parts, last);
+    last = edit.over(&parts, base.map_or(0, |b| b.1), last);
     if let Some((before, at)) = held.take() {
         writer.write(&before, at, (last - at).max(EDGE))?;
     }
