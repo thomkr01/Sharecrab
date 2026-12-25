@@ -733,10 +733,16 @@ pub fn clean_working_files(temp: &Path) {
 /// Captures and packages of folders in the working folder that are a week old. Not one that was changed since: the person saved it there.
 fn clean_unsaved(dir: &Path, items: &[Item]) {
     const WEEK: u64 = 7 * 24 * 3600;
+    // (Uploaded once more, it has another line. The first tells when it was taken.)
+    let mut taken = std::collections::HashMap::new();
+    for i in items {
+        let first = taken.entry(&i.path).or_insert(i.unix);
+        *first = i.unix.min(*first);
+    }
     for i in items.iter().filter(|i| (i.kind == Kind::Image || i.source == crate::extras::PACKED) && i.unix + WEEK < naming::unix_time()) {
         let file = Path::new(&i.path);
         // (Each has its line right after it was written.)
-        let as_taken = || file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t <= std::time::UNIX_EPOCH + std::time::Duration::from_secs(i.unix + 60));
+        let as_taken = || file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t <= std::time::UNIX_EPOCH + std::time::Duration::from_secs(taken[&i.path] + 60));
         if file.parent() == Some(dir) && as_taken() {
             if let Some(_alone) = InUse::alone(file) {
                 let _ = std::fs::remove_file(file);
@@ -1703,6 +1709,9 @@ mod tests {
         let packed = file("packed.zip", Kind::File, 8, 8);
         let kept = [file("new.png", Kind::Image, 6, 6), file("drawn on.png", Kind::Image, 30, 20), file("saved/b.png", Kind::Image, 99, 99), file("c.zip", Kind::File, 99, 99)];
         items.iter_mut().filter(|i| i.path.ends_with("packed.zip")).for_each(|i| i.source = crate::extras::PACKED.into());
+        // Drawn on, and uploaded once more after that.
+        let again = serde_json::json!({"id": 99, "kind": Kind::Image, "path": kept[1], "unix": naming::unix_time() - 10 * 24 * 3600});
+        items.extend(history::parse(&again.to_string()));
         let editor = InUse::start(&used);
         clean_unsaved(&dir, &items);
         assert!(!gone.exists() && !packed.exists() && used.exists() && kept.iter().all(|p| p.exists()));
