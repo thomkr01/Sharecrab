@@ -529,10 +529,8 @@ impl App {
             // As it is before the typed text is put in: whether it was edited is asked of it later.
             let img = ed.update(cx, |ed, _| ed.finish());
             if self.editor_outcome(&ed, &crate::editor::Outcome::Done(img), cx) {
-                // Not saved (the reason is shown): stay, still asking when a picture waits.
-                if matches!(leave, Leave::Next) {
-                    self.ask_leave(leave);
-                }
+                // Not saved (the reason is shown): the question goes, so that another way to save can be
+                // chosen. A picture that waits opens when this one is closed.
                 return;
             }
         } else {
