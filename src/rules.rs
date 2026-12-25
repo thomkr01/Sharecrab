@@ -28,7 +28,7 @@ const LONGER: &[(&str, usize)] = &[
 /// How many modules can each reach all others of them: none of these can be used or changed by itself.
 /// Let a module ask for what it needs as a value, or move what two of them share into a third.
 // (The failsafe is one more: every part reports to it, and it tells the window and the log.)
-const IN_THE_RING: usize = 72;
+const IN_THE_RING: usize = 71;
 
 /// Numbers and colours typed where style.rs has a name, or should get one.
 const TYPED_SPACES: usize = 115;
@@ -105,6 +105,12 @@ fn the_ring_gets_smaller() {
     let largest = uses.keys().map(|m| ring(m)).max_by_key(BTreeSet::len).unwrap_or_default();
     let wrong = only_down("modules that depend on each other in a ring", largest.len(), IN_THE_RING, 0);
     assert!(wrong.is_none(), "{wrong:?}\nof {} modules: {largest:?}", uses.len());
+}
+
+/// What the system gives stays below all others: it can be used from everywhere.
+#[test]
+fn the_low_part_knows_no_other() {
+    assert!(uses()["os"].is_empty(), "src/os uses these: {:?}. Give it a value, or move the function to src/sys.", uses()["os"]);
 }
 
 /// The modules right under src, each with those it names. What main.rs takes out of `sys` counts as `sys`, and

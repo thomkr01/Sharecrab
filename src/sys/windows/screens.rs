@@ -76,7 +76,7 @@ pub fn monitor_test() {
 }
 
 unsafe extern "system" fn test_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    crate::sys::pc::asked(|| test_does(w, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, msg, wp, lp))
+    crate::sys::asked(|| test_does(w, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, msg, wp, lp))
 }
 
 unsafe fn test_does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -229,7 +229,7 @@ pub fn toolbar_place() -> Option<(i32, i32)> {
 static HOVER: AtomicIsize = AtomicIsize::new(-1);
 
 unsafe extern "system" fn bar_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    crate::sys::pc::asked(|| bar_does(w, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, msg, wp, lp))
+    crate::sys::asked(|| bar_does(w, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, msg, wp, lp))
 }
 
 unsafe fn bar_does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -399,7 +399,7 @@ unsafe fn draw_ring(w: HWND, held: bool) {
 static RING_WAS: AtomicIsize = AtomicIsize::new(-1);
 
 unsafe extern "system" fn ring_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    crate::sys::pc::asked(|| ring_does(w, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, msg, wp, lp))
+    crate::sys::asked(|| ring_does(w, msg, wp, lp)).unwrap_or_else(|| DefWindowProcW(w, msg, wp, lp))
 }
 
 unsafe fn ring_does(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

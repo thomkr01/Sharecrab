@@ -80,7 +80,11 @@ pub fn recycle(path: &Path, owner: isize) -> bool {
     let index = crate::textindex::Index::new();
     index.change(&[path], || ());
     // A thread of its own: Windows may ask something there.
-    let gone = std::thread::scope(|s| s.spawn(|| crate::sys::files::recycle(path, owner)).join().unwrap_or(false));
+    let gone = std::thread::scope(|s| s.spawn(|| crate::sys::files::recycle(path, owner)).join().unwrap_or(Ok(false)));
+    let gone = gone.unwrap_or_else(|kept| {
+        crate::faults::report_as(crate::faults::Code::Delete, kept.says, kept.why);
+        false
+    });
     index.change(&[path], || ());
     gone
 }

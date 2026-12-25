@@ -20,7 +20,9 @@ mod editor;
 mod every;
 use editor::photo_edit;
 /// The parts that each system has its own of.
-use sys::{autostart, dragout, install, native, opener, ping, toast};
+use sys::{autostart, dragout, install, native, opener, toast};
+use os::locks;
+use os::ping;
 /// The parts that only Windows has.
 #[cfg(windows)]
 use sys::{livepick, mechcheck, recbar, screens, scrollui};
@@ -101,7 +103,6 @@ mod jpegcodes;
 mod keptedits;
 #[cfg(any(windows, test))]
 mod keypictures;
-mod locks;
 mod monitortest;
 mod movefiles;
 mod naming;
@@ -110,6 +111,7 @@ mod newer;
 mod photos;
 mod nav;
 mod ocr;
+mod os;
 #[cfg(test)]
 mod oldfiles;
 mod overlays;

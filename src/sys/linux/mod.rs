@@ -5,14 +5,10 @@ pub mod audio;
 pub mod autostart;
 pub mod bgremove;
 pub mod capture;
-pub mod card;
-pub mod clipboard;
 pub mod coder;
 pub mod dragout;
 pub mod drawing;
-pub mod files;
 pub mod film;
-pub mod fonts;
 pub mod glass;
 pub mod highlight;
 pub mod inspect;
@@ -21,12 +17,8 @@ pub mod leaving;
 pub mod menu;
 pub mod mf;
 pub mod native;
-pub mod once;
 pub mod opener;
 pub mod over;
-pub mod pc;
-pub mod photos;
-pub mod ping;
 pub mod reader;
 pub mod recbar;
 pub mod replay;
@@ -35,7 +27,6 @@ pub mod remux;
 pub mod rulerbar;
 pub mod screentest;
 pub mod scrollui;
-pub mod secrets;
 pub mod shutter;
 pub mod toast;
 pub mod toolbar;
@@ -183,7 +174,7 @@ pub fn can_have(what: Depends) -> bool {
         // (A desktop that is filmed gives its pointer too.)
         Depends::ShowPointer => film::can(),
         Depends::HighlightPointer => sharecrab_linux::film::can_point() == Can::Yes,
-        Depends::NetworkMonitor => ping::can(),
+        Depends::NetworkMonitor => crate::os::ping::can(),
         Depends::Print => opener::can_print(),
         Depends::SeeThroughWindows => composited(),
         Depends::WindowList | Depends::WindowInspector | Depends::KeepFullscreen => around::can() == Can::Yes,
@@ -198,6 +189,7 @@ pub fn can_have(what: Depends) -> bool {
 
 /// Before anything else in the program.
 pub fn start() {
+    crate::os::log_to(crate::applog::line);
     // Pictures of a screen are large and come from many threads. With this they are the system's again
     // as soon as they are let go; without it, the C library keeps more of them after each capture.
     // SAFETY: only a number is set, and no other thread runs yet.
@@ -207,4 +199,11 @@ pub fn start() {
         sharecrab_linux::clipboard::keep();
         std::process::exit(0);
     }
+}
+
+/// Said by a program that is about to end. (The desktop keeps the message, or shows none.) Whether it was read.
+pub fn last_word(says: &str) -> bool {
+    crate::native::failure(says);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    false
 }

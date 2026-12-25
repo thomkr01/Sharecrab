@@ -20,9 +20,9 @@ pub fn is_photo(start: &[u8]) -> bool {
 /// The main picture of a photo, upright, and the colours it's in when it says so. An HDR photo comes
 /// as light values, where 1 is white. `most`: the bytes its pixels may take.
 pub fn read(path: &Path, most: u64) -> Result<(DynamicImage, Option<ColorProfile>), String> {
-    match crate::sys::photos::read(path, most) {
+    match crate::os::photos::read(path, most) {
         #[cfg(feature = "heic")]
-        Err(why) if crate::sys::photos::needs_a_part(&why) => own::read(path, most),
+        Err(why) if crate::os::photos::needs_a_part(&why) => own::read(path, most),
         got => got,
     }
 }
@@ -203,7 +203,7 @@ mod tests {
             let got = crate::imgtools::open(&photo);
             let _ = std::fs::remove_file(&photo);
             let got = match got {
-                Err(e) if crate::sys::photos::needs_a_part(&e) => return println!("not tested: {e}"),
+                Err(e) if crate::os::photos::needs_a_part(&e) => return println!("not tested: {e}"),
                 got => got.unwrap(),
             };
             assert_eq!(got.dimensions(), (96, 64));
@@ -222,7 +222,7 @@ mod tests {
         let says = crate::imgtools::metadata(&photo);
         let _ = std::fs::remove_file(&photo);
         let made = match made {
-            Err(why) if crate::sys::photos::needs_a_part(&why) => return println!("not tested: the parts of Windows are missing"),
+            Err(why) if crate::os::photos::needs_a_part(&why) => return println!("not tested: the parts of Windows are missing"),
             made => made.unwrap(),
         };
         let clean = std::fs::read(&made).unwrap();
@@ -279,7 +279,7 @@ mod tests {
         let got = read(&photo, 1 << 24);
         let _ = std::fs::remove_file(&photo);
         match got {
-            Err(e) if crate::sys::photos::needs_a_part(&e) => println!("not tested: {e}"),
+            Err(e) if crate::os::photos::needs_a_part(&e) => println!("not tested: {e}"),
             got => keeps_its_light(got.unwrap()),
         }
     }

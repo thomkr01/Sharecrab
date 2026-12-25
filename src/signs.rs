@@ -113,7 +113,7 @@ struct Other {
 impl Fonts {
     /// The first font with this sign.
     fn with(&mut self, sign: &str) -> Option<usize> {
-        let files = self.files.get_or_insert_with(|| crate::sys::fonts::other_files().into_iter().map(|(file, index)| Other { file, index, has: None, font: None }).collect());
+        let files = self.files.get_or_insert_with(|| crate::os::fonts::other_files().into_iter().map(|(file, index)| Other { file, index, has: None, font: None }).collect());
         files.iter_mut().position(|f| {
             let has = f.has.get_or_insert_with(|| {
                 let Ok(bytes) = std::fs::read(&f.file) else { return HashSet::new() };
@@ -283,13 +283,13 @@ mod tests {
 
     /// A font of this computer.
     fn file(name: &str) -> Option<Vec<u8>> {
-        crate::sys::fonts::other_files().iter().find(|f| f.0.ends_with(name)).and_then(|f| std::fs::read(&f.0).ok())
+        crate::os::fonts::other_files().iter().find(|f| f.0.ends_with(name)).and_then(|f| std::fs::read(&f.0).ok())
     }
 
     /// A window doesn't look at the marks after a sign that ask for colours or for none, so they change nothing here.
     #[test]
     fn marks_choose_no_other_font() {
-        let Some(own) = crate::sys::fonts::text_file() else { return };
+        let Some(own) = crate::os::fonts::text_file() else { return };
         let own = FontRef::try_from_slice(&own).unwrap();
         let mut fonts = Fonts { files: None, own: BTreeMap::new(), signs: None };
         for sign in ["❤", "☺", "©", "™", "✓", "1", "a"] {

@@ -18,15 +18,14 @@ pub fn router() -> Option<String> {
 }
 
 /// One ping: milliseconds, or None without an answer within `wait`.
-pub fn ping(to: Ipv4Addr, wait: Duration) -> Option<f32> {
+pub fn ping(to: Ipv4Addr, carries: &[u8], wait: Duration) -> Option<f32> {
     unsafe {
         let h = IcmpCreateFile();
         if h.is_null() || h as isize == -1 {
             return None;
         }
-        let data = crate::netmon::DATA;
-        let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + data.len() + 8];
-        let n = IcmpSendEcho(h, u32::from_le_bytes(to.octets()), data.as_ptr() as _, data.len() as u16, std::ptr::null(), reply.as_mut_ptr() as _, reply.len() as u32, wait.as_millis() as u32);
+        let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + carries.len() + 8];
+        let n = IcmpSendEcho(h, u32::from_le_bytes(to.octets()), carries.as_ptr() as _, carries.len() as u16, std::ptr::null(), reply.as_mut_ptr() as _, reply.len() as u32, wait.as_millis() as u32);
         IcmpCloseHandle(h);
         if n == 0 {
             return None;

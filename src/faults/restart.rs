@@ -78,7 +78,7 @@ pub fn now(code: Code) -> ! {
         if crate::gamecap::fullscreen_foreground().is_none() {
             let (says, said) = mpsc::channel();
             std::thread::spawn(move || {
-                let _ = says.send(crate::sys::pc::last_word(&format!("{} stopped, and starting it again didn't help. Error code: {}", crate::APP_NAME, code.text())));
+                let _ = says.send(crate::sys::last_word(&format!("{} stopped, and starting it again didn't help. Error code: {}", crate::APP_NAME, code.text())));
             });
             if said.recv() == Ok(true) {
                 let _ = std::fs::remove_file(file());

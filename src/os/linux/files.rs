@@ -1,5 +1,6 @@
 //! What Sharecrab needs of files beyond the standard library.
 
+use crate::os::Kept;
 use std::ffi::CString;
 use std::fs::{File, FileTimes, Metadata, OpenOptions};
 use std::io;
@@ -313,6 +314,11 @@ pub fn by_name(path: &Path) -> ByName {
     ByName(key, name)
 }
 
+/// One text for each file. (Two ways to write a path are two files here, small and capital letters too.)
+pub fn one_name(file: &Path) -> String {
+    file.to_string_lossy().into_owned()
+}
+
 /// As long as this is kept, nothing in this or another copy of Sharecrab puts a new file in the place
 /// of this one.
 pub struct Placing {
@@ -323,7 +329,7 @@ impl Placing {
     pub fn start(file: &Path) -> Placing {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        crate::tasks::one_name(file).hash(&mut h);
+        one_name(file).hash(&mut h);
         // (A few files for all names, as they stay in the folder.)
         let lock = || {
             let folder = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
@@ -337,9 +343,9 @@ impl Placing {
 
 /// Into the bin. Where there is none, the person is asked before it's deleted for good. True: the
 /// file is gone.
-pub fn recycle(path: &Path, _owner: isize) -> bool {
-    let Err(why) = sharecrab_linux::trash::put(path) else { return true };
-    crate::applog::line(&format!("The bin didn't take a file: {why:#}"));
+pub fn recycle(path: &Path, _owner: isize) -> Result<bool, Kept> {
+    let Err(why) = sharecrab_linux::trash::put(path) else { return Ok(true) };
+    super::log(&format!("The bin didn't take a file: {why:#}"));
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let sure = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
@@ -349,14 +355,14 @@ pub fn recycle(path: &Path, _owner: isize) -> bool {
         .show();
     // (A desktop without a program for questions: nobody saw it.)
     if sure == rfd::MessageDialogResult::Cancel {
-        crate::faults::report_as(crate::faults::Code::Delete, "It can't go to the bin, and this desktop couldn't ask whether to delete it for good.", format!("{why:#}"));
+        return Err(Kept { says: "It can't go to the bin, and this desktop couldn't ask whether to delete it for good.".into(), why: format!("{why:#}") });
     }
     if sure == rfd::MessageDialogResult::Yes {
         if let Err(e) = std::fs::remove_file(path).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
-            crate::faults::report(crate::faults::Code::Delete, e);
+            return Err(Kept { says: e.to_string(), why: e.to_string() });
         }
     }
-    path.symlink_metadata().is_err()
+    Ok(path.symlink_metadata().is_err())
 }
 
 /// Open for writing, once no other that opens it so has it open. (Any program can write in it here:

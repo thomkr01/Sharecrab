@@ -70,6 +70,16 @@ Add a name and a row in `src/sys/depends.rs`: the text on the screen, and the re
 
 A code that has been in a release keeps its text. A person can send it a long time after.
 
+## A question to the system
+
+What Windows and Linux answer in their own way is in two folders:
+
+- `src/os` has the low parts: files, the clock, fonts, the clipboard. They use no other module of
+  Sharecrab, and each module can use them.
+- `src/sys` has the parts that know more: capture, hotkeys, the tray, the setup.
+
+Put a new function in `src/os` if it can be there.
+
 ## Looks
 
 Sizes, corners, spaces, times and fixed colours have names in `src/style.rs`. Use a name before you type

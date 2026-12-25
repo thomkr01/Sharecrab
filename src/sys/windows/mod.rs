@@ -4,28 +4,19 @@ mod alone;
 pub mod autostart;
 pub mod bgremove;
 pub mod capture;
-pub mod card;
-pub mod clipboard;
 pub mod dragout;
 mod drawing;
-pub mod files;
-pub mod fonts;
 pub mod inspect;
 pub mod install;
 pub mod livepick;
 pub mod mechcheck;
 pub mod native;
-pub mod once;
 pub mod opener;
-pub mod pc;
-pub mod photos;
-pub mod ping;
 pub mod recbar;
 pub mod replay;
 pub mod rulerbar;
 pub mod screens;
 pub mod scrollui;
-pub mod secrets;
 pub mod shutter;
 pub mod toast;
 pub mod viewplace;
@@ -59,4 +50,16 @@ pub fn no_hotkeys() -> Option<&'static str> {
 /// Windows has them all.
 pub fn can_have(_: super::Depends) -> bool {
     true
+}
+
+/// What Windows asks of one of Sharecrab's windows: a fault must not go on into its code. None: it broke off.
+pub fn asked<T>(job: impl FnOnce() -> T) -> Option<T> {
+    crate::faults::run(crate::faults::Code::Action, job)
+}
+
+/// Said by a program that is about to end, until it's answered. Whether it was read.
+pub fn last_word(says: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_SETFOREGROUND};
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(says).as_ptr(), wide(crate::APP_NAME).as_ptr(), MB_ICONERROR | MB_SETFOREGROUND) != 0 }
 }

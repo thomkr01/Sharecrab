@@ -12,6 +12,7 @@
 //! sign-ins kept in Credential Manager are forgotten, shortcuts and the Apps entry go. Pictures
 //! and recordings are never deleted; settings and history only when asked.
 
+use crate::os::files::{known_folder, KnownFolder};
 use crate::takeover::{self, Updated};
 use sharecrab_swap::Swap;
 use std::path::{Path, PathBuf};
@@ -75,43 +76,11 @@ impl Default for Options {
     }
 }
 
-pub enum KnownFolder {
-    Profile,
-    Documents,
-    LocalAppData,
-    Programs,
-    Desktop,
-    ProgramFiles,
-}
-
 /// Where programs for all users go: only an administrator can change what's there.
 pub fn program_files() -> Option<PathBuf> {
     known_folder(KnownFolder::ProgramFiles)
 }
 
-pub fn known_folder(which: KnownFolder) -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_Programs};
-    let id = match which {
-        KnownFolder::Profile => &FOLDERID_Profile,
-        KnownFolder::Documents => &FOLDERID_Documents,
-        KnownFolder::LocalAppData => &FOLDERID_LocalAppData,
-        KnownFolder::Programs => &FOLDERID_Programs,
-        KnownFolder::Desktop => &FOLDERID_Desktop,
-        KnownFolder::ProgramFiles => &FOLDERID_ProgramFiles,
-    };
-    unsafe {
-        let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
-        // (Where it is said to be, also when that drive isn't there: a first look would give none.)
-        if SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, std::ptr::null_mut(), &mut p) != 0 || p.is_null() {
-            return None;
-        }
-        let n = (0..).take_while(|i| *p.add(*i) != 0).count();
-        let s = std::ffi::OsString::from_wide(std::slice::from_raw_parts(p, n));
-        windows_sys::Win32::System::Com::CoTaskMemFree(p as _);
-        Some(PathBuf::from(s))
-    }
-}
 
 /// This copy is the installed one.
 pub fn is_installed_copy() -> bool {

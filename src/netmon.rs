@@ -35,7 +35,7 @@ pub struct Monitor {
 }
 
 /// What each ping carries.
-pub const DATA: &[u8; 32] = b"sharecrab-ping-32-bytes-of-data!";
+const DATA: &[u8; 32] = b"sharecrab-ping-32-bytes-of-data!";
 
 /// One ping: milliseconds, or None without an answer within a second.
 fn ping(host: &str) -> Option<f32> {
@@ -43,7 +43,7 @@ fn ping(host: &str) -> Option<f32> {
         IpAddr::V4(v) => Some(v),
         _ => None,
     })?;
-    crate::ping::ping(ip, Duration::from_secs(1))
+    crate::os::ping::ping(ip, DATA, Duration::from_secs(1))
 }
 
 impl Monitor {

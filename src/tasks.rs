@@ -428,8 +428,7 @@ pub fn in_use(file: &Path) -> bool {
 /// The same for each way to write a path: for Windows small and capital letters, and both slashes, are
 /// alike.
 pub fn one_name(file: &Path) -> String {
-    let name = file.to_string_lossy();
-    if cfg!(windows) { name.replace('/', "\\").to_lowercase() } else { name.into_owned() }
+    crate::sys::files::one_name(file)
 }
 
 /// Wait for that work, 3 minutes at most.

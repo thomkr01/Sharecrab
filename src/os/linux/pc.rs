@@ -1,6 +1,6 @@
 //! What Sharecrab asks of the computer itself.
 
-use crate::naming::Stamp;
+use crate::os::Stamp;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -71,7 +71,7 @@ pub fn play(samples: &'static [i16], rate: u32) {
             // (It ends with the speaker, and the sound server takes a moment to begin.)
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
-        Err(e) => crate::applog::line(&format!("Error: no sound: {e:#}")),
+        Err(e) => super::log(&format!("Error: no sound: {e:#}")),
     });
 }
 
@@ -80,7 +80,7 @@ pub fn step_back() {
     // SAFETY: only a number is read. Going down needs no right.
     let done = unsafe { libc::sched_setscheduler(0, libc::SCHED_IDLE, &libc::sched_param { sched_priority: 0 }) };
     if done != 0 {
-        crate::applog::line(&format!("Error: work in the background doesn't step back: {}", std::io::Error::last_os_error()));
+        super::log(&format!("Error: work in the background doesn't step back: {}", std::io::Error::last_os_error()));
     }
 }
 
@@ -88,6 +88,16 @@ pub fn step_back() {
 /// new one begins like the one that starts it.
 pub fn step_back_whole() {
     step_back();
+}
+
+/// The pipe to the program that started this one, for a thread that waits at it.
+pub fn pipe() -> impl std::io::Read + Send {
+    std::io::stdin()
+}
+
+/// This program ends here and now: nothing of it runs any more, also no way out of its own.
+pub fn end_now() -> ! {
+    unsafe { libc::_exit(101) }
 }
 
 #[cfg(test)]
@@ -100,7 +110,7 @@ mod tests {
         const ZONE: &str = "CET-1CEST,M3.5.0,M10.5.0/3";
         if std::env::var("TZ").as_deref() != Ok(ZONE) {
             let me = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "sys::linux::pc::tests::summer_and_winter_have_their_own_hours"])
+                .args(["--exact", "os::linux::pc::tests::summer_and_winter_have_their_own_hours"])
                 .env("TZ", ZONE)
                 .output()
                 .unwrap();
@@ -135,21 +145,4 @@ mod tests {
         assert!(!supplies_on_battery(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
     }
-}
-
-/// The pipe to the program that started this one, for a thread that waits at it.
-pub fn pipe() -> impl std::io::Read + Send {
-    std::io::stdin()
-}
-
-/// This program ends here and now: nothing of it runs any more, also no way out of its own.
-pub fn end_now() -> ! {
-    unsafe { libc::_exit(101) }
-}
-
-/// Said by a program that is about to end. (The desktop keeps the message, or shows none.) Whether it was read.
-pub fn last_word(says: &str) -> bool {
-    crate::native::failure(says);
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    false
 }

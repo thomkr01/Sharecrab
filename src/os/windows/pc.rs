@@ -1,6 +1,6 @@
 //! What Sharecrab asks of the computer itself.
 
-use crate::naming::Stamp;
+use crate::os::Stamp;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION;
@@ -108,7 +108,7 @@ pub fn name() -> String {
 pub fn play(samples: &'static [i16], rate: u32) {
     use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
     static WAV: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    let wav = WAV.get_or_init(|| crate::extras::wav(samples, rate));
+    let wav = WAV.get_or_init(|| crate::os::wav(samples, rate));
     unsafe {
         PlaySoundW(wav.as_ptr() as _, std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
     }
@@ -124,11 +124,6 @@ pub fn step_back() {
 pub fn step_back_whole() {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, IDLE_PRIORITY_CLASS};
     unsafe { SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS) };
-}
-
-/// What Windows asks of one of Sharecrab's windows: a fault must not go on into its code. None: it broke off.
-pub fn asked<T>(job: impl FnOnce() -> T) -> Option<T> {
-    crate::faults::run(crate::faults::Code::Action, job)
 }
 
 /// Whether Windows shows its own dark screen with a question: no other program sees that one.
@@ -156,13 +151,6 @@ pub fn end_now() -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
     unsafe { TerminateProcess(GetCurrentProcess(), 101) };
     std::process::abort()
-}
-
-/// Said by a program that is about to end, until it's answered. Whether it was read.
-pub fn last_word(says: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_SETFOREGROUND};
-    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    unsafe { MessageBoxW(std::ptr::null_mut(), wide(says).as_ptr(), wide(crate::APP_NAME).as_ptr(), MB_ICONERROR | MB_SETFOREGROUND) != 0 }
 }
 
 #[cfg(test)]

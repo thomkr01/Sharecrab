@@ -30,29 +30,6 @@ fn shutter() -> Vec<i16> {
     samples
 }
 
-/// One channel of sound as a .wav file.
-#[cfg(any(windows, test))]
-pub fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
-    let data_len = (samples.len() * 2) as u32;
-    let mut w = Vec::with_capacity(44 + data_len as usize);
-    w.extend_from_slice(b"RIFF");
-    w.extend_from_slice(&(36 + data_len).to_le_bytes());
-    w.extend_from_slice(b"WAVEfmt ");
-    w.extend_from_slice(&16u32.to_le_bytes());
-    w.extend_from_slice(&1u16.to_le_bytes());
-    w.extend_from_slice(&1u16.to_le_bytes());
-    w.extend_from_slice(&rate.to_le_bytes());
-    w.extend_from_slice(&(rate * 2).to_le_bytes());
-    w.extend_from_slice(&2u16.to_le_bytes());
-    w.extend_from_slice(&16u16.to_le_bytes());
-    w.extend_from_slice(b"data");
-    w.extend_from_slice(&data_len.to_le_bytes());
-    for s in samples {
-        w.extend_from_slice(&s.to_le_bytes());
-    }
-    w
-}
-
 /// A QR code picture for some text (black on white, with a quiet border).
 pub fn qr_image(text: &str, module_px: u32) -> Result<RgbaImage, String> {
     let code = qrcode::QrCode::new(text.as_bytes()).map_err(|e| e.to_string())?;
@@ -269,7 +246,7 @@ mod tests {
 
     #[test]
     fn sound_is_a_wav() {
-        let w = super::wav(&super::shutter(), super::RATE);
+        let w = crate::os::wav(&super::shutter(), super::RATE);
         assert_eq!(&w[..4], b"RIFF");
         assert!(w.len() > 5000);
     }

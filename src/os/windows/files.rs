@@ -1,5 +1,6 @@
 //! What Sharecrab needs of files beyond the standard library.
 
+use crate::os::Kept;
 use std::fs::{File, FileTimes, Metadata, OpenOptions};
 use std::io;
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
@@ -161,6 +162,11 @@ impl PartialOrd for ByName {
     }
 }
 
+/// One text for each file: small and capital letters, and both slashes, are alike in a path.
+pub fn one_name(file: &Path) -> String {
+    file.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
 /// As long as this is kept, nothing in this or another copy of Sharecrab puts a new file in the place
 /// of this one.
 pub struct Placing(windows_sys::Win32::Foundation::HANDLE);
@@ -170,7 +176,7 @@ impl Placing {
         use std::hash::{Hash, Hasher};
         use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject, INFINITE};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        crate::tasks::one_name(file).hash(&mut h);
+        one_name(file).hash(&mut h);
         let name: Vec<u16> = format!("Local\\SharecrabPlacing{:x}\0", h.finish()).encode_utf16().collect();
         unsafe {
             let m = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
@@ -191,7 +197,7 @@ impl Drop for Placing {
 
 /// Into the Recycle Bin. Where there is none, Windows asks before it deletes for good; it also says
 /// what went wrong. True: the file is gone.
-pub fn recycle(path: &Path, owner: isize) -> bool {
+pub fn recycle(path: &Path, owner: isize) -> Result<bool, Kept> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
@@ -207,7 +213,7 @@ pub fn recycle(path: &Path, owner: isize) -> bool {
         if com {
             CoUninitialize();
         }
-        done && !path.exists()
+        Ok(done && !path.exists())
     }
 }
 
@@ -226,10 +232,42 @@ pub fn program_folder() -> std::path::PathBuf {
     std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join(crate::APP_NAME)
 }
 
+pub enum KnownFolder {
+    Profile,
+    Documents,
+    LocalAppData,
+    Programs,
+    Desktop,
+    ProgramFiles,
+}
+
+pub fn known_folder(which: KnownFolder) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_Programs};
+    let id = match which {
+        KnownFolder::Profile => &FOLDERID_Profile,
+        KnownFolder::Documents => &FOLDERID_Documents,
+        KnownFolder::LocalAppData => &FOLDERID_LocalAppData,
+        KnownFolder::Programs => &FOLDERID_Programs,
+        KnownFolder::Desktop => &FOLDERID_Desktop,
+        KnownFolder::ProgramFiles => &FOLDERID_ProgramFiles,
+    };
+    unsafe {
+        let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+        // (Where it is said to be, also when that drive isn't there: a first look would give none.)
+        if SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY as u32, std::ptr::null_mut(), &mut p) != 0 || p.is_null() {
+            return None;
+        }
+        let n = (0..).take_while(|i| *p.add(*i) != 0).count();
+        let s = std::ffi::OsString::from_wide(std::slice::from_raw_parts(p, n));
+        windows_sys::Win32::System::Com::CoTaskMemFree(p as _);
+        Some(std::path::PathBuf::from(s))
+    }
+}
+
 /// The folder for documents, which can have been moved. Another `home` than Windows' own was set
 /// to keep a run apart: it stays in there.
 pub fn documents(home: Option<&Path>) -> Option<std::path::PathBuf> {
-    use crate::install::{known_folder, KnownFolder};
     (home == known_folder(KnownFolder::Profile).as_deref()).then(|| known_folder(KnownFolder::Documents)).flatten()
 }
 

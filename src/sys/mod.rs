@@ -1,6 +1,6 @@
-//! What Sharecrab asks of the system it runs on: one folder for each system, with the same modules
-//! in it. The rest of the program names no system; it uses the modules by their own names
-//! (`crate::native`, `crate::capture`; see main.rs).
+//! What Sharecrab asks of the system it runs on: one folder for each system. The rest
+//! of the program names no system; it uses the modules by their own names (`crate::native`,
+//! `crate::capture`; see main.rs).
 
 #[cfg(windows)]
 mod windows;
@@ -11,6 +11,9 @@ pub use self::windows::*;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use self::linux::*;
+
+/// The low parts, which use no other module of Sharecrab.
+pub use crate::os::{card, clipboard, files, fonts, once, pc, photos, secrets};
 
 mod depends;
 pub use depends::{shows, Depends};

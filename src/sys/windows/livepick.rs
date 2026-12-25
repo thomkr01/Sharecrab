@@ -433,7 +433,7 @@ fn cancel_or_reset() {
 }
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    crate::sys::pc::asked(|| does(hwnd, msg, wp, lp)).unwrap_or_else(|| {
+    crate::sys::asked(|| does(hwnd, msg, wp, lp)).unwrap_or_else(|| {
         // (The picker goes, instead of staying over the screen.)
         PICK.with(|p| _ = p.try_borrow_mut().map(|mut p| p.as_mut().map(|st| st.done = true)));
         DefWindowProcW(hwnd, msg, wp, lp)

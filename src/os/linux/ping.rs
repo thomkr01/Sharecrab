@@ -42,12 +42,12 @@ fn first_router(routes: &str) -> Option<Ipv4Addr> {
 }
 
 /// One ping: milliseconds, or None without an answer within `wait`.
-pub fn ping(to: Ipv4Addr, wait: Duration) -> Option<f32> {
+pub fn ping(to: Ipv4Addr, carries: &[u8], wait: Duration) -> Option<f32> {
     let socket = socket().ok()?;
     socket.connect((to, 0)).ok()?;
     // Linux fills in the check sum and a number of its own, and gives this socket only the answers to it.
     let mut question = vec![ECHO, 0, 0, 0, 0, 0, 0, 1];
-    question.extend_from_slice(crate::netmon::DATA);
+    question.extend_from_slice(carries);
     let start = Instant::now();
     socket.send(&question).ok()?;
     let mut answer = [0u8; 64];

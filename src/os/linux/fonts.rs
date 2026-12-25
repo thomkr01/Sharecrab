@@ -116,7 +116,7 @@ const ICONS: &[u8] = include_bytes!("../../../assets/icons/linux.ttf");
 /// Make them known before a window is drawn.
 pub fn add(cx: &gpui::App) {
     if let Err(e) = cx.text_system().add_fonts([TEXT, TEXT_BOLD, ICONS].map(Into::into).into()) {
-        crate::applog::line(&format!("Error: the fonts couldn't be loaded: {e}"));
+        super::log(&format!("Error: the fonts couldn't be loaded: {e}"));
     }
 }
 
@@ -127,7 +127,7 @@ fn no_icon_is_missing() {
     fn look(folder: &Path, seen: &mut Vec<(char, PathBuf)>) {
         for path in std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()) {
             if path.is_dir() {
-                if !path.ends_with("src/sys") {
+                if !path.ends_with("src/sys") && !path.ends_with("src/os") {
                     look(&path, seen);
                 }
                 continue;

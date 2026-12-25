@@ -281,7 +281,7 @@ pub fn say_unread(shared: &Shared) {
     if super::replay::locked() {
         return shared.send(Event::Failed(faults::LOCKED.into()));
     }
-    if super::pc::asks_for_administrator() {
+    if crate::sys::pc::asks_for_administrator() {
         return shared.send(Event::Failed("The screen can't be read while Windows asks for an administrator.".into()));
     }
     faults::report(Code::Screen, "no picture of the screen");
@@ -1394,7 +1394,7 @@ fn combo_press(vk: u32, scan: u32, extended: bool, down: bool) -> Option<usize> 
 }
 
 unsafe extern "system" fn key_watch(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    crate::sys::pc::asked(|| key_seen(code, wp, lp));
+    crate::sys::asked(|| key_seen(code, wp, lp));
     CallNextHookEx(null_mut(), code, wp, lp)
 }
 
@@ -2659,7 +2659,7 @@ fn current_selection(st: &Region) -> Option<Rect> {
 }
 
 unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    crate::sys::pc::asked(|| region_does(hwnd, msg, wp, lp)).unwrap_or_else(|| {
+    crate::sys::asked(|| region_does(hwnd, msg, wp, lp)).unwrap_or_else(|| {
         // (The picker goes, instead of staying over the screen.)
         REGION.with(|r| _ = r.try_borrow_mut().map(|mut r| r.as_mut().map(|st| st.done = true)));
         DefWindowProcW(hwnd, msg, wp, lp)

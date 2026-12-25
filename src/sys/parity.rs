@@ -19,7 +19,7 @@ fn why_not_offered(needs: Needs) -> Option<&'static str> {
     }
 }
 
-/// How often each file outside `src/sys` has code for one system only (without its tests), and what that
+/// How often each file outside `src/sys` and `src/os` has code for one system only (without its tests), and what that
 /// is. A new place needs a reason here: can the system's folder answer the question instead?
 const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("applog.rs", 2, "what a log line says about the computer"),
@@ -28,7 +28,6 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("cloud.rs", 1, "the uninstaller of Windows takes the sign-ins away; on Linux the system's crate does"),
     ("compare.rs", 21, "the comparison with ShareX, only in test builds on Windows"),
     ("convert.rs", 13, "WMV is Windows' own, MP4 hangs on the switches of the build, and ffmpeg has another file name and is ended another way"),
-    ("extras.rs", 1, "Windows plays the capture sound from a file in memory"),
     ("gamecap.rs", 17, "reads a game through the graphics driver of Windows"),
     ("glass.rs", 12, "each system draws the glass through its own graphics"),
     ("glass/tests.rs", 2, "the graphics that draw the test pictures"),
@@ -48,7 +47,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("settings.rs", 5, "which keys GNOME leaves free"),
     ("sharex_import.rs", 3, "ShareX is a program for Windows"),
     ("shutter.rs", 3, "a window of the setup shows it on Windows, and the first window of Sharecrab on Linux"),
-    ("tasks.rs", 8, "how a picture gets on the clipboard, and capital letters in file names"),
+    ("tasks.rs", 7, "how a picture gets on the clipboard"),
     ("tasks/leftovers.rs", 1, "a working folder that nobody else empties"),
     ("testimage.rs", 21, "measures the capture of Windows"),
     ("textindex.rs", 2, "the uninstaller of Windows, and files that are kept only online"),
@@ -79,9 +78,9 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("webcam.rs", 6, "each system reads a camera its own way"),
 ];
 
-/// The shared code's files, which `sys` is not part of.
+/// The shared code's files, which `sys` and `os` are not part of.
 fn sources() -> Vec<(String, String)> {
-    every_source().into_iter().filter(|(name, _)| !name.starts_with("sys/")).collect()
+    every_source().into_iter().filter(|(name, _)| !name.starts_with("sys/") && !name.starts_with("os/")).collect()
 }
 
 /// Every .rs file under src (its name from there) without its tests and comment lines.

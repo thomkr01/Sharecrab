@@ -5,27 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const RANDOM_CHARS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Stamp {
-    pub year: u32,
-    pub month: u32,
-    pub day: u32,
-    pub hour: u32,
-    pub minute: u32,
-    pub second: u32,
-    pub millis: u32,
-}
-
-impl Stamp {
-    pub fn text(&self) -> String {
-        format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-            self.year, self.month, self.day, self.hour, self.minute, self.second
-        )
-    }
-}
-
-pub use crate::sys::pc::{clock, now};
+pub use crate::os::{pc::{clock, now}, Stamp};
 
 pub fn unix_time() -> u64 {
     std::time::SystemTime::now()
