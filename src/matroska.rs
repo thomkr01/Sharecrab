@@ -62,6 +62,12 @@ pub fn length(path: &Path) -> Option<f64> {
     Some(end.at() as f64 * step).filter(|_| end.any && blocks.failed.is_none())
 }
 
+/// The time of the first thing in a file, in seconds. A piece of a longer video can keep its times.
+pub fn begins(path: &Path) -> Option<f64> {
+    let mut blocks = Blocks::open(path)?;
+    Some(blocks.next()?.time as f64 * blocks.scale as f64 / 1e9)
+}
+
 /// When its pictures are shown, in seconds and in that order, and whether each is stored before any sound that
 /// is heard more than `by` seconds after it. The file is read through for this.
 pub fn picture_times(path: &Path, by: f64) -> Option<(Vec<f64>, bool)> {

@@ -1590,6 +1590,8 @@ pub(crate) mod viewer {
         sound: Option<(u32, u16)>,
         /// How long the video is, once that's been looked up.
         length: Arc<std::sync::OnceLock<f64>>,
+        /// Where its first thing is, known before that comes.
+        begins: Arc<std::sync::OnceLock<f64>>,
         started: Option<Instant>,
         offset: f64,
         paused: bool,
@@ -1626,7 +1628,12 @@ pub(crate) mod viewer {
             std::thread::spawn(move || prepare(made, ready, solid, &place, &keeps));
             let source = path.clone();
             let wanted = view.clone();
+            let begins = Arc::new(std::sync::OnceLock::new());
+            let found = begins.clone();
             std::thread::spawn(move || {
+                if let Some(at) = crate::matroska::begins(&source) {
+                    let _ = found.set(at);
+                }
                 let emit = |pts, data| tx.send(Ok((pts, data))).is_ok();
                 let result = if gif {
                     stream_gif(&source, emit)
@@ -1652,6 +1659,7 @@ pub(crate) mod viewer {
                 speaker: None,
                 sound: None,
                 length: Arc::default(),
+                begins,
                 started: None,
                 offset,
                 paused: false,
@@ -1864,6 +1872,13 @@ pub(crate) mod viewer {
         fn has_no_picture_at(&self, at: f64) -> bool {
             !self.ended && at > self.time() + EARLY
         }
+        /// A piece of a longer video can keep its times, and then nothing comes for an hour: the clock goes
+        /// to its beginning. (Not every reader gives the file's own times.)
+        fn skip_to_beginning(&mut self, pts: f64) {
+            if let Some(&begins) = self.begins.get().filter(|b| self.time() < **b - EARLY && pts >= **b - EARLY) {
+                (self.offset, self.started) = (begins, self.started.map(|_| Instant::now()));
+            }
+        }
         fn tick(&mut self, window: &mut Window) {
             if let Some(card) = &self.view.card {
                 let now = crate::sys::card::current(window);
@@ -1974,6 +1989,7 @@ pub(crate) mod viewer {
                 } else {
                     0.
                 };
+                self.skip_to_beginning(pts);
                 if pts > self.time() + early {
                     self.pending = Some((pts, output));
                     return;
@@ -3168,6 +3184,23 @@ pub(crate) mod viewer {
             v.release(scrub);
             assert_eq!((v.offset, v.paused, v.ended), (2., paused, false));
         }
+    }
+
+    /// A piece of a longer video that keeps its times starts at once. Nothing is skipped where a reader begins such a
+    /// piece at 0, nor before a picture that comes late in the middle.
+    #[test]
+    fn a_late_beginning_is_not_waited_for() {
+        let mut v = Video::open("none.gif".into(), 0., &Room::default(), Arc::default(), None);
+        v.started = Some(Instant::now());
+        v.skip_to_beginning(3600.);
+        assert!(v.time() < 1.);
+        v.begins.set(3600.).unwrap();
+        v.skip_to_beginning(0.5);
+        assert!(v.time() < 1.);
+        v.skip_to_beginning(3600.);
+        assert!((3600. ..3601.).contains(&v.time()));
+        v.skip_to_beginning(3610.);
+        assert!(v.time() < 3601.);
     }
 
     /// Paused before a first picture that comes late, a video keeps the sound that is heard before it.
