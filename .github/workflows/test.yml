@@ -1,0 +1,56 @@
+# Builds Sharecrab without warnings and runs its tests on Windows and Linux, with and without the H.264
+# encoder. What is left out and why: .github/tests/left-out.txt, and the summary on the run's page.
+name: test
+
+on:
+  push:
+    # Branches only: a release tag points at a commit that was tested as a branch.
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    # A pull request from a branch of this repository was tested when the branch was pushed.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    name: ${{ matrix.os }} ${{ matrix.kind }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        kind: [h264, webm]
+    steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The version that rust-toolchain.toml names.
+      - name: Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # (The Linux image is part of the key: its system headers go into what is built.)
+          key: ${{ matrix.os }}-${{ matrix.kind }}-${{ hashFiles('tools/linux/Dockerfile') }}
+          # tools/linux keeps its libraries and what it built in these folders.
+          workspaces: . -> ${{ runner.os == 'Linux' && 'target/linux' || 'target' }}
+          cache-directories: ${{ runner.os == 'Linux' && '~/.cache/sharecrab-build' || '' }}
+      # Linux is built and tested in the system of the release package (tools/linux/Dockerfile).
+      - name: Build and test (Linux)
+        if: runner.os == 'Linux'
+        run: bash tools/linux/test.sh ${{ matrix.kind }}
+      - name: Build and test (Windows)
+        if: runner.os == 'Windows'
+        env:
+          # Test output can hold any character.
+          PYTHONUTF8: 1
+        run: python .github/tests/run.py ${{ matrix.kind }}

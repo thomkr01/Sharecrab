@@ -1,20 +1,14 @@
 #!/bin/bash
-# test.sh: all tests, with and without the H.264 encoder. A warning is a failure.
+# test.sh [h264|webm]: the tests, with and without the H.264 encoder, or one of the two. A warning is a failure.
+# .github/tests/run.py builds and tests, here and on GitHub.
 set -euo pipefail
 . "$(dirname -- "$0")/env.sh"
+kinds=(h264 webm)
+[ $# -eq 0 ] || kinds=("$@")
 fetch
-log=$(mktemp); trap 'rm -f "$log"' EXIT
-failed=()
-run() {
-  echo "=== cargo $*"
-  offline "$@" 2>&1 | tee "$log" || failed+=("cargo $*")
-  ! grep -q '^warning' "$log" || failed+=("warnings in: cargo $*")
-}
-# (The programs without the tests first: code that only tests use is a warning there.)
-run check --locked
-run check --locked --no-default-features
-# (The Windows setup is left out: it builds only with a finished Windows program.)
-run test --locked --workspace --exclude sharecrab-setup --no-fail-fast
-run test --locked --no-default-features --no-fail-fast
-[ ${#failed[@]} -eq 0 ] || { printf 'STOP: %s\n' "${failed[@]}" >&2; exit 1; }
-echo "OK: all tests passed, no warnings"
+# On GitHub, the list of left-out tests goes on the page of the run.
+summary=()
+[ -z "${GITHUB_STEP_SUMMARY:-}" ] || summary=(-v "$GITHUB_STEP_SUMMARY:/summary" -e GITHUB_STEP_SUMMARY=/summary)
+for kind in "${kinds[@]}"; do
+  in_image --network none -e CARGO_NET_OFFLINE=true -e PYTHONUTF8=1 "${summary[@]}" -- python3 .github/tests/run.py "$kind"
+done

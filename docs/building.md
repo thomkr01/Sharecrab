@@ -70,6 +70,9 @@ All tests, with and without the H.264 encoder. A warning is a failure.
 bash tools/linux/test.sh
 ```
 
+GitHub runs the tests on Windows and Linux for each push. `.github/tests/left-out.txt` names each
+test that it leaves out, with the reason.
+
 The package of a release. The folder must be at the commit that you publish, with no changes.
 `dist/notes.md` is the file with the release notes, the same file that the Windows setup gets. Git
 ignores the `dist` folder. A new file in another place is a change.

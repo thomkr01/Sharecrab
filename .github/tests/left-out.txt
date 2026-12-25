@@ -1,0 +1,67 @@
+# Tests that the run on GitHub leaves out, one on each line: where | name | why.
+# "where" is all, linux or windows. run.py stops when a name matches no test, and when a test that the
+# code ignores has no reason, in the code (#[ignore = "why"]) or here.
+
+# A real screen or graphics card
+windows | gamecap::tests::driver_capture_matches_monitor | needs a real screen and a graphics card
+windows | gamecap::tests::driver_gives_a_scrolling_area | needs a real screen and a graphics card
+windows | gamecap::tests::driver_picture_is_exact | needs a real screen and a graphics card
+windows | inspect::tests::reports | reads what is on a real screen
+windows | rec_native::tests::a_window_gives_its_newest_picture | records the real screen
+windows | rec_native::tests::direct_recording_shows_the_screen | records the real screen
+windows | rec_native::tests::driver_picture_matches_screen_copy | records the real screen
+windows | rec_native::tests::hdr_screenshot_during_a_recording | needs a graphics card
+windows | rec_native::tests::pauses_are_not_in_the_video | records the real screen
+windows | rec_native::tests::recordings_get_an_exact_copy | records the real screen
+windows | rec_native::tests::records_a_picture_when_stopped_at_once | records the real screen
+windows | rec_native::tests::records_a_window_alone | records a window of the real screen, named in SHARECRAB_TEST_CLASS
+windows | rec_native::tests::records_the_screen | records the real screen
+windows | rec_native::tests::screenshot_during_a_recording | records the real screen
+windows | rec_native::tests::still_screen_during_a_recording | records the real screen
+windows | rec_native::tests::takes_no_picture_when_stopped_while_paused | records the real screen
+windows | rec_native::tests::unchanged_moments_still_fill_the_video | records the real screen
+windows | rec_native::tests::video_colours_are_right | records the real screen
+windows | rec_native::tests::videos_have_the_chosen_frame_rate | records the real screen
+windows | rec_native::tests::webcam_is_in_the_recording | records the real screen with a camera
+windows | rec_native::tests::h265_of_every_size | needs the H.265 encoder of a graphics card
+windows | rec_native::tests::very_big_recordings_are_h265 | needs the H.265 encoder of a graphics card
+windows | replay::tests::a_clip_plays | needs a graphics card to draw the clip
+windows | replay::tests::saves_the_last_seconds | needs a graphics card
+windows | replay::tests::a_locked_pc_is_not_kept | needs a graphics card
+windows | replay::tests::the_microphone_is_mixed_in | needs a graphics card
+windows | replay::tests::starts_again_by_itself | needs a graphics card
+windows | replay::tests::nothing_is_left_after_off | needs a graphics card
+windows | viewer::video::tests::a_hidden_video_lets_go_of_the_graphics_card | needs a graphics card
+windows | glass::live::tests::a_window_gets_a_layer_and_a_film_without_itself | needs a graphics card and films the real screen
+windows | sys::windows::capture::tests::grabs_the_screen | reads the real screen
+windows | tasks::tests::clipboard_content_is_smaller_and_quicker | takes a picture of the real screen
+windows | sys::windows::capture::window_only::prints_a_window_alone | reads a window of the real screen, named in SHARECRAB_TEST_WINDOW
+windows | testimage::tests::shown_and_captured_exactly | fills the real screen and reads it back
+
+# Keys and the mouse
+windows | sys::windows::native::raw_input_tests::raw_input_reaches_a_window_in_the_background | sends a real key press
+
+# Sound
+windows | audio::output::goes_on_after_a_jump | needs a sound device
+all | audio::tests::tracks_stay_in_step | records the real microphone
+windows | rec_native::tests::sound_tracks_in_the_video | records the real microphone and the sound of the PC
+
+# Files and programs that a new machine doesn't have
+all | backup::tests::export_round_trip | needs the settings of an installed Sharecrab
+all | bgremove::tests::background_goes | needs a model file that isn't in the repository
+windows | compare::parity_doc::parity_lists_every_action | needs a document that isn't in the repository
+windows | sys::windows::mechcheck::tests::values_sheet | needs a comparison sheet that isn't in the repository
+all | sharex_import::tests::history_db_same_as_sqlite | needs the data of an installed ShareX
+all | sharex_import::tests::reads_local_sharex | needs the data of an installed ShareX
+all | mp4meta::real_file::cleans_a_real_recording | needs a real recording, named in SHARECRAB_TEST_MP4
+
+# Run by hand: they measure, or they use GitHub's hourly allowance
+windows | compare::converter_probe | prints numbers for tuning
+all | oddvideos::a_conversion_to_end | is the second half of another test, which starts it
+windows | rec_native::tests::bitrates_on_moving_pictures | measures bitrates
+windows | rec_native::tests::gif_before_and_after | compares two ways to make a GIF
+all | squeeze::tests::squeeze_real_screenshots | reads the screenshots of a real user
+all | textsearch::tests::text_search_speed | measures speed
+all | updates::hourly_check_cost::an_hourly_check_is_cheap | asks GitHub, which allows few questions in an hour
+all | updates::tests::reads_a_real_release | asks GitHub, which allows few questions in an hour
+all | updates::tests::reads_the_project_repository | asks GitHub, which allows few questions in an hour
