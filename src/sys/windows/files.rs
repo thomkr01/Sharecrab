@@ -126,6 +126,12 @@ pub fn with_made(times: FileTimes, m: &Metadata) -> FileTimes {
     m.created().map_or(times, |made| times.set_created(made))
 }
 
+/// Whether the drive of this folder takes a file name this long. (They all take 255 UTF-16 units.)
+pub fn takes_name(_folder: &Path, name: &std::ffi::OsStr) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    name.encode_wide().count() <= 255
+}
+
 /// The bytes free on the drive of this folder.
 pub fn room(folder: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;

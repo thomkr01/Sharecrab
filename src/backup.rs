@@ -98,7 +98,7 @@ pub fn set_aside(file: &Path) -> std::io::Result<Option<PathBuf>> {
     let name = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
     let dir = file.with_file_name("Backup");
     std::fs::create_dir_all(&dir)?;
-    let to = crate::tasks::free_path(&dir, &format!("{} (not read)", name(file.file_stem())), &name(file.extension()));
+    let to = crate::naming::free_path(&dir, &format!("{} (not read)", name(file.file_stem())), &name(file.extension()));
     std::fs::copy(file, &to).map(|_| Some(to))
 }
 

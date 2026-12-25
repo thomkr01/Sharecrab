@@ -78,10 +78,10 @@ pub fn round_corners(img: &mut image::RgbaImage, radius: f32) {
 pub fn beside(src: &Path, what: &str, ext: &str) -> PathBuf {
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "picture".into());
     let dir = src.parent().unwrap_or(Path::new("."));
-    let mut p = dir.join(format!("{stem} ({what}).{ext}"));
+    let mut p = crate::naming::named(dir, &stem, &format!(" ({what})"), ext);
     let mut n = 2;
     while p.exists() {
-        p = dir.join(format!("{stem} ({what} {n}).{ext}"));
+        p = crate::naming::named(dir, &stem, &format!(" ({what} {n})"), ext);
         n += 1;
     }
     p

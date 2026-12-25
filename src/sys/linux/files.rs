@@ -259,12 +259,22 @@ pub fn with_made(times: FileTimes, _: &Metadata) -> FileTimes {
     times
 }
 
+/// Whether the drive of this folder takes a file name this long. (An encrypted home folder can take
+/// 143 bytes, others take 255. Some made by a program say nothing, or 0.)
+pub fn takes_name(folder: &Path, name: &std::ffi::OsStr) -> bool {
+    name.len() <= drive(folder).map(|drive| drive.f_namemax as usize).filter(|most| *most > 0).unwrap_or(255)
+}
+
 /// The bytes free on the drive of this folder.
 pub fn room(folder: &Path) -> Option<u64> {
+    drive(folder).map(|drive| drive.f_bavail as u64 * drive.f_frsize as u64)
+}
+
+fn drive(folder: &Path) -> Option<libc::statvfs> {
     let folder = name(folder).ok()?;
     let mut drive: libc::statvfs = unsafe { std::mem::zeroed() };
     told(unsafe { libc::statvfs(folder.as_ptr(), &mut drive) }).ok()?;
-    Some(drive.f_bavail as u64 * drive.f_frsize as u64)
+    Some(drive)
 }
 
 /// How large a file on the drive of this folder can be, where that is less than a long video needs.

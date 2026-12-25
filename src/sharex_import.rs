@@ -172,12 +172,13 @@ fn same_contents(a: &Path, b: &Path) -> bool {
 fn place(file: &Path, target: PathBuf) -> (PathBuf, bool) {
     let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
     let (stem, ext) = (part(target.file_stem()), part(target.extension()));
-    let (mut to, mut k) = (target.clone(), 1);
+    let dir = target.parent().unwrap_or(Path::new(""));
+    let (mut to, mut k) = (crate::naming::fitting(&target), 1);
     while to.exists() {
         if same_contents(file, &to) {
             return (to, true);
         }
-        to = target.with_file_name(format!("{stem} ({k}).{ext}"));
+        to = crate::naming::named(dir, &stem, &format!(" ({k})"), &ext);
         k += 1;
     }
     (to, false)

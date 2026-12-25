@@ -530,10 +530,10 @@ impl Mover {
 
     /// A free name for the file, in a folder that is there: a number goes after a name that's taken.
     fn free(&self, wanted: &Path) -> Result<PathBuf, Early> {
-        let end = wanted.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-        let base = wanted.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+        let (dir, base, end) = (wanted.parent().unwrap_or(Path::new("")), part(wanted.file_stem()), part(wanted.extension()));
         for n in 0.. {
-            let new = if n == 0 { wanted.to_path_buf() } else { wanted.with_file_name(format!("{base} ({n}){end}")) };
+            let new = if n == 0 { crate::naming::fitting(wanted) } else { crate::naming::named(dir, &base, &format!(" ({n})"), &end) };
             if std::fs::symlink_metadata(&new).is_ok() || std::fs::symlink_metadata(part_of(&new)).is_ok() {
                 continue;
             }
@@ -755,9 +755,8 @@ enum Copied {
 }
 
 fn part_of(new: &Path) -> PathBuf {
-    let mut name = new.as_os_str().to_owned();
-    name.push(".moving");
-    name.into()
+    let name = new.file_name().unwrap_or_default().to_string_lossy();
+    crate::naming::named(new.parent().unwrap_or(Path::new("")), &name, "", "moving")
 }
 
 /// Read until the buffer is full or the file ends.

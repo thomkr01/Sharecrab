@@ -3,7 +3,7 @@
 use crate::faults::{self, Code};
 use crate::history::{self, Item, Kind};
 use crate::textindex::Index;
-use crate::naming::{self, NameInfo};
+use crate::naming::{self, free_path, NameInfo};
 use crate::settings::{ImageFormat, Settings};
 use image::RgbaImage;
 use std::io::{Cursor, Read};
@@ -556,7 +556,7 @@ pub fn save_thumbnail(img: &RgbaImage, beside: &Path, s: &Settings) -> Result<Pa
     let small = image::imageops::resize(img, w, h, image::imageops::FilterType::Lanczos3);
     let stem = beside.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = beside.extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| "png".into());
-    let to = beside.with_file_name(format!("{stem}-thumbnail.{ext}"));
+    let to = naming::named(beside.parent().unwrap_or(Path::new("")), &stem, "-thumbnail", &ext);
     // In the kind its ending says: a big capture may have become a JPEG by itself, or a PNG.
     let is = |kinds: &[&str]| kinds.iter().any(|k| ext.eq_ignore_ascii_case(k));
     let image_format = if is(&["jpg", "jpeg"]) { ImageFormat::Jpeg } else if is(&["png"]) { ImageFormat::Png } else { s.image_format };
@@ -744,18 +744,7 @@ pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) 
     } else {
         &s.name_pattern
     };
-    free_path(&dir, &naming::expand(pattern, info, 0), ext)
-}
-
-/// A file with this name, or with a number after it when that is taken.
-pub fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
-    let mut path = dir.join(format!("{base}.{ext}"));
-    let mut n = 1;
-    while path.exists() {
-        path = dir.join(format!("{base} ({n}).{ext}"));
-        n += 1;
-    }
-    path
+    free_path(&dir, &naming::with_room(&dir, &naming::expand(pattern, info, 0)), ext)
 }
 
 /// Ask where to save a file. A name typed without its ending gets it: not every system's window adds it.
@@ -1348,58 +1337,24 @@ pub fn upload_from_link(shared: Arc<Shared>, link: String) {
     });
 }
 
-/// The file name a download gets: the link's own name when it has a usable one.
-pub fn link_file_name(link: &str, content_type: &str) -> String {
-    let path = link.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
-    let last = path.rsplit('/').next().unwrap_or("");
-    let last: String = last.chars().filter(|c| !"<>:\"/\\|?*".contains(*c) && !c.is_control()).take(100).collect();
-    if path.matches('/').count() > 2 && last.contains('.') && !last.starts_with('.') {
-        return last;
-    }
-    let ext = match content_type.split(';').next().unwrap_or("").trim() {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "image/heic" | "image/heif" => "heic",
-        "video/mp4" => "mp4",
-        "text/plain" => "txt",
-        "text/html" => "html",
-        "application/pdf" => "pdf",
-        "application/zip" => "zip",
-        _ => "bin",
-    };
-    format!("download.{ext}")
-}
-
-/// What is there, and a name for it.
-fn fetched(link: &str) -> Result<(String, Vec<u8>), String> {
+/// What is there, and a name and an ending for it.
+fn fetched(link: &str) -> Result<(String, String, Vec<u8>), String> {
     let mut resp = crate::cloud::download(link).map_err(|e| e.to_string())?;
     let kind = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    let name = link_file_name(link, &kind);
+    let (name, ext) = naming::of_link(link, &kind);
     let data = read_at_most(resp.body_mut().as_reader(), 200 << 20).map_err(|e| e.to_string())?;
-    Ok((name, data))
+    Ok((name, ext, data))
 }
 
 fn fetch_link(s: &Settings, link: &str) -> Result<PathBuf, (Code, String)> {
-    let (name, data) = fetched(link).map_err(|e| (Code::Fetch, e))?;
+    let (name, ext, data) = fetched(link).map_err(|e| (Code::Fetch, e))?;
     let unsaved = |e: std::io::Error| {
         let e = Trouble { path: s.screenshots_root(), error: e };
         (e.code(), e.says(s))
     };
     let dir = s.screenshots_root().join(naming::expand_folder(&s.subfolder_pattern, None));
     std::fs::create_dir_all(&dir).map_err(unsaved)?;
-    let p = Path::new(&name);
-    let (stem, ext) = (p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default(), p.extension().map(|x| x.to_string_lossy().to_string()));
-    let mut path = dir.join(&name);
-    let mut n = 1;
-    while path.exists() {
-        path = dir.join(match &ext {
-            Some(e) => format!("{stem} ({n}).{e}"),
-            None => format!("{stem} ({n})"),
-        });
-        n += 1;
-    }
+    let path = free_path(&dir, &name, &ext);
     write_whole(&path, &data).map_err(unsaved)?;
     Ok(path)
 }

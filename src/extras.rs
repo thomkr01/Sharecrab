@@ -175,7 +175,7 @@ pub fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "folder".into());
     // (Another folder with this name can be on its way.)
     let (out, file) = loop {
-        let out = crate::tasks::free_path(&temp_dir(), &crate::naming::sanitize(&name), "zip");
+        let out = crate::naming::free_path(&temp_dir(), &crate::naming::sanitize(&name), "zip");
         match std::fs::File::create_new(&out) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             made => break (out, made.map_err(|e| e.to_string())?),
