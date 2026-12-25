@@ -165,7 +165,7 @@ const NO_H265: &str = "no encoder here makes H.265 like this";
 
 impl Extras {
     fn setup(&self) -> mf::Setup {
-        let mut setup = mf::OURS;
+        let mut setup = mf::RECORDING;
         if self.h265 {
             setup.codec = mf::Codec::Hevc;
         }
@@ -651,14 +651,24 @@ pub(crate) mod mf {
         pub tuned: bool,
         /// The graphics card's encoder where there is one. False: only the one on the processor.
         pub card: bool,
+        /// For a file asked for in H.264: easy pictures may take less than the bitrate, which is the limit for
+        /// the others. (Also where H.265 takes over, on a very big screen.) Not for replay, whose memory is
+        /// sized for a fixed one.
+        ///
+        /// Measured on six clips with NVIDIA's encoder: what moves on a desktop takes 13-27 % less, nothing
+        /// takes more, and the worst picture stays as good. (Without the limit, short clips of films and
+        /// games got up to 6 % larger.) So only that encoder does it: Windows' own on the processor makes
+        /// films visibly worse with it, and the others weren't measured.
+        pub saves: bool,
     }
 
     /// Sharecrab's own: Main profile. Measured on moving pictures, it beats Baseline (the encoder's
     /// default) by about 0.5 dB or 6-15 % of the size, and is as good as High.
-    pub const OURS: Setup = Setup { profile: 77, low_latency: false, codec: Codec::H264, tuned: false, card: true };
+    pub const OURS: Setup = Setup { profile: 77, low_latency: false, codec: Codec::H264, tuned: false, card: true, saves: false };
+    pub const RECORDING: Setup = Setup { saves: true, ..OURS };
     /// ShareX 22.4's recorder (MediaFoundationWriter in ShareX.ScreenRecordingLib.dll): Main
     /// profile and low latency, through the same Windows encoder.
-    pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false, card: true };
+    pub const SHAREX: Setup = Setup { profile: 77, low_latency: true, codec: Codec::H264, tuned: false, card: true, saves: false };
 
     /// The encoder's settings; SHARECRAB_ENC ("qvs=100,b=2,rc=3,q=70,gop=60") overrides them for
     /// measuring.
@@ -671,11 +681,12 @@ pub(crate) mod mf {
     /// No encoder stores pictures out of order (no B-pictures): with them Windows' writer gives
     /// wrong times to pictures that stay up unevenly long, as on a still screen. The encoder on the
     /// processor uses them unasked.
-    fn encoder_params(setup: Setup, fps: u32) -> Option<IMFAttributes> {
+    fn encoder_params(setup: Setup, fps: u32, bitrate: u32) -> Option<IMFAttributes> {
         let spec = std::env::var("SHARECRAB_ENC").unwrap_or_else(|_| match (setup.codec, setup.tuned) {
             (Codec::H264 | Codec::Hevc, true) => format!("{TUNED},rc=2,gop={}", fps * 2),
             (Codec::Hevc, false) => "rc=2,b=0".into(),
             (_, true) => TUNED.into(),
+            (Codec::H264, false) if setup.saves => format!("rc=1,max={bitrate},b=0"),
             (Codec::H264, false) => "b=0".into(),
             _ => String::new(),
         });
@@ -698,6 +709,7 @@ pub(crate) mod mf {
                     "rc" => CODECAPI_AVEncCommonRateControlMode,
                     "q" => CODECAPI_AVEncCommonQuality,
                     "gop" => CODECAPI_AVEncMPVGOPSize,
+                    "max" => CODECAPI_AVEncCommonMaxBitRate,
                     "qp" => CODECAPI_AVEncVideoEncodeQP,
                     _ => continue,
                 };
@@ -742,6 +754,10 @@ pub(crate) mod mf {
     pub fn adapter_id(card: &windows::Win32::Graphics::Dxgi::IDXGIAdapter) -> Option<(u32, i32)> {
         let luid = unsafe { card.GetDesc().ok()?.AdapterLuid };
         Some((luid.LowPart, luid.HighPart))
+    }
+
+    fn of_nvidia(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> bool {
+        adapter(device).and_then(|a| unsafe { a.GetDesc().ok() }).is_some_and(|d| d.VendorId == 0x10DE)
     }
 
     /// What makes a video like this here, on this graphics card or else the usual one (as
@@ -1620,6 +1636,36 @@ pub(crate) mod mf {
         writer.WriteSample(stream, sample)
     }
 
+    /// `Writer::encoder_name`, for a writer that isn't ready yet. `kind`: such as "H.264".
+    unsafe fn encoder_of(writer: &IMFSinkWriter, stream: u32, kind: &str) -> String {
+        let Ok(ex) = windows::core::Interface::cast::<IMFSinkWriterEx>(writer) else {
+            return format!("Windows {kind} encoder");
+        };
+        for i in 0..8u32 {
+            let mut cat = GUID::zeroed();
+            let mut t: Option<IMFTransform> = None;
+            if ex.GetTransformForStream(stream, i, Some(&mut cat), &mut t).is_err() {
+                break;
+            }
+            if cat != MFT_CATEGORY_VIDEO_ENCODER {
+                continue;
+            }
+            let Some(attrs) = t.and_then(|t| t.GetAttributes().ok()) else { continue };
+            let mut p = windows::core::PWSTR::null();
+            let mut n = 0u32;
+            let name = if attrs.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut p, &mut n).is_ok() {
+                let s = p.to_string().unwrap_or_default();
+                windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+                s
+            } else {
+                format!("{kind} encoder")
+            };
+            let hardware = attrs.GetStringLength(&MFT_ENUM_HARDWARE_URL_Attribute).is_ok();
+            return format!("{name} ({})", if hardware { "graphics card" } else { "software" });
+        }
+        format!("Windows {kind} encoder")
+    }
+
     impl Writer {
         unsafe fn put(&self, stream: u32, sample: &IMFSample) -> windows::core::Result<()> {
             match &self.paced {
@@ -1721,7 +1767,10 @@ pub(crate) mod mf {
                 .map_err(|e| format!("Couldn't create the video file: {e}"))?;
                 // Encoder settings (ICodecAPI values handed over by the sink writer). For the kind that was
                 // asked for: replay's memory is sized for a fixed bitrate, on a very big screen too.
-                let params = encoder_params(setup, fps);
+                let bitrate = bitrate_kbps.clamp(100, 200_000) * 1000;
+                let asked = setup;
+                let setup = Setup { saves: setup.saves && setup.codec == Codec::H264 && gpu.as_ref().is_some_and(|g| of_nvidia(&g.0)), ..setup };
+                let params = encoder_params(setup, fps, bitrate);
                 let setup = if too_big_for_h264(w, h) && setup.codec == Codec::H264 { Setup { codec: Codec::Hevc, ..setup } } else { setup };
                 let (kind, name, profile) = match setup.codec {
                     Codec::Wmv => (&MFVideoFormat_WMV3, "WMV 9", None),
@@ -1730,7 +1779,7 @@ pub(crate) mod mf {
                     Codec::H264 => (&MFVideoFormat_H264, "H.264", Some(setup.profile)),
                 };
                 let out = video_type(kind, w, h, fps).map_err(|e| e.to_string())?;
-                out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps.clamp(100, 200_000) * 1000).map_err(|e| e.to_string())?;
+                out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate).map_err(|e| e.to_string())?;
                 if let Some(p) = profile {
                     let _ = out.SetUINT32(&MF_MT_MPEG2_PROFILE, p);
                 }
@@ -1745,6 +1794,12 @@ pub(crate) mod mf {
                     // (Not every maker's encoder knows them.)
                     .or_else(|e| if params.is_some() { writer.SetInputMediaType(stream, &input, None) } else { Err(e) })
                     .map_err(|e| format!("The encoder doesn't accept this size ({w}x{h}): {e}"))?;
+                // (Windows can take another one, such as for a size that the card's refuses, and an encoder's
+                // way with the bitrate can't be changed any more.)
+                if setup.saves && !encoder_of(&writer, stream, name).starts_with("NVIDIA") {
+                    drop(writer);
+                    return Self::with(to, w, h, fps, bitrate_kbps, gpu, audio_tracks, Setup { saves: false, ..asked });
+                }
                 let mut audio = Vec::new();
                 for _ in 0..audio_tracks {
                     audio.push(add_sound(&writer, setup.codec)?);
@@ -1798,34 +1853,7 @@ pub(crate) mod mf {
 
         /// The encoder Windows chose, and whether it runs on the graphics card.
         pub fn encoder_name(&self) -> String {
-            unsafe {
-                let Ok(ex) = windows::core::Interface::cast::<IMFSinkWriterEx>(&self.writer) else {
-                    return format!("Windows {} encoder", self.name);
-                };
-                for i in 0..8u32 {
-                    let mut cat = GUID::zeroed();
-                    let mut t: Option<IMFTransform> = None;
-                    if ex.GetTransformForStream(self.stream, i, Some(&mut cat), &mut t).is_err() {
-                        break;
-                    }
-                    if cat != MFT_CATEGORY_VIDEO_ENCODER {
-                        continue;
-                    }
-                    let Some(attrs) = t.and_then(|t| t.GetAttributes().ok()) else { continue };
-                    let mut p = windows::core::PWSTR::null();
-                    let mut n = 0u32;
-                    let name = if attrs.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut p, &mut n).is_ok() {
-                        let s = p.to_string().unwrap_or_default();
-                        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
-                        s
-                    } else {
-                        format!("{} encoder", self.name)
-                    };
-                    let hardware = attrs.GetStringLength(&MFT_ENUM_HARDWARE_URL_Attribute).is_ok();
-                    return format!("{name} ({})", if hardware { "graphics card" } else { "software" });
-                }
-                format!("Windows {} encoder", self.name)
-            }
+            unsafe { encoder_of(&self.writer, self.stream, self.name) }
         }
 
         /// Finishes a recording. (Why it's shorter than it should be, if it is: never told here.)
@@ -5273,6 +5301,40 @@ pub mod tests {
             }
         }
         assert!(worst <= 4, "a colour is off by {worst}");
+    }
+
+    /// A recording takes less than replay's fixed bitrate where little moves, and never more.
+    #[test]
+    fn recordings_save_on_easy_pictures() {
+        let _turn = one_at_a_time();
+        let _s = mf::Session::start().unwrap();
+        let (w, h) = (1280usize, 720usize);
+        let noise = |x: usize, y: usize, n: usize| ((x * 7919 + y * 104_729 + n * 1_299_709) as u32).wrapping_mul(2_654_435_761) >> 24;
+        // A small part that is new in each picture, on a plain desktop, and pictures that are new all over.
+        let easy = |x: usize, y: usize, n: usize| if x < 200 && y < 120 { noise(x / 4, y / 4, n) } else { 60 };
+        let busy = |x: usize, y: usize, n: usize| noise(x / 4, y / 4, n);
+        let size = |setup: mf::Setup, look: &dyn Fn(usize, usize, usize) -> u32| {
+            let out = Gone([(); 2].map(|_| std::env::temp_dir().join(format!("sharecrab-size-{}.mp4", crate::naming::random_u64()))));
+            let wr = mf::Writer::set_up(&out.0[0], w as u32, h as u32, 30, 6000, 0, setup).unwrap();
+            let by = wr.encoder_name();
+            for n in 0..90 {
+                let px: Vec<u8> = (0..w * h).flat_map(|i| [look(i % w, i / w, n) as u8; 4]).collect();
+                wr.write(&px, n as i64 * 333_333, 333_333).unwrap();
+            }
+            wr.finish().unwrap();
+            (std::fs::metadata(&out.0[0]).unwrap().len() as f64, by)
+        };
+        // (Too small for a card's encoder, so Windows' own takes over.)
+        assert!(mf::makes(None, Extras::default().setup(), 128, 48, 30, 1000).is_some());
+        for card in [true, false] {
+            for (what, look) in [("easy", &easy as &dyn Fn(usize, usize, usize) -> u32), ("busy", &busy)] {
+                let (now, by) = size(mf::Setup { card, ..Extras::default().setup() }, look);
+                let (fixed, _) = size(mf::Setup { card, ..mf::OURS }, look);
+                eprintln!("{what}, {by}: {now} bytes, {fixed} at a fixed bitrate");
+                let most = if by.starts_with("NVIDIA") && what == "easy" { 0.95 } else { 1.03 };
+                assert!(now <= fixed * most, "{what}, {by}: {now} bytes, {fixed} at a fixed bitrate");
+            }
+        }
     }
 
     /// Files that go when the test ends, also when it fails: they show the screen.

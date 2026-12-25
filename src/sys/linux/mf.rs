@@ -35,6 +35,8 @@ pub struct Setup {
 }
 
 pub const OURS: Setup = Setup { codec: if WEBM_ONLY { Codec::Vp9 } else { Codec::H264 } };
+/// (The encoders here always take less for easy pictures.)
+pub const RECORDING: Setup = OURS;
 
 /// AAC at 192 kbps, as on Windows.
 const SOUND_BITS: u32 = 192_000;
