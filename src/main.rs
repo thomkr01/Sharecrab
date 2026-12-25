@@ -109,6 +109,8 @@ mod overlays;
 mod rec_native;
 mod replay;
 mod record;
+#[cfg(test)]
+mod rules;
 mod scroll;
 mod scrollcap;
 mod setsearch;

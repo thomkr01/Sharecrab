@@ -94,25 +94,3 @@ pub const TOAST_ERROR: Color32 = Color32::from_rgb(0x6B, 0x1F, 0x1F);
 pub const CLOSE_HOVER: Color32 = Color32::from_rgb(0xC4, 0x2B, 0x1C);
 /// The strip that says something needs an answer.
 pub const STRIP_ERROR: Color32 = Color32::from_rgb(0xB3, 0x26, 0x1E);
-
-#[cfg(test)]
-mod tests {
-    use crate::sys::parity::every_source;
-
-    /// The files that still have corners typed as numbers, and how many each has. It only goes down.
-    const TYPED_CORNERS: [(&str, usize); 0] = [];
-
-    #[test]
-    fn corners_are_named() {
-        let sources = every_source();
-        for (name, _) in TYPED_CORNERS {
-            assert!(sources.iter().any(|(file, _)| file == name), "{name} is gone: take it off TYPED_CORNERS");
-        }
-        for (name, text) in sources {
-            let found = text.split("rounded(px(").skip(1).filter(|after| after.starts_with(|c: char| c.is_ascii_digit())).count();
-            let allowed = TYPED_CORNERS.iter().find(|(file, _)| *file == name).map_or(0, |(_, count)| *count);
-            assert!(found <= allowed, "{name} has {found} corners typed as numbers, {allowed} allowed: use a name from style.rs");
-            assert!(found >= allowed, "{name} has {found} corners typed as numbers now: put that in TYPED_CORNERS, and use a name from style.rs for new ones");
-        }
-    }
-}

@@ -7,21 +7,21 @@
 //! a normal video: they are either brought down to white keeping their hue (`Exact`), or the
 //! upper brightness range is rolled off so their detail stays visible (`Bright`).
 
-/// What to do with highlights brighter than a normal video can show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub enum HdrMode {
-    /// `Bright` for fullscreen games, `Exact` for everything else.
-    #[default]
-    Auto,
-    /// Normal programs look exactly right; highlights become white (or the full colour).
-    Exact,
-    /// Highlight detail stays; bright whites get a little darker.
-    Bright,
+crate::every::every! {
+    /// What to do with highlights brighter than a normal video can show.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+    pub enum HdrMode {
+        /// `Bright` for fullscreen games, `Exact` for everything else.
+        #[default]
+        Auto,
+        /// Normal programs look exactly right; highlights become white (or the full colour).
+        Exact,
+        /// Highlight detail stays; bright whites get a little darker.
+        Bright,
+    }
 }
 
 impl HdrMode {
-    pub const ALL: [HdrMode; 3] = [HdrMode::Auto, HdrMode::Exact, HdrMode::Bright];
-
     pub fn label(self) -> &'static str {
         match self {
             HdrMode::Auto => "Automatic (games: keep highlights, else exact colours)",

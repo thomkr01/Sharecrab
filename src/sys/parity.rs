@@ -112,7 +112,7 @@ fn without_tests(text: &str) -> String {
             if depth == of && line.trim_start().starts_with('}') {
                 inside = None;
             }
-        } else if line.trim() == "#[cfg(test)]" && lines.peek().is_some_and(|next| next.contains("mod ") && next.ends_with('{')) {
+        } else if ["#[cfg(test)]", "#[cfg(all(test, windows))]"].contains(&line.trim()) && lines.peek().is_some_and(|next| next.contains("mod ") && next.ends_with('{')) {
             inside = Some(depth);
             lines.next();
         } else if !line.trim_start().starts_with("//") {

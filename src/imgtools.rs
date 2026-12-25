@@ -404,24 +404,23 @@ pub fn watermark(img: &RgbaImage, text: &str, size: f32, opacity: f32) -> Option
     Some(out)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Effect {
-    Grey,
-    Sepia,
-    Invert,
-    Brightness,
-    Contrast,
-    Blur,
-    Sharpen,
-    FlipH,
-    FlipV,
-    Rotate,
+crate::every::every! {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Effect {
+        Grey,
+        Sepia,
+        Invert,
+        Brightness,
+        Contrast,
+        Blur,
+        Sharpen,
+        FlipH,
+        FlipV,
+        Rotate,
+    }
 }
 
 impl Effect {
-    pub const ALL: [Effect; 10] =
-        [Effect::Grey, Effect::Sepia, Effect::Invert, Effect::Brightness, Effect::Contrast, Effect::Blur, Effect::Sharpen, Effect::FlipH, Effect::FlipV, Effect::Rotate];
-
     pub fn label(self) -> &'static str {
         match self {
             Effect::Grey => "Black and white",

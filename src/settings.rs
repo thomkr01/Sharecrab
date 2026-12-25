@@ -113,19 +113,19 @@ pub fn key_name(vk: u32) -> String {
     }
 }
 
-/// Where a recording shows the camera.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum Corner {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    #[default]
-    BottomRight,
+crate::every::every! {
+    /// Where a recording shows the camera.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+    pub enum Corner {
+        TopLeft,
+        TopRight,
+        BottomLeft,
+        #[default]
+        BottomRight,
+    }
 }
 
 impl Corner {
-    pub const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
-
     pub fn label(self) -> &'static str {
         match self {
             Corner::TopLeft => "Top left",
