@@ -121,7 +121,7 @@ impl Render for FaultWindow {
 
 impl App {
     pub(in crate::ui) fn fault(&mut self, fault: Fault, cx: &mut Context<Self>) {
-        self.after_fault(fault.code);
+        self.after_fault(fault.code, cx);
         // On the way out nobody can read it: the next start says it.
         if self.quitting {
             return crate::faults::keep(fault.code);
@@ -142,13 +142,16 @@ impl App {
     }
 
     /// What waited for the task doesn't wait any more.
-    fn after_fault(&mut self, code: Code) {
+    fn after_fault(&mut self, code: Code, cx: &mut Context<Self>) {
         match code {
             Code::Import => self.import.iter_mut().for_each(|i| i.running = false),
             // (Its record stays: the next start goes on with it.)
             // "Choose the folder again": what is still in the old ones is asked about then.
             Code::MoveFiles => self.move_from.extend(self.moving.take().into_iter().flat_map(|m| m.from)),
-            Code::Download => self.update_checking = false,
+            Code::Download | Code::Update => {
+                self.update_checking = false;
+                self.update_ended(cx);
+            }
             _ => {}
         }
     }

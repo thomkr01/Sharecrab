@@ -26,8 +26,6 @@ pub enum Event {
     Failed(String),
     /// A task ended by a fault, which has a code (it's in the log already).
     Fault(crate::faults::Fault),
-    /// The update Sharecrab's window was closed for didn't go through: the window comes back and says why.
-    UpdateFailed(String),
     Status(String),
     Recording(bool),
     ShowWindow,
@@ -71,6 +69,8 @@ pub enum Event {
     MoveOn(Vec<PathBuf>, PathBuf),
     /// What the update check found, in words ("up to date", "couldn't check").
     UpdateStatus(String),
+    /// The same, when there's nothing to update to: one that waited was taken back.
+    NoUpdate(String),
     /// The after-upload window: the file and its link.
     AfterUpload(Box<(Item, String)>),
     /// Ask before uploading this file (and whether to delete it after).

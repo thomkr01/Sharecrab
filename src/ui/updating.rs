@@ -1,6 +1,7 @@
 //! Looking for a new version and installing it.
 
 use super::*;
+use crate::updates::NotStarted;
 
 /// The lone update window's title (Sharecrab's own window is "Sharecrab").
 pub const UPDATE_TITLE: &str = if cfg!(debug_assertions) { "DevSharecrab update" } else { "Sharecrab update" };
@@ -12,6 +13,9 @@ pub(super) const UPDATE_WHEN_TEXT: [&str; 4] = [
     "Downloads, then tells you. You choose when to install.",
     crate::sys::words::UPDATES_UNSEEN,
 ];
+
+/// The release was taken back.
+const GONE: &str = "That version isn't offered any more.";
 
 impl App {
     /// This copy installs updates by itself ("Update silently in the background" on, the installed release).
@@ -32,6 +36,7 @@ impl App {
         }
         let busy = self.at_work()
             || crate::updates::preparing()
+            || crate::updates::asked_a_moment_ago()
             || self.editor.is_some()
             || self.opening > 0
             || OPENING.with_borrow(|o| !o.is_empty())
@@ -61,14 +66,30 @@ impl App {
         if open || visible(self.hwnd) {
             return;
         }
+        // Only a version that is still offered. What the person does until the answer comes counts too: from the
+        // start again then.
+        let shared = self.shared.clone();
+        if !crate::updates::surely_offered(&v) {
+            if !std::mem::replace(&mut self.update_asked, true) {
+                let version = v.clone();
+                in_background_as(cx, Code::Update, move || crate::updates::still_offered(&shared, &v), move |app, said, cx| {
+                    app.update_asked = false;
+                    match said {
+                        Some(Ok(())) => {
+                            app.viewer_looked = None;
+                            app.silent_update(cx);
+                        }
+                        Some(Err(gone)) => app.update_gone(gone, &version),
+                        None => {}
+                    }
+                });
+            }
+            return;
+        }
         // The setup replaces this copy and starts the new one in the tray. (In the background: a package
         // is unpacked first.)
-        let start = || {
-            let setup = crate::updates::apply_pending(true);
-            let couldnt = setup.is_none() && crate::updates::pending().is_some();
-            Some((setup, couldnt))
-        };
-        in_background(cx, start, move |app, (setup, couldnt), _| {
+        let version = v.clone();
+        in_background(cx, move || Some(crate::updates::apply_pending(&version, true)), move |app, setup, _| {
             // Not tried again by itself.
             let failed = |shared: &tasks::Shared, v: String| {
                 if let Ok(mut s) = shared.settings.lock() {
@@ -76,22 +97,39 @@ impl App {
                     s.save();
                 }
             };
-            if let Some(mut setup) = setup {
-                crate::applog::line(&format!("Updating by itself to {v}"));
-                // Still here when the setup has ended: it couldn't install.
-                let shared = app.shared.clone();
-                std::thread::spawn(move || {
-                    crate::applog::line(&format!("The update to {v} didn't go through: {:?}", setup.wait()));
-                    failed(&shared, v);
-                    crate::updates::stopped();
-                });
-            } else if couldnt {
-                failed(&app.shared, v);
-            } else {
-                app.update_ready = None;
-                app.update = None;
+            match setup {
+                Ok(mut setup) => {
+                    crate::applog::line(&format!("Updating by itself to {v}"));
+                    // Still here when the setup has ended: it couldn't install.
+                    let shared = app.shared.clone();
+                    faults::spawn(Code::Update, move || {
+                        let how = setup.wait();
+                        faults::report_as(Code::Update, format!("The update to {v} didn't go through."), format!("the setup ended: {how:?}"));
+                        failed(&shared, v);
+                        crate::updates::stopped();
+                    });
+                }
+                Err(NotStarted::Failed) => {
+                    faults::report(Code::Update, "It couldn't be started.");
+                    failed(&app.shared, v);
+                }
+                Err(gone) => app.update_gone(gone, &v),
             }
         });
+    }
+
+    /// The waiting update isn't offered any more: it's forgotten here too. A newer one is fetched as any other.
+    fn update_gone(&mut self, why: NotStarted, version: &str) {
+        if let NotStarted::Gone(newer) = why {
+            (self.update_ready, self.update) = (None, None);
+            crate::native::no_update_notice();
+            match newer {
+                // (The same version again, as something takes its file away: that waits for the next hour.)
+                Some(r) if r.version == version => {}
+                Some(_) => crate::updates::check_now(),
+                None => self.update_note = Some(GONE.into()),
+            }
+        }
     }
 
     /// A recording, a capture, an upload or a file being saved.
@@ -127,12 +165,12 @@ impl App {
         if crate::install::held_by_videos() {
             // The update would stop an open video: it's closed first, and asks if an edit isn't saved.
             if !std::mem::replace(&mut self.closing_videos, true) {
-                in_background(cx, || Some(crate::install::close_videos()), |app, closed, cx| {
+                in_background_as(cx, Code::Update, crate::install::close_videos, |app, closed, cx| {
                     app.closing_videos = false;
-                    if closed {
-                        app.install_update(cx);
-                    } else {
-                        app.toast("A video is still open: the update would stop it.", true);
+                    match closed {
+                        Some(true) => app.install_update(cx),
+                        Some(false) => app.toast("A video is still open: the update would stop it.", true),
+                        None => {}
                     }
                 });
             }
@@ -143,6 +181,25 @@ impl App {
         self.edit(cx, |s| (s.after_update_window, s.after_update_page) = (place, Some(page)));
         self.leave_all(Leave::Install, cx);
         cx.notify();
+    }
+
+    /// The update that Sharecrab's window was closed for isn't installed: its card goes, and the window comes back.
+    pub(super) fn update_ended(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.update_downloading) {
+            return;
+        }
+        if let Ok(mut v) = dialogs::UPDATE_INSTALLING.lock() {
+            *v = None;
+        }
+        self.update_hidden = true;
+        // (An older one that waited made room for the one that didn't come.)
+        if self.update_ready.is_some() {
+            self.update_ready = crate::updates::pending();
+        }
+        // (Not over a game.)
+        if crate::gamecap::fullscreen_foreground().is_none() {
+            self.bring_to_front(cx);
+        }
     }
 
     pub(super) fn install_now(&mut self, cx: &mut Context<Self>) {
@@ -178,9 +235,10 @@ impl App {
             } else {
                 // Not the installed copy (one run from elsewhere): its setup opens.
                 #[cfg(windows)]
-                std::thread::spawn(move || match crate::updates::download_and_run(&r) {
-                    Ok(()) => shared.send(tasks::Event::Status("The new version's setup is open.".into())),
-                    Err(e) => shared.send(tasks::Event::Failed(format!("Couldn't download the update: {e}"))),
+                faults::spawn(Code::Download, move || {
+                    if faults::attempt(Code::Download, || crate::updates::download_and_run(&r)).is_some() {
+                        shared.send(tasks::Event::Status("The new version's setup is open.".into()));
+                    }
                 });
                 // (Its package holds its own way to install it.)
                 #[cfg(not(windows))]
@@ -188,21 +246,29 @@ impl App {
             }
             return;
         }
-        let Some(version) = self.offered() else { return };
-        let download = if self.update_ready.is_some() { None } else { self.update.clone().filter(|r| r.setup.is_some()) };
+        let Some(mut version) = self.offered() else { return };
+        let mut download = if self.update_ready.is_some() { None } else { self.update.clone().filter(|r| r.setup.is_some()) };
         // Sharecrab's window closes. The update card shows the download, then the new version's setup
         // shows the install on a card in the same place, closes this copy and starts the new one.
         self.update_downloading = true;
         self.update_hidden = false;
         hide(self.hwnd);
         self.open_update_window(cx);
-        std::thread::spawn(move || {
-            if let Some(r) = download {
-                match crate::updates::download(&r, &crate::updates::folder()) {
-                    // (While this copy still takes captures.)
-                    Ok(setup) => crate::updates::prepare(&setup),
-                    Err(e) => return shared.send(tasks::Event::UpdateFailed(format!("Couldn't download the update: {e}"))),
+        faults::spawn(Code::Update, move || {
+            match crate::updates::still_offered(&shared, &version) {
+                // (Offline: the person asked for it, and its file was checked.)
+                Ok(()) | Err(NotStarted::Unknown) => {}
+                // A newer one is there instead.
+                Err(NotStarted::Gone(Some(r))) => {
+                    version = r.version.clone();
+                    download = Some(*r);
                 }
+                Err(_) => return shared.send(Event::NoUpdate(GONE.into())),
+            }
+            if let Some(r) = download {
+                let Some(setup) = faults::attempt(Code::Download, || crate::updates::download(&r, &crate::updates::folder())) else { return };
+                // (While this copy still takes captures.)
+                crate::updates::prepare(&setup);
             }
             if let Ok(mut v) = dialogs::UPDATE_INSTALLING.lock() {
                 *v = Some(version.clone());
@@ -211,14 +277,16 @@ impl App {
             while crate::actions::at_work() {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            let Some(mut setup) = crate::updates::apply_pending(false) else {
-                return shared.send(tasks::Event::UpdateFailed("Couldn't start the update.".into()));
+            let mut setup = match crate::updates::apply_pending(&version, false) {
+                Ok(setup) => setup,
+                Err(NotStarted::Already) => return,
+                Err(_) => return faults::report(Code::Update, "It couldn't be started."),
             };
             // The setup closes this copy. When it ends before that, nothing was installed, and this copy
             // stays, with its window back.
-            let _ = setup.wait();
+            let how = setup.wait();
             crate::updates::stopped();
-            shared.send(tasks::Event::UpdateFailed("The update didn't go through. Sharecrab keeps the version it has.".into()));
+            faults::report_as(Code::Update, "", format!("the setup ended: {how:?}"));
         });
     }
 

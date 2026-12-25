@@ -2404,6 +2404,12 @@ unsafe fn open_about() {
     }
 }
 
+/// There is no update any more.
+pub fn no_update_notice() {
+    if UPDATE_BADGE.swap(false, Ordering::SeqCst) {
+        set_tray_tip(UPDATE_TIP, String::new());
+    }
+}
 
 /// Tell about a new version even while Sharecrab sits hidden in the tray (it starts that way
 /// with Windows): a Windows notification that opens About when clicked, and a dot on the tray

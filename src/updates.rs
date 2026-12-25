@@ -7,6 +7,7 @@
 //! when the person says so, or by itself with "Download updates automatically" on: the setup is downloaded in the background and checked against the release's SHA-256.
 //! It's installed only when the person chooses Install now (settings and pictures stay).
 
+use crate::faults::{self, Code};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -210,6 +211,11 @@ pub enum Found {
 }
 
 impl Found {
+    /// The version to update to.
+    fn offered(&self) -> Option<&str> {
+        if let Found::Newer(r) = self { Some(&r.version) } else { None }
+    }
+
     /// What it means, in words, for the About page (which version this is shows on the card above).
     pub fn note(&self) -> String {
         match self {
@@ -266,7 +272,7 @@ fn api_cache() -> PathBuf {
 }
 
 fn from_api(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Release>, Api> {
-    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=100");
     let cache: serde_json::Value = std::fs::read_to_string(api_cache()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let cached = (cache["url"].as_str() == Some(url.as_str())).then(|| (cache["etag"].as_str().unwrap_or(""), cache["body"].as_str().unwrap_or("")));
     let name = agent_name();
@@ -385,11 +391,14 @@ fn page_assets(html: &str, repo: &str, tag: &str) -> Vec<(String, String)> {
 /// their times, each release's page for whether it's a pre-release, and its file list.
 fn from_pages(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Release>, String> {
     let feed = get_text(agent, &format!("https://github.com/{repo}/releases.atom"))?;
-    for (tag, when, notes) in feed_entries(&feed).into_iter().take(10) {
+    let entries = feed_entries(&feed);
+    let mut tests = 0;
+    for (tag, when, notes) in entries.iter().take(10).cloned() {
         let page_url = format!("https://github.com/{repo}/releases/tag/{tag}");
         let page = get_text(agent, &page_url)?;
         let prerelease = page.contains(">Pre-release</span>");
         if prerelease && !pre {
+            tests += 1;
             continue;
         }
         let files = get_text(agent, &format!("https://github.com/{repo}/releases/expanded_assets/{tag}"))?;
@@ -399,6 +408,10 @@ fn from_pages(agent: &ureq::Agent, repo: &str, pre: bool) -> Result<Option<Relea
             continue;
         }
         return Ok(Some(Release { version: tag.trim_start_matches(['v', 'V']).to_string(), page: page_url, setup, checksum, notes, prerelease, published: when }));
+    }
+    // (The feed holds no more than ten: a release can be behind them.)
+    if tests >= 10 {
+        return Err("only test versions among the newest ten".into());
     }
     Ok(None)
 }
@@ -443,7 +456,11 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
     use crate::tasks::Event;
     let s = shared.settings();
     let opened = background && OPENED.swap(false, std::sync::atomic::Ordering::SeqCst);
-    match check(&s) {
+    let found = check(&s);
+    if let Ok(found) = &found {
+        drop_others(&folder(), found.offered());
+    }
+    match found {
         Ok(Found::Newer(r)) => {
             crate::applog::line(&format!("Update available: {} ({})", r.version, r.page));
             // Just opened: the question comes at once, and the download goes on meanwhile.
@@ -453,7 +470,7 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
             if background && (s.auto_download_update || s.auto_install_update) && can_self_update() && r.setup.is_some() {
                 // Already downloaded and checked this run: nothing to read or download again.
                 static READY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-                if READY.lock().ok().is_some_and(|v| v.as_deref() == Some(r.version.as_str())) && folder().join(setup_file(&r.version)).is_file() {
+                if READY.lock().ok().is_some_and(|v| v.as_deref() == Some(r.version.as_str())) && same_file(&r, &folder()) != Some(false) {
                     shared.send(Event::UpdateReady(Box::new(r)));
                     return;
                 }
@@ -467,7 +484,8 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
                         shared.send(Event::UpdateReady(Box::new(r)));
                         return;
                     }
-                    Err(e) => crate::applog::line(&format!("Update {} not downloaded: {e}", r.version)),
+                    // (By itself: the question about the update comes all the same.)
+                    Err(e) => faults::log(Code::Download, format!("{}: {e}", r.version)),
                 }
             }
             shared.send(Event::UpdateAvailable(Box::new(r)));
@@ -478,7 +496,7 @@ pub fn look(shared: &crate::tasks::Shared, background: bool) {
             }
             let note = found.note();
             crate::applog::line(&format!("Update check: {note}"));
-            shared.send(Event::UpdateStatus(note));
+            shared.send(Event::NoUpdate(note));
         }
         Err(e) => {
             crate::applog::line(&format!("Update check failed: {e}"));
@@ -533,7 +551,7 @@ pub fn start(shared: std::sync::Arc<crate::tasks::Shared>, shown: bool) {
         loop {
             let s = shared.settings();
             if (s.auto_check_update || s.auto_download_update || s.auto_install_update) && repository(&s).is_some() {
-                look(&shared, true);
+                faults::run(Code::Background, || look(&shared, true));
             }
             // At most one check a minute, however often the window opens (GitHub allows 60 an hour).
             std::thread::sleep(Duration::from_secs(60));
@@ -710,9 +728,10 @@ pub fn pending() -> Option<String> {
 /// Held while a downloaded setup is saved, chosen or started, and while older ones are deleted.
 static CHOOSING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Delete the downloaded setups of other releases than `version`: its setup is here now. (Windows
+/// Delete the downloaded setups of other releases than `version`: its setup is here now, or it's the only one
+/// that is still offered (none: a release can be taken back). (Windows
 /// keeps one that runs. Its fingerprint stays with it, and the next download tries again.)
-fn drop_others(dir: &Path, version: &str) {
+fn drop_others(dir: &Path, version: Option<&str>) {
     let _one = CHOOSING.lock();
     if STARTED.load(std::sync::atomic::Ordering::SeqCst) {
         return;
@@ -720,7 +739,7 @@ fn drop_others(dir: &Path, version: &str) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let setup = name.strip_suffix(".sha256").unwrap_or(&name);
-        if version_of(setup).is_none_or(|v| v == version) {
+        if version_of(setup).is_none_or(|v| Some(v.as_str()) == version) {
             continue;
         }
         let f = dir.join(setup);
@@ -785,20 +804,88 @@ pub fn preparing() -> bool {
     matches!(PREPARING.try_lock(), Err(std::sync::TryLockError::WouldBlock))
 }
 
-/// Start the waiting update, once: it closes this copy and starts the new one. None: there is none, or
-/// it couldn't start.
+/// Why no waiting update was started.
+pub enum NotStarted {
+    /// It isn't offered any more: its release was taken back. A newer one can be there instead.
+    Gone(Option<Box<Release>>),
+    /// It can't be known now if it's still offered.
+    Unknown,
+    /// Its setup runs already.
+    Already,
+    Failed,
+}
+
+/// The last question whether the waiting update is still offered: when, and the version that is.
+static ASKED: crate::locks::Mutex<Option<(std::time::Instant, Option<String>)>> = crate::locks::Mutex::new(None);
+
+/// A silent update that got no answer asks again only after a while.
+pub fn asked_a_moment_ago() -> bool {
+    ASKED.lock().is_ok_and(|a| a.as_ref().is_some_and(|(at, still)| still.is_none() && at.elapsed() < Duration::from_secs(600)))
+}
+
+/// GitHub has just said that it still offers this version.
+pub fn surely_offered(version: &str) -> bool {
+    ASKED.lock().is_ok_and(|a| a.as_ref().is_some_and(|(at, still)| still.as_deref() == Some(version) && at.elapsed() < Duration::from_secs(60)))
+}
+
+/// Ask GitHub if it still offers this version, and the very file that was downloaded: what it doesn't goes.
+pub fn still_offered(shared: &crate::tasks::Shared, version: &str) -> Result<(), NotStarted> {
+    let said = match check(&shared.settings()) {
+        Ok(found) => {
+            drop_others(&folder(), found.offered());
+            match found {
+                Found::Newer(r) => match same_file(&r, &folder()).filter(|_| r.version == version) {
+                    Some(true) => Ok(()),
+                    None if r.version == version => Err(NotStarted::Unknown),
+                    _ => Err(NotStarted::Gone(Some(Box::new(r)))),
+                },
+                _ => Err(NotStarted::Gone(None)),
+            }
+        }
+        Err(e) => {
+            faults::log(Code::Update, format!("is it still offered? {e}"));
+            Err(NotStarted::Unknown)
+        }
+    };
+    if let Ok(mut asked) = ASKED.lock() {
+        *asked = match &said {
+            Err(NotStarted::Gone(None)) => None,
+            said => Some((std::time::Instant::now(), said.is_ok().then(|| version.to_string()))),
+        };
+    }
+    said
+}
+
+/// The downloaded setup is the one that the release has now: a release can be made again under its old name. Else
+/// it's deleted. None: no answer.
+fn same_file(r: &Release, dir: &Path) -> Option<bool> {
+    let name = setup_file(&r.version);
+    let saved = dir.join(format!("{name}.sha256"));
+    let Some(here) = std::fs::read_to_string(&saved).ok().and_then(|t| expected_sha256(&t)).filter(|_| dir.join(&name).is_file()) else { return Some(false) };
+    let there = expected_sha256(&get_text(check_agent(), r.checksum.as_ref()?).ok()?)?;
+    if here == there {
+        return Some(true);
+    }
+    let _one = CHOOSING.lock();
+    // (Its fingerprint first: without it, nothing installs the setup.)
+    let _ = std::fs::remove_file(saved);
+    let _ = std::fs::remove_file(dir.join(name));
+    Some(false)
+}
+
+/// Start the waiting update to this version, once: it closes this copy and starts the new one.
 /// `silent`: installed by itself while in the tray; Sharecrab starts again in the tray.
-pub fn apply_pending(silent: bool) -> Option<std::process::Child> {
+pub fn apply_pending(version: &str, silent: bool) -> Result<std::process::Child, NotStarted> {
     if !can_self_update() {
-        return None;
+        return Err(NotStarted::Gone(None));
     }
     let _ready = PREPARING.lock();
     let _one = CHOOSING.lock();
-    let (v, f) = pending_in(&folder(), &shown_version())?;
     // "Install now" hides the window while its setup starts: that is no quiet moment for a second one.
-    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return None;
+    if started() {
+        return Err(NotStarted::Already);
     }
+    let (v, f) = pending_in(&folder(), &shown_version()).filter(|(v, _)| v == version).ok_or(NotStarted::Gone(None))?;
     let setup = crate::install::starts(&f).and_then(|mut cmd| {
         cmd.arg("--update");
         if silent {
@@ -811,7 +898,7 @@ pub fn apply_pending(silent: bool) -> Option<std::process::Child> {
         Ok(_) => format!("Update {v}: installing"),
         Err(e) => format!("Update {v}: couldn't start its setup: {e}"),
     });
-    setup.ok()
+    setup.map_err(|_| NotStarted::Failed)
 }
 
 /// The fingerprint in a .sha256 file: the first 64 hex digits ("HASH" or "HASH  name"), small letters.
@@ -884,8 +971,8 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
     let name = setup_file(&r.version);
     let (to, sum_file) = (dir.join(&name), dir.join(format!("{name}.sha256")));
     if let (Ok(b), Some(want)) = (std::fs::read(&to), std::fs::read_to_string(&sum_file).ok().and_then(|t| expected_sha256(&t))) {
-        if sha256_hex(&b) == want {
-            drop_others(dir, &r.version);
+        if sha256_hex(&b) == want && same_file(r, dir) == Some(true) {
+            drop_others(dir, Some(&r.version));
             return Ok(to);
         }
     }
@@ -925,10 +1012,14 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     {
         let _one = CHOOSING.lock();
-        std::fs::write(&to, &bytes).map_err(|e| e.to_string())?;
-        std::fs::write(&sum_file, sha256_hex(&bytes)).map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::write(&to, &bytes).and_then(|()| std::fs::write(&sum_file, got)) {
+            // Half of it is of no use.
+            let _ = std::fs::remove_file(&sum_file);
+            let _ = std::fs::remove_file(&to);
+            return Err(e.to_string());
+        }
     }
-    drop_others(dir, &r.version);
+    drop_others(dir, Some(&r.version));
     Ok(to)
 }
 
@@ -1078,6 +1169,40 @@ mod tests {
         put("0.1-beta4", b"MZ newer", &sha256_hex(b"MZ newer"));
         assert_eq!(pending_in(&d, "0.1-beta2").map(|(v, _)| v).as_deref(), Some("0.1-beta4"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A downloaded version whose release was taken back is never installed. Without an answer it stays.
+    #[test]
+    fn a_release_that_was_taken_back() {
+        let d = std::env::temp_dir().join(format!("sharecrab-upd-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&d).unwrap();
+        for v in ["9.1", "9.2"] {
+            std::fs::write(d.join(setup_file(v)), v).unwrap();
+            std::fs::write(d.join(format!("{}.sha256", setup_file(v))), sha256_hex(v.as_bytes())).unwrap();
+        }
+        let waits = || pending_in(&d, "9.0").map(|(v, _)| v);
+        let release = |v: &str| Release { version: v.into(), page: String::new(), setup: None, checksum: None, notes: String::new(), prerelease: false, published: String::new() };
+        assert_eq!(waits().as_deref(), Some("9.2"));
+        drop_others(&d, Found::Newer(release("9.1")).offered());
+        assert_eq!(waits().as_deref(), Some("9.1"), "9.2 was taken back");
+        drop_others(&d, Found::UpToDate { newest: "9.0".into(), this_one: true }.offered());
+        assert_eq!(waits(), None);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0, "with their fingerprints");
+        // Made again under the same name, with another file. (No answer: it stays, but isn't sure.)
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let sum = |port: u16| Release { checksum: Some(format!("http://127.0.0.1:{port}/sum")), ..release("9.1") };
+        let there = sum(server.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let mut asked = server.accept().unwrap().0;
+            let _ = asked.read(&mut [0; 2048]);
+            let _ = asked.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{}", sha256_hex(b"another")).as_bytes());
+        });
+        std::fs::write(d.join(setup_file("9.1")), "9.1").unwrap();
+        std::fs::write(d.join(format!("{}.sha256", setup_file("9.1"))), sha256_hex(b"9.1")).unwrap();
+        assert!(same_file(&sum(1), &d).is_none() && waits().is_some());
+        assert!(same_file(&there, &d) == Some(false) && waits().is_none());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// What comes from the internet is kept only when its fingerprint is the release's, and only when

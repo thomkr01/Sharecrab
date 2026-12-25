@@ -154,6 +154,8 @@ pub struct App {
     closing_videos: bool,
     update_checking: bool,
     update_downloading: bool,
+    /// GitHub is being asked if the waiting update is still offered.
+    update_asked: bool,
     /// When the logo on About was clicked: it plays one turn of the loading animation.
     /// Then when its turn ended: it fades back to the still logo.
     about_spin: Option<std::time::Instant>,

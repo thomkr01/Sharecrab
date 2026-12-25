@@ -172,6 +172,7 @@ impl App {
             moving: None,
             update_checking: false,
             update_downloading: false,
+            update_asked: false,
             about_spin: None,
             update_window: None,
             leaving: None,

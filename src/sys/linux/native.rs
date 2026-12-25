@@ -766,6 +766,12 @@ pub fn announce(title: &str, path: &str) {
     notice(title.into(), format!("{name}\nClick to open it."), None, move || tasks::open_path(&path));
 }
 
+/// There is no update any more.
+pub fn no_update_notice() {
+    if !std::mem::take(&mut *lock(&UPDATE_TIP)).is_empty() {
+        renew_tray();
+    }
+}
 
 pub fn update_notice(version: &str, ready: bool, say: bool) {
     *lock(&UPDATE_TIP) = traymenu::update_tip(version, ready);

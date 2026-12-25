@@ -66,16 +66,6 @@ impl App {
                         self.ask_to_move(cx);
                     }
                 }
-                Event::UpdateFailed(m) => {
-                    // The update card goes, and Sharecrab's window tells why.
-                    self.update_downloading = false;
-                    if let Ok(mut v) = dialogs::UPDATE_INSTALLING.lock() {
-                        *v = None;
-                    }
-                    self.update_hidden = true;
-                    self.bring_to_front(cx);
-                    self.toast(m, true)
-                }
                 Event::Status(m) => self.toast(m, false),
                 Event::PicturesRead(n, all) => {
                     self.read = (n, all);
@@ -282,6 +272,16 @@ impl App {
                 Event::UpdateStatus(note) => {
                     self.update_checking = false;
                     self.update_note = Some(note);
+                }
+                Event::NoUpdate(note) => {
+                    self.update_checking = false;
+                    (self.update_ready, self.update) = (None, None);
+                    crate::native::no_update_notice();
+                    if self.update_downloading {
+                        self.toast(note.clone(), true);
+                    }
+                    self.update_note = Some(note);
+                    self.update_ended(cx);
                 }
                 Event::UpdateAvailable(r) => {
                     // The hourly check finding the version already told about: nothing new to say
