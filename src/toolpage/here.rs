@@ -119,7 +119,9 @@ pub(super) fn borderless(page: &mut ToolPage, _: &Wake, cx: &mut Context<App>) -
 pub(super) fn shorten(page: &mut ToolPage, wake: &Wake, cx: &mut Context<App>) -> Div {
     let w = wake.clone();
     let shorten = act(cx, move |t| {
-        let (link, done, wake) = (t.here.link.trim().to_string(), t.done.clone(), w.clone());
+        let link = t.here.link.trim().to_string();
+        // (Another tool's work would lose its progress and its Cancel button.)
+        let Some(done) = t.busy(&w) else { return };
         faults::spawn(Code::Shorten, move || {
             let mut out = Outcome::default();
             match crate::extras::shorten(&link) {
@@ -132,14 +134,11 @@ pub(super) fn shorten(page: &mut ToolPage, wake: &Wake, cx: &mut Context<App>) -
                     out.error = Some(e);
                 }
             }
-            if let Ok(mut d) = done.lock() {
-                *d = out;
-            }
-            wake.wake();
+            done.with(out);
         });
     });
     let link = field("link", page.here.link.clone(), put(cx, |t, v| t.here.link = v)).hint("https://\u{2026}").width(380.0);
-    card().child(wrap().child(link).child(btn("Shorten").enabled(page.here.link.trim().starts_with("http")).click(shorten)))
+    card().child(wrap().child(link).child(btn("Shorten").enabled(page.here.link.trim().starts_with("http") && !page.works()).click(shorten)))
 }
 
 /// One place of the network monitor: how it answers, and the last two minutes.

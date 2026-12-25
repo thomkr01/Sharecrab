@@ -287,6 +287,11 @@ impl ToolPage {
         self.picking = Some(Picking { tool: self.tool, filter: String::new(), chosen: Vec::new() });
     }
 
+    /// Whether a tool works now, also one that isn't shown.
+    fn works(&self) -> bool {
+        self.done.lock().is_ok_and(|d| d.running)
+    }
+
     /// Work begins, unless other work still runs. However it ends, the page is free again.
     fn busy(&self, wake: &Wake) -> Option<Free> {
         let mut d = self.done.lock().ok().filter(|d| !d.running)?;
@@ -400,14 +405,17 @@ mod tests {
     use super::*;
     use image::RgbaImage;
 
-    /// One that broke off frees the page too.
+    /// Only one works at a time: a second one would take the first one's progress and its Cancel button.
     #[test]
-    fn a_tool_that_broke_off_frees_the_page() {
+    fn one_after_the_other() {
         let (t, w) = (ToolPage::default(), Wake::default());
         let first = t.busy(&w).unwrap();
-        assert!(t.busy(&w).is_none());
-        drop(first);
-        assert!(t.busy(&w).is_some());
+        assert!(t.works() && t.busy(&w).is_none());
+        first.with(Outcome { text: "made".into(), ..Default::default() });
+        assert!(!t.works() && t.done.lock().unwrap().text == "made");
+        // One that broke off frees the page too.
+        drop(t.busy(&w).unwrap());
+        assert!(!t.works());
     }
 
     /// Run works on its own thread and leaves the new picture beside the original.
