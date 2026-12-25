@@ -33,13 +33,13 @@ impl App {
             .child({
                 let when = s.update_when();
                 let pick = App::put(cx, |s, k: usize| s.set_update_when(k));
-                card("\u{E896}", "When an update is found", UPDATE_WHEN_TEXT[when], dropdown("update-when", settings::UPDATE_WHEN, Some(when), pick).width(250.0))
+                card("\u{E896}", crate::sys::Depends::UpdateFound.name(), UPDATE_WHEN_TEXT[when], dropdown("update-when", settings::UPDATE_WHEN, Some(when), pick).width(250.0))
             })
             .child(toggle(
                 cx,
                 "test-versions",
                 "\u{E945}",
-                "Take test versions too",
+                crate::sys::Depends::TestVersions.name(),
                 "Versions tried out before a release: new things arrive early, and so may bugs. With this off, only releases are downloaded.",
                 s.check_prerelease,
                 |s, v| s.check_prerelease = v,
@@ -124,6 +124,6 @@ impl App {
             }))
         }
         .enabled(!busy);
-        card("\u{E895}", "Updates", &status, button)
+        card("\u{E895}", crate::sys::Depends::Updates.name(), &status, button)
     }
 }

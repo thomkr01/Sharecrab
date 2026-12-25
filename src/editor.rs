@@ -1825,7 +1825,7 @@ impl Editor {
             .children(self.source.is_some().then(|| btn("Save as new picture").tip("Ctrl+Shift+S").click(Self::say(cx, |e| Outcome::SaveCopy(e.finish())))))
             .child(btn("Copy").tip("Ctrl+C").click(Self::say(cx, |e| Outcome::Copy(e.finish()))))
             .child(btn("Upload").click(Self::say(cx, |e| Outcome::Upload(e.finish()))))
-            .children(crate::sys::shows("Pin to screen").then(|| btn("Pin to screen").click(Self::say(cx, |e| Outcome::Pin(e.finish())))))
+            .children(crate::sys::can_have(crate::sys::Depends::Pin).then(|| btn(crate::sys::Depends::Pin.name()).click(Self::say(cx, |e| Outcome::Pin(e.finish())))))
             .child(btn("Close").tip("Ctrl+W").click(Self::say(cx, |_| Outcome::Close)))
             .child(weak(format!("{} × {}", self.base.width(), self.base.height())))
             .children(sel)

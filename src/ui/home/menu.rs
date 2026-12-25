@@ -118,7 +118,7 @@ impl App {
             .child(check("thumbnail", s.save_thumbnail, "Save a thumbnail too, width", App::put(cx, |s, v| s.save_thumbnail = v)))
             .child(num("thumbnail-width", s.thumbnail_width as f64, 16.0..=4000.0, App::put(cx, |s, v| s.thumbnail_width = v as u32)).suffix(" px").enabled(s.save_thumbnail).boxed());
         vec![
-            box_line(cx, "Show the quick task menu (choose each time)", s.quick_task_menu, |s, v| s.quick_task_menu = v),
+            box_line(cx, crate::sys::Depends::QuickTaskMenu.name(), s.quick_task_menu, |s, v| s.quick_task_menu = v),
             box_line(cx, "Show the after-capture window", s.after_capture_window, |s, v| s.after_capture_window = v),
             box_line(cx, "Beautify", s.beautify_image, |s, v| s.beautify_image = v),
             box_line(cx, "Add image effect", s.add_effects, |s, v| s.add_effects = v),
@@ -132,8 +132,8 @@ impl App {
             Mi::Any(thumbnail.into_any_element()),
             box_line(cx, "Save with a \"Save as\" dialog", s.save_as_dialog, |s, v| s.save_as_dialog = v),
             box_line(cx, "Open in image editor", s.open_editor, |s, v| s.open_editor = v),
-            box_line(cx, "Pin to screen", s.pin_to_screen, |s, v| s.pin_to_screen = v),
-            box_line(cx, "Print", s.print_image, |s, v| s.print_image = v),
+            box_line(cx, crate::sys::Depends::Pin.name(), s.pin_to_screen, |s, v| s.pin_to_screen = v),
+            box_line(cx, crate::sys::Depends::Print.name(), s.print_image, |s, v| s.print_image = v),
             box_line(cx, "Run other programs (actions)", s.run_actions, |s, v| s.run_actions = v),
             box_line(cx, "Copy folder path to clipboard", s.copy_folder_path, |s, v| s.copy_folder_path = v),
             box_line(cx, "Analyse the picture (AI)", s.analyze_image, |s, v| s.analyze_image = v),
@@ -261,7 +261,7 @@ impl App {
         if windows.is_empty() {
             windows.push(Mi::Head("No windows".into()));
         }
-        if crate::sys::shows("Window") {
+        if crate::sys::can_have(crate::sys::Depends::WindowList) {
             out.push(sub("🗔  Window", windows));
         }
         let auto = if self.auto_capture { "⏹  Stop auto capture" } else { "\u{E823}  Auto capture" };

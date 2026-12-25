@@ -142,7 +142,7 @@ fn with_glass(file: &Value, g: Glass) -> Value {
 impl App {
     /// Glass on or off, and all that belongs to it.
     pub(super) fn glass_card(&mut self, s: &Settings, window: &Window, cx: &mut Context<Self>) -> Div {
-        if !crate::sys::shows("Glass effect") {
+        if !crate::sys::can_have(crate::sys::Depends::GlassEffect) {
             return div();
         }
         let failed = match self.glass.as_ref().map(|g| g.state()) {
@@ -156,7 +156,7 @@ impl App {
             Some(_) => small("Not available").into_any_element(),
             None => switch("glass", s.glass, App::put(cx, |s, v| s.glass = v)).into_any_element(),
         };
-        let top = row().gap(px(SPACE_XXL)).child(card_head("\u{E727}", "Glass effect", &says)).child(row().flex_none().child(right));
+        let top = row().gap(px(SPACE_XXL)).child(card_head("\u{E727}", crate::sys::Depends::GlassEffect.name(), &says)).child(row().flex_none().child(right));
         let body = on.then(|| {
             let g = glass::in_use(s);
             let only = with_theme(theme(), |t| t.only);
@@ -180,7 +180,7 @@ impl App {
                 .child(line("Light or dark", tones.into_any_element()))
                 .child(line("Opacity", side(opacity(&g, solid)).into_any_element()))
         });
-        setsearch::setting("Glass effect", &says, card_box().child(top).children(body))
+        setsearch::setting(crate::sys::Depends::GlassEffect.name(), &says, card_box().child(top).children(body))
     }
 
     /// The ready-made glasses, the kept own ones, and a new one.

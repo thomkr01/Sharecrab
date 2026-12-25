@@ -12,6 +12,9 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use self::linux::*;
 
+mod depends;
+pub use depends::{shows, Depends};
+
 /// Why there are no hotkeys, and the commands to bind keys to instead, each with what it does.
 pub type KeyCommands = (&'static str, Vec<(&'static str, &'static str)>);
 

@@ -546,8 +546,8 @@ impl Steps {
             effects: s.add_effects,
             annotate: s.open_editor,
             copy_image: s.copy_image,
-            pin: s.pin_to_screen && crate::sys::shows("Pin to screen"),
-            print: s.print_image && crate::sys::shows("Print"),
+            pin: s.pin_to_screen && crate::sys::can_have(crate::sys::Depends::Pin),
+            print: s.print_image && crate::sys::can_have(crate::sys::Depends::Print),
             save: s.save_image,
             save_dialog: s.save_image && s.save_as_dialog,
             thumbnail: s.save_thumbnail,
@@ -572,8 +572,8 @@ impl Steps {
             ("Add image effect", &mut self.effects),
             ("Open in image editor", &mut self.annotate),
             ("Copy image to clipboard", &mut self.copy_image),
-            ("Pin to screen", &mut self.pin),
-            ("Print", &mut self.print),
+            (crate::sys::Depends::Pin.name(), &mut self.pin),
+            (crate::sys::Depends::Print.name(), &mut self.print),
             ("Save image to file", &mut self.save),
             ("Save with a \"Save as\" dialog", &mut self.save_dialog),
             ("Save a thumbnail too", &mut self.thumbnail),
@@ -1772,7 +1772,7 @@ mod tests {
             flip(&mut t);
             assert_ne!(Steps::from(&t), base, "each switch reaches its step");
         }
-        assert_eq!(Steps::from(&Settings { print_image: true, ..Default::default() }).print, crate::sys::shows("Print"), "only where it can print");
+        assert_eq!(Steps::from(&Settings { print_image: true, ..Default::default() }).print, crate::sys::can_have(crate::sys::Depends::Print), "only where it can print");
         let mut st = base.clone();
         assert_eq!(st.rows().len(), 20);
         let quick = quick_tasks();

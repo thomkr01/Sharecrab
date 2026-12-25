@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn pings() {
         // Not every Linux lets a program ping, and then the tool isn't shown.
-        if !crate::sys::shows("Network monitor") {
+        if !crate::sys::can_have(crate::sys::Depends::NetworkMonitor) {
             return;
         }
         let me = super::ping("127.0.0.1");

@@ -54,7 +54,7 @@ pub fn no_hotkeys() -> Option<&'static str> {
     None
 }
 
-/// Whether a setting, a step or a tool with this name works here.
-pub fn shows(_: &str) -> bool {
+/// Windows has them all.
+pub fn can_have(_: super::Depends) -> bool {
     true
 }

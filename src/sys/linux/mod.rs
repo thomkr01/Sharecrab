@@ -46,7 +46,7 @@ pub mod webm;
 pub mod window;
 pub mod words;
 
-use super::offers;
+use super::{offers, Depends};
 use crate::action::{Action, Needs};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -161,42 +161,36 @@ pub fn look_for_hotkeys() -> u8 {
     now
 }
 
-/// The settings, steps and tools that don't work here (yet): they are left out everywhere.
-const LEFT_OUT: &[&str] = &[
-    // The text reader knows all its letters at once: there is no language to choose.
-    "Language",
-    // Not made yet for recordings.
-    "HDR screens",
-    // There is one kind of video here: no H.265 to choose.
-    #[cfg(not(feature = "hevc"))]
-    "Video",
-    // Sharecrab makes AV1 itself.
-    "ffmpeg",
-    // The model that removes a background runs on the processor.
-    "Use the graphics card",
-];
-
-/// Whether a setting, a step or a tool with this name works here.
-pub fn shows(name: &str) -> bool {
-    match name {
-        words::STARTS => autostart::can(),
+/// Whether this desktop can have it: what it can't isn't shown anywhere.
+pub fn can_have(what: Depends) -> bool {
+    use sharecrab_linux::{around, Can};
+    match what {
+        // The text reader knows all its letters at once: there is no language to choose.
+        Depends::TextLanguage => false,
+        // Not made yet for recordings.
+        Depends::HdrScreens => false,
+        // Without H.265 there is one kind of video here.
+        Depends::VideoKind => cfg!(feature = "hevc"),
+        // Sharecrab makes AV1 itself.
+        Depends::Ffmpeg => false,
+        // The model that removes a background runs on the processor.
+        Depends::BackgroundOnCard => false,
+        Depends::StartsWithSystem => autostart::can(),
         // A distribution brings the updates of the copy that it packed.
-        "Take test versions too" | "Updates" | "When an update is found" => !install::is_packed(),
+        Depends::TestVersions | Depends::Updates | Depends::UpdateFound => !install::is_packed(),
         // (A desktop that is filmed gives its pointer too.)
-        "Show the mouse pointer" => film::can(),
-        "Highlight the mouse pointer" => sharecrab_linux::film::can_point() == sharecrab_linux::Can::Yes,
-        "Network monitor" => ping::can(),
-        "Print" => opener::can_print(),
-        "Capture windows see-through, with their shadow" => composited(),
-        "Window" | "Window inspector" | "Never take me out of fullscreen games" => sharecrab_linux::around::can() == sharecrab_linux::Can::Yes,
-        "Pin to screen" => offers(Action::PinRegion),
-        "Scrolling capture" => scrollui::scrolls(),
-        "Actions toolbar" | "Buttons on the toolbar" => offers(Action::ActionsToolbar),
-        "Recording bar" => over::can(),
-        "Glass effect" => glass::missing().is_none(),
-        "Borderless windows" => offers(Action::BorderlessPicker),
-        "Show the quick task menu (choose each time)" => over::can(),
-        _ => !LEFT_OUT.contains(&name),
+        Depends::ShowPointer => film::can(),
+        Depends::HighlightPointer => sharecrab_linux::film::can_point() == Can::Yes,
+        Depends::NetworkMonitor => ping::can(),
+        Depends::Print => opener::can_print(),
+        Depends::SeeThroughWindows => composited(),
+        Depends::WindowList | Depends::WindowInspector | Depends::KeepFullscreen => around::can() == Can::Yes,
+        Depends::Pin => offers(Action::PinRegion),
+        Depends::ScrollingCapture => scrollui::scrolls(),
+        Depends::ActionsToolbar | Depends::ToolbarButtons => offers(Action::ActionsToolbar),
+        Depends::RecordingBar | Depends::QuickTaskMenu => over::can(),
+        Depends::GlassEffect => glass::missing().is_none(),
+        Depends::BorderlessWindows => offers(Action::BorderlessPicker),
     }
 }
 

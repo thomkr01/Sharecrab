@@ -46,12 +46,12 @@ pub(super) fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {
     });
     div()
         .children(sees)
-        .child(toggle(cx, "show-cursor", "\u{E962}", "Show the mouse pointer", "In screenshots.", s.show_cursor, |s, v| s.show_cursor = v))
+        .child(toggle(cx, "show-cursor", "\u{E962}", crate::sys::Depends::ShowPointer.name(), "In screenshots.", s.show_cursor, |s, v| s.show_cursor = v))
         .child(toggle(
             cx,
             "stay-fullscreen",
             "\u{E740}",
-            "Never take me out of fullscreen games",
+            crate::sys::Depends::KeepFullscreen.name(),
             words::IN_GAMES,
             s.never_leave_fullscreen,
             |s, v| s.never_leave_fullscreen = v,
@@ -61,7 +61,7 @@ pub(super) fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {
             cx,
             "see-through",
             "\u{E73F}",
-            "Capture windows see-through, with their shadow",
+            crate::sys::Depends::SeeThroughWindows.name(),
             "Active-window captures keep round corners see-through and the shadow around them (PNG). A plain backdrop shows behind the window a moment while it's taken.",
             s.window_transparent,
             |s, v| s.window_transparent = v,
@@ -70,7 +70,7 @@ pub(super) fn capture_part(s: &Settings, cx: &mut Context<App>) -> Div {
         .children(place)
         .child(card(
             "\u{E8FD}",
-            "Scrolling capture",
+            crate::sys::Depends::ScrollingCapture.name(),
             "Who scrolls the page; its bar can switch either way while it runs.",
             row().child(pick(cx, "Sharecrab scrolls", !s.scroll_yourself, |s| s.scroll_yourself = false)).child(pick(cx, "I scroll myself", s.scroll_yourself, |s| s.scroll_yourself = true)),
         ))
@@ -284,7 +284,7 @@ impl App {
                 let search = format!("Read and kept on this PC, with the title of a new capture's window. Nothing is sent.{read}");
                 let scale = num("ocr-scale", s.ocr_scale as f64, 1.0..=4.0, App::put(cx, |s, v: f64| s.ocr_scale = v as f32)).step(0.5).suffix("×");
                 div()
-                    .child(card("\u{E8D2}", "Language", words::OWN_LANGUAGE, field("ocr-language", s.ocr_language.clone(), App::put(cx, |s, v| s.ocr_language = v)).width(90.0)))
+                    .child(card("\u{E8D2}", crate::sys::Depends::TextLanguage.name(), words::OWN_LANGUAGE, field("ocr-language", s.ocr_language.clone(), App::put(cx, |s, v| s.ocr_language = v)).width(90.0)))
                     .child(card("\u{E71E}", "Enlarge first", "Small text is read better from a bigger picture.", side(scale)))
                     .child(toggle(cx, "ocr-one-line", "\u{E8FD}", "Put all text on one line", "Lines joined with spaces.", s.ocr_single_line, |s, v| s.ocr_single_line = v))
                     .child(toggle(cx, "ocr-copy", "\u{E8C8}", "Copy the text right away", "Straight to the clipboard when it's read.", s.ocr_auto_copy, |s, v| s.ocr_auto_copy = v))

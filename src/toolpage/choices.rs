@@ -215,7 +215,7 @@ pub(super) fn windows(page: &mut ToolPage, _: &Settings, cx: &Context<App>) -> D
 }
 
 pub(super) fn model(page: &mut ToolPage, s: &Settings, cx: &Context<App>) -> Div {
-    const GPU: &str = "Use the graphics card";
+    const GPU: &str = crate::sys::Depends::BackgroundOnCard.name();
     page.with.model = (s.bg_model.trim().to_string(), s.bg_gpu);
     let choose = App::on(cx, |_, _, cx| ask(cx, || rfd::FileDialog::new().add_filter("Model", &crate::sys::files::kinds(&["onnx"])).pick_file(), |app, f, cx| app.edit(cx, |s| s.bg_model = f.display().to_string())));
     let model = wrap()

@@ -74,8 +74,8 @@ impl App {
                     div().w(gpui::relative(0.5)).child(check(a.label(), s.toolbar_actions.contains(&a), a.label(), set))
                 });
                 div()
-                    .child(card("\u{E90F}", "Actions toolbar", "A small bar of buttons that stays on top; drag it by its dots, right-click closes it.", btn(if crate::native::toolbar_open() { "Hide it" } else { "Show it" }).click(show)))
-                    .child(card_below("\u{E700}", "Buttons on the toolbar", "Changes show the next time the toolbar opens.", div().flex().flex_wrap().gap_y(px(SPACE_XS)).children(ticks)))
+                    .child(card("\u{E90F}", crate::sys::Depends::ActionsToolbar.name(), "A small bar of buttons that stays on top; drag it by its dots, right-click closes it.", btn(if crate::native::toolbar_open() { "Hide it" } else { "Show it" }).click(show)))
+                    .child(card_below("\u{E700}", crate::sys::Depends::ToolbarButtons.name(), "Changes show the next time the toolbar opens.", div().flex().flex_wrap().gap_y(px(SPACE_XS)).children(ticks)))
             }
             5 => self.backup_part(s, cx),
             _ => {
@@ -135,7 +135,7 @@ impl App {
                     .child(card_switch("viewer", "\u{E8B9}", "Use the built-in viewer", help, s.internal_viewer, viewer))
                     .children(guide)
                     .child(rule().my(px(SPACE_M)))
-                    .child(card_switch("autostart", "\u{E7E8}", words::STARTS, words::STARTS_HOW, crate::autostart::is_enabled(), starts))
+                    .child(card_switch("autostart", "\u{E7E8}", crate::sys::Depends::StartsWithSystem.name(), words::STARTS_HOW, crate::autostart::is_enabled(), starts))
                     .child(toggle(cx, "start-in-tray", "\u{E921}", words::START_HIDDEN, words::STARTS_IN_TRAY, s.start_in_tray, |s, v| s.start_in_tray = v))
             })
             .child(toggle(

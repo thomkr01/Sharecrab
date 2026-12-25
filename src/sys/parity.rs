@@ -1,38 +1,10 @@
 //! Every system gets the same Sharecrab. These tests fail when a part of it is left out on one system,
 //! or written for one system only, without a reason in the lists here.
 
+use super::Depends;
 use crate::action::{Action, Needs};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-/// Why Linux leaves out these settings, steps and tools (`sys::shows`).
-const LEFT_OUT: &[(&str, &str)] = &[
-    ("Language", "the text reader there knows the letters of all its languages at once"),
-    ("HDR screens", "no desktop gives a program the full light of an HDR screen"),
-    ("Video", "H.265 is off in every release, so there is one kind of video to record"),
-    ("ffmpeg", "Sharecrab makes AV1 itself there"),
-    ("Use the graphics card", "the model for backgrounds runs on the processor there"),
-    ("Start when you sign in", "a copy that isn't installed can't be started by the desktop"),
-    ("Take test versions too", "a distribution updates the copy that it packed"),
-    ("Updates", "a distribution updates the copy that it packed"),
-    ("When an update is found", "a distribution updates the copy that it packed"),
-    ("Show the mouse pointer", "there are no recordings on a desktop that lets nobody film its screens"),
-    ("Highlight the mouse pointer", "not every desktop tells where the pointer is"),
-    ("Network monitor", "a system can forbid programs to ping"),
-    ("Print", "there is no printing without a print service"),
-    ("Capture windows see-through, with their shadow", "it needs a compositor on X11, and Wayland lets no program do it"),
-    ("Window", "GNOME on Wayland tells which windows there are only through Sharecrab's extension, which the person switches on"),
-    ("Window inspector", "GNOME on Wayland tells it only through that extension"),
-    ("Never take me out of fullscreen games", "GNOME on Wayland tells what is in front only through that extension"),
-    ("Pin to screen", "a Wayland desktop with neither layers nor an X server lets no window lie over the others"),
-    ("Scrolling capture", "not every desktop lets a program see and turn the page"),
-    ("Actions toolbar", "a Wayland desktop with neither layers nor an X server lets no window lie over the others"),
-    ("Buttons on the toolbar", "a Wayland desktop with neither layers nor an X server lets no window lie over the others"),
-    ("Recording bar", "a Wayland desktop with neither layers nor an X server lets no window lie over the others"),
-    ("Show the quick task menu (choose each time)", "a Wayland desktop with neither layers nor an X server lets no window lie over the others"),
-    ("Glass effect", "a desktop must show or blur what is behind a window"),
-    ("Borderless windows", "only X11 lets a program change the windows of others"),
-];
 
 /// Why Linux leaves out an action that needs this on some desktops (`sys::offers`).
 fn why_not_offered(needs: Needs) -> Option<&'static str> {
@@ -167,14 +139,26 @@ fn texts(line: &str) -> Vec<String> {
 
 #[test]
 fn what_is_left_out_has_a_reason() {
-    let named: Vec<String> = sources().iter().flat_map(|(_, text)| text.lines().flat_map(texts).collect::<Vec<_>>()).collect();
-    let mut without: Vec<_> = named.iter().filter(|name| !super::shows(name) && !LEFT_OUT.iter().any(|(known, _)| known == name)).collect();
-    without.dedup();
-    assert!(without.is_empty(), "left out here without a reason: {without:?}");
-    let old: Vec<_> = LEFT_OUT.iter().filter(|(known, _)| *known != "Start when you sign in" && !named.iter().any(|name| name == known)).collect();
-    assert!(old.is_empty(), "nothing has these names: {old:?}");
     let without: Vec<_> = Action::ALL.iter().filter(|a| !super::offers(**a) && why_not_offered(a.info().needs).is_none()).collect();
     assert!(without.is_empty(), "not offered here without a reason: {without:?}");
+}
+
+/// A card or a menu line that not every desktop has takes its name from the table: with another
+/// name it would be shown everywhere.
+#[test]
+fn what_depends_on_the_desktop_is_named_once() {
+    let shown = ["card(", "card_below(", "card_switch(", "toggle(", "box_line(", "heading(", "does(", "label: ", "SettingsPart {"];
+    let mut typed = Vec::new();
+    for (file, text) in sources() {
+        let lines: Vec<_> = text.lines().collect();
+        // (The name can stand on a line of its own below the call.)
+        for line in (0..lines.len()).filter(|&i| lines[i.saturating_sub(2)..=i].iter().any(|line| shown.iter().any(|s| line.contains(s)))).map(|i| lines[i]) {
+            typed.extend(Depends::ALL.iter().filter(|d| texts(line).iter().any(|t| t == d.name())).map(|d| format!("{file}: {d:?}")));
+        }
+    }
+    assert!(typed.is_empty(), "use Depends::..name() for these: {typed:?}");
+    let unused: Vec<_> = Depends::ALL.iter().filter(|d| !sources().iter().any(|(_, text)| text.contains(&format!("Depends::{d:?}")))).collect();
+    assert!(unused.is_empty(), "nothing is shown by these names: {unused:?}");
 }
 
 #[test]

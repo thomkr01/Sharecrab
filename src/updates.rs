@@ -512,7 +512,7 @@ pub fn check_now() {
 pub fn start(shared: std::sync::Arc<crate::tasks::Shared>, shown: bool) {
     // The builder's test copy (DevSharecrab) never checks by itself: its update window would
     // pop up beside the installed Sharecrab's.
-    if cfg!(debug_assertions) || !crate::sys::shows("Updates") {
+    if cfg!(debug_assertions) || !crate::sys::can_have(crate::sys::Depends::Updates) {
         return;
     }
     if shown {

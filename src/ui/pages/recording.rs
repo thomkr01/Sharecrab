@@ -72,16 +72,16 @@ pub(super) fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut C
     let hdr_mode = dropdown("hdr", hdr.iter().map(|m| m.label()), hdr.iter().position(|m| *m == s.hdr_mode), App::put(cx, move |s, i: usize| s.hdr_mode = hdr[i])).width(200.0);
     div()
         // (With one kind there's nothing to choose.)
-        .when(settings::RECORDS.len() > 1, |d| d.child(card("\u{E714}", "Video", &codec_sub, codec)))
+        .when(settings::RECORDS.len() > 1, |d| d.child(card("\u{E714}", crate::sys::Depends::VideoKind.name(), &codec_sub, codec)))
         .child(card("\u{E916}", "Frame rate", &rate_sub, rates))
         .child(video_quality(s, cx))
         .child(heading("While recording"))
-        .child(toggle(cx, "record-cursor", "\u{E962}", "Show the mouse pointer", "In recordings.", s.record_cursor, |s, v| s.record_cursor = v))
-        .child(toggle(cx, "record-highlight", "\u{E7B3}", "Highlight the mouse pointer", crate::sys::words::RECORDING_RING, s.record_highlight, |s, v| s.record_highlight = v))
-        .child(toggle(cx, "record-bar", "\u{E769}", "Recording bar", crate::sys::words::RECORDING_BAR, s.record_bar, |s, v| s.record_bar = v))
+        .child(toggle(cx, "record-cursor", "\u{E962}", crate::sys::Depends::ShowPointer.name(), "In recordings.", s.record_cursor, |s, v| s.record_cursor = v))
+        .child(toggle(cx, "record-highlight", "\u{E7B3}", crate::sys::Depends::HighlightPointer.name(), crate::sys::words::RECORDING_RING, s.record_highlight, |s, v| s.record_highlight = v))
+        .child(toggle(cx, "record-bar", "\u{E769}", crate::sys::Depends::RecordingBar.name(), crate::sys::words::RECORDING_BAR, s.record_bar, |s, v| s.record_bar = v))
         .child(card("\u{E916}", "Start after", "A countdown before recording starts.", delay.boxed()))
         .child(card("\u{E71A}", "Stop by itself after", "Recordings end on their own after this long.", length.boxed()))
-        .child(card("\u{E706}", "HDR screens", "How an HDR screen's highlights become a normal video's colours.", hdr_mode))
+        .child(card("\u{E706}", crate::sys::Depends::HdrScreens.name(), "How an HDR screen's highlights become a normal video's colours.", hdr_mode))
         .child(toggle(cx, "exact-copy", "\u{E91B}", "Exact copy", "Also keep each recording as an animated .webp beside it, every pixel 0 of 255 off (no sound; not for fullscreen games).", s.exact_copy, |s, v| s.exact_copy = v))
         .child(heading("Replay"))
         .child(replay_cards(s, cx))
@@ -92,7 +92,7 @@ pub(super) fn recording_part(s: &Settings, wake: &crate::icons::Wake, cx: &mut C
         .child(heading("GIF"))
         .child(gif_cards(s, cx))
         // (Its heading stands over this one card.)
-        .when(crate::sys::shows("ffmpeg"), |d| d.child(heading("Video converter")).child(card("\u{E8B7}", "ffmpeg", &ff_sub, ffmpeg)))
+        .when(crate::sys::can_have(crate::sys::Depends::Ffmpeg), |d| d.child(heading("Video converter")).child(card("\u{E8B7}", crate::sys::Depends::Ffmpeg.name(), &ff_sub, ffmpeg)))
 }
 
 /// The last seconds of the main screen, kept to save them afterwards.

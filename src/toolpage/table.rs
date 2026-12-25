@@ -4,6 +4,7 @@
 use super::choices::{self, Choices};
 use super::work::{self, Job};
 use super::{here, Outcome, ToolPage};
+use crate::sys::Depends;
 use crate::imgtools as it;
 use crate::settings::Settings;
 use crate::ui::App;
@@ -247,7 +248,7 @@ tools! {
         saves: Saves::Nothing,
     }
     Window {
-        label: "Window inspector",
+        label: Depends::WindowInspector.name(),
         about: "Shows the facts of a window.",
         takes: Takes::Nothing,
         choices: Cards::One("What to look at", "One window, or all of them.", choices::windows),
@@ -263,7 +264,7 @@ tools! {
         saves: Saves::Files,
     }
     Network {
-        label: "Network monitor",
+        label: Depends::NetworkMonitor.name(),
         about: "Watches how your network answers.",
         takes: Takes::Nothing,
         choices: Cards::None,
@@ -295,7 +296,7 @@ tools! {
         saves: Saves::One("converted", Ending::Chosen(|c| c.video_format().ext())),
     }
     Borderless {
-        label: "Borderless windows",
+        label: Depends::BorderlessWindows.name(),
         about: "Takes the title bar and edges off a window.",
         takes: Takes::Nothing,
         choices: Cards::None,

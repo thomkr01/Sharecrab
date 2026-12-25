@@ -358,7 +358,7 @@ impl App {
             Mi::Line,
             does("Copy image", |app, it, cx| app.copy_picture(Path::new(&it.path), cx)).enabled(picture),
             does("Edit in image editor", |app, it, cx| app.open_editor_file(Path::new(&it.path), cx)).enabled(picture),
-            does("Pin to screen", |app, it, cx| app.pin_file(Path::new(&it.path), cx)).enabled(picture),
+            does(crate::sys::Depends::Pin.name(), |app, it, cx| app.pin_file(Path::new(&it.path), cx)).enabled(picture),
             does("Show link as QR code", |app, it, cx| app.show_qr(QrView::new(it.url.clone(), false), cx)).enabled(online),
             does("Read text (OCR)", |app, it, cx| app.ocr_file(Path::new(&it.path), cx)).enabled(picture),
             if crate::sys::shows(crate::toolpage::Tool::VideoConvert.label()) {
