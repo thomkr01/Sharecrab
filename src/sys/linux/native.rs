@@ -502,7 +502,12 @@ fn listen_again(moved: bool) {
             })
             .filter_map(|hk| Some((hk, Key { id: id_of(hk), about: hk.action.label().into(), press: press_of(hk)? })))
             .collect();
-        if wanted.is_empty() || !running() {
+        if !running() {
+            return;
+        }
+        if wanted.is_empty() {
+            lock(&PROBLEMS).clear();
+            shared.send(Event::HotkeyProblems(Vec::new()));
             return;
         }
         let asked: Vec<Key> = wanted.iter().map(|w| w.1.clone()).collect();
