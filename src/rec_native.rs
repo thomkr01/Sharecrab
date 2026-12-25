@@ -3963,15 +3963,13 @@ impl Direct {
 
 /// A recording goes on until it's stopped. One that is stopped at once still gets its first picture, if
 /// that comes within a second.
-#[cfg(windows)]
-fn goes_on(stop: &AtomicBool, taken: bool, begun: Instant) -> bool {
+pub fn goes_on(stop: &AtomicBool, taken: bool, begun: Instant) -> bool {
     !stop.load(Ordering::SeqCst) || (!taken && begun.elapsed() < Duration::from_secs(1))
 }
 
 /// A pause holds the pictures back, also once the recording is stopped: what's on the screen then was not to
 /// be recorded. Only one that's stopped at once still takes its first picture.
-#[cfg(windows)]
-fn held(clock: &RecClock, stop: &AtomicBool, taken: bool) -> bool {
+pub fn held(clock: &RecClock, stop: &AtomicBool, taken: bool) -> bool {
     clock.paused() && (taken || !stop.load(Ordering::SeqCst))
 }
 

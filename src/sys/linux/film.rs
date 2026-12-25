@@ -3,7 +3,7 @@
 use super::capture::Plane;
 use crate::capture::Rect;
 use crate::clock::RecClock;
-use crate::rec_native::{Extras, Frame, Pace, QUEUE, REFRESH_AT_LEAST};
+use crate::rec_native::{goes_on, held, Extras, Frame, Pace, QUEUE, REFRESH_AT_LEAST};
 use crate::webcam::{Ring, RingLook};
 use fast_image_resize::{images::{Image, ImageRef}, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use sharecrab_linux::film::{self, Pointer};
@@ -262,7 +262,8 @@ pub fn capture_loop(
     clock.begin();
     let mut pace = Pace::new(Duration::from_nanos(1_000_000_000 / fps as u64));
     let mut last_time: i64 = -1;
-    while !stop.load(Ordering::SeqCst) {
+    let begun = Instant::now();
+    while goes_on(&stop, last_time >= 0, begun) {
         pace.wait();
         if films.is_none() && tried.elapsed() >= TRY_AGAIN {
             if wanted.is_empty() {
@@ -289,7 +290,7 @@ pub fn capture_loop(
             crate::tasks::failed(format!("{what}, so the recording ended there. It is being saved."));
             break;
         }
-        if clock.paused() {
+        if held(&clock, &stop, last_time >= 0) {
             last_taken = None;
             waiting = waiting.map(|_| Instant::now());
             continue;
@@ -364,4 +365,23 @@ fn told<T>(got: Result<T, Error>) -> Option<T> {
 
 fn lost(e: &str) {
     crate::applog::line(&format!("Warning: the screen can't be recorded now: {e}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_takes_only_the_first_picture() {
+        let (clock, stop, begun) = (RecClock::default(), AtomicBool::new(false), Instant::now());
+        clock.set_paused(true);
+        assert!(held(&clock, &stop, false) && held(&clock, &stop, true));
+        stop.store(true, Ordering::SeqCst);
+        // Without a picture yet it still takes one, or the file would be empty.
+        assert!(goes_on(&stop, false, begun) && !held(&clock, &stop, false));
+        // With one, a pause holds until the end: what's on the screen then was not to be recorded.
+        assert!(!goes_on(&stop, true, begun) && held(&clock, &stop, true));
+        // (None comes: a screen that can't be read doesn't keep the recording open.)
+        assert!(!goes_on(&stop, false, begun - Duration::from_secs(2)));
+    }
 }
