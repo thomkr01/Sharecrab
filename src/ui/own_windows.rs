@@ -18,17 +18,6 @@ pub(super) enum Comes {
 // The windows on their way, by title.
 thread_local!(pub(super) static OPENING: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) });
 
-/// The windows' titles; the uninstaller knows them by these.
-pub fn editor_title() -> String {
-    format!("{} editor", crate::APP_NAME)
-}
-
-pub fn after_capture_title() -> String {
-    format!("After capture — {}", crate::APP_NAME)
-}
-
-pub const PIN_TITLE: &str = "Pinned picture";
-
 /// Open a window of its own in the middle of the screen the pointer is on. Call it from
 /// `cx.defer`: what it draws reads the app. Asked again while it's being opened, nothing more happens.
 pub(super) fn own_window<V: Render>(cx: &mut Cx, title: &str, (w, h): (f32, f32), least: Option<(f32, f32)>, comes: Comes, make: impl FnOnce(&mut Window, &mut Cx) -> Entity<V> + 'static) {

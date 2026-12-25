@@ -1,8 +1,9 @@
-//! A title bar that Sharecrab draws itself, with the measures of the system's own. What it does when
-//! it's dragged or clicked is each system's part (`sys::window`).
+//! What every window of Sharecrab has: the bar that it draws itself, with the measures of the system's
+//! own, and the sheet below it. What the bar does when it's dragged or clicked is each system's part
+//! (`sys::window`). Here are also the titles by which the setup knows the windows.
 
 use crate::icons::geo::Color32;
-use crate::icons::{icon, icon_over, logo, pal, text, theme};
+use crate::icons::{icon, icon_over, logo, pal, text, text_font, theme};
 use crate::style::*;
 use gpui::{div, prelude::*, px, Div, Stateful, Window};
 
@@ -10,6 +11,29 @@ pub const HEIGHT: f32 = if cfg!(windows) { 32.0 } else { 34.0 };
 const BUTTON_WIDTH: f32 = if cfg!(windows) { 46.0 } else { 42.0 };
 const TITLE_SIZE: f32 = if cfg!(windows) { 12.0 } else { BODY };
 const LOGO: f32 = 16.0;
+
+/// The windows' titles; the uninstaller knows them by these.
+pub fn editor_title() -> String {
+    format!("{} editor", crate::APP_NAME)
+}
+
+pub fn after_capture_title() -> String {
+    format!("After capture — {}", crate::APP_NAME)
+}
+
+pub const PIN_TITLE: &str = "Pinned picture";
+
+/// The lone update window's title (Sharecrab's own window is "Sharecrab").
+pub const UPDATE_TITLE: &str = if cfg!(debug_assertions) { "DevSharecrab update" } else { "Sharecrab update" };
+
+/// The size inside the main window at 100 %, before it's changed.
+pub const ROOM: (f32, f32) = (1180.0, 760.0);
+
+/// What every window starts from: the theme's colours and the text's font and size.
+pub fn sheet() -> Div {
+    let p = pal();
+    div().size_full().bg(p.panel).text_color(p.text).font_family(text_font()).text_size(px(BODY)).line_height(px(18.0)).cursor_default()
+}
 
 /// A window's size, with the bar if it has one.
 pub fn with_bar((w, h): (f32, f32), bar: bool) -> (f32, f32) {

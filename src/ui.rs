@@ -14,9 +14,10 @@ use crate::style::*;
 pub(crate) use crate::style::CARD_ROUND;
 use crate::sys::window::{self, hide, show_aside};
 use crate::sys::words;
-pub(crate) use crate::sys::window::{hwnd_of, raise_window, show_sized, style_title_bar, visible};
+pub(crate) use crate::sys::window::{hwnd_of, raise_window, style_title_bar, visible};
 use crate::tasks::{self, Event, Shared};
 use crate::thumbs::Thumbs;
+use crate::titlebar::{self, after_capture_title, editor_title, sheet, PIN_TITLE, ROOM, UPDATE_TITLE};
 use gpui::{
     div, prelude::*, px, AnyElement, AnyWindowHandle, App as Cx, Context, Div, ElementId, Entity, ExternalPaths, FocusHandle, MouseButton, NavigationDirection, SharedString, Stateful, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
@@ -240,9 +241,6 @@ struct CompareRun {
     report: Option<crate::compare::Report>,
 }
 
-/// The size inside the main window at 100 %, before it's changed.
-pub const ROOM: (f32, f32) = (1180.0, 760.0);
-
 /// How the main window opens.
 pub enum Opens {
     Centered,
@@ -253,12 +251,6 @@ pub enum Opens {
     /// Behind the shutter of the setup that installed it.
     #[cfg(windows)]
     Under(crate::sys::shutter::Under),
-}
-
-/// What every window starts from: the theme's colours and the text's font and size.
-pub fn sheet() -> Div {
-    let p = pal();
-    div().size_full().bg(p.panel).text_color(p.text).font_family(text_font()).text_size(px(BODY)).line_height(px(18.0)).cursor_default()
 }
 
 /// Do this once nothing of the app is in use: a window moved or sized from here tells the app,
@@ -780,7 +772,6 @@ mod editing;
 mod state;
 mod takeover;
 mod updating;
-pub(crate) mod titlebar;
 mod waiting;
 
 use settings_list::*;
@@ -788,11 +779,11 @@ use places::*;
 #[cfg(windows)]
 use preview_input::*;
 pub(crate) use cards::*;
-pub use own_windows::*;
+use own_windows::*;
 use editing::*;
 use state::*;
 use takeover::*;
-pub use updating::*;
+use updating::*;
 
 mod home;
 mod pages;

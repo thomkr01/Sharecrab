@@ -191,11 +191,11 @@ fn close_running(exe: &Path) -> Result<(), String> {
 fn holds(title: &str) -> Option<&'static str> {
     if title == crate::APP_NAME {
         Some(MAIN)
-    } else if ["", crate::ui::UPDATE_TITLE, crate::ui::PIN_TITLE].contains(&title) {
+    } else if ["", crate::titlebar::UPDATE_TITLE, crate::titlebar::PIN_TITLE].contains(&title) {
         None
-    } else if title == crate::ui::editor_title() {
+    } else if title == crate::titlebar::editor_title() {
         Some("editor")
-    } else if title == crate::ui::after_capture_title() {
+    } else if title == crate::titlebar::after_capture_title() {
         Some(AFTER_CAPTURE)
     } else {
         // (The viewer's title is its file, or for a while what it just did.)
@@ -801,9 +801,9 @@ mod tests {
     /// What the uninstaller waits for, by the windows' own titles.
     #[test]
     fn what_holds_the_uninstaller() {
-        assert!([crate::ui::UPDATE_TITLE, crate::ui::PIN_TITLE, ""].iter().all(|t| holds(t).is_none()));
-        assert_eq!(holds(&crate::ui::editor_title()), Some("editor"));
-        assert_eq!(holds(&crate::ui::after_capture_title()), Some(AFTER_CAPTURE));
+        assert!([crate::titlebar::UPDATE_TITLE, crate::titlebar::PIN_TITLE, ""].iter().all(|t| holds(t).is_none()));
+        assert_eq!(holds(&crate::titlebar::editor_title()), Some("editor"));
+        assert_eq!(holds(&crate::titlebar::after_capture_title()), Some(AFTER_CAPTURE));
         assert_eq!(holds(&crate::viewer::title(Path::new("a.mp4"))), Some(VIEWER));
         assert_eq!(holds("Copied to clipboard"), Some(VIEWER));
         assert_eq!(still_running(&[]), None);
@@ -1480,8 +1480,8 @@ pub(crate) mod setup {
             let (w, h) = card_size(true);
             let (at, half) = crate::icons::banner_c(w, centred_top(w, h, work_height(w, h)));
             let c = crate::sys::shutter::Turned { scale, at, half, turn };
-            use crate::ui::titlebar::with_bar;
-            cx.background_executor().spawn(async move { crate::sys::shutter::play(hwnd, c, with_bar(crate::ui::ROOM, true), &exe) }).await
+            use crate::titlebar::with_bar;
+            cx.background_executor().spawn(async move { crate::sys::shutter::play(hwnd, c, with_bar(crate::titlebar::ROOM, true), &exe) }).await
         }
 
         fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -1491,7 +1491,7 @@ pub(crate) mod setup {
             }
             match action {
                 Close => window.remove_window(),
-                Start => self.start(crate::ui::hwnd_of(window), cx),
+                Start => self.start(crate::sys::window::hwnd_of(window), cx),
                 Open => match std::process::Command::new(self.places.exe())
                     .current_dir(&self.places.dir)
                     .spawn()
@@ -1584,7 +1584,7 @@ pub(crate) mod setup {
     impl Render for Setup {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             use Action::*;
-            let hwnd = crate::ui::hwnd_of(window);
+            let hwnd = crate::sys::window::hwnd_of(window);
             self.scale = window.scale_factor();
             // The preview of the whole way: the options, then the work, then done (nothing is installed).
             if let Some(flow) = self.flow {
@@ -1780,7 +1780,7 @@ pub(crate) mod setup {
             let preview = shot.is_some();
             let made = cx.open_window(options, move |window, cx| {
                 let setup = Setup::new(mode, preview);
-                crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
+                crate::sys::window::style_title_bar(crate::sys::window::hwnd_of(window), pal().dark);
                 window.set_window_title(tool_name(setup.installing, setup.had.as_deref()));
                 let view = cx.new(|_| setup);
                 let weak = view.downgrade();
@@ -1817,7 +1817,7 @@ pub(crate) mod setup {
             cx.spawn(async move |cx| {
                 let err = match made.await {
                     Ok(made) => {
-                        if let Ok(hwnd) = made.update(cx, |_, window, _| crate::ui::hwnd_of(window)) {
+                        if let Ok(hwnd) = made.update(cx, |_, window, _| crate::sys::window::hwnd_of(window)) {
                             show_card(hwnd, card, preview);
                         }
                         return;
@@ -1888,7 +1888,7 @@ pub(crate) mod setup {
 
     impl Render for UpdateCard {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let hwnd = crate::ui::hwnd_of(window);
+            let hwnd = crate::sys::window::hwnd_of(window);
             let (title, line) = match &self.failed {
                 None => ("Update in progress", format!("Installing {}\u{2026}", self.version)),
                 Some(e) => ("The update needs attention", e.clone()),
@@ -1927,10 +1927,10 @@ pub(crate) mod setup {
                 ..Default::default()
             };
             let made = cx.open_window(options, move |window, cx| {
-                crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
+                crate::sys::window::style_title_bar(crate::sys::window::hwnd_of(window), pal().dark);
                 window.set_window_title(UPDATER);
                 if let Some(path) = shot {
-                    let hwnd = crate::ui::hwnd_of(window);
+                    let hwnd = crate::sys::window::hwnd_of(window);
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
                         let h = hwnd as *mut std::ffi::c_void;
@@ -1949,7 +1949,7 @@ pub(crate) mod setup {
             });
             cx.spawn(async move |cx| {
                 let shown = made.await.and_then(|card| {
-                    let hwnd = card.update(cx, |_, window, _| crate::ui::hwnd_of(window))?;
+                    let hwnd = card.update(cx, |_, window, _| crate::sys::window::hwnd_of(window))?;
                     show_card(hwnd, UPDATE_CARD, preview);
                     Ok((card, hwnd))
                 });

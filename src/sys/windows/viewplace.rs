@@ -33,7 +33,7 @@ fn place_of(window: isize) -> Option<windows_sys::Win32::UI::WindowsAndMessaging
 /// Where a window is. (Windows' own answer for one snapped to a side is its place before that.)
 /// Of a maximized one, the place it goes back to.
 pub fn place_now(window: &gpui::Window) -> Place {
-    let window = crate::ui::hwnd_of(window);
+    let window = crate::sys::window::hwnd_of(window);
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed};
     unsafe {
@@ -67,7 +67,7 @@ pub fn take_place(new: isize, old: isize, before: Place, _full: bool) -> bool {
         } else {
             crate::native::center_window_sized(new as _, SIZE);
         }
-        crate::ui::raise_window(new);
+        crate::sys::window::raise_window(new);
         PostMessageW(old as _, WM_CLOSE, 0, 0);
         full
     }

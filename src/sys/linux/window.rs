@@ -4,7 +4,7 @@
 
 use crate::capture::Rect;
 use crate::icons::pal;
-use crate::ui::titlebar::{button, title_bar, Bar, Button};
+use crate::titlebar::{button, title_bar, Bar, Button};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui::{div, point, prelude::*, px, size, AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, CursorStyle, Decorations, Div, MouseButton, Pixels, Point, ResizeEdge, Size, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions};
 use raw_window_handle::RawWindowHandle;
@@ -207,7 +207,7 @@ pub fn middle(size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
 /// This size, or what the screen with `at` (else the one with the pointer) leaves free under a title bar and
 /// between the sides of a frame.
 fn most(wanted: Size<Pixels>, at: Option<Point<Pixels>>, cx: &App) -> Size<Pixels> {
-    let within = |free: Place, k: f32, bars: f32| wanted.min(&size(px(free.width as f32 / k - 2.0 * EDGE), px(free.height as f32 / k - bars * crate::ui::titlebar::HEIGHT)));
+    let within = |free: Place, k: f32, bars: f32| wanted.min(&size(px(free.width as f32 / k - 2.0 * EDGE), px(free.height as f32 / k - bars * crate::titlebar::HEIGHT)));
     if !super::over::knows_pointer() {
         // (Sway puts the window in the middle without its bar, which then goes on top.)
         return sharecrab_linux::around::free().map_or(wanted, |free| within(free, 1.0, 2.0));

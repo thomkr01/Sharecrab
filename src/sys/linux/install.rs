@@ -162,8 +162,8 @@ impl Render for Leaving {
                 col().child(ask_head(icon, title, says.to_string())).child(ask_buttons(&[("Close", true)], |_, window, _| window.remove_window()))
             }
         };
-        let page = crate::ui::sheet().flex().flex_col().justify_center().p(px(20.0)).child(body);
-        window::framed(LEAVE, crate::ui::titlebar::Bar::Other, page, window)
+        let page = crate::titlebar::sheet().flex().flex_col().justify_center().p(px(20.0)).child(body);
+        window::framed(LEAVE, crate::titlebar::Bar::Other, page, window)
     }
 }
 

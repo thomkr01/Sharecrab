@@ -169,7 +169,7 @@ impl Viewer {
         if self.here && path.is_file() && plays(&path) {
             let full = window.is_fullscreen();
             let place = if full { self.place } else { place_now(window) };
-            if let Ok(mut other) = launch(&path, Some((crate::ui::hwnd_of(window), place, full))) {
+            if let Ok(mut other) = launch(&path, Some((crate::sys::window::hwnd_of(window), place, full))) {
                 self.leaving = true;
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
@@ -300,7 +300,7 @@ impl Viewer {
         if !delete {
             return;
         }
-        let (path, owner) = (self.path.clone(), crate::ui::hwnd_of(window));
+        let (path, owner) = (self.path.clone(), crate::sys::window::hwnd_of(window));
         let job = faults::background(cx.background_executor(), Code::Delete, {
             let path = path.clone();
             move || {
@@ -333,18 +333,18 @@ impl Viewer {
                 video.rest();
             }
             self.set_closes(true, window);
-            crate::sys::window::hide(crate::ui::hwnd_of(window));
+            crate::sys::window::hide(crate::sys::window::hwnd_of(window));
             return false;
         }
         self.set_closes(true, window);
-        crate::ui::raise_window(crate::ui::hwnd_of(window));
+        crate::sys::window::raise_window(crate::sys::window::hwnd_of(window));
         cx.notify();
         false
     }
 
     fn set_closes(&mut self, on: bool, window: &Window) {
         self.closes = on;
-        say_it_closes(crate::ui::hwnd_of(window), on);
+        say_it_closes(crate::sys::window::hwnd_of(window), on);
     }
 
     /// The question about an edit that isn't saved: 0 stays, 1 closes without it, 2 saves it first.
@@ -468,7 +468,7 @@ impl Viewer {
 
     /// Windows waits for what is at stake. One that's being saved needs no answer.
     fn hold_sign_out(&self, window: &Window) {
-        crate::sys::window::hold_sign_out(crate::ui::hwnd_of(window), self.at_stake(), !self.edit.as_ref().is_some_and(|e| e.saving));
+        crate::sys::window::hold_sign_out(crate::sys::window::hwnd_of(window), self.at_stake(), !self.edit.as_ref().is_some_and(|e| e.saving));
     }
 
     /// Windows signs out: a video that's being saved is finished, and an edit that isn't is kept.

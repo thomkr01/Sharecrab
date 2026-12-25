@@ -201,7 +201,7 @@ impl Render for Frozen {
             e.frame(window, cx).size_full().child(spot(at).flex().child(drawn))
         });
         let over = over.child(edge(at)).children(grips).child(put(size, beside(false))).child(put(bar, beside(true)));
-        crate::ui::sheet()
+        crate::titlebar::sheet()
             .bg(Color32::TRANSPARENT)
             .id("frozen")
             .relative()

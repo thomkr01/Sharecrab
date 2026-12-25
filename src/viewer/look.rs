@@ -164,7 +164,7 @@ impl Render for Viewer {
             .children(self.edit_line(window, cx))
             .children(self.question(cx));
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-        crate::sys::window::framed(&name, crate::ui::titlebar::Bar::Other, page, window)
+        crate::sys::window::framed(&name, crate::titlebar::Bar::Other, page, window)
     }
 }
 

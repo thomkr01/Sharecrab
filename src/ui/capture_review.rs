@@ -154,7 +154,7 @@ impl Render for Review {
             move |i, w, cx| tick(&i, w, cx),
             move |go, w, cx| answer(&go, w, cx),
         ));
-        crate::sys::window::framed(&super::after_capture_title(), crate::ui::titlebar::Bar::Other, page, window)
+        crate::sys::window::framed(&super::after_capture_title(), crate::titlebar::Bar::Other, page, window)
     }
 }
 
@@ -184,14 +184,14 @@ pub fn run() {
             ..Default::default()
         };
         let made = cx.open_window(crate::sys::window::for_desktop(options), move |window, cx| {
-            crate::ui::style_title_bar(hwnd_of(window), pal().dark);
+            crate::sys::window::style_title_bar(hwnd_of(window), pal().dark);
             window.set_window_title(&super::after_capture_title());
             cx.new(|_| review)
         });
         cx.spawn(async move |cx| {
             let Ok(made) = made.await else { std::process::exit(2) };
             if let Ok(hwnd) = made.update(cx, |_, window, _| hwnd_of(window)) {
-                crate::ui::show_sized(hwnd, (980., 660.));
+                crate::sys::window::show_sized(hwnd, (980., 660.));
             }
         })
         .detach();

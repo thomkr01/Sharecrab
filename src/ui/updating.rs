@@ -3,9 +3,6 @@
 use super::*;
 use crate::updates::NotStarted;
 
-/// The lone update window's title (Sharecrab's own window is "Sharecrab").
-pub const UPDATE_TITLE: &str = if cfg!(debug_assertions) { "DevSharecrab update" } else { "Sharecrab update" };
-
 /// What each choice of "When an update is found" does (settings::UPDATE_WHEN), said under it.
 pub(super) const UPDATE_WHEN_TEXT: [&str; 4] = [
     "Only a dot on the tray icon.",

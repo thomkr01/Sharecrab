@@ -152,6 +152,7 @@ mod textread;
 mod textsearch;
 mod thumbs;
 mod timeline;
+mod titlebar;
 mod toolpage;
 mod traymenu;
 mod ui;

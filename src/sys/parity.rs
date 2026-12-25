@@ -66,8 +66,8 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("ui/places.rs", 4, "the comparison with ShareX, only in test builds"),
     ("ui/setup.rs", 6, "where the first window comes up, and the comparison with ShareX"),
     ("ui/takeover.rs", 9, "only Windows lets a program take its hotkeys back"),
-    ("ui/titlebar.rs", 6, "the bar has the measures and the look of the system's own"),
     ("ui/updating.rs", 2, "a copy that is not installed opens the setup, or the page with the package"),
+    ("titlebar.rs", 6, "the bar has the measures and the look of the system's own"),
     ("updates.rs", 3, "how an update is started, with little of the processor"),
     ("vidtools.rs", 5, "pictures that stay on the graphics card"),
     ("viewer.rs", 1, "where a window goes back to, which only its place on Windows asks"),
@@ -188,7 +188,7 @@ fn shared_texts_name_no_system() {
         "Instead of Windows' Snipping Tool",
         "For Print Screen and other hotkeys without Ctrl or Alt, when Task Manager",
     ];
-    let of_a_page = |name: &str| name.starts_with("ui/") || name.starts_with("toolpage/") || ["ui.rs", "toolpage.rs", "overlays.rs", "traymenu.rs", "actions.rs"].contains(&name);
+    let of_a_page = |name: &str| name.starts_with("ui/") || name.starts_with("toolpage/") || ["ui.rs", "toolpage.rs", "overlays.rs", "titlebar.rs", "traymenu.rs", "actions.rs"].contains(&name);
     let mut named = Vec::new();
     for (name, text) in sources().into_iter().filter(|(name, _)| of_a_page(name)) {
         for text in text.lines().flat_map(texts) {

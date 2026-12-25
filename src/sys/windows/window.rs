@@ -3,7 +3,7 @@
 
 use crate::icons::{palette, theme};
 use crate::icons::geo::Pos2;
-use crate::ui::titlebar::{button, title_bar, Bar, Button};
+use crate::titlebar::{button, title_bar, Bar, Button};
 use gpui::{div, prelude::*, AnyElement, App, Window, WindowControlArea};
 
 /// The window's own handle in Windows.

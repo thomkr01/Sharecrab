@@ -55,7 +55,7 @@ impl Render for EditorWindow {
             .children(question)
             // (What it says of saving and copying: the main window can be behind this one, or closed.)
             .child(toasts);
-        window::framed(&editor_title(), crate::ui::titlebar::Bar::Other, page, window)
+        window::framed(&editor_title(), crate::titlebar::Bar::Other, page, window)
     }
 }
 

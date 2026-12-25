@@ -60,7 +60,7 @@ pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
             ..Default::default()
         };
         let made = cx.open_window(crate::sys::window::for_desktop(options), move |window, cx| {
-            crate::ui::style_title_bar(crate::ui::hwnd_of(window), pal().dark);
+            crate::sys::window::style_title_bar(crate::sys::window::hwnd_of(window), pal().dark);
             cx.new(|cx| {
                 cx.on_app_quit(Viewer::cut_off).detach();
                 Viewer::new(path, false, window, cx)
@@ -69,13 +69,13 @@ pub fn run(path: PathBuf, instead: Option<isize>, before: &str, full: bool) {
         cx.spawn(async move |cx| {
             let made = made.await;
             let Ok(made) = made else { return cx.update(|cx| cx.quit()) };
-            match (instead, made.update(cx, |_, window, _| crate::ui::hwnd_of(window))) {
+            match (instead, made.update(cx, |_, window, _| crate::sys::window::hwnd_of(window))) {
                 (Some(old), Ok(new)) => {
                     if take_place(new, old, before, full) {
                         let _ = made.update(cx, |_, window, _| window.toggle_fullscreen());
                     }
                 }
-                (None, Ok(new)) => crate::ui::show_sized(new, SIZE),
+                (None, Ok(new)) => crate::sys::window::show_sized(new, SIZE),
                 _ => {}
             }
         })

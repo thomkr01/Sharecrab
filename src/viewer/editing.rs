@@ -157,7 +157,7 @@ impl Viewer {
                     Err(e) => {
                         if view.closes {
                             view.set_closes(false, window);
-                            crate::ui::raise_window(crate::ui::hwnd_of(window));
+                            crate::sys::window::raise_window(crate::sys::window::hwnd_of(window));
                         }
                         if let Some(edit) = &mut view.edit {
                             edit.saving = false;
