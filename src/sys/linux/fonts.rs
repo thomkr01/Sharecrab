@@ -88,11 +88,16 @@ pub fn other_files() -> Vec<(PathBuf, u32)> {
         ("NotoSansCJK-VF.otf.ttc", 2),
         ("wqy-zenhei.ttc", 0),
     ];
+    // (A window looks at the font made for a script before all others.)
+    const SCRIPTS: [&str; 18] = [
+        "Arabic", "Armenian", "Bengali", "Devanagari", "Ethiopic", "Georgian", "Gujarati", "Gurmukhi", "Hebrew", "Kannada", "Khmer", "Lao", "Malayalam", "Myanmar", "Sinhala", "Tamil", "Telugu", "Thai",
+    ];
+    let of_scripts = SCRIPTS.iter().flat_map(|s| ["-Regular", "[wdth,wght]"].map(|kind| format!("NotoSans{s}{kind}.ttf"))).filter_map(|name| Some((files().get(&name)?.clone(), 0)));
     let first = FIRST.iter().filter_map(|(name, n)| Some((files().get(*name)?.clone(), *n)));
     let mut others: Vec<&String> = files().keys().filter(|name| [".ttf", ".otf", ".ttc"].iter().any(|e| name.ends_with(e)) && FIRST.iter().all(|f| f.0 != *name)).collect();
     // (Plain ones before bold and slanted ones.)
     others.sort_by_key(|name| (["Bold", "Italic", "Oblique", "Black", "Light", "Thin", "Medium"].iter().any(|w| name.contains(w)), *name));
-    first.chain(others.into_iter().map(|name| (files()[name].clone(), 0))).collect()
+    of_scripts.chain(first).chain(others.into_iter().map(|name| (files()[name].clone(), 0))).collect()
 }
 
 /// Every letter as wide.
