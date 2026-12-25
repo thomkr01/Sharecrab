@@ -1776,17 +1776,18 @@ pub(crate) mod mf {
                 // (BT.601) below 1280 x 720 whatever the file says, which shifted colours.
                 let input = video_type(&MFVideoFormat_NV12, w, h, fps).map_err(|e| e.to_string())?;
                 input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w).map_err(|e| e.to_string())?;
-                writer
-                    .SetInputMediaType(stream, &input, params.as_ref())
-                    // (Not every maker's encoder knows them.)
-                    .or_else(|e| if params.is_some() { writer.SetInputMediaType(stream, &input, None) } else { Err(e) })
-                    .map_err(|e| format!("The encoder doesn't accept this size ({w}x{h}): {e}"))?;
+                let takes = writer.SetInputMediaType(stream, &input, params.as_ref());
                 // (Windows can take another one, such as for a size that the card's refuses, and an encoder's
-                // way with the bitrate can't be changed any more.)
-                if setup.saves && !encoder_of(&writer, stream, name).starts_with("NVIDIA") {
+                // way with the bitrate can't be changed any more. And a driver can refuse a rate that varies: the
+                // other settings still count.)
+                if setup.saves && (takes.is_err() || !encoder_of(&writer, stream, name).starts_with("NVIDIA")) {
                     drop(writer);
                     return Self::with(to, w, h, fps, bitrate_kbps, gpu, audio_tracks, Setup { saves: false, ..asked });
                 }
+                takes
+                    // (Not every maker's encoder knows them.)
+                    .or_else(|e| if params.is_some() { writer.SetInputMediaType(stream, &input, None) } else { Err(e) })
+                    .map_err(|e| format!("The encoder doesn't accept this size ({w}x{h}): {e}"))?;
                 let mut audio = Vec::new();
                 for _ in 0..audio_tracks {
                     audio.push(add_sound(&writer, setup.codec)?);
