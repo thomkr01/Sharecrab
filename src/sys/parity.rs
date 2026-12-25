@@ -25,7 +25,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("applog.rs", 2, "what a log line says about the computer"),
     ("audio.rs", 16, "each system hears and plays sound its own way"),
     ("capture.rs", 1, "what a window tells about itself on Windows"),
-    ("cloud.rs", 2, "the uninstaller of Windows takes the sign-ins away; on Linux the system's crate does"),
+    ("cloud.rs", 1, "the uninstaller of Windows takes the sign-ins away; on Linux the system's crate does"),
     ("compare.rs", 21, "the comparison with ShareX, only in test builds on Windows"),
     ("convert.rs", 13, "WMV is Windows' own, MP4 hangs on the switches of the build, and ffmpeg has another file name and is ended another way"),
     ("extras.rs", 1, "Windows plays the capture sound from a file in memory"),

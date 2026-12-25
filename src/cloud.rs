@@ -184,7 +184,6 @@ fn store(svc: Service, token: Option<&str>) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-#[cfg(windows)]
 pub use crate::sys::secrets::forget_all;
 pub use crate::sys::secrets::kept;
 
@@ -246,6 +245,20 @@ fn ascii(json: &str) -> String {
     json.encode_utf16().map(|u| if (0x20..0x7F).contains(&u) { char::from(u as u8).to_string() } else { format!("\\u{u:04x}") }).collect()
 }
 
+/// How long a connection that says nothing holds a sign-in up.
+const SILENT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Listen on this port. The try before this one can still have it: it looks for a newer one after each connection.
+fn port_once_free(port: u16, longest: std::time::Duration) -> std::io::Result<std::net::TcpListener> {
+    let until = std::time::Instant::now() + longest;
+    loop {
+        match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(100)),
+            other => return other,
+        }
+    }
+}
+
 /// Open the service's sign-in page and wait (up to 3 minutes) for its answer on this computer.
 /// False: a newer try took over.
 pub fn sign_in(s: &Settings, svc: Service, k: &Account) -> Result<bool, String> {
@@ -256,12 +269,7 @@ pub fn sign_in(s: &Settings, svc: Service, k: &Account) -> Result<bool, String> 
     // A new try takes over from one that still waits (its page was closed, for one).
     static TRY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let this = TRY.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    let open = || std::net::TcpListener::bind(("127.0.0.1", PORT));
-    let listener = open().or_else(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        open()
-    });
-    let listener = listener.map_err(|e| format!("port {PORT} on this computer is in use: {e}"))?;
+    let listener = port_once_free(PORT, SILENT + std::time::Duration::from_secs(1)).map_err(|e| format!("port {PORT} on this computer is in use: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let verifier = random(64);
     let challenge = {
@@ -300,7 +308,7 @@ pub fn sign_in(s: &Settings, svc: Service, k: &Account) -> Result<bool, String> 
         };
         let _ = stream.set_nonblocking(false);
         // Browsers can open a connection that they don't use.
-        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+        let _ = stream.set_read_timeout(Some(SILENT));
         let mut line = String::new();
         let mut reader = BufReader::new(std::io::Read::take(&stream, 16 * 1024));
         let _ = reader.read_line(&mut line);
@@ -539,6 +547,24 @@ pub mod tests {
         assert!(get(agent(), &at, &[("key", "abc")]).is_ok());
         assert!(asked.join().unwrap()[0].contains("key: abc"));
         assert!(!asked_other.join().unwrap()[0].contains("abc"));
+    }
+
+    /// A second sign-in waits for the port as long as the first one can be busy with a silent connection.
+    #[test]
+    fn the_next_sign_in_gets_the_port() {
+        let ms = std::time::Duration::from_millis;
+        // (Another test can take the port in between.)
+        let gets = || {
+            let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = first.local_addr().unwrap().port();
+            assert!(port_once_free(port, ms(150)).is_err(), "it is taken for good");
+            std::thread::spawn(move || {
+                std::thread::sleep(ms(250));
+                drop(first);
+            });
+            port_once_free(port, ms(5000)).is_ok()
+        };
+        assert!((0..3).any(|_| gets()));
     }
 
     #[test]
