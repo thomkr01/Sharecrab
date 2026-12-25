@@ -1124,20 +1124,15 @@ pub fn take_left() -> bool {
     false
 }
 
-/// The actions that this system does its own way, and those it hasn't. False: it's none of them.
+/// The actions that this system does its own way. False: it's none of them.
 pub fn own_action(shared: &Arc<Shared>, action: Action, from_ui: bool, _: bool) -> bool {
-    if super::offers(action) {
-        match action {
-            Action::RulerBar if !from_ui && !super::rulerbar::ruler_open() && capture::filled_screen().is_some() && shared.settings().never_leave_fullscreen => actions::not_in_game("Ruler bar"),
-            Action::RulerBar => super::rulerbar::toggle_ruler(),
-            Action::MouseHighlighter => super::highlight::toggle(shared),
-            Action::MonitorTest => super::screentest::open(),
-            _ => return recording::act(shared, action),
-        }
-        return true;
+    match action {
+        Action::RulerBar if !from_ui && !super::rulerbar::ruler_open() && capture::filled_screen().is_some() && shared.settings().never_leave_fullscreen => actions::not_in_game("Ruler bar"),
+        Action::RulerBar => super::rulerbar::toggle_ruler(),
+        Action::MouseHighlighter => super::highlight::toggle(shared),
+        Action::MonitorTest => super::screentest::open(),
+        _ => return recording::act(shared, action),
     }
-    // (From settings that came over from Windows.)
-    shared.send(Event::Failed(format!("{} isn't in Sharecrab for this desktop.", action.label())));
     true
 }
 

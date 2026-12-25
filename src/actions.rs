@@ -60,6 +60,10 @@ pub fn do_action(shared: Arc<Shared>, action: Action, from_ui: bool) {
         return;
     }
     crate::applog::line(&format!("Action: {}{}{}", action.label(), if from_ui { " (from the window)" } else { "" }, if recording { " (while recording)" } else { "" }));
+    if !crate::sys::offers(action) {
+        // (From settings that came over from another desktop, or a command.)
+        return shared.send(Event::Failed(format!("{} isn't in Sharecrab for this desktop.", action.label())));
+    }
     match action {
         Action::OpenMainWindow => return open_main(&shared),
         Action::OpenScreenshotsFolder => {
@@ -107,9 +111,9 @@ pub fn do_action(shared: Arc<Shared>, action: Action, from_ui: bool) {
             return shared.send(Event::OpenPage(action));
         }
         Action::Exit => return shared.send(Event::Exit { ask: true }),
-        Action::ActionsToolbar if crate::sys::offers(action) => return toggle_toolbar(&shared),
-        Action::TopMost if crate::sys::offers(action) => return toggle_top_most(&shared),
-        Action::Borderless if crate::sys::offers(action) => return toggle_borderless(&shared),
+        Action::ActionsToolbar => return toggle_toolbar(&shared),
+        Action::TopMost => return toggle_top_most(&shared),
+        Action::Borderless => return toggle_borderless(&shared),
         _ if native::own_action(&shared, action, from_ui, recording) => return,
         _ => {}
     }
