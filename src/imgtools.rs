@@ -772,7 +772,11 @@ pub fn metadata(path: &Path) -> Vec<(String, String)> {
     if let Some((w, h)) = size {
         v.push(("Picture".into(), format!("{w} × {h}")));
     }
-    let Ok(data) = std::fs::read(path) else { return v };
+    // (Any file can be asked about, also a video of many GB: what is said in a picture stands early in it.)
+    let mut data = Vec::new();
+    if std::fs::File::open(path).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 256 << 20), &mut data)).is_err() {
+        return v;
+    }
     if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         let mut i = 8;
         while i + 12 <= data.len() {
