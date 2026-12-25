@@ -120,6 +120,9 @@ pub fn text_file(text: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
+/// The source of a folder's package in the history.
+pub const PACKED: &str = "Folder upload";
+
 /// A folder to upload, packed as one .zip.
 pub fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
     use std::io::Write;
@@ -144,10 +147,12 @@ pub fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
         Ok(())
     }
     let mut count = 0;
-    walk(dir, dir, &mut zip, opts, &mut count)?;
-    zip.finish().map_err(|e| e.to_string())?;
-    if count == 0 {
-        return Err("the folder is empty".into());
+    let packed = walk(dir, dir, &mut zip, opts, &mut count).and_then(|()| zip.finish().map_err(|e| e.to_string()));
+    let packed = packed.and_then(|_| if count == 0 { Err("the folder is empty".to_string()) } else { Ok(()) });
+    if let Err(e) = packed {
+        // (It's in no list, so nothing would clear it.)
+        let _ = std::fs::remove_file(&out);
+        return Err(e);
     }
     Ok(out)
 }
@@ -158,6 +163,17 @@ mod tests {
     fn qr_round_trip() {
         let img = super::qr_image("https://example.com/a?b=c", 6).unwrap();
         assert_eq!(super::qr_read(&img), vec!["https://example.com/a?b=c".to_string()]);
+    }
+
+    /// Nobody would know of the package of a folder that couldn't be packed.
+    #[test]
+    fn an_empty_folder_leaves_no_package() {
+        let name = format!("sharecrab-empty-{}", crate::naming::random_u64());
+        let dir = std::env::temp_dir().join(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(super::zip_folder(&dir).is_err());
+        assert!(!super::temp_dir().join(format!("{name}.zip")).exists());
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

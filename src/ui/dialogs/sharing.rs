@@ -124,7 +124,7 @@ impl App {
                     unix: crate::naming::unix_time(),
                     url: String::new(),
                     uploads: Vec::new(),
-                    source: "Folder upload".into(),
+                    source: crate::extras::PACKED.into(),
                     width: 0,
                     height: 0,
                     bytes: std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0),
