@@ -1,6 +1,6 @@
 //! What the desktop tells about the clipboard and about windows, for `crate::inspect`. Reading only.
 
-use crate::inspect::Listed;
+use crate::sys::Listed;
 use sharecrab_linux::{around, clipboard, Seen};
 
 /// The formats on the clipboard with their sizes. Err: why it can't be read now.

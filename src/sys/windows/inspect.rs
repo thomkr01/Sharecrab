@@ -1,6 +1,6 @@
 //! What Windows tells about the clipboard and about windows, for `crate::inspect`. Reading only.
 
-use crate::inspect::Listed;
+use crate::sys::Listed;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;

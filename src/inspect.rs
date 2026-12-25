@@ -5,14 +5,6 @@ use crate::sys::inspect as system;
 use crate::tasks::from_clipboard;
 use std::fmt::Write as _;
 
-/// A window in the list of all.
-pub struct Listed {
-    pub id: String,
-    pub program: String,
-    pub size: (i32, i32),
-    pub title: String,
-}
-
 /// The clipboard's formats with their sizes, its text, the files on it, and its picture if any.
 pub fn clipboard() -> (String, Option<image::RgbaImage>) {
     let formats = match system::formats() {

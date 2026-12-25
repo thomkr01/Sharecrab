@@ -31,6 +31,14 @@ pub fn run(start: impl FnOnce(&mut gpui::App) + 'static) {
     });
 }
 
+/// A window in the list of the window inspector.
+pub struct Listed {
+    pub id: String,
+    pub program: String,
+    pub size: (i32, i32),
+    pub title: String,
+}
+
 /// Why there are no hotkeys, and the commands to bind keys to instead, each with what it does.
 pub type KeyCommands = (&'static str, Vec<(&'static str, &'static str)>);
 
