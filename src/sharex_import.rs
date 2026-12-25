@@ -675,6 +675,8 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                 found.folder.as_ref().map(|f| f.join("Screenshots"))
             };
             match folder {
+                // (A folder of a Windows PC means nothing to another system.)
+                Some(f) if !f.is_absolute() => skipped.push(format!("screenshots folder {} (it isn't on this PC)", f.display())),
                 Some(f) => {
                     st.screenshots_folder = f.display().to_string();
                     done.push(format!("new captures will be saved in {}", f.display()));
@@ -1359,7 +1361,7 @@ mod tests {
             {"Name":"first","RequestURL":"https://a.example/up","FileFormName":"f"},
             {"Name":"chosen","RequestURL":"https://b.example/up","FileFormName":"f"},
             {"Name":"last","RequestURL":"https://c.example/up","FileFormName":"f"}]}"#).unwrap();
-        let found = Found { app: Some(app), uploaders: Some(up), hotkeys: Some(hk), folder: Some(PathBuf::from(r"C:\X\ShareX")), ..Default::default() };
+        let found = Found { app: Some(app), uploaders: Some(up), hotkeys: Some(hk), folder: Some(std::env::temp_dir().join("ShareX")), ..Default::default() };
         // One that was only typed here, with a name that ShareX has too.
         let mine = Settings { uploader: crate::settings::Uploader { name: "last".into(), request_url: "https://mine.example".into(), ..Default::default() }, ..Default::default() };
         let mut names: Vec<_> = apply(&found, Choices::default(), &mine, &[]).settings.custom_uploaders.into_iter().map(|u| (u.name, u.request_url)).collect();
@@ -1381,9 +1383,13 @@ mod tests {
         assert_eq!(st.gif_dither, "bayer");
         assert_eq!(st.name_pattern, "%y-%mo-%d_%ra{5}");
         assert_eq!(st.subfolder_pattern, "%y/%mo");
-        assert_eq!(Path::new(&st.screenshots_folder), Path::new(r"C:\X\ShareX").join("Screenshots"));
+        assert_eq!(Path::new(&st.screenshots_folder), std::env::temp_dir().join("ShareX").join("Screenshots"));
         assert_eq!(st.hotkeys.len(), 1);
         assert_eq!(st.hotkeys[0].key, 0x31);
         assert!(out.skipped.iter().any(|s| s.contains("NetworkMonitor")));
+        // A folder that has no place here isn't taken.
+        let app = serde_json::json!({ "UseCustomScreenshotsPath": true, "CustomScreenshotsPath": "Shots" });
+        let out = apply(&Found { app: Some(app), ..Default::default() }, Choices::default(), &Settings::default(), &[]);
+        assert!(out.settings.screenshots_folder.is_empty() && out.skipped.iter().any(|s| s.contains("Shots")));
     }
 }
