@@ -153,6 +153,15 @@ fn place(file: &Path, target: PathBuf) -> (PathBuf, bool) {
     (to, false)
 }
 
+/// Copies a file to a name that isn't in use. One that stops halfway, as on a full drive, leaves nothing.
+fn copied(from: &Path, to: &Path) -> bool {
+    let done = std::fs::copy(from, to).is_ok();
+    if !done {
+        let _ = std::fs::remove_file(to);
+    }
+    done
+}
+
 /// Move a folder's pictures and videos into another, renaming whole subfolders when the target
 /// doesn't have them yet. Records (old, new) for every media file moved; returns failures.
 fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> usize {
@@ -181,7 +190,7 @@ fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> usi
             let done = if there {
                 std::fs::canonicalize(&p).ok() == std::fs::canonicalize(&to).ok() || std::fs::remove_file(&p).is_ok()
             } else {
-                std::fs::rename(&p, &to).is_ok() || (std::fs::copy(&p, &to).is_ok() && std::fs::remove_file(&p).is_ok())
+                std::fs::rename(&p, &to).is_ok() || (copied(&p, &to) && std::fs::remove_file(&p).is_ok())
             };
             if done {
                 moved.push((p, to));
@@ -858,7 +867,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                     let _ = std::fs::create_dir_all(d);
                 }
                 let (dst, there) = place(src, dst);
-                if there || std::fs::copy(src, &dst).is_ok() {
+                if there || copied(src, &dst) {
                     pairs.push((src.clone(), dst, *len, *modified));
                 } else {
                     failed += 1;
@@ -1165,6 +1174,16 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn half_a_copy_is_not_kept() {
+        let to = std::env::temp_dir().join(format!("sharecrab-half-{}.png", crate::naming::random_u64()));
+        // (It can be opened, but nothing is at its beginning.)
+        assert!(!copied(Path::new("/proc/self/mem"), &to) && !to.exists());
+        assert!(copied(Path::new("/proc/self/maps"), &to) && to.exists());
+        std::fs::remove_file(to).unwrap();
+    }
 
     /// ShareX's own History.db on this PC (when there is one), read by Sharecrab's Rust reader
     /// and by SQLite's C library: the same rows, and how long each takes.
