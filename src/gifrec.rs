@@ -10,7 +10,7 @@
 //! was on screen.
 //! - the first picture (often the whole still background) may have its own set.
 
-use crate::capture::Rect;
+use crate::area::Rect;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -181,7 +181,7 @@ impl GifRecorder {
         }
         let stored = Arc::new(AtomicU64::new(0));
         let stored2 = stored.clone();
-        let path = crate::sys::files::working_folder().join(format!("sharecrab-gif-{}.tmp", crate::naming::random_u64()));
+        let path = crate::os::files::working_folder().join(format!("sharecrab-gif-{}.tmp", crate::naming::random_u64()));
         let mut file = BufWriter::with_capacity(1 << 20, std::fs::File::create(&path).map_err(|e| e.to_string())?);
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(3);
         let (spare_tx, spare) = std::sync::mpsc::channel();
@@ -436,7 +436,7 @@ impl GifRecorder {
                 let h: Vec<_> = jobs.iter()
                     .map(|j| {
                         s.spawn(|| {
-                            crate::sys::pc::step_back();
+                            crate::os::pc::step_back();
                             encode(j)
                         })
                     })
@@ -792,7 +792,7 @@ fn write_batch<W: Write>(enc: &mut gif::Encoder<W>, batch: &mut Vec<(gif::Frame<
             .into_iter()
             .map(|(mut a, other)| {
                 s.spawn(move || {
-                    crate::sys::pc::step_back();
+                    crate::os::pc::step_back();
                     let b = other.map(|buf| {
                         let mut f = a.clone();
                         f.buffer = buf.into();

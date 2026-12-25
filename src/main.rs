@@ -4,6 +4,7 @@
 mod action;
 mod actions;
 mod analyze;
+mod area;
 mod audio;
 mod applog;
 mod backup;
