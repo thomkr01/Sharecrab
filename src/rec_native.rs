@@ -1392,6 +1392,13 @@ pub(crate) mod mf {
                     if !shown && card.is_some() && s.GetUINT32(&MFSampleExtension_Interlaced) == Ok(1) {
                         return Err("it's interlaced".into());
                     }
+                    // (The picture that is on the screen at the start comes first, before all sound.)
+                    if let Some((s, pictures)) = before.take_if(|_| !shown && t > start + 0.001) {
+                        shown = true;
+                        if !emit(start, picture(&mut card, &pictures, &s)?) {
+                            return Ok(true);
+                        }
+                    }
                     ahead.push_back((t, s, pictures.clone()));
                 } else if t >= start {
                     heard = heard.max(t);

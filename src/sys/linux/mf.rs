@@ -385,6 +385,14 @@ pub fn play_for(view: &View, path: &Path, start: f64, mut emit: impl FnMut(f64, 
                     }
                     continue;
                 }
+                // (The picture that is on the screen at the start comes first, before all sound.)
+                if let Some(stays) = before.take_if(|_| !shown && t > start + 0.001) {
+                    shown = true;
+                    if !emit(start, picture(&stays)?) {
+                        return Ok(());
+                    }
+                    reader.recycle(stays);
+                }
                 let skips = skipped < 3 && view.is_late(t);
                 let out = if skips { None } else { Some(picture(&p)?) };
                 while let Some((at, block)) = if shown || out.is_some() { sounds.with(t) } else { None } {

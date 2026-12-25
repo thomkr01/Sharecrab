@@ -1030,8 +1030,8 @@ fn an_mp4_in_parts_can_be_edited_from_anywhere() {
                 assert!(first <= t + 0.001 && first >= starts[shown(t)] - 0.001, "{sound} {card} {t}: {first}");
             }
         }
-        // (A player begins with the next picture.)
-        for (t, is) in [(0.7, 1), (2.7, 2), (4.5, 2)] {
+        // A player begins with the picture that is on the screen.
+        for (t, is) in [(0.7, 0), (2.7, 1), (4.5, 2)] {
             let mut first = None;
             mf::play_for(&View::default(), &file, t, |_, out| {
                 if let Output::Picture { width, height, bgra, .. } = out {
@@ -1090,9 +1090,9 @@ fn sound_in_parts_can_have_holes() {
     let whole = std::fs::read(&file).unwrap();
     // The parts, and where playing begins: which picture and which sound come first.
     for (parts, begins) in [
-        (vec![(10, 0., false), (30, 1.2, true), (30, 4., false)], [(0.5, 1.2, 1.2), (2.8, 4., f64::MAX), (4.5, 4.5, f64::MAX)]),
-        (vec![(10, 0., true), (30, 1.2, false), (30, 4., true)], [(0.5, 1.2, 4.), (1.7, 1.7, 4.), (4.5, 4.5, 4.5)]),
-        (vec![(10, 0.5, true), (1, 31. / 30., false), (30, 4., true)], [(0.1, 0.5, 0.5), (2., 4., 4.), (4.5, 4.5, 4.5)]),
+        (vec![(10, 0., false), (30, 1.2, true), (30, 4., false)], [(0.5, 0.5, 1.2), (2.8, 2.8, f64::MAX), (4.5, 4.5, f64::MAX)]),
+        (vec![(10, 0., true), (30, 1.2, false), (30, 4., true)], [(0.5, 0.5, 4.), (1.7, 1.7, 4.), (4.5, 4.5, 4.5)]),
+        (vec![(10, 0.5, true), (1, 31. / 30., false), (30, 4., true)], [(0.1, 0.5, 0.5), (2., 2., 4.), (4.5, 4.5, 4.5)]),
     ] {
         std::fs::write(&file, &whole).unwrap();
         in_parts(&file, &parts);

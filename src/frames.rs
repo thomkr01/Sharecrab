@@ -30,9 +30,8 @@ pub struct Frames {
     /// The picture read last, with its time. (Before the decoder, which gives its memory back once
     /// nothing uses it.)
     last: Option<(i64, mf::Still)>,
-    /// The one before it, if it was read since the last jump and `on_screen` is asked.
+    /// The one before it, if it was read since the last jump.
     earlier: Option<(i64, mf::Still)>,
-    keeps: bool,
     video: mf::Stills,
     /// The time of the one before it, or where the reading started.
     before: i64,
@@ -71,30 +70,19 @@ impl Frames {
     }
 
     fn on(path: &std::path::Path, card: bool, room: &Room) -> Result<Frames, String> {
-        Ok(Frames { video: mf::Stills::open(path, card, room)?, last: None, earlier: None, keeps: false, before: i64::MIN, opened: (path.into(), card, room.clone()) })
+        Ok(Frames { video: mf::Stills::open(path, card, room)?, last: None, earlier: None, before: i64::MIN, opened: (path.into(), card, room.clone()) })
     }
 
-    /// The picture at `at` seconds: the first that starts there or later, as a player that jumps
-    /// there shows it, and the video's last one after that.
+    /// The picture that is on the screen at `at` seconds, as a player that jumps there shows it: a video can
+    /// stand still for long. (Before its first one, that one.)
     pub fn at(&mut self, at: f64) -> Result<Picture, String> {
         self.at_while(at, || true)
     }
 
     /// The same as long as `wanted`: a file without an index can take long.
     pub fn at_while(&mut self, at: f64, wanted: impl FnMut() -> bool) -> Result<Picture, String> {
-        self.find((at.max(0.0) * 1e7) as i64, wanted)?;
-        self.made(self.last.as_ref())
-    }
-
-    /// The picture that is on the screen at `at` seconds: a video can stand still for long. (Before its first
-    /// one, that one.)
-    pub fn on_screen(&mut self, at: f64) -> Result<Picture, String> {
         let want = (at.max(0.0) * 1e7) as i64;
-        // (What was read until now didn't keep the one before.)
-        if !std::mem::replace(&mut self.keeps, true) && self.last.take().is_some() {
-            self.before = 0;
-        }
-        self.find(want, || true)?;
+        self.find(want, wanted)?;
         self.made(self.last.as_ref().filter(|l| l.0 <= want + SAME).or(self.earlier.as_ref()).or(self.last.as_ref()))
     }
 
@@ -126,7 +114,7 @@ impl Frames {
                 while let Some((sample, time)) = self.video.read()? {
                     if let Some(earlier) = self.last.replace((time, sample)) {
                         self.before = earlier.0;
-                        self.earlier = Some(earlier).filter(|_| self.keeps);
+                        self.earlier = Some(earlier);
                     }
                     if time >= want - SAME {
                         break;
@@ -272,6 +260,11 @@ mod tests {
             let picture = frames.at(n as f64 * 0.0333333).unwrap();
             assert!((picture.time - n as f64 * 0.0333333).abs() < 0.002, "{n}: {}", picture.time);
             assert!(picture.bgra[0].abs_diff(shade(n)) <= 6, "{n}: {} is not {}", picture.bgra[0], shade(n));
+        }
+        // Between two pictures the earlier one is on the screen, after a jump and when reading on.
+        for (at, is) in [(5.01, 150), (5.05, 151), (1.02, 30)] {
+            let time = frames.at(at).unwrap().time;
+            assert!((time - is as f64 * 0.0333333).abs() < 0.002, "{at}: {time}");
         }
         // After the end: the last one.
         assert!((frames.at(60.0).unwrap().time - 299.0 * 0.0333333).abs() < 0.002);

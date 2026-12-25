@@ -182,7 +182,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
     let mut video = crate::frames::Frames::open(from, &crate::icons::Room::default())?;
     for k in 0..n {
         let at = length * (k as f64 + 0.5) / n as f64;
-        let mut p = video.on_screen(at)?;
+        let mut p = video.at(at)?;
         p.bgra.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
         // (All as large as the first.)
         let (w, h) = *size.get_or_insert((p.width, p.height));
@@ -1215,16 +1215,21 @@ pub(crate) mod playback {
             if frame.is_some() {
                 sounds.picture(pts);
             }
-            let frame = match frame {
-                Some(frame) if pts < start => {
-                    if let Some(old) = before.replace(frame) {
-                        pictures.recycle(old);
-                    }
-                    return Ok(emit(pts, Output::Progress));
+            if frame.is_some() && pts < start {
+                if let Some(old) = frame.and_then(|frame| before.replace(frame)) {
+                    pictures.recycle(old);
                 }
-                None if count == 0 => before.take(),
-                frame => frame,
-            };
+                return Ok(emit(pts, Output::Progress));
+            }
+            // (The picture that is on the screen at the start comes first, before all sound.)
+            if let Some(stays) = before.take_if(|_| count == 0 && (frame.is_none() || pts > start + 0.001)) {
+                count += 1;
+                let picture = convert(&stays, Yuv::new(matrix, full, stays.height as u32), marks.turn, shape)?;
+                pictures.recycle(stays);
+                if !emit(start, picture) {
+                    return Ok(false);
+                }
+            }
             if let Some(frame) = frame {
                 count += 1;
                 // Before its sound is given: when it can't be shown, Windows starts over.
@@ -1969,7 +1974,7 @@ pub(crate) mod playback {
             let file = temp("alone");
             let mkv = file.with_extension("mkv");
             // (Which pictures come later, and how much: ms.)
-            for (late, after) in [(30, None), (30, Some(14_000)), (0, Some(14_000))] {
+            for (late, after) in [(30, None), (30, Some(5_000)), (30, Some(14_000)), (0, Some(14_000))] {
                 exact_pictures(&file, 64, 64, Kind { sound: true, starts: 60, ..PLAIN }, &[HD; 600]);
                 let mut tracks = stored(&file, &[]);
                 tracks[0].packets.truncate(if after.is_some() { 60 } else { 30 });
@@ -1989,6 +1994,8 @@ pub(crate) mod playback {
                         match out {
                             Output::Sound(a) => {
                                 assert!(end.is_none_or(|end| (t - end).abs() < 0.05), "{what}: {end:?} {t}");
+                                // A paused player shows the picture that is on the screen, and only then plays.
+                                assert!(start == 0. || late == 0 || !pictures.is_empty(), "{what}: sound first, at {t}");
                                 end = Some(t + a.samples.len() as f64 / f64::from(a.channels) / f64::from(a.rate));
                                 if t > start + 1.5 {
                                     early.get_or_insert(pictures.len());
@@ -2003,6 +2010,8 @@ pub(crate) mod playback {
                     assert!((end.unwrap() - 20.).abs() < 0.1, "{what}: {end:?}");
                     let first = if start > 0. { late.min(1) } else { late };
                     assert_eq!(pictures.len(), first + if late == 0 { 60 } else if after.is_some() { 30 } else { 0 }, "{what}: {pictures:?}");
+                    let begins = if late == 0 { 14. } else { start };
+                    assert!((pictures[0] - begins).abs() < 0.05, "{what}: {pictures:?}");
                     // None of them waits until the sound is over.
                     assert_eq!(early, Some(first), "{what}");
                 }
