@@ -408,6 +408,17 @@ pub fn starts_at(path: &Path) -> (i64, i64) {
     moov(path).map_or((0, 0), |d| (track_start(&d, b"vide"), track_start(&d, b"soun")))
 }
 
+/// How much later than it's decoded the first picture is shown (100 ns): so long pictures that are stored out of
+/// order are held back. None: it's no MP4, or one in parts.
+#[cfg(any(windows, test))]
+pub fn holds_back(path: &Path) -> Option<i64> {
+    let d = moov(path)?;
+    let trak = track(&d, b"vide").filter(|_| inside(&d, b"mvex").is_none())?;
+    let clock = clock(inside(trak, b"mdia")?).filter(|c| *c > 0)?;
+    let moved = inside(samples(trak)?, b"ctts").and_then(|c| u32_at(c, 12)).unwrap_or(0) as i32;
+    Some(i64::from(moved.max(0)) * 10_000_000 / i64::from(clock))
+}
+
 /// When the pictures are shown, in seconds and in that order. None: it's no MP4, or one in parts.
 pub fn picture_times(path: &Path) -> Option<Vec<f64>> {
     let d = moov(path)?;
@@ -588,6 +599,25 @@ mod tests {
         assert_eq!(of(&[track(b"vide", &[0, 0, 0, 12_288, 0, 0], &[]), sound]), (0, 100_000));
         std::fs::write(&file, b"RIFF, and not an MP4 at all").unwrap();
         assert_eq!(starts_at(&file), (0, 0));
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    /// The first picture is shown 1024 of 12288 parts of a second after it's decoded.
+    #[test]
+    fn pictures_are_held_back() {
+        let file = std::env::temp_dir().join(format!("sharecrab-held-{}.mp4", crate::naming::random_u64()));
+        let of = |ctts: &[u32]| {
+            let be = |n: &[u32]| n.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<u8>>();
+            let hdlr = boxed(b"hdlr", &[&[0; 8], &b"vide"[..], &[0; 13]].concat());
+            let table = if ctts.is_empty() { Vec::new() } else { boxed(b"ctts", &be(ctts)) };
+            let mdia = [boxed(b"mdhd", &be(&[0, 0, 0, 12_288, 0, 0])), hdlr, boxed(b"minf", &boxed(b"stbl", &table))].concat();
+            std::fs::write(&file, [boxed(b"ftyp", b"isom"), boxed(b"moov", &boxed(b"trak", &boxed(b"mdia", &mdia)))].concat()).unwrap();
+            holds_back(&file)
+        };
+        assert_eq!(of(&[0, 2, 1, 1024, 1, 80_000]), Some(833_333));
+        assert_eq!(of(&[]), Some(0));
+        std::fs::write(&file, b"no MP4").unwrap();
+        assert_eq!(holds_back(&file), None);
         std::fs::remove_file(&file).unwrap();
     }
 

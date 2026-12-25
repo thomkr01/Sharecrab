@@ -2009,6 +2009,34 @@ pub(crate) mod mf {
         assert!(onset.is_some_and(|t| (t - 1.0).abs() < 0.1), "{onset:?}");
     }
 
+    /// After a still scene, a video with pictures stored out of order starts at once, and ends at the asked end.
+    #[test]
+    fn a_trim_after_a_still_scene_ends_in_time() {
+        let _s = Session::start().unwrap();
+        let file = std::env::temp_dir().join(format!("sharecrab-trim-still-{}.mp4", crate::naming::random_u64()));
+        REORDER.set(true);
+        let writer = Writer::with(Target::File(&file), 128, 72, 30, 2000, None, 0, OURS).unwrap();
+        REORDER.set(false);
+        for n in 0..90i64 {
+            let shade = 20 + (n % 20 * 10) as u8;
+            writer.write(&[shade, shade, shade, 255].repeat(128 * 72), n * 333_333, 333_333).unwrap();
+        }
+        writer.finish().unwrap();
+        // (There is a key picture each second. The one of 2 s is shown at 8 s now.)
+        crate::testvideos::stands_before(&file, 60, 6.);
+        let copy = file.with_extension("copy.mp4");
+        let length = remux(&file, &copy, 81_000_000, 85_000_000).unwrap();
+        let mut times = Vec::new();
+        decode_from(&copy, 0, |_, _, _, t| {
+            times.push(t);
+            true
+        })
+        .unwrap();
+        // (Past the end there may be the one or two that others are made from.)
+        assert!((15..=18).contains(&times.len()) && times[0] < 1_500_000 && length < 8_000_000, "{length}: {times:?}");
+        [file, copy].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    }
+
     /// A trim without encoding keeps every picture, also where they're stored out of order: by
     /// Sharecrab's own writer, and by Windows' encoder on the processor with two B-pictures.
     #[test]
@@ -2183,6 +2211,7 @@ pub(crate) mod mf {
                 streams.push((i, out, i == picture));
             }
             let (late, _) = crate::mp4meta::starts_at(from);
+            let holds_back = crate::mp4meta::holds_back(from);
             let sound_late: Vec<(u32, i64)> = streams.iter().filter(|s| !s.2).enumerate().map(|(n, s)| (s.0, starts.get(n).copied().unwrap_or(0))).collect();
             // (A file without an index is read from its beginning, and one in parts from further back where the
             // sound has a hole, so where to start is looked up before.)
@@ -2226,6 +2255,7 @@ pub(crate) mod mf {
             let mut early: Vec<(u32, i64, IMFSample)> = Vec::new();
             // Where pictures are stored out of order, they're shown this much later, and so is the end.
             let mut late_shown = 0;
+            let mut next_decoded = i64::MIN;
             // Pictures shown at the end or after it. They're only needed when one before it is built on them, which
             // comes after them then.
             let mut past: Vec<(u32, i64, IMFSample)> = Vec::new();
@@ -2295,6 +2325,8 @@ pub(crate) mod mf {
                     }
                     // (Where sound comes before it, it is shown from there on.)
                     let heard = early.iter().map(|e| e.1.max(start).max(0)).min().or_else(|| (time - start.max(0) > LATE).then(|| first_sound(from, start.max(0))).flatten());
+                    // (After a still scene it was decoded in that scene, long before others need it to be.)
+                    decoded = decoded.map(|d| holds_back.map_or(d, |h| d.max(time - h)));
                     // (An edit list, which `late` is from, takes that delay off again.)
                     late_shown = decoded.map_or(0, |d| (time - d - late.max(0)).max(0));
                     let b = *base.get_or_insert(heard.map_or(time, |h| time.min(h)));
@@ -2319,7 +2351,12 @@ pub(crate) mod mf {
                 }
                 let time = time.max(first);
                 s.SetSampleTime(time - from).map_err(e)?;
-                if let Some(decoded) = decoded {
+                if let Some(mut decoded) = decoded {
+                    if holds_back.is_some() {
+                        // (1 ms after the one before, where that one was moved.)
+                        decoded = decoded.max(next_decoded);
+                        next_decoded = decoded + 10_000;
+                    }
                     s.SetUINT64(&MFSampleExtension_DecodeTimestamp, (decoded - from).max(0) as u64).map_err(e)?;
                 }
                 let d = s.GetSampleDuration().unwrap_or(0);

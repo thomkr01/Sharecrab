@@ -355,6 +355,28 @@ pub struct Track {
     pub keys: usize,
 }
 
+/// The pictures of an MP4 from number `first` on are shown so many seconds later, and still decoded as before: a still
+/// scene in a video whose pictures are stored out of order.
+pub fn stands_before(file: &Path, first: u32, later: f64) {
+    let mut d = std::fs::read(file).unwrap();
+    let find = |kind: &[u8; 4]| d.windows(4).rposition(|w| w == kind).unwrap() + 4;
+    let be = |at: usize| u32::from_be_bytes(d[at..at + 4].try_into().unwrap());
+    let (table, video) = (find(b"ctts"), d.windows(4).position(|w| w == b"vide").unwrap());
+    let head = d[..video].windows(4).rposition(|w| w == b"mdhd").unwrap() + 4;
+    let later = (later * f64::from(be(head + if d[head] == 1 { 20 } else { 12 }))) as u32;
+    let mut number = 0;
+    for run in 0..be(table + 4) as usize {
+        let at = table + 8 + run * 8;
+        let (count, moved) = (u32::from_be_bytes(d[at..at + 4].try_into().unwrap()), u32::from_be_bytes(d[at + 4..at + 8].try_into().unwrap()));
+        assert!(number >= first || number + count <= first, "one run has pictures from both sides");
+        if number >= first {
+            d[at + 4..at + 8].copy_from_slice(&(moved + later).to_be_bytes());
+        }
+        number += count;
+    }
+    std::fs::write(file, d).unwrap();
+}
+
 /// The tracks of a file as they're stored there, each video track with `more` in its description of the picture.
 pub fn stored(file: &Path, more: &[u8]) -> Vec<Track> {
     use symphonia::core::{formats::probe::Hint, io::MediaSourceStream};
