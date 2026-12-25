@@ -24,7 +24,7 @@ impl Stamp {
     }
 }
 
-pub use crate::sys::pc::now;
+pub use crate::sys::pc::{clock, now};
 
 pub fn unix_time() -> u64 {
     std::time::SystemTime::now()

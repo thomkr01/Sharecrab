@@ -162,6 +162,7 @@ pub fn load() -> Vec<Item> {
 pub fn parse(text: &str) -> Vec<Item> {
     let mut items: Vec<Option<Item>> = Vec::new();
     let mut at = std::collections::HashMap::new();
+    let mut clock = crate::naming::clock();
     for line in text.lines() {
         let Ok(mut item) = serde_json::from_str::<Item>(line) else { continue };
         // (The clock can't go further than the year 9999 on every system.)
@@ -169,7 +170,7 @@ pub fn parse(text: &str) -> Vec<Item> {
             item.unix = 0;
         }
         if item.unix > 0 {
-            item.time = local_time_text(std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.unix));
+            item.time = clock(std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.unix)).text();
         }
         match at.get(&item.id) {
             Some(&n) if item.path.is_empty() => {
@@ -463,7 +464,7 @@ pub fn import_previous() -> Vec<Item> {
     }
     let mut files = Vec::new();
     collect(&root, 0, &mut files);
-    let mut own_id = ids_beside(&[]);
+    let (mut own_id, mut clock) = (ids_beside(&[]), crate::naming::clock());
     let mut items: Vec<Item> = files
         .into_iter()
         .filter_map(|(p, len, modified)| {
@@ -476,7 +477,7 @@ pub fn import_previous() -> Vec<Item> {
                 id: own_id(unix),
                 kind,
                 path: p.to_string_lossy().into_owned(),
-                time: local_time_text(modified),
+                time: clock(modified).text(),
                 unix,
                 url: String::new(),
                 uploads: Vec::new(),
@@ -513,34 +514,9 @@ fn collect(dir: &std::path::Path, depth: u32, out: &mut Vec<(PathBuf, u64, std::
     }
 }
 
-/// Approximate local time text for an imported file (uses the current UTC offset).
+/// What the person's clock showed at a time.
 pub fn local_time_text(t: std::time::SystemTime) -> String {
-    let now_local = crate::naming::now();
-    let now_unix = crate::naming::unix_time() as i64;
-    let file_unix = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    // Offset between local clock and UTC, rounded to 15 minutes.
-    let local_secs_today = (now_local.hour * 3600 + now_local.minute * 60 + now_local.second) as i64;
-    let mut off = local_secs_today - now_unix.rem_euclid(86400);
-    if off > 43200 {
-        off -= 86400;
-    } else if off < -43200 {
-        off += 86400;
-    }
-    off = (off as f64 / 900.0).round() as i64 * 900;
-    let secs = file_unix + off;
-    let days = secs.div_euclid(86400);
-    let rem = secs.rem_euclid(86400);
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
+    crate::naming::clock()(t).text()
 }
 
 pub fn new_id() -> u64 {

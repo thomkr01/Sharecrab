@@ -1,12 +1,52 @@
 //! What Sharecrab asks of the computer itself.
 
 use crate::naming::Stamp;
+use std::time::{SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION;
 
 /// The time on the person's clock.
 pub fn now() -> Stamp {
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
     let mut t = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut t) };
+    stamp(t)
+}
+
+/// What the person's clock showed at a time: summer and winter have hours of their own.
+pub fn clock() -> impl FnMut(SystemTime) -> Stamp {
+    use windows_sys::Win32::System::Time::GetDynamicTimeZoneInformation;
+    let mut zone = unsafe { std::mem::zeroed() };
+    unsafe { GetDynamicTimeZoneInformation(&mut zone) };
+    clock_in(zone)
+}
+
+fn clock_in(zone: DYNAMIC_TIME_ZONE_INFORMATION) -> impl FnMut(SystemTime) -> Stamp {
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, GetTimeZoneInformationForYear, SystemTimeToTzSpecificLocalTime};
+    // (Asked for once a year, as a history has thousands of times.)
+    let mut years = std::collections::HashMap::new();
+    move |time| {
+        // From 1601, in steps of 100 ns.
+        let steps = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64 / 100) + 116_444_736_000_000_000;
+        let file = FILETIME { dwLowDateTime: steps as u32, dwHighDateTime: (steps >> 32) as u32 };
+        let (mut world, mut here): (SYSTEMTIME, SYSTEMTIME) = unsafe { std::mem::zeroed() };
+        unsafe { FileTimeToSystemTime(&file, &mut world) };
+        let rules = years.entry(world.wYear).or_insert_with(|| {
+            let mut rules = unsafe { std::mem::zeroed() };
+            // (Those ask nobody whether the person switched the summer hour off.)
+            let has = !zone.DynamicDaylightTimeDisabled && unsafe { GetTimeZoneInformationForYear(world.wYear, &zone, &mut rules) } != 0;
+            has.then_some(rules)
+        });
+        // (Without rules for that year: those that count now.)
+        let rules = rules.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+        if unsafe { SystemTimeToTzSpecificLocalTime(rules, &world, &mut here) } == 0 {
+            here = world;
+        }
+        stamp(here)
+    }
+}
+
+fn stamp(t: SYSTEMTIME) -> Stamp {
     Stamp {
         year: t.wYear as u32,
         month: t.wMonth as u32,
@@ -123,4 +163,24 @@ pub fn last_word(says: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_SETFOREGROUND};
     let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     unsafe { MessageBoxW(std::ptr::null_mut(), wide(says).as_ptr(), wide(crate::APP_NAME).as_ptr(), MB_ICONERROR | MB_SETFOREGROUND) != 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picture of July shows July's hour in winter too.
+    #[test]
+    fn summer_and_winter_have_their_own_hours() {
+        let mut zone: DYNAMIC_TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+        for (to, from) in zone.TimeZoneKeyName.iter_mut().zip("W. Europe Standard Time".encode_utf16()) {
+            *to = from;
+        }
+        let mut clock = clock_in(zone);
+        let shown = [1_784_109_600, 1_797_156_000, 1_792_889_999, 1_792_890_000].map(|unix| clock(UNIX_EPOCH + std::time::Duration::from_secs(unix)).text());
+        assert_eq!(shown, ["2026-07-15 12:00:00", "2026-12-13 11:00:00", "2026-10-25 02:59:59", "2026-10-25 02:00:00"]);
+        // This PC's own zone gives the time that its clock shows.
+        let (now, shown) = (now().text(), super::clock()(SystemTime::now()).text());
+        assert!(now[..16] == shown[..16] || now[17..] > *"58", "{now} {shown}");
+    }
 }

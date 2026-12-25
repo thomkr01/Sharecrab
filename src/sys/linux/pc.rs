@@ -6,7 +6,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The time on the person's clock.
 pub fn now() -> Stamp {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    clock()(SystemTime::now())
+}
+
+/// What the person's clock showed at a time: summer and winter have hours of their own.
+pub fn clock() -> impl FnMut(SystemTime) -> Stamp {
+    shown_at
+}
+
+fn shown_at(time: SystemTime) -> Stamp {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = since.as_secs() as libc::time_t;
     let mut t: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&secs, &mut t) };
@@ -84,6 +93,26 @@ pub fn step_back_whole() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture of July shows July's hour in winter too.
+    #[test]
+    fn summer_and_winter_have_their_own_hours() {
+        const ZONE: &str = "CET-1CEST,M3.5.0,M10.5.0/3";
+        if std::env::var("TZ").as_deref() != Ok(ZONE) {
+            let me = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "sys::linux::pc::tests::summer_and_winter_have_their_own_hours"])
+                .env("TZ", ZONE)
+                .output()
+                .unwrap();
+            assert!(me.status.success() && String::from_utf8_lossy(&me.stdout).contains("1 passed"), "{me:?}");
+            return;
+        }
+        let shown = |unix: u64| crate::history::local_time_text(UNIX_EPOCH + std::time::Duration::from_secs(unix));
+        assert_eq!([1_784_109_600, 1_797_156_000, 1_792_889_999, 1_792_890_000].map(shown), ["2026-07-15 12:00:00", "2026-12-13 11:00:00", "2026-10-25 02:59:59", "2026-10-25 02:00:00"]);
+        // As the history shows it after a start.
+        let item = |unix: u64| crate::history::parse(&format!("{{\"id\":1,\"kind\":\"Image\",\"path\":\"/a.png\",\"unix\":{unix}}}")).remove(0).time;
+        assert_eq!(item(1_784_109_600), "2026-07-15 12:00:00");
+    }
 
     #[test]
     fn a_laptop_without_mains_power_is_on_battery() {
