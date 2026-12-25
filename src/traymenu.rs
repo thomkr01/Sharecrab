@@ -42,6 +42,7 @@ pub fn lines(now: Now, hotkeys: &[Hotkey]) -> Vec<Vec<Line>> {
     };
     let capture = vec![
         line(Action::Region, "Capture region"),
+        line(Action::DrawRegion, Action::DrawRegion.label()),
         line(Action::Fullscreen, "Capture entire screen"),
         line(Action::ActiveWindow, Action::ActiveWindow.label()),
         line(Action::LastRegion, "Capture last region"),

@@ -7,7 +7,7 @@ use crate::{
     picking::Picking,
 };
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
     /// Shown bright and framed. It can go on outside the screen.
     pub chosen: Option<Rect>,
@@ -15,7 +15,8 @@ pub struct Scene {
     /// The two lines through the pointer.
     pub cross: Option<(i32, i32)>,
     pub lens: Option<Lens>,
-    pub help: bool,
+    /// The help, and whether it is the one for drawing.
+    pub help: Option<bool>,
 }
 
 impl Scene {
@@ -108,7 +109,7 @@ pub fn scene(
             lens(spot, desk.screens()[screen].pixels, scale, text)
         }),
         // Before the pointer is known, every screen explains itself.
-        help: here.is_some() || spot.is_none(),
+        help: (here.is_some() || spot.is_none()).then(|| picking.draws()),
     }
 }
 

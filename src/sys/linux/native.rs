@@ -17,6 +17,7 @@ use crate::updates::{held, FINISHING, FINISHING_TAKES};
 use gpui::AsyncApp;
 use image::RgbaImage;
 use sharecrab_linux::windows::{self, Presses};
+use sharecrab_picker::Help;
 use sharecrab_linux::{around, backdrop, front, instance, keys, notices, tray, Bound, Can, Change, Heard, Key, Listening, NoPicture, OtherWindow, Picture, Screen};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,7 +62,7 @@ fn ask(what: Ask) {
 /// Ask the helper thread to run an action. `from_ui` hides the main window first.
 pub fn run(action: Action, from_ui: bool) {
     // (A scrolling capture can start in the picker for an area too.)
-    if matches!(action, Action::ScrollingCapture | Action::Region | Action::LastRegion) && scrollui::finish_running() {
+    if matches!(action, Action::ScrollingCapture | Action::Region | Action::LastRegion | Action::DrawRegion) && scrollui::finish_running() {
         return;
     }
     match SHARED.get().cloned() {
@@ -105,13 +106,14 @@ pub fn exit_now() -> bool {
     SHARED.get().map(|s| s.send(Event::Exit { ask: false })).is_some()
 }
 
-/// On the way out `since` then: an area that is still being picked is called off. Whether the desktop
-/// asks something, which isn't waited for: a picture itself takes far less than 3 seconds. (The question
-/// goes with the program.)
+/// On the way out `since` then: an area that is still being picked is called off, and one that is drawn
+/// on is taken as it is. Whether the desktop asks something, which isn't waited for: a picture itself
+/// takes far less than 3 seconds. (The question goes with the program.)
 pub fn call_off(since: Instant) -> bool {
     LEAVING.store(true, Ordering::SeqCst);
     sharecrab_picker::call_off();
     super::menu::call_off();
+    crate::frozen::finish_now();
     capture::ASKING.load(Ordering::SeqCst) > 0 && since.elapsed() > Duration::from_secs(3)
 }
 
@@ -845,7 +847,7 @@ pub fn monitor_picture(cursor: bool) -> Option<RgbaImage> {
 
 /// Shows the frozen screens with `picker` and waits for what it gives back. None: the screens can't be
 /// read, or the picker failed; both are said.
-fn on_frozen_screens<T, F>(shared: &Arc<Shared>, help: Vec<&'static str>, picker: impl FnOnce(Vec<Picture>, sharecrab_picker::Look, AsyncApp) -> F + Send + 'static) -> Option<T>
+fn on_frozen_screens<T, F>(shared: &Arc<Shared>, help: Help, picker: impl FnOnce(Vec<Picture>, sharecrab_picker::Look, AsyncApp) -> F + Send + 'static) -> Option<T>
 where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, sharecrab_linux::Error>> + 'static,
@@ -859,7 +861,7 @@ where
 
 /// Opens `picker` with the colour of its frame and with this help, and waits for what it gives back. None: it failed,
 /// which is said.
-fn with_picker<T, F>(shared: &Arc<Shared>, help: Vec<&'static str>, picker: impl FnOnce(sharecrab_picker::Look, AsyncApp) -> F + Send + 'static) -> Option<T>
+fn with_picker<T, F>(shared: &Arc<Shared>, help: Help, picker: impl FnOnce(sharecrab_picker::Look, AsyncApp) -> F + Send + 'static) -> Option<T>
 where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, sharecrab_linux::Error>> + 'static,
@@ -908,21 +910,33 @@ pub fn picked_window(area: Rect) -> Option<sharecrab_linux::Seen> {
 
 /// An area of the frozen screens, picked by the person. None: called off, or the screens can't be read.
 pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
-    let wheel = pick == Pick::Scrolling && super::offers(Action::ScrollingCapture);
+    let wheel = pick.scrolls() && super::offers(Action::ScrollingCapture);
     // (Before the picker, so that it isn't one of them.)
     let windows = if pick == Pick::Area { Vec::new() } else { sharecrab_picker::windows() };
-    let (help, given) = (overlays::picker_hint(wheel, !windows.is_empty()), windows.clone());
+    let (help, given) = (help(wheel, !windows.is_empty(), pick.draws().is_some()), windows.clone());
+    let to_draw = shared.clone();
     let (plane, picked) = on_frozen_screens(shared, help, move |pictures, look, mut cx| async move {
         let plane = Plane::new(pictures.iter().map(|p| p.screen.clone()).collect());
-        Ok((plane, sharecrab_picker::pick(pictures, windows, wheel, look, &mut cx).await?))
+        let picked = sharecrab_picker::pick(pictures, windows, wheel, pick.draws(), look, &mut cx).await?;
+        let drawn = match picked {
+            Some(picked) => super::drawing::drawn_on(picked, to_draw, &mut cx).await?,
+            None => None,
+        };
+        Ok((plane, drawn))
     })?;
-    TURNED.set(picked.as_ref().and_then(|p| p.turned));
-    picked.map(|p| {
+    TURNED.set(picked.as_ref().and_then(|(p, _)| p.turned));
+    picked.map(|(p, draws)| {
         super::over::pointed(p.pointer);
         let area = plane.rect_of(p.area);
         clicked(area, &given, p.clicked);
-        Picked { area, picture: p.image }
+        Picked { area, picture: p.image, draws }
     })
+}
+
+/// What the person can do in the picker, also while they want to draw.
+fn help(wheel: bool, windows: bool, draws: bool) -> Help {
+    let hint = |on| overlays::picker_hint(wheel, windows, draws.then_some(on));
+    Help { taking: hint(false), drawing: hint(true) }
 }
 
 /// An area picked while the screens go on, and how to take its picture. None: called off, or it can't be picked.
@@ -934,7 +948,7 @@ fn pick_live(shared: &Arc<Shared>) -> Option<(Rect, impl Fn(bool) -> Option<Rgba
     let screens: Vec<Screen> = plane.screens().map(|(s, _)| s.clone()).collect();
     let windows = sharecrab_picker::windows();
     let wheel = super::offers(Action::ScrollingCapture);
-    let (help, given) = (overlays::picker_hint(wheel, !windows.is_empty()), windows.clone());
+    let (help, given) = (help(wheel, !windows.is_empty(), false), windows.clone());
     let all = screens.clone();
     let picked = with_picker(shared, help, move |look, mut cx| async move { sharecrab_picker::pick_live(all, windows, wheel, look, &mut cx).await })??;
     super::over::pointed(picked.pointer);
@@ -1112,7 +1126,7 @@ pub fn capture_chosen(shared: &Arc<Shared>, settings: &Settings) {
 }
 
 pub fn capture_scrolling(shared: &Arc<Shared>, front: NameInfo) {
-    if let Some(Picked { area, picture }) = pick_area(shared, Pick::Scrolling) {
+    if let Some(Picked { area, picture, .. }) = pick_area(shared, Pick::Scrolling) {
         if let Some(long) = scrollui::capture(shared, area, picture, TURNED.take()) {
             actions::finish(shared, Some(long), picked_info(area, front), false, "Scrolling capture");
         }
@@ -1141,7 +1155,7 @@ pub fn capture_live(shared: &Arc<Shared>, settings: &Settings, front: NameInfo, 
 }
 
 pub fn pick_colour(shared: &Arc<Shared>) {
-    let colour = on_frozen_screens(shared, overlays::COLOUR_HINT.into(), |pictures, look, mut cx| async move { sharecrab_picker::pick_colour(pictures, look, &mut cx).await });
+    let colour = on_frozen_screens(shared, Help { taking: overlays::COLOUR_HINT.into(), ..Default::default() }, |pictures, look, mut cx| async move { sharecrab_picker::pick_colour(pictures, look, &mut cx).await });
     if let Some(Some(colour)) = colour {
         actions::picked_colour(shared, colour);
     }
@@ -1205,7 +1219,7 @@ mod tests {
             assert_eq!(unknown_word(&args(known)), None, "{known}");
         }
         assert_eq!(unknown_word(&args("--window ontop")).unwrap(), "--window takes one of these, not \u{201C}ontop\u{201D}: on-top, borderless.");
-        assert!(unknown_word(&args("--capture regoin")).unwrap().contains("region, screen, live-region"));
+        assert!(unknown_word(&args("--capture regoin")).unwrap().contains("region, draw, screen, live-region"));
         assert!(unknown_word(&args("--show")).unwrap().starts_with("--show takes one of these: toolbar"));
         // (Here no desktop runs that could do it, and `do_action` says so.)
         assert!(asked_action(&args("--window on-top")) == Some(Action::TopMost));

@@ -9,6 +9,11 @@ You can also turn the wheel while you drag a region. Hold **Shift** to go from s
 follows the captured part of the page, and the bar shows its height in pixels. You can scroll back, because Sharecrab
 adds no row twice. **Reverse** starts automatic scrolling in the other direction.
 
+## Draw before you capture
+
+Use **Capture region and draw**, or press **D** in the area picker. The tools of the editor open beside the region.
+Press **Enter** when you are done.
+
 ## Recording
 
 Set the pictures per second to 24, 30 or 60 in **Settings › Screen recording › Frame rate**. GIFs have a frame rate of

@@ -597,6 +597,11 @@ impl App {
         for (img, pending) in unanswered {
             self.save_at_exit(Arc::unwrap_or_clone(img), pending, cx);
         }
+        if let Some((img, edited)) = crate::frozen::take(cx) {
+            let mut pending = as_it_is("Region");
+            pending.info.edited = edited;
+            self.save_at_exit(img, pending, cx);
+        }
         loop {
             if let Some(ed) = self.editor.clone().filter(|e| e.read(cx).at_stake()) {
                 let (img, mut pending) = ed.update(cx, |ed, _| (ed.finish(), ed.pending.clone().unwrap_or_else(|| as_it_is(""))));

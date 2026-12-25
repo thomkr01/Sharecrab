@@ -21,13 +21,20 @@ use crate::draw::{Pane, Part, Shared, cancel};
 
 /// The windows over the screens. [`Panes::close`] takes them away.
 pub struct Panes {
-    windows: Vec<WindowHandle<Pane>>,
+    pub windows: Vec<WindowHandle<Pane>>,
     _keyboard: Option<Keyboard>,
 }
 
 /// X11 has one large screen for all monitors, and GPUI sees only that.
 pub fn on_x11(cx: &App) -> bool {
     cx.compositor_name() == "X11"
+}
+
+fn close(windows: Vec<WindowHandle<Pane>>, cx: &mut AsyncApp) {
+    for window in windows {
+        // It can be gone already, for example with its screen.
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+    }
 }
 
 impl Panes {
@@ -50,11 +57,17 @@ impl Panes {
         }
     }
 
+    /// Closes the others, so that no other one can have the keys.
+    pub fn keep_only(&mut self, window: WindowHandle<Pane>, cx: &mut AsyncApp) {
+        let (kept, others) = std::mem::take(&mut self.windows)
+            .into_iter()
+            .partition(|pane| *pane == window);
+        self.windows = kept;
+        close(others, cx);
+    }
+
     pub fn close(self, cx: &mut AsyncApp) {
-        for window in self.windows {
-            // It can be gone already, for example with its screen.
-            let _ = window.update(cx, |_, window, _| window.remove_window());
-        }
+        close(self.windows, cx);
     }
 
     async fn over_all(&mut self, shared: &Entity<Shared>, cx: &mut AsyncApp) -> Result<()> {

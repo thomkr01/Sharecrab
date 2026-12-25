@@ -8,6 +8,7 @@ pub mod scene;
 
 mod draw;
 mod open;
+mod stay;
 
 use std::{
     sync::{Arc, Mutex, PoisonError},
@@ -22,7 +23,9 @@ use sharecrab_linux::{Can, Picture, Place, Screen, around};
 use desk::Area;
 use draw::Shared;
 use open::Panes;
+use stay::Open;
 pub use open::{display_of, feel_pointer, on_x11};
+pub use stay::{Corner, Staying};
 use picking::{End, Picking};
 
 /// What the person chose.
@@ -35,6 +38,11 @@ pub struct Picked {
     pub turned: Option<i32>,
     /// The window that a click took, counted among those that were given.
     pub clicked: Option<usize>,
+    /// The person wants to draw on the area.
+    pub draws: bool,
+    /// The windows for that, still over the screens. `image` is all that they show then, not only the
+    /// area. None: the area goes over more screens than one window shows.
+    pub stays: Option<Staying>,
 }
 
 /// An area of the screens as they go on. There is no picture yet.
@@ -52,8 +60,15 @@ pub struct Look {
     pub accent: u32,
     /// The font of all its texts.
     pub font: &'static str,
-    /// What the person can do, in parts.
-    pub help: Vec<&'static str>,
+    pub help: Help,
+}
+
+/// What the person can do, in parts.
+#[derive(Clone, Default)]
+pub struct Help {
+    pub taking: Vec<&'static str>,
+    /// The same while the area will be drawn on.
+    pub drawing: Vec<&'static str>,
 }
 
 /// A place on a screen.
@@ -78,17 +93,22 @@ pub fn windows() -> Vec<Place> {
 
 /// Shows the pictures of all screens and waits until the person has chosen.
 /// `None` if they called it off. With `wheel`, turning the wheel during a drag
-/// takes the area.
+/// takes the area. `draws` offers to draw on the area, and says whether that is on at first.
 pub async fn pick(
     pictures: Vec<Picture>,
     windows: Vec<Place>,
     wheel: bool,
+    draws: Option<bool>,
     look: Look,
     cx: &mut AsyncApp,
 ) -> Result<Option<Picked>> {
     choose(
         pictures,
-        move |screens| Picking::new(screens, windows).with_wheel(wheel),
+        move |screens| {
+            Picking::new(screens, windows)
+                .with_wheel(wheel)
+                .with_drawing(draws)
+        },
         look,
         cx,
     )
@@ -119,8 +139,11 @@ pub async fn pick_live(
 ) -> Result<Option<Live>> {
     let kept = keep_apart(&mut screens, |screen| screen.place, cx);
     let picking = Picking::new(screens, windows).with_wheel(wheel);
-    let chosen = ask(picking, Vec::new(), look, cx).await?;
-    Ok(chosen.map(|chosen| Live {
+    let Some((chosen, open)) = ask(picking, Vec::new(), look, cx).await? else {
+        return Ok(None);
+    };
+    open.close(cx);
+    Ok(Some(Live {
         area: of_all(chosen.area, &kept),
         ..chosen
     }))
@@ -177,23 +200,28 @@ async fn choose(
         .await?;
     let desk = desk::Desk::new(screens.clone());
     let chosen = ask(picking(screens), frames.clone(), look, cx).await?;
-    let Some(Live {
+    let Some((chosen, open)) = chosen else {
+        return Ok(None);
+    };
+    let Live {
         area,
         pointer,
         turned,
         clicked,
-    }) = chosen
-    else {
-        return Ok(None);
+    } = chosen;
+    let draws = open.draws(cx);
+    let (cut, stays) = match open.stay(area, draws, cx) {
+        Some((all, staying)) => (all, Some(staying)),
+        None => (area, None),
     };
-    // The windows are gone, so the person does not wait for this.
+    // Unless they stay, the windows are gone, so the person does not wait for this.
     let image = background
         .spawn(async move {
             let frames: Vec<_> = frames
                 .iter()
                 .map(|frame| frame.as_bytes(0).unwrap_or_default())
                 .collect();
-            desk.cut(area, &frames)
+            desk.cut(cut, &frames)
         })
         .await;
     Ok(Some(Picked {
@@ -202,6 +230,8 @@ async fn choose(
         pointer,
         turned,
         clicked,
+        draws,
+        stays,
     }))
 }
 
@@ -211,7 +241,7 @@ async fn ask(
     frames: Vec<Arc<RenderImage>>,
     look: Look,
     cx: &mut AsyncApp,
-) -> Result<Option<Live>> {
+) -> Result<Option<(Live, Open)>> {
     anyhow::ensure!(
         !picking.desk.screens().is_empty(),
         "there is no screen to pick from"
@@ -224,6 +254,7 @@ async fn ask(
         accent: look.accent,
         font: look.font,
         help: look.help,
+        stays: false,
     });
     let ends = cx.update(|cx| {
         cx.observe(&shared, move |shared, cx| {
@@ -235,13 +266,12 @@ async fn ask(
     let panes = Panes::open(&shared, cx).await?;
     let end = end.recv().await?;
     drop(ends);
-    cx.update(|cx| {
-        for frame in &frames {
-            cx.drop_image(frame.clone(), None);
-        }
-    });
-    panes.close(cx);
+    let open = Open {
+        shared: shared.clone(),
+        panes,
+    };
     let End::Chosen(area) = end else {
+        open.close(cx);
         return Ok(None);
     };
     let pointer = shared.read_with(cx, |shared, _| {
@@ -257,12 +287,13 @@ async fn ask(
     let (turned, clicked) = shared.read_with(cx, |shared, _| {
         (shared.picking.turned(), shared.picking.clicked())
     });
-    Ok(Some(Live {
+    let live = Live {
         area,
         pointer,
         turned,
         clicked,
-    }))
+    };
+    Ok(Some((live, open)))
 }
 
 /// GPUI draws pixels in the order blue, green, red. The picture is turned in

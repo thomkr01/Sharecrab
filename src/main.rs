@@ -86,6 +86,7 @@ use vidtools::playback;
 use install::associations;
 mod extras;
 mod frames;
+mod frozen;
 mod gamecap;
 mod glass;
 mod gifrec;

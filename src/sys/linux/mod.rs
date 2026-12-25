@@ -9,6 +9,7 @@ pub mod card;
 pub mod clipboard;
 pub mod coder;
 pub mod dragout;
+pub mod drawing;
 pub mod files;
 pub mod film;
 pub mod fonts;

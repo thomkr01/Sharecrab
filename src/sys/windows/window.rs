@@ -161,6 +161,19 @@ pub fn show_pin(hwnd: isize, (w, h): (i32, i32), aside: bool) {
     }
 }
 
+/// Only what is drawn in it, in front of every window and with the keys, over this part of the desktop.
+pub fn cover(hwnd: isize, r: crate::capture::Rect) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_SHOWWINDOW, WS_CLIPSIBLINGS, WS_POPUP};
+    unsafe {
+        SetWindowLongPtrW(hwnd as _, GWL_STYLE, (WS_POPUP | WS_CLIPSIBLINGS) as isize);
+        // (Twice: the first one can bring it to a screen with another scale, and Windows changes its size then.)
+        for _ in 0..2 {
+            SetWindowPos(hwnd as _, HWND_TOPMOST, r.x, r.y, r.w, r.h, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        }
+        SetForegroundWindow(hwnd as _);
+    }
+}
+
 /// How many pixels of its screen one of the window's is.
 pub fn pixels(window: &Window) -> f32 {
     window.scale_factor()
@@ -300,8 +313,23 @@ unsafe extern "system" fn asks_at_sign_out(w: windows_sys::Win32::Foundation::HW
     DefSubclassProc(w, msg, wp, lp)
 }
 
-/// (Windows are reached directly here.)
-pub fn start(_: &mut gpui::App) {}
+type Job = Box<dyn FnOnce(&mut gpui::AsyncApp) + Send>;
+static JOBS: std::sync::LazyLock<(async_channel::Sender<Job>, async_channel::Receiver<Job>)> = std::sync::LazyLock::new(async_channel::unbounded);
+
+/// Do this on the windows' thread, once nothing of the app is in use.
+pub fn later(job: impl FnOnce(&mut gpui::AsyncApp) + Send + 'static) {
+    let _ = JOBS.0.try_send(Box::new(job));
+}
+
+/// Start doing what is asked with `later`.
+pub fn start(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Ok(job) = JOBS.1.recv().await {
+            job(cx);
+        }
+    })
+    .detach();
+}
 
 /// Where a new window of this size is made. (`center_sized` puts it in its place, before it's shown.)
 pub fn middle(size: gpui::Size<gpui::Pixels>, cx: &gpui::App) -> gpui::Bounds<gpui::Pixels> {

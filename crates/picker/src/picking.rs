@@ -35,6 +35,8 @@ pub struct Picking {
     wheel: bool,
     /// The turn of the wheel that ended it: above 0 is up.
     turned: Option<i32>,
+    /// The area is drawn on before it is taken. None: that is not offered.
+    draws: Option<bool>,
 }
 
 /// What the arrow keys did.
@@ -64,6 +66,7 @@ impl Picking {
             one_pixel: false,
             wheel: false,
             turned: None,
+            draws: None,
         }
     }
 
@@ -78,6 +81,20 @@ impl Picking {
     /// The wheel ends a drag and takes its area.
     pub fn with_wheel(self, wheel: bool) -> Self {
         Self { wheel, ..self }
+    }
+
+    /// Offers to draw on the area, and whether that is on at first.
+    pub fn with_drawing(self, draws: Option<bool>) -> Self {
+        Self { draws, ..self }
+    }
+
+    /// The area is drawn on before it is taken. The wheel asks for something else.
+    pub fn draws(&self) -> bool {
+        self.draws == Some(true) && self.turned.is_none()
+    }
+
+    pub fn switch_drawing(&mut self) {
+        self.draws = self.draws.map(|draws| !draws);
     }
 
     /// The turn of the wheel that ended the drag, if one did: above 0 is up.

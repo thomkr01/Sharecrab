@@ -332,11 +332,11 @@ fn a_drag_over_two_scales_is_the_same_area_on_both() {
 #[test]
 fn each_screen_shows_only_its_own_part() {
     let mut picking = Picking::new(mixed(), Vec::new());
-    assert!(shown(&picking, 0, 1.).help && shown(&picking, 1, 2.).help);
+    assert!(shown(&picking, 0, 1.).help.is_some() && shown(&picking, 1, 2.).help.is_some());
     picking.point(at(1, 50, 60), SLACK);
     let (left, right) = (shown(&picking, 0, 1.), shown(&picking, 1, 2.));
-    assert_eq!((left.cross, left.lens, left.help), (None, None, false));
-    assert_eq!((right.cross, right.help), (Some((50, 60)), true));
+    assert_eq!((left.cross, left.lens, left.help), (None, None, None));
+    assert_eq!((right.cross, right.help), (Some((50, 60)), Some(false)));
     // Places are counted over the desktop, in the pixels of this screen.
     assert_eq!(right.lens.unwrap().note.text, "X: 250 Y: 60  #FF7A58");
 }
@@ -509,4 +509,18 @@ fn what_no_screen_shows_is_black() {
     assert_eq!(image.dimensions(), (20, 20));
     assert_eq!(image.get_pixel(15, 15).0, [0, 0, 0, 255]);
     assert_ne!(image.get_pixel(15, 5).0, [0, 0, 0, 255]);
+}
+
+#[test]
+fn drawing_is_switched_on_and_off() {
+    let mut picking = dragged(one(), at(0, 10, 20), at(0, 409, 319));
+    picking.switch_drawing();
+    assert!(!picking.draws(), "not offered");
+    let mut picking = picking.with_drawing(Some(false)).with_wheel(true);
+    assert!(!picking.draws());
+    picking.switch_drawing();
+    assert!(picking.draws());
+    assert_eq!(shown(&picking, 0, 1.).help, Some(true));
+    picking.turn(-1);
+    assert!(!picking.draws(), "the page is scrolled instead");
 }

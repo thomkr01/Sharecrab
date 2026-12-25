@@ -5,6 +5,7 @@
 
 use crate::action::{Does, Filmed, Take};
 use crate::capture::{self, Rect};
+use crate::frozen;
 use crate::naming::NameInfo;
 use crate::native;
 use crate::settings::Action;
@@ -30,12 +31,39 @@ pub enum Pick {
     AreaOrWindow,
     /// The same, and turning the wheel while dragging asks for a scrolling capture.
     Scrolling,
+    /// The same, and the area can be drawn on before it's taken. `draws`: that is on from the start.
+    Region { draws: bool },
+}
+
+impl Pick {
+    pub fn scrolls(self) -> bool {
+        matches!(self, Pick::Scrolling | Pick::Region { .. })
+    }
+
+    /// Whether the area is drawn on at first. None: that isn't offered.
+    pub fn draws(self) -> Option<bool> {
+        match self {
+            Pick::Region { draws } => Some(draws),
+            Pick::Area | Pick::AreaOrWindow | Pick::Scrolling => None,
+        }
+    }
 }
 
 /// The picked area and what was there.
 pub struct Picked {
     pub area: Rect,
     pub picture: RgbaImage,
+    pub draws: Draws,
+}
+
+/// Whether the person drew on it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Draws {
+    No,
+    /// Yes, and that is in the picture.
+    Done(frozen::End),
+    /// They want to, but it couldn't be done on the screen.
+    InEditor,
 }
 
 /// A capture that waits out its delay.
@@ -374,21 +402,24 @@ fn take_picture(shared: &Arc<Shared>, take: Take, settings: &crate::settings::Se
                 finish(shared, native::screen_picture(r, cursor), front, false, "Fixed region");
             }
         }
-        Take::Region | Take::LastRegion => {
+        Take::Region | Take::LastRegion | Take::DrawRegion => {
             // Turning the wheel while dragging starts a scrolling capture of the area.
-            if let Some(Picked { area: sel, picture: crop }) = native::pick_area(shared, Pick::Scrolling) {
+            if let Some(Picked { area: sel, picture: crop, draws }) = native::pick_area(shared, Pick::Region { draws: take == Take::DrawRegion }) {
                 if let Ok(mut s) = shared.settings.lock() {
                     s.last_region = Some([sel.x, sel.y, sel.w, sel.h]);
                 }
                 let info = native::picked_info(sel, front);
-                match native::scroll_if_asked(shared, sel, crop) {
-                    Ok(Some(img)) => finish(shared, Some(img), info, false, "Scrolling capture"),
-                    Ok(None) => {}
-                    Err(crop) => {
-                        // A window was clicked: only that window.
-                        let window = native::window_alone(sel, false);
-                        finish_with(shared, now_or_later(hide, move || window.and_then(|w| w()).or(Some(crop))), info, false, "Region");
-                    }
+                match draws {
+                    Draws::Done(_) | Draws::InEditor => finish_drawn(shared, crop, info, draws),
+                    Draws::No => match native::scroll_if_asked(shared, sel, crop) {
+                        Ok(Some(img)) => finish(shared, Some(img), info, false, "Scrolling capture"),
+                        Ok(None) => {}
+                        Err(crop) => {
+                            // A window was clicked: only that window.
+                            let window = native::window_alone(sel, false);
+                            finish_with(shared, now_or_later(hide, move || window.and_then(|w| w()).or(Some(crop))), info, false, "Region");
+                        }
+                    },
                 }
             }
         }
@@ -447,7 +478,7 @@ pub fn take_from_game(shared: &Arc<Shared>, action: Action, mon: Rect, settings:
             });
             finish(shared, crop, front, false, "Last region");
         }
-        Take::Region | Take::LastRegion | Take::LiveRegion => {
+        Take::Region | Take::LastRegion | Take::LiveRegion | Take::DrawRegion => {
             // Picking an area would take the game out of fullscreen: take the whole game screen.
             finish(shared, game_screen(), front, true, "Game");
             shared.send(Event::Status("Fullscreen game: took the whole game screen without leaving the game.".into()));
@@ -581,7 +612,17 @@ pub fn finish(shared: &Arc<Shared>, img: Option<RgbaImage>, info: NameInfo, wind
 
 /// The same with a picture that is still being made (by the window itself, which can take its time):
 /// that is waited for on the thread that saves it.
-pub fn finish_with(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaImage> + Send + 'static, mut info: NameInfo, window: bool, source: &'static str) {
+pub fn finish_with(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaImage> + Send + 'static, info: NameInfo, window: bool, source: &'static str) {
+    finish_as(shared, picture, info, window, source, Draws::No);
+}
+
+/// The picture of an area that was drawn on, or is to be in the editor.
+fn finish_drawn(shared: &Arc<Shared>, picture: RgbaImage, mut info: NameInfo, draws: Draws) {
+    info.edited = matches!(draws, Draws::Done(end) if end.edited);
+    finish_as(shared, move || Some(picture), info, false, "Region", draws);
+}
+
+fn finish_as(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaImage> + Send + 'static, mut info: NameInfo, window: bool, source: &'static str, draws: Draws) {
     info.at = Some(crate::naming::taken_now());
     let s = shared.settings();
     if s.play_sound {
@@ -589,8 +630,14 @@ pub fn finish_with(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaIm
     }
     // Windows would pull a fullscreen game out of fullscreen: no menus, windows, editor or pin then.
     let in_game = s.never_leave_fullscreen && crate::gamecap::fullscreen_foreground().is_some();
-    let mut steps = tasks::Steps::from(&s);
-    let menu = s.quick_task_menu && !in_game;
+    // (A button beside the drawing said what to do with it, or Sharecrab ends.)
+    let (only, leaving) = match draws {
+        Draws::Done(end) => (end.does.only(), end.leaving),
+        Draws::No | Draws::InEditor => (None, false),
+    };
+    let asks = only.is_none() && !leaving && !in_game;
+    let mut steps = only.unwrap_or_else(|| tasks::Steps::from(&s));
+    let menu = s.quick_task_menu && asks;
     // The menu comes once the picture is there: it could be in one that is read from the screen.
     let picture = if menu { now_or_later(true, picture) } else { Box::new(picture) };
     if menu {
@@ -602,7 +649,15 @@ pub fn finish_with(shared: &Arc<Shared>, picture: impl FnOnce() -> Option<RgbaIm
     if in_game {
         (steps.pin, steps.annotate) = (false, false);
     }
-    let review = s.after_capture_window && !in_game;
+    if leaving {
+        steps.save_dialog = false;
+    }
+    match draws {
+        Draws::No => {}
+        Draws::Done(_) => steps.annotate = false,
+        Draws::InEditor => steps.annotate = true,
+    }
+    let review = s.after_capture_window && asks && draws != Draws::InEditor;
     // (The dialog belongs in front, before Sharecrab's window comes back: that one is waited for here.)
     let here = steps.save_dialog && !review && !steps.annotate;
     let shared = shared.clone();

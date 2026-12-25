@@ -245,6 +245,7 @@ impl App {
             runs(cx, if chooses { "🗔  Window that you choose\u{2026}" } else { "🗔  Active window" }, Action::ActiveWindow),
             runs(cx, "\u{E977}  Active monitor", Action::ActiveMonitor),
             runs(cx, "\u{F407}  Region", Action::Region),
+            runs(cx, "\u{E70F}  Region and draw", Action::DrawRegion),
             runs(cx, "\u{F407}  Region on the live screen", Action::RegionLive),
             runs(cx, "\u{E777}  Last region", Action::LastRegion),
             runs(cx, "\u{E9A6}  Fixed region", Action::CustomRegion),

@@ -39,6 +39,8 @@ moxcms = "0.8.1"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 rten = { version = "0.28.0", default-features = false, features = ["onnx_format"] }
 rten-tensor = "0.28.0"
+# Between the threads and the windows, without a thread that waits.
+async-channel = "2"
 gpui = { version = "=0.3.0", default-features = false }
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts"] }
 # (The one that resvg lays out text with.)
@@ -117,7 +119,6 @@ gpui_platform_linux = { version = "=0.3.0", default-features = false, features =
 sharecrab-linux = { path = "crates/system" }
 sharecrab-picker = { path = "crates/picker" }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
-async-channel = "2"
 libc = "0.2"
 # Pictures of cameras that send JPEG.
 zune-jpeg = "0.5.17"

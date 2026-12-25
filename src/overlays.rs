@@ -4,11 +4,12 @@
 // ------------------------------------------------------------- area picker
 
 /// The parts of its help, each system draws them in its own way. `scrolls`: turning the wheel takes a scrolling
-/// capture. `windows`: a click takes one.
-pub fn picker_hint(scrolls: bool, windows: bool) -> Vec<&'static str> {
+/// capture. `windows`: a click takes one. `draws`: whether the area will be drawn on, if that can be chosen.
+pub fn picker_hint(scrolls: bool, windows: bool, draws: Option<bool>) -> Vec<&'static str> {
     let drag = if scrolls { "Drag over an area (and turn the wheel to scroll it)" } else { "Drag over an area" };
     let click = windows.then_some("Click a window");
-    [Some(drag), click, Some("Arrow keys = move"), Some("F = this screen"), Some("Enter = everything"), Some("Esc = cancel")].into_iter().flatten().collect()
+    let draw = draws.map(|on| if on { "D = don't draw" } else { "D = draw on it" });
+    [Some(drag), click, draw, Some("Arrow keys = move"), Some("F = this screen"), Some("Enter = everything"), Some("Esc = cancel")].into_iter().flatten().collect()
 }
 
 /// The same when one pixel's colour is picked.

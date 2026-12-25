@@ -5,12 +5,16 @@ It gives back the chosen area and its picture.
 
     let pictures = sharecrab_linux::screens::picture(false)?;  // not on the drawing thread
     let windows = sharecrab_picker::windows();  // not on the drawing thread
-    let picked = sharecrab_picker::pick(pictures, windows, wheel, accent, cx).await?;
+    let picked = sharecrab_picker::pick(pictures, windows, wheel, draws, look, cx).await?;
 
 `None` means that the person called it off.
 
 With `wheel`, a turn of the wheel during a drag takes the area at once. The
 result then has the direction of that turn, for a scrolling capture.
+
+With `draws`, the key D switches drawing on and off. The windows then stay open
+after the choice, and `stays` lets the app show its own view over the chosen area.
+The app must close them.
 
 `pick_live` shows the screens as they are while the person chooses. It gives back
 only the area.
@@ -28,6 +32,7 @@ a click or Enter takes the pixel that the arrow keys or the mouse point at.
 | `scene.rs` | What one screen shows, as plain data | no | no |
 | `draw.rs` | Draws a scene and passes on the mouse and the keys | yes | no |
 | `open.rs` | Puts the windows over the screens | yes | yes |
+| `stay.rs` | Closes them after the choice, or keeps them for drawing | yes | no |
 
 The tests in `tests/logic.rs` need no window. They use only the first four files.
 

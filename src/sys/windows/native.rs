@@ -4,7 +4,7 @@
 pub use crate::replay::most_megabytes as replay_megabytes;
 pub use super::rulerbar::{ruler_open, toggle_ruler};
 pub use super::screens::{highlighter_on, monitor_test as test_monitor, toggle_toolbar, toolbar_open, toolbar_place};
-use crate::actions::{self, do_action, fixed_region, finish, finish_with, now_or_later, open_main, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
+use crate::actions::{self, do_action, fixed_region, Draws, finish, finish_with, now_or_later, open_main, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
 pub use crate::actions::{auto_capture_on, busy};
 use crate::action::{Does, Filmed};
 use crate::capture::{self, Rect};
@@ -220,8 +220,9 @@ pub fn reload_hotkeys() {
     }
 }
 
-/// (An area that is being picked is waited for.)
+/// (An area that is being picked is waited for. One that is drawn on is taken as it is.)
 pub fn call_off(_: std::time::Instant) -> bool {
+    crate::frozen::finish_now();
     false
 }
 
@@ -684,8 +685,9 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 return 0;
             }
             let busy = tasks::working() || HOST.with(|h| h.borrow().as_ref().is_some_and(|x| x.recording.is_some() || x.starting.is_some()));
-            if busy {
-                windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide(actions::RECORDS).as_ptr());
+            let why = if busy { Some(actions::RECORDS) } else { actions::capturing().then_some("Saving your capture") };
+            if let Some(why) = why {
+                windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate(hwnd, wide(why).as_ptr());
             }
             1
         }
@@ -1623,7 +1625,7 @@ pub fn toggle_highlighter(_: &Arc<Shared>) {
 pub fn capture_chosen(_: &Arc<Shared>, _: &crate::settings::Settings) {}
 
 pub fn capture_scrolling(shared: &Arc<Shared>, front: NameInfo) {
-    if let Some(Picked { area: sel, picture }) = pick_area(shared, Pick::Scrolling) {
+    if let Some(Picked { area: sel, picture, .. }) = pick_area(shared, Pick::Scrolling) {
         let info = picked_info(sel, front);
         let wheel = SCROLL_ASKED.with(|a| a.take()).unwrap_or(0);
         let start = crate::scrollcap::Start { first: Some(picture), by_hand: wheel != 0, hold: wheel != 0, wheel };
@@ -1699,12 +1701,29 @@ pub fn film(shared: &Arc<Shared>, settings: &crate::settings::Settings, gif: boo
 pub fn pick_area(shared: &Arc<Shared>, pick: Pick) -> Option<Picked> {
     let (screen, full) = whole_screen(shared)?;
     let windows = if pick == Pick::Area { Vec::new() } else { capture::visible_windows(&[HOST_HWND.load(Ordering::SeqCst)]) };
-    SCROLL_OK.with(|c| c.set(pick == Pick::Scrolling));
-    let picked = unsafe { select_region(&full, screen, windows) };
+    SCROLL_OK.with(|c| c.set(pick.scrolls()));
+    DRAWS.with(|d| d.set(pick.draws()));
+    let taken = |r: Rect| image::imageops::crop_imm(&full, (r.x - screen.x) as u32, (r.y - screen.y) as u32, r.w as u32, r.h as u32).to_image();
+    let picked = unsafe {
+        select_region(&full, screen, windows, |picker, area| {
+            // (Turning the wheel asked for something else.)
+            if DRAWS.with(|d| d.get()) != Some(true) || SCROLL_ASKED.with(|a| a.get()).is_some() {
+                return Err(area);
+            }
+            let place = super::drawing::screens_of(area, screen);
+            Ok(match super::drawing::draw_on(super::drawing::Ground { picture: taken(place), place, area }, picker, shared) {
+                Ok(drawn) => drawn.map(|d| Picked { area: d.area, picture: d.picture, draws: Draws::Done(d.end) }),
+                Err(e) => {
+                    crate::applog::line(&format!("Error: drawing on the screen couldn't be opened: {e}"));
+                    Some(Picked { area, picture: taken(area), draws: Draws::InEditor })
+                }
+            })
+        })
+    };
     SCROLL_OK.with(|c| c.set(false));
-    let sel = picked?;
-    let picture = image::imageops::crop_imm(&full, (sel.x - screen.x) as u32, (sel.y - screen.y) as u32, sel.w as u32, sel.h as u32).to_image();
-    Some(Picked { area: sel, picture })
+    DRAWS.with(|d| d.set(None));
+    // (Cut out once the picker is gone, so nobody waits for that.)
+    picked?.unwrap_or_else(|area| Some(Picked { area, picture: taken(area), draws: Draws::No }))
 }
 
 /// The wheel was turned while an area was picked: a scrolling capture of it, with `crop` as its first
@@ -2362,7 +2381,7 @@ pub fn screen_changed() {
 /// Pick one point on a frozen picture of the screen (colour picker). Screen coordinates.
 unsafe fn pick_point(img: &RgbaImage, origin: Rect) -> Option<(i32, i32)> {
     PICK.with(|p| p.set(true));
-    let r = select_region(img, origin, Vec::new());
+    let r = select_region(img, origin, Vec::new(), |_, r| r);
     PICK.with(|p| p.set(false));
     r.map(|r| (r.x, r.y))
 }
@@ -2371,6 +2390,8 @@ thread_local! {
     static PICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The region picker may turn into a scrolling capture (the wheel while dragging).
     static SCROLL_OK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The area is drawn on once it's picked. None: that can't be chosen.
+    static DRAWS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// It did: the wheel turn that asked for it.
     static SCROLL_ASKED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
@@ -2491,8 +2512,9 @@ unsafe fn dib_from(dc: HDC, w: i32, h: i32, f: impl FnOnce(&mut [u8])) -> (HDC, 
     (mem, bmp, old)
 }
 
-/// Full-screen picker over a frozen picture of the screen. Returns screen coordinates.
-unsafe fn select_region(img: &RgbaImage, origin: Rect, windows: Vec<Rect>) -> Option<Rect> {
+/// Full-screen picker over a frozen picture of the screen. `then` gets its window, that still covers the
+/// screen, and what was picked in screen coordinates.
+unsafe fn select_region<T>(img: &RgbaImage, origin: Rect, windows: Vec<Rect>, then: impl FnOnce(HWND, Rect) -> T) -> Option<T> {
     let hinst = GetModuleHandleW(null());
     let class = wide(REGION_CLASS);
     let wc = WNDCLASSW {
@@ -2596,16 +2618,21 @@ unsafe fn select_region(img: &RgbaImage, origin: Rect, windows: Vec<Rect>) -> Op
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        DestroyWindow(hwnd);
     }
-    let state = REGION.with(|r| r.borrow_mut().take())?;
+    // (From here on the window only stays as it is.)
+    let Some(state) = REGION.with(|r| r.borrow_mut().take()) else {
+        DestroyWindow(hwnd);
+        return None;
+    };
     for i in 0..3 {
         let dc = [state.bright, state.dim, state.back][i];
         SelectObject(dc, state.olds[i]);
         DeleteObject(state.bitmaps[i] as _);
         DeleteDC(dc);
     }
-    state.result.map(|r| Rect { x: r.x + origin.x, y: r.y + origin.y, w: r.w, h: r.h })
+    let made = state.result.map(|r| then(hwnd, Rect { x: r.x + origin.x, y: r.y + origin.y, w: r.w, h: r.h }));
+    DestroyWindow(hwnd);
+    made
 }
 
 fn update_hover() {
@@ -2745,7 +2772,8 @@ unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         // Alt+F4, or a screen came, went or changed its size: called off. (The window goes once the
         // picking has ended.)
         WM_CLOSE | WM_DISPLAYCHANGE => {
-            if msg == WM_DISPLAYCHANGE {
+            // (Once the area is picked, this window only lies there.)
+            if msg == WM_DISPLAYCHANGE && REGION.with(|r| r.borrow().is_some()) {
                 screen_changed();
             }
             REGION.with(|r| {
@@ -2775,6 +2803,13 @@ unsafe extern "system" fn region_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         st.done = true;
                     }
                 });
+            } else if wp as u16 == VK_D {
+                // (Not when it's held, nor as a part of a shortcut.)
+                let with = [VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| GetKeyState(*k as i32) < 0);
+                if lp & crate::livepick::REPEATED == 0 && !with {
+                    DRAWS.with(|d| d.set(d.get().map(|on| !on)));
+                    InvalidateRect(hwnd, null(), 0);
+                }
             } else {
                 crate::livepick::move_pointer(wp as u16);
             }
@@ -2845,16 +2880,17 @@ unsafe fn paint_region(st: &Region) {
         DeleteObject(pen as _);
     }
     draw_magnifier(st, dc);
-    let hint = if PICK.with(|p| p.get()) {
-        format!(" {} ", crate::overlays::COLOUR_HINT.join(crate::livepick::HINT_GAP))
+    let mut help = if PICK.with(|p| p.get()) {
+        crate::overlays::COLOUR_HINT.into()
     } else {
-        crate::livepick::hint(SCROLL_OK.with(|c| c.get()))
+        crate::overlays::picker_hint(SCROLL_OK.with(|c| c.get()), true, DRAWS.with(|d| d.get()))
     };
-    if label_size(st, dc, &hint).0 <= st.look.screen.w {
-        draw_label(st, dc, &hint, |size| st.look.hint_at(size));
-    } else {
-        draw_label(st, dc, crate::livepick::SHORT_HINT, |size| st.look.hint_at(size));
+    let line = |help: &[&str]| format!(" {} ", help.join(crate::livepick::HINT_GAP));
+    // On a narrow screen the keys before the last one, Esc, go first.
+    while help.len() > 1 && label_size(st, dc, &line(&help)).0 > st.look.screen.w {
+        help.remove(help.len() - 2);
     }
+    draw_label(st, dc, &line(&help), |size| st.look.hint_at(size));
 }
 
 /// The zoomed square follows the pointer, and is as large on a

@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Entity, FocusHandle,
+    AnyView, App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Entity, FocusHandle,
     Font, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Render, RenderImage, ScrollEvent, ShapedLine, SharedString, TextAlign,
     TextRun, Window, black, canvas, div, fill, point, prelude::*, px, rgb,
 };
 
 use crate::{
+    Help,
     desk::{Rect, Spot},
     look,
     picking::{Picking, step},
@@ -23,8 +24,9 @@ pub struct Shared {
     pub frames: Vec<Arc<RenderImage>>,
     pub accent: u32,
     pub font: &'static str,
-    /// What the person can do, in parts.
-    pub help: Vec<&'static str>,
+    pub help: Help,
+    /// The area is chosen and drawn on: the windows only show what is around it.
+    pub stays: bool,
 }
 
 impl Shared {
@@ -72,9 +74,11 @@ impl Part {
 
 pub struct Pane {
     shared: Entity<Shared>,
-    parts: Vec<Part>,
+    pub parts: Vec<Part>,
     shown: Vec<Scene>,
     focus: FocusHandle,
+    /// What is drawn on, over the screen.
+    pub over: Option<AnyView>,
 }
 
 impl Pane {
@@ -101,6 +105,7 @@ impl Pane {
             parts,
             shown: Vec::new(),
             focus,
+            over: None,
         }
     }
 
@@ -112,6 +117,9 @@ impl Pane {
 
     fn scenes(&self, window: &Window, cx: &App) -> Vec<Scene> {
         let shared = self.shared.read(cx);
+        if shared.stays {
+            return vec![Scene::default(); self.parts.len()];
+        }
         let one = |part: &Part| {
             let scene = scene(&shared.picking, part.screen, part.scale(window), |spot| {
                 shared.colour(spot)
@@ -136,17 +144,22 @@ impl Render for Pane {
         let (scenes, parts) = (self.shown.clone(), self.parts.clone());
         let shared = self.shared.clone();
         let keys = self.shared.clone();
+        let stays = shared.read(cx).stays;
         div()
             .size_full()
             .when(!self.shared.read(cx).is_live(), |pane| pane.bg(black()))
             .track_focus(&self.focus)
-            .on_key_down(move |event, _, cx| key(&keys, event, cx))
+            .when(!stays, |pane| {
+                pane.on_key_down(move |event, _, cx| key(&keys, event, cx))
+            })
             .child(
                 canvas(
                     |_, _, _| (),
                     move |_, (), window, cx| {
                         // Also while a drag is outside the window.
-                        window.set_window_cursor_style(CursorStyle::Crosshair);
+                        if !stays {
+                            window.set_window_cursor_style(CursorStyle::Crosshair);
+                        }
                         for (part, scene) in parts.iter().zip(&scenes) {
                             let brush = Brush::new(*part, &shared, window, cx);
                             // An area can go on over the edge of the screen, into the next one.
@@ -155,10 +168,17 @@ impl Render for Pane {
                                 brush.scene(scene, window, cx);
                             });
                         }
-                        listen(shared, parts, window);
+                        if !stays {
+                            listen(shared, parts, window);
+                        }
                     },
                 )
                 .size_full(),
+            )
+            .children(
+                self.over
+                    .clone()
+                    .map(|over| div().absolute().inset_0().child(over)),
             )
     }
 }
@@ -176,9 +196,10 @@ fn key(shared: &Entity<Shared>, event: &KeyDownEvent, cx: &mut App) {
         match press.key.as_str() {
             "escape" => shared.picking.back(),
             // Still down from the hotkey that opened the picker: not meant for it.
-            "enter" | "f" if press.modifiers.modified() || event.is_held => return,
+            "enter" | "f" | "d" if press.modifiers.modified() || event.is_held => return,
             "enter" => shared.picking.take_whole(),
             "f" => shared.picking.take_screen(),
+            "d" => shared.picking.switch_drawing(),
             key => match step(key, press.modifiers.shift) {
                 Some(by) => shared.picking.arrow(by, press.modifiers.control),
                 None => return,
@@ -282,7 +303,7 @@ struct Brush {
     screen: Rect,
     accent: u32,
     font: &'static str,
-    help: Vec<&'static str>,
+    help: Help,
     shared: Entity<Shared>,
 }
 
@@ -367,8 +388,9 @@ impl Brush {
         if let Some(lens) = &scene.lens {
             self.lens(lens, window, cx);
         }
-        if scene.help {
-            self.help(window, cx);
+        if let Some(draws) = scene.help {
+            let help = if draws { &self.help.drawing } else { &self.help.taking };
+            self.help(help, window, cx);
         }
     }
 
@@ -464,10 +486,10 @@ impl Brush {
     }
 
     /// The help in the middle of the top, in as many lines as it needs.
-    fn help(&self, window: &mut Window, cx: &mut App) {
+    fn help(&self, help: &[&str], window: &mut Window, cx: &mut App) {
         let room = self.screen.width - 2 * self.pixels(look::EDGE);
         let mut lines: Vec<String> = Vec::new();
-        for part in &self.help {
+        for part in help {
             let longer = lines
                 .last()
                 .map(|line| format!("{line}{}{part}", look::HELP_BETWEEN));

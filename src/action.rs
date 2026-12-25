@@ -14,6 +14,7 @@ crate::every::every! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
     pub enum Action {
         Region,
+        DrawRegion,
         Fullscreen,
         ActiveWindow,
         ActiveMonitor,
@@ -76,8 +77,8 @@ pub struct Info {
     /// On the toolbar.
     pub icon: &'static str,
     /// What a key of the desktop is bound to where Sharecrab has no hotkeys of its own, and its
-    /// place in the list of these.
-    pub command: Option<(u8, &'static str)>,
+    /// place in the list of these (with room between them).
+    pub command: Option<(u16, &'static str)>,
     pub needs: Needs,
     pub does: Does,
 }
@@ -127,6 +128,8 @@ pub enum Take {
     Monitor,
     Window,
     Region,
+    /// And drawn on before it's taken.
+    DrawRegion,
     /// Picked while the screen goes on.
     LiveRegion,
     LastRegion,
@@ -170,34 +173,35 @@ impl Action {
         let film = |label, icon, command, needs, gif, what| row(label, icon, Some(command), needs, Does::Film { gif, what });
         match self {
             Action::Region => row("Capture region", "\u{F407}", Some((0, "sharecrab --capture region")), Nothing, Does::Take(Take::Region)),
-            Action::Fullscreen => row("Capture entire screen", "\u{E7F4}", Some((1, "sharecrab --capture screen")), Nothing, Does::Take(Take::Screen)),
-            Action::ActiveWindow => window("Capture a window that you choose", "Capture active window", row("", "\u{E737}", Some((4, "sharecrab --capture window")), Window, Does::Take(Take::Window))),
-            Action::ActiveMonitor => row("Capture active monitor", "\u{E7F8}", Some((5, "sharecrab --capture monitor")), Pointer, Does::Take(Take::Monitor)),
-            Action::LastRegion => row("Capture last region", "\u{E72C}", Some((3, "sharecrab --capture last-region")), Nothing, Does::Take(Take::LastRegion)),
+            Action::DrawRegion => row("Capture region and draw", "\u{E70F}", Some((5, "sharecrab --capture draw")), Nothing, Does::Take(Take::DrawRegion)),
+            Action::Fullscreen => row("Capture entire screen", "\u{E7F4}", Some((10, "sharecrab --capture screen")), Nothing, Does::Take(Take::Screen)),
+            Action::ActiveWindow => window("Capture a window that you choose", "Capture active window", row("", "\u{E737}", Some((40, "sharecrab --capture window")), Window, Does::Take(Take::Window))),
+            Action::ActiveMonitor => row("Capture active monitor", "\u{E7F8}", Some((50, "sharecrab --capture monitor")), Pointer, Does::Take(Take::Monitor)),
+            Action::LastRegion => row("Capture last region", "\u{E72C}", Some((30, "sharecrab --capture last-region")), Nothing, Does::Take(Take::LastRegion)),
             Action::CustomRegion => row("Capture the fixed region", PLAIN, None, Nothing, Does::Take(Take::FixedRegion)),
-            Action::RegionLive => row("Capture region on the live screen (see-through)", "\u{F407}", Some((2, "sharecrab --capture live-region")), Clear, Does::Take(Take::LiveRegion)),
-            Action::ScrollingCapture => row("Scrolling capture (long pages)", "\u{E8CB}", Some((6, "sharecrab --capture scrolling")), Scroll, Does::Take(Take::Scrolling)),
-            Action::Ocr => row("Capture text (OCR)", "\u{E8D2}", Some((7, "sharecrab --capture text")), Nothing, Does::Take(Take::Text)),
-            Action::QrScan => row("Read QR code from screen", "\u{ED14}", Some((8, "sharecrab --capture qr")), Nothing, Does::Take(Take::Qr)),
-            Action::ColorPicker => row("Screen colour picker", "\u{E790}", Some((9, "sharecrab --capture colour")), Nothing, Does::Take(Take::Colour)),
+            Action::RegionLive => row("Capture region on the live screen (see-through)", "\u{F407}", Some((20, "sharecrab --capture live-region")), Clear, Does::Take(Take::LiveRegion)),
+            Action::ScrollingCapture => row("Scrolling capture (long pages)", "\u{E8CB}", Some((60, "sharecrab --capture scrolling")), Scroll, Does::Take(Take::Scrolling)),
+            Action::Ocr => row("Capture text (OCR)", "\u{E8D2}", Some((70, "sharecrab --capture text")), Nothing, Does::Take(Take::Text)),
+            Action::QrScan => row("Read QR code from screen", "\u{ED14}", Some((80, "sharecrab --capture qr")), Nothing, Does::Take(Take::Qr)),
+            Action::ColorPicker => row("Screen colour picker", "\u{E790}", Some((90, "sharecrab --capture colour")), Nothing, Does::Take(Take::Colour)),
             Action::Ruler => row("Screen ruler", "\u{ECC6}", None, Nothing, Does::Take(Take::Distance)),
             Action::AnalyzeImage => row("Analyse a part of the screen (AI)", "\u{E9D9}", None, Nothing, Does::Take(Take::Analysis)),
-            Action::PinRegion => row("Pin a part of the screen", "\u{E718}", Some((20, "sharecrab --pin region")), Over, Does::Take(Take::Pin)),
+            Action::PinRegion => row("Pin a part of the screen", "\u{E718}", Some((200, "sharecrab --pin region")), Over, Does::Take(Take::Pin)),
 
-            Action::RecordVideo => film(by_kind("Screen recording (MP4)", "Screen recording (WebM)"), "\u{E714}", (10, "sharecrab --capture video"), Film, false, Filmed::Region),
-            Action::RecordGif => film("Screen recording (GIF)", "\u{E786}", (11, "sharecrab --capture gif"), Film, true, Filmed::Region),
-            Action::RecordCustomRegion => film(by_kind("Record the fixed region (MP4)", "Record the fixed region (WebM)"), PLAIN, (12, "sharecrab --capture video-fixed"), Film, false, Filmed::FixedRegion),
-            Action::RecordGifCustomRegion => film("Record the fixed region (GIF)", PLAIN, (13, "sharecrab --capture gif-fixed"), Film, true, Filmed::FixedRegion),
+            Action::RecordVideo => film(by_kind("Screen recording (MP4)", "Screen recording (WebM)"), "\u{E714}", (100, "sharecrab --capture video"), Film, false, Filmed::Region),
+            Action::RecordGif => film("Screen recording (GIF)", "\u{E786}", (110, "sharecrab --capture gif"), Film, true, Filmed::Region),
+            Action::RecordCustomRegion => film(by_kind("Record the fixed region (MP4)", "Record the fixed region (WebM)"), PLAIN, (120, "sharecrab --capture video-fixed"), Film, false, Filmed::FixedRegion),
+            Action::RecordGifCustomRegion => film("Record the fixed region (GIF)", PLAIN, (130, "sharecrab --capture gif-fixed"), Film, true, Filmed::FixedRegion),
             Action::RecordActiveWindow => {
                 let chosen = by_kind("Record a window that you choose (MP4)", "Record a window that you choose (WebM)");
                 let active = by_kind("Record the active window (MP4)", "Record the active window (WebM)");
-                window(chosen, active, film("", PLAIN, (14, "sharecrab --capture video-window"), FilmWindow, false, Filmed::Window))
+                window(chosen, active, film("", PLAIN, (140, "sharecrab --capture video-window"), FilmWindow, false, Filmed::Window))
             }
-            Action::RecordGifActiveWindow => window("Record a window that you choose (GIF)", "Record the active window (GIF)", film("", PLAIN, (15, "sharecrab --capture gif-window"), FilmWindow, true, Filmed::Window)),
-            Action::StopRecording => row("Stop screen recording", PLAIN, Some((16, "sharecrab --capture stop")), Film, Does::Do(run::stop_recording)),
-            Action::PauseRecording => row("Pause / resume screen recording", PLAIN, Some((17, "sharecrab --capture pause")), Film, Does::Do(run::pause_recording)),
-            Action::AbortRecording => row("Abort recording (throws the file away)", PLAIN, Some((18, "sharecrab --capture discard")), Film, Does::Do(run::abort_recording)),
-            Action::SaveReplay => row("Save the replay (the last seconds)", "\u{E81C}", Some((19, "sharecrab --capture replay")), Film, Does::AtOnce(run::save_replay)),
+            Action::RecordGifActiveWindow => window("Record a window that you choose (GIF)", "Record the active window (GIF)", film("", PLAIN, (150, "sharecrab --capture gif-window"), FilmWindow, true, Filmed::Window)),
+            Action::StopRecording => row("Stop screen recording", PLAIN, Some((160, "sharecrab --capture stop")), Film, Does::Do(run::stop_recording)),
+            Action::PauseRecording => row("Pause / resume screen recording", PLAIN, Some((170, "sharecrab --capture pause")), Film, Does::Do(run::pause_recording)),
+            Action::AbortRecording => row("Abort recording (throws the file away)", PLAIN, Some((180, "sharecrab --capture discard")), Film, Does::Do(run::abort_recording)),
+            Action::SaveReplay => row("Save the replay (the last seconds)", "\u{E81C}", Some((190, "sharecrab --capture replay")), Film, Does::AtOnce(run::save_replay)),
 
             Action::UploadClipboard => row("Upload from clipboard", "\u{E898}", None, Nothing, Does::Do(run::upload_clipboard)),
             Action::ClipboardPreview => row("Upload from clipboard, shown first", "\u{E77F}", None, Nothing, Does::Do(run::preview_clipboard)),
@@ -213,15 +217,15 @@ impl Action {
             Action::VideoConverter => row("Video converter", "\u{E8AB}", None, Nothing, Does::Open(Place::Tool(Tool::VideoConvert))),
             Action::BorderlessPicker => row("Choose windows to make borderless", PLAIN, None, TakeBorder, Does::Open(Place::Tool(Tool::Borderless))),
 
-            Action::PinClipboard => row("Pin the copied picture to the screen", PLAIN, Some((21, "sharecrab --pin clipboard")), Over, Does::Do(run::pin_clipboard)),
-            Action::ClosePins => row("Close all pinned pictures", PLAIN, Some((22, "sharecrab --pin none")), Over, Does::Do(run::close_pins)),
-            Action::ActionsToolbar => row("Show / hide the actions toolbar", PLAIN, Some((23, "sharecrab --show toolbar")), Over, Does::Do(run::toggle_toolbar)),
-            Action::RulerBar => row("Ruler bar on / off", "\u{ECC6}", Some((24, "sharecrab --show ruler")), Over, Does::Do(run::toggle_ruler)),
-            Action::TrayMenu => row("Show the tray menu", PLAIN, Some((25, "sharecrab --show tray-menu")), Over, Does::Do(run::show_tray_menu)),
-            Action::MouseHighlighter => row("Pointer highlighter on / off", PLAIN, Some((26, "sharecrab --show pointer")), Highlight, Does::Do(run::toggle_highlighter)),
-            Action::MonitorTest => row("Monitor test", PLAIN, Some((27, "sharecrab --show monitor-test")), Nothing, Does::Do(run::test_monitor)),
-            Action::TopMost => row("Keep the active window on top (on / off)", PLAIN, Some((28, "sharecrab --window on-top")), KeepOnTop, Does::Do(run::toggle_top_most)),
-            Action::Borderless => row("Make the active window borderless (on / off)", PLAIN, Some((29, "sharecrab --window borderless")), TakeBorder, Does::Do(run::toggle_borderless)),
+            Action::PinClipboard => row("Pin the copied picture to the screen", PLAIN, Some((210, "sharecrab --pin clipboard")), Over, Does::Do(run::pin_clipboard)),
+            Action::ClosePins => row("Close all pinned pictures", PLAIN, Some((220, "sharecrab --pin none")), Over, Does::Do(run::close_pins)),
+            Action::ActionsToolbar => row("Show / hide the actions toolbar", PLAIN, Some((230, "sharecrab --show toolbar")), Over, Does::Do(run::toggle_toolbar)),
+            Action::RulerBar => row("Ruler bar on / off", "\u{ECC6}", Some((240, "sharecrab --show ruler")), Over, Does::Do(run::toggle_ruler)),
+            Action::TrayMenu => row("Show the tray menu", PLAIN, Some((250, "sharecrab --show tray-menu")), Over, Does::Do(run::show_tray_menu)),
+            Action::MouseHighlighter => row("Pointer highlighter on / off", PLAIN, Some((260, "sharecrab --show pointer")), Highlight, Does::Do(run::toggle_highlighter)),
+            Action::MonitorTest => row("Monitor test", PLAIN, Some((270, "sharecrab --show monitor-test")), Nothing, Does::Do(run::test_monitor)),
+            Action::TopMost => row("Keep the active window on top (on / off)", PLAIN, Some((280, "sharecrab --window on-top")), KeepOnTop, Does::Do(run::toggle_top_most)),
+            Action::Borderless => row("Make the active window borderless (on / off)", PLAIN, Some((290, "sharecrab --window borderless")), TakeBorder, Does::Do(run::toggle_borderless)),
 
             Action::AutoCapture => row("Start / stop auto capture", PLAIN, None, Nothing, Does::Do(run::toggle_auto_capture)),
             Action::DisableHotkeys => row("Switch all other hotkeys off / on", PLAIN, None, Nothing, Does::Do(run::toggle_hotkeys)),

@@ -100,7 +100,7 @@ pub const HINT_GAP: &str = "  \u{00B7}  ";
 
 /// The help both pickers show. `scrolls`: turning the wheel takes a scrolling capture.
 pub fn hint(scrolls: bool) -> String {
-    format!(" {} ", crate::overlays::picker_hint(scrolls, true).join(HINT_GAP))
+    format!(" {} ", crate::overlays::picker_hint(scrolls, true, None).join(HINT_GAP))
 }
 
 /// The help for a screen that is too narrow for all of it.

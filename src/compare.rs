@@ -1882,13 +1882,15 @@ pub const FEATURES: &[(&str, Has, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Action;
 
     #[test]
     fn feature_list_is_sharexs_whole_list() {
         // ShareX 22.4's HotkeyType has 85 values: None plus these 84.
         assert_eq!(FEATURES.len(), 84);
         // Every action Sharecrab can put on a hotkey is mapped from ShareX's, but for its own.
-        for a in crate::settings::Action::ALL.into_iter().filter(|a| *a != crate::settings::Action::SaveReplay) {
+        const OWN: [Action; 2] = [Action::SaveReplay, Action::DrawRegion];
+        for a in Action::ALL.into_iter().filter(|a| !OWN.contains(a)) {
             let mapped = FEATURES
                 .iter()
                 .filter(|f| f.1 == Has::Hotkey)

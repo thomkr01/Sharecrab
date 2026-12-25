@@ -6,6 +6,7 @@ pub mod capture;
 pub mod card;
 pub mod clipboard;
 pub mod dragout;
+mod drawing;
 pub mod files;
 pub mod fonts;
 pub mod inspect;

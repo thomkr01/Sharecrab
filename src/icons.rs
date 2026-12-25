@@ -1497,7 +1497,13 @@ impl Pic {
 
     /// Without smaller copies: for one that changes often or is never shown smaller.
     pub fn exact(img: &image::RgbaImage) -> Pic {
-        Pic { size: [img.width(), img.height()], levels: vec![render_image(img.clone())] }
+        Pic::shown(render_image(img.clone()))
+    }
+
+    /// One that is made for the graphics card already.
+    pub fn shown(picture: Arc<RenderImage>) -> Pic {
+        let size = picture.size(0);
+        Pic { size: [size.width.0 as u32, size.height.0 as u32], levels: vec![picture] }
     }
 
     /// The copy for this many screen pixels across: the smallest that isn't smaller.
