@@ -1246,11 +1246,12 @@ impl Editor {
     }
 
     /// A key that isn't typed text goes to the editor. Returns whether it was for it.
-    fn take_key(&mut self, k: &Keystroke, typing: bool, cx: &mut Context<Self>) -> bool {
+    fn take_key(&mut self, KeyDownEvent { keystroke: k, is_held, .. }: &KeyDownEvent, typing: bool, cx: &mut Context<Self>) -> bool {
         let closed = k.key == "escape" && close_popup(cx);
         let pasted = if !typing && k.key == "v" && k.modifiers.control { cx.read_from_clipboard().and_then(|c| c.text()) } else { None };
         let (used, out) = self.key(k, typing, pasted);
-        if let Some(out) = out {
+        // (One press saves or closes once.)
+        if let Some(out) = out.filter(|_| !is_held) {
             cx.emit(out);
         }
         if used || closed {
@@ -2094,7 +2095,7 @@ impl Editor {
                     return;
                 }
                 if e.typing.is_none() {
-                    e.take_key(&k.keystroke, false, cx);
+                    e.take_key(k, false, cx);
                     return;
                 }
                 match k.keystroke.key.as_str() {
@@ -2109,7 +2110,7 @@ impl Editor {
             }))
             .on_key_down(cx.listener(move |e, k: &KeyDownEvent, window, cx| {
                 let typing = text.is_focused(window) || crate::icons::in_text(window);
-                e.take_key(&k.keystroke, typing, cx);
+                e.take_key(k, typing, cx);
             }))
             // Alt and Shift count at once, also while the pointer rests.
             .on_modifiers_changed(cx.listener(|e, m: &gpui::ModifiersChangedEvent, _, cx| {

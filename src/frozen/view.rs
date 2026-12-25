@@ -8,7 +8,7 @@ use crate::editor::{Editor, Fit, Outcome, Tool};
 use crate::icons::{geo::*, *};
 use crate::style::*;
 use crate::tasks::Shared;
-use gpui::{canvas, div, prelude::*, px, size, AnyElement, App, AvailableSpace, Context, CursorStyle, Entity, KeyDownEvent, MouseButton, SharedString, Window};
+use gpui::{canvas, div, prelude::*, px, size, AnyElement, App, AvailableSpace, Context, CursorStyle, DispatchPhase, Entity, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window};
 use std::sync::Arc;
 
 /// How far beside an edge of the area it's still caught.
@@ -27,8 +27,10 @@ pub struct Frozen {
     on: On,
     shared: Arc<Shared>,
     tell: async_channel::Sender<()>,
-    /// Esc was pressed with something drawn: once more drops it.
+    /// Esc or the cross was pressed with something drawn: once more drops it.
     leaving: bool,
+    /// The same until the mouse button that is down now was pressed.
+    was_leaving: bool,
 }
 
 impl Frozen {
@@ -47,7 +49,7 @@ impl Frozen {
         })
         .detach();
         let area = Area::new(area, capture::Rect { x: 0, y: 0, w, h });
-        Frozen { editor, area, on, shared, tell, leaving: false }
+        Frozen { editor, area, on, shared, tell, leaving: false, was_leaving: false }
     }
 
     fn hear(&mut self, out: &Outcome, cx: &mut Context<Self>) {
@@ -116,13 +118,19 @@ impl Frozen {
         })
     }
 
-    /// Esc: what is drawn is dropped only when it's pressed twice.
+    /// Esc or the cross: what is drawn is dropped only when it's pressed twice.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         if self.leaving || !self.editor.read(cx).unsaved() {
             return self.end(None, false, cx);
         }
         self.leaving = true;
         cx.notify();
+    }
+
+    /// Any press of the mouse goes on with the drawing, but the second one on the cross ends it.
+    fn cross(&mut self, cx: &mut Context<Self>) {
+        self.leaving |= self.was_leaving;
+        self.leave(cx);
     }
 
     fn key(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
@@ -177,7 +185,7 @@ impl Frozen {
         let ends = row()
             .flex_none()
             .children(ways)
-            .child(btn("✖").id("close").size(SIGN_BUTTON.0, SIGN_BUTTON.1).tip("Close without a picture (Esc)").click(move |_, cx| close.update(cx, |f, cx| f.end(None, false, cx))));
+            .child(btn("✖").id("close").size(SIGN_BUTTON.0, SIGN_BUTTON.1).tip("Close without a picture (Esc)").click(move |_, cx| close.update(cx, |f, cx| f.cross(cx))));
         let (tools, choices) = self.editor.update(cx, |e, cx| {
             let tools = row().flex_none().child(e.tool_buttons(cx, |t| t != Tool::Crop, true)).child(e.undo_buttons(cx, true));
             (tools, row().flex_none().child(e.colors(cx)).child(e.style_controls(cx)))
@@ -190,7 +198,7 @@ impl Frozen {
     /// The area's size, and what moves the area.
     fn size(&self, scale: f32, cx: &Context<Self>) -> AnyElement {
         let r = self.area.rect();
-        let says = if self.leaving { "Esc again drops what you drew".into() } else { format!("{} × {}", r.w, r.h) };
+        let says = if self.leaving { "Press again to drop what you drew".into() } else { format!("{} × {}", r.w, r.h) };
         let back = row().occlude().relative().flex_none().px(px(SPACE_M)).py(px(SPACE_XS)).rounded(px(ROUND_SMALL)).bg(LABEL_BACK).text_color(Color32::WHITE);
         back.child(says).child(div().absolute().inset_0().child(self.puller(Grip::All, scale, cx))).into_any_element()
     }
@@ -230,18 +238,33 @@ impl Render for Frozen {
             .bg(Color32::TRANSPARENT)
             .id("frozen")
             .relative()
-            .capture_any_mouse_down(cx.listener(|f, _, _, _| {
-                mouse_used();
-                f.leaving = false;
-            }))
-            .capture_key_down(|e, w, cx| {
+            .capture_key_down(cx.listener(|f, e, w, cx| {
+                f.was_leaving = false;
                 if walk(e, w, cx) {
                     cx.stop_propagation();
                 }
-            })
+            }))
             .on_key_down(cx.listener(|f, e, window, cx| f.key(e, window, cx)))
+            .child(every_press(cx.entity()))
             .child(over)
     }
+}
+
+/// Hears each press of the mouse first, also one on the bar and the grips: `capture_any_mouse_down` misses
+/// those, as they lie over the rest.
+fn every_press(frozen: Entity<Frozen>) -> impl IntoElement {
+    let hear = move |_, (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                mouse_used();
+                frozen.update(cx, |f, cx| {
+                    f.was_leaving = std::mem::take(&mut f.leaving);
+                    cx.notify();
+                });
+            }
+        });
+    };
+    canvas(|_, _, _| (), hear).absolute().size_0()
 }
 
 /// Behind the area's size: the same in every theme, as over any program.
