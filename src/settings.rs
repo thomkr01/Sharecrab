@@ -1034,10 +1034,18 @@ pub fn replay_hotkey() -> Hotkey {
     Hotkey::new(Action::SaveReplay, true, false, true, 0x79) // F10
 }
 
+/// Where captures go when no folder is chosen: Screenshots in Sharecrab's folder, on Linux in the person's pictures.
+pub fn own_screenshots() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(pictures) = crate::sys::files::pictures_folder() {
+        return pictures;
+    }
+    data_dir().join("Screenshots")
+}
+
 /// The folder is Sharecrab's own screenshots folder, or a link (junction) that leads there.
 pub fn leads_to_own_screenshots(p: &Path) -> bool {
-    let own = data_dir().join("Screenshots");
-    match (std::fs::canonicalize(p), std::fs::canonicalize(&own)) {
+    match (std::fs::canonicalize(p), std::fs::canonicalize(own_screenshots())) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     }
@@ -1564,11 +1572,7 @@ impl Settings {
 
     pub fn screenshots_root(&self) -> PathBuf {
         if self.screenshots_folder.trim().is_empty() {
-            #[cfg(target_os = "linux")]
-            if let Some(pictures) = crate::sys::files::pictures_folder() {
-                return pictures;
-            }
-            data_dir().join("Screenshots")
+            own_screenshots()
         } else {
             PathBuf::from(self.screenshots_folder.trim())
         }
@@ -1703,11 +1707,11 @@ mod tests {
 
     #[test]
     fn own_screenshots_folder_is_recognised() {
-        let own = data_dir().join("Screenshots");
+        let own = own_screenshots();
         std::fs::create_dir_all(&own).unwrap();
         assert!(leads_to_own_screenshots(&own));
         // Its parent spelled another way still leads there.
-        assert!(leads_to_own_screenshots(&data_dir().join(".").join("Screenshots")));
+        assert!(leads_to_own_screenshots(&own.parent().unwrap().join(".").join(own.file_name().unwrap())));
         let other = std::env::temp_dir().join("sharecrab-not-own-screens");
         std::fs::create_dir_all(&other).unwrap();
         assert!(!leads_to_own_screenshots(&other));

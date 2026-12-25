@@ -48,6 +48,7 @@ impl App {
     }
 
     pub(super) fn import_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let chosen = self.shared.settings().screenshots_folder.clone();
         let im = self.import.as_mut()?;
         let moving_shots = im.found.folder.as_ref().map(|f| f.join("Screenshots")).is_some_and(|s| action_for(&im.choices.transfer, &s) == FileAction::Move);
         if moving_shots {
@@ -72,7 +73,10 @@ impl App {
             .child(text(format!("It has: {}.", f.summary())).mb(px(SPACE_S)))
             .child(tick("import-settings", f.app.is_some(), c.settings, "Settings: capture, image, file names, recording, text reading", |c, v| c.settings = v));
         body = if moving_shots {
-            body.child(label(&format!("✔ New captures go to Sharecrab's folder ({}), together with your moved ShareX screenshots", c.own_folder.display()), p.accent))
+            // (Another folder that was chosen for captures stays.)
+            let stays = !chosen.trim().is_empty() && f.folder.as_ref().is_none_or(|f| std::path::Path::new(chosen.trim()) != f.join("Screenshots"));
+            let says = if stays { format!("✔ Your ShareX screenshots go to Sharecrab's folder ({})", c.own_folder.display()) } else { format!("✔ New captures go to Sharecrab's folder ({}), together with your moved ShareX screenshots", c.own_folder.display()) };
+            body.child(label(&says, p.accent))
         } else {
             body.child(tick("import-folder", f.app.is_some() && c.settings && f.folder.is_some(), c.use_folder, "Keep saving new captures in ShareX's screenshots folder", |c, v| c.use_folder = v))
         };
