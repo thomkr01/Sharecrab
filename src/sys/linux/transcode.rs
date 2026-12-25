@@ -1,7 +1,8 @@
 //! Makes a video of another one: a part of it, smaller, of another kind.
 
 use super::mf::{Edit, Kind, Setup, Shown, Transcoded, Writer, EDGE, OURS};
-use crate::movie::{begins, has_room};
+use crate::movie::begins;
+use crate::vidtools::has_room;
 use super::reader::{Next, Picture, Reader};
 use crate::audio::{Chunk, Mixer, RATE};
 use std::io::{BufWriter, Write};

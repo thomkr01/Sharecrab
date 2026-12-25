@@ -9,19 +9,30 @@ use std::path::Path;
 
 const S: f64 = 10_000_000.0;
 
+/// Says it before the work begins when a video made of `from` has no room: where it's made (`to`), or
+/// beside `from`, where it goes then. `part` is how much of `from` it's made of (1 = all), and `most` how many
+/// bytes it can take when that's known.
+pub fn has_room(from: &Path, to: &Path, part: f64, most: Option<u64>) -> Result<(), String> {
+    // (An encoder needs its whole rate only where a lot moves, and then `from` is large as well. One that
+    // needs more after all still says it when the drive is full: better than to refuse what would fit.)
+    let own = (std::fs::metadata(from).map_or(0, |m| m.len()) as f64 * part.clamp(0., 1.)) as u64;
+    let bytes = most.map_or(own, |most| most.min(own));
+    [to, from].iter().filter_map(|f| f.parent()).try_for_each(|folder| crate::tasks::has_room(folder, bytes))
+}
+
 /// Keep `start`..`end` seconds of a video (0 = to the end).
 /// (The new file is of the kind that `matroska::part_ext` says.)
 pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, String> {
     let said = |length: f64| format!("Copied without encoding again: no quality lost, sound kept. It's {length:.1} s long and starts at the key picture at or just before {start:.1} s.");
     if crate::matroska::part_ext(from) != "mp4" {
         let all = crate::matroska::length(from).unwrap_or(0.).max(0.001);
-        crate::movie::has_room(from, to, (if end > start { end.min(all) } else { all } - start) / all, None)?;
+        has_room(from, to, (if end > start { end.min(all) } else { all } - start) / all, None)?;
         return crate::matroska::copy(from, to, start, end).map(said);
     }
     let _s = mf::Session::start()?;
     let end = if end > start { (end * S) as i64 } else { i64::MAX };
     let all = mf::duration(from).unwrap_or(0).max(1);
-    mf::has_room(from, to, (end.min(all) as f64 - start * S) / all as f64, None)?;
+    has_room(from, to, (end.min(all) as f64 - start * S) / all as f64, None)?;
     Ok(said(mf::remux(from, to, (start * S) as i64, end)? as f64 / S))
 }
 

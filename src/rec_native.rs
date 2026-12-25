@@ -882,7 +882,7 @@ pub(crate) mod mf {
                 Kind::Windows(codec, bpp) => {
                     kbps = ((ow as f64 * oh as f64 * fps as f64 * bpp / 1000.0).round() as u32).clamp(300, 200_000);
                     // (With 192 kbps of sound.)
-                    has_room(from, to, long as f64 / length.max(1) as f64, Some((f64::from(kbps + 192 * tracks as u32) * long as f64 / 80_000.) as u64))?;
+                    crate::vidtools::has_room(from, to, long as f64 / length.max(1) as f64, Some((f64::from(kbps + 192 * tracks as u32) * long as f64 / 80_000.) as u64))?;
                     let setup = Setup { codec, tuned: true, card, ..OURS };
                     let to = if codec == Codec::Wmv { Writer::with(Target::File(to), ow, oh, fps, kbps, None, tracks, setup) } else { Writer::set_up(to, ow, oh, fps, kbps, tracks, setup) };
                     let to = to.map_err(Fault::Writer)?;
