@@ -3,6 +3,33 @@
 use crate::movie::{by_kind, WEBM_ONLY};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// What is in the settings file: settings and their text, something else, or it can't be opened.
+enum Kept {
+    Nothing,
+    Whole(Box<Settings>, String),
+    Damaged,
+    Closed(std::io::Error),
+}
+
+/// What was said about the settings file, and whether the window showed it.
+static SAID: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+/// Each thing once. The settings are read before there is a window, so that waits for `unsaid`.
+fn say(what: String) {
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.iter().all(|s| s.0 != what) {
+        said.push((what.clone(), crate::tasks::has_window()));
+        crate::tasks::failed(what);
+    }
+}
+
+/// What the window has to say about the settings file.
+pub fn unsaid() -> Vec<String> {
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    said.iter_mut().filter_map(|s| (!std::mem::replace(&mut s.1, true)).then(|| s.0.clone())).collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ImageFormat {
@@ -530,6 +557,9 @@ pub struct Settings {
     /// With a fullscreen game in front: never open a picker or window (the game would drop out
     /// of fullscreen); capture the game's screen through the graphics driver instead.
     pub never_leave_fullscreen: bool,
+    /// The settings file couldn't be opened, so these aren't what the person chose last (see `write`).
+    #[serde(skip)]
+    pub stands_in: bool,
     /// Sharecrab was added to Windows' startup list once (so removing it there is respected).
     pub autostart_listed: bool,
     /// Print Screen was taken from the Snipping Tool once, at first start (so switching it back
@@ -891,6 +921,7 @@ impl Default for Settings {
             backup_cleanup: false,
             backup_keep: 10,
             never_leave_fullscreen: true,
+            stands_in: false,
             autostart_listed: false,
             print_screen_claimed: false,
             admin_keys: true,
@@ -1215,11 +1246,44 @@ impl Settings {
         Ok(s.from_file())
     }
 
+    /// What the settings file itself holds.
+    fn kept(path: &Path) -> Kept {
+        let bytes = match crate::tasks::when_free(crate::tasks::SHORT_WAIT, crate::sys::files::used, || std::fs::read(path)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Kept::Nothing,
+            Err(e) => return Kept::Closed(e),
+        };
+        let whole = String::from_utf8(bytes).ok().and_then(|text| Settings::parse(&text).ok().map(|s| (s, text)));
+        whole.map_or(Kept::Damaged, |(s, text)| Kept::Whole(Box::new(s), text))
+    }
+
     /// The settings in a file and its text. If the file is missing or damaged, the
     /// last good copy.
     fn read(path: &Path) -> Option<(Settings, String)> {
-        let parsed = |t: String| Settings::parse(&t).ok().map(|s| (s, t));
-        std::fs::read_to_string(path).ok().and_then(parsed).or_else(|| crate::backup::last_good(path).and_then(parsed))
+        match Self::kept(path) {
+            Kept::Whole(s, text) => Some((*s, text)),
+            _ => Self::last_good(path),
+        }
+    }
+
+    fn last_good(path: &Path) -> Option<(Settings, String)> {
+        crate::backup::last_good(path).and_then(|t| Settings::parse(&t).ok().map(|s| (s, t)))
+    }
+
+    /// The same, and it's said when the file is there but not to be read. What is held then is not what the
+    /// person chose last.
+    fn read_aloud(path: &Path) -> Option<(Settings, String)> {
+        let (why, closed) = match Self::kept(path) {
+            Kept::Whole(s, text) => return Some((*s, text)),
+            Kept::Nothing => return Self::last_good(path),
+            Kept::Damaged => ("it is damaged".to_string(), false),
+            Kept::Closed(e) => (e.to_string(), true),
+        };
+        let good = Self::last_good(path);
+        let used = if good.is_some() { "the copy from before the last change" } else { "the usual settings" };
+        say(format!("Couldn't read {}: {why}. Sharecrab uses {used}.", path.display()));
+        let (s, text) = good.unwrap_or_default();
+        Some((Settings { stands_in: closed, ..s }, text))
     }
 
     /// `editor_format` as the file has it, for the viewer, which is mostly a program of its own.
@@ -1233,13 +1297,13 @@ impl Settings {
         if crate::native::format_to_running(name) {
             return;
         }
-        let mut s = Self::read(&Self::path()).map(|(s, _)| s).unwrap_or_default();
+        let mut s = Self::read_aloud(&Self::path()).map(|(s, _)| s).unwrap_or_default();
         s.editor_format = name.into();
         s.write(&Self::path());
     }
 
     pub fn load() -> Settings {
-        let Some((mut s, text)) = Self::read(&Self::path()) else {
+        let Some((mut s, text)) = Self::read_aloud(&Self::path()) else {
             return Settings::default();
         };
         // Settings saved before services existed: keep a custom uploader that was set up.
@@ -1443,14 +1507,29 @@ impl Settings {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        let kept = Self::kept(path);
         let Ok(text) = self.file_text(path) else { return false };
-        let old = std::fs::read_to_string(path).unwrap_or_default();
-        if old == text {
-            return true; // nothing changed
+        // A file that these settings don't come from is never lost: it gets another name.
+        static ASIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let aside = match &kept {
+            Kept::Nothing | Kept::Closed(_) => false,
+            Kept::Damaged => true,
+            Kept::Whole(_, old) if *old == text => return true, // nothing changed
+            Kept::Whole(..) => self.stands_in && !ASIDE.swap(true, std::sync::atomic::Ordering::Relaxed),
+        };
+        if let Kept::Closed(e) = kept {
+            return crate::backup::check(path, Err(e));
+        }
+        if aside {
+            match crate::backup::set_aside(path) {
+                Ok(Some(to)) => say(format!("The settings file that couldn't be read is kept as {}.", to.display())),
+                Ok(None) => {}
+                Err(e) => return crate::backup::check(path, Err(e)),
+            }
         }
         // Keep the previous copy (and a weekly one) in Backup\. A damaged one
         // would take the place of the last good copy.
-        if Settings::parse(&old).is_ok() {
+        if matches!(kept, Kept::Whole(..)) {
             crate::backup::before_save(path, self.backup_cleanup.then_some(self.backup_keep as usize));
         }
         crate::backup::check(path, crate::tasks::write_whole(path, text.as_bytes()))
@@ -1518,6 +1597,31 @@ mod tests {
         std::fs::create_dir_all(home.join("Sharecrab")).unwrap();
         assert_eq!(own_folder(&both, &base), home.join("Sharecrab"));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Settings that couldn't be read at the start aren't written over: not while the file can't be opened, and
+    /// then it's kept under another name. The same for a damaged one.
+    #[test]
+    fn a_file_that_was_not_read_is_kept() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-not-read-{}", crate::naming::random_u64()));
+        let (path, held) = (dir.join("settings.json"), dir.join("held.json"));
+        let aside = |n: &str| std::fs::read_to_string(dir.join(format!("Backup/settings (not read){n}.json")));
+        assert!(Settings { jpeg_quality: 61, ..Default::default() }.write(&path));
+        let chosen = std::fs::read_to_string(&path).unwrap();
+        // (A folder in its place can't be opened as a file.)
+        std::fs::rename(&path, &held).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let (s, _) = Settings::read_aloud(&path).unwrap();
+        assert!(s.stands_in && s.jpeg_quality != 61 && !s.write(&path));
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&held, &path).unwrap();
+        assert!(s.write(&path) && aside("").unwrap() == chosen);
+        assert!(Settings { jpeg_quality: 62, ..s }.write(&path) && aside(" (1)").is_err());
+        std::fs::write(&path, "{\"jpeg_quality\": 63").unwrap();
+        let (s, _) = Settings::read_aloud(&path).unwrap();
+        assert!(s.write(&path) && aside(" (1)").unwrap().contains("63"));
+        assert!(unsaid().iter().filter(|says| says.contains("sharecrab-not-read-")).count() >= 4);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A damaged settings file gives the last good copy, and never takes that copy's place.

@@ -86,6 +86,18 @@ pub fn last_good(file: &Path) -> Option<String> {
     std::fs::read_to_string(file.with_file_name("Backup").join(file.file_name()?)).ok()
 }
 
+/// Keeps a copy of a file that couldn't be read, under another name in Backup. An empty one has nothing to keep.
+pub fn set_aside(file: &Path) -> std::io::Result<Option<PathBuf>> {
+    if std::fs::read(file)?.iter().all(|b| *b == 0) {
+        return Ok(None);
+    }
+    let name = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
+    let dir = file.with_file_name("Backup");
+    std::fs::create_dir_all(&dir)?;
+    let to = crate::tasks::free_path(&dir, &format!("{} (not read)", name(file.file_stem())), &name(file.extension()));
+    std::fs::copy(file, &to).map(|_| Some(to))
+}
+
 /// Were the settings or the history written? It's said when they weren't.
 pub fn check(file: &Path, written: std::io::Result<()>) -> bool {
     written.map_err(|e| crate::tasks::failed(format!("Couldn't save {}: {e}", file.display()))).is_ok()

@@ -425,6 +425,7 @@ fn main() -> Ended {
         // (A video's drive can take its time.)
         std::thread::spawn(move || {
             left.extend(keptedits::news(&settings::data_dir()));
+            left.extend(settings::unsaid());
             if !left.is_empty() {
                 tasks::failed(left.join(" "));
             }

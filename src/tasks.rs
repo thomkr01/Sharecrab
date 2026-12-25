@@ -130,6 +130,11 @@ pub fn is_shared(s: &Arc<Shared>) {
     let _ = SHARED.set(s.clone());
 }
 
+/// Whether there is one to tell the person something.
+pub fn has_window() -> bool {
+    SHARED.get().is_some()
+}
+
 /// Tell the person that something didn't work (the log only, in a program without the window).
 pub fn failed(says: String) {
     match SHARED.get() {
