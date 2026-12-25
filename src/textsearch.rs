@@ -3,17 +3,9 @@
 
 use crate::history::Item;
 use crate::plaintext::simple;
+use crate::textindex::{Texts, Words};
 use std::collections::HashMap;
 use std::rc::Rc;
-
-/// What is searched of each picture, as `simple` makes it.
-pub type Texts = HashMap<u64, Words>;
-
-#[derive(Clone, Default)]
-pub struct Words {
-    pub window: String,
-    pub text: String,
-}
 
 /// The search as the window uses it. The texts are in memory only as long as they're of use, and what
 /// was found is kept until something changes: it's asked for at every draw.

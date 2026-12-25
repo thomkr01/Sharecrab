@@ -11,13 +11,21 @@
 
 use crate::history::{Item, Kind};
 use crate::plaintext::simple;
-use crate::textsearch::{Texts, Words};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Result, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
+
+/// What is searched of each picture, as `simple` makes it.
+pub type Texts = HashMap<u64, Words>;
+
+#[derive(Clone, Default)]
+pub struct Words {
+    pub window: String,
+    pub text: String,
+}
 
 #[derive(Serialize, Deserialize)]
 struct Line {
