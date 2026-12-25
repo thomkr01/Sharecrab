@@ -481,7 +481,7 @@ fn sharex_reference() -> Vec<(String, String, bool)> {
         out.push(("ShareX's screenshots".into(), "no ShareX History.db on this PC".into(), true));
         return out;
     };
-    let rows = crate::sharex_import::history_rows(&db).unwrap_or_default();
+    let rows = crate::sharex_import::history::history_rows(&db).unwrap_or_default();
     let files: Vec<PathBuf> = rows.iter().map(|r| PathBuf::from(&r[0])).filter(|p| p.is_file()).collect();
     out.push(("ShareX's files".into(), format!("{} entries in ShareX's History.db, {} of their files still on disk", rows.len(), files.len()), true));
     let pics: Vec<&PathBuf> = files.iter().filter(|f| f.extension().is_some_and(|e| ["png", "jpg", "jpeg"].contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))).collect();

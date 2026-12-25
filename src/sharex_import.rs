@@ -10,7 +10,9 @@ use crate::tasks::read_at_most;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+pub mod history;
 mod keep;
+use history::read_history;
 
 /// What was found in one ShareX setup.
 #[derive(Default, Clone)]
@@ -21,7 +23,8 @@ pub struct Found {
     pub app: Option<Value>,
     pub hotkeys: Option<Value>,
     pub uploaders: Option<Value>,
-    pub history_db: Option<Vec<u8>>,
+    /// ShareX's history: History.db, or the History.json of its older versions.
+    pub history: Option<Vec<u8>>,
     /// What is there and can't be read, with why.
     pub damaged: Vec<String>,
     /// Every folder on this PC where ShareX kept saved files.
@@ -34,6 +37,9 @@ pub struct Location {
     pub path: PathBuf,
     /// Why it's listed: "ShareX screenshots folder", "custom folder", "hotkey folder", "from history".
     pub why: String,
+    /// Only these folders in it are ShareX's: the history names the files that are right in them.
+    /// (None: all of it is.)
+    only: Option<Vec<PathBuf>>,
     pub files: usize,
     pub bytes: u64,
 }
@@ -49,8 +55,13 @@ fn is_media(p: &Path) -> bool {
 
 /// Media files under a folder (a few levels deep).
 fn media_files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
-    fn walk(d: &Path, depth: u32, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) {
-        if depth > 4 || out.len() > 50_000 {
+    media_in(dir, 4)
+}
+
+/// Those in a folder, and in the folders inside it down to `deep`.
+fn media_in(dir: &Path, deep: u32) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    fn walk(d: &Path, deep: u32, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) {
+        if out.len() > 50_000 {
             return;
         }
         let Ok(rd) = std::fs::read_dir(d) else { return };
@@ -58,15 +69,27 @@ fn media_files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
             let Ok(md) = e.metadata() else { continue };
             let p = e.path();
             if md.is_dir() {
-                walk(&p, depth + 1, out);
+                if deep > 0 {
+                    walk(&p, deep - 1, out);
+                }
             } else if md.is_file() && is_media(&p) {
                 out.push((p, md.len(), md.modified().unwrap_or(std::time::UNIX_EPOCH)));
             }
         }
     }
     let mut out = Vec::new();
-    walk(dir, 0, &mut out);
+    walk(dir, deep, &mut out);
     out
+}
+
+impl Location {
+    /// The pictures and videos in it that can go along.
+    fn media(&self) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+        match &self.only {
+            None => media_files(&self.path),
+            Some(folders) => folders.iter().flat_map(|f| media_in(f, 0)).collect(),
+        }
+    }
 }
 
 /// Nothing but pictures and videos is in it: the folder is ShareX's, not one such as the desktop.
@@ -109,13 +132,15 @@ pub fn find_locations(found: &Found) -> Vec<Location> {
         }
     }
     // Folders of files in the history that aren't inside one of the folders above.
-    if let Some(db) = &found.history_db {
+    let mut named: Vec<PathBuf> = Vec::new();
+    if let Some(db) = &found.history {
         if let Ok(rows) = read_history(db) {
-            for r in rows {
+            for (r, _) in rows {
                 let p = PathBuf::from(&r.path);
                 if !p.is_file() {
                     continue;
                 }
+                named.extend(p.parent().filter(|dir| !named.iter().any(|n| n == dir)).map(PathBuf::from));
                 if roots.iter().any(|(root, _)| p.starts_with(root)) {
                     continue;
                 }
@@ -130,6 +155,9 @@ pub fn find_locations(found: &Found) -> Vec<Location> {
     let own: Vec<_> = [crate::settings::data_dir(), crate::settings::own_screenshots()].iter().filter_map(|d| std::fs::canonicalize(d).ok()).collect();
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let sharex = found.folder.as_deref().map(real);
+    let mut named: Vec<PathBuf> = named.iter().map(|n| real(n)).collect();
+    named.sort();
+    named.dedup();
     // Nor is one that holds Sharecrab's or ShareX's own folder, as Documents does: it can't go into itself.
     let mut roots: Vec<(PathBuf, (PathBuf, String))> = roots.into_iter().map(|r| (real(&r.0), r)).collect();
     roots.retain(|(c, _)| !own.iter().any(|o| c.starts_with(o) || o.starts_with(c)) && !sharex.as_ref().is_some_and(|s| s.starts_with(c)));
@@ -145,9 +173,13 @@ pub fn find_locations(found: &Found) -> Vec<Location> {
     });
     roots
         .into_iter()
-        .map(|(_, (path, why))| {
-            let files = media_files(&path);
-            Location { files: files.len(), bytes: files.iter().map(|f| f.1).sum(), path, why }
+        .map(|(real, (path, why))| {
+            // A folder that only the history names is the person's own, such as the desktop.
+            let only = (why == "from history").then(|| named.iter().filter_map(|n| n.strip_prefix(&real).ok()).map(|n| path.join(n)).collect());
+            let mut place = Location { path, why, only, files: 0, bytes: 0 };
+            let files = place.media();
+            (place.files, place.bytes) = (files.len(), files.iter().map(|f| f.1).sum());
+            place
         })
         .filter(|l| l.files > 0)
         .collect()
@@ -303,14 +335,14 @@ impl Found {
         if self.uploaders.is_some() {
             parts.push("online destinations");
         }
-        if self.history_db.is_some() {
+        if self.history.is_some() {
             parts.push("history");
         }
         parts.join(", ")
     }
 
     pub fn is_empty(&self) -> bool {
-        self.app.is_none() && self.hotkeys.is_none() && self.uploaders.is_none() && self.history_db.is_none()
+        self.app.is_none() && self.hotkeys.is_none() && self.uploaders.is_none() && self.history.is_none()
     }
 }
 
@@ -460,6 +492,15 @@ fn expand_env(s: &str) -> String {
 
 pub fn read_folder(dir: &Path) -> Result<Found, String> {
     let mut damaged = Vec::new();
+    // (ShareX keeps the old one beside the new one.)
+    let history = ["History.db", "History.json"].iter().find_map(|name| match std::fs::read(dir.join(name)) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            damaged.push(unreadable(name, &e.to_string()));
+            None
+        }
+    });
     let mut json = |name: &str| json_file(&dir.join(name)).unwrap_or_else(|e| {
         damaged.push(e);
         None
@@ -470,7 +511,7 @@ pub fn read_folder(dir: &Path) -> Result<Found, String> {
         app: json("ApplicationConfig.json"),
         hotkeys: json("HotkeysConfig.json"),
         uploaders: json("UploadersConfig.json"),
-        history_db: std::fs::read(dir.join("History.db")).ok(),
+        history,
         damaged,
         locations: Vec::new(),
     };
@@ -490,13 +531,15 @@ pub fn read_backup(file: &Path) -> Result<Found, String> {
         let Ok(entry) = zip.by_index(i) else { continue };
         let Ok(name) = entry.name().map(|n| n.replace('\\', "/")) else { continue };
         let base = name.rsplit('/').next().unwrap_or("").to_string();
-        if !["ApplicationConfig.json", "HotkeysConfig.json", "UploadersConfig.json", "History.db"].contains(&base.as_str()) {
+        // (ShareX keeps the old history beside the new one.)
+        let json = ["ApplicationConfig.json", "HotkeysConfig.json", "UploadersConfig.json"].contains(&base.as_str());
+        if !json && base != "History.db" && !(base == "History.json" && found.history.is_none()) {
             continue;
         }
         let read = read_at_most(entry, MOST_IN_A_PART).map_err(|e| e.to_string());
-        if base == "History.db" {
+        if !json {
             match read {
-                Ok(bytes) => found.history_db = Some(bytes),
+                Ok(bytes) => found.history = Some(bytes),
                 Err(e) => found.damaged.push(unreadable(&base, &e)),
             }
             continue;
@@ -826,12 +869,12 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
             known.entry(key(from)).or_insert(n);
         }
     }
-    let mut own_id = crate::history::ids_beside(&items);
+    let (mut own_id, mut clock) = (crate::history::ids_beside(&items), crate::naming::clock());
     if found.folder.is_none() {
         skipped.extend(st.only_as_in(current));
     }
     if ch.history {
-        if let Some(db) = &found.history_db {
+        if let Some(db) = &found.history {
             match read_history(db) {
                 Ok(rows) => {
                     let (mut added, mut linked) = (0, 0);
@@ -839,7 +882,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                     // Where an earlier import put ShareX's screenshots, and where they are in a copied folder.
                     let earlier = [ch.own_folder.clone(), ch.dest.join("Screenshots")];
                     let copy: Vec<_> = found.folder.iter().map(|f| f.join("Screenshots")).collect();
-                    for mut r in rows {
+                    for (mut r, delete) in rows {
                         let (file, was) = (PathBuf::from(&r.path), key(&r.path));
                         let there = file.is_file();
                         let here = in_bases(&r.path, &copy).into_iter().find(|p| p.is_file());
@@ -869,7 +912,10 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                         // A file can have been uploaded more than once: the newest link is the last.
                         if !r.url.is_empty() && (items[at].url.is_empty() || fresh.contains(&at)) {
                             linked += usize::from(fresh.insert(at));
-                            items[at].uploaded(r.url, None);
+                            items[at].uploaded(r.url, delete);
+                        } else if delete.is_some() && items[at].url == r.url && !items[at].uploads.iter().any(|(link, key)| *link == r.url && !key.is_empty()) {
+                            // (Brought over before by a version that didn't read it.)
+                            items[at].uploaded(r.url, delete);
                         }
                     }
                     done.push(format!("history: {added} added, {linked} online links filled in"));
@@ -906,12 +952,13 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
             used.push(unique.clone());
             target_root.join(&unique)
         };
-        let listed = media_files(loc);
+        let place_of = found.locations.iter().find(|l| l.path == *loc);
+        let listed = place_of.map_or_else(|| media_files(loc), Location::media);
         let mut pairs: Vec<(PathBuf, PathBuf, u64, std::time::SystemTime)> = Vec::new();
         let mut failed = 0usize;
         let mut renamed_whole = false;
         // A folder that only the history names is the person's own: just its pictures and videos go.
-        let whole = found.locations.iter().find(|l| l.path == *loc).is_none_or(|l| l.why != "from history")
+        let whole = place_of.is_none_or(|l| l.only.is_none())
             && (sharex_shots.as_ref().is_some_and(|s| same_path(s, loc)) || only_media(loc));
         if moving && whole {
             // Rename folders rather than making new ones: the whole folder when the new place
@@ -980,7 +1027,7 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                         _ => Kind::Image,
                     },
                     path: dst_s,
-                    time: crate::history::local_time_text(modified),
+                    time: clock(modified).text(),
                     unix,
                     url: String::new(),
                     uploads: Vec::new(),
@@ -1022,7 +1069,9 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                 remove_empty_dirs(loc);
             }
             // A link at the old place keeps pinned folders, shortcuts and ShareX itself working.
-            if ch.leave_link && whole {
+            if ch.leave_link && !whole {
+                skipped.push(format!("link at {} (the folder stays, as it isn't only ShareX's)", loc.display()));
+            } else if ch.leave_link {
                 if loc.exists() {
                     skipped.push(format!(
                         "link at {} (other files are still there, so the folder stays; pins to it still open it)",
@@ -1180,97 +1229,6 @@ fn vk_of(name: &str) -> Option<u32> {
     })
 }
 
-/// The rows of ShareX's History table (FilePath, DateTime, Type, URL, ShortenedURL, Tags) in Id
-/// order, read by Sharecrab's own SQLite reader (plain Rust; ShareX's file is only read).
-pub(crate) fn history_rows(db: &[u8]) -> Result<Vec<[String; 6]>, String> {
-    let db = crate::sqlite_read::Db::open(db)?;
-    let t = db.table("History")?;
-    let col = |name: &str| t.columns.iter().position(|c| c.eq_ignore_ascii_case(name));
-    let want = ["FilePath", "DateTime", "Type", "URL", "ShortenedURL", "Tags"].map(col);
-    let id = col("Id");
-    let mut rows = db.read(&t)?;
-    // In Id order (the row order already, when Id is the row id).
-    if let Some(i) = id.filter(|i| Some(*i) != t.rowid_column) {
-        rows.sort_by_key(|r| match r.get(i) {
-            Some(crate::sqlite_read::Value::Int(v)) => *v,
-            _ => i64::MAX,
-        });
-    }
-    Ok(rows.into_iter().map(|r| want.map(|c| c.and_then(|c| r.get(c)).map(|v| v.text()).unwrap_or_default())).collect())
-}
-
-fn read_history(db: &[u8]) -> Result<Vec<Item>, String> {
-    let result = (|| -> Result<Vec<Item>, String> {
-        let mut out = Vec::new();
-        for [path, when, kind, url, short, _tags] in history_rows(db)? {
-            if path.is_empty() && url.is_empty() && short.is_empty() {
-                continue;
-            }
-            let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            let kind = match (kind.as_str(), ext.as_str()) {
-                (_, "gif") => Kind::Gif,
-                (_, "mp4" | "webm" | "mkv") => Kind::Video,
-                ("Image", _) => Kind::Image,
-                _ => Kind::File,
-            };
-            let url = if short.is_empty() { url } else { short };
-            // An upload without a file here is known by its link: an empty path means "removed".
-            let path = if path.is_empty() { url.clone() } else { path };
-            let (time, unix) = parse_time(&when);
-            let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            out.push(Item {
-                // (`apply` gives it one.)
-                id: 0,
-                kind,
-                path,
-                time,
-                unix,
-                url,
-                uploads: Vec::new(),
-                source: "ShareX".into(),
-                width: 0,
-                height: 0,
-                bytes,
-                window: String::new(),
-                more: Default::default(),
-            });
-        }
-        Ok(out)
-    })();
-    result
-}
-
-/// "2026-10-23T12:18:00.9373230+02:00" → ("2026-10-23 12:18:00", unix seconds).
-fn parse_time(s: &str) -> (String, u64) {
-    let num = |a: usize, b: usize| s.get(a..b).and_then(|x| x.parse::<i64>().ok());
-    let (Some(y), Some(mo), Some(d)) = (num(0, 4), num(5, 7), num(8, 10)) else {
-        return (s.to_string(), 0);
-    };
-    let (h, mi, se) = (num(11, 13).unwrap_or(0), num(14, 16).unwrap_or(0), num(17, 19).unwrap_or(0));
-    let text = format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{se:02}");
-    // Offset at the end (+hh:mm / -hh:mm / Z).
-    let mut offset = 0i64;
-    if let Some(pos) = s.rfind(['+', '-']).filter(|p| *p > 18) {
-        let sign = if &s[pos..pos + 1] == "-" { -1 } else { 1 };
-        let oh = s.get(pos + 1..pos + 3).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
-        let om = s.get(pos + 4..pos + 6).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
-        offset = sign * (oh * 3600 + om * 60);
-    }
-    let days = days_from_civil(y, mo, d);
-    let unix = days * 86400 + h * 3600 + mi * 60 + se - offset;
-    (text, unix.max(0) as u64)
-}
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1318,34 +1276,6 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    /// ShareX's own History.db on this PC (when there is one), read by Sharecrab's Rust reader
-    /// and by SQLite's C library: the same rows, and how long each takes.
-    #[test]
-    fn history_db_same_as_sqlite() {
-        let Some(dir) = find_local() else { return };
-        let Ok(bytes) = std::fs::read(dir.join("History.db")) else { return };
-        let t = std::time::Instant::now();
-        let ours = history_rows(&bytes).unwrap();
-        let rust_ms = t.elapsed().as_secs_f64() * 1000.0;
-        let tmp = std::env::temp_dir().join(format!("sharecrab-hist-{}.db", crate::naming::random_u64()));
-        std::fs::write(&tmp, &bytes).unwrap();
-        let t = std::time::Instant::now();
-        let theirs: Vec<[String; 6]> = {
-            let c = rusqlite::Connection::open_with_flags(&tmp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-            let mut st = c.prepare("SELECT FilePath, DateTime, Type, URL, ShortenedURL, Tags FROM History ORDER BY Id").unwrap();
-            let v = st
-                .query_map([], |r| Ok([0, 1, 2, 3, 4, 5].map(|i| r.get::<_, Option<String>>(i).ok().flatten().unwrap_or_default())))
-                .unwrap()
-                .map(|r| r.unwrap())
-                .collect();
-            v
-        };
-        let c_ms = t.elapsed().as_secs_f64() * 1000.0;
-        let _ = std::fs::remove_file(&tmp);
-        eprintln!("History.db: {} rows, {} KB; Rust reader {rust_ms:.1} ms, SQLite (C) {c_ms:.1} ms", ours.len(), bytes.len() / 1024);
-        assert_eq!(ours, theirs);
-    }
-
     #[test]
     fn keys() {
         assert_eq!(parse_keys("PrintScreen, Control"), Some((0x2C, true, false, false)));
@@ -1355,13 +1285,6 @@ mod tests {
         assert_eq!(parse_keys("None"), None);
     }
 
-    #[test]
-    fn times() {
-        let (t, u) = parse_time("2026-10-23T12:18:00.9373230+02:00");
-        assert_eq!(t, "2026-10-23 12:18:00");
-        assert_eq!(u, 1792750680); // 2026-10-23 10:18:00 UTC
-    }
-
     /// Reads this PC's real ShareX setup (if there is one); nothing is written.
     #[test]
     fn reads_local_sharex() {
@@ -1369,7 +1292,7 @@ mod tests {
         let found = read_folder(&dir).unwrap();
         let out = apply(&found, Choices::default(), &Settings::default(), &[]);
         assert!(!out.settings.hotkeys.is_empty());
-        if found.history_db.is_some() {
+        if found.history.is_some() {
             assert!(!out.items.is_empty(), "history rows: {:?}", out.skipped);
             assert!(out.items.iter().all(|i| !i.time.is_empty()));
         }
@@ -1563,6 +1486,64 @@ mod tests {
             apply(&found, choose(&base, vec![(custom, FileAction::Move)], true), &Settings::default(), &[]);
             assert!(base.join("Own").join("From ShareX").join(there).is_file(), "{there}");
             assert!(["tax.pdf", "Project/main.c"].iter().all(|f| desktop.join(f).is_file()));
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A folder that only the history names is the person's own: what ShareX never had a file beside
+    /// isn't counted and doesn't go along, and it is said why no link is left there.
+    #[test]
+    fn a_folder_that_only_the_history_names_keeps_the_rest() {
+        let base = std::env::temp_dir().join(format!("sharecrab-desk-{}", crate::naming::random_u64()));
+        let file = |name: &str| {
+            let file = base.join("Desktop").join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, name).unwrap();
+            file
+        };
+        let (shot, deep, family) = (file("shot.png"), file("Work/Shots/deep.png"), file("Family/2019/child.jpg"));
+        let time = "2026-11-03T12:18:00.0000000+01:00";
+        for at in 0..2 {
+            // (Whichever comes first in the history.)
+            let mut rows = [(shot.to_str().unwrap(), time, ""), (deep.to_str().unwrap(), time, "")];
+            rows.rotate_left(at);
+            let _ = std::fs::remove_dir_all(base.join("ShareX"));
+            let found = sharex(&base, &rows, &[]);
+            assert_eq!((found.locations.len(), found.locations[0].files), (1, 2), "{:?}", found.locations);
+        }
+        let found = sharex(&base.join("again"), &[(deep.to_str().unwrap(), time, ""), (shot.to_str().unwrap(), time, "")], &[]);
+        let out = apply(&found, choose(&base, vec![(base.join("Desktop"), FileAction::Move)], true), &Settings::default(), &[]);
+        assert!(!shot.exists() && !deep.exists() && family.exists());
+        assert!(out.items.len() == 2 && out.items.iter().all(|i| i.exists()));
+        assert!(out.skipped.iter().any(|s| s.starts_with("link at")), "{:?}", out.skipped);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The host's page that deletes an upload comes along, also to an entry that was brought over
+    /// without it, and a file that Sharecrab moved since is still known.
+    #[test]
+    fn delete_pages_come_along() {
+        let base = std::env::temp_dir().join(format!("sharecrab-del-{}", crate::naming::random_u64()));
+        let shot = base.join("ShareX").join("Screenshots").join("a.png");
+        let mut found = sharex(&base, &[(shot.to_str().unwrap(), "2026-11-03T12:18:00.0000000+01:00", "https://i.test/1")], &["a.png"]);
+        let bring = |found: &Found, items: &[Item]| {
+            let mut out = apply(found, choose(&base, Vec::new(), true), &Settings::default(), items);
+            out.onto(&Settings::default(), items);
+            out.items
+        };
+        let mut items = bring(&found, &[]);
+        assert!(items.len() == 1 && !items[0].deletable());
+        let moved = base.join("moved.png");
+        std::fs::rename(&shot, &moved).unwrap();
+        items[0].moved_to(&moved);
+        let c = rusqlite::Connection::open(base.join("ShareX").join("History.db")).unwrap();
+        c.execute("UPDATE History SET DeletionURL = 'https://i.test/delete/1'", []).unwrap();
+        drop(c);
+        found = read_folder(&base.join("ShareX")).unwrap();
+        for _ in 0..2 {
+            items = bring(&found, &items);
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].uploads, [("https://i.test/1".to_string(), "page:https://i.test/delete/1".to_string())]);
         }
         std::fs::remove_dir_all(&base).unwrap();
     }

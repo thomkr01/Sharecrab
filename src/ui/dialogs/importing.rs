@@ -95,7 +95,7 @@ impl App {
         body = body
             .child(tick("import-hotkeys", f.hotkeys.is_some(), c.hotkeys, "Hotkeys", |c, v| c.hotkeys = v))
             .child(tick("import-destinations", f.uploaders.is_some(), c.destinations, "Online destinations and custom uploaders", |c, v| c.destinations = v))
-            .child(tick("import-history", f.history_db.is_some(), c.history, "History and saved files, with their online links", |c, v| c.history = v))
+            .child(tick("import-history", f.history.is_some(), c.history, "History and saved files, with their online links", |c, v| c.history = v))
             .child(gap(0.0));
         if f.locations.is_empty() {
             body = body.child(weak("No saved files were found on this PC."));

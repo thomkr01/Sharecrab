@@ -44,6 +44,9 @@ impl Outcome {
                 }
                 if i.url.is_empty() && was.url.is_empty() {
                     (i.url, i.uploads) = (new.url, new.uploads);
+                } else if (&i.url, &i.uploads) == (&new.url, &was.uploads) {
+                    // (Its delete page.)
+                    i.uploads = new.uploads;
                 }
                 i.more.extend(new.more);
             }
