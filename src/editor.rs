@@ -1409,8 +1409,8 @@ impl Editor {
             _ => self.hit_at(at, self.tol()),
         };
         let is_text = |e: &Editor, i: usize| e.shapes.get(i).is_some_and(|s| s.words().is_some());
-        match self.tool {
-            Tool::Select => match hit {
+        match self.tool.info().does {
+            Does::Pick => match hit {
                 Some(i) if mods.shift => {
                     if let Some(k) = self.selected.iter().position(|&x| x == i) {
                         self.selected.remove(k);
@@ -1432,7 +1432,7 @@ impl Editor {
                     self.sel_snapped = false;
                 }
             },
-            Tool::Text => match hit {
+            Does::Draw(Kind::Text(_)) => match hit {
                 // A click on a text that's there: retype it.
                 Some(i) if is_text(self, i) => self.edit_text(i),
                 _ => {
@@ -1440,20 +1440,25 @@ impl Editor {
                     self.typing = Some((at, String::new()));
                 }
             },
-            Tool::Step => {
+            Does::Draw(Kind::Step { .. }) => {
                 let at = self.snap_point(at, &[], self.catch(), mods.alt);
                 let Numbering { series, next } = self.step;
                 self.commit(Shape::new(Kind::Step { series, n: next }, at, at, self.style));
                 self.step.next += 1;
             }
+            Does::Draw(kind) if kind.can().drawn == Drawn::Click => {
+                let at = self.snap_point(at, &[], self.catch(), mods.alt);
+                self.commit(Shape::new(kind, at, at, self.style));
+            }
             // A click (not a drag) on something drawn picks it.
-            Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Line | Tool::Pen | Tool::Highlight | Tool::Blur | Tool::Pixelate | Tool::Redact | Tool::Crop => {
-                if let Some(i) = hit.filter(|_| !self.tool.changes()) {
+            Does::Draw(_) => {
+                if let Some(i) = hit {
                     self.set_tool(Tool::Select);
                     self.selected = vec![i];
                     self.sel_snapped = false;
                 }
             }
+            Does::Change(_) => {}
         }
     }
 
