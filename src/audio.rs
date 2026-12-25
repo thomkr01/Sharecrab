@@ -470,11 +470,38 @@ pub(crate) use crate::sys::audio::output;
 
 #[cfg(windows)]
 fn hear(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> Result<(), String> {
-    unsafe { capture_device(source, t, volume, stop) }
+    /// How long a recording waits for another device.
+    const NEXT_ONE: Duration = Duration::from_secs(5);
+    let mut opened = false;
+    let mut ended = unsafe { capture_device(source, t, volume, stop, &mut opened) };
+    // Unplugged, or another one is the default now: a recording goes on with that one. But a microphone chosen by
+    // name is never replaced.
+    if t.mixed || matches!(source, Source::Microphone(name) if !name.is_empty()) {
+        return ended;
+    }
+    // (Windows can take a moment to choose the next one.)
+    let mut until = Instant::now() + NEXT_ONE;
+    while opened && !stop.load(Ordering::SeqCst) {
+        if ended.is_err() {
+            if Instant::now() > until {
+                return ended;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            t.fill_silence(RATE as u64 / 10);
+        }
+        let mut again = false;
+        ended = unsafe { capture_device(source, t, volume, stop, &mut again) };
+        if again {
+            until = Instant::now() + NEXT_ONE;
+        }
+    }
+    // (One that is lost as the recording stops is no loss.)
+    if opened { Ok(()) } else { ended }
 }
 
+/// `opened`: it got as far as hearing something.
 #[cfg(windows)]
-unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool) -> Result<(), String> {
+unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &AtomicBool, opened: &mut bool) -> Result<(), String> {
     use windows::Win32::Media::Audio::*;
     use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -512,16 +539,20 @@ unsafe fn capture_device(source: &Source, t: &mut Track, volume: f32, stop: &Ato
     init.map_err(|e| e.to_string())?;
     let cap: IAudioCaptureClient = client.GetService().map_err(|e| e.to_string())?;
     client.Start().map_err(|e| e.to_string())?;
+    *opened = true;
     _hearing = matches!(source, Source::Microphone(_)).then(Hearing::new);
     let mut rs = Resampler::new(rate);
     let mut limit = Limiter::new();
     let block = channels * bits as usize / 8;
     let mut looked = Instant::now();
+    // (A recording keeps the microphone it has, when that was chosen by name.)
+    let follows = t.mixed || !matches!(source, Source::Microphone(name) if !name.is_empty());
+    let every = if t.mixed { LOOK_AGAIN } else { Duration::from_secs(1) };
     // When the last packet's sound ended, by the device's times.
     let mut ended = 0u64;
     while !stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(10));
-        if t.mixed && looked.elapsed() >= LOOK_AGAIN {
+        if follows && looked.elapsed() >= every {
             looked = Instant::now();
             // Another one is the default now.
             if device(source, true).is_ok_and(|d| id(&d) != id(&dev)) {
