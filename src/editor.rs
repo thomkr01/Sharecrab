@@ -934,6 +934,7 @@ impl Editor {
     }
 
     fn go_to(&mut self, (base, shapes, step): Snapshot) {
+        self.changed = true;
         self.new_base(base);
         (self.shapes, self.step) = (shapes, step);
     }
@@ -1711,6 +1712,8 @@ impl Editor {
         let (orig, set) = self.adjusting.get_or_insert_with(|| (self.base.clone(), a));
         *set = a;
         self.base = if a.is_none() { orig.clone() } else { Arc::new(adjust(orig, &a)) };
+        // (Saved with the panel open: this is a new change, and no new step.)
+        self.changed = true;
     }
 
     /// Turn or mirror the picture. Drawings are turned with it: drawn in first.
