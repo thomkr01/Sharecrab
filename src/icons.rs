@@ -2079,6 +2079,7 @@ pub struct Btn {
     flat: bool,
     tip: SharedString,
     size: Option<(f32, f32)>,
+    sign: Option<AnyElement>,
     click: Option<Act>,
 }
 
@@ -2086,7 +2087,7 @@ pub struct Btn {
 pub fn btn(s: impl Into<SharedString>) -> Btn {
     let s: SharedString = s.into();
     let (icon, label) = lead(&s);
-    Btn { id: s.into(), icon, label: label.into(), small: false, strong: false, on: false, off: false, flat: false, tip: "".into(), size: None, click: None }
+    Btn { id: s.into(), icon, label: label.into(), small: false, strong: false, on: false, off: false, flat: false, tip: "".into(), size: None, sign: None, click: None }
 }
 
 impl Btn {
@@ -2126,6 +2127,14 @@ impl Btn {
         self.size = Some((w, h));
         self
     }
+    /// Only this sign, drawn here, and nothing written. All of these buttons have one size. Call it after `enabled`.
+    pub fn sign(mut self, draw: impl Fn(&mut Brush, Rect, Color32) + 'static) -> Self {
+        let c = if self.off { pal().text.gamma_multiply(0.4) } else { pal().text };
+        let sign = canvas(|_, _, _| {}, move |b, _, window, cx| draw(&mut Brush { window, cx }, b.into(), c));
+        self.sign = Some(sign.flex_none().size(px(BODY)).into_any_element());
+        (self.icon, self.label) = (None, "".into());
+        self.size(crate::style::SIGN_BUTTON.0, crate::style::SIGN_BUTTON.1)
+    }
     pub fn click(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.click = Some(Rc::new(f));
         self
@@ -2156,7 +2165,8 @@ impl RenderOnce for Btn {
             .bg(back)
             .text_color(c)
             .whitespace_nowrap()
-            .children(self.icon.map(|i| icon(&i, BODY, c)));
+            .children(self.icon.map(|i| icon(&i, BODY, c)))
+            .children(self.sign);
         if !self.label.is_empty() {
             d = d.child(self.label);
         }

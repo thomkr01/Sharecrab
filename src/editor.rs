@@ -16,9 +16,11 @@ use letters::{lift, text_rect};
 pub(crate) use letters::draw_text;
 use paint::{render, Screen};
 use shapes::{corners, norm_angle, piece, rot, rotate_about, seg_near, Can, Drawn, Kind, Place, Shape, Style};
-use tools::{Area, Does, Tool};
+pub(crate) use tools::Tool;
+use tools::{Area, Does};
 use crate::imgtools::{adjust, Adjust};
 use image::RgbaImage;
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -102,6 +104,11 @@ pub struct Editor {
     held: [Option<(usize, f32)>; 2],
     /// Whether the start of what's drawn is on a line, each way.
     start_on: [bool; 2],
+    /// How the picture lies in the area it's shown in.
+    pub fit: Fit,
+    /// Only this part of the picture (its pixels, at least one of them) is drawn on, changed and in the
+    /// finished picture. None: all of it.
+    pub part: Option<Rect>,
     /// Where the picture is in the window, and its scale.
     view: (Rect, f32),
     /// The area it's shown in.
@@ -121,6 +128,15 @@ pub struct Editor {
     focus: Option<(FocusHandle, FocusHandle)>,
     /// Where the right-click menu was opened (picture pixels): Paste puts things there.
     menu_at: Option<Pos2>,
+}
+
+/// How the picture lies in the area it's shown in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fit {
+    /// In the middle and all of it to be seen, never larger than its pixels.
+    Canvas,
+    /// Here in the window, with this many of its points for each pixel of the picture.
+    Fixed { at: Rect, scale: f32 },
 }
 
 /// From where, which way and how far.
@@ -213,6 +229,8 @@ impl Editor {
             guide_lines: Vec::new(),
             held: [None; 2],
             start_on: [false; 2],
+            fit: Fit::Canvas,
+            part: None,
             view: (Rect::NOTHING, 1.0),
             canvas: Rect::NOTHING,
             recent_colors: Vec::new(),
@@ -268,12 +286,12 @@ impl Editor {
 
     /// The picture as it was opened, without any edits.
     pub fn original_image(&self) -> RgbaImage {
-        (*self.original).clone()
+        self.keep(&self.original).0.into_owned()
     }
 
     /// Is this the picture as it was opened, or was something in it covered, cut off or drawn on?
     pub fn is_original(&self, img: &RgbaImage) -> bool {
-        *self.original == *img
+        *img == *self.keep(&self.original).0
     }
 
     /// Forget the selection and any half-done drag or retyping (the shapes changed under them).
@@ -287,6 +305,10 @@ impl Editor {
     }
 
     fn set_tool(&mut self, t: Tool) {
+        // (A part that's drawn on stays the size it has.)
+        if t == Tool::Crop && self.part.is_some() {
+            return;
+        }
         self.commit_typing();
         if t != Tool::Select {
             self.selected.clear();
@@ -359,7 +381,7 @@ impl Editor {
     #[cfg_attr(test, allow(dead_code))]
     fn drawing_picture(&self, shapes: &[Shape]) -> Option<RgbaImage> {
         let (w, h) = self.base.dimensions();
-        let r = shapes.iter().map(Shape::outer_bounds).reduce(|a, b| a.union(b))?.intersect(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32)));
+        let r = shapes.iter().map(Shape::outer_bounds).reduce(|a, b| a.union(b))?.intersect(self.area());
         if !r.is_finite() || r.width() < 1.0 || r.height() < 1.0 {
             return None;
         }
@@ -396,12 +418,21 @@ impl Editor {
         if clip.is_empty() {
             return;
         }
-        let d = match (at, clip.iter().map(Shape::bounds).reduce(|a, b| a.union(b)).filter(|r| r.is_finite())) {
+        let there = clip.iter().map(Shape::bounds).reduce(|a, b| a.union(b)).filter(|r| r.is_finite());
+        let d = match (at, there) {
             (Some(p), Some(r)) => p - r.center(),
             _ => {
                 self.paste_count += 1;
                 let k = 16.0 * self.paste_count as f32;
-                vec2(k, k)
+                let d = vec2(k, k);
+                match (self.part, there) {
+                    // What would land outside of the part that's drawn on comes into its middle.
+                    (Some(part), Some(r)) if !part.intersects(r.translate(d)) => {
+                        self.paste_count = 0;
+                        part.center() - r.center()
+                    }
+                    _ => d,
+                }
             }
         };
         self.add_copies(clip, d);
@@ -414,8 +445,7 @@ impl Editor {
         if line.is_empty() {
             return;
         }
-        let (w, h) = (self.base.width() as f32, self.base.height() as f32);
-        let c = at.or(self.pointer.map(|p| self.to_img(p))).unwrap_or(Pos2::new(w / 2.0, h / 2.0));
+        let c = at.or(self.pointer.map(|p| self.to_img(p))).unwrap_or(self.area().center());
         let r = text_rect(Pos2::ZERO, &line, self.style.size);
         let s = self.text(c - r.center().to_vec2(), line);
         self.add_copies(vec![s], Vec2::ZERO);
@@ -507,9 +537,9 @@ impl Editor {
     /// with its kind (0 the left or top, 1 the middle, 2 the right or bottom): an edge lines up
     /// with the same kind of edge, so bottoms meet bottoms on one line.
     fn snap_targets(&self, skip: &[usize]) -> (Vec<(f32, u8)>, Vec<(f32, u8)>) {
-        let (w, h) = (self.base.width() as f32, self.base.height() as f32);
-        let mut xs = vec![(0.0, 0), (w / 2.0, 1), (w, 2)];
-        let mut ys = vec![(0.0, 0), (h / 2.0, 1), (h, 2)];
+        let r = self.area();
+        let mut xs = vec![(r.min.x, 0), (r.center().x, 1), (r.max.x, 2)];
+        let mut ys = vec![(r.min.y, 0), (r.center().y, 1), (r.max.y, 2)];
         for (i, s) in self.shapes.iter().enumerate() {
             if skip.contains(&i) || self.editing == Some(i) {
                 continue;
@@ -601,9 +631,10 @@ impl Editor {
     fn straight(&mut self, from: Pos2, to: Pos2, square: bool, out: f32, skip: &[usize], tol: f32, alt: bool) -> Pos2 {
         let d = to - from;
         // (On the edge itself: to the side where there's room.)
-        let sign = |v: f32, from: f32, size: u32| if v < 0.0 || (v <= out + 0.01 && from + out + 0.01 >= size as f32) { -1.0 } else { 1.0 };
+        let area = self.area();
+        let sign = |v: f32, from: f32, end: f32| if v < 0.0 || (v <= out + 0.01 && from + out + 0.01 >= end) { -1.0 } else { 1.0 };
         let (way, t) = if square {
-            (vec2(sign(d.x, from.x, self.base.width()), sign(d.y, from.y, self.base.height())), d.x.abs().max(d.y.abs()))
+            (vec2(sign(d.x, from.x, area.max.x), sign(d.y, from.y, area.max.y)), d.x.abs().max(d.y.abs()))
         } else {
             use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4};
             const H: f32 = FRAC_1_SQRT_2;
@@ -611,8 +642,8 @@ impl Editor {
             let way = ways[((d.angle() / FRAC_PI_4).round() as i32).rem_euclid(8) as usize];
             (way, d.dot(way))
         };
-        let room = |from: f32, way: f32, size: u32| if way == 0.0 { f32::INFINITY } else { ((if way > 0.0 { size as f32 } else { 0.0 }) - from) / way };
-        let t = t.min(room(from.x, way.x, self.base.width())).min(room(from.y, way.y, self.base.height())).max(0.0);
+        let room = |from: f32, way: f32, start: f32, end: f32| if way == 0.0 { f32::INFINITY } else { ((if way > 0.0 { end } else { start }) - from) / way };
+        let t = t.min(room(from.x, way.x, area.min.x, area.max.x)).min(room(from.y, way.y, area.min.y, area.max.y)).max(0.0);
         let t = self.snap_along((from, way, t), 0.0, way * out, [None; 2], skip, tol, alt);
         from + way * t
     }
@@ -911,7 +942,29 @@ impl Editor {
 
     /// The finished picture with every shape drawn in.
     pub fn flatten(&self) -> RgbaImage {
-        render(&self.base, &self.shapes)
+        let (base, from) = self.keep(&self.base);
+        if from == Vec2::ZERO {
+            return render(&base, &self.shapes);
+        }
+        let mut shapes = self.shapes.clone();
+        shapes.iter_mut().for_each(|s| s.shift(-from));
+        render(&base, &shapes)
+    }
+
+    /// The part to be drawn on, in whole pixels of the picture.
+    fn area(&self) -> Rect {
+        let all = Rect::from_min_size(Pos2::ZERO, vec2(self.base.width() as f32, self.base.height() as f32));
+        self.part.map_or(all, |part| Rect::from_min_max(part.min.round(), part.max.round()).intersect(all))
+    }
+
+    /// What stays of this picture when it's finished, and where that begins.
+    fn keep<'a>(&self, img: &'a RgbaImage) -> (Cow<'a, RgbaImage>, Vec2) {
+        if self.part.is_none() {
+            return (Cow::Borrowed(img), Vec2::ZERO);
+        }
+        let r = self.area();
+        let cut = image::imageops::crop_imm(img, r.min.x as u32, r.min.y as u32, r.width() as u32, r.height() as u32).to_image();
+        (Cow::Owned(cut), r.min.to_vec2())
     }
 
     fn commit(&mut self, shape: Shape) {
@@ -921,11 +974,9 @@ impl Editor {
 
     /// A tool that changes the picture itself, from `a` to `b`.
     fn raster_op(&mut self, tool: Tool, a: Pos2, b: Pos2) {
-        let (w, h) = (self.base.width() as f32, self.base.height() as f32);
-        let x0 = a.x.min(b.x).clamp(0.0, w) as u32;
-        let y0 = a.y.min(b.y).clamp(0.0, h) as u32;
-        let x1 = a.x.max(b.x).clamp(0.0, w) as u32;
-        let y1 = a.y.max(b.y).clamp(0.0, h) as u32;
+        let area = self.area();
+        let (from, to) = (a.min(b).max(area.min).min(area.max), a.max(b).max(area.min).min(area.max));
+        let (x0, y0, x1, y1) = (from.x as u32, from.y as u32, to.x as u32, to.y as u32);
         if x1 <= x0 + 2 || y1 <= y0 + 2 {
             return;
         }
@@ -1063,7 +1114,8 @@ impl Editor {
 
     fn to_img(&self, p: Pos2) -> Pos2 {
         let q = (p - self.view.0.min) / self.view.1;
-        pos2(q.x.clamp(0.0, self.base.width() as f32), q.y.clamp(0.0, self.base.height() as f32))
+        let area = self.area();
+        q.to_pos2().max(area.min).min(area.max)
     }
 
     /// How near counts for a pick: a few screen points, in picture pixels.
@@ -1079,12 +1131,16 @@ impl Editor {
     /// Fit the picture into the canvas: at most one picture pixel per screen pixel (also on
     /// scaled-up screens), and on whole screen pixels, so a picture shown at its size is exactly sharp.
     fn place(&mut self, canvas: Rect, ppp: f32) {
+        self.canvas = canvas;
+        if let Fit::Fixed { at, scale } = self.fit {
+            self.view = (at, scale);
+            return;
+        }
         let (iw, ih) = (self.base.width() as f32, self.base.height() as f32);
         let scale = ((canvas.width() - 8.0) / iw).min((canvas.height() - 8.0) / ih).min(1.0 / ppp).max(0.02);
         let snap = |v: f32| (v * ppp).round() / ppp;
         let size = vec2(iw, ih) * scale;
         let corner = canvas.center() - size / 2.0;
-        self.canvas = canvas;
         self.view = (Rect::from_min_size(pos2(snap(corner.x), snap(corner.y)), size), scale);
     }
 
@@ -1315,8 +1371,9 @@ impl Editor {
     fn line_up(&mut self, a: Pos2, b: Pos2, mods: Modifiers) -> (Pos2, Pos2) {
         let across = self.tool.can().is_some_and(|c| c.drawn == Drawn::Across);
         let half = self.make(a, b).filter(|_| across).map_or(0.0, |s| s.line_pad());
-        let back = |a: f32, b: f32, size: u32| if b < a || (b == a && a >= size as f32) { -half } else { half };
-        let out = vec2(back(a.x, b.x, self.base.width()), back(a.y, b.y, self.base.height()));
+        let back = |a: f32, b: f32, end: f32| if b < a || (b == a && a >= end) { -half } else { half };
+        let end = self.area().max;
+        let out = vec2(back(a.x, b.x, end.x), back(a.y, b.y, end.y));
         let a = a + vec2(if self.start_on[0] { out.x } else { 0.0 }, if self.start_on[1] { out.y } else { 0.0 });
         if mods.shift {
             return (a, self.straight(a, b, across, half, &[], self.catch(), mods.alt));
@@ -1491,9 +1548,17 @@ impl Editor {
         }
     }
 
+    /// The buttons of these tools. `short`: only the sign on each, its name and key are in the tip.
+    pub(crate) fn tool_buttons(&self, cx: &Context<Self>, which: impl Fn(Tool) -> bool, short: bool) -> gpui::Div {
+        let tools = Tool::ALL.into_iter().filter(|t| which(*t)).map(|t| {
+            let b = btn(t.info().label).choice(self.tool == t).click(Self::act(cx, move |e| e.set_tool(t)));
+            if short { b.tip(format!("{}. {}", split(t.info().label).1, t.tip())).sign(move |b, r, c| t.sign(b, r, c)) } else { b.tip(t.tip()) }
+        });
+        wrap().flex_none().gap_x(px(SPACE_XS)).children(tools)
+    }
+
     /// The tools, and the guides switch.
     fn tools(&self, cx: &Context<Self>) -> gpui::Div {
-        let tools = Tool::ALL.map(|t| btn(t.info().label).choice(self.tool == t).tip(t.tip()).click(Self::act(cx, move |e| e.set_tool(t))));
         let guides = btn("\u{E80A} Guides")
             .choice(self.guides)
             .tip("Guidelines: what you place or move lines up with the other things and with the picture's edges and middle. Hold Alt to place freely.")
@@ -1501,7 +1566,7 @@ impl Editor {
                 e.guides = !e.guides;
                 Outcome::Remember
             }));
-        wrap().flex_none().gap_x(px(SPACE_XS)).children(tools).child(split_line()).child(guides)
+        self.tool_buttons(cx, |_| true, false).child(split_line()).child(guides)
     }
 
     fn set_color(&mut self, c: Color32) {
@@ -1522,8 +1587,30 @@ impl Editor {
             .children(self.style_sliders(cx))
             .child(split_line())
             .child(btn("🎚 Adjust").choice(self.adjust_open).tip("Light, contrast, colour, warmth, sharpness, turning and the background").click(adjust))
-            .child(btn("↶ Undo").enabled(!self.undo.is_empty()).tip("Ctrl+Z").click(Self::act(cx, Self::undo)))
-            .child(btn("↷ Redo").enabled(!self.redo.is_empty()).tip("Ctrl+Y").click(Self::act(cx, Self::redo)))
+            .children(self.undo_steps(cx, false))
+    }
+
+    fn undo_steps(&self, cx: &Context<Self>, short: bool) -> [Btn; 2] {
+        let step = |label: &'static str, sign: &'static str, keys: &str, on: bool, f: fn(&mut Self)| {
+            let b = btn(label).enabled(on).click(Self::act(cx, f));
+            if short { b.tip(format!("{}. Shortcut: {keys}", split(label).1)).sign(move |b, r, c| b.icon(r.center(), sign, r.height(), c)) } else { b.tip(keys.to_string()) }
+        };
+        [step("↶ Undo", "↩", "Ctrl+Z", !self.undo.is_empty(), Self::undo), step("↷ Redo", "↪", "Ctrl+Y", !self.redo.is_empty(), Self::redo)]
+    }
+
+    /// Undo and redo, `short` as for the tools.
+    pub(crate) fn undo_buttons(&self, cx: &Context<Self>, short: bool) -> gpui::Div {
+        row().flex_none().gap(px(SPACE_XS)).children(self.undo_steps(cx, short))
+    }
+
+    /// The colours, on one line.
+    pub(crate) fn colors(&self, cx: &Context<Self>) -> gpui::Div {
+        row().flex_none().children(self.color_buttons(cx))
+    }
+
+    /// Size, line and filling, on one line.
+    pub(crate) fn style_controls(&self, cx: &Context<Self>) -> gpui::Div {
+        row().flex_none().children(self.style_sliders(cx))
     }
 
     fn color_buttons(&self, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -1865,13 +1952,15 @@ impl Editor {
         }
         // Behind what's drawn, so the edges that meet on a line stay in sight.
         self.paint_guides(b);
-        for (i, s) in self.shapes.iter().enumerate() {
-            if self.editing != Some(i) {
+        let draw = |b: &mut Brush| {
+            let there = self.shapes.iter().enumerate().filter(|(i, _)| self.editing != Some(*i)).map(|(_, s)| s);
+            for s in there.chain(&self.live) {
                 s.draw(&mut Screen { b, origin: img_rect.min, scale });
             }
-        }
-        if let Some(s) = &self.live {
-            s.draw(&mut Screen { b, origin: img_rect.min, scale });
+        };
+        match self.part {
+            Some(_) => b.clip(screen_rect(self.area(), &to_screen), draw),
+            None => draw(b),
         }
         // Area tools show the area being chosen.
         if let (true, Some(a), Some(p)) = (self.tool.changes(), self.drag_start, self.pointer) {
@@ -1941,16 +2030,16 @@ impl Editor {
         let k = b.window.scale_factor();
         let (core, edge) = ((1.5 * k).round().max(1.0), (0.7 * k).round().max(1.0));
         let on_pixel = |v: f32| ((v * k).round() + if core % 2.0 == 1.0 { 0.5 } else { 0.0 }) / k;
-        let end = self.view.0.max;
+        let Rect { min: start, max: end } = screen_rect(self.area(), &|p| self.to_screen(p));
         for g in &self.guide_lines {
             let (from, to) = match *g {
                 Guide::V(x) => {
                     let x = on_pixel(self.to_screen(pos2(x, 0.0)).x);
-                    (pos2(x, self.view.0.min.y), pos2(x, end.y))
+                    (pos2(x, start.y), pos2(x, end.y))
                 }
                 Guide::H(y) => {
                     let y = on_pixel(self.to_screen(pos2(0.0, y)).y);
-                    (pos2(self.view.0.min.x, y), pos2(end.x, y))
+                    (pos2(start.x, y), pos2(end.x, y))
                 }
             };
             for (w, c) in [(core + 4.0 * edge, Color32::from_black_alpha(120)), (core + 2.0 * edge, Color32::WHITE), (core, Color32::from_rgb(0xF5, 0x00, 0x6A))] {
@@ -1962,7 +2051,7 @@ impl Editor {
 
 impl Editor {
     /// The editor without anything on it: it has the focus and all of the editor's keys.
-    fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    pub(crate) fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         // The keys are the editor's from the start, the typed text's while there is one, and
         // another text box's (the colour's) while that one is typed in.
         let first = self.focus.is_none();
@@ -2010,11 +2099,13 @@ impl Editor {
     }
 
     /// The picture to draw on, with its right-click menu and the text being typed.
-    fn canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+    pub(crate) fn canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         // The picture goes to the graphics card again only when it changed.
         if !self.tex.as_ref().is_some_and(|t| Arc::ptr_eq(&t.0, &self.base)) {
             self.free(cx);
-            self.tex = Some((self.base.clone(), Pic::new(&self.base)));
+            // (One that is put somewhere isn't shown smaller.)
+            let pic = if self.fit == Fit::Canvas { Pic::new(&self.base) } else { Pic::exact(&self.base) };
+            self.tex = Some((self.base.clone(), pic));
         }
         let ed = cx.entity();
         let paint = {
@@ -2139,6 +2230,47 @@ mod tests {
             Place::Area { a, b, .. } => (*a, *b),
             Place::Way(points) => (points[0], points[points.len() - 1]),
             Place::Spot { pos, .. } => (*pos, *pos),
+        }
+    }
+
+    /// Only a part of the picture is drawn on: the guidelines, the tools and the finished picture keep to it.
+    #[test]
+    fn a_part_of_the_picture() {
+        let img = RgbaImage::from_fn(200, 150, |x, y| image::Rgba([x as u8, y as u8, 200, 255]));
+        let mut e = Editor::new(img.clone(), None, None);
+        e.fit = Fit::Fixed { at: Rect::from_min_size(Pos2::new(-10.0, 5.0), vec2(100.0, 75.0)), scale: 0.5 };
+        e.place(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0)), 2.0);
+        assert_eq!(e.to_img(Pos2::new(20.0, 25.0)), Pos2::new(60.0, 40.0), "where it was put, and not fitted");
+        let part = Rect::from_min_max(Pos2::new(50.0, 30.0), Pos2::new(150.0, 110.0));
+        e.part = Some(part);
+        assert_eq!(e.to_img(Pos2::new(-10.0, 200.0)), Pos2::new(50.0, 110.0));
+        assert_eq!(e.snap_targets(&[]).0, [(50.0, 0), (100.0, 1), (150.0, 2)]);
+        let cut = image::imageops::crop_imm(&img, 50, 30, 100, 80).to_image();
+        let out = e.finish();
+        assert!(out == cut && e.is_original(&out) && e.is_original(&e.original_image()));
+        // A square drawn with Shift goes to the side where the part has room.
+        let square = e.straight(Pos2::new(150.0, 40.0), Pos2::new(150.0, 90.0), true, 0.0, &[], 0.0, true);
+        assert_eq!(square, Pos2::new(100.0, 90.0));
+        // What's drawn stays where it was put, and what reaches out of the part is cut.
+        let r = |a, b| Shape::new(Kind::Rect, a, b, Style { fill: true, ..STYLE });
+        e.commit(r(Pos2::new(40.0, 20.0), Pos2::new(70.0, 50.0)));
+        e.raster_op(Tool::Redact, Pos2::new(100.0, 60.0), Pos2::new(190.0, 140.0));
+        e.set_tool(Tool::Crop);
+        assert_ne!(e.tool, Tool::Crop);
+        let out = e.finish();
+        assert_eq!(out.dimensions(), (100, 80));
+        assert_eq!((out[(10, 10)], out[(30, 10)], out[(60, 40)]), (image::Rgba([COLORS[0].r(), COLORS[0].g(), COLORS[0].b(), 255]), cut[(30, 10)], image::Rgba([0, 0, 0, 255])));
+        assert_eq!(e.base[(170, 120)], img[(170, 120)], "nothing outside changes");
+        assert!(!e.is_original(&out));
+        // Copied from elsewhere, it comes into the part.
+        let _turn = CLIP_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        *clip() = vec![r(Pos2::new(180.0, 130.0), Pos2::new(190.0, 140.0))];
+        e.paste(None);
+        assert_eq!(e.shapes.last().unwrap().bounds().center(), part.center());
+        *clip() = vec![r(Pos2::new(130.0, 90.0), Pos2::new(140.0, 100.0))];
+        for at in [Pos2::new(151.0, 111.0), part.center(), Pos2::new(151.0, 111.0)] {
+            e.paste(None);
+            assert_eq!(e.shapes.last().unwrap().bounds().center(), at);
         }
     }
 

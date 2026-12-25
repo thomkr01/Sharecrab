@@ -16,6 +16,9 @@ pub const ROUND_SMALL: f32 = 4.0;
 pub const ROUND: f32 = 6.0;
 pub const ROUND_LARGE: f32 = 8.0;
 
+/// A button that shows only its sign: how wide and how high.
+pub const SIGN_BUTTON: (f32, f32) = (32.0, 28.0);
+
 // ------------------------------------------------------------- space between and around
 
 pub const SPACE_XXS: f32 = 2.0;
