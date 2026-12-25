@@ -107,7 +107,11 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("ui/updating.rs", 2, "a copy that is not installed opens the setup, or the page with the package"),
     ("updates.rs", 3, "how an update is started, with little of the processor"),
     ("vidtools.rs", 5, "pictures that stay on the graphics card"),
-    ("viewer.rs", 11, "pictures on the graphics card, iPhone photos, and the window that takes the place of another"),
+    ("viewer.rs", 1, "where a window goes back to, which only its place on Windows asks"),
+    ("viewer/files.rs", 2, "iPhone photos, which cost a licence on Linux"),
+    ("viewer/look.rs", 1, "pictures that stay on the graphics card"),
+    ("viewer/program.rs", 1, "where a window goes back to, which only its place on Windows asks"),
+    ("viewer/video.rs", 6, "pictures that stay on the graphics card"),
     ("webcam.rs", 6, "each system reads a camera its own way"),
 ];
 
