@@ -74,9 +74,57 @@ pub fn qr_image(text: &str, module_px: u32) -> Result<RgbaImage, String> {
     Ok(img)
 }
 
-/// Every QR code found in a picture.
+/// Every QR code found in a picture. Another program looks for them (`--read-qr`): the library stops on some
+/// pictures that only look like a code, and that doesn't stop Sharecrab.
 pub fn qr_read(img: &RgbaImage) -> Vec<String> {
+    crate::sys::files::own_program().map(|exe| read_by(std::process::Command::new(exe).arg("--read-qr"), img)).unwrap_or_default()
+}
+
+/// A capture waits for it.
+const LONGEST: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The picture goes in as its size and its grey values, the texts come out as one JSON line.
+fn read_by(other: &mut std::process::Command, img: &RgbaImage) -> Vec<String> {
+    use std::io::{BufRead, Write};
+    use std::process::Stdio;
     let gray = image::DynamicImage::ImageRgba8(img.clone()).to_luma8();
+    let Ok(mut other) = other.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return Vec::new() };
+    let (to, from) = (other.stdin.take(), other.stdout.take());
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Some(mut to) = to {
+            let _ = to.write_all(&[gray.width(), gray.height()].map(u32::to_le_bytes).concat()).and_then(|_| to.write_all(&gray));
+        }
+        let lines = from.into_iter().flat_map(|f| std::io::BufReader::new(f).lines().map_while(Result::ok));
+        let _ = tell.send(lines.filter_map(|l| serde_json::from_str(&l).ok()).next().unwrap_or_default());
+    });
+    let found = told.recv_timeout(LONGEST).unwrap_or_default();
+    let _ = other.kill();
+    let _ = other.wait();
+    found
+}
+
+/// `--read-qr`: the other side of `read_by`.
+pub fn serve_qr() {
+    use std::io::Read;
+    // (Nobody is told: the message could hold some of the picture's text.)
+    std::panic::set_hook(Box::new(|_| std::process::exit(1)));
+    // (Also when Sharecrab ended meanwhile.)
+    std::thread::spawn(|| {
+        std::thread::sleep(LONGEST);
+        std::process::exit(1);
+    });
+    let (mut from, mut size, mut gray) = (std::io::stdin().lock(), [0u8; 8], Vec::new());
+    if from.read_exact(&mut size).is_err() || from.read_to_end(&mut gray).is_err() {
+        return;
+    }
+    let side = |i: usize| u32::from_le_bytes([size[i], size[i + 1], size[i + 2], size[i + 3]]);
+    if let Some(gray) = image::GrayImage::from_raw(side(0), side(4), gray) {
+        println!("{}", serde_json::json!(codes_in(gray)));
+    }
+}
+
+fn codes_in(gray: image::GrayImage) -> Vec<String> {
     let mut prepared = rqrr::PreparedImage::prepare(gray);
     prepared
         .detect_grids()
@@ -163,10 +211,31 @@ pub fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    /// Not a test: the other program of the ones below.
+    #[test]
+    fn the_other_program() {
+        if std::env::var_os("SHARECRAB_TEST_QR").is_some() {
+            println!();
+            super::serve_qr();
+        }
+    }
+
+    fn read(img: &image::RgbaImage) -> Vec<String> {
+        let mut other = std::process::Command::new(std::env::current_exe().unwrap());
+        super::read_by(other.args(["--exact", "extras::tests::the_other_program", "--nocapture"]).env("SHARECRAB_TEST_QR", "1"), img)
+    }
+
+    /// A picture that looks a little like a QR code stops the library, but not Sharecrab.
+    #[test]
+    fn a_picture_like_a_code_stops_nothing() {
+        const PNG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 99, 0, 0, 0, 99, 8, 0, 0, 0, 0, 170, 80, 225, 73, 0, 0, 0, 145, 73, 68, 65, 84, 120, 218, 237, 216, 225, 10, 128, 32, 12, 70, 209, 239, 253, 95, 218, 2, 137, 162, 32, 182, 92, 186, 242, 238, 255, 60, 194, 208, 57, 85, 222, 15, 97, 96, 96, 96, 68, 27, 90, 195, 191, 9, 105, 82, 163, 96, 96, 96, 140, 55, 84, 195, 101, 232, 144, 116, 218, 235, 175, 141, 214, 122, 248, 12, 201, 98, 40, 159, 113, 13, 139, 113, 159, 213, 221, 224, 237, 131, 129, 129, 129, 129, 129, 209, 207, 176, 116, 114, 12, 12, 12, 12, 140, 207, 25, 10, 106, 48, 195, 13, 219, 204, 217, 218, 107, 49, 60, 70, 193, 72, 97, 212, 106, 99, 140, 52, 182, 117, 247, 155, 42, 254, 12, 62, 251, 79, 156, 214, 240, 127, 89, 78, 106, 48, 59, 99, 96, 96, 36, 54, 22, 242, 14, 92, 158, 137, 1, 116, 66, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+        assert!(read(&image::load_from_memory(PNG).unwrap().to_rgba8()).is_empty());
+    }
+
     #[test]
     fn qr_round_trip() {
         let img = super::qr_image("https://example.com/a?b=c", 6).unwrap();
-        assert_eq!(super::qr_read(&img), vec!["https://example.com/a?b=c".to_string()]);
+        assert_eq!(read(&img), vec!["https://example.com/a?b=c".to_string()]);
     }
 
     #[test]

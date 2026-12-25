@@ -218,6 +218,10 @@ fn main() -> Ended {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--read-text")) {
         textread::serve();
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--read-qr")) {
+        extras::serve_qr();
+        return Ok(());
+    }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--release-check")) {
         std::process::exit(release_check::check());
