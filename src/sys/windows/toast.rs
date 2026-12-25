@@ -4,7 +4,7 @@
 //! can't pull a fullscreen game out of fullscreen): it's only shown, on top. Never over a fullscreen
 //! or borderless program.
 
-use crate::overlays::preview::{self, card, opacity};
+use crate::overlays::preview::{self, card, opacity, Next};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Instant;
@@ -22,6 +22,9 @@ static CURRENT: AtomicIsize = AtomicIsize::new(0);
 struct Toast {
     shown: Instant,
     on_click: Box<dyn Fn() + Send>,
+    next: Next,
+    /// The screen's scale.
+    scale: f32,
     size: (i32, i32),
     pos: (i32, i32),
     /// Premultiplied BGRA pixels of the whole window.
@@ -39,10 +42,14 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// Show a capture's toast (its own thread; returns at once). `on_click` runs when it's clicked.
 pub fn show(img: image::RgbaImage, on_click: Box<dyn Fn() + Send>) {
+    show_until(img, Default::default(), on_click)
+}
+
+fn show_until(img: image::RgbaImage, next: Next, on_click: Box<dyn Fn() + Send>) {
     close();
     std::thread::Builder::new()
         .name("sharecrab-toast".into())
-        .spawn(move || unsafe { run(img, on_click) })
+        .spawn(move || unsafe { run(img, next, on_click) })
         .ok();
 }
 
@@ -59,7 +66,7 @@ fn covered(m: &RECT) -> bool {
     crate::gamecap::filled_monitor().is_some_and(|f| f.x < m.right && f.y < m.bottom && f.x + f.w > m.left && f.y + f.h > m.top)
 }
 
-unsafe fn run(img: image::RgbaImage, on_click: Box<dyn Fn() + Send>) {
+unsafe fn run(img: image::RgbaImage, next: Next, on_click: Box<dyn Fn() + Send>) {
     let hinst = GetModuleHandleW(null());
     let class = wide(CLASS);
     let wc = WNDCLASSW {
@@ -114,7 +121,7 @@ unsafe fn run(img: image::RgbaImage, on_click: Box<dyn Fn() + Send>) {
     }
     // Kept out of screenshots and recordings.
     SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-    TOAST.with(|t| *t.borrow_mut() = Some(Toast { shown: Instant::now(), on_click, size: (w, h), pos, bgra, alpha: 255 }));
+    TOAST.with(|t| *t.borrow_mut() = Some(Toast { shown: Instant::now(), on_click, next, scale: k, size: (w, h), pos, bgra, alpha: 255 }));
     paint(hwnd);
     CURRENT.store(hwnd as isize, Ordering::SeqCst);
     // Shown without taking the focus: a fullscreen game keeps it.
@@ -185,6 +192,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     // The pointer is on it: it stays, fully shown.
                     t.shown = Instant::now();
                 }
+                let next = t.next.lock().ok().and_then(|mut next| next.take());
+                if let Some(img) = next {
+                    let ((w, h), bgra) = card(&img, t.scale);
+                    (t.size, t.bgra) = ((w as i32, h as i32), bgra);
+                }
                 t.alpha = (255.0 * opacity(t.shown.elapsed())) as u8;
                 Some(t.alpha)
             });
@@ -224,5 +236,5 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 
 /// Says that a recording is being saved, and opens it once its file is sent here.
 pub fn recording(gif: bool) -> std::sync::mpsc::Sender<std::path::PathBuf> {
-    preview::recording(gif, show)
+    preview::recording(gif, show_until)
 }

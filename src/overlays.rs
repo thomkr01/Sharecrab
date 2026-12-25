@@ -22,6 +22,8 @@ pub const COLOUR_HINT: [&str; 3] = ["Click or Enter = pick this colour (copied a
 /// pointer is on it), then it fades away. A click opens the picture, a right-click closes it.
 pub mod preview {
     use image::RgbaImage;
+    use std::path::PathBuf;
+    use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;
 
     const SHOW: Duration = Duration::from_millis(3000);
@@ -67,30 +69,44 @@ pub mod preview {
         ((w, h), out)
     }
 
+    /// The picture that comes in place of a preview's own while it's on the screen.
+    pub type Next = Arc<Mutex<Option<RgbaImage>>>;
+
     /// Give each recording its own receiver so a slow GIF cannot open another capture.
-    pub fn recording(gif: bool, show: impl FnOnce(RgbaImage, Box<dyn Fn() + Send>)) -> std::sync::mpsc::Sender<std::path::PathBuf> {
-        use crate::icons::geo::{pos2, Color32};
-        let (tx, rx) = std::sync::mpsc::channel::<std::path::PathBuf>();
-        if let Some(mut pm) = tiny_skia::Pixmap::new(300, 76) {
-            let back = crate::icons::screen_palette().bg;
-            pm.fill(tiny_skia::Color::from_rgba8(back.r(), back.g(), back.b(), 255));
-            let title = if gif { "Saving GIF" } else { "Saving video" };
-            crate::editor::draw_text(&mut pm, pos2(18.0, 10.0), title, Color32::WHITE, 22.0, false);
-            crate::editor::draw_text(&mut pm, pos2(18.0, 40.0), "Click to open when ready", crate::icons::screen_accent(), 18.0, false);
-            if let Some(img) = RgbaImage::from_raw(300, 76, pm.take()) {
-                let rx = std::sync::Mutex::new(Some(rx));
-                show(img, Box::new(move || {
-                    if let Some(rx) = rx.lock().ok().and_then(|mut slot| slot.take()) {
-                        std::thread::spawn(move || {
-                            if let Ok(path) = rx.recv() {
-                                crate::tasks::open_path(&path);
-                            }
-                        });
-                    }
-                }));
+    pub fn recording(gif: bool, show: impl FnOnce(RgbaImage, Next, Box<dyn Fn() + Send>)) -> mpsc::Sender<PathBuf> {
+        let (tx, rx) = mpsc::channel();
+        let Some(img) = says(if gif { "Saving GIF" } else { "Saving video" }, "Click to open when ready") else { return tx };
+        let (saved, ready) = mpsc::channel::<PathBuf>();
+        let next = Next::default();
+        let there = next.clone();
+        std::thread::spawn(move || {
+            if let Ok(path) = rx.recv() {
+                *there.lock().unwrap_or_else(|e| e.into_inner()) = says(if gif { "GIF saved" } else { "Video saved" }, "Click to open");
+                let _ = saved.send(path);
             }
-        }
+        });
+        let ready = Mutex::new(Some(ready));
+        show(img, next, Box::new(move || {
+            if let Some(ready) = ready.lock().ok().and_then(|mut slot| slot.take()) {
+                std::thread::spawn(move || {
+                    if let Ok(path) = ready.recv() {
+                        crate::tasks::open_path(&path);
+                    }
+                });
+            }
+        }));
         tx
+    }
+
+    /// Two lines of words as a preview's picture.
+    fn says(title: &str, under: &str) -> Option<RgbaImage> {
+        use crate::icons::geo::{pos2, Color32};
+        let mut pm = tiny_skia::Pixmap::new(300, 76)?;
+        let back = crate::icons::screen_palette().bg;
+        pm.fill(tiny_skia::Color::from_rgba8(back.r(), back.g(), back.b(), 255));
+        crate::editor::draw_text(&mut pm, pos2(18.0, 10.0), title, Color32::WHITE, 22.0, false);
+        crate::editor::draw_text(&mut pm, pos2(18.0, 40.0), under, crate::icons::screen_accent(), 18.0, false);
+        RgbaImage::from_raw(300, 76, pm.take())
     }
 
     #[cfg(test)]
@@ -101,6 +117,25 @@ pub mod preview {
         fn fades_after_a_while() {
             assert_eq!((opacity(Duration::ZERO), opacity(SHOW), opacity(SHOW + FADE * 2)), (1.0, 1.0, 0.0));
             assert!((opacity(SHOW + FADE / 2) - 0.5).abs() < 0.01);
+        }
+
+        /// Its words change once the file is there.
+        #[test]
+        fn a_saved_recording_says_so() {
+            let mut shown = None;
+            let done = recording(false, |img, next, _| shown = Some((img, next)));
+            let (saving, next) = shown.unwrap();
+            assert!(next.lock().unwrap().is_none());
+            done.send("a.mp4".into()).unwrap();
+            let since = std::time::Instant::now();
+            let saved = loop {
+                if let Some(img) = next.lock().unwrap().take() {
+                    break img;
+                }
+                assert!(since.elapsed().as_secs() < 10, "nothing came");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert!(saved.dimensions() == saving.dimensions() && saved != saving);
         }
 
         /// The card keeps the picture's shape, fits the box, and has its border.

@@ -4,7 +4,7 @@
 use super::over::{self, Spot, TakesKeys};
 use super::window::{for_desktop, later};
 use crate::capture::Rect;
-use crate::overlays::preview::{self, card, opacity, MARGIN};
+use crate::overlays::preview::{self, card, opacity, Next, MARGIN};
 use gpui::layer_shell::{Anchor, KeyboardInteractivity};
 use gpui::{div, prelude::*, px, size, AsyncApp, Context, MouseButton, Pixels, RenderImage, Size, Window, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions};
 use image::RgbaImage;
@@ -20,6 +20,10 @@ const GONE: Duration = Duration::from_millis(100);
 
 /// Show a capture's preview. `on_click` runs when it's clicked.
 pub fn show(img: RgbaImage, on_click: Box<dyn Fn() + Send>) {
+    show_until(img, Default::default(), on_click)
+}
+
+fn show_until(img: RgbaImage, next: Next, on_click: Box<dyn Fn() + Send>) {
     if crate::gamecap::filled_monitor().is_some() {
         return crate::applog::line("Toast not shown: a fullscreen program is in front.");
     }
@@ -36,7 +40,7 @@ pub fn show(img: RgbaImage, on_click: Box<dyn Fn() + Send>) {
     later(move |cx| {
         cx.spawn(async move |cx| {
             SHOWN.store(true, Ordering::SeqCst);
-            if let Err(e) = run(this, img, on_click, cx).await {
+            if let Err(e) = run(this, img, next, on_click, cx).await {
                 crate::applog::line(&format!("Error: the preview couldn't be shown: {e:#}"));
             }
             if NOW.load(Ordering::SeqCst) == this {
@@ -69,7 +73,7 @@ pub fn make_way() {
 /// Says that a recording is being saved, and opens it once its file is sent here.
 pub fn recording(gif: bool) -> std::sync::mpsc::Sender<std::path::PathBuf> {
     if over::can() {
-        return preview::recording(gif, show);
+        return preview::recording(gif, show_until);
     }
     // (A message can't wait for the file.)
     let (tell, told) = std::sync::mpsc::channel::<std::path::PathBuf>();
@@ -83,6 +87,7 @@ pub fn recording(gif: bool) -> std::sync::mpsc::Sender<std::path::PathBuf> {
 
 struct Toast {
     img: RgbaImage,
+    next: Next,
     on_click: Box<dyn Fn() + Send>,
     /// Its picture for a screen of this scale.
     drawn: Option<(f32, Size<Pixels>, Arc<RenderImage>)>,
@@ -91,8 +96,8 @@ struct Toast {
     held: bool,
 }
 
-async fn run(this: u32, img: RgbaImage, on_click: Box<dyn Fn() + Send>, cx: &mut AsyncApp) -> gpui::Result<()> {
-    let made = move |_: &mut Window, cx: &mut gpui::App| cx.new(|_| Toast { img, on_click, drawn: None, since: Instant::now(), held: false });
+async fn run(this: u32, img: RgbaImage, next: Next, on_click: Box<dyn Fn() + Send>, cx: &mut AsyncApp) -> gpui::Result<()> {
+    let made = move |_: &mut Window, cx: &mut gpui::App| cx.new(|_| Toast { img, next, on_click, drawn: None, since: Instant::now(), held: false });
     let toast = if over::on_x11() {
         let pointed = over::last_pointed();
         // (The size comes with the first picture.)
@@ -118,6 +123,12 @@ async fn run(this: u32, img: RgbaImage, on_click: Box<dyn Fn() + Send>, cx: &mut
             // (The X server of a Wayland desktop keeps the pointer's last place when it goes to another window.)
             if toast.held && window.is_window_hovered() {
                 toast.since = Instant::now();
+            }
+            let next = toast.next.lock().ok().and_then(|mut next| next.take());
+            if let Some(img) = next {
+                toast.img = img;
+                toast.size(over::pixels(window));
+                cx.notify();
             }
             let left = opacity(toast.since.elapsed());
             if over || left == 0.0 {
