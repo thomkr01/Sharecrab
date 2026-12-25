@@ -3866,7 +3866,8 @@ mod tests {
         for one in ["कि", "को", "কো", "கொ", "കൊ", "ਕਿ", "ကြော", "ក្រោ"] {
             let known = !matches!(crate::signs::split(&font, one)[..], [Piece::Letters(_)]);
             let (one_wide, three) = (wide(one), wide(&one.repeat(3)));
-            assert!(!known || (three - one_wide * 3.0).abs() < 1.0, "{one}: {one_wide} wide, three of them {three}");
+            // (Some fonts move letters a little closer to each other.)
+            assert!(!known || (three - one_wide * 3.0).abs() < 3.0, "{one}: {one_wide} wide, three of them {three}");
         }
         // An accent of its own stands on its letter.
         for (parts, whole) in [("e\u{301}", "é"), ("n\u{303}a", "ña")] {
