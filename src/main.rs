@@ -106,6 +106,7 @@ mod jpegcodes;
 mod keptedits;
 #[cfg(any(windows, test))]
 mod keypictures;
+mod keptthumbs;
 mod monitortest;
 mod movefiles;
 mod naming;

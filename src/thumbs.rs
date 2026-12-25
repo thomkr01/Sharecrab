@@ -6,6 +6,7 @@
 
 use crate::faults::Code;
 use crate::icons::{Pic, Wake};
+use crate::keptthumbs::{name_of, remove_kept, FOLDER, SIZES};
 use crate::videothumb::{self, Facts};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -34,9 +35,8 @@ pub struct Thumbs {
 /// A small picture as a thread made it.
 type Made = ((u32, String), Result<(Pic, Option<Facts>), String>);
 
-/// The usual size of the small pictures, and the bigger ones kept for sharp gallery pictures.
-const MAX_SIDE: u32 = 420;
-const SIZES: [u32; 4] = [420, 840, 1280, 1920];
+/// The usual size of the small pictures.
+const MAX_SIDE: u32 = SIZES[0];
 /// Pictures kept on the graphics card, counted in pixels (as many as 400 of the usual size).
 const MAX_PIXELS: usize = 400 * 420 * 315;
 /// Most small pictures kept on disk; the oldest go first.
@@ -83,11 +83,6 @@ fn kept_facts(picture: &std::path::Path) -> Option<Facts> {
     Facts::from_line(&std::fs::read_to_string(picture.with_extension("video")).ok()?)
 }
 
-fn remove_kept(picture: &std::path::Path) {
-    let _ = std::fs::remove_file(picture);
-    let _ = std::fs::remove_file(picture.with_extension("video"));
-}
-
 /// A thread that makes the small pictures asked for, one after the other.
 fn maker(name: String, jobs: std::sync::Arc<std::sync::Mutex<Receiver<(u32, String)>>>, done: Sender<Made>, wake: Wake) {
     std::thread::Builder::new()
@@ -107,54 +102,17 @@ fn cache_dir() -> std::path::PathBuf {
     if cfg!(test) {
         return std::env::temp_dir().join("sharecrab-test-thumbnails");
     }
-    crate::settings::data_dir().join("Thumbnails")
+    crate::settings::data_dir().join(FOLDER)
+}
+
+/// Delete those on the disk that aren't of one of these files as it is now.
+pub fn keep_only(paths: &[String]) {
+    crate::keptthumbs::keep_only(&cache_dir(), paths);
 }
 
 /// Named after the file's path, size and time, so a changed file gets a new small picture.
 fn cache_file(path: &str, side: u32) -> Option<std::path::PathBuf> {
     Some(cache_dir().join(name_of(path, &std::fs::metadata(path).ok()?, side)?))
-}
-
-fn name_of(path: &str, meta: &std::fs::Metadata, side: u32) -> Option<String> {
-    Some(cache_name(path, meta.len(), meta.modified().ok()?, side))
-}
-
-fn cache_name(path: &str, size: u64, changed: std::time::SystemTime, side: u32) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    path.hash(&mut h);
-    size.hash(&mut h);
-    changed.hash(&mut h);
-    side.hash(&mut h);
-    // Those made before pictures were shown in their own colours aren't used any more.
-    "colours".hash(&mut h);
-    format!("{:016x}.webp", h.finish())
-}
-
-/// Delete the kept small pictures of a file that was there with this size and changed time.
-pub fn forget_kept(path: &str, size: u64, changed: std::time::SystemTime) {
-    for side in SIZES {
-        remove_kept(&cache_dir().join(cache_name(path, size, changed, side)));
-    }
-}
-
-/// Delete the kept small pictures that aren't of one of these files as it is now: they still show what
-/// was redacted or deleted since.
-pub fn keep_only(paths: &[String]) {
-    let mut fit = HashSet::new();
-    for p in paths {
-        if let Ok(meta) = std::fs::metadata(p) {
-            fit.extend(SIZES.into_iter().filter_map(|s| name_of(p, &meta, s)));
-        }
-    }
-    for e in std::fs::read_dir(cache_dir()).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        // (Only files named as they are here.)
-        let ours = name.split_once('.').filter(|(n, end)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()) && ["webp", "video", "tmp"].contains(end));
-        if ours.is_some_and(|(n, end)| end == "tmp" || !fit.contains(&format!("{n}.webp"))) {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
 }
 
 fn store(file: &std::path::Path, t: &image::RgbaImage) -> Result<(), String> {
@@ -347,7 +305,7 @@ mod sizes {
         let (one, meta) = (super::cache_file(&small, 420).unwrap(), std::fs::metadata(&small).unwrap());
         super::make(&small, 420).unwrap();
         super::make(&small, 1280).unwrap();
-        super::forget_kept(&small, meta.len(), meta.modified().unwrap());
+        crate::keptthumbs::forget_kept(&super::cache_dir(), &small, meta.len(), meta.modified().unwrap());
         assert!(!one.exists() && !super::cache_file(&small, 1280).unwrap().exists() && super::cache_file(&path, 420).unwrap().exists());
         std::fs::remove_file(&p).unwrap();
         super::keep_only(&[path]);

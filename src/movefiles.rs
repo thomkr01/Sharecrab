@@ -306,9 +306,9 @@ fn switch(h: &mut dyn Held, data: &Path, old: &Path, new: &Path) -> io::Result<(
 }
 
 /// The gallery's kept pictures of the old path: a later redaction couldn't find them.
-fn forget_small(spelled: &[String], was: &Stamp) {
+fn forget_small(data: &Path, spelled: &[String], was: &Stamp) {
     for p in spelled {
-        crate::thumbs::forget_kept(p, was.size, was.time());
+        crate::keptthumbs::forget_kept(&data.join(crate::keptthumbs::FOLDER), p, was.size, was.time());
     }
 }
 
@@ -355,7 +355,7 @@ fn finish(h: &mut dyn Held, data: &Path, u: &UnderWay, arrived: &Stamp) -> Step 
     cut();
     let done = finish_old(h, data, u);
     if matches!(done, Step::Moved) {
-        forget_small(&names, &u.was);
+        forget_small(data, &names, &u.was);
     }
     done
 }
@@ -371,7 +371,7 @@ fn finish_old(h: &mut dyn Held, data: &Path, u: &UnderWay) -> Step {
     match gone {
         Ok(()) => {
             cut();
-            forget_small(&[u.old.to_string_lossy().into_owned()], &u.was);
+            forget_small(data, &[u.old.to_string_lossy().into_owned()], &u.was);
             keep_text(h, u);
             Step::Moved
         }
@@ -463,7 +463,7 @@ impl Mover {
                         Step::Unwritten(_) if !emptied => {
                             // The most likely cause is a full drive: the gallery's kept pictures can be made again.
                             emptied = true;
-                            crate::thumbs::keep_only(&[]);
+                            crate::keptthumbs::keep_only(&self.data.join(crate::keptthumbs::FOLDER), &[]);
                             continue;
                         }
                         Step::Unwritten(e) if full(&e) => {
@@ -663,7 +663,7 @@ impl Mover {
             }
             cut();
             let names = spelled(h, &u.old);
-            forget_small(&names, &u.was);
+            forget_small(&data, &names, &u.was);
             match switch(h, &data, &u.old, &u.new) {
                 Ok(()) => {
                     cut();
@@ -824,10 +824,10 @@ fn put_right(h: &mut dyn Held, data: &Path, u: &UnderWay) -> io::Result<Option<S
                 new = At::Right;
             }
             if new == At::Right {
-                forget_small(&[u.old.to_string_lossy().into_owned()], &u.was);
+                forget_small(data, &[u.old.to_string_lossy().into_owned()], &u.was);
                 if at_old {
                     let names = spelled(h, &u.old);
-                    forget_small(&names, &u.was);
+                    forget_small(data, &names, &u.was);
                     switch(h, data, &u.old, &u.new)?;
                 }
                 keep_text(h, u);
