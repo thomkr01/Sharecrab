@@ -733,16 +733,12 @@ pub fn clean_working_files(temp: &Path) {
 /// Captures and packages of folders in the working folder that are a week old. Not one that was changed since: the person saved it there.
 fn clean_unsaved(dir: &Path, items: &[Item]) {
     const WEEK: u64 = 7 * 24 * 3600;
-    // (Uploaded once more, it has another line. The first tells when it was taken.)
-    let mut taken = std::collections::HashMap::new();
-    for i in items {
-        let first = taken.entry(&i.path).or_insert(i.unix);
-        *first = i.unix.min(*first);
-    }
-    for i in items.iter().filter(|i| (i.kind == Kind::Image || i.source == crate::extras::PACKED) && i.unix + WEEK < naming::unix_time()) {
+    // (Uploaded once more, a capture has another line, without a size. That one doesn't tell when it was taken.)
+    let made = |i: &&Item| i.kind == Kind::Image && i.width > 0 || i.source == crate::extras::PACKED;
+    for i in items.iter().filter(made).filter(|i| i.unix + WEEK < naming::unix_time()) {
         let file = Path::new(&i.path);
         // (Each has its line right after it was written.)
-        let as_taken = || file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t <= std::time::UNIX_EPOCH + std::time::Duration::from_secs(taken[&i.path] + 60));
+        let as_taken = || file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t <= std::time::UNIX_EPOCH + std::time::Duration::from_secs(i.unix + 60));
         if file.parent() == Some(dir) && as_taken() {
             if let Some(_alone) = InUse::alone(file) {
                 let _ = std::fs::remove_file(file);
@@ -1700,18 +1696,23 @@ mod tests {
             let p = dir.join(name);
             let f = std::fs::File::create(&p).unwrap();
             f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(changed * 24 * 3600)).unwrap();
-            let line = serde_json::json!({"id": items.len() + 1, "kind": kind, "path": p, "unix": naming::unix_time() - taken * 24 * 3600});
+            let line = serde_json::json!({"id": items.len() + 1, "kind": kind, "path": p, "unix": naming::unix_time() - taken * 24 * 3600, "width": 9});
             items.extend(history::parse(&line.to_string()));
             p
         };
         let gone = file("a.png", Kind::Image, 8, 8);
         let used = file("used.png", Kind::Image, 8, 8);
         let packed = file("packed.zip", Kind::File, 8, 8);
-        let kept = [file("new.png", Kind::Image, 6, 6), file("drawn on.png", Kind::Image, 30, 20), file("saved/b.png", Kind::Image, 99, 99), file("c.zip", Kind::File, 99, 99)];
+        // A package with the name of one that is gone since long.
+        file("packed.zip", Kind::File, 20, 8);
+        let kept = [file("new.png", Kind::Image, 6, 6), file("drawn on.png", Kind::Image, 30, 20), file("alone.png", Kind::Image, 30, 20), file("saved/b.png", Kind::Image, 99, 99), file("c.zip", Kind::File, 99, 99)];
         items.iter_mut().filter(|i| i.path.ends_with("packed.zip")).for_each(|i| i.source = crate::extras::PACKED.into());
-        // Drawn on, and uploaded once more after that.
-        let again = serde_json::json!({"id": 99, "kind": Kind::Image, "path": kept[1], "unix": naming::unix_time() - 10 * 24 * 3600});
-        items.extend(history::parse(&again.to_string()));
+        // Drawn on, and uploaded once more after that. The first line of one was removed from the history.
+        items.retain(|i| !i.path.ends_with("alone.png"));
+        for (id, path) in [(98, &kept[1]), (99, &kept[2])] {
+            let again = serde_json::json!({"id": id, "kind": Kind::Image, "path": path, "unix": naming::unix_time() - 10 * 24 * 3600});
+            items.extend(history::parse(&again.to_string()));
+        }
         let editor = InUse::start(&used);
         clean_unsaved(&dir, &items);
         assert!(!gone.exists() && !packed.exists() && used.exists() && kept.iter().all(|p| p.exists()));
