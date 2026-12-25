@@ -1,8 +1,6 @@
 //! What the small windows over all others have in common on every system: the actions toolbar, the
 //! ruler bar and the recording bar. Each system draws them itself.
 
-use crate::settings::Action;
-
 // ------------------------------------------------------------- area picker
 
 /// The parts of its help, each system draws them in its own way. `scrolls`: turning the wheel takes a scrolling
@@ -162,34 +160,6 @@ pub mod preview {
 /// A button's side, and the width of the grip before the first one.
 pub const BUTTON: i32 = 40;
 pub const GRIP: i32 = 14;
-
-/// The icon each action shows on the toolbar.
-pub fn icon(a: Action) -> &'static str {
-    match a {
-        Action::Region => "\u{F407}",
-        Action::Fullscreen => "\u{E7F4}",
-        Action::ActiveWindow => "\u{E737}",
-        Action::ActiveMonitor => "\u{E7F8}",
-        Action::LastRegion => "\u{E72C}",
-        Action::RecordVideo => "\u{E714}",
-        Action::RecordGif => "\u{E786}",
-        Action::Ocr => "\u{E8D2}",
-        Action::ColorPicker => "\u{E790}",
-        Action::QrScan => "\u{ED14}",
-        Action::UploadClipboard => "\u{E898}",
-        Action::OpenMainWindow => "\u{E80F}",
-        Action::OpenScreenshotsFolder => "\u{E8B7}",
-        Action::ScrollingCapture => "\u{E8CB}",
-        Action::Ruler | Action::RulerBar => "\u{ECC6}",
-        Action::RegionLive => "\u{F407}",
-        Action::ClipboardPreview => "\u{E77F}",
-        Action::VideoConverter => "\u{E8AB}",
-        Action::SaveReplay => "\u{E81C}",
-        Action::PinRegion => "\u{E718}",
-        Action::AnalyzeImage => "\u{E9D9}",
-        _ => "\u{E700}",
-    }
-}
 
 // ------------------------------------------------------------- ruler bar
 

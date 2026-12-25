@@ -154,7 +154,7 @@ impl Scrolling<'_> {
         let done = |button| {
             press(Some(if button == 0 { Command::Done } else { Command::Cancel }));
         };
-        let how = if super::key_commands().is_some() { words::SCROLL_COMMAND } else { words::SCROLL_HOTKEY };
+        let how = if super::no_hotkeys().is_some() { words::SCROLL_COMMAND } else { words::SCROLL_HOTKEY };
         match notices::offer(if self.held { words::SCROLL_LET_GO } else { words::SCROLL_NOW }, how, &["Done", "Cancel"], done) {
             Ok(offer) => *self.offer.borrow_mut() = Some(offer),
             Err(e) => crate::applog::line(&format!("Error: a message couldn't be shown: {e:#}")),

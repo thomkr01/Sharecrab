@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 //! Sharecrab: a small, fast screen capture and sharing tool.
 
+mod action;
 mod actions;
 mod analyze;
 mod audio;
@@ -22,7 +23,7 @@ use editor::photo_edit;
 use sys::{autostart, dragout, install, native, opener, ping, toast};
 /// The parts that only Windows has.
 #[cfg(windows)]
-use sys::{livepick, mechcheck, recbar, rulerbar, screens, scrollui};
+use sys::{livepick, mechcheck, recbar, screens, scrollui};
 #[cfg(windows)]
 use install::setup;
 #[cfg(windows)]

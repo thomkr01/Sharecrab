@@ -1,7 +1,7 @@
 //! Every system gets the same Sharecrab. These tests fail when a part of it is left out on one system,
 //! or written for one system only, without a reason in the lists here.
 
-use crate::settings::Action;
+use crate::action::{Action, Needs};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -34,27 +34,18 @@ const LEFT_OUT: &[(&str, &str)] = &[
     ("Borderless windows", "only X11 lets a program change the windows of others"),
 ];
 
-/// Why Linux leaves out these actions on some desktops (`sys::offers`).
-const NOT_OFFERED: &[(&[Action], &str)] = &[
-    (
-        &[
-            Action::RecordVideo,
-            Action::RecordGif,
-            Action::StopRecording,
-            Action::PauseRecording,
-            Action::AbortRecording,
-            Action::RecordCustomRegion,
-            Action::RecordGifCustomRegion,
-            Action::SaveReplay,
-        ],
-        "a desktop must let its screens be filmed",
-    ),
-    (&[Action::RecordActiveWindow, Action::RecordGifActiveWindow, Action::ActiveWindow, Action::ActiveMonitor], "a desktop must tell where its windows and the pointer are, or let the person choose a window"),
-    (&[Action::ScrollingCapture], "a desktop must let a program see and turn the page"),
-    (&[Action::RegionLive, Action::MouseHighlighter], "a desktop must let a clear window lie over the others"),
-    (&[Action::PinRegion, Action::PinClipboard, Action::ClosePins, Action::ActionsToolbar, Action::RulerBar, Action::TrayMenu], "a desktop must let a window lie over the others"),
-    (&[Action::TopMost, Action::Borderless, Action::BorderlessPicker], "a desktop must let a program change the windows of others"),
-];
+/// Why Linux leaves out an action that needs this on some desktops (`sys::offers`).
+fn why_not_offered(needs: Needs) -> Option<&'static str> {
+    match needs {
+        Needs::Nothing => None,
+        Needs::Film => Some("a desktop must let its screens be filmed"),
+        Needs::FilmWindow | Needs::Window | Needs::Pointer => Some("a desktop must tell where its windows and the pointer are, or let the person choose a window"),
+        Needs::Scroll => Some("a desktop must let a program see and turn the page"),
+        Needs::Clear | Needs::Highlight => Some("a desktop must let a clear window lie over the others"),
+        Needs::Over => Some("a desktop must let a window lie over the others"),
+        Needs::KeepOnTop | Needs::TakeBorder => Some("a desktop must let a program change the windows of others"),
+    }
+}
 
 /// How often each file outside `src/sys` has code for one system only (without its tests), and what that
 /// is. A new place needs a reason here: can the system's folder answer the question instead?
@@ -176,7 +167,7 @@ fn what_is_left_out_has_a_reason() {
     assert!(without.is_empty(), "left out here without a reason: {without:?}");
     let old: Vec<_> = LEFT_OUT.iter().filter(|(known, _)| *known != "Start when you sign in" && !named.iter().any(|name| name == known)).collect();
     assert!(old.is_empty(), "nothing has these names: {old:?}");
-    let without: Vec<_> = Action::ALL.iter().filter(|a| !super::offers(**a) && !NOT_OFFERED.iter().any(|(known, _)| known.contains(a))).collect();
+    let without: Vec<_> = Action::ALL.iter().filter(|a| !super::offers(**a) && why_not_offered(a.info().needs).is_none()).collect();
     assert!(without.is_empty(), "not offered here without a reason: {without:?}");
 }
 

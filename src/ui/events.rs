@@ -1,6 +1,7 @@
 //! What the rest of Sharecrab tells the window.
 
 use super::*;
+use crate::action::Place;
 
 impl App {
     pub(super) fn handle_events(&mut self, cx: &mut Context<Self>) {
@@ -339,20 +340,16 @@ impl App {
                     }
                     None => self.toast("The clipboard has no picture, file or text to upload.", true),
                 },
-                Event::OpenPage(a) => match a {
-                    settings::Action::OpenHistory => self.go(Page::History),
-                    settings::Action::OpenImageHistory => self.go(Page::Home),
-                    settings::Action::OpenEditor if self.editor.is_some() => self.show_editor(cx),
-                    settings::Action::OpenEditor => home::pick_picture(cx, App::open_editor_file),
-                    settings::Action::BorderlessPicker => {
-                        self.tool_page.set_tool(crate::toolpage::Tool::Borderless);
+                Event::OpenPage(place) => match place {
+                    Place::History => self.go(Page::History),
+                    Place::Gallery => self.go(Page::Home),
+                    Place::Editor if self.editor.is_some() => self.show_editor(cx),
+                    Place::Editor => home::pick_picture(cx, App::open_editor_file),
+                    Place::Tool(tool) => {
+                        self.tool_page.set_tool(tool);
                         self.go(Page::Tools);
                     }
-                    settings::Action::VideoConverter => {
-                        self.tool_page.set_tool(crate::toolpage::Tool::VideoConvert);
-                        self.go(Page::Tools);
-                    }
-                    _ => self.go(Page::Tools),
+                    Place::Tools => self.go(Page::Tools),
                 },
                 Event::Shrunk { id, bytes } => {
                     // (Not when it was edited since.)

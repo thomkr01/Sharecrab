@@ -86,7 +86,7 @@ pub enum Event {
     /// So many pictures are read for the search, of so many.
     PicturesRead(usize, usize),
     /// Open one of the window's pages (from a hotkey).
-    OpenPage(crate::settings::Action),
+    OpenPage(crate::action::Place),
     ClosePins,
 }
 

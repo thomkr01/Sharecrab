@@ -9,7 +9,8 @@ use crate::capture::Rect;
 use crate::naming::NameInfo;
 use crate::overlays::recording::State;
 use crate::record::{self, Recording};
-use crate::settings::{Action, Settings};
+use crate::action::Filmed;
+use crate::settings::Settings;
 use crate::tasks::{self, Event, Shared};
 use sharecrab_linux::film::{self as films, Pointer};
 use sharecrab_linux::{around, Seen};
@@ -123,22 +124,17 @@ pub fn tip() -> String {
     now().tip.clone()
 }
 
-/// The actions of a recording that runs. Whether this was one.
-pub fn act(shared: &Arc<Shared>, action: Action) -> bool {
-    if starts(action) {
-        let end = Instant::now() + ENDS_WITHIN;
-        while ends() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+/// An action that records stops the recording that runs. Whether one ran.
+pub fn stop_running(shared: &Arc<Shared>) -> bool {
+    let end = Instant::now() + ENDS_WITHIN;
+    while ends() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
     }
-    match action {
-        Action::StopRecording => stop(shared),
-        Action::PauseRecording => pause(shared),
-        Action::AbortRecording => end(shared, record::abort),
-        a if starts(a) && on() => stop(shared),
-        _ => return false,
+    let runs = on();
+    if runs {
+        stop(shared);
     }
-    true
+    runs
 }
 
 /// How long the next recording waits for one that was called off: the desktop closes its question first.
@@ -151,15 +147,9 @@ fn ends() -> bool {
     on() && (CALLED_OFF.load(Ordering::SeqCst) || !now.starting && now.pending.is_none() && now.recording.is_none())
 }
 
-fn starts(action: Action) -> bool {
-    use Action::*;
-    matches!(action, RecordVideo | RecordGif | RecordCustomRegion | RecordGifCustomRegion | RecordActiveWindow | RecordGifActiveWindow)
-}
-
-/// Record what an action says. Whether it was one of these.
-pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: NameInfo) -> bool {
-    let gif = matches!(action, Action::RecordGif | Action::RecordGifCustomRegion | Action::RecordGifActiveWindow);
-    if crate::sys::chooses_window() && matches!(action, Action::RecordActiveWindow | Action::RecordGifActiveWindow) {
+/// Record this now.
+pub fn begin(shared: &Arc<Shared>, settings: &Settings, gif: bool, what: Filmed, front: NameInfo) {
+    if crate::sys::chooses_window() && what == Filmed::Window {
         {
             // (Nothing is filmed yet, also not the area of the last recording.)
             let mut now = now();
@@ -168,16 +158,16 @@ pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: N
         let area = Rect { x: 0, y: 0, w: 0, h: 0 };
         // (Which program the window is of, the desktop doesn't tell either.)
         look_after(shared, Some(Planned { area, of: Of::ToChoose, gif, info: NameInfo::default(), limit: settings.record_length_secs as u64 }));
-        return true;
+        return;
     }
     let mut window = None;
-    let area = match action {
-        Action::RecordVideo | Action::RecordGif => native::pick_area(shared, Pick::AreaOrWindow).map(|Picked { area, .. }| {
+    let area = match what {
+        Filmed::Region => native::pick_area(shared, Pick::AreaOrWindow).map(|Picked { area, .. }| {
             window = native::picked_window(area);
             area
         }),
-        Action::RecordCustomRegion | Action::RecordGifCustomRegion => actions::fixed_region(shared),
-        Action::RecordActiveWindow | Action::RecordGifActiveWindow => {
+        Filmed::FixedRegion => actions::fixed_region(shared),
+        Filmed::Window => {
             window = around::front().ok().flatten();
             let area = capture::window_rect(capture::foreground_window());
             if area.is_none() {
@@ -185,12 +175,10 @@ pub fn begin(shared: &Arc<Shared>, action: Action, settings: &Settings, front: N
             }
             area
         }
-        _ => return false,
     };
     if let Some(area) = area {
         begin_with(shared, settings, area, window, gif, native::picked_info(area, front), false);
     }
-    true
 }
 
 /// Record this area now, or after the start delay. `game`: it's the screen of a fullscreen game.
@@ -394,7 +382,7 @@ fn tell() {
     }
 }
 
-fn pause(shared: &Arc<Shared>) {
+pub fn pause(shared: &Arc<Shared>) {
     let paused = now().recording.as_ref().map(Recording::toggle_pause);
     match paused {
         Some(true) => shared.send(Event::Status("Recording paused. The same hotkey or button goes on.".into())),
@@ -404,8 +392,12 @@ fn pause(shared: &Arc<Shared>) {
     tell();
 }
 
-fn stop(shared: &Arc<Shared>) {
+pub fn stop(shared: &Arc<Shared>) {
     end(shared, record::stop);
+}
+
+pub fn abort(shared: &Arc<Shared>) {
+    end(shared, record::abort);
 }
 
 /// Ends the recording with `how`. One that is counting down is called off.

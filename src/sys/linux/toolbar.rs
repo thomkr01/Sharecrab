@@ -4,7 +4,7 @@ use super::over::{self, Spot, TakesKeys};
 use super::window::{hwnd_of, later};
 use crate::icons::geo::{pos2, vec2, Color32, Rect};
 use crate::icons::{text_font, Brush};
-use crate::overlays::{icon, BUTTON, GRIP};
+use crate::overlays::{BUTTON, GRIP};
 use crate::settings::Action;
 use crate::style::ROUND_LARGE;
 use gpui::{canvas, div, prelude::*, px, Context, MouseButton, Window};
@@ -144,7 +144,7 @@ impl Render for Toolbar {
                 .size(px(BUTTON as f32))
                 .hover(|d| d.bg(LIT))
                 .on_click(move |_, _, _| crate::native::run(a, false))
-                .child(crate::icons::icon(icon(a), SIZE, ICON))
+                .child(crate::icons::icon(a.info().icon, SIZE, ICON))
         });
         div()
             .size_full()

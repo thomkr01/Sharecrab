@@ -1,8 +1,9 @@
 //! What an action does, on every system. How the screen is read, an area is picked or a window is put
 //! away is the system's part (`crate::native`); it calls `do_action` on its helper thread, and
-//! `delay_over` and `auto_capture_tick` when the timers it was asked for are over. An action that only
-//! one system has is that system's own (`own_action`, `own_capture`).
+//! `delay_over` and `auto_capture_tick` when the timers it was asked for are over. Which action does
+//! what is in the table of `crate::action`.
 
+use crate::action::{Does, Filmed, Take};
 use crate::capture::{self, Rect};
 use crate::naming::NameInfo;
 use crate::native;
@@ -50,82 +51,132 @@ struct Delayed {
 
 /// Do what a hotkey, the tray menu or the window asks for. On the helper thread only.
 pub fn do_action(shared: Arc<Shared>, action: Action, from_ui: bool) {
-    let recording = native::recording_now();
+    let does = action.info().does;
+    let from = if from_ui { " (from the window)" } else { "" };
+    let recording = if native::recording_now() { " (while recording)" } else { "" };
     // Also while a capture is made: the seconds would be gone after it.
-    if action == Action::SaveReplay {
-        return native::save_replay(&shared);
+    if let Does::AtOnce(what) = does {
+        return what(&shared, from_ui);
     }
     if capturing() {
         crate::applog::line(&format!("{} skipped: another capture is still busy.", action.label()));
         return;
     }
-    crate::applog::line(&format!("Action: {}{}{}", action.label(), if from_ui { " (from the window)" } else { "" }, if recording { " (while recording)" } else { "" }));
+    crate::applog::line(&format!("Action: {}{from}{recording}", action.label()));
     if !crate::sys::offers(action) {
         // (From settings that came over from another desktop, or a command.)
         return shared.send(Event::Failed(format!("{} isn't in Sharecrab for this desktop.", action.label())));
     }
-    match action {
-        Action::OpenMainWindow => return open_main(&shared),
-        Action::OpenScreenshotsFolder => {
-            let dir = shared.settings().screenshots_root();
-            let _ = std::fs::create_dir_all(&dir);
-            tasks::open_path(&dir);
-            return;
-        }
-        Action::UploadUrl => return tasks::after_saves(move || upload_link(&shared)),
-        Action::StopUploads => {
-            crate::upload::stop_all();
-            return shared.send(Event::Status("Uploads stopped.".into()));
-        }
-        Action::TrayMenu => return native::show_tray_menu(),
-        Action::UploadClipboard => return upload_clipboard(&shared),
-        Action::ClipboardPreview => {
-            // Over a fullscreen game nothing pops up: it waits in Sharecrab's window.
-            let game = shared.settings().never_leave_fullscreen && !from_ui && crate::gamecap::fullscreen_foreground().is_some();
-            if game {
-                native::message("Clipboard ready to upload", "Open Sharecrab to see it and upload it.");
-            } else {
-                native::show_main();
-            }
-            return tasks::after_saves(move || shared.send(Event::ClipboardPreview(!game, tasks::read_clipboard())));
-        }
-        Action::AutoCapture => return toggle_auto_capture(&shared),
-        Action::PinClipboard => {
-            return tasks::after_saves(move || match tasks::from_clipboard(|mut c| c.get_image().ok()) {
-                Some(i) => match RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()) {
-                    Some(img) => shared.send(Event::Pin(Box::new(img))),
-                    None => shared.send(Event::Failed("The copied picture couldn't be read.".into())),
-                },
-                None => shared.send(Event::Failed("There's no picture on the clipboard.".into())),
-            });
-        }
-        Action::ClosePins => return shared.send(Event::ClosePins),
-        Action::DisableHotkeys => {
-            let off = !HOTKEYS_OFF.fetch_xor(true, Ordering::SeqCst);
-            shared.send(Event::Status(if off { "Hotkeys are off. The same hotkey switches them on again." } else { "Hotkeys are on again." }.into()));
-            native::reload_hotkeys();
-            return;
-        }
-        Action::OpenHistory | Action::OpenImageHistory | Action::OpenEditor | Action::OpenTools | Action::BorderlessPicker | Action::VideoConverter => {
+    match does {
+        Does::Do(what) | Does::AtOnce(what) => what(&shared, from_ui),
+        Does::Open(place) => {
             native::show_main();
-            return shared.send(Event::OpenPage(action));
+            shared.send(Event::OpenPage(place));
         }
-        Action::Exit => return shared.send(Event::Exit { ask: true }),
-        Action::ActionsToolbar => return toggle_toolbar(&shared),
-        Action::TopMost => return toggle_top_most(&shared),
-        Action::Borderless => return toggle_borderless(&shared),
-        _ if native::own_action(&shared, action, from_ui, recording) => return,
-        _ => {}
-    }
-    let delay = shared.settings().capture_delay_secs.clamp(0.0, 60.0);
-    if delay > 0.0 && !matches!(action, Action::RecordVideo | Action::RecordGif | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::RecordActiveWindow | Action::RecordGifActiveWindow) {
-        capture_later(&shared, action, from_ui, delay);
-    } else {
-        capture_now(shared, action, from_ui, false);
+        Does::Film { .. } if native::stop_running(&shared) => {}
+        Does::Film { .. } => capture_now(shared, action, from_ui, false),
+        Does::Take(_) => {
+            let delay = shared.settings().capture_delay_secs.clamp(0.0, 60.0);
+            if delay > 0.0 {
+                capture_later(&shared, action, from_ui, delay);
+            } else {
+                capture_now(shared, action, from_ui, false);
+            }
+        }
     }
 }
 
-fn toggle_toolbar(shared: &Arc<Shared>) {
+// What the table names for actions that are over at once.
+
+pub fn stop_recording(shared: &Arc<Shared>, _: bool) {
+    native::stop_recording(shared);
+}
+
+pub fn pause_recording(shared: &Arc<Shared>, _: bool) {
+    native::pause_recording(shared);
+}
+
+pub fn abort_recording(shared: &Arc<Shared>, _: bool) {
+    native::abort_recording(shared);
+}
+
+pub fn save_replay(shared: &Arc<Shared>, _: bool) {
+    native::save_replay(shared);
+}
+
+pub fn open_window(shared: &Arc<Shared>, _: bool) {
+    open_main(shared);
+}
+
+pub fn open_folder(shared: &Arc<Shared>, _: bool) {
+    let dir = shared.settings().screenshots_root();
+    let _ = std::fs::create_dir_all(&dir);
+    tasks::open_path(&dir);
+}
+
+pub fn stop_uploads(shared: &Arc<Shared>, _: bool) {
+    crate::upload::stop_all();
+    shared.send(Event::Status("Uploads stopped.".into()));
+}
+
+pub fn show_tray_menu(_: &Arc<Shared>, _: bool) {
+    native::show_tray_menu();
+}
+
+pub fn preview_clipboard(shared: &Arc<Shared>, from_ui: bool) {
+    // Over a fullscreen game nothing pops up: it waits in Sharecrab's window.
+    let game = shared.settings().never_leave_fullscreen && !from_ui && crate::gamecap::fullscreen_foreground().is_some();
+    if game {
+        native::message("Clipboard ready to upload", "Open Sharecrab to see it and upload it.");
+    } else {
+        native::show_main();
+    }
+    let shared = shared.clone();
+    tasks::after_saves(move || shared.send(Event::ClipboardPreview(!game, tasks::read_clipboard())));
+}
+
+pub fn pin_clipboard(shared: &Arc<Shared>, _: bool) {
+    let shared = shared.clone();
+    tasks::after_saves(move || match tasks::from_clipboard(|mut c| c.get_image().ok()) {
+        Some(i) => match RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned()) {
+            Some(img) => shared.send(Event::Pin(Box::new(img))),
+            None => shared.send(Event::Failed("The copied picture couldn't be read.".into())),
+        },
+        None => shared.send(Event::Failed("There's no picture on the clipboard.".into())),
+    });
+}
+
+pub fn close_pins(shared: &Arc<Shared>, _: bool) {
+    shared.send(Event::ClosePins);
+}
+
+pub fn toggle_hotkeys(shared: &Arc<Shared>, _: bool) {
+    let off = !HOTKEYS_OFF.fetch_xor(true, Ordering::SeqCst);
+    shared.send(Event::Status(if off { "Hotkeys are off. The same hotkey switches them on again." } else { "Hotkeys are on again." }.into()));
+    native::reload_hotkeys();
+}
+
+pub fn exit(shared: &Arc<Shared>, _: bool) {
+    shared.send(Event::Exit { ask: true });
+}
+
+pub fn test_monitor(_: &Arc<Shared>, _: bool) {
+    native::test_monitor();
+}
+
+pub fn toggle_highlighter(shared: &Arc<Shared>, _: bool) {
+    native::toggle_highlighter(shared);
+}
+
+pub fn toggle_ruler(shared: &Arc<Shared>, from_ui: bool) {
+    if !from_ui && !native::ruler_open() && crate::gamecap::fullscreen_foreground().is_some() && shared.settings().never_leave_fullscreen {
+        not_in_game("Ruler bar");
+    } else {
+        native::toggle_ruler();
+    }
+}
+
+pub fn toggle_toolbar(shared: &Arc<Shared>, _: bool) {
     let s = shared.settings();
     let (open, was) = (native::toolbar_open(), native::toolbar_place());
     native::toggle_toolbar(s.toolbar_actions.clone(), s.toolbar_place);
@@ -137,7 +188,7 @@ fn toggle_toolbar(shared: &Arc<Shared>) {
     }
 }
 
-fn toggle_top_most(shared: &Arc<Shared>) {
+pub fn toggle_top_most(shared: &Arc<Shared>, _: bool) {
     let Some(w) = native::other_in_front() else { return };
     let on = !native::is_on_top(w);
     shared.send(match native::set_on_top(w, on) {
@@ -147,7 +198,7 @@ fn toggle_top_most(shared: &Arc<Shared>) {
     });
 }
 
-fn toggle_borderless(shared: &Arc<Shared>) {
+pub fn toggle_borderless(shared: &Arc<Shared>, _: bool) {
     let Some(w) = native::other_in_front() else { return };
     let on = !native::is_borderless(w);
     shared.send(match native::set_borderless(w, on) {
@@ -250,7 +301,6 @@ fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden: bool)
     // For the file name: read before the area picker is in front.
     let front = native::program_in_front();
     let settings = shared.settings();
-    let cursor = settings.show_cursor;
     // A fullscreen game in front: show nothing and take no focus, so the game keeps running.
     if settings.never_leave_fullscreen && !from_ui && native::took_from_game(&shared, action, &settings, &front) {
         if hide {
@@ -259,39 +309,56 @@ fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden: bool)
         set_busy(&shared, false);
         return;
     }
-    match action {
-        Action::Fullscreen => {
+    match action.info().does {
+        Does::Film { gif, what } => native::film(&shared, &settings, gif, what, front),
+        Does::Take(take) => take_picture(&shared, take, &settings, front, hide),
+        // (Never here: `do_action` did it.)
+        Does::Open(_) | Does::Do(_) | Does::AtOnce(_) => {}
+    }
+    if hide {
+        // (Behind the program that came to the front while an area was picked.)
+        native::bring_back(!native::take_left());
+    }
+    set_busy(&shared, false);
+}
+
+fn take_picture(shared: &Arc<Shared>, take: Take, settings: &crate::settings::Settings, front: NameInfo, hide: bool) {
+    let cursor = settings.show_cursor;
+    match take {
+        Take::Screen => {
             let r = capture::virtual_screen();
-            finish(&shared, native::screen_picture(r, cursor), front, false, "Entire screen");
+            finish(shared, native::screen_picture(r, cursor), front, false, "Entire screen");
         }
-        Action::ActiveMonitor => {
-            finish(&shared, native::monitor_picture(cursor), front, false, "Active monitor");
+        Take::Monitor => {
+            finish(shared, native::monitor_picture(cursor), front, false, "Active monitor");
         }
-        Action::ActiveWindow if !crate::sys::chooses_window() => {
+        // (Nobody tells which one is active, nor which one it is then.)
+        Take::Window if crate::sys::chooses_window() => native::capture_chosen(shared, settings),
+        Take::Window => {
             let w = capture::foreground_window();
             match capture::window_rect(w) {
                 Some(r) => {
-                    finish_with(&shared, native::window_picture(w, r, &settings, hide), native::name_info(w), true, "Active window");
+                    finish_with(shared, native::window_picture(w, r, settings, hide), native::name_info(w), true, "Active window");
                 }
                 None => shared.send(Event::Failed("No active window to capture.".into())),
             }
         }
-        Action::LastRegion if settings.last_region.is_some() => {
+        Take::LastRegion if settings.last_region.is_some() => {
             let [x, y, w, h] = settings.last_region.unwrap_or_default();
             let r = Rect { x, y, w, h };
-            finish(&shared, native::screen_picture(r, cursor), front, false, "Last region");
+            finish(shared, native::screen_picture(r, cursor), front, false, "Last region");
         }
-        Action::AnalyzeImage | Action::PinRegion => {
-            if let Some(Picked { picture, .. }) = native::pick_area(&shared, Pick::AreaOrWindow) {
-                if action == Action::PinRegion {
+        Take::Analysis | Take::Pin => {
+            if let Some(Picked { picture, .. }) = native::pick_area(shared, Pick::AreaOrWindow) {
+                if take == Take::Pin {
                     shared.send(Event::Pin(Box::new(picture)));
                 } else {
                     tasks::start_analysis(shared.clone(), picture);
                 }
             }
         }
-        Action::Ruler => {
-            if let Some(Picked { area: sel, .. }) = native::pick_area(&shared, Pick::Area) {
+        Take::Distance => {
+            if let Some(Picked { area: sel, .. }) = native::pick_area(shared, Pick::Area) {
                 let d = ((sel.w as f64).powi(2) + (sel.h as f64).powi(2)).sqrt();
                 let angle = (sel.h as f64).atan2(sel.w as f64).to_degrees();
                 let text = format!("{} \u{00D7} {} px", sel.w, sel.h);
@@ -302,48 +369,45 @@ fn capture_now(shared: Arc<Shared>, action: Action, from_ui: bool, hidden: bool)
                 });
             }
         }
-        Action::CustomRegion => {
-            if let Some(r) = fixed_region(&shared) {
-                finish(&shared, native::screen_picture(r, cursor), front, false, "Fixed region");
+        Take::FixedRegion => {
+            if let Some(r) = fixed_region(shared) {
+                finish(shared, native::screen_picture(r, cursor), front, false, "Fixed region");
             }
         }
-        Action::Region | Action::LastRegion => {
+        Take::Region | Take::LastRegion => {
             // Turning the wheel while dragging starts a scrolling capture of the area.
-            if let Some(Picked { area: sel, picture: crop }) = native::pick_area(&shared, Pick::Scrolling) {
+            if let Some(Picked { area: sel, picture: crop }) = native::pick_area(shared, Pick::Scrolling) {
                 if let Ok(mut s) = shared.settings.lock() {
                     s.last_region = Some([sel.x, sel.y, sel.w, sel.h]);
                 }
                 let info = native::picked_info(sel, front);
-                match native::scroll_if_asked(&shared, sel, crop) {
-                    Ok(Some(img)) => finish(&shared, Some(img), info, false, "Scrolling capture"),
+                match native::scroll_if_asked(shared, sel, crop) {
+                    Ok(Some(img)) => finish(shared, Some(img), info, false, "Scrolling capture"),
                     Ok(None) => {}
                     Err(crop) => {
                         // A window was clicked: only that window.
                         let window = native::window_alone(sel, false);
-                        finish_with(&shared, now_or_later(hide, move || window.and_then(|w| w()).or(Some(crop))), info, false, "Region");
+                        finish_with(shared, now_or_later(hide, move || window.and_then(|w| w()).or(Some(crop))), info, false, "Region");
                     }
                 }
             }
         }
-        Action::QrScan => {
-            if let Some(Picked { picture, .. }) = native::pick_area(&shared, Pick::AreaOrWindow) {
+        Take::Qr => {
+            if let Some(Picked { picture, .. }) = native::pick_area(shared, Pick::AreaOrWindow) {
                 let shared = shared.clone();
                 tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&picture))));
             }
         }
-        Action::Ocr => {
+        Take::Text => {
             // Pick an area of the frozen screen, then read its text (nothing is saved).
-            if let Some(Picked { picture, .. }) = native::pick_area(&shared, Pick::AreaOrWindow) {
+            if let Some(Picked { picture, .. }) = native::pick_area(shared, Pick::AreaOrWindow) {
                 tasks::start_ocr(shared.clone(), picture);
             }
         }
-        _ => native::own_capture(&shared, action, &settings, front, hide),
+        Take::Scrolling => native::capture_scrolling(shared, front),
+        Take::LiveRegion => native::capture_live(shared, settings, front, hide),
+        Take::Colour => native::pick_colour(shared),
     }
-    if hide {
-        // (Behind the program that came to the front while an area was picked.)
-        native::bring_back(!native::take_left());
-    }
-    set_busy(&shared, false);
 }
 
 /// Captures while a fullscreen game is in front: no area picker and no windows, so the game
@@ -360,14 +424,20 @@ pub fn take_from_game(shared: &Arc<Shared>, action: Action, mon: Rect, settings:
         }
         Some(full)
     };
-    match action {
-        Action::Fullscreen => {
+    let take = match action.info().does {
+        // (Whatever it films: the whole game.)
+        Does::Film { gif, what: Filmed::Region | Filmed::FixedRegion | Filmed::Window } => return native::record_game(shared, settings, mon, gif, front),
+        Does::Take(take) => take,
+        Does::Open(_) | Does::Do(_) | Does::AtOnce(_) => return not_in_game(action.label()),
+    };
+    match take {
+        Take::Screen => {
             finish(shared, everything(capture::virtual_screen()), front, false, "Entire screen");
         }
-        Action::ActiveMonitor | Action::ActiveWindow => {
+        Take::Monitor | Take::Window => {
             finish(shared, game_screen(), front, true, "Game");
         }
-        Action::LastRegion if settings.last_region.is_some() => {
+        Take::LastRegion if settings.last_region.is_some() => {
             let [x, y, w, h] = settings.last_region.unwrap_or_default();
             let r = Rect { x, y, w, h };
             let screen = capture::virtual_screen();
@@ -377,27 +447,27 @@ pub fn take_from_game(shared: &Arc<Shared>, action: Action, mon: Rect, settings:
             });
             finish(shared, crop, front, false, "Last region");
         }
-        Action::Region | Action::LastRegion | Action::RegionLive => {
+        Take::Region | Take::LastRegion | Take::LiveRegion => {
             // Picking an area would take the game out of fullscreen: take the whole game screen.
             finish(shared, game_screen(), front, true, "Game");
             shared.send(Event::Status("Fullscreen game: took the whole game screen without leaving the game.".into()));
         }
-        Action::AnalyzeImage => match game_screen() {
+        Take::Analysis => match game_screen() {
             Some(img) => tasks::start_analysis(shared.clone(), img),
             None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
         },
-        Action::QrScan => match game_screen() {
+        Take::Qr => match game_screen() {
             Some(img) => {
                 let shared = shared.clone();
                 tasks::after_saves(move || shared.send(Event::QrFound(crate::extras::qr_read(&img))));
             }
             None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
         },
-        Action::Ocr => match game_screen() {
+        Take::Text => match game_screen() {
             Some(img) => tasks::start_ocr(shared.clone(), img),
             None => shared.send(Event::Failed("Couldn't read the game's screen.".into())),
         },
-        Action::CustomRegion if settings.custom_region.is_some() => {
+        Take::FixedRegion if settings.custom_region.is_some() => {
             let [x, y, w, h] = settings.custom_region.unwrap_or_default();
             let screen = capture::virtual_screen();
             let crop = everything(screen).and_then(|full| {
@@ -406,13 +476,9 @@ pub fn take_from_game(shared: &Arc<Shared>, action: Action, mon: Rect, settings:
             });
             finish(shared, crop, front, false, "Fixed region");
         }
-        Action::CustomRegion => finish(shared, game_screen(), front, true, "Game"),
-        Action::RecordVideo | Action::RecordGif | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::RecordActiveWindow | Action::RecordGifActiveWindow => {
-            let gif = matches!(action, Action::RecordGif | Action::RecordGifCustomRegion | Action::RecordGifActiveWindow);
-            native::record_game(shared, settings, mon, gif, front);
-        }
+        Take::FixedRegion => finish(shared, game_screen(), front, true, "Game"),
         // The others only work with something shown over the game.
-        _ => not_in_game(action.label()),
+        Take::Scrolling | Take::Pin | Take::Distance | Take::Colour => not_in_game(action.label()),
     }
 }
 
@@ -573,7 +639,7 @@ pub fn auto_capture_on() -> bool {
 }
 
 /// Auto capture: a capture every N seconds until switched off.
-fn toggle_auto_capture(shared: &Arc<Shared>) {
+pub fn toggle_auto_capture(shared: &Arc<Shared>, _: bool) {
     if AUTO_ON.swap(false, Ordering::SeqCst) {
         native::stop_timer(Timer::Auto);
         shared.send(Event::AutoCapture(false));
@@ -621,6 +687,11 @@ pub fn open_main(shared: &Arc<Shared>) {
 }
 
 /// Upload the file a copied link points to.
+pub fn upload_copied_link(shared: &Arc<Shared>, _: bool) {
+    let shared = shared.clone();
+    tasks::after_saves(move || upload_link(&shared));
+}
+
 fn upload_link(shared: &Arc<Shared>) {
     let link = tasks::from_clipboard(|mut c| c.get_text().ok()).unwrap_or_default();
     let link = link.trim();
@@ -631,7 +702,7 @@ fn upload_link(shared: &Arc<Shared>) {
     }
 }
 
-fn upload_clipboard(shared: &Arc<Shared>) {
+pub fn upload_clipboard(shared: &Arc<Shared>, _: bool) {
     let shared = shared.clone();
     tasks::after_saves(move || match tasks::read_clipboard() {
         Some(c) => tasks::upload_content_here(&shared, c),

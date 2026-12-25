@@ -30,8 +30,8 @@ pub mod viewplace;
 pub mod window;
 pub mod words;
 
-/// Whether an action works here: one that can't isn't offered anywhere.
-pub fn offers(_: crate::settings::Action) -> bool {
+/// Windows lets a program do all of it.
+pub fn can_do(_: crate::action::Needs) -> bool {
     true
 }
 
@@ -50,7 +50,7 @@ pub fn see_windows(_: bool) -> Result<(), String> {
 }
 
 /// Sharecrab listens for its hotkeys itself here, so there are no commands to bind keys to.
-pub fn key_commands() -> Option<super::KeyCommands> {
+pub fn no_hotkeys() -> Option<&'static str> {
     None
 }
 

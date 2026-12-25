@@ -9,6 +9,7 @@ use crate::actions::{self, Pick, Picked, Timer, HOTKEYS_OFF, UNREAD};
 use crate::capture::Rect;
 use crate::naming::NameInfo;
 use crate::overlays;
+use crate::action::Does;
 use crate::settings::{Action, Hotkey, Settings};
 use crate::tasks::{self, Event, Shared, Steps};
 use crate::traymenu;
@@ -65,7 +66,7 @@ pub fn run(action: Action, from_ui: bool) {
     }
     match SHARED.get().cloned() {
         // At once: the seconds would be gone once the helper thread has time.
-        Some(shared) if action == Action::SaveReplay => drop(tasks::spawn(move || do_action(shared, action, from_ui))),
+        Some(shared) if matches!(action.info().does, Does::AtOnce(_)) => drop(tasks::spawn(move || do_action(shared, action, from_ui))),
         // (That thread waits for the person, and would do this after it.)
         Some(_) if actions::capturing() => crate::applog::line(&format!("{} skipped: another capture is still busy.", action.label())),
         _ => ask(Ask::Run(action, from_ui)),
@@ -91,7 +92,7 @@ pub fn works_unseen() -> bool {
 /// What to say the first time the window is closed and Sharecrab goes on.
 pub fn still_runs() -> (&'static str, &'static str) {
     if IN_TRAY.load(Ordering::SeqCst) {
-        let how = if super::key_commands().is_some() { "Right-click the tray icon for the menu or to exit." } else { "Hotkeys keep working. Right-click the tray icon for the menu or to exit." };
+        let how = if super::no_hotkeys().is_some() { "Right-click the tray icon for the menu or to exit." } else { "Hotkeys keep working. Right-click the tray icon for the menu or to exit." };
         return ("Still running in the tray", how);
     }
     ("Sharecrab is still running", "Hotkeys keep working. Start it again for its window; right-click its icon among your programs to exit.")
@@ -231,48 +232,10 @@ fn started_again(args: &[std::ffi::OsString]) {
     }
 }
 
-/// What a key of the desktop can be bound to.
-const COMMANDS: &[(&str, Action)] = &[
-    ("sharecrab --capture region", Action::Region),
-    ("sharecrab --capture screen", Action::Fullscreen),
-    ("sharecrab --capture live-region", Action::RegionLive),
-    ("sharecrab --capture last-region", Action::LastRegion),
-    ("sharecrab --capture window", Action::ActiveWindow),
-    ("sharecrab --capture monitor", Action::ActiveMonitor),
-    ("sharecrab --capture scrolling", Action::ScrollingCapture),
-    ("sharecrab --capture text", Action::Ocr),
-    ("sharecrab --capture qr", Action::QrScan),
-    ("sharecrab --capture colour", Action::ColorPicker),
-    ("sharecrab --capture video", Action::RecordVideo),
-    ("sharecrab --capture gif", Action::RecordGif),
-    ("sharecrab --capture video-fixed", Action::RecordCustomRegion),
-    ("sharecrab --capture gif-fixed", Action::RecordGifCustomRegion),
-    ("sharecrab --capture video-window", Action::RecordActiveWindow),
-    ("sharecrab --capture gif-window", Action::RecordGifActiveWindow),
-    ("sharecrab --capture stop", Action::StopRecording),
-    ("sharecrab --capture pause", Action::PauseRecording),
-    ("sharecrab --capture discard", Action::AbortRecording),
-    ("sharecrab --capture replay", Action::SaveReplay),
-    ("sharecrab --pin region", Action::PinRegion),
-    ("sharecrab --pin clipboard", Action::PinClipboard),
-    ("sharecrab --pin none", Action::ClosePins),
-    ("sharecrab --show toolbar", Action::ActionsToolbar),
-    ("sharecrab --show ruler", Action::RulerBar),
-    ("sharecrab --show tray-menu", Action::TrayMenu),
-    ("sharecrab --show pointer", Action::MouseHighlighter),
-    ("sharecrab --show monitor-test", Action::MonitorTest),
-    ("sharecrab --window on-top", Action::TopMost),
-    ("sharecrab --window borderless", Action::Borderless),
-];
-
-/// Those that work here, each with what it does.
-pub fn commands() -> Vec<(&'static str, &'static str)> {
-    COMMANDS.iter().filter(|c| super::offers(c.1)).map(|c| (c.0, c.1.label())).collect()
-}
-
 /// Whether a key of the desktop started this: no window comes with it.
 pub fn by_key(args: &[String]) -> bool {
-    args.iter().any(|a| COMMANDS.iter().any(|c| c.0.split(' ').nth(1) == Some(a)))
+    let known = crate::action::commands();
+    args.iter().any(|a| known.iter().any(|c| c.0.split(' ').nth(1) == Some(a)))
 }
 
 /// What the command asks for, also when this desktop can't do it: then that is said. `--capture` alone is a region.
@@ -280,7 +243,7 @@ pub fn asked_action(args: &[String]) -> Option<Action> {
     let at = args.iter().position(|a| by_key(std::slice::from_ref(a)))?;
     let what = args.get(at + 1).map_or("region", String::as_str);
     let asked = format!("sharecrab {} {what}", args[at]);
-    COMMANDS.iter().find(|c| c.0 == asked).map(|c| c.1)
+    crate::action::commands().into_iter().find(|c| c.0 == asked).map(|c| c.1)
 }
 
 /// What to say when no command has this word: nothing would come of it.
@@ -289,7 +252,7 @@ pub fn unknown_word(args: &[String]) -> Option<String> {
     if asked_action(args).is_some() {
         return None;
     }
-    let words: Vec<_> = COMMANDS.iter().map(|c| c.0.split(' ').skip(1)).filter_map(|mut c| (c.next()? == args[at]).then(|| c.next())?).collect();
+    let words: Vec<_> = crate::action::commands().into_iter().map(|c| c.0.split(' ').skip(1)).filter_map(|mut c| (c.next()? == args[at]).then(|| c.next())?).collect();
     let wrong = args.get(at + 1).map(|a| format!(", not \u{201C}{a}\u{201D}")).unwrap_or_default();
     Some(format!("{} takes one of these{wrong}: {}.", args[at], words.join(", ")))
 }
@@ -671,7 +634,7 @@ fn tray_tip() -> String {
 
 fn tray_menu(shared: &Arc<Shared>) -> Vec<Vec<traymenu::Line>> {
     // (Without hotkeys, the menu names none.)
-    let hotkeys = super::key_commands().map_or_else(|| shared.settings().hotkeys, |_| Vec::new());
+    let hotkeys = super::no_hotkeys().map_or_else(|| shared.settings().hotkeys, |_| Vec::new());
     let now = traymenu::Now {
         auto_capture: auto_capture_on(),
         recording: recording::on(),
@@ -1135,59 +1098,52 @@ pub fn take_left() -> bool {
     false
 }
 
-/// The actions that this system does its own way. False: it's none of them.
-pub fn own_action(shared: &Arc<Shared>, action: Action, from_ui: bool, _: bool) -> bool {
-    match action {
-        Action::RulerBar if !from_ui && !super::rulerbar::ruler_open() && capture::filled_screen().is_some() && shared.settings().never_leave_fullscreen => actions::not_in_game("Ruler bar"),
-        Action::RulerBar => super::rulerbar::toggle_ruler(),
-        Action::MouseHighlighter => super::highlight::toggle(shared),
-        Action::MonitorTest => super::screentest::open(),
-        _ => return recording::act(shared, action),
+pub use super::highlight::toggle as toggle_highlighter;
+pub use super::rulerbar::toggle_ruler;
+pub use super::screentest::open as test_monitor;
+pub use recording::{abort as abort_recording, begin as film, pause as pause_recording, stop as stop_recording, stop_running};
+
+/// A window that the person chooses in the desktop's own list (`sys::chooses_window`).
+pub fn capture_chosen(shared: &Arc<Shared>, settings: &Settings) {
+    match capture::chosen_window(settings.show_cursor) {
+        Ok(picture) => actions::finish(shared, Some(picture), NameInfo::default(), true, "Window"),
+        Err(e) => unchosen(&e).into_iter().for_each(|why| shared.send(Event::Failed(why))),
     }
-    true
 }
 
-pub fn own_capture(shared: &Arc<Shared>, action: Action, settings: &Settings, front: NameInfo, hide: bool) {
-    match action {
-        // (`sys::chooses_window`: nobody tells which one is active, nor which one it is then.)
-        Action::ActiveWindow => match capture::chosen_window(settings.show_cursor) {
-            Ok(picture) => actions::finish(shared, Some(picture), NameInfo::default(), true, "Window"),
-            Err(e) => unchosen(&e).into_iter().for_each(|why| shared.send(Event::Failed(why))),
-        },
-        Action::ScrollingCapture => {
-            if let Some(Picked { area, picture }) = pick_area(shared, Pick::Scrolling) {
-                if let Some(long) = scrollui::capture(shared, area, picture, TURNED.take()) {
-                    actions::finish(shared, Some(long), picked_info(area, front), false, "Scrolling capture");
-                }
-            }
+pub fn capture_scrolling(shared: &Arc<Shared>, front: NameInfo) {
+    if let Some(Picked { area, picture }) = pick_area(shared, Pick::Scrolling) {
+        if let Some(long) = scrollui::capture(shared, area, picture, TURNED.take()) {
+            actions::finish(shared, Some(long), picked_info(area, front), false, "Scrolling capture");
         }
-        Action::RegionLive => {
-            if let Some((area, picture)) = pick_live(shared) {
-                if let Ok(mut s) = shared.settings.lock() {
-                    s.last_region = Some([area.x, area.y, area.w, area.h]);
-                }
-                let info = picked_info(area, front);
-                if let Some(turned) = TURNED.take() {
-                    if let Some(long) = picture(false).and_then(|first| scrollui::capture(shared, area, first, Some(turned))) {
-                        actions::finish(shared, Some(long), info, false, "Scrolling capture");
-                    }
-                    return;
-                }
-                let cursor = settings.show_cursor;
-                match window_alone(area, cursor) {
-                    Some(w) => actions::finish_with(shared, actions::now_or_later(hide, move || w().or_else(|| picture(cursor))), info, false, "Region"),
-                    None => actions::finish(shared, picture(cursor), info, false, "Region"),
-                }
-            }
+    }
+}
+
+/// An area picked while the screen goes on. `hide`: Sharecrab's window comes back after it.
+pub fn capture_live(shared: &Arc<Shared>, settings: &Settings, front: NameInfo, hide: bool) {
+    if let Some((area, picture)) = pick_live(shared) {
+        if let Ok(mut s) = shared.settings.lock() {
+            s.last_region = Some([area.x, area.y, area.w, area.h]);
         }
-        Action::ColorPicker => {
-            let colour = on_frozen_screens(shared, overlays::COLOUR_HINT.into(), |pictures, look, mut cx| async move { sharecrab_picker::pick_colour(pictures, look, &mut cx).await });
-            if let Some(Some(colour)) = colour {
-                actions::picked_colour(shared, colour);
+        let info = picked_info(area, front);
+        if let Some(turned) = TURNED.take() {
+            if let Some(long) = picture(false).and_then(|first| scrollui::capture(shared, area, first, Some(turned))) {
+                actions::finish(shared, Some(long), info, false, "Scrolling capture");
             }
+            return;
         }
-        _ if recording::begin(shared, action, settings, front) => {}
-        _ => shared.send(Event::Failed(UNREAD.into())),
+        let cursor = settings.show_cursor;
+        match window_alone(area, cursor) {
+            Some(w) => actions::finish_with(shared, actions::now_or_later(hide, move || w().or_else(|| picture(cursor))), info, false, "Region"),
+            None => actions::finish(shared, picture(cursor), info, false, "Region"),
+        }
+    }
+}
+
+pub fn pick_colour(shared: &Arc<Shared>) {
+    let colour = on_frozen_screens(shared, overlays::COLOUR_HINT.into(), |pictures, look, mut cx| async move { sharecrab_picker::pick_colour(pictures, look, &mut cx).await });
+    if let Some(Some(colour)) = colour {
+        actions::picked_colour(shared, colour);
     }
 }
 

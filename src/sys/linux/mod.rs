@@ -46,27 +46,27 @@ pub mod webm;
 pub mod window;
 pub mod words;
 
-use super::KeyCommands;
-use crate::settings::Action;
+use super::offers;
+use crate::action::{Action, Needs};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Whether an action works here: one that can't isn't offered anywhere.
-pub fn offers(action: Action) -> bool {
+/// Whether this desktop lets a program do it.
+pub fn can_do(needs: Needs) -> bool {
     use sharecrab_linux::{around, Can, Change};
-    match action {
-        Action::RecordVideo | Action::RecordGif | Action::StopRecording | Action::PauseRecording | Action::AbortRecording | Action::RecordCustomRegion | Action::RecordGifCustomRegion | Action::SaveReplay => film::can(),
-        Action::RecordActiveWindow | Action::RecordGifActiveWindow => film::can() && (around::can() == Can::Yes || chooses_window()),
-        Action::ScrollingCapture => scrollui::can(),
-        Action::ActiveWindow => around::can() == Can::Yes || chooses_window(),
-        Action::ActiveMonitor => around::can_point() == Can::Yes,
-        Action::RegionLive => live(),
-        Action::MouseHighlighter => highlight::can(),
-        Action::PinRegion | Action::PinClipboard | Action::ClosePins | Action::ActionsToolbar | Action::RulerBar | Action::TrayMenu => over::can(),
-        Action::TopMost => native::can_change(Change::OnTop),
-        Action::Borderless | Action::BorderlessPicker => native::can_change(Change::Borderless),
-        _ => true,
+    match needs {
+        Needs::Nothing => true,
+        Needs::Film => film::can(),
+        Needs::FilmWindow => film::can() && (around::can() == Can::Yes || chooses_window()),
+        Needs::Window => around::can() == Can::Yes || chooses_window(),
+        Needs::Pointer => around::can_point() == Can::Yes,
+        Needs::Scroll => scrollui::can(),
+        Needs::Clear => live(),
+        Needs::Highlight => highlight::can(),
+        Needs::Over => over::can(),
+        Needs::KeepOnTop => native::can_change(Change::OnTop),
+        Needs::TakeBorder => native::can_change(Change::Borderless),
     }
 }
 
@@ -128,17 +128,16 @@ fn live() -> bool {
     over::can() && (!over::knows_pointer() || composited())
 }
 
-/// Where Sharecrab gets no hotkeys (Sway and others, or it isn't installed): the commands the person
-/// binds keys to instead, each with what it does, after the reason. None where Sharecrab has its hotkeys.
-pub fn key_commands() -> Option<KeyCommands> {
+/// Why Sharecrab gets no hotkeys (Sway and others, or it isn't installed). None where it has them.
+pub fn no_hotkeys() -> Option<&'static str> {
     let known = match HOTKEYS.load(Ordering::SeqCst) {
         UNKNOWN => look_for_hotkeys(),
         known => known,
     };
     match known {
         SOME => None,
-        WHEN_INSTALLED => Some((words::HOTKEYS_WHEN_INSTALLED, native::commands())),
-        _ => Some((words::NO_HOTKEYS, native::commands())),
+        WHEN_INSTALLED => Some(words::HOTKEYS_WHEN_INSTALLED),
+        _ => Some(words::NO_HOTKEYS),
     }
 }
 

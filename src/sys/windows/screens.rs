@@ -3,7 +3,7 @@
 //! follows the mouse, which clicks go through).
 
 use crate::monitortest::{self, Block, Colour, Test};
-use crate::overlays::{icon, BUTTON, GRIP};
+use crate::overlays::{BUTTON, GRIP};
 use crate::settings::Action;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
@@ -297,7 +297,7 @@ unsafe extern "system" fn bar_proc(w: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     DeleteObject(hb as _);
                 }
                 SetTextColor(mem, rgb(0xEE, 0xEE, 0xEE));
-                let t: Vec<u16> = icon(*a).encode_utf16().collect();
+                let t: Vec<u16> = a.info().icon.encode_utf16().collect();
                 DrawTextW(mem, t.as_ptr(), t.len() as i32, &mut cell, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
             SelectObject(mem, of);

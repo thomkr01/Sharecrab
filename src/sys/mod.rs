@@ -15,5 +15,17 @@ pub use self::linux::*;
 /// Why there are no hotkeys, and the commands to bind keys to instead, each with what it does.
 pub type KeyCommands = (&'static str, Vec<(&'static str, &'static str)>);
 
+/// Whether an action works here: one that can't isn't offered anywhere.
+pub fn offers(action: crate::action::Action) -> bool {
+    can_do(action.info().needs)
+}
+
+/// Where the system gives no hotkeys. None where Sharecrab has them.
+pub fn key_commands() -> Option<KeyCommands> {
+    let why = no_hotkeys()?;
+    let works = crate::action::commands().into_iter().filter(|c| offers(c.1));
+    Some((why, works.map(|c| (c.0, c.1.label())).collect()))
+}
+
 #[cfg(test)]
 mod parity;
