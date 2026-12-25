@@ -114,9 +114,9 @@ impl Films {
         Ok(Films { parts: parts.into_iter().zip(films).collect(), larger: Larger::default(), gaps: filmed < i64::from(area.w) * i64::from(area.h), told: None })
     }
 
-    /// Opens the same parts again after the screens changed. What is where can be another place now,
+    /// The parts that can be filmed now, after the screens changed. What is where can be another place,
     /// so the screens are found by their names.
-    fn open_again(area: Rect, parts: &[Part], pointer: Pointer) -> Result<Films, Error> {
+    fn there(parts: &[Part]) -> Result<Vec<Part>, Error> {
         let now = screens::list()?;
         let still = |p: &Part| {
             let Of::Screen(screen) = &p.of else { return Some(p.clone()) };
@@ -124,7 +124,7 @@ impl Films {
             let fits = p.from.x as u32 + p.from.width <= screen.pixels.0 && p.from.y as u32 + p.from.height <= screen.pixels.1;
             fits.then(|| Part { of: Of::Screen(screen.clone()), ..p.clone() })
         };
-        Self::open(area, parts.iter().filter_map(still).collect(), pointer, &AtomicBool::new(false))
+        Ok(parts.iter().filter_map(still).collect())
     }
 
     /// When the newest picture was on the screen, if there is a new one.
@@ -269,7 +269,15 @@ pub fn capture_loop(
             if wanted.is_empty() {
                 wanted = told(parts(area)).unwrap_or_default();
             }
-            films = told(Films::open_again(area, &wanted, pointer));
+            films = told(Films::there(&wanted).and_then(|parts| Films::open(area, parts, pointer, &AtomicBool::new(false))));
+            tried = Instant::now();
+        }
+        // One of several screens is still missing. The others are filmed on until it is back.
+        if let Some(some) = films.as_mut().filter(|f| f.parts.len() < wanted.len() && tried.elapsed() >= TRY_AGAIN) {
+            let back = Films::there(&wanted).ok().filter(|parts| parts.len() > some.parts.len());
+            if let Some(all) = back.and_then(|parts| Films::open(area, parts, pointer, &AtomicBool::new(false)).ok()) {
+                (*some, any) = (all, false);
+            }
             tried = Instant::now();
         }
         match films.as_mut().map(Films::look) {
