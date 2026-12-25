@@ -65,6 +65,18 @@ fn media_files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     out
 }
 
+/// Nothing but pictures and videos is in it: the folder is ShareX's, not one such as the desktop.
+fn only_media(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut rd| {
+        rd.all(|e| {
+            e.is_ok_and(|e| {
+                let system = ["desktop.ini", "thumbs.db"].iter().any(|n| e.file_name().eq_ignore_ascii_case(n));
+                system || if e.file_type().is_ok_and(|t| t.is_dir()) { only_media(&e.path()) } else { is_media(&e.path()) }
+            })
+        })
+    })
+}
+
 /// Find every folder ShareX stored files in: its screenshots folder, the custom folders from
 /// its settings, per-hotkey folders, and the folders of files listed in its history.
 pub fn find_locations(found: &Found) -> Vec<Location> {
@@ -112,10 +124,24 @@ pub fn find_locations(found: &Found) -> Vec<Location> {
     // A place that already leads into Sharecrab's folder (a link left by an earlier move) is
     // Sharecrab's own, not ShareX's.
     let own: Vec<_> = [crate::settings::data_dir(), crate::settings::own_screenshots()].iter().filter_map(|d| std::fs::canonicalize(d).ok()).collect();
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let sharex = found.folder.as_deref().map(real);
+    // Nor is one that holds Sharecrab's or ShareX's own folder, as Documents does: it can't go into itself.
+    let mut roots: Vec<(PathBuf, (PathBuf, String))> = roots.into_iter().map(|r| (real(&r.0), r)).collect();
+    roots.retain(|(c, _)| !own.iter().any(|o| c.starts_with(o) || o.starts_with(c)) && !sharex.as_ref().is_some_and(|s| s.starts_with(c)));
+    // Nor is a folder of the person's that holds one of ShareX's, as Pictures can: that one is offered.
+    let theirs: Vec<PathBuf> = roots.iter().filter(|r| r.1 .1 != "from history").map(|r| r.0.clone()).collect();
+    roots.retain(|(c, r)| r.1 != "from history" || !theirs.iter().any(|t| t.starts_with(c)));
+    // One inside another goes with it.
+    let all: Vec<PathBuf> = roots.iter().map(|r| r.0.clone()).collect();
+    let mut n = 0;
+    roots.retain(|(c, _)| {
+        n += 1;
+        !all.iter().enumerate().any(|(m, a)| c.starts_with(a) && (c != a || m < n - 1))
+    });
     roots
         .into_iter()
-        .filter(|(p, _)| std::fs::canonicalize(p).map_or(true, |c| !own.iter().any(|o| c.starts_with(o))))
-        .map(|(path, why)| {
+        .map(|(_, (path, why))| {
             let files = media_files(&path);
             Location { files: files.len(), bytes: files.iter().map(|f| f.1).sum(), path, why }
         })
@@ -158,8 +184,41 @@ fn copied(from: &Path, to: &Path) -> bool {
     let done = std::fs::copy(from, to).is_ok();
     if !done {
         let _ = std::fs::remove_file(to);
+    } else {
+        // (Windows has copied the time already. The file can be read-only, so it's opened to be read.)
+        let _ = std::fs::metadata(from).and_then(|m| std::fs::File::open(to)?.set_modified(m.modified()?));
     }
     done
+}
+
+/// Moves a file to `target`, or beside another file of that name. Where it is then.
+fn moved_file(p: &Path, target: PathBuf) -> Option<PathBuf> {
+    let (to, there) = place(p, target);
+    // Already there: drop the duplicate, unless it's the very same file seen through a link.
+    // Same drive: an instant rename. Another drive: copy, then remove the original.
+    let done = if there {
+        std::fs::canonicalize(p).ok() == std::fs::canonicalize(&to).ok() || std::fs::remove_file(p).is_ok()
+    } else {
+        std::fs::rename(p, &to).is_ok() || (copied(p, &to) && std::fs::remove_file(p).is_ok())
+    };
+    done.then_some(to)
+}
+
+/// Where ShareX had a file, in its item's line: its row is known by that when it's brought over again.
+const FROM: &str = "sharex_path";
+
+fn key(p: &str) -> String {
+    p.strip_prefix(r"\\?\").unwrap_or(p).to_ascii_lowercase()
+}
+
+/// The places of a row's file in `bases`: what comes after "Screenshots" in its path, which can be one of another PC.
+fn in_bases(path: &str, bases: &[PathBuf]) -> Vec<PathBuf> {
+    if path.contains("://") {
+        return Vec::new();
+    }
+    let parts: Vec<&str> = path.split(['/', '\\']).collect();
+    let rests = parts.iter().enumerate().filter(|(n, p)| p.eq_ignore_ascii_case("Screenshots") && n + 1 < parts.len()).map(|(n, _)| parts[n + 1..].iter().collect::<PathBuf>());
+    rests.flat_map(|r| bases.iter().map(move |b| b.join(&r))).collect()
 }
 
 /// Move a folder's pictures and videos into another, renaming whole subfolders when the target
@@ -184,18 +243,9 @@ fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> usi
             }
             failed += move_tree(&p, &target, moved);
         } else if is_media(&p) {
-            let (to, there) = place(&p, target);
-            // Already there: drop the duplicate, unless it's the very same file seen through a link.
-            // Same drive: an instant rename. Another drive: copy, then remove the original.
-            let done = if there {
-                std::fs::canonicalize(&p).ok() == std::fs::canonicalize(&to).ok() || std::fs::remove_file(&p).is_ok()
-            } else {
-                std::fs::rename(&p, &to).is_ok() || (copied(&p, &to) && std::fs::remove_file(&p).is_ok())
-            };
-            if done {
-                moved.push((p, to));
-            } else {
-                failed += 1;
+            match moved_file(&p, target) {
+                Some(to) => moved.push((p, to)),
+                None => failed += 1,
             }
         }
     }
@@ -356,8 +406,9 @@ impl Outcome {
                     i.path = new.path;
                 }
                 if i.url.is_empty() && was.url.is_empty() {
-                    i.url = new.url;
+                    (i.url, i.uploads) = (new.url, new.uploads);
                 }
+                i.more.extend(new.more);
             }
             self.items.push(i);
         }
@@ -789,20 +840,61 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         }
     }
 
+    let mut known: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (n, i) in items.iter().enumerate() {
+        known.entry(key(&i.path)).or_insert(n);
+        if let Some(from) = i.more.get(FROM).and_then(|f| f.as_str()) {
+            known.entry(key(from)).or_insert(n);
+        }
+    }
+    let mut ids: std::collections::HashSet<u64> = items.iter().map(|i| i.id).collect();
+    // (Many files can have the same second, and the history goes by the id.)
+    let mut own_id = move |unix: u64| loop {
+        let id = (unix << 20) | (crate::naming::random_u64() & 0xFFFFF);
+        if ids.insert(id) {
+            return id;
+        }
+    };
     if ch.history {
         if let Some(db) = &found.history_db {
             match read_history(db) {
                 Ok(rows) => {
                     let (mut added, mut linked) = (0, 0);
-                    for r in rows {
-                        if let Some(existing) = items.iter_mut().find(|i| i.path.eq_ignore_ascii_case(&r.path)) {
-                            if existing.url.is_empty() && !r.url.is_empty() {
-                                existing.url = r.url.clone();
-                                linked += 1;
+                    let mut fresh = std::collections::HashSet::new();
+                    // Where an earlier import put ShareX's screenshots, and where they are in a copied folder.
+                    let earlier = [ch.own_folder.clone(), ch.dest.join("Screenshots")];
+                    let copy: Vec<_> = found.folder.iter().map(|f| f.join("Screenshots")).collect();
+                    for mut r in rows {
+                        let (file, was) = (PathBuf::from(&r.path), key(&r.path));
+                        let there = file.is_file();
+                        let here = in_bases(&r.path, &copy).into_iter().find(|p| p.is_file());
+                        let same = |p: &PathBuf| {
+                            let real = if there { Some(&file) } else { here.as_ref() };
+                            real.is_none_or(|f| std::fs::canonicalize(p).ok() == std::fs::canonicalize(f).ok() || same_contents(p, f))
+                        };
+                        let at = known.get(&was).copied()
+                            .or_else(|| known.get(&key(&std::fs::canonicalize(&file).ok()?.to_string_lossy())).copied())
+                            .or_else(|| known.get(&key(&here.as_ref()?.to_string_lossy())).copied())
+                            .or_else(|| in_bases(&r.path, &earlier).iter().find_map(|p| known.get(&key(&p.to_string_lossy())).copied().filter(|_| same(p))));
+                        let at = at.unwrap_or_else(|| {
+                            if let Some(p) = here.as_ref().filter(|_| !there) {
+                                r.more.insert(FROM.into(), std::mem::replace(&mut r.path, p.to_string_lossy().into_owned()).into());
+                                r.bytes = std::fs::metadata(p).map_or(0, |m| m.len());
                             }
-                        } else {
-                            items.push(r);
+                            r.id = own_id(r.unix);
+                            items.push(Item { url: String::new(), ..r.clone() });
+                            fresh.insert(items.len() - 1);
                             added += 1;
+                            items.len() - 1
+                        });
+                        known.entry(was).or_insert(at);
+                        if let Some(p) = here {
+                            known.entry(key(&p.to_string_lossy())).or_insert(at);
+                        }
+                        // A file can have been uploaded more than once: the newest link is the last.
+                        if !r.url.is_empty() && (items[at].url.is_empty() || fresh.contains(&at)) {
+                            linked += usize::from(fresh.insert(at));
+                            items[at].uploaded(r.url, None);
                         }
                     }
                     done.push(format!("history: {added} added, {linked} online links filled in"));
@@ -843,7 +935,10 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         let mut pairs: Vec<(PathBuf, PathBuf, u64, std::time::SystemTime)> = Vec::new();
         let mut failed = 0usize;
         let mut renamed_whole = false;
-        if moving {
+        // A folder that only the history names is the person's own: just its pictures and videos go.
+        let whole = found.locations.iter().find(|l| l.path == *loc).is_none_or(|l| l.why != "from history")
+            && (sharex_shots.as_ref().is_some_and(|s| same_path(s, loc)) || only_media(loc));
+        if moving && whole {
             // Rename folders rather than making new ones: the whole folder when the new place
             // is free, otherwise folder by folder, and file by file only where both have it.
             let info: std::collections::HashMap<PathBuf, (u64, std::time::SystemTime)> =
@@ -875,11 +970,15 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                 if let Some(d) = dst.parent() {
                     let _ = std::fs::create_dir_all(d);
                 }
-                let (dst, there) = place(src, dst);
-                if there || copied(src, &dst) {
-                    pairs.push((src.clone(), dst, *len, *modified));
+                let done = if moving {
+                    moved_file(src, dst)
                 } else {
-                    failed += 1;
+                    let (dst, there) = place(src, dst);
+                    (there || copied(src, &dst)).then_some(dst)
+                };
+                match done {
+                    Some(dst) => pairs.push((src.clone(), dst, *len, *modified)),
+                    None => failed += 1,
                 }
             }
         }
@@ -888,13 +987,18 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
             copied += 1;
             let src_s = src.to_string_lossy().into_owned();
             let dst_s = dst.to_string_lossy().into_owned();
-            if let Some(it) = items.iter_mut().find(|i| i.path.eq_ignore_ascii_case(&src_s) || i.path.eq_ignore_ascii_case(&dst_s)) {
-                it.path = dst_s;
+            // (One that was changed here since, or another picture that had this place, stays what it is.)
+            let other = |i: &Item| key(&i.path) != key(&src_s) && Path::new(&i.path).is_file() && !same_contents(Path::new(&i.path), &dst);
+            if let Some(&n) = known.get(&key(&src_s)).filter(|n| !other(&items[**n])).or_else(|| known.get(&key(&dst_s))) {
+                items[n].path = dst_s;
+                items[n].more.entry(FROM).or_insert_with(|| src_s.into());
             } else if ch.history {
                 let unix = modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let ext = dst.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                known.insert(key(&src_s), items.len());
+                known.insert(key(&dst_s), items.len());
                 items.push(Item {
-                    id: (unix << 20) | (crate::naming::random_u64() & 0xFFFFF),
+                    id: own_id(unix),
                     kind: match ext.as_str() {
                         "gif" => Kind::Gif,
                         "mp4" | "webm" | "mkv" => Kind::Video,
@@ -910,9 +1014,20 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
                     height: 0,
                     bytes: len,
                     window: String::new(),
-                    more: Default::default(),
+                    more: [(FROM.to_string(), src_s.into())].into_iter().collect(),
                 });
                 added += 1;
+            }
+        }
+        if moving {
+            // Other files that went along with their folder.
+            for it in items.iter_mut() {
+                let Ok(rel) = Path::new(&it.path).strip_prefix(loc) else { continue };
+                let to = dest_base.join(rel);
+                if !it.exists() && to.is_file() {
+                    let from = std::mem::replace(&mut it.path, to.to_string_lossy().into_owned());
+                    it.more.entry(FROM).or_insert_with(|| from.into());
+                }
             }
         }
         let verb = if moving { "moved" } else { "copied" };
@@ -928,11 +1043,11 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
         if moving {
             if renamed_whole {
                 done.push(format!("{} was renamed to {} (no new folder, no extra space)", loc.display(), dest_base.display()));
-            } else {
+            } else if whole {
                 remove_empty_dirs(loc);
             }
             // A link at the old place keeps pinned folders, shortcuts and ShareX itself working.
-            if ch.leave_link {
+            if ch.leave_link && whole {
                 if loc.exists() {
                     skipped.push(format!(
                         "link at {} (other files are still there, so the folder stays; pins to it still open it)",
@@ -1186,6 +1301,25 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_copy_keeps_its_time() {
+        let from = std::env::temp_dir().join(format!("sharecrab-time-{}.png", crate::naming::random_u64()));
+        let to = from.with_extension("copy.png");
+        std::fs::write(&from, b"png").unwrap();
+        let taken = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        std::fs::File::options().write(true).open(&from).unwrap().set_modified(taken).unwrap();
+        let read_only = |file: &Path| {
+            let mut can = file.metadata().unwrap().permissions();
+            can.set_readonly(true);
+            std::fs::set_permissions(file, can).unwrap();
+        };
+        read_only(&from);
+        assert!(copied(&from, &to));
+        assert_eq!(to.metadata().unwrap().modified().unwrap(), taken);
+        [from, to].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn half_a_copy_is_not_kept() {
         let to = std::env::temp_dir().join(format!("sharecrab-half-{}.png", crate::naming::random_u64()));
         // (It can be opened, but nothing is at its beginning.)
@@ -1326,6 +1460,145 @@ mod tests {
         assert!(!sx2.join("Screenshots").exists(), "emptied folders are tidied away");
         assert_eq!(out2.items.len(), 4);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A ShareX folder with a history of these rows (file, time, link), and pictures of these names in Screenshots.
+    fn sharex(base: &Path, rows: &[(&str, &str, &str)], pictures: &[&str]) -> Found {
+        let folder = base.join("ShareX");
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in pictures {
+            let file = folder.join("Screenshots").join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, name).unwrap();
+        }
+        let db = folder.join("History.db");
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute_batch("CREATE TABLE History (Id INTEGER PRIMARY KEY, FileName TEXT, FilePath TEXT, DateTime TEXT, Type TEXT, Host TEXT, URL TEXT, ThumbnailURL TEXT, DeletionURL TEXT, ShortenedURL TEXT, Tags TEXT)").unwrap();
+        for (file, time, link) in rows {
+            c.execute("INSERT INTO History (FilePath, DateTime, Type, URL) VALUES (?1, ?2, 'Image', ?3)", [file, time, link]).unwrap();
+        }
+        drop(c);
+        read_folder(&folder).unwrap()
+    }
+
+    fn choose(base: &Path, transfer: Vec<(PathBuf, FileAction)>, leave_link: bool) -> Choices {
+        let own_folder = base.join("Own");
+        Choices { transfer, leave_link, dest: own_folder.join("From ShareX"), own_folder, ..Default::default() }
+    }
+
+    /// Bringing the same setup over again adds nothing, whatever was done with its files, on this PC or from another one.
+    #[test]
+    fn each_picture_comes_once_with_its_links() {
+        let actions = [FileAction::Leave, FileAction::Copy, FileAction::Move];
+        for (first, second, link, other_pc) in actions.iter().flat_map(|a| actions.iter().map(move |b| (*a, *b))).flat_map(|(a, b)| [(a, b, true, false), (a, b, false, false), (a, b, true, true), (a, b, false, true)]) {
+            let what = format!("{first:?}, {second:?}, link {link}, other PC {other_pc}");
+            let base = std::env::temp_dir().join(format!("sharecrab-again-{}", crate::naming::random_u64()));
+            let shots = base.join("ShareX").join("Screenshots");
+            let path = |name: &str| if other_pc { format!(r"C:\Users\Me\Documents\ShareX\Screenshots\2026-11\{name}") } else { shots.join("2026-11").join(name).to_string_lossy().into_owned() };
+            let (a, b) = (path("a.png"), path("b.png"));
+            let time = "2026-11-03T12:18:00.0000000+01:00";
+            let rows = [(a.as_str(), time, "https://i.test/1"), (b.as_str(), time, ""), (a.as_str(), time, "https://i.test/2"), ("", time, "https://i.test/text")];
+            let found = sharex(&base, &rows, &["2026-11/a.png", "2026-11/b.png", "2026-11/c.png"]);
+            let mut items = Vec::new();
+            for action in [first, second] {
+                let transfer = if shots.exists() { vec![(shots.clone(), action)] } else { Vec::new() };
+                let mut out = apply(&found, choose(&base, transfer, link), &Settings::default(), &items);
+                out.onto(&Settings::default(), &items);
+                items = out.items;
+                let of = |name: &str| items.iter().filter(|i| i.path.ends_with(name)).collect::<Vec<_>>();
+                // (Left where it is, one that isn't in ShareX's history isn't in this one.)
+                let listed = 3 + usize::from(!of("c.png").is_empty());
+                assert!(items.len() == listed && of("a.png").len() == 1 && of("b.png").len() == 1, "{what}: {items:#?}");
+                let a = of("a.png")[0];
+                assert!(a.exists() && a.bytes > 0 && a.url == "https://i.test/2" && a.uploads.len() == 2, "{what}: {a:?}");
+            }
+            std::fs::remove_dir_all(&base).unwrap();
+        }
+    }
+
+    /// A picture that was edited in Sharecrab stays in the history when ShareX is brought over again.
+    #[test]
+    fn an_edited_picture_stays() {
+        for again in [FileAction::Copy, FileAction::Move] {
+            let base = std::env::temp_dir().join(format!("sharecrab-edited-{}", crate::naming::random_u64()));
+            let shots = base.join("ShareX").join("Screenshots");
+            let a = shots.join("a.png").to_string_lossy().into_owned();
+            let found = sharex(&base, &[(&a, "2026-11-03T12:18:00.0000000+01:00", "https://i.test/1")], &["a.png"]);
+            let first = apply(&found, choose(&base, vec![(shots.clone(), FileAction::Copy)], true), &Settings::default(), &[]).items;
+            let mine = PathBuf::from(&first[0].path);
+            std::fs::write(&mine, "edited").unwrap();
+            let items = apply(&found, choose(&base, vec![(shots.clone(), again)], true), &Settings::default(), &first).items;
+            assert!(items.iter().any(|i| Path::new(&i.path) == mine), "{again:?}: {items:#?}");
+            assert_eq!(items.len(), 2, "the edited one and the original");
+            std::fs::remove_dir_all(&base).unwrap();
+        }
+    }
+
+    /// The person's own folders aren't ShareX's: one that holds Sharecrab or ShareX isn't offered, and only the
+    /// pictures of another one go.
+    #[test]
+    fn other_things_of_the_person_stay() {
+        let base = std::env::temp_dir().join(format!("sharecrab-stay-{}", crate::naming::random_u64()));
+        let downloads = base.join("Downloads");
+        std::fs::create_dir_all(downloads.join("empty")).unwrap();
+        for name in ["p.png", "tax.pdf"] {
+            std::fs::write(downloads.join(name), name).unwrap();
+        }
+        std::fs::write(base.join("letter.png"), "letter").unwrap();
+        let (p, letter) = (downloads.join("p.png").to_string_lossy().into_owned(), base.join("letter.png").to_string_lossy().into_owned());
+        let time = "2026-11-03T12:18:00.0000000+01:00";
+        let found = sharex(&base, &[(&p, time, ""), (&letter, time, "")], &["a.png"]);
+        let places: Vec<_> = found.locations.iter().map(|l| l.path.clone()).collect();
+        assert_eq!(places, [base.join("ShareX").join("Screenshots"), downloads.clone()]);
+        let out = apply(&found, choose(&base, vec![(downloads.clone(), FileAction::Move)], true), &Settings::default(), &[]);
+        let there = base.join("Own").join("From ShareX").join("Downloads").join("p.png");
+        assert!(there.is_file() && !downloads.join("p.png").exists() && downloads.join("tax.pdf").is_file() && downloads.join("empty").is_dir());
+        assert_eq!(out.items.iter().filter(|i| Path::new(&i.path) == there).count(), 1);
+        std::fs::remove_dir_all(&base).unwrap();
+
+        // ShareX's own folder can be one in ordinary use, or be in a folder of the person's.
+        let desktop = base.join("Desktop");
+        std::fs::create_dir_all(desktop.join("ShareX")).unwrap();
+        std::fs::create_dir_all(desktop.join("Project")).unwrap();
+        for name in ["cat.png", "ShareX/a.png", "tax.pdf", "Project/main.c"] {
+            std::fs::write(desktop.join(name), name).unwrap();
+        }
+        let cat = desktop.join("cat.png").to_string_lossy().into_owned();
+        let mut found = sharex(&base, &[(&cat, time, "")], &[]);
+        for (custom, there) in [(desktop.join("ShareX"), "ShareX/a.png"), (desktop.clone(), "Desktop/cat.png")] {
+            found.app = Some(serde_json::json!({ "UseCustomScreenshotsPath": true, "CustomScreenshotsPath": custom }));
+            found.locations = find_locations(&found);
+            let places: Vec<_> = found.locations.iter().map(|l| l.path.clone()).collect();
+            assert_eq!(places, [custom.clone()]);
+            apply(&found, choose(&base, vec![(custom, FileAction::Move)], true), &Settings::default(), &[]);
+            assert!(base.join("Own").join("From ShareX").join(there).is_file(), "{there}");
+            assert!(["tax.pdf", "Project/main.c"].iter().all(|f| desktop.join(f).is_file()));
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Thousands of pictures with one time are all listed, and it doesn't take minutes.
+    #[test]
+    fn many_pictures_are_all_listed() {
+        let base = std::env::temp_dir().join(format!("sharecrab-many-{}", crate::naming::random_u64()));
+        let paths: Vec<String> = (0..20_000).map(|n| format!(r"C:\Pictures\{n}.png")).collect();
+        let rows: Vec<_> = paths.iter().map(|p| (p.as_str(), "2026-11-03T12:18:00.0000000+01:00", "")).collect();
+        let folder = base.join("ShareX");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut c = rusqlite::Connection::open(folder.join("History.db")).unwrap();
+        c.execute_batch("CREATE TABLE History (Id INTEGER PRIMARY KEY, FilePath TEXT, DateTime TEXT, Type TEXT, URL TEXT, ShortenedURL TEXT, Tags TEXT)").unwrap();
+        let all = c.transaction().unwrap();
+        rows.iter().for_each(|r| _ = all.execute("INSERT INTO History (FilePath, DateTime, Type, URL) VALUES (?1, ?2, 'Image', ?3)", [r.0, r.1, r.2]).unwrap());
+        all.commit().unwrap();
+        drop(c);
+        let found = read_folder(&folder).unwrap();
+        let begun = std::time::Instant::now();
+        let mut out = apply(&found, choose(&base, Vec::new(), true), &Settings::default(), &[]);
+        out.onto(&Settings::default(), &[]);
+        let text: String = out.items.iter().map(|i| serde_json::to_string(i).unwrap() + "\n").collect();
+        assert_eq!(crate::history::parse(&text).len(), rows.len());
+        eprintln!("{} rows in {:?}", rows.len(), begun.elapsed());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// What happens while the import runs isn't lost.
