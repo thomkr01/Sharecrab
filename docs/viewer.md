@@ -49,7 +49,7 @@ does not load other files that an SVG names. Very large pictures and animations 
 **iPhone photos (HEIC):** on Windows, you need two parts from the Microsoft Store. **HEIF Image Extension** is free.
 **HEVC Video Extensions** costs about one dollar. Sharecrab tells you which one is missing. The converter saves these photos as PNG, JPEG,
 WebP, BMP or GIF. Sharecrab for Linux cannot open them, because HEIC uses the patented format HEVC.
-[Your own build](build.md#read-iphone-photos) can read them.
+[Your own build](building.md#read-iphone-photos) can read them.
 
 **Videos:** MP4, M4V, MOV, MKV, 3GP, WebM, WMV, AVI, MPG, MPEG and M2TS.
 

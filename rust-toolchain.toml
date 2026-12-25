@@ -1,0 +1,5 @@
+# The Rust that Sharecrab is built and tested with, on every system. rustup installs it by itself.
+# To change it: change the version here, then build and test on Windows and on Linux.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

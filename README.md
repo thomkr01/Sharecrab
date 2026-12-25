@@ -181,7 +181,7 @@ it starts and every hour. In **Settings › About**, you choose what it does the
 - [Capture and record: scrolling, replay, windows on GNOME, Linux desktops](docs/capture.md)
 - [The viewer, the video editor and the file types](docs/viewer.md)
 - [Make a theme or a glass](docs/themes.md)
-- [Build Sharecrab yourself](docs/build.md)
+- [Build Sharecrab yourself](docs/building.md)
 - [Add, change or remove a part of the program](docs/changing-the-code.md)
 
 ## Licence
