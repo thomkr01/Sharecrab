@@ -187,8 +187,10 @@ impl Writer {
             To::WebM { file, .. } => return file.sound(track, start, samples),
         };
         let Some(sound) = sounds.get_mut(track) else { return Ok(()) };
-        if start > sound.taken {
-            sound.take(&vec![0.0; (start - sound.taken) as usize * 2])?;
+        // (A second at a time: a file can leave hours of silence, which is gigabytes at once.)
+        while start > sound.taken {
+            sound.take(&vec![0.0; (start - sound.taken).min(u64::from(crate::audio::RATE)) as usize * 2])?;
+            sound.give(track + 1, file)?;
         }
         let late = (sound.taken.saturating_sub(start) as usize * 2).min(samples.len());
         sound.put(&samples[late..])?;
@@ -532,6 +534,24 @@ mod tests {
         assert!((begins - 0.5).abs() < 0.002, "the tone begins at {begins}");
         let ends = sound.last().unwrap().0;
         assert!((ends - 3.0).abs() < 0.03, "the sound ends at {ends}");
+    }
+
+    /// The silence before it is made in many pieces, and the sound is still at its time.
+    #[test]
+    fn a_long_wait_before_the_sound() {
+        let file = std::env::temp_dir().join(format!("sharecrab-wait-{:x}.mp4", crate::naming::random_u64()));
+        let writer = Writer::set_up(&file, 64, 64, 1, 500, 1, OURS).unwrap();
+        (0..22).for_each(|n| writer.write(&[90; 64 * 64 * 4], n * SECOND, SECOND).unwrap());
+        let tone: Vec<i16> = (0..48_000).flat_map(|i| [((i as f32 * 0.13).sin() * 16_000.0) as i16; 2]).collect();
+        writer.write_audio(0, 20 * 48_000 + 24_000, &tone).unwrap();
+        writer.finish().unwrap();
+        let mut begins = None;
+        every_sound(&file, &AtomicBool::new(false), |_| (), |_, start, samples| {
+            begins = begins.or(samples.iter().position(|s| s.unsigned_abs() > 4000).map(|i| (start + i as u64 / 2) as f64 / 48_000.0));
+        })
+        .unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(begins.is_some_and(|b| (b - 20.5).abs() < 0.002), "{begins:?}");
     }
 
     /// Small H.264 with sound that only the reader here decodes: 5.1, and AAC with high tones apart.
