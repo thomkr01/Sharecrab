@@ -4,6 +4,23 @@ use super::*;
 
 // ------------------------------------------------------------- the image editor
 
+impl crate::editor::Editor {
+    /// The guides switch and the kept colours, from the settings.
+    pub(crate) fn set_choices(&mut self, s: &Settings) {
+        let load = |v: &[[u8; 4]]| v.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect();
+        self.guides = s.editor_guides;
+        self.recent_colors = load(&s.editor_recent_colors);
+        self.favorite_colors = load(&s.editor_favorite_colors);
+    }
+
+    /// Puts them into the settings.
+    pub(crate) fn choices(&self) -> impl FnOnce(&mut Settings) + 'static {
+        let bytes = |v: &[Color32]| v.iter().map(|c| c.to_srgba_unmultiplied()).collect::<Vec<_>>();
+        let (guides, recent, favorite) = (self.guides, bytes(&self.recent_colors), bytes(&self.favorite_colors));
+        move |s| (s.editor_guides, s.editor_recent_colors, s.editor_favorite_colors) = (guides, recent, favorite)
+    }
+}
+
 /// The editor's own window: the editor, and the question when it's left with unsaved edits.
 pub(super) struct EditorWindow {
     pub(super) app: Entity<App>,
@@ -175,10 +192,7 @@ impl App {
     pub(super) fn put_editor(&mut self, mut ed: crate::editor::Editor, cx: &mut Context<Self>) {
         self.drop_editor(cx);
         let s = self.shared.settings();
-        let load = |v: &[[u8; 4]]| v.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect::<Vec<_>>();
-        ed.guides = s.editor_guides;
-        ed.recent_colors = load(&s.editor_recent_colors);
-        ed.favorite_colors = load(&s.editor_favorite_colors);
+        ed.set_choices(&s);
         let ed = cx.new(|_| ed);
         cx.subscribe(&ed, |app, ed, out, cx| {
             app.editor_says(&ed, out, cx);
@@ -307,16 +321,8 @@ impl App {
         use crate::editor::Outcome;
         match out {
             Outcome::Remember => {
-                let (guides, recent, favorite) = {
-                    let e = ed.read(cx);
-                    let bytes = |v: &[Color32]| v.iter().map(|c| c.to_srgba_unmultiplied()).collect::<Vec<_>>();
-                    (e.guides, bytes(&e.recent_colors), bytes(&e.favorite_colors))
-                };
-                self.edit(cx, |s| {
-                    s.editor_guides = guides;
-                    s.editor_recent_colors = recent;
-                    s.editor_favorite_colors = favorite;
-                });
+                let choices = ed.read(cx).choices();
+                self.edit(cx, choices);
             }
             // Closing with edits that aren't saved: asked first.
             Outcome::Close if ed.read(cx).at_stake() => self.ask_leave(Leave::Close),
