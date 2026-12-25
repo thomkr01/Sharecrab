@@ -3020,7 +3020,7 @@ impl RenderOnce for Field {
             })
             .on_mouse_down(MouseButton::Left, down)
             .on_scroll(wheel)
-            .child(FieldText { st, hint: self.hint, rows: self.rows })
+            .child(FieldText { st, hint: self.hint, rows: self.rows, bare: self.bare })
             .tip(self.tip)
     }
 }
@@ -3339,6 +3339,12 @@ struct FieldText {
     st: Entity<FieldState>,
     hint: SharedString,
     rows: Option<(usize, usize)>,
+    bare: bool,
+}
+
+/// The colour around the cursor in text that is typed straight on a picture: one of the two shows on it.
+fn caret_edge(caret: Color32) -> Color32 {
+    if contrast(caret, Color32::BLACK) > contrast(caret, Color32::WHITE) { Color32::BLACK } else { Color32::WHITE }
 }
 
 fn lay_out(t: &str, marked: Option<Range<usize>>, wide: Option<Pixels>, window: &mut Window) -> Vec<(usize, Rc<WrappedLine>)> {
@@ -3476,7 +3482,11 @@ impl gpui::Element for FieldText {
                 y += tall;
             }
             if focused && !fixed {
-                window.paint_quad(gpui::fill(Bounds::new(o + caret, size(px(1.5), lh)), p.text));
+                let caret = Bounds::new(o + caret, size(px(1.5), lh));
+                if self.bare && !empty {
+                    window.paint_quad(gpui::fill(caret.extend(gpui::Edges { left: px(1.0), right: px(1.0), ..Default::default() }), caret_edge(p.text)));
+                }
+                window.paint_quad(gpui::fill(caret, p.text));
             }
         });
         // Dragging selects, also outside the box.
@@ -4186,6 +4196,19 @@ mod tests {
             assert!(Arc::ptr_eq(same.drawn(), &same.full) && same.fits(&room));
         }
         assert_eq!(Room::of(50.0, 50.0).smaller((9000, 3)), Some((50, 1)));
+    }
+
+    /// Whatever the picture's colour is there, the cursor or its edge stands out.
+    #[test]
+    fn the_cursor_shows_on_every_picture() {
+        for (dark, i) in [true, false].into_iter().flat_map(|dark| (0..themes().len()).map(move |i| (dark, i))) {
+            let caret = palette(dark, i).text;
+            for grey in 0..=255 {
+                let under = Color32::from_gray(grey);
+                let best = contrast(caret, under).max(contrast(caret_edge(caret), under));
+                assert!(best >= 3.0, "{} on {grey}: {best}", themes()[i].id);
+            }
+        }
     }
 
     /// Every theme can be read in both looks: text, small text, links, icons, buttons, what's chosen.
