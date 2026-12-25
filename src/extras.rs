@@ -127,8 +127,14 @@ pub const PACKED: &str = "Folder upload";
 pub fn zip_folder(dir: &Path) -> Result<PathBuf, String> {
     use std::io::Write;
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "folder".into());
-    let out = temp_dir().join(format!("{}.zip", crate::naming::sanitize(&name)));
-    let file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+    // (Another folder with this name can be on its way.)
+    let (out, file) = loop {
+        let out = crate::tasks::free_path(&temp_dir(), &crate::naming::sanitize(&name), "zip");
+        match std::fs::File::create_new(&out) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            made => break (out, made.map_err(|e| e.to_string())?),
+        }
+    };
     let mut zip = zip::ZipWriter::new(file);
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     fn walk(base: &Path, d: &Path, zip: &mut zip::ZipWriter<std::fs::File>, opts: zip::write::SimpleFileOptions, count: &mut usize) -> Result<(), String> {
@@ -163,6 +169,24 @@ mod tests {
     fn qr_round_trip() {
         let img = super::qr_image("https://example.com/a?b=c", 6).unwrap();
         assert_eq!(super::qr_read(&img), vec!["https://example.com/a?b=c".to_string()]);
+    }
+
+    #[test]
+    fn folders_with_the_same_name_have_their_own_packages() {
+        let all = std::env::temp_dir().join(format!("sharecrab-same-{}", crate::naming::random_u64()));
+        let name = format!("photos-{}", crate::naming::random_u64());
+        let packed = ["a", "b"].map(|of| {
+            let dir = all.join(of).join(&name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(of), of).unwrap();
+            super::zip_folder(&dir).unwrap()
+        });
+        for (zip, of) in packed.iter().zip(["a", "b"]) {
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(zip).unwrap()).unwrap();
+            assert!(zip.len() == 1 && zip.by_name(of).is_ok());
+        }
+        packed.iter().for_each(|p| std::fs::remove_file(p).unwrap());
+        std::fs::remove_dir_all(&all).unwrap();
     }
 
     /// Nobody would know of the package of a folder that couldn't be packed.

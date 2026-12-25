@@ -693,7 +693,7 @@ pub fn new_path(s: &Settings, info: &NameInfo, window_capture: bool, ext: &str) 
 }
 
 /// A file with this name, or with a number after it when that is taken.
-fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
+pub fn free_path(dir: &Path, base: &str, ext: &str) -> PathBuf {
     let mut path = dir.join(format!("{base}.{ext}"));
     let mut n = 1;
     while path.exists() {
