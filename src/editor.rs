@@ -1911,7 +1911,9 @@ impl Editor {
         let hidden = self.typing.is_none().then(|| gpui::ContentMask { bounds: gpui::Bounds::default() });
         let size = (self.style.size * self.view.1).max(12.0);
         let at = self.to_screen(*pos) + vec2(0.0, lift(window, t, size, (size * 1.3).round()));
-        let wide = ((t.chars().count() as f32 + 4.0) * size * 0.6).max(160.0).min((self.canvas.right() - at.x).max(40.0));
+        const HINT: &str = "Type, then Enter";
+        let shown = if t.is_empty() { HINT } else { t };
+        let wide = ((shown.chars().count() as f32 + 4.0) * size * 0.6).max(160.0).min((self.canvas.right() - at.x).max(40.0));
         let change = Self::set(cx, |e, t| {
             if let Some(i) = e.ready_text() {
                 e.edit_text(i);
@@ -1920,8 +1922,9 @@ impl Editor {
                 typing.1 = t;
             }
         });
-        let text = field(format!("editor-text-{}", self.typed), t.clone(), change).bare().focus(focus).width(wide).font_size(size).color(self.style.color).hint("Type, then Enter");
-        let text = div().w(px(wide)).occlude().bg(pal().field).child(text);
+        let text = field(format!("editor-text-{}", self.typed), t.clone(), change).bare().focus(focus).width(wide).font_size(size).color(self.style.color).hint(HINT);
+        // (The hint is read on it. Typed text shows as it will be, on the picture.)
+        let text = div().w(px(wide)).occlude().when(t.is_empty(), |d| d.bg(pal().field)).child(text);
         // Put there by hand: laid out with the rest, it would go to the nearest whole point.
         let put = move |_, window: &mut Window, cx: &mut App| {
             let mut text = text.into_any_element();
