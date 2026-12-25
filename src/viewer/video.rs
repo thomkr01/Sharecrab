@@ -351,6 +351,14 @@ impl Video {
             self.seek(to, play);
         }
     }
+    /// The editor closed: play as it is in the file. A time line that's still held is let go, as nothing else would.
+    pub(super) fn edited_no_more(&mut self, held: Option<Scrub>) {
+        self.view.levels = None;
+        if let Some(scrub) = held {
+            self.release(scrub);
+        }
+        self.again();
+    }
     /// Make the picture shown anew, and go on as it was. A video that ended stays at its end.
     pub(super) fn again(&mut self) {
         let playing = !self.stands_still();
@@ -652,6 +660,18 @@ mod tests {
             assert!(ended || v.paused);
             v.release(scrub);
             assert_eq!((v.offset, v.paused, v.ended), (2., paused, false));
+        }
+    }
+
+    /// Closing the editor while its time line is held leaves the video as it was too.
+    #[test]
+    fn a_held_video_goes_on_without_its_editor() {
+        for paused in [false, true] {
+            let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default(), None);
+            (v.paused, v.pictures, v.started) = (paused, 1, (!paused).then(Instant::now));
+            let scrub = v.hold(2.);
+            v.edited_no_more(Some(scrub));
+            assert_eq!((v.offset, v.paused), (2., paused));
         }
     }
 

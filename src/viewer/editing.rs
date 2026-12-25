@@ -288,8 +288,7 @@ impl Viewer {
     /// Leave the editor without saving: the video plays as it is in the file.
     pub(super) fn drop_edit(&mut self) {
         if let Media::Video(video) = &mut self.media {
-            video.view.levels = None;
-            video.again();
+            video.edited_no_more(self.scrub.take());
         }
         self.end_edit();
     }
