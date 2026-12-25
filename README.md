@@ -1,18 +1,19 @@
 <h1 align="center"><img src="docs/images/banner.svg" alt="Sharecrab: capture, edit and share your screen" width="100%"></h1>
 
 <p align="center">
-  Screenshots, screen recordings, GIFs and uploads for Windows, written in Rust.<br>
+  Screenshots, screen recordings, GIFs and uploads for Windows and Linux, written in Rust.<br>
   It can bring over an existing ShareX setup (settings, hotkeys, destinations and history).
 </p>
 
 <p align="center">
   <a href="https://github.com/thomkr01/Sharecrab/releases/latest/download/Sharecrab-Setup.exe"><img src="docs/images/download.svg" alt="Download for Windows" width="380"></a>
+  <a href="https://github.com/thomkr01/Sharecrab/releases/latest"><img src="docs/images/download-linux.svg" alt="Download for Linux" width="380"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/thomkr01/Sharecrab/releases/latest"><img src="https://img.shields.io/github/v/release/thomkr01/Sharecrab?style=for-the-badge&amp;label=version&amp;color=0b7c80" alt="Latest version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-2f5fe4?style=for-the-badge" alt="Licence: GPL-3.0"></a>
-  <a href="#install"><img src="https://img.shields.io/badge/platform-Windows_x64-7a4bea?style=for-the-badge" alt="Platform: Windows x64"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/platform-Windows_%7C_Linux_x64-7a4bea?style=for-the-badge" alt="Platform: Windows and Linux, x64"></a>
 </p>
 
 <p align="center">
@@ -30,6 +31,8 @@
 - **Choose your colours**: 21 themes, each with a dark and a light look.
 
 ## Install
+
+### Windows
 
 1. Download **Sharecrab-Setup.exe** (from this project's Releases page, or from a build's
    Artifacts on the Actions page).
@@ -59,12 +62,64 @@ certutil -hashfile Sharecrab-Setup.exe SHA256
 (or in PowerShell: `Get-FileHash Sharecrab-Setup.exe`). Sharecrab's own updater does this check by
 itself and never starts a download whose fingerprint doesn't match.
 
+### Linux
+
+1. Open the [latest release](https://github.com/thomkr01/Sharecrab/releases/latest). Under **Assets**, download
+   `sharecrab-<version>-linux-x86_64.tar.gz` and the `.sha256` file beside it.
+2. Open a terminal in the folder with the two files, and run these commands:
+
+   ```sh
+   sha256sum -c sharecrab-*-linux-x86_64.tar.gz.sha256
+   tar -xzf sharecrab-*-linux-x86_64.tar.gz
+   ./sharecrab-*-linux-x86_64/install.sh
+   ```
+
+3. Start Sharecrab from the menu of your programs.
+
+The first command must say **OK**. If it does not, delete the files and download them again.
+Keep only one version in the folder, because each command must find one file.
+
+The installer needs no password. It puts Sharecrab into your home folder, for you only: the program goes to
+`~/.local/bin`. You can then delete the downloaded files.
+
+Sharecrab needs a 64-bit PC (x86-64) and a system with glibc 2.35 or later, such as Ubuntu 22.04 or Debian 12.
+It also needs the libraries of PipeWire and xkbcommon. If the installer names a missing library, install it.
+
+On Ubuntu, Debian and Linux Mint:
+
+```sh
+sudo apt install libpipewire-0.3-0 libxkbcommon-x11-0
+```
+
+On Fedora:
+
+```sh
+sudo dnf install pipewire-libs libxkbcommon-x11
+```
+
+On Arch Linux:
+
+```sh
+sudo pacman -S --needed libpipewire libxkbcommon-x11
+```
+
+On openSUSE Tumbleweed:
+
+```sh
+sudo zypper install libpipewire-0_3-0 libxkbcommon-x11-0
+```
+
+Sharecrab finds new versions and installs them as you choose in **Settings**. It checks the SHA-256
+fingerprint of each download first. You can also run `install.sh` of a new version over the old one. Settings and
+pictures stay.
+
 ## Pictures and videos
 
 Turn on **Use the built-in viewer** in setup or Settings. The installed copy opens
 captures internally, registers Sharecrab Viewer in **Open with** and opens Windows
 Default Apps. Choose the file types you want to open on double-click, including
 .jpg, .jpeg and .png. Windows requires your confirmation for these choices.
+On Linux, the switch adds the viewer to **Open with** in your file manager, and you choose there what opens a file.
 
 Before registering, Sharecrab saves the previous app name for each extension when available.
 Turn the switch off to remove Sharecrab Viewer’s registration. Settings and the interactive
@@ -106,6 +161,7 @@ The GPUI viewer uses Rust decoders and needs no separate VLC or FFmpeg installat
 - Video files: MP4, M4V, MOV, MKV, 3GP, WebM, WMV, AVI, MPG, MPEG and M2TS. Sharecrab decodes
   H.264 up to 1280 x 720 in MP4 and Matroska files. For larger H.264 and for other video, such as
   HEVC, VP9, AV1 and WMV, it uses the decoders that Windows has. Some of these are free extensions in the Microsoft Store.
+  On Linux, Sharecrab decodes H.264, VP9 and AV1 itself. It cannot open other kinds of video there, such as HEVC.
   Protected content is unsupported. Seeking decodes from the key picture before the chosen time.
 
 ## Capturing
@@ -178,6 +234,8 @@ Click **Custom** to set each colour yourself. You can save your theme as a file 
 
 ## Uninstall
 
+### Windows
+
 **Settings › Apps › Sharecrab › Uninstall** (or run `Sharecrab.exe --uninstall`). When the
 editor, the viewer or a recording is still open, **Close and remove** closes it and asks about pictures and videos
 that aren't saved. The uninstaller puts back what Sharecrab changed in Windows:
@@ -194,9 +252,18 @@ Your pictures and recordings (in `Documents\Sharecrab`) are never deleted. The o
 Command line: `Sharecrab-Setup.exe --install --quiet` installs with the default choices;
 `Sharecrab.exe --uninstall --quiet` uninstalls without asking (keeping settings and history).
 
+### Linux
+
+Right-click the icon of Sharecrab in the menu of your programs and choose **Uninstall Sharecrab**, or run
+`~/.local/bin/sharecrab --uninstall`. Sharecrab asks first. Add `--yes` to uninstall without a question. Your
+pictures and recordings are never deleted. Settings and history stay too, unless you tick the box.
+
 ## Build
 
 Download the source ZIP from the release or check out the matching tag.
+
+### Windows
+
 Install stable Rust for Windows x64 MSVC, Visual Studio C++ Build Tools with
 Desktop development with C++, and the Windows SDK including fxc.exe and mt.exe.
 From the extracted folder in PowerShell, run the following commands.
@@ -221,9 +288,19 @@ No GitHub sign-in is needed. The second build packs `sharecrab.exe` into the set
 offers to install when its filename contains "setup" or it is launched with `--install`. For
 development, leave SHARECRAB_VERSION unset and Cargo uses 0.1.0. The manifest is generated by build.rs.
 
-### Linux without H.264
+### Linux
 
-A build for Linux has an encoder for H.264. Add `--no-default-features` to leave it out of the
+Install stable Rust. On Ubuntu 24.04 or later, install the other parts and build with these commands:
+
+```sh
+sudo apt install build-essential clang cmake pkg-config git libpipewire-0.3-dev libxkbcommon-x11-dev libfreetype-dev libfontconfig-dev
+export SHARECRAB_VERSION=0.5.0 SHARECRAB_REPO=thomkr01/Sharecrab
+cargo build --release --locked --bin sharecrab
+```
+
+The program is `target/release/sharecrab`.
+
+This build has an encoder for H.264. Add `--no-default-features` to leave it out of the
 program. Sharecrab then records and saves WebM files with VP9 and Opus.
 
 ### Optional playback tests
@@ -245,7 +322,7 @@ From the project root run `cargo test --bin sharecrab -- playback::tests --ignor
 
 Sharecrab sends nothing about you. It asks GitHub's public release list for a newer
 version once a day and keeps a local log in
-Documents\Sharecrab\Logs. Uploads go only where you choose.
+`Documents\Sharecrab\Logs`, on Linux in `~/.local/share/sharecrab/Logs`. Uploads go only where you choose.
 If you switch on the unofficial Imgur option and Imgur refuses an upload, that file goes to Catbox.
 
 ## Licence
