@@ -207,13 +207,17 @@ fn again(from: &Path, to: &Path, o: &Options, look: &mf::Look, kind: mf::Kind) -
     let _s = mf::Session::start()?;
     let end = if o.end > o.start { (o.end * S) as i64 } else { 0 };
     let t = mf::transcode(from, to, kind, o.width, (o.start * S) as i64, end, o.sound, &mf::Edit { look: look.clone(), ..Default::default() })?;
+    // (Its sound can last longer than its pictures. Encoders are only told how much they may use, which is
+    // often far more than they need.)
+    let long = mf::duration(to).map_or(t.length, |l| l.max(t.length));
+    let kbps = std::fs::metadata(to).map_or(t.kbps, |m| (m.len() as f64 * 80_000. / long.max(1) as f64).round() as u32);
     Ok(format!(
         "{} \u{00D7} {} at {} pictures a second, {:.1} s, {} kbps{}. Encoder: {}.",
         t.width,
         t.height,
         t.fps,
-        t.length as f64 / S,
-        t.kbps,
+        long as f64 / S,
+        kbps,
         if t.sound { ", with sound" } else { ", no sound" },
         t.encoder
     ))
@@ -384,6 +388,37 @@ mod tests {
                 assert!((is - long).abs() < 0.04, "{f:?} to {end}: {is} s");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A still picture needs much less than what the encoder may use.
+    #[test]
+    fn the_rate_is_that_of_the_file() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-rate-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("source").with_extension(crate::movie::RECORDED);
+        crate::rec_native::encode_still(&image::RgbaImage::from_pixel(640, 360, image::Rgba([30, 200, 20, 255])), &src, 4.0, 30, 4000).unwrap();
+        for format in [Format::USUAL, Format::Vp9] {
+            let to = dir.join(format!("made.{}", format.ext()));
+            let o = Options { format, quality: 2, width: 0, start: 0., end: 0., fps: 10., sound: false, ffmpeg: None };
+            let said = convert(&src, &to, &o, &Default::default()).unwrap();
+            let kbps: f64 = said.split(" kbps").next().unwrap().rsplit(' ').next().unwrap().parse().unwrap();
+            let real = std::fs::metadata(&to).unwrap().len() as f64 * 8. / 1000. / 4.;
+            assert!((kbps - real).abs() <= 1. + real / 50., "{format:?}: {real} kbps: {said}");
+        }
+        // Sound that goes on after the pictures counts too.
+        {
+            let _s = mf::Session::start().unwrap();
+            let wr = mf::Writer::new(&src, 320, 180, 30, 3000, 1).unwrap();
+            wr.write(&[90, 90, 90, 255].repeat(320 * 180), 0, 5_000_000).unwrap();
+            wr.write(&[60, 60, 60, 255].repeat(320 * 180), 5_000_000, 5_000_000).unwrap();
+            wr.write_audio(0, 0, &(0..48_000 * 4).flat_map(|k| [((k as f32 * 0.05).sin() * 8000.0) as i16; 2]).collect::<Vec<_>>()).unwrap();
+            wr.finish().unwrap();
+        }
+        let to = dir.join("sound").with_extension(Format::USUAL.ext());
+        let o = Options { format: Format::USUAL, quality: 2, width: 0, start: 0., end: 0., fps: 10., sound: true, ffmpeg: None };
+        let said = convert(&src, &to, &o, &Default::default()).unwrap();
+        assert!(said.contains(" 4.0 s"), "{said}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
