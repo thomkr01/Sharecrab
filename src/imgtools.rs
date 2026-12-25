@@ -1562,6 +1562,9 @@ pub(crate) mod viewer {
         (length - 0.05).max(0.)
     }
 
+    /// So many seconds before its time, sound goes to the speaker.
+    const EARLY: f64 = 0.12;
+
     struct Video {
         path: PathBuf,
         rx: Receiver<Message>,
@@ -1854,6 +1857,11 @@ pub(crate) mod viewer {
             }
             self.looked = (Instant::now(), long);
         }
+        /// While a picture is waited for, sound for `at` came: a picture that is shown before it would have come first.
+        /// So a video that begins with sound keeps that for Play.
+        fn has_no_picture_at(&self, at: f64) -> bool {
+            !self.ended && at > self.time() + EARLY
+        }
         fn tick(&mut self, window: &mut Window) {
             if let Some(card) = &self.view.card {
                 let now = crate::sys::card::current(window);
@@ -1935,6 +1943,12 @@ pub(crate) mod viewer {
                     }
                     if let Part::Sound(audio) = &output {
                         self.wake(audio);
+                        if self.has_no_picture_at(pts) {
+                            self.pending = Some((pts, output));
+                            self.waiting = false;
+                            self.status.clear();
+                            return;
+                        }
                     }
                     continue;
                 }
@@ -1954,7 +1968,7 @@ pub(crate) mod viewer {
                     self.status.clear();
                 }
                 let early = if matches!(output, Part::Sound(_)) {
-                    0.12
+                    EARLY
                 } else {
                     0.
                 };
@@ -3148,6 +3162,19 @@ pub(crate) mod viewer {
             v.release(scrub);
             assert_eq!((v.offset, v.paused, v.ended), (2., paused, false));
         }
+    }
+
+    /// Paused before a first picture that comes late, a video keeps the sound that is heard before it.
+    #[test]
+    fn a_pause_before_a_late_picture_keeps_the_sound() {
+        let mut v = Video::open("none.gif".into(), 5., &Room::default(), Arc::default(), None);
+        (v.opens, v.started) = (false, Some(Instant::now()));
+        v.play_pause();
+        assert!(v.waiting && v.paused);
+        // (Sound of the same moment can come before its picture.)
+        assert_eq!([5., 5.1, 5.3].map(|at| v.has_no_picture_at(at)), [false, false, true]);
+        v.ended = true;
+        assert!(!v.has_no_picture_at(5.3));
     }
 
     /// Paused and left alone, a video lets go of its decoder: it still shows its place, and plays on from it.
