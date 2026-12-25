@@ -254,7 +254,7 @@ async fn ask(
         accent: look.accent,
         font: look.font,
         help: look.help,
-        stays: false,
+        stays: None,
     });
     let ends = cx.update(|cx| {
         cx.observe(&shared, move |shared, cx| {

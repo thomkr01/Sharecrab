@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::{
     Help,
-    desk::{Rect, Spot},
+    desk::{Area, Rect, Spot},
     look,
     open::keyboard,
     picking::{Picking, step},
@@ -27,8 +27,8 @@ pub struct Shared {
     pub accent: u32,
     pub font: &'static str,
     pub help: Help,
-    /// The area is chosen and drawn on: the windows only show what is around it.
-    pub stays: bool,
+    /// This area is chosen and drawn on: the windows only show it, and then what is around it.
+    pub stays: Option<Area>,
 }
 
 impl Shared {
@@ -135,8 +135,15 @@ impl Pane {
 
     fn scenes(&self, window: &Window, cx: &App) -> Vec<Scene> {
         let shared = self.shared.read(cx);
-        if shared.stays {
-            return vec![Scene::default(); self.parts.len()];
+        if let Some(area) = shared.stays {
+            // Bright until what is over it shows it.
+            let desk = &shared.picking.desk;
+            let shown = |part: &Part| desk.on_screen(area, part.screen).map(|_| desk.area_from(area, part.screen));
+            let scene = |part| Scene {
+                chosen: self.over.is_none().then(|| shown(part)).flatten(),
+                ..Scene::default()
+            };
+            return self.parts.iter().map(scene).collect();
         }
         let one = |part: &Part| {
             let scene = scene(&shared.picking, part.screen, part.scale(window), |spot| {
@@ -162,7 +169,7 @@ impl Render for Pane {
         let (scenes, parts) = (self.shown.clone(), self.parts.clone());
         let shared = self.shared.clone();
         let keys = self.shared.clone();
-        let stays = shared.read(cx).stays;
+        let stays = shared.read(cx).stays.is_some();
         let pane = cx.entity();
         div()
             .size_full()

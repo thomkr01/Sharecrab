@@ -41,7 +41,7 @@ impl Open {
         };
         self.panes.keep_only(window, cx);
         let (part, screens, frame) = self.shared.update(cx, |shared, cx| {
-            shared.stays = true;
+            shared.stays = Some(area);
             cx.notify();
             let inside = |part: Rect| Rect {
                 x: part.x - all.part.x,
