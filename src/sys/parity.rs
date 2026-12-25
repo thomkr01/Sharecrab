@@ -89,7 +89,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("testimage.rs", 21, "measures the capture of Windows"),
     ("textindex.rs", 2, "the uninstaller of Windows, and files that are kept only online"),
     ("textread.rs", 3, "reads what the person sees, where Windows' text reader isn't"),
-    ("toolpage.rs", 1, "the video converter makes no WMV on Linux"),
+    ("toolpage/table.rs", 1, "the video converter makes no WMV on Linux"),
     ("ui.rs", 10, "how the first window opens, also behind the shutter, and the comparison with ShareX"),
     ("ui/capture_review.rs", 5, "how the window that asks after a capture gives its answer"),
     ("ui/dialogs/pins.rs", 2, "the menu of a pinned picture is a menu of Windows, or Sharecrab's own with the same lines"),
@@ -207,7 +207,7 @@ fn shared_texts_name_no_system() {
         "Instead of Windows' Snipping Tool",
         "For Print Screen and other hotkeys without Ctrl or Alt, when Task Manager",
     ];
-    let of_a_page = |name: &str| name.starts_with("ui/") || ["ui.rs", "toolpage.rs", "overlays.rs", "traymenu.rs", "actions.rs"].contains(&name);
+    let of_a_page = |name: &str| name.starts_with("ui/") || name.starts_with("toolpage/") || ["ui.rs", "toolpage.rs", "overlays.rs", "traymenu.rs", "actions.rs"].contains(&name);
     let mut named = Vec::new();
     for (name, text) in sources().into_iter().filter(|(name, _)| of_a_page(name)) {
         for text in text.lines().flat_map(texts) {
