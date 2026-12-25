@@ -76,7 +76,7 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
             let f = *first.get_or_insert(t);
             last = t - f;
             // (Writing them is the other half.)
-            look.saved(t, 2 * long);
+            look.saved(last, 2 * (long - f).max(1));
             if let Err(e) = each(img, last) {
                 err = Some(e);
                 return false;
