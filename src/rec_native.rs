@@ -2017,15 +2017,15 @@ pub(crate) mod mf {
         REORDER.set(true);
         let writer = Writer::with(Target::File(&file), 128, 72, 30, 2000, None, 0, OURS).unwrap();
         REORDER.set(false);
-        for n in 0..90i64 {
+        for n in 0..150i64 {
             let shade = 20 + (n % 20 * 10) as u8;
             writer.write(&[shade, shade, shade, 255].repeat(128 * 72), n * 333_333, 333_333).unwrap();
         }
         writer.finish().unwrap();
-        // (There is a key picture each second. The one of 2 s is shown at 8 s now.)
-        crate::testvideos::stands_before(&file, 60, 6.);
+        // (There is a key picture each second, or each third one. The one of 3 s is shown at 9 s now.)
+        crate::testvideos::stands_before(&file, 90, 6.);
         let copy = file.with_extension("copy.mp4");
-        let length = remux(&file, &copy, 81_000_000, 85_000_000).unwrap();
+        let length = remux(&file, &copy, 91_000_000, 95_000_000).unwrap();
         let mut times = Vec::new();
         decode_from(&copy, 0, |_, _, _, t| {
             times.push(t);

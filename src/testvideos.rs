@@ -363,6 +363,10 @@ pub fn stands_before(file: &Path, first: u32, later: f64) {
     let be = |at: usize| u32::from_be_bytes(d[at..at + 4].try_into().unwrap());
     let (table, video) = (find(b"ctts"), d.windows(4).position(|w| w == b"vide").unwrap());
     let head = d[..video].windows(4).rposition(|w| w == b"mdhd").unwrap() + 4;
+    // (The file says how long it is, and Windows goes to no time past that.)
+    let movie = find(b"mvhd");
+    let (scale, long) = if d[movie] == 1 { (movie + 20, movie + 28) } else { (movie + 12, movie + 16) };
+    let longer = be(long) + (later * f64::from(be(scale))) as u32;
     let later = (later * f64::from(be(head + if d[head] == 1 { 20 } else { 12 }))) as u32;
     let mut number = 0;
     for run in 0..be(table + 4) as usize {
@@ -374,6 +378,7 @@ pub fn stands_before(file: &Path, first: u32, later: f64) {
         }
         number += count;
     }
+    d[long..long + 4].copy_from_slice(&longer.to_be_bytes());
     std::fs::write(file, d).unwrap();
 }
 
