@@ -368,6 +368,10 @@ impl App {
                     app.open_editor_file(&p, cx);
                     if let Some(ed) = &app.editor {
                         ed.update(cx, |ed, _| ed.preview_drawing());
+                        // (Its colours too, as the editor takes them from there.)
+                        if let Ok(mut s) = app.shared.settings.lock() {
+                            ed.read(cx).choices()(&mut s);
+                        }
                     }
                     if w == "editor-colors" {
                         crate::colorpick::PREVIEW_OPEN.store(true, std::sync::atomic::Ordering::Relaxed);

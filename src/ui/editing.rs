@@ -13,6 +13,14 @@ impl crate::editor::Editor {
         self.favorite_colors = load(&s.editor_favorite_colors);
     }
 
+    /// The settings can change while a picture is open: the model is chosen, or a colour is kept in
+    /// another place.
+    fn follow(&mut self, s: &Settings) {
+        let model = s.bg_model.trim();
+        self.bg_model = (!model.is_empty()).then(|| (PathBuf::from(model), s.bg_gpu));
+        self.set_choices(s);
+    }
+
     /// Puts them into the settings.
     pub(crate) fn choices(&self) -> impl FnOnce(&mut Settings) + 'static {
         let bytes = |v: &[Color32]| v.iter().map(|c| c.to_srgba_unmultiplied()).collect::<Vec<_>>();
@@ -312,9 +320,8 @@ impl App {
                 .child(btn("Open a picture…").click(open))
                 .into_any_element();
         };
-        // The model can be chosen while a picture is open.
         let s = self.shared.settings();
-        ed.update(cx, |ed, _| ed.bg_model = (!s.bg_model.trim().is_empty()).then(|| (PathBuf::from(s.bg_model.trim()), s.bg_gpu)));
+        ed.update(cx, |ed, _| ed.follow(&s));
         let title = ed.read(cx).title();
         div().flex().flex_col().size_full().min_h_0().gap(px(SPACE_XS)).child(weak(title).flex_none()).child(div().flex_1().min_h_0().w_full().child(ed)).into_any_element()
     }
@@ -662,5 +669,27 @@ impl App {
         self.keep_window(&item);
         self.items.insert(0, item.clone());
         Ok((item, says))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::Editor;
+
+    /// A colour kept while drawing on the screen stays when the editor that was open before keeps something.
+    #[test]
+    fn an_open_editor_loses_no_kept_colour() {
+        let mut s = Settings::default();
+        let mut open = Editor::new(image::RgbaImage::new(1, 1), None, None);
+        open.follow(&s);
+        let mut other = Editor::new(image::RgbaImage::new(1, 1), None, None);
+        other.set_choices(&s);
+        other.favorite_colors.push(Color32::from_rgb(1, 2, 3));
+        other.choices()(&mut s);
+        open.follow(&s);
+        open.guides = !open.guides;
+        open.choices()(&mut s);
+        assert_eq!(s.editor_favorite_colors, [[1, 2, 3, 255]]);
     }
 }
