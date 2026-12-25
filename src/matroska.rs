@@ -29,24 +29,6 @@ pub fn real(id: u32, v: f64) -> Vec<u8> {
     el(id, &v.to_be_bytes())
 }
 
-/// The kind of file a part of this one is saved as without encoding again: an MP4, or an MKV or WebM as
-/// it is when it holds what the system doesn't copy into an MP4.
-pub fn part_ext(path: &Path) -> &'static str {
-    let Some(tracks) = first(path, &[], |id, _| id == TRACKS, 64 << 20) else { return "mp4" };
-    let in_mp4 = |t: &[u8]| {
-        let codec = inside(t, 0x86).unwrap_or_default();
-        match uint(t, 0x83) {
-            Some(1 | 2) => crate::rec_native::mf::copies(codec),
-            _ => true,
-        }
-    };
-    if elements(&tracks).filter(|e| e.0 == 0xAE).all(|e| in_mp4(e.1)) {
-        return "mp4";
-    }
-    let webm = first(path, &[], |id, _| id == HEADER, 4096).is_some_and(|h| inside(&h, 0x4282).is_some_and(|kind| kind.starts_with(b"webm")));
-    if webm { "webm" } else { "mkv" }
-}
-
 /// How long a file is in seconds, when it says. Otherwise, or when it was cut off, it's read to its last picture.
 pub fn length(path: &Path) -> Option<f64> {
     let mut blocks = Blocks::open(path)?;
@@ -434,7 +416,7 @@ mod tests {
             let clusters: Vec<u8> = (0..5).flat_map(|n| size(el(CLUSTER, &second(n)))).collect();
             let whole = [el(HEADER, &el(0x4282, b"webm")), size(el(SEGMENT, &[info, tracks.clone(), clusters].concat()))].concat();
             std::fs::write(&file, &whole).unwrap();
-            assert_eq!((part_ext(&file), length(&file)), ("webm", Some(5.)));
+            assert_eq!((crate::vidtools::part_ext(&file), length(&file)), ("webm", Some(5.)));
             assert_eq!(copy(&file, &to, 1.5, 3.5), Ok(3.2));
             let (from, made) = (all(&file), all(&to));
             // The picture at 3.8 s stays, as that at 3.2 and 3.4 s need it.

@@ -1,10 +1,10 @@
 //! Makes a video of another one: a part of it, smaller, of another kind.
 
 use super::mf::{Edit, Kind, Setup, Shown, Transcoded, Writer, EDGE, OURS};
-use crate::movie::begins;
-use crate::vidtools::has_room;
 use super::reader::{Next, Picture, Reader};
 use crate::audio::{Chunk, Mixer, RATE};
+use crate::movie::begins;
+use crate::vidtools::has_room;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::rc::Rc;
@@ -291,7 +291,7 @@ mod tests {
                     made.push((start, true, export(from, format, true, &edit).unwrap()));
                 }
                 // (A copy begins with a key picture.)
-                let to = crate::testvideos::temp("trimmed").with_extension(crate::matroska::part_ext(from));
+                let to = crate::testvideos::temp("trimmed").with_extension(crate::vidtools::part_ext(from));
                 trim(from, &to, start, end).unwrap();
                 made.push((0., false, to));
                 for (start, edited, to) in made {

@@ -187,7 +187,7 @@ impl ToolPage {
         if file.is_dir() {
             return file.display().to_string();
         }
-        let (bytes, size, _) = *self.known.entry(file.to_path_buf()).or_insert_with(|| (std::fs::metadata(file).map(|m| m.len()).unwrap_or(0), it::size(file), crate::matroska::part_ext(file)));
+        let (bytes, size, _) = *self.known.entry(file.to_path_buf()).or_insert_with(|| (std::fs::metadata(file).map(|m| m.len()).unwrap_or(0), it::size(file), crate::vidtools::part_ext(file)));
         let video = thumbs.facts(&file.to_string_lossy());
         let size = video.map(|v| (v.width, v.height)).or(size);
         let parts = [video.filter(|v| v.seconds > 0.0).map(|v| v.length()), size.map(|(w, h)| format!("{w} \u{00D7} {h}")), Some(human_size(bytes))];

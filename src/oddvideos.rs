@@ -239,7 +239,7 @@ fn a_part_with_vp9_is_copied() {
     let opus = made(&said, convert::Format::Vp9, 0);
     for (from, sounds, ext) in [(&webm, 0, "webm"), (&said, 1, "mkv"), (&unsaid, 1, "mkv"), (&opus, 1, "webm")] {
         let what = from.display();
-        assert_eq!(crate::matroska::part_ext(from), ext);
+        assert_eq!(crate::vidtools::part_ext(from), ext);
         let to = file.with_extension(format!("copy.{ext}"));
         vidtools::trim(from, &to, 4.4, 4.8).unwrap();
         let (long, heard, _) = mf::facts(&to).unwrap();

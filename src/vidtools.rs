@@ -9,6 +9,25 @@ use std::path::Path;
 
 const S: f64 = 10_000_000.0;
 
+/// The kind of file a part of this one is saved as without encoding again: an MP4, or an MKV or WebM as
+/// it is when it holds what the system doesn't copy into an MP4.
+pub fn part_ext(path: &Path) -> &'static str {
+    use crate::marks::{elements, first, inside, uint, HEADER, TRACKS};
+    let Some(tracks) = first(path, &[], |id, _| id == TRACKS, 64 << 20) else { return "mp4" };
+    let in_mp4 = |t: &[u8]| {
+        let codec = inside(t, 0x86).unwrap_or_default();
+        match uint(t, 0x83) {
+            Some(1 | 2) => mf::copies(codec),
+            _ => true,
+        }
+    };
+    if elements(&tracks).filter(|e| e.0 == 0xAE).all(|e| in_mp4(e.1)) {
+        return "mp4";
+    }
+    let webm = first(path, &[], |id, _| id == HEADER, 4096).is_some_and(|h| inside(&h, 0x4282).is_some_and(|kind| kind.starts_with(b"webm")));
+    if webm { "webm" } else { "mkv" }
+}
+
 /// Says it before the work begins when a video made of `from` has no room: where it's made (`to`), or
 /// beside `from`, where it goes then. `part` is how much of `from` it's made of (1 = all), and `most` how many
 /// bytes it can take when that's known.
@@ -21,10 +40,10 @@ pub fn has_room(from: &Path, to: &Path, part: f64, most: Option<u64>) -> Result<
 }
 
 /// Keep `start`..`end` seconds of a video (0 = to the end).
-/// (The new file is of the kind that `matroska::part_ext` says.)
+/// (The new file is of the kind that `part_ext` says.)
 pub fn trim(from: &Path, to: &Path, start: f64, end: f64) -> Result<String, String> {
     let said = |length: f64| format!("Copied without encoding again: no quality lost, sound kept. It's {length:.1} s long and starts at the key picture at or just before {start:.1} s.");
-    if crate::matroska::part_ext(from) != "mp4" {
+    if part_ext(from) != "mp4" {
         let all = crate::matroska::length(from).unwrap_or(0.).max(0.001);
         has_room(from, to, (if end > start { end.min(all) } else { all } - start) / all, None)?;
         return crate::matroska::copy(from, to, start, end).map(said);

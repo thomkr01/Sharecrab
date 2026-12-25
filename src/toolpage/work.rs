@@ -71,7 +71,7 @@ impl Job {
         let Saves::One(what, ending) = self.tool.facts().saves else { return Err("this tool saves no single file".into()) };
         let ext = match ending {
             Ending::Always(ext) => ext,
-            Ending::Part => crate::matroska::part_ext(first),
+            Ending::Part => crate::vidtools::part_ext(first),
             Ending::Chosen(ext) => ext(&self.with),
         };
         Ok((first, what, ext))

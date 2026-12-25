@@ -213,7 +213,7 @@ fn in_decoding_order(t: &mut Track) {
 #[cfg(test)]
 mod tests {
     use crate::testvideos::*;
-    use crate::{matroska, vidtools};
+    use crate::vidtools;
 
     /// What isn't copied into an MP4 here stays in an MKV, with all its tracks.
     #[test]
@@ -236,7 +236,7 @@ mod tests {
             tracks.extend((0..sounds).map(|_| mp3()));
             let from = file.with_extension("mkv");
             mkv(&from, &tracks);
-            assert_eq!(matroska::part_ext(&from), ext, "{sounds}");
+            assert_eq!(vidtools::part_ext(&from), ext, "{sounds}");
             let to = file.with_extension(format!("part.{ext}"));
             vidtools::trim(&from, &to, 1., 2.).unwrap();
             let (long, heard, _) = super::super::mf::facts(&to).unwrap();
