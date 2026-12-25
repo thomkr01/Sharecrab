@@ -36,7 +36,7 @@ pub fn of_window(seen: &Seen, place: Place, pointer: Pointer) -> Result<Option<F
                 ..place
             };
             // One that is see-through belongs to what is behind it.
-            if alone::picture(&seen.id, place, false)?.is_none() {
+            if alone::picture(seen, place, false)?.is_none() {
                 return Ok(None);
             }
             let Some((film, at)) = x11::of_window(&seen.id, pointer.drawn)? else {

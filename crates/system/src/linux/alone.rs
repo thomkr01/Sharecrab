@@ -12,7 +12,7 @@ use x11rb::protocol::{
 use x11rb::rust_connection::RustConnection;
 
 use super::{Session, film, gnome, pixels, session, windows::Desktop, x11};
-use crate::Place;
+use crate::{Place, Seen};
 
 /// How far from a corner a window can be round, for each dot of an inch that the scale has.
 const ROUND: f64 = 24.;
@@ -26,27 +26,23 @@ pub fn can() -> bool {
     }
 }
 
-/// The part of the window with this id that lies at `place`, on Wayland all of it, with the pointer
-/// if `pointer`. `None`: the desktop has no picture of it alone, or the window is see-through and belongs
+/// The part of the window that lies at `place`, on Wayland all of it, with the pointer if `pointer`. `None`: the desktop has no picture of it alone, or the window is see-through and belongs
 /// to what is behind it.
-pub fn picture(id: &str, place: Place, pointer: bool) -> Result<Option<RgbaImage>> {
+pub fn picture(seen: &Seen, place: Place, pointer: bool) -> Result<Option<RgbaImage>> {
     if session() == Some(Session::Wayland) {
-        let Some(mut picture) = film::of_window_once(id, pointer)? else {
+        let Some(mut picture) = film::of_window_once(&seen.id, pointer)? else {
             return Ok(None);
         };
         if gnome::is_on() {
-            // (The film can be finer than the units of the desktop.)
-            let scale = f64::from(picture.width()) / f64::from(place.width.max(1));
-            // GNOME makes the edges soft when it draws the window finer than its program did.
-            let soft = if scale > 1. { 2 } else { 0 };
-            if !only_round(&picture, (ROUND * scale.max(1.)) as u32, soft) {
+            let (round, soft) = limits(picture.width(), seen.place);
+            if !only_round(&picture, round, soft) {
                 return Ok(None);
             }
             pixels::whole(&mut picture);
         }
         return Ok(Some(picture));
     }
-    let Some((connection, frame)) = kept(id)? else {
+    let Some((connection, frame)) = kept(&seen.id)? else {
         return Ok(None);
     };
     let (kept, whole_place) = name(&connection, frame)?;
@@ -130,6 +126,16 @@ fn clip(at: i32, length: u16, all: u32) -> std::ops::Range<usize> {
     at.clamp(0, end) as usize..end as usize
 }
 
+/// How far from a corner the film of a window at this place, in the desktop's units, can be see-through,
+/// and how many rows of dots along its edges.
+fn limits(width: u32, place: Place) -> (u32, u32) {
+    // (The film can be finer than the units.)
+    let scale = f64::from(width) / f64::from(place.width.max(1));
+    // GNOME makes the edges soft when it draws the window finer than its program did.
+    let soft = if scale > 1. { 2 } else { 0 };
+    ((ROUND * scale.max(1.)) as u32, soft)
+}
+
 /// Whether at most the corners are see-through, and this many `soft` rows of dots along the edges.
 fn only_round(picture: &RgbaImage, round: u32, soft: u32) -> bool {
     let (width, height) = picture.dimensions();
@@ -158,6 +164,18 @@ mod tests {
         assert!(only_round(&picture, 10, 1));
         picture.put_pixel(50, 1, Rgba([10, 20, 30, 200]));
         assert!(!only_round(&picture, 10, 1));
+    }
+
+    #[test]
+    fn a_finer_film_has_larger_corners() {
+        let place = Place {
+            x: 50,
+            y: 40,
+            width: 600,
+            height: 400,
+        };
+        assert_eq!(limits(600, place), (24, 0));
+        assert_eq!(limits(1200, place), (48, 2));
     }
 
     #[test]

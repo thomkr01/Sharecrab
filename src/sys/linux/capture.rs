@@ -239,7 +239,7 @@ pub fn chosen_window(cursor: bool) -> Result<RgbaImage, sharecrab_linux::Error> 
 pub fn window_alone(window: sharecrab_linux::Seen, area: Rect, cursor: bool) -> Option<Box<dyn FnOnce() -> Option<RgbaImage> + Send>> {
     shows_alone().then(|| {
         let place = Place { x: area.x, y: area.y, width: area.w as u32, height: area.h as u32 };
-        let picture = move || alone::picture(&window.id, place, cursor).inspect_err(|e| crate::applog::line(&format!("Error: no picture of a window by itself: {e:#}"))).ok().flatten();
+        let picture = move || alone::picture(&window, place, cursor).inspect_err(|e| crate::applog::line(&format!("Error: no picture of a window by itself: {e:#}"))).ok().flatten();
         Box::new(picture) as _
     })
 }
