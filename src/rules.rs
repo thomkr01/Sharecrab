@@ -113,9 +113,11 @@ fn uses() -> BTreeMap<String, BTreeSet<String>> {
     let module = |file: &str| file.split('/').next().unwrap_or(file).trim_end_matches(".rs").to_string();
     // (Another attribute can stand between the two.)
     let of_tests: Vec<&str> = include_str!("main.rs").split("#[cfg(test)]").skip(1).filter_map(|m| m.lines().find_map(|l| l.strip_prefix("mod "))?.strip_suffix(';')).collect();
-    let sources: Vec<_> = every_source().into_iter().filter(|(name, _)| name != "main.rs" && !of_tests.contains(&module(name).as_str())).collect();
+    let sources: Vec<_> = every_source().into_iter().filter(|(name, _)| name != "main.rs" && !name.ends_with("/tests.rs") && !of_tests.contains(&module(name).as_str())).collect();
     let known: BTreeSet<String> = sources.iter().map(|(name, _)| module(name)).collect();
     let of_sys: BTreeSet<String> = sources.iter().filter_map(|(name, _)| name.strip_prefix("sys/")?.split_once('/').map(|(_, file)| module(file))).collect();
+    // The other short names that main.rs gives: `use vidtools::playback;` makes `crate::playback`.
+    let short: BTreeMap<&str, &str> = include_str!("main.rs").lines().filter_map(|l| l.strip_prefix("use ")?.strip_suffix(';')?.split_once("::")).map(|(from, name)| (name, from)).collect();
     let mut uses: BTreeMap<String, BTreeSet<String>> = known.iter().map(|m| (m.clone(), BTreeSet::new())).collect();
     for (name, text) in &sources {
         let own = module(name);
@@ -125,6 +127,7 @@ fn uses() -> BTreeMap<String, BTreeSet<String>> {
             let parts: Vec<&str> = if inside.len() < after.len() { inside.split([',', '{', '}']).collect() } else { vec![inside] };
             for part in parts {
                 let word: String = part.trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                let word = short.get(word.as_str()).filter(|from| known.contains(**from) || of_sys.contains(**from)).map_or(word, |from| from.to_string());
                 let to = if known.contains(&word) { word } else if of_sys.contains(&word) { "sys".into() } else { continue };
                 if to != own {
                     uses.get_mut(&own).unwrap().insert(to);
