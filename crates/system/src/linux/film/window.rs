@@ -116,6 +116,9 @@ pub fn chosen(pointer: bool, called_off: &AtomicBool) -> Result<Filmed> {
 pub(super) const SOLID: u8 = 128;
 /// No shadow is wider, on a screen with a scale of 2.
 const WIDEST_SHADOW: i32 = 200;
+/// Nor is the line that GTK draws around a window, which can be far more solid than the shadow, on a
+/// screen with a scale of 3.
+const WIDEST_LINE: u32 = 3;
 
 /// The part of the picture that the window fills, without the shadow that its program draws around it.
 fn without_shadow(picture: &RgbaImage) -> Place {
@@ -139,9 +142,33 @@ fn without_shadow(picture: &RgbaImage) -> Place {
     ];
     // Wider ones are a part of the window that is see-through itself.
     if margins.iter().all(|margin| *margin <= WIDEST_SHADOW) {
-        solid
+        without_line(picture, solid)
     } else {
         all
+    }
+}
+
+/// The part without the line around it. A window that is see-through itself is so up to its edge, but the
+/// line is less solid than what follows it.
+fn without_line(picture: &RgbaImage, part: Place) -> Place {
+    let Place { width, height, .. } = part;
+    let (left, top) = (part.x as u32, part.y as u32);
+    let dot = |x: u32, y: u32| picture.get_pixel(left + x, top + y)[3];
+    let row = |y: u32| (0..width).map(|x| dot(x, y)).max();
+    let column = |x: u32| (0..height).map(|y| dot(x, y)).max();
+    // How many lines come before the most solid one.
+    let before = |solid: &dyn Fn(u32) -> Option<u8>, all: u32| {
+        let lines = 0..all.min(WIDEST_LINE + 1);
+        lines.rev().max_by_key(|line| solid(*line)).unwrap_or(0)
+    };
+    let (from_left, from_top) = (before(&column, width), before(&row, height));
+    let from_right = before(&|x| column(width - 1 - x), width);
+    let from_bottom = before(&|y| row(height - 1 - y), height);
+    Place {
+        x: part.x + from_left as i32,
+        y: part.y + from_top as i32,
+        width: width.saturating_sub(from_left + from_right).max(1),
+        height: height.saturating_sub(from_top + from_bottom).max(1),
     }
 }
 
@@ -361,6 +388,32 @@ mod tests {
             dot[3] = 255;
         }
         assert_eq!(of(without_shadow(&clear)), (0, 0, 600, 400));
+    }
+
+    #[test]
+    fn the_line_around_a_window_is_not_the_window() {
+        use image::Rgba;
+        // As GTK draws it: a shadow, then a line of two dots, then the window.
+        let window = |line: u8, inside: u8| {
+            RgbaImage::from_fn(600, 400, |x, y| {
+                let within = |by: u32| (by..600 - by).contains(&x) && (by..400 - by).contains(&y);
+                let solid = match () {
+                    () if within(50) => inside,
+                    () if within(48) => line,
+                    () => 90,
+                };
+                Rgba([9, 9, 9, solid])
+            })
+        };
+        let of = |picture| {
+            let place = without_shadow(&picture);
+            (place.x, place.y, place.width, place.height)
+        };
+        assert_eq!(of(window(137, 255)), (50, 50, 500, 300));
+        assert_eq!(of(window(217, 255)), (50, 50, 500, 300));
+        // Without a line, also when it is see-through.
+        assert_eq!(of(window(90, 200)), (50, 50, 500, 300));
+        assert_eq!(of(window(200, 200)), (48, 48, 504, 304));
     }
 
     #[test]
