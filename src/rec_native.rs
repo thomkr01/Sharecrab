@@ -1973,6 +1973,42 @@ pub(crate) mod mf {
         assert!(seen.len() == 8 && seen.iter().zip(times).all(|(a, b)| a.abs_diff(b) < 10_000), "{seen:?}");
     }
 
+    /// A piece that starts between two key pictures begins at the one before, and so does its sound.
+    #[test]
+    fn a_trim_keeps_the_sound_of_its_start() {
+        let _s = Session::start().unwrap();
+        let file = std::env::temp_dir().join(format!("sharecrab-trim-sound-{}.mp4", crate::naming::random_u64()));
+        let writer = Writer::with(Target::File(&file), 320, 240, 30, 4000, None, 1, OURS).unwrap();
+        // Sound in every second second, and a key picture every three.
+        for n in 0..150i64 {
+            let mut p = vec![20 + (n % 20) as u8 * 11; 320 * 240 * 4];
+            p.chunks_mut(320 * 4).for_each(|row| row[320 * 2..].fill(20 + (n / 20) as u8 * 15));
+            writer.write(&p, n * 333_333, 333_333).unwrap();
+            let v: i16 = if n / 30 % 2 == 1 { 16_000 } else { 0 };
+            let tone: Vec<i16> = (0..1600).flat_map(|k| [if k / 24 % 2 == 0 { v } else { -v }; 2]).collect();
+            writer.write_audio(0, n as u64 * 1600, &tone).unwrap();
+        }
+        writer.finish().unwrap();
+        let copy = file.with_extension("copy.mp4");
+        remux(&file, &copy, 25_000_000, i64::MAX).unwrap();
+        let (mut quiet, mut onset) = (false, None);
+        crate::playback::play(&copy, 0.0, |t, out| {
+            if let crate::playback::Output::Sound(a) = out {
+                for (k, v) in a.samples.iter().step_by(2).enumerate() {
+                    if onset.is_none() && quiet && v.unsigned_abs() > 8000 {
+                        onset = Some(t + k as f64 / 48_000.0);
+                    }
+                    quiet |= v.unsigned_abs() < 100;
+                }
+            }
+            true
+        })
+        .unwrap();
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&copy);
+        assert!(onset.is_some_and(|t| (t - 1.0).abs() < 0.1), "{onset:?}");
+    }
+
     /// A trim without encoding keeps every picture, also where they're stored out of order: by
     /// Sharecrab's own writer, and by Windows' encoder on the processor with two B-pictures.
     #[test]
@@ -2157,8 +2193,21 @@ pub(crate) mod mf {
                 if went.is_err() && !cannot_jump(&reader, start + late) {
                     return Err(e(went.unwrap_err()));
                 }
-                if went.is_err() || parts.is_some_and(|p| went.is_ok_and(|w| w < p.filled(start + late, &[]))) {
+                if went.is_err() || parts.as_ref().is_some_and(|p| went.as_ref().is_ok_and(|w| *w < p.filled(start + late, &[]))) {
                     base = Some(key_before(from, picture, start + late).map_err(e)? - late);
+                } else {
+                    // The pictures come from the key picture before, but the sound can come from a later place.
+                    // So the jump goes to that picture itself.
+                    let mut plain = None;
+                    MFCreateAttributes(&mut plain, 0).map_err(e)?;
+                    let lands = plain.map(|a| crate::reading::Reader::open(from, &a).and_then(|r| r.lands(picture, start + late)));
+                    if let Some(Ok((key, Some(_)))) = lands {
+                        if key < start + late {
+                            crate::reading::go(&reader, from, parts.as_ref(), key).map_err(e)?;
+                            // (A file in parts, or a time that's rounded, can lead further back.)
+                            base = Some(key - late);
+                        }
+                    }
                 }
             }
             let mut sound = match own {
