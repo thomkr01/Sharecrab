@@ -398,12 +398,13 @@ pub mod bar {
 
     /// The text on the bar.
     pub fn status(auto: bool, height: u32, shots: usize, gap: bool) -> String {
+        let many = crate::ui::s_of(shots);
         if gap {
             "Lost the join: scroll back to where it was".into()
         } else if auto {
-            format!("Scrolling for you \u{00B7} {height} px, {shots} pictures")
+            format!("Scrolling for you \u{00B7} {height} px, {shots} picture{many}")
         } else {
-            format!("Scroll the page yourself \u{00B7} {height} px, {shots} pictures")
+            format!("Scroll the page yourself \u{00B7} {height} px, {shots} picture{many}")
         }
     }
 }
@@ -516,7 +517,8 @@ mod tests {
         assert_eq!(bar::labels(true)[0], "I'll scroll");
         assert_eq!(bar::labels(false)[0], "Scroll for me");
         assert_eq!(bar::labels(true)[bar::MAIN], "Done");
-        assert!(bar::status(false, 2400, 3, false).contains("2400 px"));
+        assert!(bar::status(false, 2400, 3, false).contains("2400 px, 3 pictures"));
+        assert!([true, false].iter().all(|auto| bar::status(*auto, 800, 1, false).ends_with("1 picture")));
         assert!(bar::status(true, 0, 1, true).contains("scroll back"));
     }
 

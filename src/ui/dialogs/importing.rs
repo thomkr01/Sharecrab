@@ -95,7 +95,7 @@ impl App {
                         set_action(&mut im.choices.transfer, &at, all[k]);
                     }
                 });
-                let what = div().id(("place", i)).w(px(280.0)).min_w_0().child(div().w(px(280.0)).truncate().child(path.clone())).child(small(format!("{} files, {} · {}", loc.files, human_size(loc.bytes), loc.why))).tip(path);
+                let what = div().id(("place", i)).w(px(280.0)).min_w_0().child(div().w(px(280.0)).truncate().child(path.clone())).child(small(format!("{} file{}, {} · {}", loc.files, s_of(loc.files), human_size(loc.bytes), loc.why))).tip(path);
                 body = body.child(row().child(what).child(dropdown(format!("place-{i}"), all.map(|a| a.label()), all.iter().position(|a| *a == now), pick).width(170.0)));
             }
             let copy_bytes: u64 = f.locations.iter().filter(|l| action_for(&c.transfer, &l.path) == FileAction::Copy).map(|l| l.bytes).sum();

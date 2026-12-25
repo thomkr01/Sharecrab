@@ -905,13 +905,13 @@ pub fn apply(found: &Found, ch: Choices, current: &Settings, history: &[Item]) -
             }
         }
         let verb = if moving { "moved" } else { "copied" };
-        let mut line = format!("{copied} files {verb} from {} to {}", loc.display(), dest_base.display());
+        let mut line = format!("{copied} file{} {verb} from {} to {}", crate::ui::s_of(copied), loc.display(), dest_base.display());
         if added > 0 {
             line += &format!(" ({added} weren't in the history and were added)");
         }
         done.push(line);
         if failed > 0 {
-            skipped.push(format!("{failed} files from {} couldn't be {verb}", loc.display()));
+            skipped.push(format!("{failed} file{} from {} couldn't be {verb}", crate::ui::s_of(failed), loc.display()));
         }
         if moving {
             if renamed_whole {

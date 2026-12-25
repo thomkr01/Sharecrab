@@ -152,7 +152,10 @@ pub(super) struct ClipView {
 impl ClipView {
     pub(super) fn new(content: tasks::ClipContent) -> ClipView {
         let text = match &content {
-            tasks::ClipContent::Text(t) => (t.chars().take(50_000).collect(), format!("Text · {} characters · {} lines · uploaded as a .txt file", t.chars().count(), t.lines().count().max(1))),
+            tasks::ClipContent::Text(t) => {
+                let (letters, lines) = (t.chars().count(), t.lines().count().max(1));
+                (t.chars().take(50_000).collect(), format!("Text · {letters} character{} · {lines} line{} · uploaded as a .txt file", s_of(letters), s_of(lines)))
+            }
             _ => Default::default(),
         };
         ClipView { content, text }
@@ -171,4 +174,10 @@ pub(super) struct OcrView {
     pub(super) text: String,
     pub(super) copied: bool,
     pub(super) link: usize,
+}
+
+#[test]
+fn a_copied_text_is_counted() {
+    let says = |t: &str| ClipView::new(tasks::ClipContent::Text(t.into())).text.1;
+    assert!(says("a").starts_with("Text · 1 character · 1 line · ") && says("ab\nc").starts_with("Text · 4 characters · 2 lines · "));
 }

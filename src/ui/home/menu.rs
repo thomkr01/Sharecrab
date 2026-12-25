@@ -19,6 +19,15 @@ fn named(label: &'static str, tell: bool) -> (&'static str, &'static str) {
     if tell { ("", label.trim_end_matches("...")) } else { (label, "") }
 }
 
+/// A delay in whole seconds, in words.
+fn delay_name(seconds: f32) -> String {
+    match seconds {
+        0.0 => "No delay".into(),
+        1.0 => "1 second".into(),
+        _ => format!("{seconds} seconds"),
+    }
+}
+
 /// A line of a menu that does something to the app.
 pub(super) fn line(cx: &Context<App>, label: impl Into<String>, f: impl Fn(&mut App, &mut Context<App>) + 'static) -> Mi {
     mi(label, App::on(cx, move |app, _, cx| f(app, cx)))
@@ -274,7 +283,7 @@ impl App {
             ]);
         }
         let now = self.shared.settings().capture_delay_secs;
-        let delays = [0.0f32, 1.0, 2.0, 3.0, 5.0, 10.0].map(|d| tick(if d == 0.0 { "No delay".to_string() } else { format!("{d} seconds") }, now == d, App::put(cx, move |s, _| s.capture_delay_secs = d)));
+        let delays = [0.0f32, 1.0, 2.0, 3.0, 5.0, 10.0].map(|d| tick(delay_name(d), now == d, App::put(cx, move |s, _| s.capture_delay_secs = d)));
         out.extend([Mi::Line, sub("⏱  Screenshot delay", delays.into())]);
         out
     }
@@ -362,4 +371,9 @@ impl App {
             }),
         ]
     }
+}
+
+#[test]
+fn one_second_is_no_seconds() {
+    assert_eq!([0.0, 1.0, 2.0].map(delay_name), ["No delay", "1 second", "2 seconds"]);
 }

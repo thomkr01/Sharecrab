@@ -967,7 +967,11 @@ impl View {
         let copies: Vec<u64> = look.recs.iter().filter(|r| r.copy).map(|r| r.bytes).collect();
         let mut notes = vec!["Click a part of a diagram to filter by it; the buttons at the top take filters away again.".to_string(), "Sizes are those noted in the history; files moved or deleted since are still counted. A program is known when its name is in the file name.".to_string()];
         if !copies.is_empty() {
-            notes.insert(0, format!("{} captures are on this PC twice, in different folders; the second copies take {}. They count as one capture each.", copies.len(), human_size(copies.iter().sum())));
+            let size = human_size(copies.iter().sum());
+            notes.insert(0, match copies.len() {
+                1 => format!("1 capture is on this PC twice, in different folders; the second copy takes {size}. It counts as one capture."),
+                n => format!("{n} captures are on this PC twice, in different folders; the second copies take {size}. They count as one capture each."),
+            });
         }
         let n = Rc::new(Numbers { cards: look.numbers(), charts: CHARTS.iter().map(|c| Rc::new(look.chart(*c, k.names))).collect(), notes });
         *kept = Some((k.clone(), n.clone()));
