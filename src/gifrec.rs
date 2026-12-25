@@ -494,11 +494,14 @@ impl GifRecorder {
                 }
             }
             let until = self.frames.get(i + 1).map(|n| n.time).unwrap_or(end.max(m.time + 200_000));
-            let delay = (ms(until) - ms(m.time)).clamp(1, 65_535) as u16;
+            // (A picture that stands for more than a minute has its time in tenths of a second.)
+            let long = (ms(until) - ms(m.time)).max(1);
+            let (delay, part) = if long > 65_535 { ((ms(until) + 50) / 100 - (ms(m.time) + 50) / 100, 10) } else { (long, 1000) };
+            let delay = delay.min(65_535) as u16;
             wr.reset_frame_position().map_err(pe)?;
             wr.set_frame_dimension(rw as u32, rh as u32).map_err(pe)?;
             wr.set_frame_position(x0 as u32, y0 as u32).map_err(pe)?;
-            wr.set_frame_delay(delay, 1000).map_err(pe)?;
+            wr.set_frame_delay(delay, part).map_err(pe)?;
             wr.set_blend_op(png::BlendOp::Source).map_err(pe)?;
             wr.set_dispose_op(png::DisposeOp::None).map_err(pe)?;
             wr.write_image_data(&px).map_err(pe)?;
@@ -1187,6 +1190,23 @@ mod tests {
         for (a, b) in shown[1].0.chunks_exact(4).zip(px.chunks_exact(4)) {
             assert_eq!([a[0], a[1], a[2]], [b[2], b[1], b[0]]);
         }
+    }
+
+    /// An animated PNG keeps a picture that stands for longer than a minute as long as it was.
+    #[test]
+    fn a_long_picture_stays_in_a_png() {
+        let out = std::env::temp_dir().join(format!("sharecrab-long-{}.png", crate::naming::random_u64()));
+        let mut g = GifRecorder::for_exact(8, 8).unwrap();
+        for (light, at) in [(10u8, 0), (90, 901_230_000), (200, 911_230_000)] {
+            g.push(&[light; 256], at).unwrap();
+        }
+        g.finish_apng(&out, 921_230_000).unwrap();
+        use image::AnimationDecoder;
+        let file = std::io::BufReader::new(std::fs::File::open(&out).unwrap());
+        let shown = image::codecs::png::PngDecoder::new(file).unwrap().apng().unwrap().into_frames().collect_frames().unwrap();
+        let _ = std::fs::remove_file(&out);
+        let long: Vec<u32> = shown.iter().map(|f| f.delay().numer_denom_ms()).map(|(n, d)| n / d).collect();
+        assert_eq!(long, [90_100, 1000, 1000]);
     }
 
     /// The exact copy: every pixel of every picture identical (0 of 255 off), and the right length.
