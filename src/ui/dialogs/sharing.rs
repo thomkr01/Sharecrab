@@ -32,7 +32,7 @@ impl App {
                     q.text = t;
                 }
             });
-            field("qr-text", q.text.clone(), set).hint("Type a link or any text").rows(2, 8).into_any_element()
+            field("qr-text", q.text.clone(), set).hint("Type a link or any text").rows(2, 8).start().into_any_element()
         } else {
             weak(q.text.clone()).into_any_element()
         };
@@ -79,7 +79,7 @@ impl App {
         });
         let body = col()
             .child(weak("Uploaded as a .txt file to your chosen destination."))
-            .child(field("text-upload-text", t.clone(), App::with(cx, |app, t, _, _| app.text_upload = app.text_upload.is_some().then_some(t))).rows(10, 20))
+            .child(field("text-upload-text", t.clone(), App::with(cx, |app, t, _, _| app.text_upload = app.text_upload.is_some().then_some(t))).rows(10, 20).start())
             .child(row().child(btn("Upload").enabled(!t.trim().is_empty()).click(send)));
         Some(dialog("text-upload", "Upload text", 460.0, App::on(cx, |app, _, _| app.text_upload = None), body).into_any_element())
     }
@@ -99,7 +99,7 @@ impl App {
                             cx.notify();
                         }
                     }))
-                    .child(field("link-upload-link", link, App::with(cx, |app, t, _, _| app.link_upload = app.link_upload.is_some().then_some(t))).hint("https://\u{2026}")),
+                    .child(field("link-upload-link", link, App::with(cx, |app, t, _, _| app.link_upload = app.link_upload.is_some().then_some(t))).hint("https://\u{2026}").start()),
             )
             .child(row().child(btn("Upload").enabled(ok).click(App::on(cx, |app, _, _| app.send_link()))));
         Some(dialog("link-upload", "Upload from a link", 460.0, App::on(cx, |app, _, _| app.link_upload = None), body).into_any_element())
