@@ -440,10 +440,16 @@ pub fn put(items: &mut Vec<Item>, changed: Vec<Item>) {
     }
 }
 
-/// Add those of `new` whose id and file aren't listed yet. How many were added.
+/// Where a file is, and where ShareX had it, as one text for each file.
+pub fn places(i: &Item) -> impl Iterator<Item = String> + use<> {
+    let before = i.more.get(SHAREX_PATH).and_then(|p| p.as_str()).map(str::to_ascii_lowercase);
+    [Some(i.path.to_ascii_lowercase()), before].into_iter().flatten()
+}
+
+/// Add those of `new` whose id and file aren't listed yet (also not at the place where ShareX had it). How many were added.
 pub fn add_missing(items: &mut Vec<Item>, new: Vec<Item>) -> usize {
     let mut ids: std::collections::HashSet<u64> = items.iter().map(|i| i.id).collect();
-    let mut paths: std::collections::HashSet<String> = items.iter().map(|i| i.path.to_ascii_lowercase()).collect();
+    let mut paths: std::collections::HashSet<String> = items.iter().flat_map(places).collect();
     let before = items.len();
     items.extend(new.into_iter().filter(|i| {
         let path = i.path.to_ascii_lowercase();

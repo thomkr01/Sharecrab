@@ -1448,7 +1448,9 @@ mod tests {
             let first = apply(&found, choose(&base, vec![(shots.clone(), FileAction::Copy)], true), &Settings::default(), &[]).items;
             let mine = PathBuf::from(&first[0].path);
             std::fs::write(&mine, "edited").unwrap();
-            let items = apply(&found, choose(&base, vec![(shots.clone(), again)], true), &Settings::default(), &first).items;
+            let mut out = apply(&found, choose(&base, vec![(shots.clone(), again)], true), &Settings::default(), &first);
+            out.onto(&Settings::default(), &first);
+            let items = out.items;
             assert!(items.iter().any(|i| Path::new(&i.path) == mine), "{again:?}: {items:#?}");
             assert_eq!(items.len(), 2, "the edited one and the original");
             std::fs::remove_dir_all(&base).unwrap();
@@ -1619,6 +1621,32 @@ mod tests {
         assert_eq!(out.settings, Settings { jpeg_quality: 61, ..now });
         let got: Vec<_> = out.items.iter().map(|i| (i.id, i.path.as_str(), i.url.as_str())).collect();
         assert_eq!(got, [(9, "found", ""), (4, "d", ""), (3, "C", "link"), (1, "A", "x")]);
+    }
+
+    /// At the first start ShareX's files come in by themselves too, before or after the import ends: each is there
+    /// once, at its new place and with its link.
+    #[test]
+    fn files_that_came_in_meanwhile_are_not_doubled() {
+        let item = |id: u64, path: &str, url: &str, before: Option<&str>| Item {
+            id, kind: Kind::Image, path: path.into(), time: String::new(), unix: id, url: url.into(),
+            uploads: Vec::new(), source: String::new(), width: 0, height: 0, bytes: 0, window: String::new(),
+            more: before.map(|b| (SHAREX_PATH.to_string(), b.into())).into_iter().collect(),
+        };
+        let by_themselves = || vec![item(12, "/sharex/moved.png", "", None), item(11, "/sharex/stays.png", "", None)];
+        let import = || Outcome {
+            settings: Settings::default(),
+            items: vec![item(2, "/own/moved.png", "m", Some("/sharex/moved.png")), item(1, "/sharex/stays.png", "s", None)],
+            done: Vec::new(), skipped: Vec::new(), from: (Settings::default(), Vec::new()),
+        };
+        let said = |items: &[Item]| items.iter().map(|i| (i.path.clone(), i.url.clone())).collect::<Vec<_>>();
+        let once = [("/own/moved.png".to_string(), "m".to_string()), ("/sharex/stays.png".into(), "s".into())];
+        let mut out = import();
+        out.onto(&Settings::default(), &by_themselves());
+        assert_eq!(said(&out.items), once);
+        let mut out = import();
+        out.onto(&Settings::default(), &[]);
+        assert_eq!(crate::history::add_missing(&mut out.items, by_themselves()), 0);
+        assert_eq!(said(&out.items), once);
     }
 
     #[test]

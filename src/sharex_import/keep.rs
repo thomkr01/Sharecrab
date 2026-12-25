@@ -1,7 +1,7 @@
 //! What an import brought becomes Sharecrab's.
 
 use super::Outcome;
-use crate::history::Item;
+use crate::history::{places, Item};
 use crate::settings::Settings;
 use serde_json::Value;
 
@@ -53,8 +53,21 @@ impl Outcome {
             self.items.push(i);
         }
         // Those that weren't in the history before; one that was, and is gone now, was removed.
-        // (ShareX's files can have come in by themselves meanwhile, at the first start.)
-        crate::history::add_missing(&mut self.items, out.into_values().filter(|i| !was.contains_key(&i.id)).collect());
+        let mut new: Vec<Item> = out.into_values().filter(|i| !was.contains_key(&i.id)).collect();
+        // (ShareX's files can have come in by themselves meanwhile, at the first start: these get what the import knows.
+        // One from before the import keeps its own: it can be a picture that was edited since.)
+        let there: std::collections::HashMap<String, usize> = self.items.iter().enumerate().filter(|(_, i)| !was.contains_key(&i.id)).flat_map(|(n, i)| places(i).map(move |p| (p, n))).collect();
+        new.retain(|i| {
+            let Some(n) = places(i).find_map(|p| there.get(&p)) else { return true };
+            let known = &mut self.items[*n];
+            known.path = i.path.clone();
+            if known.url.is_empty() {
+                (known.url, known.uploads) = (i.url.clone(), i.uploads.clone());
+            }
+            known.more.extend(i.more.clone());
+            false
+        });
+        self.items.extend(new);
         self.items.sort_by_key(|i| std::cmp::Reverse(i.unix));
     }
 }
