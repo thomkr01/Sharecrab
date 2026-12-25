@@ -91,6 +91,7 @@ mod faults;
 mod frames;
 mod frozen;
 mod gamecap;
+mod geo;
 mod glass;
 mod gifrec;
 mod gpu;

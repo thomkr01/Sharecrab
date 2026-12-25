@@ -1,11 +1,16 @@
 //! The named sizes and colours of the windows. Use a name from here before a new number.
 
-use crate::icons::geo::Color32;
+use crate::geo::Color32;
 use std::time::Duration;
 
 // ------------------------------------------------------------- text
 
-pub use crate::icons::{BODY, LINE_SIZE, NOTE_SIZE, SMALL};
+/// Ordinary text, and the small lines under it.
+pub const BODY: f32 = 14.0;
+pub const SMALL: f32 = 12.5;
+/// On the setup card: the line under its title, and the lines of what was done.
+pub const LINE_SIZE: f32 = 13.0;
+pub const NOTE_SIZE: f32 = 12.0;
 /// A card's title.
 pub const CARD_TITLE: f32 = 14.5;
 pub const HEADING_SIZE: f32 = 16.0;

@@ -4,6 +4,7 @@
 
 use crate::style::*;
 use crate::icons::{geo::*, *};
+pub use crate::geo::hex;
 use gpui::{div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, Bounds, ElementId, Entity, MouseButton, SharedString, Window};
 use std::rc::Rc;
 
@@ -438,16 +439,6 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     let v = l + s * l.min(1.0 - l);
     let sv = if v > 0.0 { 2.0 * (1.0 - l / v) } else { 0.0 };
     hsv_to_rgb(h, sv, v)
-}
-
-/// "#RRGGBB", or "#RRGGBBAA" when it's see-through.
-pub fn hex(c: Color32) -> String {
-    let [r, g, b, a] = c.to_srgba_unmultiplied();
-    if a == 255 {
-        format!("#{r:02X}{g:02X}{b:02X}")
-    } else {
-        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
-    }
 }
 
 const NAMES: &[(&str, [u8; 3])] = &[
