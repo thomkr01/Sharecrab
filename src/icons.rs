@@ -1932,12 +1932,13 @@ pub fn rule() -> Div {
 
 struct Tip(SharedString);
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
         // Beside the pointer, not under it.
-        div().pl(px(8.0)).pt(px(14.0)).child(
+        let says = div().pl(px(8.0)).pt(px(14.0)).child(
             div().max_w(px(380.0)).px(px(9.0)).py(px(6.0)).rounded(px(ROUND_TIP)).bg(p.window).border_1().border_color(p.button_hover).font_family(text_font()).text_size(px(SMALL)).text_color(p.text).line_height(relative(1.3)).child(self.0.clone()),
-        )
+        );
+        crate::onscreen::stays_beside(window.mouse_position(), says)
     }
 }
 
@@ -3688,7 +3689,7 @@ impl RenderOnce for Popup {
             let front = in_front(front, true, None, window, cx);
             let inside = (self.inside)(window, cx);
             let least = if place == Place::Under { bounds.get().size.width } else { px(0.0) };
-            let tall = window.viewport_size().height - px(24.0);
+            let tall = crate::onscreen::room(window, at).size.height - px(24.0);
             let keep = self.open;
             let mut panel = div()
                 .id("panel")
@@ -3720,7 +3721,7 @@ impl RenderOnce for Popup {
                 panel = panel.w(px(w));
             }
             let corner = if above { gpui::Anchor::BottomLeft } else { gpui::Anchor::TopLeft };
-            d = d.child(deferred(anchored().position(at).anchor(corner).snap_to_window_with_margin(px(8.0)).child(panel)).with_priority(2));
+            d = d.child(deferred(anchored().position(at).anchor(corner).snap_to_window_with_margin(px(8.0)).child(crate::onscreen::stays(at, px(8.0), panel))).with_priority(2));
         }
         d
     }

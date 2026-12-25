@@ -119,6 +119,7 @@ mod ocr;
 mod os;
 #[cfg(test)]
 mod oldfiles;
+mod onscreen;
 mod overlays;
 mod rec_native;
 mod replay;

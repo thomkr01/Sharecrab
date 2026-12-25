@@ -201,6 +201,7 @@ impl Render for Frozen {
         begin_view(window);
         let scale = window.scale_factor();
         let on = self.on.at(scale);
+        crate::onscreen::lies_over(window, self.on.screens.iter().map(|s| on.rect(*s).into()).collect());
         let chosen = self.area.rect();
         let at = on.rect(chosen);
         let screen = self.on.screen_of(chosen);
