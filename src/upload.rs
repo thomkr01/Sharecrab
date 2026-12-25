@@ -273,16 +273,23 @@ fn post_file(u: &Uploader, path: &Path) -> Result<String, Failure> {
         status: if let ureq::Error::StatusCode(c) = &e { Some(*c) } else { None },
         why: if stops() > 0 && e.to_string().contains("stopped") { "stopped".into() } else { e.to_string() },
     })?;
+    let has_it = |why: String| Failure { status: None, why: format!("the server may have the file, but its page with the link can't be read ({why}). Look there before you upload it again") };
     // The answer can be a page elsewhere: the keys go there only when it's the same server.
     if resp.status().is_redirection() {
         let same = |to: &url::Url| url::Url::parse(u.request_url.trim()).is_ok_and(|from| from.origin() == to.origin());
+        let status = resp.status().as_u16();
         // (307 and 308 want the whole file again.)
-        let to = crate::cloud::leads_to(&resp, u.request_url.trim()).ok().flatten().filter(|_| matches!(resp.status().as_u16(), 301..=303));
-        let to = to.ok_or_else(|| Failure { status: Some(resp.status().as_u16()), why: "the server sends uploads on to another address".into() })?;
+        let to = if matches!(status, 301..=303) {
+            let leads = crate::cloud::leads_to(&resp, u.request_url.trim()).ok().flatten();
+            leads.ok_or("the server may have the file, but it gives its link at an address that isn't safe to ask. Look there before you upload it again")
+        } else {
+            Err("the server sends uploads on to another address")
+        };
+        let to = to.map_err(|why| Failure { status: Some(status), why: why.into() })?;
         let headers: Vec<_> = u.headers.iter().filter(|(k, _)| same(&to) && !k.is_empty()).map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        resp = crate::cloud::get(crate::cloud::agent(), to.as_str(), &headers).map_err(|e| e.to_string())?;
+        resp = crate::cloud::get(crate::cloud::agent(), to.as_str(), &headers).map_err(|e| has_it(e.to_string()))?;
     }
-    Ok(resp.body_mut().read_to_string().map_err(|e| e.to_string())?)
+    resp.body_mut().read_to_string().map_err(|e| has_it(e.to_string()))
 }
 
 fn link_in(u: &Uploader, answer: &str) -> Result<String, String> {
@@ -405,6 +412,10 @@ pub mod tests {
             assert_eq!(sent.map_err(|e| e.status), if status < 304 { Ok("ok".into()) } else { Err(Some(status)) });
             assert_eq!(asked.join().unwrap().get(1).map(|a| a.starts_with("get /done ") && a.contains("key: abc")), (status < 304).then_some(true));
         }
+        // The file is there, but the way to its link can't be taken.
+        let (at, asked) = answers(vec!["HTTP/1.1 302 X\r\nLocation: ftp://x.test/done\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()]);
+        assert!(post_file(&Uploader { request_url: at, ..u.clone() }, &file).unwrap_err().why.contains("before you upload it again"));
+        asked.join().unwrap();
         std::fs::remove_file(file).unwrap();
     }
 

@@ -1374,7 +1374,7 @@ pub fn link_file_name(link: &str, content_type: &str) -> String {
 
 /// What is there, and a name for it.
 fn fetched(link: &str) -> Result<(String, Vec<u8>), String> {
-    let mut resp = crate::cloud::get(crate::cloud::agent(), link, &[]).map_err(|e| e.to_string())?;
+    let mut resp = crate::cloud::download(link).map_err(|e| e.to_string())?;
     let kind = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let name = link_file_name(link, &kind);
     let data = read_at_most(resp.body_mut().as_reader(), 200 << 20).map_err(|e| e.to_string())?;

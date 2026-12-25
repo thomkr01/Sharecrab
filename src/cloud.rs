@@ -124,9 +124,22 @@ fn agent_waiting(answer: std::time::Duration) -> ureq::Agent {
         .new_agent()
 }
 
-/// Fetch an address, and go on to where the server says it is. (The library's own way ends the program when the
-/// connection breaks in the middle of such an answer, and sends every header on to another server.)
+/// Fetch an address, and go on to where the server says it is, on a safe connection as long as it began on one.
 pub fn get(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)]) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    follow(agent, url, headers, leads_to)
+}
+
+/// Fetch a file that a person named by its link, as a browser would: also from an open connection that a safe one
+/// sends on to. Nothing of the person's goes along. (Never for what Sharecrab itself runs or trusts.)
+pub fn download(url: &str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    follow(agent(), url, &[], leads_anywhere)
+}
+
+type Leads = fn(&ureq::http::Response<ureq::Body>, &str) -> Result<Option<url::Url>, ureq::Error>;
+
+/// (The library's own way ends the program when the connection breaks in the middle of such an answer, and sends
+/// every header on to another server.)
+fn follow(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)], leads: Leads) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let (mut at, mut headers) = (url.trim().to_string(), headers);
     for _ in 0..10 {
         let mut request = agent.get(&at).config().max_redirects(0).max_redirects_will_error(false).build();
@@ -135,7 +148,7 @@ pub fn get(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)]) -> Result<u
             request = request.header(*k, *v);
         }
         let answer = request.call()?;
-        let Some(to) = leads_to(&answer, &at)? else { return Ok(answer) };
+        let Some(to) = leads(&answer, &at)? else { return Ok(answer) };
         if to.origin() != url::Url::parse(&at).map_err(|_| ureq::Error::RedirectFailed)?.origin() {
             headers = &[];
         }
@@ -146,13 +159,18 @@ pub fn get(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)]) -> Result<u
 
 /// The web address that an answer from `at` sends on to. An error: to none, or away from a safe connection.
 pub fn leads_to(answer: &ureq::http::Response<ureq::Body>, at: &str) -> Result<Option<url::Url>, ureq::Error> {
+    let to = leads_anywhere(answer, at)?;
+    let safe = url::Url::parse(at).is_ok_and(|from| from.scheme() == "https");
+    if to.as_ref().is_some_and(|to| safe && to.scheme() != "https") { Err(ureq::Error::RedirectFailed) } else { Ok(to) }
+}
+
+/// The same, on any connection.
+fn leads_anywhere(answer: &ureq::http::Response<ureq::Body>, at: &str) -> Result<Option<url::Url>, ureq::Error> {
     if !matches!(answer.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
         return Ok(None);
     }
-    let from = url::Url::parse(at).ok();
-    let to = from.as_ref().zip(answer.headers().get("location").and_then(|l| l.to_str().ok())).and_then(|(from, l)| from.join(l).ok());
-    let safe = from.is_some_and(|f| f.scheme() == "https");
-    to.filter(|to| to.scheme() == "https" || to.scheme() == "http" && !safe).map(Some).ok_or(ureq::Error::RedirectFailed)
+    let to = url::Url::parse(at).ok().zip(answer.headers().get("location").and_then(|l| l.to_str().ok())).and_then(|(from, l)| from.join(l).ok());
+    to.filter(|to| matches!(to.scheme(), "https" | "http")).map(Some).ok_or(ureq::Error::RedirectFailed)
 }
 
 pub fn post(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithBody> {
@@ -496,15 +514,22 @@ pub mod tests {
         assert!(matches!(get(agent(), &at, &[]), Err(ureq::Error::TooManyRedirects)));
         asked.join().unwrap();
         // Never from a safe connection to an open one, nor to anything but the web, nor to nowhere.
-        let leads = |from: &str, to: &str| {
+        let way = |leads: Leads, from: &str, to: &str| {
             let answer = ureq::http::Response::builder().status(302).header("location", to).body(ureq::Body::builder().data("")).unwrap();
-            leads_to(&answer, from).ok().flatten().map(String::from)
+            leads(&answer, from).ok().flatten().map(String::from)
         };
+        let leads = |from, to| way(leads_to, from, to);
         assert_eq!(leads("https://a.test/x", "//b.test/y").as_deref(), Some("https://b.test/y"));
         assert_eq!(leads("http://a.test/x", "https://a.test/y").as_deref(), Some("https://a.test/y"));
         for (from, to) in [("https://a.test", "http://a.test"), ("http://a.test", "file:///etc/passwd"), ("http://a.test", "http://")] {
             assert_eq!(leads(from, to), None, "{to}");
         }
+        // A plain download goes on to an open connection, and to nothing but the web either.
+        assert_eq!(way(leads_anywhere, "https://a.test/x", "http://b.test/y").as_deref(), Some("http://b.test/y"));
+        assert_eq!(way(leads_anywhere, "https://a.test", "file:///etc/passwd"), None);
+        let (at, asked) = answers(vec![sends(301, "b.png"), DONE.into()]);
+        assert_eq!(download(&at).unwrap().status(), 200);
+        assert!(asked.join().unwrap()[1].starts_with("get /b.png "));
     }
 
     #[test]
