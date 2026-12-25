@@ -769,6 +769,9 @@ pub struct Resampler {
 
 impl Resampler {
     pub fn new(rate: u32) -> Resampler {
+        // A file can say any rate. At 1 Hz one piece of its sound is hours long, and at 4 GHz the filter alone
+        // takes all memory.
+        let rate = rate.clamp(4_000, 768_000);
         let gcd = |mut a: u64, mut b: u64| {
             while b != 0 {
                 (a, b) = (b, a % b);
@@ -905,6 +908,12 @@ fn header(data: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rate_no_sound_has_takes_no_memory() {
+        assert!(Resampler::new(1).run(&[0.0; 2000]).len() <= 2 * 13 * 1000);
+        assert!(Resampler::new(u32::MAX).run(&[0.0; 2000]).len() < 2000);
+    }
 
     #[test]
     fn resampler_keeps_time() {
