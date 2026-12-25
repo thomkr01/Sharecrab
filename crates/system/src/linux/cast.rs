@@ -6,7 +6,7 @@ use std::{
     os::fd::OwnedFd,
     path::{Path, PathBuf},
     sync::{
-        Mutex, PoisonError,
+        Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -30,25 +30,44 @@ use crate::{NoPicture, Picture, Screen};
 
 /// Whether the desktop can share all screens together.
 pub fn can() -> bool {
-    // No portal says whether it can share several screens at once. The ones of
-    // GNOME and KDE can, and they are known by the offer to make up a screen.
-    // The one of Sway shares one screen, which the person chooses each time.
-    has(SourceType::VIRTUAL)
+    offers().screens
 }
 
 /// Whether the person can choose a window that is shared by itself.
 pub fn can_choose() -> bool {
-    has(SourceType::WINDOW)
+    offers().windows
 }
 
-fn has(source: SourceType) -> bool {
-    let sources = async {
+#[derive(Clone, Copy, Default)]
+struct Offers {
+    screens: bool,
+    windows: bool,
+}
+
+/// Each capture asks for it, so the answer is kept: then a portal that hangs later is noticed, and told,
+/// where the pictures are asked for.
+fn offers() -> Offers {
+    static ANSWER: OnceLock<Offers> = OnceLock::new();
+    if let Some(offers) = ANSWER.get() {
+        return *offers;
+    }
+    let offers = async {
         let connection = zbus::Connection::session().await?;
         let portal = Screencast::with_connection(connection).await?;
-        portal.available_source_types().await
+        let sources = portal.available_source_types().await?;
+        Ok::<_, Error>(Offers {
+            // No portal says whether it can share several screens at once. The ones of
+            // GNOME and KDE can, and they are known by the offer to make up a screen.
+            // The one of Sway shares one screen, which the person chooses each time.
+            screens: sources.contains(SourceType::VIRTUAL),
+            windows: sources.contains(SourceType::WINDOW),
+        })
     };
-    let sources: Result<_, Error> = block_on(sources);
-    sources.is_ok_and(|sources| sources.contains(source))
+    let offers = block_on(portal::soon(offers)).unwrap_or_default();
+    if offers.screens || offers.windows {
+        let _ = ANSWER.set(offers);
+    }
+    offers
 }
 
 /// Can wait for the person, the first time and after a change of the screens.
@@ -73,9 +92,9 @@ pub fn pointed(screens: &[Screen], pointer: bool) -> Result<Option<Picture>> {
     let modes = async {
         let connection = zbus::Connection::session().await?;
         let portal = Screencast::with_connection(connection).await?;
-        portal.available_cursor_modes().await
+        Ok::<_, Error>(portal.available_cursor_modes().await?)
     };
-    let modes: Result<_, Error> = block_on(modes);
+    let modes = block_on(portal::soon(modes));
     if !modes?.contains(CursorMode::METADATA) {
         return Ok(None);
     }
@@ -134,7 +153,7 @@ fn asking<T>(
             taken_back().await;
             bail!(NoPicture::Refused)
         };
-        let connection = future::or(portal::connect(), given_up).await?;
+        let connection = future::or(portal::soon(portal::connect()), given_up).await?;
         let answer = async {
             let answer = portal::unless_gone(&connection, ask(&connection)).await;
             Some(answer)
@@ -200,10 +219,15 @@ async fn start(
     connection: &zbus::Connection,
     wanted: SelectSourcesOptions,
 ) -> Result<(Streams, Shared)> {
-    let portal = Screencast::with_connection(connection.clone()).await?;
-    let session = portal
-        .create_session(CreateSessionOptions::default())
-        .await?;
+    let (portal, session) = portal::soon(async {
+        let portal = Screencast::with_connection(connection.clone()).await?;
+        let session = portal
+            .create_session(CreateSessionOptions::default())
+            .await?;
+        Ok::<_, Error>((portal, session))
+    })
+    .await?;
+    // (Some desktops ask the person here already.)
     portal.select_sources(&session, wanted).await?.response()?;
     let streams = portal
         .start(&session, None, StartCastOptions::default())
@@ -214,7 +238,7 @@ async fn start(
         streams => streams?,
     };
     let options = OpenPipeWireRemoteOptions::default();
-    let remote = portal.open_pipe_wire_remote(&session, options).await?;
+    let remote = portal::soon(portal.open_pipe_wire_remote(&session, options)).await?;
     Ok((
         streams,
         Shared {

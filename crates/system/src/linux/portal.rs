@@ -27,6 +27,22 @@ pub async fn connect() -> Result<zbus::Connection> {
     Ok(connection)
 }
 
+/// Waits for an answer that the portal gives without the person. One that hangs never gives it.
+/// (The bus itself gives a program 25 seconds to start.)
+pub async fn soon<T, E: Into<anyhow::Error>>(
+    answer: impl Future<Output = std::result::Result<T, E>>,
+) -> Result<T> {
+    in_time(Duration::from_secs(30), async { answer.await.map_err(Into::into) }).await
+}
+
+async fn in_time<T>(longest: Duration, work: impl Future<Output = Result<T>>) -> Result<T> {
+    let too_long = async {
+        async_io::Timer::after(longest).await;
+        bail!("the desktop portal does not answer")
+    };
+    future::or(work, too_long).await
+}
+
 /// Does `work`, but not longer than the portal lives. An answer that is still
 /// open when the portal ends never comes.
 pub async fn unless_gone<T>(
@@ -75,12 +91,8 @@ pub async fn close_questions(connection: &zbus::Connection) {
             }
         }
     };
-    let too_long = async {
-        async_io::Timer::after(Duration::from_secs(1)).await;
-        bail!("the desktop portal does not answer")
-    };
     // (The person is out of it all the same.)
-    if let Err(error) = future::or(close, too_long).await {
+    if let Err(error) = in_time(Duration::from_secs(1), close).await {
         log::debug!("a question of the desktop is not closed: {error}");
     }
 }
@@ -217,6 +229,15 @@ mod tests {
         assert_eq!(inside(none).count(), 0);
         let two = "<node>\n  <node name=\"ashpd_a1\"/>\n  <node name=\"ashpd_b2\"/>\n</node>";
         assert_eq!(inside(two).collect::<Vec<_>>(), ["ashpd_a1", "ashpd_b2"]);
+    }
+
+    #[test]
+    fn a_portal_that_hangs_is_given_up() {
+        let short = std::time::Duration::from_millis(20);
+        let hangs = super::in_time(short, super::future::pending::<super::Result<()>>());
+        assert!(super::future::block_on(hangs).is_err());
+        let answers = super::in_time(short, async { Ok(7) });
+        assert_eq!(super::future::block_on(answers).unwrap(), 7);
     }
 
     #[test]
