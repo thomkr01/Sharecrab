@@ -79,8 +79,8 @@ fn dec(s: &str) -> String {
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() + 0 && i + 2 <= b.len() - 1 {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+        if b[i] == b'%' {
+            if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -337,7 +337,7 @@ pub fn sign_in(s: &Settings, svc: Service) -> Result<bool, String> {
         // Browsers can open a connection that they don't use.
         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
         let mut line = String::new();
-        let mut reader = BufReader::new(&stream);
+        let mut reader = BufReader::new(std::io::Read::take(&stream, 16 * 1024));
         let _ = reader.read_line(&mut line);
         let query = line.split_whitespace().nth(1).unwrap_or("").split_once('?').map(|q| q.1).unwrap_or("").to_string();
         let get = |k: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(a, _)| *a == k).map(|(_, v)| dec(v));
@@ -560,6 +560,12 @@ pub mod tests {
         assert!(get(agent(), &at, &[("key", "abc")]).is_ok());
         assert!(asked.join().unwrap()[0].contains("key: abc"));
         assert!(!asked_other.join().unwrap()[0].contains("abc"));
+    }
+
+    #[test]
+    fn odd_percent_signs_are_text() {
+        assert_eq!(dec("a%20b+c%C3%A9"), "a b c\u{e9}");
+        assert_eq!(dec("%a\u{e9}%"), "%a\u{e9}%");
     }
 
     /// A server that takes everything and says nothing doesn't hold an upload for ever.
