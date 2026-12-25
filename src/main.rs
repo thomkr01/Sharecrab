@@ -23,7 +23,6 @@ use sys::{autostart, dragout, install, native, opener, ping, toast};
 /// The parts that only Windows has.
 #[cfg(windows)]
 use sys::{livepick, mechcheck, recbar, rulerbar, screens, scrollui};
-use imgtools::viewer;
 #[cfg(windows)]
 use install::setup;
 #[cfg(windows)]
@@ -158,6 +157,7 @@ mod oddvideos;
 mod testvideos;
 mod videoedit;
 mod vidtools;
+mod viewer;
 mod waves;
 mod webcam;
 

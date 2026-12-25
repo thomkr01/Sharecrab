@@ -72,7 +72,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("gpu.rs", 5, "the graphics card of Windows"),
     ("history.rs", 5, "Windows refuses a file that another program has open"),
     ("icons.rs", 4, "measures of the setup, which is a window only on Windows"),
-    ("imgtools.rs", 18, "pictures on the graphics card, and iPhone photos, which cost a licence on Linux"),
+    ("imgtools.rs", 7, "iPhone photos, which cost a licence on Linux, and corners that only Windows cuts from a picture"),
     ("main.rs", 26, "which modules there are, how each system installs, and which part of it shows the shutter"),
     ("mkvcues.rs", 1, "a value that only one of the readers needs"),
     ("movie.rs", 3, "WMV is Windows' own, and VP9 is what a build without H.264 records"),
@@ -107,6 +107,7 @@ const FOR_ONE_SYSTEM: &[(&str, usize, &str)] = &[
     ("ui/updating.rs", 2, "a copy that is not installed opens the setup, or the page with the package"),
     ("updates.rs", 3, "how an update is started, with little of the processor"),
     ("vidtools.rs", 5, "pictures that stay on the graphics card"),
+    ("viewer.rs", 11, "pictures on the graphics card, iPhone photos, and the window that takes the place of another"),
     ("webcam.rs", 6, "each system reads a camera its own way"),
 ];
 
