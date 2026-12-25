@@ -236,7 +236,7 @@ impl Viewer {
     fn shown(&mut self) -> Option<&mut Fitted> {
         match &mut self.media {
             Media::Picture(p) => Some(p),
-            Media::Video(v) if v.paused || v.ended => match &mut v.frame {
+            Media::Video(v) if v.stands_still() => match &mut v.frame {
                 Some(Shown::Memory(p, _)) => Some(p),
                 _ => None,
             },
@@ -363,7 +363,7 @@ impl Viewer {
         if let Media::Video(video) = &self.media {
             video.keep_awake();
         }
-        let still = |view: &Self| matches!(&view.media, Media::Video(v) if (view.edit.is_some() || v.large()) && view.scrub.is_none() && (v.paused || v.ended) && !v.waiting && !v.closed);
+        let still = |view: &Self| matches!(&view.media, Media::Video(v) if (view.edit.is_some() || v.large()) && view.scrub.is_none() && v.stands_still() && !v.waiting && !v.closed);
         if !still(self) {
             self.rests = None;
         } else if self.rests.is_none() {

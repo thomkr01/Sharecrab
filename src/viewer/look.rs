@@ -1,7 +1,7 @@
 //! What the viewer shows: the picture, the buttons at the bottom, the time line and the questions.
 
 use super::files::is_gif;
-use super::video::Shown;
+use super::video::{Shown, FINISHED, LOADING};
 use super::{Media, Viewer, BAR};
 use crate::convert::Format;
 use crate::icons::{geo::Color32, icon, lit, mouse_used, pal, text_font, Tipped, BODY};
@@ -134,7 +134,7 @@ impl Render for Viewer {
                     stage = stage.child(div().p_6().child(video.status.clone()));
                 }
                 let gif = is_gif(&video.path);
-                let still = video.paused || video.ended;
+                let still = video.stands_still();
                 let play = Button::new(Act::PlayPause, if still { "\u{E768}" } else { "\u{E769}" }, "Play or pause (Space)").main();
                 let sound = Button::new(Act::Mute, if video.muted { "\u{E74F}" } else { "\u{E767}" }, "Sound on or off");
                 if let Some(edit) = &self.edit {
@@ -171,7 +171,7 @@ impl Render for Viewer {
                     right.push(sound);
                     right.push(Button::new(Act::EditVideo, "\u{E70F}", "").word("Edit video"));
                 }
-                if video.frame.is_some() && held.is_none() && !matches!(video.status.as_str(), "" | "Finished" | "Loading…") {
+                if video.frame.is_some() && held.is_none() && !["", FINISHED, LOADING].contains(&video.status.as_str()) {
                     says = format!("{says}  {}", video.status);
                 }
                 // Stopped: a large play button in the middle. (While editing it would be in the way.)

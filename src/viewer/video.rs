@@ -154,6 +154,10 @@ pub(super) fn last_time(length: f64) -> f64 {
 
 /// So many seconds before its time, sound goes to the speaker.
 const EARLY: f64 = 0.12;
+/// In place of the first picture until it's there.
+pub(super) const LOADING: &str = "Loading…";
+/// After the last one.
+pub(super) const FINISHED: &str = "Finished";
 /// Beside the time of a video whose sound can't be heard.
 const NO_SOUND: &str = "No audio output";
 
@@ -260,8 +264,12 @@ impl Video {
             muted: false,
             ended: false,
             pictures: 0,
-            status: "Loading…".into(),
+            status: LOADING.into(),
         }
+    }
+    /// Paused, or at its end.
+    pub(super) fn stands_still(&self) -> bool {
+        self.paused || self.ended
     }
     pub(super) fn time(&self) -> f64 {
         self.offset + self.started.map_or(0., |at| at.elapsed().as_secs_f64())
@@ -343,7 +351,7 @@ impl Video {
     }
     /// Make the picture shown anew, and go on as it was. A video that ended stays at its end.
     pub(super) fn again(&mut self) {
-        let playing = !self.paused && !self.ended;
+        let playing = !self.stands_still();
         let end = self.length.get().map_or(f64::MAX, |&l| last_time(l));
         let at = if playing || self.waiting { self.time().min(end) } else { self.at };
         let (paused, ended, status) = (self.paused, self.ended, std::mem::take(&mut self.status));
@@ -380,7 +388,7 @@ impl Video {
     }
     /// It stands still, but somebody is here: the sound is ready when they press Play.
     pub(super) fn keep_awake(&self) {
-        if let (true, false, Some(speaker), Some((rate, channels))) = (self.paused || self.ended, self.muted, &self.speaker, self.sound) {
+        if let (true, false, Some(speaker), Some((rate, channels))) = (self.stands_still(), self.muted, &self.speaker, self.sound) {
             speaker.wake(rate, channels);
         }
     }
@@ -459,13 +467,29 @@ impl Video {
             (self.offset, self.started) = (begins, self.started.map(|_| Instant::now()));
         }
     }
+    /// Before each time the window is drawn: show and play what is due.
     pub(super) fn tick(&mut self, window: &mut Window) {
+        if !self.follows_card(window) || self.stays() {
+            return;
+        }
+        self.looks();
+        self.view.is_at(self.time());
+        window.request_animation_frame();
+        for _ in 0..128 {
+            let Some((pts, part)) = self.next() else { return };
+            if !self.take(pts, part, window) {
+                return;
+            }
+        }
+    }
+    /// The window can have got another graphics card, or was hidden: go on with the one it has now.
+    /// False: it gets one soon.
+    fn follows_card(&mut self, window: &mut Window) -> bool {
         if let Some(card) = &self.view.card {
             let now = crate::sys::card::current(window);
             if now.is_none() || is_gone(card) && now.as_ref() == Some(card) {
-                // The window gets another one soon.
                 window.request_animation_frame();
-                return;
+                return false;
             }
             self.resting = now.as_ref() != Some(card);
         }
@@ -474,125 +498,140 @@ impl Video {
             self.view.card = card(window);
             self.again();
         }
-        if !self.waiting && (self.paused || self.ended) {
-            if !self.wants_larger() {
+        true
+    }
+    /// It stands still, and its picture is large enough.
+    fn stays(&mut self) -> bool {
+        if self.waiting || !self.stands_still() {
+            return false;
+        }
+        if !self.wants_larger() {
+            return true;
+        }
+        self.again();
+        self.tried = self.view.room.get();
+        false
+    }
+    /// What the decoder made next, if it's there.
+    fn next(&mut self) -> Option<(f64, Part)> {
+        if let Some(kept) = self.pending.take() {
+            return Some(kept);
+        }
+        match self.rx.try_recv() {
+            Ok(Ok(made)) => return Some(made),
+            Ok(Err(e)) => self.fails(e),
+            Err(TryRecvError::Disconnected) => self.stops(FINISHED.into()),
+            Err(TryRecvError::Empty) => {}
+        }
+        None
+    }
+    fn fails(&mut self, e: String) {
+        if let Some(card) = &self.view.card {
+            if is_gone(card) {
                 return;
             }
-            self.again();
-            self.tried = self.view.room.get();
+            // The way over the graphics card failed on the way: it goes on without.
+            if self.pictures > 0 {
+                crate::applog::line(&format!("Video not kept on the graphics card any more: {e}"));
+                self.view.card = None;
+                return self.again();
+            }
         }
-        self.looks();
-        self.view.is_at(self.time());
-        window.request_animation_frame();
-        for _ in 0..128 {
-            let (pts, output) = match self.pending.take() {
-                Some(v) => v,
-                None => match self.rx.try_recv() {
-                    Ok(Ok(v)) => v,
-                    Err(TryRecvError::Empty) => return,
-                    end => {
-                        if let (Ok(Err(e)), Some(card)) = (&end, &self.view.card) {
-                            if is_gone(card) {
-                                return;
-                            }
-                            // The way over the graphics card failed on the way: it goes on without.
-                            if self.pictures > 0 {
-                                crate::applog::line(&format!("Video not kept on the graphics card any more: {e}"));
-                                self.view.card = None;
-                                self.again();
-                                return;
-                            }
-                        }
-                        self.offset = self.time();
-                        self.started = None;
-                        self.ended = true;
-                        self.waiting = false;
-                        self.status = if let Ok(Err(e)) = end {
-                            e
-                        } else {
-                            "Finished".into()
-                        };
-                        return;
-                    }
-                },
-            };
-            if matches!(output, Part::Progress) {
+        self.stops(e);
+    }
+    /// Nothing more comes.
+    fn stops(&mut self, status: String) {
+        self.offset = self.time();
+        self.started = None;
+        self.ended = true;
+        self.waiting = false;
+        self.status = status;
+    }
+    /// Show or play this once it's due. False: nothing after it is due either.
+    fn take(&mut self, pts: f64, part: Part, window: &mut Window) -> bool {
+        match part {
+            Part::Progress => {
                 if !self.ended {
                     self.status = format!("Seeking… {:.1}s", pts);
                 }
-                continue;
+                return true;
             }
-            if matches!(output, Part::SilentTrack) {
+            Part::SilentTrack => {
                 self.status = "Unsupported audio".into();
-                continue;
+                return true;
             }
-            if self.waiting {
-                if let Part::Picture(frame) = output {
-                    self.picture(frame, pts, window);
+            Part::Picture(_) | Part::Sound(_) if self.waiting => return self.waits_for_picture(pts, part, window),
+            Part::Picture(_) | Part::Sound(_) => {}
+        }
+        // A video that is just opened starts with its sound.
+        if let (true, Part::Sound(audio)) = (self.opens, &part) {
+            self.opens = !self.wake(audio);
+            if self.opens {
+                // (Its first picture can be there already.)
+                (self.offset, self.started) = (self.time(), None);
+                self.pending = Some((pts, part));
+                return false;
+            }
+        }
+        self.started.get_or_insert_with(Instant::now);
+        // (A video can also seek while it plays, see `Reader::outgrown`.)
+        if self.status == LOADING || self.status.starts_with("Seeking") {
+            self.status.clear();
+        }
+        let early = if matches!(part, Part::Sound(_)) { EARLY } else { 0. };
+        self.skip_to_beginning(pts);
+        if pts > self.time() + early {
+            self.pending = Some((pts, part));
+            return false;
+        }
+        match part {
+            Part::Picture(frame) => {
+                self.keep_pace(self.time() - pts);
+                self.picture(frame, pts, window);
+            }
+            Part::Sound(audio) if !self.muted => self.hear(audio, pts),
+            Part::Sound(_) | Part::Progress | Part::SilentTrack => {}
+        }
+        true
+    }
+    /// Paused after a jump: the first picture is shown, and the sound before it isn't played. False: it came.
+    fn waits_for_picture(&mut self, pts: f64, part: Part, window: &mut Window) -> bool {
+        match part {
+            Part::Picture(frame) => {
+                self.picture(frame, pts, window);
+                self.waiting = false;
+                if self.ended {
+                    self.view.rest();
+                    self.close();
+                } else {
+                    self.status.clear();
+                }
+                return false;
+            }
+            Part::Sound(ref audio) => {
+                self.wake(audio);
+                if self.has_no_picture_at(pts) {
+                    self.pending = Some((pts, part));
                     self.waiting = false;
-                    if self.ended {
-                        self.view.rest();
-                        self.close();
-                    } else {
-                        self.status.clear();
-                    }
-                    return;
-                }
-                if let Part::Sound(audio) = &output {
-                    self.wake(audio);
-                    if self.has_no_picture_at(pts) {
-                        self.pending = Some((pts, output));
-                        self.waiting = false;
-                        self.status.clear();
-                        return;
-                    }
-                }
-                continue;
-            }
-            // A video that is just opened starts with its sound.
-            if let (true, Part::Sound(audio)) = (self.opens, &output) {
-                self.opens = !self.wake(audio);
-                if self.opens {
-                    // (Its first picture can be there already.)
-                    (self.offset, self.started) = (self.time(), None);
-                    self.pending = Some((pts, output));
-                    return;
+                    self.status.clear();
+                    return false;
                 }
             }
-            self.started.get_or_insert_with(Instant::now);
-            // (A video can also seek while it plays, see `Reader::outgrown`.)
-            if self.status == "Loading…" || self.status.starts_with("Seeking") {
-                self.status.clear();
-            }
-            let early = if matches!(output, Part::Sound(_)) {
-                EARLY
-            } else {
-                0.
-            };
-            self.skip_to_beginning(pts);
-            if pts > self.time() + early {
-                self.pending = Some((pts, output));
-                return;
-            }
-            match output {
-                Part::Picture(frame) => {
-                    self.keep_pace(self.time() - pts);
-                    self.picture(frame, pts, window);
-                }
-                Part::Sound(audio) if !self.muted => {
-                    let (now, off) = (Instant::now(), pts - self.time());
-                    let far = std::time::Duration::from_secs_f64(off.abs());
-                    let at = if off < 0. { now.checked_sub(far).unwrap_or(now) } else { now + far };
-                    // (The speaker tries again by itself.)
-                    let heard = self.speaker.get_or_insert_with(Speaker::new).write(audio, at);
-                    if !heard {
-                        self.status = NO_SOUND.into();
-                    } else if self.status == NO_SOUND {
-                        self.status.clear();
-                    }
-                }
-                _ => {}
-            }
+            Part::Progress | Part::SilentTrack => {}
+        }
+        true
+    }
+    /// Sound for `pts` goes to the speaker.
+    fn hear(&mut self, audio: Audio, pts: f64) {
+        let (now, off) = (Instant::now(), pts - self.time());
+        let far = std::time::Duration::from_secs_f64(off.abs());
+        let at = if off < 0. { now.checked_sub(far).unwrap_or(now) } else { now + far };
+        // (The speaker tries again by itself.)
+        let heard = self.speaker.get_or_insert_with(Speaker::new).write(audio, at);
+        if !heard {
+            self.status = NO_SOUND.into();
+        } else if self.status == NO_SOUND {
+            self.status.clear();
         }
     }
 }

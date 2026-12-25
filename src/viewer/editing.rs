@@ -58,7 +58,7 @@ impl Viewer {
     /// Play from the playhead, over what's cut away, to the end of what's kept; or pause.
     fn edit_play(&mut self) {
         let (Some(edit), Media::Video(video)) = (&mut self.edit, &mut self.media) else { return };
-        if !video.paused && !video.ended {
+        if !video.stands_still() {
             return video.play_pause();
         }
         let (at, length) = edit.times();
@@ -81,7 +81,7 @@ impl Viewer {
                 window.request_animation_frame();
             }
         }
-        if video.paused || video.ended || self.scrub.is_some() {
+        if video.stands_still() || self.scrub.is_some() {
             // (A video that ran out stands at the end of what's kept.)
             return;
         }
@@ -103,7 +103,7 @@ impl Viewer {
         if edit.saving {
             return;
         }
-        if !video.paused && !video.ended {
+        if !video.stands_still() {
             video.play_pause();
         }
         // (Made when the jump before has arrived, so a held key doesn't keep starting over.)
@@ -118,7 +118,7 @@ impl Viewer {
         // Marked in the list the next time.
         self.format = format;
         crate::settings::Settings::keep_editor_format(&format!("{format:?}"));
-        if !video.paused && !video.ended {
+        if !video.stands_still() {
             video.play_pause();
         }
         let units = |t: f64| (t * 1e7) as i64;
