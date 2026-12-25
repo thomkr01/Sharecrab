@@ -325,10 +325,7 @@ impl App {
             if !crate::sys::shows(t.label()) {
                 return Mi::Nothing;
             }
-            line(cx, label, move |app, _| {
-                app.tool_page.set_tool(t);
-                app.go(Page::Tools);
-            })
+            line(cx, label, move |app, _| app.open_tool(t))
         };
         let last = self.items.iter().find(|i| i.exists()).cloned();
         let last_picture = self.items.iter().find(|i| i.kind == Kind::Image && i.exists()).cloned();

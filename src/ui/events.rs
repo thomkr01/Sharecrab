@@ -337,10 +337,8 @@ impl App {
                     Place::Gallery => self.go(Page::Home),
                     Place::Editor if self.editor.is_some() => self.show_editor(cx),
                     Place::Editor => home::pick_picture(cx, App::open_editor_file),
-                    Place::Tool(tool) => {
-                        self.tool_page.set_tool(tool);
-                        self.go(Page::Tools);
-                    }
+                    Place::VideoConverter => self.open_tool(crate::toolpage::Tool::VideoConvert),
+                    Place::Borderless => self.open_tool(crate::toolpage::Tool::Borderless),
                     Place::Tools => self.go(Page::Tools),
                 },
                 Event::Shrunk { id, bytes } => {
@@ -448,7 +446,12 @@ impl App {
 
     // ------------------------------------------------------------- right side
 
-    /// Open a page in the main area (the menu item's own place).
+    /// The tools page with this tool chosen.
+    pub(super) fn open_tool(&mut self, tool: crate::toolpage::Tool) {
+        self.tool_page.set_tool(tool);
+        self.go(Page::Tools);
+    }
+
     /// The tools page with this video chosen for the converter.
     pub(super) fn convert_video(&mut self, video: PathBuf) {
         self.tool_page.set_tool(crate::toolpage::Tool::VideoConvert);

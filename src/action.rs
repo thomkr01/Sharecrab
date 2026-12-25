@@ -5,7 +5,6 @@
 use crate::actions as run;
 use crate::movie::by_kind;
 use crate::tasks::Shared;
-use crate::toolpage::Tool;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -159,7 +158,8 @@ pub enum Place {
     Gallery,
     Editor,
     Tools,
-    Tool(Tool),
+    VideoConverter,
+    Borderless,
 }
 
 /// The icon of those that have none of their own.
@@ -214,8 +214,8 @@ impl Action {
             Action::OpenImageHistory => row("Open the gallery", PLAIN, None, Nothing, Does::Open(Place::Gallery)),
             Action::OpenEditor => row("Open the image editor", PLAIN, None, Nothing, Does::Open(Place::Editor)),
             Action::OpenTools => row("Open image and file tools", PLAIN, None, Nothing, Does::Open(Place::Tools)),
-            Action::VideoConverter => row("Video converter", "\u{E8AB}", None, Nothing, Does::Open(Place::Tool(Tool::VideoConvert))),
-            Action::BorderlessPicker => row("Choose windows to make borderless", PLAIN, None, TakeBorder, Does::Open(Place::Tool(Tool::Borderless))),
+            Action::VideoConverter => row("Video converter", "\u{E8AB}", None, Nothing, Does::Open(Place::VideoConverter)),
+            Action::BorderlessPicker => row("Choose windows to make borderless", PLAIN, None, TakeBorder, Does::Open(Place::Borderless)),
 
             Action::PinClipboard => row("Pin the copied picture to the screen", PLAIN, Some((210, "sharecrab --pin clipboard")), Over, Does::Do(run::pin_clipboard)),
             Action::ClosePins => row("Close all pinned pictures", PLAIN, Some((220, "sharecrab --pin none")), Over, Does::Do(run::close_pins)),
