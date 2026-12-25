@@ -675,7 +675,7 @@ impl ToolPage {
         let width = wrap().child(text("Width")).child(num("vwidth", self.vwidth as f64, 0.0..=8192.0, put(cx, |t, v: f64| t.vwidth = v as u32)).boxed());
         let size = card_below("\u{E740}", "Size and part", "Width 0 keeps the size. Times are in seconds.", span(width, from, to, cx));
         let last = if f.animation() {
-            card_below("\u{E916}", "Pictures a second", "More makes it smoother and bigger.", num("fps", self.fps, 1.0..=60.0, put(cx, |t, v| t.fps = v)).tenths().boxed())
+            card_below("\u{E916}", "Pictures a second", "More makes it smoother and bigger.", wrap().child(num("fps", self.fps, 1.0..=60.0, put(cx, |t, v| t.fps = v)).tenths().boxed()))
         } else {
             card_switch("sound", "\u{E767}", "Sound", "Keep the video's sound.", self.sound, put(cx, |t, v| t.sound = v))
         };
