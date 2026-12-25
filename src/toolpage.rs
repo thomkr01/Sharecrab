@@ -104,7 +104,7 @@ impl ToolPage {
             });
         }
         if let Some(e) = &d.error {
-            page = page.child(card_box().child(row().gap(px(CARD_GAP)).child(icon("\u{E783}", 20.0, pal().red)).child(text(e.clone()).text_color(pal().red))));
+            page = page.child(card_box().child(row().gap(px(CARD_GAP)).child(icon("\u{E783}", CARD_ICON, pal().red)).child(text(e.clone()).text_color(pal().red))));
         }
         if !d.running && (!d.files.is_empty() || !d.text.is_empty()) {
             page = page.child(result_card(&d, thumbs, window.scale_factor()));

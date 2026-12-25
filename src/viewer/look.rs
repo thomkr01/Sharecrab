@@ -5,10 +5,12 @@ use super::video::{Shown, Video, FINISHED, LOADING};
 use super::{Media, Viewer, BAR};
 use crate::convert::Format;
 use crate::icons::{ask_buttons, ask_delete, ask_head, col, geo::Color32, icon, lit, mouse_used, over, pal, text_font, Tipped, BODY};
+use crate::style::{ROUND, SPACE_M, SPACE_WIDE, SPACE_XL, SPACE_XS, SPACE_XXL};
 use crate::timeline::{self, Scrub, SIDE, SMALL_TEXT};
-use gpui::{div, img, prelude::*, px, rgb, AnyElement, Context, Div, ObjectFit, StyledImage, Window};
+use gpui::{div, img, prelude::*, px, AnyElement, Context, Div, ObjectFit, StyledImage, Window};
 use std::sync::Arc;
 
+/// Text and signs on the dark ground.
 const WHITE: Color32 = Color32::from_rgb(0xf1, 0xf5, 0xfa);
 
 /// What the buttons at the bottom do (`Viewer::press`).
@@ -96,7 +98,7 @@ fn large_play(cx: &Context<Viewer>) -> Div {
         .cursor_pointer()
         .bg(pal().field.gamma_multiply(0.78))
         .border_2()
-        .border_color(rgb(0xf1f5fa))
+        .border_color(WHITE)
         .hover(|s| s.bg(pal().button_hover))
         // The triangle looks centred a little to the right.
         .child(icon("\u{E768}", 48., WHITE).ml(px(6.)))
@@ -122,7 +124,7 @@ fn arrow(id: &'static str, sign: &'static str, forward: bool, cx: &Context<Viewe
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .rounded_md()
+        .rounded(px(ROUND))
         .text_2xl()
         .bg(pal().panel.gamma_multiply(0.69))
         .hover(|s| s.bg(pal().button_hover))
@@ -147,7 +149,7 @@ impl Render for Viewer {
             .bg(pal().field)
             .font_family(text_font())
             .text_size(px(BODY))
-            .text_color(rgb(0xf1f5fa))
+            .text_color(WHITE)
             .child(
                 div()
                     .relative()
@@ -156,7 +158,7 @@ impl Render for Viewer {
                     .min_h_0()
                     .child(stage)
                     .when(self.edit.is_none(), |d| {
-                        d.child(arrow("previous", "‹", false, cx).left(px(12.))).child(arrow("next", "›", true, cx).right(px(12.)))
+                        d.child(arrow("previous", "‹", false, cx).left(px(SPACE_XL))).child(arrow("next", "›", true, cx).right(px(SPACE_XL)))
                     })
                     .children(self.crop(cx)),
             )
@@ -233,7 +235,7 @@ impl Viewer {
             .child(measure);
         match &self.media {
             Media::Video(video) => {
-                let Some(frame) = &video.frame else { return stage.child(div().p_6().child(video.status.clone())) };
+                let Some(frame) = &video.frame else { return stage.child(div().p(px(SPACE_WIDE)).child(video.status.clone())) };
                 let picture = match frame {
                     Shown::Memory(p, _) => img(p.drawn().clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
                     #[cfg(windows)]
@@ -249,7 +251,7 @@ impl Viewer {
                 stage.child(photo.size_full().object_fit(ObjectFit::Contain))
             }
             // (Narrow enough for the arrows at the sides.)
-            Media::Note(text) => stage.child(div().p_6().max_w(px(480.)).text_center().child(text.clone())),
+            Media::Note(text) => stage.child(div().p(px(SPACE_WIDE)).max_w(px(480.)).text_center().child(text.clone())),
         }
     }
 
@@ -323,10 +325,10 @@ impl Viewer {
             .flex_none()
             .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap(px(SPACE_M))
             .min_h(px(BAR))
-            .px_3()
-            .py_1()
+            .px(px(SPACE_XL))
+            .py(px(SPACE_XS))
             .bg(pal().bg)
             .child(div().flex().flex_1().items_center().child(self.group(left, cx)).child(div().min_w_0().truncate().text_color(pal().weak).child(self.says(played))))
             .child(self.group(middle, cx))
@@ -334,7 +336,7 @@ impl Viewer {
     }
 
     fn group(&self, buttons: Vec<Button>, cx: &Context<Self>) -> Div {
-        div().flex().flex_none().items_center().gap_1().children(buttons.into_iter().map(|b| self.button(b, cx)))
+        div().flex().flex_none().items_center().gap(px(SPACE_XS)).children(buttons.into_iter().map(|b| self.button(b, cx)))
     }
 
     fn button(&self, b: Button, cx: &Context<Self>) -> AnyElement {
@@ -347,11 +349,11 @@ impl Viewer {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap_2()
+            .gap(px(SPACE_M))
             .h(px(40.))
             .min_w(px(40.))
-            .when(!b.word.is_empty(), |d| d.px_3())
-            .map(|d| if b.main { d.rounded_full() } else { d.rounded_md() })
+            .when(!b.word.is_empty(), |d| d.px(px(SPACE_XL)))
+            .map(|d| if b.main { d.rounded_full() } else { d.rounded(px(ROUND)) })
             .whitespace_nowrap()
             .bg(back)
             .text_color(ink)
@@ -405,7 +407,7 @@ impl Viewer {
                 cx.notify();
             }
         }));
-        let status = div().flex().flex_none().justify_between().gap_4().px(px(SIDE)).py_1().text_size(px(SMALL_TEXT)).text_color(pal().weak)
+        let status = div().flex().flex_none().justify_between().gap(px(SPACE_XXL)).px(px(SIDE)).py(px(SPACE_XS)).text_size(px(SMALL_TEXT)).text_color(pal().weak)
             .child(div().min_w_0().truncate().child(says))
             .child(div().flex_none().child("Ctrl + wheel: zoom    Wheel: scroll"));
         Some(div().flex().flex_col().flex_none().bg(pal().bg).child(timeline).child(status))
