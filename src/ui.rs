@@ -7,6 +7,7 @@ use crate::textsearch::Search;
 pub use crate::icons::Palette;
 use crate::icons::{geo::*, *};
 use crate::movefiles::{self, Repaired};
+pub use crate::plaintext::{human_size, s_of};
 use crate::setsearch::{self, Hit};
 use crate::settings::{self, Action, Settings};
 use crate::style::*;
@@ -288,11 +289,6 @@ pub fn ask<T: 'static, R: Send + 'static>(cx: &mut Context<T>, question: impl Fn
         question()
     };
     in_background(cx, question, then);
-}
-
-/// "1 item", "2 items".
-pub fn s_of(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
 }
 
 /// Do something long off the window's thread, then go on with what came of it.
@@ -751,19 +747,6 @@ fn short_link(url: &str) -> String {
         format!("{}…", s.chars().take(33).collect::<String>())
     } else {
         s.to_string()
-    }
-}
-
-pub fn human_size(b: u64) -> String {
-    let b = b as f64;
-    if b >= 1024.0 * 1024.0 * 1024.0 {
-        format!("{:.1} GB", b / 1024.0 / 1024.0 / 1024.0)
-    } else if b >= 1024.0 * 1024.0 {
-        format!("{:.1} MB", b / 1024.0 / 1024.0)
-    } else if b >= 1024.0 {
-        format!("{:.0} KB", b / 1024.0)
-    } else {
-        format!("{b} B")
     }
 }
 

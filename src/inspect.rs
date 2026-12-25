@@ -22,12 +22,12 @@ pub fn clipboard() -> (String, Option<image::RgbaImage>) {
     let mut out = String::new();
     let _ = writeln!(out, "Formats on the clipboard ({}):", formats.len());
     for (name, size) in &formats {
-        let _ = writeln!(out, "  {name:<34} {}", size.map(crate::ui::human_size).unwrap_or_default());
+        let _ = writeln!(out, "  {name:<34} {}", size.map(crate::plaintext::human_size).unwrap_or_default());
     }
     if let Some(t) = from_clipboard(|mut c| c.get_text().ok()) {
         let shown: String = t.chars().take(20_000).collect();
         let (letters, lines) = (t.chars().count(), t.lines().count());
-        let _ = write!(out, "\nText ({letters} character{}, {lines} line{}):\n{shown}", crate::ui::s_of(letters), crate::ui::s_of(lines));
+        let _ = write!(out, "\nText ({letters} character{}, {lines} line{}):\n{shown}", crate::plaintext::s_of(letters), crate::plaintext::s_of(lines));
         if shown.len() < t.len() {
             out.push_str("\n… (cut)");
         }

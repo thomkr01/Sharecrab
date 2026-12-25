@@ -146,7 +146,7 @@ impl Report {
             return Some((early, true));
         }
         if self.in_use + self.failed == 0 {
-            return (n > 0).then(|| (format!("{n} picture{} moved.", crate::ui::s_of(n)), false));
+            return (n > 0).then(|| (format!("{n} picture{} moved.", crate::plaintext::s_of(n)), false));
         }
         let mut says = format!("{n} moved.");
         if self.in_use > 0 {

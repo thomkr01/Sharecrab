@@ -1,4 +1,4 @@
-//! Text as every search of Sharecrab compares it.
+//! Small texts that every part writes alike, and text as every search compares it.
 
 /// In small letters and without accents, as both what is searched and what is searched for: the
 /// reader sometimes takes one accent for another.
@@ -38,4 +38,22 @@ pub fn simple(text: &str) -> String {
         });
     }
     out
+}
+
+/// "1 item", "2 items".
+pub fn s_of(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+pub fn human_size(b: u64) -> String {
+    let b = b as f64;
+    if b >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} GB", b / 1024.0 / 1024.0 / 1024.0)
+    } else if b >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", b / 1024.0 / 1024.0)
+    } else if b >= 1024.0 {
+        format!("{:.0} KB", b / 1024.0)
+    } else {
+        format!("{b} B")
+    }
 }

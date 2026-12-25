@@ -176,7 +176,7 @@ pub fn to_animation(from: &Path, to: &Path, format: Format, start: f64, secs: f6
         Format::WebP => rec.finish_exact(to, end, &Default::default())?,
         _ => rec.finish_apng(to, end)?,
     };
-    Ok(format!("{count} picture{}, {:.1} s", crate::ui::s_of(count), end as f64 / S))
+    Ok(format!("{count} picture{}, {:.1} s", crate::plaintext::s_of(count), end as f64 / S))
 }
 
 /// Save the parts `edit` names as a new file beside the video, an "mp4" or a "gif" (15 pictures
@@ -235,7 +235,7 @@ pub fn sheet(from: &Path, to: &Path, cols: u32, rows: u32) -> Result<String, Str
         out = RgbaImage::from_raw(out.width(), out.height(), pm.data().to_vec()).ok_or("too big")?;
     }
     crate::imgtools::save(&out, to, 100)?;
-    Ok(format!("{} picture{} from a {:.1} s video.", shots.len(), crate::ui::s_of(shots.len()), length))
+    Ok(format!("{} picture{} from a {:.1} s video.", shots.len(), crate::plaintext::s_of(shots.len()), length))
 }
 
 /// The first time after `t` on the grid that `next` is on. (Not one step at a time: a file's times can be years apart.)

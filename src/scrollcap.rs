@@ -408,7 +408,7 @@ pub mod bar {
 
     /// The text on the bar.
     pub fn status(auto: bool, height: u32, shots: usize, gap: bool) -> String {
-        let many = crate::ui::s_of(shots);
+        let many = crate::plaintext::s_of(shots);
         if gap {
             "Lost the join: scroll back to where it was".into()
         } else if auto {

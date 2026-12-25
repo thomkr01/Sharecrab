@@ -8,7 +8,8 @@ use crate::history::{Item, Kind};
 use crate::icons::{check, col, geo::*, icon, icon_over, pad, pal, row, scroll, small, strong, text_font, weak, wrap, At, Brush, Press, Tipped, SMALL};
 use crate::settings::Settings;
 use crate::stats_filter::{does, host_name, menu, pick, size_of, Change, Filter, Pick, Rec, KINDS, SIZES};
-use crate::ui::{human_size, App, Palette, CARD_ROUND};
+use crate::plaintext::human_size;
+use crate::ui::{App, Palette, CARD_ROUND};
 use gpui::{
     anchored, canvas, deferred, div, linear_color_stop, linear_gradient, point, prelude::*, px, quad, relative, AnyElement, App as Cx, BorderStyle, Bounds, Context, Corners, CursorStyle, Div, MouseButton, ScrollHandle,
     SharedString, Stateful, Task, Window,
