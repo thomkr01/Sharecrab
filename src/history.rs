@@ -160,24 +160,27 @@ pub fn load() -> Vec<Item> {
 /// The items in a history file's text: later lines with the same id replace earlier ones,
 /// and a line with an empty path removes the item.
 pub fn parse(text: &str) -> Vec<Item> {
-    let mut items: Vec<Item> = Vec::new();
+    let mut items: Vec<Option<Item>> = Vec::new();
+    let mut at = std::collections::HashMap::new();
     for line in text.lines() {
-        if let Ok(mut item) = serde_json::from_str::<Item>(line) {
-            if item.unix > 0 {
-                item.time = local_time_text(std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.unix));
+        let Ok(mut item) = serde_json::from_str::<Item>(line) else { continue };
+        if item.unix > 0 {
+            item.time = local_time_text(std::time::UNIX_EPOCH + std::time::Duration::from_secs(item.unix));
+        }
+        match at.get(&item.id) {
+            Some(&n) if item.path.is_empty() => {
+                items[n] = None;
+                at.remove(&item.id);
             }
-            if let Some(pos) = items.iter().position(|i| i.id == item.id) {
-                if item.path.is_empty() {
-                    items.remove(pos);
-                } else {
-                    items[pos] = item;
-                }
-            } else if !item.path.is_empty() {
-                items.push(item);
+            Some(&n) => items[n] = Some(item),
+            None if item.path.is_empty() => {}
+            None => {
+                at.insert(item.id, items.len());
+                items.push(Some(item));
             }
         }
     }
-    items
+    items.into_iter().flatten().collect()
 }
 
 /// The newest lines of the items that this version can't read, such as those of a kind that only a newer
