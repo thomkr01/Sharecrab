@@ -34,9 +34,9 @@ fn missing(font: &FontRef, c: char) -> bool {
     !c.is_control() && font.glyph_id(c).0 == 0
 }
 
-/// It only says how the others are drawn.
-fn unseen(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E007F}')
+/// It only says how the others are drawn, or where a line may end.
+pub fn unseen(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
 }
 
 /// An emoji or a flag. None joins the next one, and some are several signs of their font, which are laid out
@@ -51,12 +51,12 @@ fn backwards(c: char) -> bool {
 }
 
 fn has(font: &FontRef, text: &str) -> bool {
-    !text.chars().any(|c| missing(font, c))
+    !text.chars().any(|c| !unseen(c) && missing(font, c))
 }
 
 /// The font has all of this text, and it's drawn one letter after the other.
 pub fn plain(font: &FontRef, text: &str) -> bool {
-    has(font, text) && !text.chars().any(backwards)
+    has(font, text) && !text.chars().any(|c| backwards(c) || unseen(c))
 }
 
 /// What the font has, and the signs between, as they stand from left to right.

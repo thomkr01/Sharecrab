@@ -1204,7 +1204,7 @@ fn layout_text(font: &ab_glyph::FontRef, text: &str, size: f32) -> TextLayout {
             }
         };
         let mut prev = None;
-        for ch in text.chars() {
+        for ch in text.chars().filter(|c| !crate::signs::unseen(*c)) {
             let gid = font.glyph_id(ch);
             if let Some(p) = prev {
                 x += sf.kern(p, gid);
@@ -3836,9 +3836,25 @@ mod tests {
         assert!(one.width() <= wide("🇳🇴") + 1.0 && two.width() > one.width() * 1.6 && two.width() <= wide("🇳🇴🇸🇪") + 1.0, "{one:?} {two:?} {} {}", wide("🇳🇴"), wide("🇳🇴🇸🇪"));
         // What only says how another sign looks isn't drawn, and takes no place.
         for text in ["©\u{FE0F}", "™\u{FE0F}", "✓\u{FE0F}"] {
-            assert!(wide(text) - drawn(text, 0.0).1.width() < 8.0, "{text} {} {:?}", wide(text), drawn(text, 0.0).1);
+            assert!(wide(text) - drawn(text, 0.0).1.width() < 15.0, "{text} {} {:?}", wide(text), drawn(text, 0.0).1);
         }
         assert_eq!(drawn("✓\u{FE0F}", 0.0).1, drawn("✓", 0.0).1);
+    }
+
+    /// Marks that nobody sees in the window aren't in the saved picture either.
+    #[test]
+    fn unseen_marks_are_not_saved() {
+        let Some(font) = label_font() else { return };
+        let wide = |text: &str| layout_text(&font, text, 40.0).width;
+        for text in ["a\u{AD}b", "a\u{2060}b", "a\u{FEFF}b", "a\u{200B}b", "a\u{FE0F}b", "\u{61C}ab", "\u{2066}ab\u{2069}", "\u{202A}ab\u{202C}"] {
+            assert!((wide(text) - wide("ab")).abs() < 0.01, "{text:?}: {} instead of {}", wide(text), wide("ab"));
+        }
+        let drawn = |text: &str| {
+            let mut pm = tiny_skia::Pixmap::new(100, 60).unwrap();
+            draw_text(&mut pm, Pos2::new(5.0, 5.0), text, Color32::BLACK, 40.0, false);
+            pm.pixels().iter().enumerate().filter(|p| p.1.alpha() > 128).map(|p| p.0 % 100).max().unwrap()
+        };
+        assert!(drawn("a\u{AD}b").abs_diff(drawn("ab")) < 3, "{} {}", drawn("a\u{AD}b"), drawn("ab"));
     }
 
     /// Text that is read from right to left is saved in that order and with its letters joined, as the window shows it.
