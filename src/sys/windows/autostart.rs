@@ -167,7 +167,7 @@ pub fn remove_installed() -> bool {
 
 /// At every start: the first time, add Sharecrab to the startup list (switched on); later,
 /// keep the program path current if it was moved, without touching the on/off switch.
-pub fn ensure_listed(first_time: bool) {
+pub fn ensure_listed(first_time: bool) -> bool {
     match reg::get_string(RUN, NAME) {
         None if first_time => set_enabled(true),
         Some(cmd) if cmd != command() && remember_startup(NAME) => {
@@ -175,6 +175,7 @@ pub fn ensure_listed(first_time: bool) {
         }
         _ => {}
     }
+    true
 }
 
 /// Windows' "Choose your app mode" is Dark (Settings > Personalization > Colors).

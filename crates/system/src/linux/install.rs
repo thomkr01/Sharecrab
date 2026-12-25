@@ -51,6 +51,11 @@ pub fn program() -> Result<PathBuf> {
     Ok(places()?.program)
 }
 
+/// Whether Sharecrab is installed, also when a part of it is gone.
+pub fn is_installed() -> bool {
+    places().is_ok_and(|places| places.program.exists() || places.entry.exists())
+}
+
 /// Whether the running program is the installed one. Only that one updates
 /// itself.
 pub fn is_installed_copy() -> bool {

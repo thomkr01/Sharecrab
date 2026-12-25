@@ -18,8 +18,11 @@ pub fn set_enabled(on: bool) {
 }
 
 /// `first_time`: the person hasn't chosen yet, so it's switched on.
-pub fn ensure_listed(first_time: bool) {
-    if first_time && can() {
+/// Whether it was listed: only an installed copy can be.
+pub fn ensure_listed(first_time: bool) -> bool {
+    let now = first_time && can();
+    if now {
         set_enabled(true);
     }
+    now || !first_time
 }

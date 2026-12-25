@@ -386,7 +386,7 @@ fn main() -> Ended {
     if shot.is_none() && !bench && !cfg!(debug_assertions) {
         // First start: appear in Task Manager's Startup apps, switched on (starting in the tray).
         // After that only the program's path is kept current; the on/off choice is the person's.
-        autostart::ensure_listed(!settings.autostart_listed);
+        let listed = autostart::ensure_listed(!settings.autostart_listed);
         // Also once, before the hotkeys are registered: switch off Windows' "Print screen key
         // opens screen capture" so Print Screen reaches Sharecrab. Later changes are the person's
         // (Settings, or the same switch in Windows Settings).
@@ -395,8 +395,8 @@ fn main() -> Ended {
         if claim {
             autostart::set_print_screen_free(true);
         }
-        if !settings.autostart_listed || claim {
-            settings.autostart_listed = true;
+        if settings.autostart_listed != listed || claim {
+            settings.autostart_listed = listed;
             settings.print_screen_claimed |= claim;
             settings.save();
         }
