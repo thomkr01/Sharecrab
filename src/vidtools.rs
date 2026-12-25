@@ -45,34 +45,42 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
     let mut first: Option<i64> = None;
     let mut last = 0;
     let mut err = None;
-    let mut take = |picture: std::rc::Rc<(Vec<u8>, u32, u32)>, t: i64| {
-        // The first picture at or after each due time, on a fixed grid so nothing drifts.
-        if t + 10_000 < next {
-            return true;
-        }
-        while next <= t + 10_000 {
-            next += step;
-        }
-        let (rgba, w, h) = std::rc::Rc::unwrap_or_clone(picture);
-        let (width_all, height_all) = *all.get_or_insert((w, h));
-        let img = crate::gpu::fit(rgba, (w, h), (width_all, height_all)).ok().and_then(|px| RgbaImage::from_raw(width_all, height_all, px));
-        let Some(mut img) = img else { return true };
-        if let Some((x, y, cw, ch)) = crate::videoedit::crop_pixels(crop, width_all, height_all) {
-            img = image::imageops::crop_imm(&img, x, y, cw, ch).to_image();
-        }
-        let (w, h) = img.dimensions();
-        let img = if width > 0 && w > width {
-            image::imageops::resize(&img, width, ((h as u64 * width as u64) / w as u64).max(1) as u32, image::imageops::FilterType::Lanczos3)
-        } else {
-            img
-        };
-        let f = *first.get_or_insert(t);
-        last = t - f;
-        // (Writing them is the other half.)
-        look.saved(t, 2 * long);
-        if let Err(e) = each(img, last) {
-            err = Some(e);
-            return false;
+    // The picture that came last, when it was too early for the next due time.
+    let mut early = None;
+    // (No picture: it's the end.)
+    let mut take = |picture: Option<std::rc::Rc<(Vec<u8>, u32, u32)>>, t: i64| {
+        // The first picture at or after each due time, on a fixed grid so nothing drifts. One that comes later
+        // has the early one before it: that is what's on screen at the due time.
+        let on_screen = early.take().filter(|_| next + 10_000 < t).map(|p| (p, next));
+        for (picture, t) in on_screen.into_iter().chain(picture.map(|p| (p, t))) {
+            if t + 10_000 < next {
+                early = Some(picture);
+                continue;
+            }
+            while next <= t + 10_000 {
+                next += step;
+            }
+            let (rgba, w, h) = std::rc::Rc::unwrap_or_clone(picture);
+            let (width_all, height_all) = *all.get_or_insert((w, h));
+            let img = crate::gpu::fit(rgba, (w, h), (width_all, height_all)).ok().and_then(|px| RgbaImage::from_raw(width_all, height_all, px));
+            let Some(mut img) = img else { continue };
+            if let Some((x, y, cw, ch)) = crate::videoedit::crop_pixels(crop, width_all, height_all) {
+                img = image::imageops::crop_imm(&img, x, y, cw, ch).to_image();
+            }
+            let (w, h) = img.dimensions();
+            let img = if width > 0 && w > width {
+                image::imageops::resize(&img, width, ((h as u64 * width as u64) / w as u64).max(1) as u32, image::imageops::FilterType::Lanczos3)
+            } else {
+                img
+            };
+            let f = *first.get_or_insert(t);
+            last = t - f;
+            // (Writing them is the other half.)
+            look.saved(t, 2 * long);
+            if let Err(e) = each(img, last) {
+                err = Some(e);
+                return false;
+            }
         }
         true
     };
@@ -84,7 +92,7 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
             return false;
         }
         for (picture, _, new) in shown.at(t, Some(std::rc::Rc::new((rgba, w, h)))) {
-            on = on && take(picture, new);
+            on = on && take(Some(picture), new);
         }
         on
     })?;
@@ -95,7 +103,10 @@ pub(crate) fn frames(from: &Path, start: f64, secs: f64, fps: f64, width: u32, l
     }
     if on {
         for (picture, _, new) in shown.at(i64::MAX, None) {
-            take(picture, new);
+            on = on && take(Some(picture), new);
+        }
+        if on {
+            take(None, long);
         }
     }
     if let Some(e) = err {
@@ -276,13 +287,8 @@ mod tests {
                 let length = mf::duration(&to).unwrap() as f64 / S;
                 assert!((length - 3.5).abs() < 0.2, "{length} {seen:?}");
             } else {
-                let mut t = 0.;
-                for f in image::codecs::gif::GifDecoder::new(std::io::BufReader::new(std::fs::File::open(&to).unwrap())).unwrap().into_frames() {
-                    let f = f.unwrap();
-                    let (ms, per) = f.delay().numer_denom_ms();
-                    seen.push((f.buffer().get_pixel(0, 0)[0], t));
-                    t += ms as f64 / per as f64 / 1000.;
-                }
+                let t;
+                (seen, t) = shades(&to);
                 assert!((t - 3.5).abs() < 0.02, "{t} {seen:?}");
             }
             // Before the cut, what was on screen after it, and the picture after that one.
@@ -290,6 +296,59 @@ mod tests {
             let want = [(0.75, 1), (1.1, 2), (1.35, 5), (1.75, 6)];
             assert!(want.iter().all(|&(when, n)| at(when).abs_diff(shade(n)) <= 8), "{ext}: {seen:?}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How light each picture of a GIF is and when it begins (seconds), and when the last one ends.
+    fn shades(file: &Path) -> (Vec<(u8, f64)>, f64) {
+        let (mut seen, mut t) = (Vec::new(), 0.);
+        for f in image::codecs::gif::GifDecoder::new(std::io::BufReader::new(std::fs::File::open(file).unwrap())).unwrap().into_frames() {
+            let f = f.unwrap();
+            let (ms, per) = f.delay().numer_denom_ms();
+            seen.push((f.buffer().get_pixel(0, 0)[0], t));
+            t += ms as f64 / per as f64 / 1000.;
+        }
+        (seen, t)
+    }
+
+    /// Pictures that come between two of a GIF's own times: the one that is on screen at each of them is shown,
+    /// also after a cut and where the screen comes to rest.
+    #[test]
+    fn a_gif_shows_what_is_on_screen_at_its_times() {
+        let dir = std::env::temp_dir().join(format!("sharecrab-rest-{}", crate::naming::random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("rest").with_extension(crate::movie::RECORDED);
+        let film = |pictures: &[(i64, u8)], end: i64| {
+            let _s = mf::Session::start().unwrap();
+            let wr = mf::Writer::new(&src, 320, 240, 30, 2000, 0).unwrap();
+            for (n, &(t, shade)) in pictures.iter().enumerate() {
+                let to = pictures.get(n + 1).map_or(end, |p| p.0);
+                wr.write(&[shade, shade, shade, 255].repeat(320 * 240), t, to - t).unwrap();
+            }
+            wr.finish().unwrap();
+        };
+        let to = dir.join("made.gif");
+        let is = |want: &[(f64, u8)], long: f64| {
+            let (seen, all) = shades(&to);
+            assert!((all - long).abs() < 0.03, "{all} {seen:?}");
+            for &(when, shade) in want {
+                assert!(seen.iter().rev().find(|p| p.1 <= when).unwrap().0.abs_diff(shade) <= 8, "at {when}: {seen:?}");
+            }
+        };
+        // It moves for a second, then stands still with a picture each half a second. Kept: up to 0.55 s and from 1.7 s.
+        let moving = (0..30).map(|n| (n * 333_333, 40 + n as u8 * 3));
+        let pictures: Vec<_> = moving.chain((2..6).map(|n| (n * 5_000_000, 220))).collect();
+        film(&pictures, 30_000_000);
+        let edit = mf::Edit { parts: vec![(0, 5_500_000, 0), (17_000_000, 30_000_000, 0)], ..Default::default() };
+        to_gif(&src, &to, 0., 3., 15., 0, &edit).unwrap();
+        is(&[(0.02, 40), (0.45, 76), (0.7, 220), (1.7, 220)], 1.85);
+        // It comes to rest, and no other picture follows, or one much later.
+        film(&[(0, 40), (1_000_000, 90), (1_500_000, 200)], 30_000_000);
+        to_gif(&src, &to, 0., 0., 10., 0, &Default::default()).unwrap();
+        is(&[(0.05, 40), (0.15, 90), (1., 200)], 3.);
+        film(&[(0, 40), (1_000_000, 90), (1_500_000, 200), (20_000_000, 60)], 30_000_000);
+        to_gif(&src, &to, 0., 0., 10., 0, &Default::default()).unwrap();
+        is(&[(0.15, 90), (1., 200), (1.9, 200), (2.1, 60)], 3.);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
