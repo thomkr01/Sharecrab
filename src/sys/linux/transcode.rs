@@ -211,3 +211,106 @@ pub fn transcode(from: &Path, to: &Path, kind: Kind, width: u32, start: i64, end
     }
     Ok(Transcoded { width: ow, height: oh, fps, kbps, length: last, sound: tracks > 0, encoder })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::convert::Format;
+    use crate::movie::Codec;
+    use crate::sys::linux::mf::{decode, every_sound, facts};
+    use crate::vidtools::{export, trim};
+
+    const S: f64 = 1e7;
+
+    /// A video of these pictures (when each begins, and how light it is), of which the last one ends at `ends`. Its
+    /// sound lasts `long` seconds, with a tone from `tone` on.
+    fn film(name: &str, codec: Codec, pictures: &[(f64, u8)], ends: f64, long: u32, tone: u32) -> std::path::PathBuf {
+        let file = crate::testvideos::temp(name).with_extension(if codec == Codec::Vp9 { "webm" } else { "mp4" });
+        let to = Writer::set_up(&file, 320, 180, 10, 2000, 1, Setup { codec }).unwrap();
+        // (As a recording has them: the sound of a moment comes before its next picture.)
+        let mut second = 0;
+        for (n, &(t, light)) in pictures.iter().enumerate() {
+            while f64::from(second) < t.min(long.into()) {
+                sound(&to, second, tone);
+                second += 1;
+            }
+            let end = pictures.get(n + 1).map_or(ends, |p| p.0);
+            to.write(&[light, light, light, 255].repeat(320 * 180), (t * S) as i64, ((end - t) * S) as i64).unwrap();
+        }
+        (second..long).for_each(|second| sound(&to, second, tone));
+        to.finish().unwrap();
+        file
+    }
+
+    fn sound(to: &Writer, second: u32, tone: u32) {
+        let loud = if second < tone { 0. } else { 9000. };
+        let pcm: Vec<i16> = (0..RATE).flat_map(|n| [((n as f32 * 0.06).sin() * loud) as i16; 2]).collect();
+        to.write_audio(0, u64::from(second * RATE), &pcm).unwrap();
+    }
+
+    /// Its pictures (when, how light), where its tone begins, where its sound ends, and how long it says it is.
+    fn seen(file: &Path) -> (Vec<(f64, u8)>, f64, f64, f64) {
+        let mut pictures = Vec::new();
+        decode(file, |px, _, _, t| pictures.push((t as f64 / S, px[0]))).unwrap();
+        let (mut tone, mut ends) = (None, 0f64);
+        every_sound(file, &Default::default(), |n| assert_eq!(n, 1), |_, start, pcm| {
+            let at = |n: usize| (start + n as u64) as f64 / f64::from(RATE);
+            tone = tone.or(pcm.chunks(2).position(|v| v[0].abs() > 3000).map(at));
+            ends = ends.max(at(pcm.len() / 2));
+        })
+        .unwrap();
+        (pictures, tone.unwrap_or(-1.), ends, facts(file).unwrap().0)
+    }
+
+    /// Pictures that end long before the sound, and one that stays for 14 seconds: nothing waits for the next
+    /// picture, and pictures and sound stay as long as they were.
+    #[test]
+    #[cfg_attr(not(feature = "h264"), ignore = "It makes a video with H.264.")]
+    fn sound_goes_on_without_new_pictures() {
+        let moving = |from: usize, many: usize| (from..from + many).map(|n| (n as f64 / 10., 40 + (n % 20) as u8 * 6));
+        let short: Vec<_> = moving(0, 20).collect();
+        let still: Vec<_> = moving(0, 10).chain([(1., 200)]).chain(moving(150, 10)).collect();
+        let mut files = Vec::new();
+        for codec in [Codec::H264, Codec::Vp9] {
+            files.push((film("ends", codec, &short, 2., 6, 4), film("stays", codec, &still, 16., 16, 15)));
+        }
+        files.push((crate::testvideos::as_mkv(&files[0].0, &[]), crate::testvideos::as_mkv(&files[0].1, &[])));
+        for (ends, stays) in &files {
+            for (from, start, end) in [(ends, 0., 0.), (ends, 1., 5.), (stays, 0., 0.), (stays, 0.5, 15.5), (stays, 3., 15.8)] {
+                let (over, all, tone, still): (f64, f64, f64, f64) = if from == ends { (2., 6., 4., 1.9) } else { (16., 16., 15., 1.) };
+                let stop = if end > start { end } else { all };
+                let mut made = Vec::new();
+                for format in [Format::H264, Format::Vp9] {
+                    let to = crate::testvideos::temp("made").with_extension(format.ext());
+                    transcode(from, &to, format.transcoder(1).unwrap(), 0, (start * S) as i64, (end * S) as i64, true, &Default::default()).unwrap();
+                    made.push((start, false, to));
+                    let edit = Edit { parts: vec![((start * S) as i64, (stop * S) as i64, 0)], ..Default::default() };
+                    made.push((start, true, export(from, format, true, &edit).unwrap()));
+                }
+                // (A copy begins with a key picture.)
+                let to = crate::testvideos::temp("trimmed").with_extension(crate::matroska::part_ext(from));
+                trim(from, &to, start, end).unwrap();
+                made.push((0., false, to));
+                for (start, edited, to) in made {
+                    let (pictures, begins, sound, long) = seen(&to);
+                    let what = format!("{from:?} {start}..{stop}, {to:?}: tone {begins}, sound to {sound}, {long} s, {pictures:?}");
+                    assert!((begins - (tone - start)).abs() < 0.01 && (sound - (stop - start)).abs() < 0.04 && (long - (stop - start)).abs() < 0.11, "{what}");
+                    let on_screen = |t: f64| pictures.iter().rev().find(|p| p.0 <= t - start + 0.02).unwrap().1;
+                    let light = if from == ends { 154 } else { 200 };
+                    assert!(pictures[0].0 < 0.01 && [still.max(start), 5f64.min(stop)].iter().all(|t| on_screen(*t).abs_diff(light) <= 8), "{what}");
+                    let last = over.min(stop) - start - 0.1;
+                    assert!((pictures.last().unwrap().0 - last).abs() < 0.11, "{what}");
+                    // How long the pictures stay: an edit's last one until its end.
+                    if let Some((_, tracks)) = crate::mp4read::open(&to) {
+                        let pictures = tracks.iter().find(|t| !t.sound).unwrap().length() as f64 / S;
+                        let want = if edited { stop } else { over.min(stop) } - start;
+                        assert!((pictures - want).abs() < 0.11, "{pictures}: {what}");
+                    }
+                    std::fs::remove_file(&to).unwrap();
+                }
+            }
+            std::fs::remove_file(ends).unwrap();
+            std::fs::remove_file(stays).unwrap();
+        }
+    }
+}
