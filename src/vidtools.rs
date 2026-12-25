@@ -615,6 +615,7 @@ pub(crate) mod playback {
         codecs::video::well_known::{extra_data::VIDEO_EXTRA_DATA_ID_AVC_DECODER_CONFIG, CODEC_ID_H264, CODEC_ID_VP9},
         formats::{probe::Hint, FormatReader, SeekMode, SeekTo, TrackType},
         io::MediaSourceStream,
+        packet::Packet,
         units::{TimeBase, Timestamp},
     };
 
@@ -1200,10 +1201,17 @@ pub(crate) mod playback {
         if audio_track.is_some() && audio.is_none() && !emit(start, Output::SilentTrack) {
             return Ok(());
         }
+        // The reader gives an MP4's tracks as if they all began at once.
+        let waits = crate::mp4meta::waits(path);
+        let wait = |id: u32| waits.iter().find(|w| w.0 == id).map_or(0., |w| w.1);
+        let sound = audio.as_ref().map(|a| a.0);
+        let sound_clock = audio.as_ref().map(|a| a.1);
+        let (late, late_sound) = (wait(id), sound.map_or(0., wait));
+        let inside = start - late.max(late_sound);
         // After a jump, pictures before the key picture can't be decoded.
         let mut keyed = true;
-        if start > 0. {
-            let (there, at_key) = jump(path, reader, id, clock, &|data| is_key(data, length), start)?;
+        if inside > 0. {
+            let (there, at_key) = jump(path, reader, id, clock, &|data| is_key(data, length), inside)?;
             (reader, keyed) = (there, !at_key);
         }
         let (mut sounds, times) = (Waiting::default(), Times::of(path));
@@ -1252,28 +1260,55 @@ pub(crate) mod playback {
             Ok(true)
         };
         // The callback for progress also services cancellation while seeking.
-        let mut next = || match reader.next_packet() {
+        let mut read = || match reader.next_packet() {
             // (A file that was cut off ends there.)
             Err(symphonia::core::errors::Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
             read => read.map_err(|e| e.to_string()),
         };
-        while let Some(packet) = next()? {
+        // What a track gives that begins later than the other waits until that one is as far.
+        let (later, gap) = if late > late_sound { (Some(id), late - late_sound) } else { (sound, late_sound - late) };
+        let mut held = VecDeque::new();
+        let mut far = inside.max(0.) + late.min(late_sound);
+        let mut next = || -> Result<Option<(f64, Packet)>, String> {
+            loop {
+                if let Some(due) = held.pop_front_if(|p: &mut (f64, Packet)| p.0 <= far) {
+                    return Ok(Some(due));
+                }
+                let Some(packet) = read()? else {
+                    far = f64::MAX;
+                    return Ok(held.pop_front());
+                };
+                let (base, wait) = if packet.track_id == id { (Some(clock), late) } else { (sound_clock, late_sound) };
+                let t = base.map_or(0., |b| b.calc_time_saturating(packet.pts).as_secs_f64()) + wait;
+                if gap > 0. && later == Some(packet.track_id) {
+                    // (The other one has ended.)
+                    if t - gap > far + 2. {
+                        far = f64::MAX;
+                    }
+                    held.push_back((t, packet));
+                    continue;
+                }
+                if sound.is_none_or(|s| [id, s].contains(&packet.track_id)) {
+                    far = far.max(t);
+                }
+                return Ok(Some((t, packet)));
+            }
+        };
+        while let Some((t, packet)) = next()? {
             if packet.track_id == id {
                 keyed = keyed || is_key(&packet.data, length);
                 if !keyed {
                     continue;
                 }
-                let pts = clock.calc_time_saturating(packet.pts).as_secs_f64();
-                for (t, frame) in pictures.take(units(&packet.data, length), pts)? {
+                for (t, frame) in pictures.take(units(&packet.data, length), t)? {
                     if !show(&mut pictures, Some(frame), t, &mut sounds)? {
                         return Ok(());
                     }
                 }
-            } else if let Some((aid, base, dec)) = audio.as_mut() {
+            } else if let Some((aid, _, dec)) = audio.as_mut() {
                 if packet.track_id != *aid {
                     continue;
                 }
-                let t = base.calc_time_saturating(packet.pts).as_secs_f64();
                 for (t, frame) in pictures.alone(t, &times)? {
                     if !show(&mut pictures, Some(frame), t, &mut sounds)? {
                         return Ok(());
@@ -1983,9 +2018,9 @@ pub(crate) mod playback {
                 mkv_with(&mkv, &tracks, 20_000., true);
                 crate::rec_native::mf::remux(&mkv, &file, 0, 0).unwrap();
                 for (path, here, start) in [&mkv, &file].into_iter().flat_map(|f| [(f, true, 0.), (f, true, 3.), (f, false, 0.), (f, false, 3.)]) {
-                    // (Windows' decoder keeps the last pictures of an MKV until the file ends, and a copy begins
-                    // with the first picture.)
-                    if if late > 0 { !here && path == &mkv && cfg!(windows) } else { path == &file } {
+                    // (Windows' decoder keeps the last pictures of an MKV until the file ends, and in a copy made there
+                    // the first picture is shown from the beginning.)
+                    if cfg!(windows) && if late > 0 { !here && path == &mkv } else { path == &file } {
                         continue;
                     }
                     let what = format!("{} {late} {after:?} {here} {start}", path.display());
@@ -2014,6 +2049,45 @@ pub(crate) mod playback {
                     assert!((pictures[0] - begins).abs() < 0.05, "{what}: {pictures:?}");
                     // None of them waits until the sound is over.
                     assert_eq!(early, Some(first), "{what}");
+                }
+            }
+            [file, mkv].iter().for_each(|f| std::fs::remove_file(f).unwrap());
+        }
+
+        /// The pictures or the sound of an MP4 can begin later than its start: both readers play them at the same
+        /// times, wherever playing begins.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_track_that_waits_plays_in_step() {
+            let file = temp("waits");
+            let mkv = file.with_extension("mkv");
+            for (later, by, starts) in [(0, 14_000, [0., 3., 15.]), (1, 5_000, [0., 3., 8.])] {
+                exact_pictures(&file, 64, 64, Kind { sound: true, starts: 30, ..PLAIN }, &[HD; 300]);
+                let mut tracks = stored(&file, &[]);
+                tracks[0].keys = 30;
+                tracks[later].packets.iter_mut().for_each(|p| p.0 += by);
+                mkv_with(&mkv, &tracks, 24_000., true);
+                crate::rec_native::mf::remux(&mkv, &file, 0, 0).unwrap();
+                for start in starts {
+                    // (When the first and the last picture come, and where the sound begins and ends.)
+                    let [here, other] = [true, false].map(|here| {
+                        let (mut pictures, mut heard) = (Vec::new(), Vec::new());
+                        let each = |t: f64, out: Output| {
+                            match out {
+                                Output::Sound(a) => heard.extend([t, t + a.long()]),
+                                Output::SilentTrack | Output::Progress => {}
+                                _ => {
+                                    // (None comes long before its sound, which ends at 10 s then.)
+                                    assert!(later == 1 || start > 10. || *heard.last().unwrap() > t.min(9.9) - 1.5, "{start} {t}: {:?}", heard.last());
+                                    pictures.push(t);
+                                }
+                            }
+                            true
+                        };
+                        if here { play_here(&file, start, u32::MAX, each) } else { crate::rec_native::mf::play_for(&View::default(), &file, start, each) }.unwrap();
+                        [pictures.first(), pictures.last(), heard.first(), heard.last()].map(|t| t.copied().unwrap_or(-1.))
+                    });
+                    assert!(here.iter().zip(other).all(|(a, b)| (a - b).abs() < 0.06), "{later} {start}: {here:?} {other:?}");
                 }
             }
             [file, mkv].iter().for_each(|f| std::fs::remove_file(f).unwrap());

@@ -413,7 +413,7 @@ pub fn picture_times(path: &Path) -> Option<Vec<f64>> {
     let d = moov(path)?;
     let trak = track(&d, b"vide").filter(|_| inside(&d, b"mvex").is_none())?;
     let clock = f64::from(clock(inside(trak, b"mdia")?)?.max(1));
-    let from = start_of(trak) as f64 / 1e7;
+    let from = start_of(trak) as f64 / 1e7 - wait_of(&d, trak);
     let pairs = |kind| inside(samples(trak)?, kind)?.get(8..).map(|d| d.as_chunks::<8>().0.iter().map(|e| (u32_at(e, 0).unwrap_or(0), u32_at(e, 4).unwrap_or(0))));
     let each = |list: (u32, u32)| std::iter::repeat_n(list.1, list.0 as usize);
     let mut moved = pairs(b"ctts").into_iter().flatten().flat_map(each);
@@ -426,6 +426,14 @@ pub fn picture_times(path: &Path) -> Option<Vec<f64>> {
     }).collect();
     times.sort_by(f64::total_cmp);
     Some(times).filter(|t| !t.is_empty())
+}
+
+/// How long the file waits before each of its tracks begins, in seconds: the track's number, and how long. (None in
+/// other files.)
+pub fn waits(path: &Path) -> Vec<(u32, f64)> {
+    let d = moov(path).unwrap_or_default();
+    let number = |trak| inside(trak, b"tkhd").and_then(|h| u32_at(h, if *h.first()? == 1 { 20 } else { 12 }));
+    boxes(&d).filter(|b| b.0 == b"trak").filter_map(|(_, trak)| Some((number(trak)?, wait_of(&d, trak)))).collect()
 }
 
 /// Whether it's an MP4 (or the like).
@@ -464,6 +472,27 @@ fn start_of(trak: &[u8]) -> i64 {
         (clock > 0).then(|| (from as i128 * 10_000_000 / clock as i128) as i64)
     };
     of().unwrap_or(0)
+}
+
+/// How long the file waits before a track begins, in seconds.
+fn wait_of(moov: &[u8], trak: &[u8]) -> f64 {
+    let of = || -> Option<f64> {
+        let head = inside(moov, b"mvhd")?;
+        let clock = u32_at(head, if *head.first()? == 1 { 20 } else { 12 }).filter(|c| *c > 0)?;
+        let elst = inside(inside(trak, b"edts")?, b"elst")?;
+        let wide = *elst.first()? == 1;
+        let mut waits = 0.;
+        for e in elst.get(8..)?.chunks_exact(if wide { 20 } else { 12 }) {
+            let (long, from) = if wide { (u64::from_be_bytes(e[..8].try_into().ok()?), e[8]) } else { (u32_at(e, 0)?.into(), e[4]) };
+            // (A part without a place in the track is a wait.)
+            if from < 0x80 {
+                return Some(waits / f64::from(clock));
+            }
+            waits += long as f64;
+        }
+        None
+    };
+    of().unwrap_or(0.)
 }
 
 /// Clean an MP4 held in memory. Returns how many details were cleared.
@@ -551,7 +580,11 @@ mod tests {
         // 1024 of 12288 a second; after a wait of its own, 480 of 48000.
         let video = track(b"vide", &[0, 0, 0, 12_288, 0, 0], &[0, 1, 1000, 1024, 0x10000]);
         let sound = track(b"soun", &[1 << 24, 0, 0, 0, 0, 48_000, 0, 0, 0], &[1 << 24, 2, 0, 5, u32::MAX, u32::MAX, 0x10000, 0, 1000, 0, 480, 0x10000]);
-        assert_eq!(of(&[sound.clone(), video]), (833_333, 100_000));
+        assert_eq!(of(&[sound.clone(), video.clone()]), (833_333, 100_000));
+        // The wait is told in the movie's time.
+        let with_id = |id: u32, trak: &[u8]| boxed(b"trak", &[&boxed(b"tkhd", &be(&[0, 0, 0, id])), &trak[8..]].concat());
+        of(&[boxed(b"mvhd", &be(&[0, 0, 0, 1000])), with_id(1, &video), with_id(2, &sound)]);
+        assert_eq!(waits(&file), [(1, 0.), (2, 0.005)]);
         assert_eq!(of(&[track(b"vide", &[0, 0, 0, 12_288, 0, 0], &[]), sound]), (0, 100_000));
         std::fs::write(&file, b"RIFF, and not an MP4 at all").unwrap();
         assert_eq!(starts_at(&file), (0, 0));
